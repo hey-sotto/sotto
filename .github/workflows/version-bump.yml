@@ -23,13 +23,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # Check out the base branch (main) so HEAD is attached, not the
+          # detached merge ref a pull_request event checks out by default.
+          # The bump commit must land on the real branch tip.
+          ref: ${{ github.event.pull_request.base.ref }}
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Determine bump type from labels
         id: bump
+        env:
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
-          LABELS='${{ toJSON(github.event.pull_request.labels.*.name) }}'
           if echo "$LABELS" | grep -q "version:major"; then
             echo "type=major" >> "$GITHUB_OUTPUT"
           elif echo "$LABELS" | grep -q "version:minor"; then
@@ -72,20 +77,32 @@ jobs:
           PR_AUTHOR="${{ github.event.pull_request.user.login }}"
           TODAY="$(date +%Y-%m-%d)"
 
-          CHANGELOG_ENTRY="$(printf -- "- %s (#%s) (@%s)" "$PR_TITLE" "$PR_NUMBER" "$PR_AUTHOR")"
-          VERSION_HEADER="$(printf -- "## [%s] - %s" "$NEW_VERSION" "$TODAY")"
+          # The new section is inserted at the marker line that sits just below
+          # the "## [Unreleased]" block in CHANGELOG.md, so releases land in the
+          # right place for the Keep a Changelog format (below the preamble and
+          # the Unreleased heading, above older releases).
+          MARKER="<!-- new-release-below -->"
+          NEW_SECTION="$(printf '## [%s] - %s\n\n### Changed\n\n- %s (#%s) (@%s)\n' \
+            "$NEW_VERSION" "$TODAY" "$PR_TITLE" "$PR_NUMBER" "$PR_AUTHOR")"
 
-          if [ -f CHANGELOG.md ]; then
-            HEADER="$(head -n 1 CHANGELOG.md)"
-            REST="$(tail -n +2 CHANGELOG.md)"
-            printf '%s\n\n%s\n\n%s\n%s\n' "$HEADER" "$VERSION_HEADER" "$CHANGELOG_ENTRY" "$REST" > CHANGELOG.md
+          if [ -f CHANGELOG.md ] && grep -qF "$MARKER" CHANGELOG.md; then
+            # Insert the new section just after the marker line. Split with
+            # head/tail so multi-line content is handled portably (no awk -v).
+            LINE="$(grep -nF "$MARKER" CHANGELOG.md | head -1 | cut -d: -f1)"
+            {
+              head -n "$LINE" CHANGELOG.md
+              printf '\n%s\n' "$NEW_SECTION"
+              tail -n +"$((LINE + 1))" CHANGELOG.md
+            } > CHANGELOG.md.tmp && mv CHANGELOG.md.tmp CHANGELOG.md
           else
-            printf '# Changelog\n\n%s\n\n%s\n' "$VERSION_HEADER" "$CHANGELOG_ENTRY" > CHANGELOG.md
+            # No marker (or no file): start a fresh changelog.
+            printf '# Changelog\n\n%s\n\n%s\n' "$MARKER" "$NEW_SECTION" > CHANGELOG.md
           fi
 
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add VERSION CHANGELOG.md "$ABOUT"
+          git add VERSION CHANGELOG.md
+          [ -f "$ABOUT" ] && git add "$ABOUT"
           git commit -m "chore: bump version to ${NEW_VERSION} [skip ci]"
           git tag "v${NEW_VERSION}"
-          git push origin HEAD "v${NEW_VERSION}"
+          git push origin "HEAD:${{ github.event.pull_request.base.ref }}" "v${NEW_VERSION}"

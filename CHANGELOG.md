@@ -11,3 +11,7 @@ or `version:patch` merges into `main`.
 ### Added
 
 - Initial repository scaffolding: orchestrator service, component placeholders, CI, and the docs site.
+
+<!-- Released sections are inserted below this marker by the Version Bump workflow, newest first. -->
+<!-- Do not remove or edit the marker line. -->
+<!-- new-release-below -->
