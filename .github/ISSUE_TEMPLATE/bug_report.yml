@@ -1,0 +1,68 @@
+name: Bug report
+description: Report something that is broken or behaving incorrectly.
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for filing a bug. For security or privacy issues, do not use this
+        form. Report them privately through the security advisory flow instead.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Which part of SOTTO is affected?
+      options:
+        - Orchestrator (server/orchestrator)
+        - STT / TTS service (server)
+        - Android app (app)
+        - macOS app (mac-app)
+        - Transport (Tailscale / Mullvad)
+        - Deploy / packaging
+        - Docs site
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: A clear description of the bug and its impact.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps, ideally with a proof of concept.
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Versions and platform relevant to the affected component.
+      placeholder: |
+        - Server commit / version:
+        - App build:
+        - OS / device:
+        - Python / uv version (if server):
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Any logs, stack traces, or screenshots. Redact anything sensitive.
+    validations:
+      required: false

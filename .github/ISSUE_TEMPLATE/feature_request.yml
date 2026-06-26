@@ -1,0 +1,47 @@
+name: Feature request
+description: Suggest a feature or improvement.
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Which part of SOTTO would this affect?
+      options:
+        - Orchestrator (server/orchestrator)
+        - STT / TTS service (server)
+        - Android app (app)
+        - macOS app (mac-app)
+        - Transport (Tailscale / Mullvad)
+        - Deploy / packaging
+        - Docs site
+        - Cross-cutting / not sure
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What problem does this solve? What are you trying to do?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What you would like to see happen.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Anything else, including how this fits the privacy-first design.
+    validations:
+      required: false

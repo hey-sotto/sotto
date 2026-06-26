@@ -1,0 +1,60 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE / editors
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Logs & env
+*.log
+.env
+.env.local
+.env.*.local
+
+# Git worktrees (parallel feature work)
+.worktrees/
+
+# CLAUDE.md is intentionally tracked in this repo (overrides the global ignore).
+!CLAUDE.md
+
+# Local-only design/plan documents
+docs/plans/
+
+# --- Python (server) ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+.coverage
+htmlcov/
+
+# --- Node (tooling/web) ---
+node_modules/
+npm-debug.log*
+.pnpm-store/
+
+# --- Kotlin / Gradle / Android ---
+.gradle/
+**/build/
+local.properties
+*.apk
+*.aab
+*.keystore
+captures/
+.cxx/
+
+# --- Swift / Xcode / macOS app ---
+DerivedData/
+.swiftpm/
+*.xcuserstate
+*.xcscmblueprint
+**/xcuserdata/

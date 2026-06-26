@@ -1,0 +1,38 @@
+# SOTTO server stack (Mac-friendly default).
+#
+# On macOS, Docker cannot reach the Apple GPU, so the model engine (Ollama) runs
+# NATIVELY on the host and these containers reach it via host.docker.internal. Only
+# the non-GPU services are containerized here. For a fully containerized GPU stack on
+# Linux + NVIDIA, use ../deploy/compose.linux-nvidia.yml instead.
+#
+# This is scaffolding. The service images and build contexts are filled in during
+# roadmap Phase 1 (orchestrator) and Phase 3 (speech).
+
+services:
+  orchestrator:
+    # Agent loop + OpenAI-compatible front door + chat/project/memory store.
+    build: ./orchestrator
+    environment:
+      # Point the orchestrator at host-native Ollama (Metal) on the Mac.
+      OLLAMA_HOST: http://host.docker.internal:11434
+    ports:
+      - "8000:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  tts:
+    # Kokoro-FastAPI, streaming OpenAI-compatible /v1/audio/speech.
+    build: ./tts
+    ports:
+      - "8880:8880"
+    restart: unless-stopped
+
+  stt:
+    # whisper.cpp server. On the Mac, Parakeet runs natively instead (mac-app),
+    # so this service is primarily for the Linux deployment.
+    build: ./stt
+    ports:
+      - "8001:8001"
+    restart: unless-stopped
+# Note: on Mac, run `ollama serve` natively (Metal) alongside this compose file.

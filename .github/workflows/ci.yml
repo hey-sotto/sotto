@@ -1,0 +1,50 @@
+name: CI
+
+# Format, lint, and unit-test the SOTTO codebase on every pull request and on
+# pushes to main. Jobs are scoped per language so the matrix grows as the app
+# and mac-app gain real build files. Today the Python orchestrator is the only
+# component with executable code, so its job is the gate.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Cancel superseded runs on the same ref to save CI minutes.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  orchestrator:
+    name: Orchestrator (Python)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server/orchestrator
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.13
+
+      - name: Install dependencies
+        run: uv sync --all-extras --dev
+
+      - name: Format check (ruff)
+        run: uv run ruff format --check .
+
+      - name: Lint (ruff)
+        run: uv run ruff check .
+
+      - name: Unit tests (pytest)
+        run: uv run pytest -q

@@ -1,0 +1,143 @@
+# Contributing to SOTTO
+
+Thanks for your interest in contributing. SOTTO is a fully private, self-hosted
+voice assistant and chatbot built from three components: a Python FastAPI server
+(the orchestrator and speech services), an Android client in Kotlin and Jetpack
+Compose, and a SwiftUI macOS supervisor app. This document covers how to set up a
+development environment, the expected code style, and the pull request workflow.
+
+## Project layout
+
+| Path | Component | Toolchain |
+| --- | --- | --- |
+| `server/orchestrator/` | FastAPI brain, OpenAI-compatible API, chat/project store | Python 3.13+, uv, ruff, pytest |
+| `server/tts/`, `server/stt/` | Kokoro TTS and whisper.cpp STT services | Docker, upstream projects |
+| `app/` | Android client | Kotlin, Gradle, ktlint, detekt |
+| `mac-app/` | macOS menu-bar supervisor | Swift, Xcode, swiftformat, swiftlint |
+| `docs/` | Design and docs site (GitHub Pages) | static HTML |
+
+Most work today is in `server/orchestrator/`, which is the only component with
+runnable code. The `app/` and `mac-app/` directories carry their plans until their
+build files land.
+
+## Getting started
+
+### Prerequisites
+
+- Server: [Python 3.13+](https://www.python.org/) and [uv](https://docs.astral.sh/uv/)
+- Android (when working in `app/`): JDK 17+, the Android SDK, the Gradle wrapper
+- macOS (when working in `mac-app/`): Xcode and the Swift toolchain
+- [pre-commit](https://pre-commit.com/) for the commit hooks
+
+### Setup
+
+```bash
+git clone https://github.com/doyled-it/sotto.git
+cd sotto
+pre-commit install
+
+# Bring up the orchestrator
+cd server/orchestrator
+uv sync --extra dev
+uv run pytest
+```
+
+## Development workflow
+
+1. **Create a branch.** Never commit directly to `main`. Use a descriptive name such as `feat/streaming-completions` or `fix/sync-conflict`.
+2. **Make focused changes.** Keep commits small and follow the commit-message conventions below.
+3. **Run the gate for the component you touched** before pushing.
+4. **Push and open a pull request** against `main`. Fill out the PR template and link related issues (`Closes: #123`).
+5. **Apply exactly one `version:*` label** so the release automation picks the right semver bump on merge.
+
+### Component gates
+
+These are the same commands CI runs. Run the one matching what you changed.
+
+```bash
+# server/orchestrator
+uv run ruff format --check . && uv run ruff check . && uv run pytest
+
+# app  (once the Gradle project exists)
+./gradlew ktlintCheck detekt test
+
+# mac-app  (once the Swift package exists)
+swiftformat --lint . && swiftlint && swift test
+```
+
+### Commit hooks
+
+The repository uses [pre-commit](https://pre-commit.com/) with the tracked
+`.pre-commit-config.yaml`. The ruff hooks are scoped to `server/`. Do not bypass
+hooks with `--no-verify`. If a hook fails, fix the underlying issue and commit
+again. Keep `.pre-commit-config.yaml`, the CI jobs, and the gate commands above in
+sync in the same commit when you change any of them.
+
+## Code style
+
+- **Python:** [ruff](https://docs.astral.sh/ruff/) is the source of truth for both formatting and linting. Target Python 3.13+, use modern typing (`list[T]`, `str | None`, `type` aliases), and Google-style docstrings with an "Arguments:" section. Type hints belong in signatures, not docstrings.
+- **Kotlin:** ktlint and detekt, Material 3 theming, unidirectional state (MVI) per the app architecture.
+- **Swift:** swiftformat and swiftlint.
+- Keep layer boundaries intact. In the orchestrator, the HTTP layer stays thin and the agent loop and store live in their own modules.
+
+## Testing
+
+- Server tests live under `server/orchestrator/tests/` and use httpx `ASGITransport`, so they need no live server or network.
+- Prefer real implementations over mocks where practical (for example the in-memory `ChatStore`).
+- New features and bug fixes should include tests whenever the code under change is testable.
+
+## Commit messages
+
+Use the [Conventional Commits](https://www.conventionalcommits.org/) format:
+
+```
+<type>[optional scope]: <description>
+
+[optional body]
+
+[optional footer(s)]
+```
+
+Common types: `feat`, `fix`, `docs`, `refactor`, `perf`, `test`, `chore`, `ci`, `build`.
+Breaking changes use `!` after the type (`feat!: change the sync protocol`) or a
+`BREAKING CHANGE:` footer. Examples:
+
+```
+feat(orchestrator): stream chat completions over SSE
+fix(app): cancel the turn scope on barge-in
+docs(security): document the transport threat model
+```
+
+## Pull requests
+
+- Keep PRs focused on a single concern when possible.
+- Fill in the PR template: summary, testing notes, screenshots for UI changes.
+- CI must be green before a maintainer reviews.
+- A maintainer merges via the GitHub UI once approved.
+
+### Version labels
+
+On merge, the `Version Bump` workflow reads PR labels to decide the next semver
+bump, updates the top-level `VERSION` file and `CHANGELOG.md`, and tags the release.
+Apply exactly **one** of:
+
+| Label | Bump | When to use |
+| --- | --- | --- |
+| `version:major` | MAJOR | Breaking changes to the API, sync protocol, stored data, or config schema |
+| `version:minor` | MINOR | New features, new endpoints, new screens |
+| `version:patch` | PATCH | Bug fixes, docs, refactors, CI/build-only changes |
+
+If no `version:*` label is present, no bump is cut. Use that for purely internal
+changes that should land but not ship. Do not edit `VERSION` by hand; the workflow
+owns it.
+
+## Reporting bugs and requesting features
+
+Use the issue templates in [`.github/ISSUE_TEMPLATE`](.github/ISSUE_TEMPLATE). For
+security or privacy issues, see [SECURITY.md](SECURITY.md). Do not open a public
+issue for those.
+
+## License
+
+By contributing, you agree that your contributions will be licensed under the
+[GNU AGPL-3.0](LICENSE).

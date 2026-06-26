@@ -1,0 +1,65 @@
+# SOTTO full in-container GPU stack for Linux + NVIDIA.
+#
+# Unlike macOS, a Linux host with an NVIDIA card can pass the GPU into containers,
+# so EVERYTHING runs in-container here, including Ollama. Requires the NVIDIA
+# Container Toolkit. Bring it up with:
+#
+#   docker compose -f deploy/compose.linux-nvidia.yml up
+#
+# This is scaffolding. Images and build contexts are filled in during roadmap
+# Phase 1 (orchestrator) and Phase 3 (speech), and Phase 5 (packaging).
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+  orchestrator:
+    build: ../server/orchestrator
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    ports:
+      - "8000:8000"
+    depends_on:
+      - ollama
+    restart: unless-stopped
+
+  tts:
+    build: ../server/tts
+    ports:
+      - "8880:8880"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+  stt:
+    build: ../server/stt
+    ports:
+      - "8001:8001"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+volumes:
+  ollama:
