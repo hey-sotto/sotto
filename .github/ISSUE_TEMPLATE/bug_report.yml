@@ -17,7 +17,7 @@ body:
         - STT / TTS service (server)
         - Android app (app)
         - macOS app (mac-app)
-        - Transport (Tailscale / Mullvad)
+        - Transport (iroh link / relay)
         - Deploy / packaging
         - Docs site
         - Not sure

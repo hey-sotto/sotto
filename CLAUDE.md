@@ -6,9 +6,9 @@ canonical project guide. `AGENTS.md` points here.
 ## What SOTTO is
 
 A fully private, self-hosted voice assistant and chatbot. A GrapheneOS Android phone
-is the microphone and the hands; a Mac mini at home is the brain; an end-to-end
-encrypted WireGuard tunnel (Tailscale, with a mandatory Mullvad exit node) is the
-only network hop between them. No third-party AI provider ever sees the audio, the
+is the microphone and the hands; a Mac mini at home is the brain; a direct,
+end-to-end-encrypted peer-to-peer link (iroh, dialed by the Mac's public key, with a
+self-hostable relay fallback) is the only network hop between them. No third-party AI provider ever sees the audio, the
 text, or the intent. Off-network, a small on-device model still answers.
 
 Read [`docs/index.html`](docs/index.html) (published at https://sotto.doyled-it.com)
@@ -22,7 +22,7 @@ Two trusted devices, one tunnel.
 
 - **Phone (`app/`)**: the always-available voice client and the hands. Native Kotlin + Jetpack Compose. Claims the Android assistant role, captures audio, plays audio, runs tool calls as device actions (native APIs and the Shizuku bridge). A thin, smart client.
 - **Mac (`server/` + `mac-app/`)**: a stateful inference server on the home LAN. Runs the models (Gemma via Ollama/MLX, Parakeet STT, Kokoro TTS) and owns the canonical chat/project/memory store. The `mac-app/` SwiftUI menu-bar app supervises the native services.
-- **Orchestrator (`server/orchestrator/`)**: the Python FastAPI brain. Drives the agent loop, owns the store, and exposes an OpenAI-compatible API that the phone talks to over the tailnet. This is the contract everything else is built around.
+- **Orchestrator (`server/orchestrator/`)**: the Python FastAPI brain. Drives the agent loop, owns the store, and exposes an OpenAI-compatible API that the phone talks to over the iroh link. This is the contract everything else is built around.
 
 The voice assistant and the text chatbot are the same conversation engine with
 different front ends. A voice turn is a chat turn whose input arrived as audio and
@@ -93,8 +93,8 @@ swiftformat --lint . && swiftlint && swift test
 ## Gotchas
 
 - **Docker on macOS cannot access the Apple GPU.** This is a Hypervisor.framework limitation, not an Ollama bug, and it shapes the whole deployment. The model engine runs natively (Metal); only the non-GPU services are containerized. On a Mac, containers reach host-native Ollama via `OLLAMA_HOST=http://host.docker.internal:11434`. On Linux + NVIDIA, everything runs in-container with GPU. That is why there are two deploy paths.
-- **One VPN slot.** Android runs only one VPN at a time. The single Tailscale VPN carries both the anonymizing Mullvad exit and the path home. The Mullvad exit is mandatory so the phone never silently falls back to an unprotected connection.
-- **No public attack surface.** The Mac's services bind to the tailnet interface only; the tailnet ACL admits just the owner's devices. There is no internet-facing endpoint. Do not add one.
+- **The transport is iroh, app-level, not a VPN.** The link runs inside the app over QUIC, dialed by the Mac's public key, so it consumes no Android system VPN slot and needs no TUN device or elevated networking. The user can run any commercial VPN (or none) for general traffic and split-tunnel-exclude the SOTTO app to keep the path direct. Anonymizing general internet traffic is a separate, optional concern, not part of the link. Do not reintroduce a system-VPN dependency (no Tailscale, no mandatory exit node); that was an earlier design that iroh replaced.
+- **No public attack surface.** Peers authenticate each other directly by public key; there is no hosted control plane brokering keys (you hold them). The only optional infrastructure is a relay used when two peers cannot punch a direct path, and it forwards ciphertext only. The Mac exposes no internet-facing endpoint. Do not add one.
 - **Audio is ephemeral.** Transcribe, act, discard. Only the rolling text context is kept. Do not add audio persistence.
 - **Tools are opt-in and two-tier.** Only enabled tools are passed to the model as callable function schemas. Disabled tools reach the model as name and one-line description only, never callable. Every tool maps to a real Android permission or Shizuku grant, carries a risk tier, and is off by default. High-risk tools require per-use confirmation. Per-project overrides apply.
 - **Pages is public even though the repo is private.** Anything in `docs/` is world-readable once published. Do not put anything sensitive there.
