@@ -14,7 +14,7 @@ A thin, smart client over four layers:
 - **UI (Compose)**: voice overlay, chat and projects, tools and permissions, setup. Renders state, sends intents down.
 - **Domain (pure Kotlin)**: `VoiceLoopController` (the state machine), `ConversationRepository` (offline-first), `ToolExecutor` + `ToolRegistry`, `SyncEngine`.
 - **Platform services (Android)**: assistant role, wake-word foreground service, `AudioRecord` + VAD, playback, Shizuku bridge, SMS / alarms / intents.
-- **Data**: Room (offline cache) and DataStore (tool toggles, server address, prefs), plus the Ktor tunnel client to the Mac orchestrator.
+- **Data**: Room (offline cache) and DataStore (tool toggles, server address, prefs), plus the iroh transport (a direct, end-to-end-encrypted P2P link dialed by the Mac's public key) carrying the API calls to the orchestrator.
 
 Each screen follows unidirectional data flow (MVI). The voice loop is an explicit
 state machine (Idle, Listening, Transcribe, Thinking, Speaking, with a side

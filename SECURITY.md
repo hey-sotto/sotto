@@ -37,8 +37,8 @@ SOTTO's design minimizes what exists to attack in the first place:
 
 - Audio is ephemeral. It is transcribed, acted on, and discarded. Only the rolling text context is kept.
 - The canonical chat, project, and memory store lives on hardware the user controls (SQLite on the Mac, or Postgres in the container stack). There is no project-operated cloud.
-- The only network hop between devices is an end-to-end encrypted WireGuard tunnel. Tailscale's coordination plane brokers keys and ACLs but never sees traffic content.
-- The trust model assumes the two enrolled devices are trusted and everything else, including the coordination plane and any exit node, is not trusted with plaintext.
+- The only network hop between devices is a direct, end-to-end-encrypted peer-to-peer link (iroh over QUIC), where the app dials the Mac by its public key. There is no hosted control plane brokering keys; the user holds them.
+- The trust model assumes the two paired devices are trusted and everything else is not trusted with plaintext. A relay, used only as fallback when peers cannot establish a direct path, forwards ciphertext and never sees content.
 
 A vulnerability that causes audio, transcripts, or conversation data to leak off the
 user's devices, or that weakens the encrypted transport, is considered high severity.
@@ -50,11 +50,11 @@ In scope:
 - **Orchestrator (`server/`)**: API authentication and authorization, endpoint input handling, TLS and tunnel binding, the chat/project/memory store, and the deploy scripts and compose files.
 - **Android app (`app/`)**: local storage and keystore use, exported components and IPC/intents, the notification listener and Shizuku bridge, the tool permission model, and network calls over the tunnel.
 - **macOS app (`mac-app/`)**: keychain usage, local data files, entitlements and sandboxing, the bundled service supervision, and any update mechanism.
-- **Transport**: the Tailscale and Mullvad configuration as documented, ACL scoping, and kill-switch behavior.
+- **Transport**: the iroh link, public-key peer authentication and pairing, and any relay used for fallback (which must only ever forward ciphertext).
 
 Out of scope:
 
-- Vulnerabilities in upstream software SOTTO orchestrates or depends on (GrapheneOS, Android, macOS, Ollama, Tailscale, Mullvad, Kokoro, whisper.cpp, Parakeet, FastAPI). Please report those to the upstream project.
+- Vulnerabilities in upstream software SOTTO orchestrates or depends on (GrapheneOS, Android, macOS, Ollama, iroh, Kokoro, whisper.cpp, Parakeet, FastAPI). Please report those to the upstream project.
 - Issues that require an attacker to already have local shell or device access with the same privileges as the user.
 - Denial of service caused by deliberately abusive load against a self-hosted instance.
 

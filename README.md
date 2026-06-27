@@ -18,9 +18,10 @@ your text, or your intent.
 
 SOTTO is two trusted devices and one tunnel. A native Android app on a GrapheneOS
 phone captures speech and runs actions; a Mac mini runs the models and holds the
-canonical conversation store; Tailscale over WireGuard, with a mandatory Mullvad
-exit node, is the only network hop between them. Off-network, a small on-device
-model still answers, so the assistant degrades instead of dying.
+canonical conversation store; iroh is the only network hop between them, a direct,
+end-to-end-encrypted peer-to-peer link the app dials by the Mac's public key, with a
+self-hostable relay as fallback. Off-network, a small on-device model still answers,
+so the assistant degrades instead of dying.
 
 ## Why it exists
 
@@ -39,7 +40,7 @@ model still answers, so the assistant degrades instead of dying.
 | Serving | Ollama, graduating to MLX on the hot path (native Metal) |
 | Speech to text | Parakeet V3 on the Neural Engine, whisper.cpp fallback |
 | Text to speech | Kokoro, streamed faster than real time |
-| Transport | Tailscale (WireGuard) with a mandatory Mullvad exit node |
+| Transport | iroh: a direct, end-to-end-encrypted P2P link to the Mac, dialed by public key, with a self-hostable relay fallback. No VPN required. |
 | Client | Native Kotlin + Jetpack Compose, claims the Android assistant role |
 | Elevated actions | Shizuku (ADB-level, no root) |
 | Self-host | Native Mac menu-bar app, or `docker compose up` |
@@ -87,7 +88,7 @@ The build order always leaves something working. Each phase is a milestone in th
 
 | Phase | What ships |
 | --- | --- |
-| 0 | **Tunnel first.** Tailscale mesh + mandatory Mullvad exit, phone reaching a test service over the tunnel. |
+| 0 | **Link first.** The iroh transport: phone and Mac dialing each other by public key over a direct encrypted link, with relay fallback, reaching a test service from anywhere. |
 | 1 | **Server text loop.** Ollama + Gemma 4 and the orchestrator with an OpenAI-compatible endpoint. |
 | 2 | **Chatbot app.** The Compose UI, chats and projects synced to the Mac, text in and out. |
 | 3 | **Voice loop.** Parakeet and Kokoro on the Mac; capture and playback in the app. |
