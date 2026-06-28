@@ -136,11 +136,59 @@ def sync_labels(report: dict[str, Any]) -> list[str]:
     return actions
 
 
+def recover_stale() -> list[str]:
+    """Reset crashed claims so an interrupted run self-heals.
+
+    A status:in-progress issue with no open PR is a claim left behind by a run
+    that died (for example on a usage limit) before opening its PR. Flip it back
+    to status:ready so the next run picks it up again.
+
+    Returns:
+        Human-readable descriptions of the recoveries performed.
+    """
+    actions: list[str] = []
+    in_progress = _gh_json(
+        ["issue", "list", "--repo", REPO, "--state", "open", "--label", "status:in-progress",
+         "--json", "number,title", "--limit", "100"]
+    )
+    if not in_progress:
+        return actions
+    open_prs = _gh_json(
+        ["pr", "list", "--repo", REPO, "--state", "open",
+         "--json", "number,title,body,headRefName", "--limit", "100"]
+    )
+
+    def has_open_pr(number: int) -> bool:
+        tag = f"#{number}"
+        suffix = f"-{number}"
+        for pr in open_prs:
+            text = (pr.get("title") or "") + (pr.get("body") or "")
+            if tag in text or (pr.get("headRefName") or "").endswith(suffix):
+                return True
+        return False
+
+    for issue in in_progress:
+        number = issue["number"]
+        if not has_open_pr(number):
+            subprocess.run(
+                ["gh", "issue", "edit", str(number), "--repo", REPO,
+                 "--remove-label", "status:in-progress", "--add-label", "status:ready"],
+                capture_output=True, text=True,
+            )
+            actions.append(f"#{number} recovered (stale claim, no open PR) -> status:ready")
+    return actions
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="SOTTO autonomous work selector")
     parser.add_argument("--list", action="store_true", help="print ready/blocked breakdown")
     parser.add_argument("--sync-labels", action="store_true", help="fix blocked/ready labels")
+    parser.add_argument("--recover", action="store_true", help="reset stale in-progress claims")
     args = parser.parse_args()
+
+    if args.recover:
+        print(json.dumps({"recovered": recover_stale()}, indent=2))
+        return 0
 
     state = read_state()
     if state.get("paused") or not state.get("active_milestone"):

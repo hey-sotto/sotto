@@ -41,7 +41,16 @@ log() { echo "$(date -u +%FT%TZ) $*"; }
   echo "=== SOTTO engine run $STAMP (model: $MODEL) ==="
   rm -f "$HANDOFF"
 
-  # Kill switch first; do not spend a Claude call when paused or idle.
+  # Self-heal from any prior interrupted run BEFORE doing anything else:
+  # return to a clean main (a crashed run can leave tracked edits that would
+  # otherwise make every future checkout abort), and release stale claims
+  # (status:in-progress issues with no open PR) so abandoned work is retried.
+  git checkout main >/dev/null 2>&1 || true
+  git fetch origin -q >/dev/null 2>&1 || true
+  git reset --hard origin/main >/dev/null 2>&1 || true
+  echo "recovery: $(python3 automation/next_issue.py --recover 2>/dev/null | tr -d '\n')"
+
+  # Kill switch; do not spend a Claude call when paused or idle.
   STATE="$(python3 automation/next_issue.py || echo '{}')"
   echo "selector: $STATE"
   case "$STATE" in
