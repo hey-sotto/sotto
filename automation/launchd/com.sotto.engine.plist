@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  launchd job for the SOTTO autonomous engine. Fires automation/run_engine.sh
+  every 2 hours. Each run does at most one issue, respects the kill switch in
+  automation/STATE.json, and no-ops while paused.
+
+  Install (paths assume the repo at /Users/<you>/projects/sotto; edit if yours
+  differs):
+    cp automation/launchd/com.sotto.engine.plist ~/Library/LaunchAgents/
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.sotto.engine.plist
+
+  Run once now to smoke-test:
+    launchctl kickstart -k gui/$(id -u)/com.sotto.engine
+
+  Stop and remove:
+    launchctl bootout gui/$(id -u)/com.sotto.engine
+    rm ~/Library/LaunchAgents/com.sotto.engine.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.sotto.engine</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>/Users/<you>/projects/sotto/automation/run_engine.sh</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/<you>/projects/sotto</string>
+
+  <!-- Every 2 hours, measured from load. -->
+  <key>StartInterval</key>
+  <integer>7200</integer>
+
+  <!-- Do not fire on load; smoke-test with launchctl kickstart first. -->
+  <key>RunAtLoad</key>
+  <false/>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/Users/<you>/.local/bin:/usr/bin:/bin</string>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>/Users/<you>/projects/sotto/automation/.engine-logs/launchd.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/<you>/projects/sotto/automation/.engine-logs/launchd.err.log</string>
+</dict>
+</plist>
