@@ -7,6 +7,15 @@ progress, and the next run resumes from GitHub state.
 
 All state lives in GitHub and git. No step relies on session memory.
 
+**Local-runner split.** When driven by `run_engine.sh`, the Claude agent performs
+the creative steps only (select, claim, branch, TDD, review, commit, write the PR
+body) and then writes a handoff file `.git/engine-handoff.json`. The shell wrapper,
+in plain bash with no permission layer, performs the mechanical remainder (push,
+open the PR, wait for CI, auto-merge into the integration branch, relabel
+`status:done`, append the Decision Log note, unblock dependents). So in that mode
+the agent does steps 2 to 7 below and stops; the wrapper does steps 8 to 10. A
+foreground human-driven run can do all steps directly.
+
 ## 0. Guardrails (read first, every run)
 
 Stop and hand off to a human (do NOT attempt) for anything on the always-stop list:
