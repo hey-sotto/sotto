@@ -1,0 +1,461 @@
+# SOTTO Contract Spec: OpenAI-compatible HTTP API
+
+> Status: living contract. This document is the single source of truth for the wire shape of `POST /v1/chat/completions`. It will change as the orchestrator grows. When this file and `docs/index.html` disagree on intent, the design page wins and this file must be corrected. When this file and the code under `server/orchestrator/` disagree on the wire shape, this file wins and the code must be corrected.
+
+## 1. Purpose and audience
+
+This spec defines the HTTP contract that every SOTTO client (the Kotlin phone app, the Swift mac-app, scripts, and stock OpenAI SDK clients) uses to talk to the Python orchestrator. It is written to be concrete enough that two independent agents, one implementing the server and one implementing a client, produce byte-compatible code without further coordination.
+
+The contract is deliberately a strict subset of the OpenAI Chat Completions API plus a small, optional, backward-compatible set of SOTTO extensions. A client built against the stock OpenAI SDK, pointed at a SOTTO base URL, MUST work for both non-streamed and streamed chat completions without modification. SOTTO-specific behavior (project and chat routing, model-tier selection) MUST be reachable through mechanisms the stock SDK already exposes (`extra_headers`, `extra_body`, and the `model` field).
+
+This document covers only the HTTP surface. The iroh transport, the sidecar daemon, the `ChatStore` persistence contract, and the agent loop are referenced where they touch the wire but are specified in their own documents.
+
+## 2. Relationship to existing code
+
+The current implementation lives in `server/orchestrator/src/orchestrator/`:
+
+- `schemas.py` defines `ChatMessage`, `ChatCompletionRequest`, `ChatCompletionChoice`, `Usage`, and `ChatCompletionResponse`. This spec extends those models. The extensions are additive and optional, so existing fields keep their meaning.
+- `main.py` serves `GET /health` and `POST /v1/chat/completions` (a non-streamed echo stub).
+- `agent.py` is the agent-loop placeholder that produces the reply text and, eventually, the token stream.
+- `store.py` is the `ChatStore` interface that owns projects, chats, and messages.
+
+Two existing behaviors are knowingly non-conformant with this contract and MUST be migrated when this contract is implemented:
+
+1. Errors are currently returned as FastAPI's default `{"detail": "..."}`. This contract requires the OpenAI error envelope (section 9). The assertion `response.json()["detail"] == "messages must not be empty"` in `server/orchestrator/tests/test_chat.py` must be updated accordingly.
+2. `stream` is accepted but ignored. This contract requires a real SSE stream when `stream` is `true` (section 8).
+
+## 3. Transport context (how HTTP rides iroh)
+
+Clients do not open a public socket to the Mac. The wire is plain HTTP/1.1 carried inside an end-to-end-encrypted iroh QUIC bidirectional stream. The binding is a small Rust sidecar daemon, one implementation shared by all three runtimes (Python orchestrator, Kotlin app, Swift mac-app), each talking to the sidecar over a local socket. There is no per-language iroh FFI.
+
+The relevant facts for an HTTP implementer:
+
+- On the Mac, the orchestrator listens on loopback only (`127.0.0.1:8000` today). The sidecar accepts iroh connections, terminates QUIC, and proxies the bytes to and from that loopback HTTP listener.
+- On the client, the sidecar exposes a loopback HTTP listener that forwards to the Mac's orchestrator over the iroh link. A stock OpenAI SDK therefore uses a base URL like `http://127.0.0.1:<local-sidecar-port>/v1`.
+- The iroh connection is dialed by the Mac's public key, with a self-hostable relay used only as fallback for hole-punching. No bearer token is required or checked.
+- The sidecar pair negotiates a fixed ALPN, `sotto/http/1`, so SOTTO traffic is distinguishable from other iroh protocols on the same node.
+
+### 3.1 Authentication is the peer identity
+
+App-layer auth is the iroh peer public key. The Mac holds an allowlist of authorized peer public keys. A connection from a key not on the allowlist is refused at the iroh layer before any HTTP byte is read, so the HTTP layer never sees unauthorized requests and needs no bearer token, API key, or session cookie.
+
+Consequences for the HTTP contract:
+
+- The server MUST NOT require an `Authorization` header and MUST NOT return `401`/`403` for a missing or malformed one.
+- Because some SDKs (including the OpenAI Python SDK) refuse to construct a client without an API key, clients SHOULD send a fixed placeholder such as `Authorization: Bearer sotto-local`. The server MUST ignore the value entirely.
+- Authorization failures are connection-level (iroh) events, not HTTP responses. An HTTP request that reaches the orchestrator is, by construction, from a trusted peer.
+
+## 4. Endpoint summary
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/health` | Liveness and version probe. Returns `{"status": "ok", "version": "<semver>"}`. |
+| `POST` | `/v1/chat/completions` | Chat completion. Non-streamed (`stream` omitted or `false`) or streamed (`stream: true`). |
+
+All request and response bodies are UTF-8 JSON unless the response is an SSE stream (section 8). The base path is `/v1` to mirror OpenAI.
+
+## 5. Request: `POST /v1/chat/completions`
+
+### 5.1 Body fields
+
+| Field | Type | Required | Default | Notes |
+| --- | --- | --- | --- | --- |
+| `model` | string | yes | none | Model-tier alias or backend tag. See section 6. |
+| `messages` | array of message objects | yes | none | Non-empty. See 5.2. |
+| `stream` | boolean | no | `false` | `true` selects the SSE response (section 8). |
+| `stream_options` | object | no | null | `{"include_usage": boolean}`. See 8.5. |
+| `temperature` | number | no | backend default | `0.0`–`2.0`. Forwarded to the backend; out-of-range values are clamped, not rejected. |
+| `top_p` | number | no | backend default | `0.0`–`1.0`. Forwarded to the backend. |
+| `max_tokens` | integer | no | backend default | Upper bound on generated tokens. |
+| `stop` | string or array of strings | no | null | Up to 4 stop sequences. |
+| `project_id` | string | no | null | SOTTO extension. See section 7. |
+| `chat_id` | string | no | null | SOTTO extension. See section 7. |
+
+The server MUST accept and silently ignore unknown body fields it does not implement (for example `presence_penalty`, `frequency_penalty`, `seed`, `tools`, `n`, `user`). This keeps stock SDK clients working as the backend grows. The server MUST NOT reject a request solely because it carries an unrecognized OpenAI field. `n > 1` is not supported; if sent, the server treats it as `1` and returns a single choice.
+
+### 5.2 Message object
+
+```json
+{ "role": "system" | "user" | "assistant", "content": "string" }
+```
+
+`content` is a plain string in this version. (The OpenAI array-of-parts content form is not yet supported; if sent, the server MAY reject with `invalid_request_error` or concatenate text parts. The chosen behavior is recorded here once implemented; until then, send string content.) `role` is one of `system`, `user`, `assistant`. The conversation is provided in chronological order, oldest first.
+
+## 6. Model-tier selection (26B / 31B / E4B)
+
+The model tier is requested through the standard OpenAI `model` field. This is the canonical mechanism because it is the one stock SDK clients already use and it round-trips into the response `model` field for free.
+
+SOTTO exposes stable tier aliases that decouple clients from backend tags. Clients SHOULD use aliases; backend tags MAY be sent but are not guaranteed stable.
+
+| Alias | Tier | Backing model (design intent) | Role |
+| --- | --- | --- | --- |
+| `sotto-fast` | 26B | Gemma 4 26B MoE (3.8B active) | Conversational default. Fast tokens for real-time dialogue and voice turns. |
+| `sotto-quality` | 31B | Gemma 4 31B Dense | Harder reasoning and tool planning, at a bit more latency. |
+| `sotto-local` | E4B | Gemma 4 E4B on-device | Offline safety net. Phone-served only; native audio in. |
+| `sotto-auto` | routed | server chooses 26B or 31B | Orchestrator routes by request complexity. |
+
+Resolution rules:
+
+- The server maintains the alias-to-backend-tag mapping. The response `model` field MUST echo the resolved alias the client requested (for example `sotto-fast`), not the raw backend tag, so clients see a stable identifier. The raw backend tag MAY additionally be surfaced in `system_fingerprint`.
+- `sotto-auto` lets the orchestrator pick between `sotto-fast` and `sotto-quality`. When `sotto-auto` is used, the response `model` MUST report the tier actually used (`sotto-fast` or `sotto-quality`), so the choice is observable.
+- `sotto-local` is normally served by the phone's on-device runtime when the iroh link is down. If a `sotto-local` request reaches the Mac orchestrator, the server MAY satisfy it from any available tier and MUST report the tier actually used.
+- An unknown `model` value that matches no alias and no known backend tag MUST return `404` with an `error.code` of `model_not_found` (section 9).
+
+> Acquisition note: the concrete Gemma 4 tier tags and the Parakeet tag are not yet verified as real, pullable artifacts. Treat the backend-tag side of the alias map as a human-owned task. Implementations MUST read the map from configuration (not hardcode tags) so that verification and substitution happen without code changes.
+
+## 7. Carrying `project_id` and `chat_id`
+
+A SOTTO conversation is persisted in the `ChatStore` under a project and a chat. The request must convey which project and chat it belongs to, without breaking stock OpenAI SDK clients that know nothing about these concepts.
+
+Two channels are supported. HTTP headers are canonical.
+
+### 7.1 Canonical channel: HTTP headers
+
+| Header | Meaning |
+| --- | --- |
+| `X-Sotto-Project-Id` | The owning project id. |
+| `X-Sotto-Chat-Id` | The target chat id. |
+
+Headers are canonical because they keep the OpenAI request body pristine (any schema-validating proxy or SDK passes them through untouched), and because the stock OpenAI SDK exposes them directly via `extra_headers`:
+
+```python
+client.chat.completions.create(
+    model="sotto-fast",
+    messages=[...],
+    extra_headers={"X-Sotto-Project-Id": "proj_123", "X-Sotto-Chat-Id": "chat_456"},
+)
+```
+
+### 7.2 Fallback channel: body extension fields
+
+For clients or environments where custom headers are inconvenient, the same values MAY be sent as top-level body fields `project_id` and `chat_id`, reachable from the stock SDK via `extra_body`:
+
+```python
+client.chat.completions.create(
+    model="sotto-fast",
+    messages=[...],
+    extra_body={"project_id": "proj_123", "chat_id": "chat_456"},
+)
+```
+
+### 7.3 Resolution and conflict rules
+
+1. If a header is present, it takes precedence over the corresponding body field.
+2. If both a header and a body field are present and they disagree, the server MUST reject with `400 invalid_request_error`, `code` `id_conflict`, naming the field. Silent precedence on a mismatch hides client bugs.
+3. If neither is present:
+   - `project_id` defaults to the server's configured default project (so a stock client with no SOTTO awareness still works).
+   - `chat_id` absent means "start a new chat." The server creates a chat via `ChatStore.create_chat(project_id)` and MUST return the new id to the client.
+4. A `project_id` that does not exist MUST return `404 not_found`, `code` `project_not_found`. A `chat_id` that does not exist under the resolved project MUST return `404 not_found`, `code` `chat_not_found`.
+
+### 7.4 Echoing ids back to the client
+
+So the client can persist the binding (especially when the server created a new chat), the server MUST echo the resolved ids:
+
+- Response headers `X-Sotto-Project-Id` and `X-Sotto-Chat-Id` on both the non-streamed JSON response and the streamed SSE response (headers are sent before the first SSE event).
+- For non-streamed responses, the same ids are ALSO present in the body as top-level `project_id` and `chat_id` fields, for clients that cannot read response headers.
+
+Stock OpenAI SDK clients ignore the extra response headers and the extra body fields, so this is backward compatible.
+
+## 8. Streaming versus non-streaming
+
+The single field `stream` selects the response form. Everything else about the request is identical.
+
+### 8.1 Non-streamed response (`stream` omitted or `false`)
+
+`200 OK`, `Content-Type: application/json`. Body shape (extends `ChatCompletionResponse` in `schemas.py`):
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | string | `chatcmpl-<hex>`. Stable for this completion. |
+| `object` | string | Always `"chat.completion"`. |
+| `created` | integer | Unix seconds at creation. |
+| `model` | string | Resolved alias actually used (section 6). |
+| `choices` | array | Exactly one element. See below. |
+| `usage` | object | Always present. `{prompt_tokens, completion_tokens, total_tokens}`. |
+| `system_fingerprint` | string or null | Optional. MAY carry the raw backend tag. |
+| `project_id` | string | SOTTO extension. Resolved project id. |
+| `chat_id` | string | SOTTO extension. Resolved chat id. |
+
+Each choice:
+
+```json
+{
+  "index": 0,
+  "message": { "role": "assistant", "content": "..." },
+  "finish_reason": "stop"
+}
+```
+
+`finish_reason` values: `stop` (natural end or stop sequence hit), `length` (hit `max_tokens` or context limit), `tool_calls` (model requested a tool; tool payload shape is out of scope here and will be specified with the tool contract). `content_filter` is not used by SOTTO.
+
+### 8.2 Streamed response (`stream: true`): exact SSE shape
+
+`200 OK` with these response headers:
+
+```
+Content-Type: text/event-stream; charset=utf-8
+Cache-Control: no-cache
+Connection: keep-alive
+X-Accel-Buffering: no
+X-Sotto-Project-Id: <resolved>
+X-Sotto-Chat-Id: <resolved>
+```
+
+The body is a Server-Sent Events stream. Each SSE event is a single `data:` line whose value is a compact JSON object of type `chat.completion.chunk`, terminated by a blank line (`\n\n`). No `event:` or `id:` SSE fields are used. The stream ends with a literal sentinel event `data: [DONE]` followed by a blank line. `[DONE]` is the raw six-character string, not JSON.
+
+The chunk object:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | string | Same `chatcmpl-<hex>` for every chunk in this response. |
+| `object` | string | Always `"chat.completion.chunk"`. |
+| `created` | integer | Same value for every chunk in this response. |
+| `model` | string | Resolved alias. Same for every chunk. |
+| `choices` | array | One element while generating; empty array on the optional usage-only final chunk. |
+| `usage` | object or null | `null` (or absent) on all chunks except the optional usage-only chunk (8.5). |
+| `system_fingerprint` | string or null | Optional; if present, identical on every chunk. |
+
+Each `choices[0]` element is a delta:
+
+```json
+{ "index": 0, "delta": { ... }, "finish_reason": null }
+```
+
+### 8.3 Required chunk sequence
+
+A conforming stream MUST emit chunks in exactly this order:
+
+1. Role-first chunk. The very first chunk's delta announces the role and carries no content: `"delta": {"role": "assistant"}` (it MAY also carry `"content": ""`). `finish_reason` is `null`.
+2. Content chunks. Zero or more chunks, each `"delta": {"content": "<fragment>"}`, `finish_reason` `null`. Concatenating every `content` fragment in order yields the full assistant message. Fragment boundaries are not semantically meaningful; clients MUST NOT assume one fragment equals one token or one word. The server SHOULD flush on sentence boundaries so the phone can begin TTS on the first sentence.
+3. Terminal chunk. Exactly one chunk with an empty delta `"delta": {}` and a non-null `finish_reason` (`stop`, `length`, or `tool_calls`). This chunk carries no content.
+4. Optional usage-only chunk. Present only if requested (8.5). `"choices": []` and a populated `usage` object.
+5. Sentinel. `data: [DONE]\n\n`.
+
+The server SHOULD send chunks as they are produced and MUST NOT buffer the whole completion before emitting the first chunk; first-token latency is a product requirement (voice turns start speaking on the first sentence).
+
+### 8.4 Heartbeats
+
+To keep the iroh stream and any intermediary from idling out during model think time, the server MAY emit SSE comment lines (a line beginning with `:`) as heartbeats, for example `: ping\n\n`. Clients MUST ignore any line that is an SSE comment and any `data:` payload that is not valid chunk JSON and is not `[DONE]`.
+
+### 8.5 Usage accounting in streams
+
+Matching OpenAI semantics exactly:
+
+- If the request omits `stream_options` or sets `stream_options.include_usage` to `false`, the stream MUST NOT include a usage-only chunk, and `usage` on every content chunk is `null` or absent.
+- If `stream_options.include_usage` is `true`, the server MUST, after the terminal chunk and before `[DONE]`, emit exactly one additional chunk with `"choices": []` and a fully populated `usage` object. All earlier chunks still carry `usage: null`.
+
+Clients that want token counts from a stream MUST set `{"stream_options": {"include_usage": true}}`. The SOTTO phone client SHOULD set it.
+
+### 8.6 finish_reason placement
+
+`finish_reason` is `null` on the role-first chunk and on every content chunk. It is non-null only on the terminal chunk. The usage-only chunk has no choices and therefore no `finish_reason`. There is never more than one non-null `finish_reason` per response.
+
+## 9. Error envelope
+
+All errors (streamed or not) use the OpenAI error envelope. This replaces FastAPI's default `{"detail": ...}`.
+
+```json
+{
+  "error": {
+    "message": "human readable explanation",
+    "type": "invalid_request_error",
+    "param": "messages",
+    "code": "messages_empty"
+  }
+}
+```
+
+- `message` (string, required): human-readable.
+- `type` (string, required): one of `invalid_request_error`, `not_found`, `rate_limit_error`, `server_error`, `upstream_error`.
+- `param` (string or null): the offending field when applicable.
+- `code` (string or null): a stable machine code.
+
+### 9.1 Status, type, and code matrix
+
+| HTTP | `type` | Example `code` | Cause |
+| --- | --- | --- | --- |
+| 400 | `invalid_request_error` | `messages_empty` | `messages` missing or empty. |
+| 400 | `invalid_request_error` | `id_conflict` | Header and body id disagree (7.3). |
+| 400 | `invalid_request_error` | `invalid_stream_options` | Malformed `stream_options`. |
+| 404 | `not_found` | `model_not_found` | `model` matches no alias or tag (section 6). |
+| 404 | `not_found` | `project_not_found` | Unknown `project_id`. |
+| 404 | `not_found` | `chat_not_found` | Unknown `chat_id` under the project. |
+| 422 | `invalid_request_error` | `schema_validation` | Body fails schema validation. |
+| 429 | `rate_limit_error` | `backend_busy` | Backend at capacity. |
+| 500 | `server_error` | `internal_error` | Unexpected server fault. |
+| 502 | `upstream_error` | `model_backend_unavailable` | LLM backend (Ollama or MLX) unreachable or errored. |
+
+> Note: FastAPI request-body validation defaults to `422` with its own shape. To honor this contract, the orchestrator MUST install an exception handler that re-wraps `RequestValidationError` and `HTTPException` into the envelope above. The chosen status for body-schema failures is `422` with `type` `invalid_request_error` and `code` `schema_validation`; the explicit empty-messages guard returns `400` `messages_empty`.
+
+### 9.2 Errors during a stream
+
+Once `200` and the SSE headers are sent, the HTTP status can no longer change. If generation fails mid-stream, the server MUST emit one final SSE event whose `data:` payload is the error envelope wrapped under an `error` key, then close the stream WITHOUT sending `[DONE]`:
+
+```
+data: {"error": {"message": "model backend disconnected", "type": "upstream_error", "param": null, "code": "model_backend_unavailable"}}
+
+```
+
+Clients MUST treat a stream that ends without `[DONE]` as failed, and MUST treat any `data:` event containing a top-level `error` key as terminal. Absence of `[DONE]` is the definitive incomplete signal.
+
+## 10. Versioning and compatibility rules
+
+- Additive only within a version: new optional request fields and new optional response fields may appear at any time. Clients MUST ignore unknown response fields. The server MUST ignore unknown request fields.
+- The five-step stream sequence (section 8.3), the `[DONE]` sentinel, the `chat.completion` / `chat.completion.chunk` object discriminators, and the error envelope (section 9) are stable guarantees. A breaking change to any of them requires a new base path (`/v2`).
+- The model alias set (section 6) may gain aliases. Removing or repointing an alias is a backward-incompatible change for clients pinned to it and must be announced.
+
+## 11. Worked transcripts
+
+### 11.1 Non-streamed request
+
+```http
+POST /v1/chat/completions HTTP/1.1
+Host: 127.0.0.1:8000
+Content-Type: application/json
+Authorization: Bearer sotto-local
+X-Sotto-Project-Id: proj_home
+X-Sotto-Chat-Id: chat_456
+
+{
+  "model": "sotto-fast",
+  "messages": [
+    {"role": "system", "content": "You are SOTTO. Reply in plain speech."},
+    {"role": "user", "content": "What time is sunset today?"}
+  ]
+}
+```
+
+### 11.2 Non-streamed response
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+X-Sotto-Project-Id: proj_home
+X-Sotto-Chat-Id: chat_456
+
+{
+  "id": "chatcmpl-9f1c0b2a7d6e4f0a",
+  "object": "chat.completion",
+  "created": 1751049600,
+  "model": "sotto-fast",
+  "system_fingerprint": "gemma4-26b-moe-q4",
+  "project_id": "proj_home",
+  "chat_id": "chat_456",
+  "choices": [
+    {
+      "index": 0,
+      "message": {"role": "assistant", "content": "Sunset is at 8:24 PM today."},
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {"prompt_tokens": 24, "completion_tokens": 9, "total_tokens": 33}
+}
+```
+
+### 11.3 Streamed request (with usage)
+
+```http
+POST /v1/chat/completions HTTP/1.1
+Host: 127.0.0.1:8000
+Content-Type: application/json
+Authorization: Bearer sotto-local
+X-Sotto-Project-Id: proj_home
+
+{
+  "model": "sotto-fast",
+  "messages": [{"role": "user", "content": "Say hello in three words."}],
+  "stream": true,
+  "stream_options": {"include_usage": true}
+}
+```
+
+Note: no `X-Sotto-Chat-Id` was sent, so the server creates a new chat and returns its id in the response headers.
+
+### 11.4 Streamed response transcript
+
+Response headers:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: text/event-stream; charset=utf-8
+Cache-Control: no-cache
+X-Accel-Buffering: no
+X-Sotto-Project-Id: proj_home
+X-Sotto-Chat-Id: chat_789
+```
+
+Event stream (blank line after each event omitted here only for readability; on the wire every event ends with `\n\n`):
+
+```
+data: {"id":"chatcmpl-aa01","object":"chat.completion.chunk","created":1751049601,"model":"sotto-fast","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-aa01","object":"chat.completion.chunk","created":1751049601,"model":"sotto-fast","choices":[{"index":0,"delta":{"content":"Hello"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-aa01","object":"chat.completion.chunk","created":1751049601,"model":"sotto-fast","choices":[{"index":0,"delta":{"content":" there"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-aa01","object":"chat.completion.chunk","created":1751049601,"model":"sotto-fast","choices":[{"index":0,"delta":{"content":" friend"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-aa01","object":"chat.completion.chunk","created":1751049601,"model":"sotto-fast","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}
+
+data: {"id":"chatcmpl-aa01","object":"chat.completion.chunk","created":1751049601,"model":"sotto-fast","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}}
+
+data: [DONE]
+
+```
+
+Concatenating the content deltas yields `Hello there friend`.
+
+### 11.5 Error: empty messages
+
+```http
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+
+{
+  "error": {
+    "message": "messages must not be empty",
+    "type": "invalid_request_error",
+    "param": "messages",
+    "code": "messages_empty"
+  }
+}
+```
+
+### 11.6 Error mid-stream
+
+```
+data: {"id":"chatcmpl-bb02","object":"chat.completion.chunk","created":1751049602,"model":"sotto-quality","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-bb02","object":"chat.completion.chunk","created":1751049602,"model":"sotto-quality","choices":[{"index":0,"delta":{"content":"Let me check"},"finish_reason":null}],"usage":null}
+
+data: {"error":{"message":"model backend disconnected","type":"upstream_error","param":null,"code":"model_backend_unavailable"}}
+
+```
+
+The stream ends here with no `[DONE]`, so the client treats the turn as failed.
+
+## 12. Conformance checklist
+
+A server implementation conforms when:
+
+- [ ] `GET /health` returns `{"status":"ok","version":"<semver>"}`.
+- [ ] Non-streamed responses match section 8.1, including `project_id`, `chat_id`, and `usage`, with `object` `chat.completion`.
+- [ ] Streamed responses follow the exact five-step sequence in 8.3 with `object` `chat.completion.chunk`, terminating in `data: [DONE]`.
+- [ ] The role-first chunk carries `delta.role` and no content; content chunks carry only `delta.content`; the terminal chunk carries `delta: {}` and the only non-null `finish_reason`.
+- [ ] `stream_options.include_usage` is honored exactly per 8.5 (usage-only chunk present iff true).
+- [ ] `model` aliases resolve per section 6 and the response echoes the resolved alias.
+- [ ] `X-Sotto-Project-Id` / `X-Sotto-Chat-Id` headers are canonical, body fields are accepted as fallback, conflicts return `id_conflict`, and resolved ids are echoed in response headers (and body for non-streamed).
+- [ ] A missing `chat_id` creates a chat via `ChatStore` and returns its id.
+- [ ] All errors use the envelope in section 9, including the mid-stream error event with no trailing `[DONE]`.
+- [ ] Unknown OpenAI request fields are ignored, not rejected.
+- [ ] No `Authorization` value is required or validated.
+
+A client implementation conforms when:
+
+- [ ] It points the OpenAI SDK (or equivalent) at the local sidecar base URL with a placeholder API key.
+- [ ] It sends project and chat routing via the canonical headers.
+- [ ] It reconstructs the assistant message by concatenating `delta.content` in order, ignoring fragment boundaries.
+- [ ] It treats a stream lacking `[DONE]`, or any event with a top-level `error` key, as a failed turn.
+- [ ] It ignores SSE comment lines, unknown response fields, and unknown response headers.
+- [ ] It persists the echoed `chat_id` when it did not supply one.
+

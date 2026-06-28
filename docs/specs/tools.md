@@ -1,0 +1,736 @@
+# SOTTO Tool-Calling and Permission Contract
+
+> Status: living contract. This document is the authoritative wire and data
+> contract for tool calling and the permission model. It will change as the
+> system evolves. When code and this document disagree, fix one of them in the
+> same pull request. Two independent agents implementing the Mac side and the
+> phone side from this document should produce compatible code.
+
+## 0. Scope and reading order
+
+This spec covers six things:
+
+1. The canonical tool JSON schema (OpenAI function-calling shape, plus the SOTTO
+   descriptor it is derived from).
+2. The two-tier exposure format (enabled tools as callable function schemas vs
+   disabled tools injected as visible-only name and one-line description).
+3. The per-use confirmation request and response wire protocol between the Mac
+   and the phone for high-risk tools.
+4. The enablement authority and precedence (phone DataStore vs Mac canonical
+   store), with a single source of truth and the justification for it.
+5. The risk-tier enum and its default confirmation policy.
+6. The v1 toolset list.
+
+It references the design at `docs/index.html`, section 12 (Tools and the
+permission model, FIG 6) and section 13 (Chats, projects and memory, FIG 7).
+The OpenAI function-calling and streaming shapes used here were confirmed
+against the current OpenAI chat completions specification (see Appendix C).
+
+### Architecture context (do not contradict)
+
+These are locked decisions from the design. Implementations honor them:
+
+- **Transport** is **iroh**: peer-to-peer QUIC, dialed by public key, with a
+  self-hostable relay as fallback. Not Tailscale, not Mullvad, not a system VPN.
+- **iroh binding** is a small **Rust sidecar daemon** exposing a local socket.
+  The Python orchestrator, the Kotlin app, and the Swift Mac app all talk to
+  their local sidecar. There is one Rust implementation, not per-language FFI.
+  All tool and confirmation messages in this document travel over the sidecar,
+  not over a separate HTTP port.
+- **Auth** is an **iroh peer public-key allowlist on the Mac**. There are no
+  bearer tokens. App-layer authorization is the verified peer identity attached
+  to every inbound frame. Tool dispatch, confirmation, and policy writes are
+  authorized by peer NodeId, not by a token.
+- **Store**: SQLite is the default and native store behind the existing
+  `ChatStore` interface (`server/orchestrator/src/orchestrator/store.py`).
+  Postgres is the container variant. Migrations use Alembic. The tool policy
+  tables defined here live behind the same store contract and must pass the same
+  shared contract test for both the SQLite and Postgres implementations.
+- **Model tags** (Gemma 4 tiers, Parakeet) are not yet verified as real
+  pullable tags. Treat model acquisition and verification as a human task. This
+  contract does not depend on a specific tag.
+
+### Role split
+
+| Component | Language | Responsibility in this contract |
+| --- | --- | --- |
+| Orchestrator | Python (`server/orchestrator`) | Owns the canonical tool registry, the canonical enablement policy, prompt composition (two-tier exposure), the agent loop, and dispatch of tool calls. Executes Mac-side tools itself. |
+| Mac sidecar | Rust | Bridges the orchestrator's local socket to iroh. Tags inbound frames with the verified peer NodeId. |
+| Phone sidecar | Rust | Bridges the Kotlin app's local socket to iroh. Same binary as the Mac sidecar. |
+| SOTTO app | Kotlin + Compose | Owns the tool executor for phone-side tools, the confirmation UI, OS permission and Shizuku grants, the settings UI, and the DataStore cache of policy. |
+
+The orchestrator runs the model and emits tool calls. Phone-side tools execute
+on the phone and round-trip their result back. Mac-side tools (web search,
+knowledge or RAG) execute in the orchestrator and never leave the Mac.
+
+---
+
+## 1. Canonical tool schema
+
+### 1.1 The SOTTO tool descriptor (source of truth)
+
+Every tool is defined once, in the orchestrator, as a **SOTTO tool descriptor**.
+The OpenAI function schema and the disabled-tool catalog entry are both derived
+from it. Two implementations must agree on this descriptor, so it is specified
+field by field.
+
+```json
+{
+  "name": "send_sms",
+  "display_name": "Send SMS",
+  "description": "Send a text message to a phone number or known contact.",
+  "risk": "high",
+  "executor": "phone",
+  "backed_by": "android.permission.SEND_SMS",
+  "capability": "sms",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "to": {
+        "type": "string",
+        "description": "Recipient phone number in E.164 form, or a contact name."
+      },
+      "body": {
+        "type": "string",
+        "description": "Message text. Plain text only."
+      }
+    },
+    "required": ["to", "body"],
+    "additionalProperties": false
+  }
+}
+```
+
+Field contract:
+
+| Field | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `name` | string | yes | Stable machine id. Snake_case, `^[a-z][a-z0-9_]{0,63}$`. This is the function name the model calls. Never reused for a different tool. |
+| `display_name` | string | yes | Human label for the app UI and the disabled-tool catalog. |
+| `description` | string | yes | One sentence, imperative, no markdown. Used verbatim both as the OpenAI `function.description` and as the disabled-tool blurb. Keep under 140 characters. |
+| `risk` | enum | yes | One of `low`, `medium`, `high`. See section 5. |
+| `executor` | enum | yes | `phone` or `mac`. Decides whether a call round-trips to the phone or runs in the orchestrator. |
+| `backed_by` | string | yes | The concrete OS permission, Shizuku capability, or `server` for Mac-side tools. Documentation and audit only. |
+| `capability` | string | yes for `executor: phone` | Stable capability key the phone reports as granted or not granted (section 4.3). `null` for Mac-side tools. |
+| `parameters` | JSON Schema (draft 2020-12 subset) | yes | The argument schema. Must be `type: object` with `additionalProperties: false`. Empty params are `{"type":"object","properties":{},"additionalProperties":false}`. |
+
+Descriptor JSON for v1 lives in the orchestrator and is the single registry.
+The phone does not define its own tool schemas. It receives the active set from
+the Mac (section 4) and only needs to know how to *execute* each `name` it
+supports.
+
+### 1.2 Derived OpenAI function schema (enabled tools)
+
+For each **enabled** tool, the orchestrator emits a standard OpenAI
+function-calling tool object into the `tools` array of the model request:
+
+```json
+{
+  "type": "function",
+  "function": {
+    "name": "send_sms",
+    "description": "Send a text message to a phone number or known contact.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "to":   { "type": "string", "description": "Recipient phone number in E.164 form, or a contact name." },
+        "body": { "type": "string", "description": "Message text. Plain text only." }
+      },
+      "required": ["to", "body"],
+      "additionalProperties": false
+    }
+  }
+}
+```
+
+This is the canonical recommended shape. It is exactly the OpenAI chat
+completions tool shape, so any OpenAI-compatible serving backend (Ollama, MLX
+with an OpenAI-compatible front, or a direct OpenAI client) accepts it
+unchanged. The orchestrator already exposes an OpenAI-compatible surface, so
+this keeps one schema across the model boundary and the client boundary.
+
+The model's reply, when it decides to act, is the standard assistant message
+with `tool_calls`:
+
+```json
+{
+  "role": "assistant",
+  "content": null,
+  "tool_calls": [
+    {
+      "id": "call_abc123",
+      "type": "function",
+      "function": { "name": "send_sms", "arguments": "{\"to\":\"+14155550123\",\"body\":\"running 10 late\"}" }
+    }
+  ]
+}
+```
+
+`arguments` is a JSON **string** that the orchestrator parses and validates
+against the descriptor `parameters` before dispatch. A call whose arguments fail
+schema validation is never dispatched. The orchestrator returns a tool message
+with an error result (section 3.6) so the model can correct itself.
+
+---
+
+## 2. Two-tier exposure
+
+The model is aware of every tool by name, but only enabled tools are callable.
+This is FIG 6 in the design.
+
+### 2.1 Tier one: enabled tools as callable function schemas
+
+Enabled tools are serialized into the request `tools` array as full OpenAI
+function schemas (section 1.2). "Enabled" is resolved per turn as:
+
+```
+callable(tool) = policy_enabled(tool, chat) AND capability_available(tool)
+```
+
+- `policy_enabled` comes from the canonical policy store with project and chat
+  precedence (section 4).
+- `capability_available` is true for all `executor: mac` tools, and for
+  `executor: phone` tools is true only when the phone has reported the matching
+  `capability` as granted in its most recent capability handshake (section 4.3).
+
+A tool that is policy-enabled but whose OS permission the phone has not granted
+is **not** callable. It appears in tier two instead, so the model can tell the
+user to finish granting it.
+
+### 2.2 Tier two: disabled tools as visible-only catalog
+
+Every tool that is not callable is injected into the system prompt as a
+visible-only catalog: `display_name` and the one-line `description` only. No
+parameters, no schema. The model can name it and point the user to the app, but
+cannot invoke it.
+
+Recommended catalog block, appended to the system prompt:
+
+```
+# Tools you can SEE but CANNOT use right now
+# The user must enable these in the SOTTO app (Tools screen). Do not attempt to call them.
+- Send SMS: Send a text message to a phone number or known contact.
+- Place a call: Start a phone call to a number or known contact.
+- Toggle a system setting: Change a device setting such as Wi-Fi or Bluetooth.
+```
+
+The format is intentionally a comment-style plain list, not JSON, so the model
+does not mistake it for a callable schema. When asked for a disabled capability,
+the model should respond in the spirit of the design example: "I do not have
+access to Send SMS right now. You can enable it in the SOTTO app's Tools
+screen." If the tool is policy-enabled but blocked only by a missing OS
+permission, the orchestrator may annotate the line with `(permission needed)`
+so the model phrases it as "you still need to grant the SMS permission."
+
+### 2.3 Ordering and determinism
+
+Both tiers are sorted by `name` ascending so prompt composition is
+deterministic and cache-friendly. The two-tier split partitions the full
+registry: every registered tool appears in exactly one tier on every turn.
+
+---
+
+## 3. Per-use confirmation wire protocol (Mac to phone)
+
+High-risk tool calls require explicit human approval on the phone before they
+execute. This section is the exact message contract. Both sides must implement
+it identically.
+
+### 3.1 Channel and framing
+
+Tool and confirmation messages travel over a dedicated **control** logical
+stream, multiplexed by the sidecar alongside the audio stream on the same iroh
+connection. Framing is **length-prefixed JSON**:
+
+```
+[4-byte big-endian uint32 length N][N bytes of UTF-8 JSON]
+```
+
+Length prefixing (not newline-delimited JSON) is required because tool
+arguments and results can contain newlines. One frame is exactly one message
+object. Maximum frame length is 1 MiB; a larger payload is an error.
+
+Every inbound frame the orchestrator receives carries the verified iroh peer
+NodeId, supplied by the Mac sidecar out of band (not inside the JSON). The
+orchestrator rejects any frame whose NodeId is not on the Mac's allowlist. There
+is no token field in the messages; peer identity is the authorization.
+
+### 3.2 Message envelope
+
+Every control message shares this envelope:
+
+```json
+{
+  "type": "tool.invoke",
+  "v": 1,
+  "id": "msg_01HZ...",
+  "turn_id": "turn_01HZ...",
+  "ts": 1751130000.123
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `type` | string | Message type (table below). |
+| `v` | int | Protocol version. Currently `1`. |
+| `id` | string | Unique message id (ULID recommended). |
+| `turn_id` | string | The agent turn this message belongs to. Lets either side cancel a whole turn on barge-in. |
+| `ts` | number | Unix seconds, float. |
+
+Control message types:
+
+| `type` | Direction | Purpose |
+| --- | --- | --- |
+| `tool.invoke` | Mac to phone | Dispatch a phone-side tool call. |
+| `tool.confirm_request` | phone to Mac | Phone is showing a confirmation card and is waiting on the human. |
+| `tool.confirm_decision` | phone to Mac | The human approved or denied. Informational; the result still follows. |
+| `tool.result` | phone to Mac | Terminal result for one `invocation_id`. |
+| `turn.cancel` | either | Abandon a turn (barge-in, timeout, user cancel). |
+
+### 3.3 `tool.invoke` (Mac to phone)
+
+The orchestrator forwards the model's tool call. It computes
+`requires_confirmation` from the canonical risk tier and the chat policy
+(section 5) so the phone does not need to recompute policy, only honor it. The
+phone must still refuse to execute anything not currently policy-enabled, as a
+defense-in-depth check.
+
+```json
+{
+  "type": "tool.invoke",
+  "v": 1,
+  "id": "msg_01HZA",
+  "turn_id": "turn_01HZ",
+  "ts": 1751130000.123,
+  "invocation_id": "call_abc123",
+  "tool": "send_sms",
+  "arguments": { "to": "+14155550123", "body": "running 10 late" },
+  "risk": "high",
+  "requires_confirmation": true,
+  "summary": "Send SMS to +1 415 555 0123: \"running 10 late\""
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `invocation_id` | string | Equals the model `tool_calls[].id`. Correlates the eventual `tool.result`. |
+| `tool` | string | Tool `name`. |
+| `arguments` | object | Already parsed and schema-validated by the orchestrator. The phone may assume it is valid against the descriptor. |
+| `risk` | enum | The canonical risk tier. |
+| `requires_confirmation` | bool | If true, the phone must obtain human approval before executing. |
+| `summary` | string | Human-readable one-line summary for the confirmation card. Plain text, no markdown. |
+
+### 3.4 `tool.confirm_request` (phone to Mac)
+
+When `requires_confirmation` is true, the phone presents a confirmation card and
+emits this so the Mac knows the turn is paused on a human, can narrate ("I need
+your OK to send that text"), and will not treat the silence as a tool timeout.
+
+```json
+{
+  "type": "tool.confirm_request",
+  "v": 1,
+  "id": "msg_01HZB",
+  "turn_id": "turn_01HZ",
+  "ts": 1751130000.456,
+  "invocation_id": "call_abc123",
+  "prompt": "Send this text to +1 415 555 0123?"
+}
+```
+
+### 3.5 `tool.confirm_decision` (phone to Mac)
+
+Sent when the human decides. Informational and auditable. The binding result is
+the following `tool.result`.
+
+```json
+{
+  "type": "tool.confirm_decision",
+  "v": 1,
+  "id": "msg_01HZC",
+  "turn_id": "turn_01HZ",
+  "ts": 1751130004.001,
+  "invocation_id": "call_abc123",
+  "decision": "approved"
+}
+```
+
+`decision` is `approved` or `denied`.
+
+### 3.6 `tool.result` (phone to Mac)
+
+Terminal message for an invocation. Exactly one is sent per `invocation_id`.
+
+```json
+{
+  "type": "tool.result",
+  "v": 1,
+  "id": "msg_01HZD",
+  "turn_id": "turn_01HZ",
+  "ts": 1751130004.222,
+  "invocation_id": "call_abc123",
+  "status": "ok",
+  "output": { "message_id": "sms_9931", "delivered": true },
+  "error": null
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `status` | enum | `ok`, `denied`, `error`, `unavailable`, `timeout`. |
+| `output` | object or null | Tool output on `ok`. Serialized into the tool message returned to the model. |
+| `error` | object or null | `{ "code": string, "message": string }` on a non-ok status. |
+
+Status meanings:
+
+- `ok`: executed successfully.
+- `denied`: the human declined a confirmation.
+- `unavailable`: the OS permission or Shizuku grant is missing, or the tool is
+  not policy-enabled on the phone. The orchestrator should drop the tool to
+  tier two for the rest of the turn.
+- `error`: execution failed (the `error` object explains).
+- `timeout`: the phone gave up waiting (see 3.8).
+
+The orchestrator converts any `tool.result` into an OpenAI `tool` role message
+for the next model step:
+
+```json
+{ "role": "tool", "tool_call_id": "call_abc123", "content": "{\"message_id\":\"sms_9931\",\"delivered\":true}" }
+```
+
+For non-ok statuses the `content` is a compact JSON object such as
+`{"status":"denied","message":"User declined to send the SMS."}` so the model
+can recover gracefully.
+
+### 3.7 `turn.cancel` (either direction)
+
+Barge-in, user cancel, or orchestrator abort. The receiver abandons all
+in-flight invocations for `turn_id`. After a cancel, a late `tool.result` for
+that turn is ignored.
+
+```json
+{ "type": "turn.cancel", "v": 1, "id": "msg_01HZE", "turn_id": "turn_01HZ", "ts": 1751130005.0, "reason": "barge_in" }
+```
+
+`reason` is one of `barge_in`, `user_cancel`, `timeout`, `error`.
+
+### 3.8 Timeouts
+
+- A non-confirming tool: the orchestrator waits up to **30 s** for `tool.result`,
+  then treats the invocation as `timeout` and sends `turn.cancel` for that
+  invocation's turn if no other work is pending.
+- A confirming tool: once `tool.confirm_request` is received, the human-wait
+  clock is **120 s**. If the human does not decide, the phone emits a
+  `tool.result` with `status: timeout` and dismisses the card.
+
+### 3.9 Example transcript (high-risk, approved)
+
+```
+Mac  -> phone : tool.invoke        { invocation_id: call_abc123, tool: send_sms, requires_confirmation: true }
+phone-> Mac   : tool.confirm_request { invocation_id: call_abc123, prompt: "Send this text to +1 415 555 0123?" }
+(Mac narrates via TTS: "I need your OK to send that text.")
+(user taps Approve)
+phone-> Mac   : tool.confirm_decision { invocation_id: call_abc123, decision: approved }
+phone-> Mac   : tool.result          { invocation_id: call_abc123, status: ok, output: { delivered: true } }
+(Mac feeds tool result to model; model produces final spoken reply)
+```
+
+### 3.10 Example transcript (high-risk, denied)
+
+```
+Mac  -> phone : tool.invoke           { invocation_id: call_def456, tool: place_call, requires_confirmation: true }
+phone-> Mac   : tool.confirm_request  { invocation_id: call_def456, prompt: "Call Mom now?" }
+(user taps Deny)
+phone-> Mac   : tool.confirm_decision { invocation_id: call_def456, decision: denied }
+phone-> Mac   : tool.result           { invocation_id: call_def456, status: denied, error: { code: "user_denied", message: "User declined to place the call." } }
+(model: "Okay, I will not place the call.")
+```
+
+---
+
+## 4. Enablement authority and precedence
+
+### 4.1 Recommendation: the Mac canonical store is the single source of truth
+
+There are two candidate authorities: the phone DataStore (where the design notes
+tool toggles live, section 11 of `docs/index.html`) and the Mac canonical store
+(which the design names as the source of truth for chats, projects, and tool
+overrides, section 13, FIG 7). **The canonical enablement policy lives in the
+Mac store. The phone DataStore is a write-through cache, not an authority.**
+
+Justification:
+
+1. **The orchestrator decides callability at prompt-compose time.** The two-tier
+   split (section 2) happens on the Mac, before the model runs. If the phone were
+   the authority, every turn would need a round-trip to read policy before
+   composing the prompt, adding latency to the hot path the design budgets
+   tightly (section 05). With the Mac as authority, composition is local.
+2. **Policy is per project and per chat**, and projects, chats, and their
+   `tool_overrides` already live canonically on the Mac (FIG 7). Splitting the
+   authority would mean two systems own overlapping rows, which is exactly the
+   last-write-wins reconciliation pain the design already accepts for
+   conversations. Keeping policy with the rows it scopes avoids a second sync
+   domain.
+3. **Audit and safety.** The Mac is the trust anchor (it holds the iroh
+   allowlist). A capability contract you author should be enforced where it
+   cannot be bypassed by a compromised or buggy client. The phone still has a
+   hard local veto (it will not execute a tool it believes is disabled or
+   ungranted), so this is defense in depth, not blind trust.
+
+The phone DataStore keeps a mirror so the Tools screen renders offline and edits
+feel instant. Edits are optimistic locally and written through to the Mac.
+
+### 4.2 Precedence within the canonical store
+
+Enablement is resolved per chat by layering scopes, narrowest wins:
+
+```
+effective_enabled(tool, chat) =
+    chat_override(tool, chat)              # if set, wins
+    else project_override(tool, project)  # if chat belongs to a project and set
+    else global_default(tool)             # account-wide default
+    else false                            # off by default
+```
+
+- Everything is **off by default** (design section 12). A fresh install can talk
+  and answer, nothing more.
+- A project may enable a tool that the global default leaves off (the design's
+  "Work project allows calendar and SMS while a default chat allows neither").
+- A chat override beats its project. A `null` override means "inherit".
+
+Stored as a `tool_policy` table behind the `ChatStore`-style contract:
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `tool_name` | text | FK to the registry by `name`. |
+| `scope` | text | `global`, `project`, or `chat`. |
+| `scope_id` | text or null | Project id or chat id. Null for `global`. |
+| `enabled` | bool | The toggle. |
+| `confirm` | text or null | Per-scope confirmation override: `always`, `never`, or null to use the tier default (section 5). |
+| `updated_at` | real | Unix seconds, for last-write-wins. |
+
+Unique on `(tool_name, scope, scope_id)`. This table is part of the store and
+**must pass the shared `ChatStore` contract test for both the SQLite and the
+Postgres implementations**, with Alembic migrations for both. Sync of phone
+edits back to this table is last-write-wins on `updated_at`, matching the
+conversation sync model.
+
+### 4.3 Capability handshake (phone to Mac)
+
+Enablement (policy) and capability (the OS permission actually being granted)
+are separate. The phone reports its granted capabilities so the Mac can apply
+the `callable = policy_enabled AND capability_available` rule from section 2.1.
+
+On connect, and whenever a grant changes, the phone sends a `caps.report` on the
+control stream:
+
+```json
+{
+  "type": "caps.report",
+  "v": 1,
+  "id": "msg_01HZF",
+  "ts": 1751130000.0,
+  "granted": ["sms", "calendar_read", "alarms", "clipboard_write"],
+  "shizuku": true
+}
+```
+
+`granted` is the list of `capability` keys the phone currently holds at the OS
+level. `shizuku` indicates whether the Shizuku bridge is authorized (gates all
+Shizuku-backed tools). The Mac caches this per peer and recomputes the two-tier
+split on the next turn. A tool that is policy-enabled but not in `granted`
+falls to tier two with the `(permission needed)` annotation.
+
+---
+
+## 5. Risk-tier enum and confirmation policy
+
+```
+risk := "low" | "medium" | "high"
+```
+
+These map to the design's three risk dots (teal, amber, coral) on the Tools
+screen.
+
+| Tier | Meaning | Default confirmation | Examples |
+| --- | --- | --- | --- |
+| `low` | Read-only or trivially reversible; no privacy or money or messaging impact. | Never | timers, battery, web search, knowledge or RAG, clipboard read of own action |
+| `medium` | Reads private data or makes a reversible change with some sensitivity. | Never by default, user may set "ask every time" per scope | read notifications, calendar write, read clipboard |
+| `high` | Sends a message, places a call, spends, or changes device state via elevated access. Hard to undo or visible to others. | Always | send SMS, place call, Shizuku toggles, location |
+
+Confirmation resolution per call:
+
+```
+requires_confirmation(tool, chat) =
+    if confirm_override(tool, chat) == "always": true
+    if confirm_override(tool, chat) == "never":  false
+    else: tool.risk == "high"
+```
+
+`confirm_override` is resolved with the same chat-over-project-over-global
+precedence as enablement (section 4.2), from the `confirm` column. A scope may
+escalate (set a medium tool to `always`) but the orchestrator must not let an
+override **downgrade a high-risk tool below confirmation** unless the user has
+explicitly set `never` for that exact scope and tool. High risk defaults to
+"ask every time," matching the design.
+
+The orchestrator computes `requires_confirmation` and ships it in
+`tool.invoke`. The phone honors it and may additionally prompt if its own local
+policy is stricter, but must never execute a high-risk tool without a recorded
+approval.
+
+---
+
+## 6. The v1 toolset
+
+Derived from the design's tool table (section 12). All tools are off by default.
+`capability` is the key the phone reports in `caps.report`; for Mac-side tools it
+is null. Parameter schemas below are the v1 contract; full JSON Schemas live in
+the orchestrator registry.
+
+| name | display_name | risk | executor | backed_by | capability |
+| --- | --- | --- | --- | --- | --- |
+| `send_sms` | Send SMS | high | phone | `android.permission.SEND_SMS` | `sms` |
+| `read_notifications` | Read notifications | medium | phone | notification listener | `notifications` |
+| `place_call` | Place a call | high | phone | `android.permission.CALL_PHONE` | `phone_call` |
+| `set_timer` | Set a timer | low | phone | `AlarmManager` | `alarms` |
+| `set_alarm` | Set an alarm | low | phone | `AlarmManager` | `alarms` |
+| `calendar_read` | Read calendar | low | phone | `READ_CALENDAR` | `calendar_read` |
+| `calendar_write` | Write calendar | medium | phone | `WRITE_CALENDAR` | `calendar_write` |
+| `open_app` | Open an app | low | phone | Android intent | `intents` |
+| `start_navigation` | Start navigation | low | phone | Android intent | `intents` |
+| `share_content` | Share content | low | phone | Android intent | `intents` |
+| `read_clipboard` | Read clipboard | medium | phone | clipboard API | `clipboard_read` |
+| `write_clipboard` | Write clipboard | low | phone | clipboard API | `clipboard_write` |
+| `get_battery` | Battery status | low | phone | native API | `device_status` |
+| `media_control` | Control media playback | low | phone | media session | `media` |
+| `toggle_flashlight` | Toggle flashlight | low | phone | camera flash API | `flashlight` |
+| `toggle_setting` | Toggle a system setting | high | phone | Shizuku | `shizuku` |
+| `app_control` | Control an app (force stop, launch) | high | phone | Shizuku | `shizuku` |
+| `set_location_mode` | Change location mode | high | phone | Shizuku or `ACCESS_FINE_LOCATION` | `location` |
+| `web_search` | Search the web | low | mac | server | null |
+| `knowledge_search` | Search your documents | low | mac | server (RAG on the Mac) | null |
+
+### 6.1 Sample parameter schemas
+
+`set_timer` (low, no confirmation):
+
+```json
+{
+  "name": "set_timer",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "duration_seconds": { "type": "integer", "minimum": 1, "description": "Timer length in seconds." },
+      "label": { "type": "string", "description": "Optional label for the timer." }
+    },
+    "required": ["duration_seconds"],
+    "additionalProperties": false
+  }
+}
+```
+
+`web_search` (low, Mac-side):
+
+```json
+{
+  "name": "web_search",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "query": { "type": "string", "description": "The search query." },
+      "max_results": { "type": "integer", "minimum": 1, "maximum": 10, "default": 5 }
+    },
+    "required": ["query"],
+    "additionalProperties": false
+  }
+}
+```
+
+`place_call` (high, always confirm):
+
+```json
+{
+  "name": "place_call",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "to": { "type": "string", "description": "Phone number in E.164 form, or a contact name." }
+    },
+    "required": ["to"],
+    "additionalProperties": false
+  }
+}
+```
+
+### 6.2 Notes on the v1 set
+
+- Shizuku-backed tools (`toggle_setting`, `app_control`, and `set_location_mode`
+  when it uses Shizuku) are all `high` and gated behind both the policy toggle
+  and the `shizuku: true` flag in `caps.report`.
+- Mac-side tools (`web_search`, `knowledge_search`) never round-trip to the
+  phone. The orchestrator executes them inline, so there is no `tool.invoke` on
+  the control stream for them; their result goes straight back into the model
+  loop.
+- The design keeps UI-driving accessibility automation out of scope (GrapheneOS
+  guidance). No accessibility-service tool exists in v1.
+
+---
+
+## Appendix A. End-to-end turn (enabled high-risk tool)
+
+1. Orchestrator composes the prompt: enabled tools as OpenAI function schemas
+   (tier one), disabled tools as a visible-only catalog (tier two).
+2. Model returns an assistant message with `tool_calls` for `send_sms`.
+3. Orchestrator validates `arguments` against the descriptor, resolves
+   `requires_confirmation` (high tier, no override -> true), and sends
+   `tool.invoke` over the control stream.
+4. Phone shows a confirmation card and emits `tool.confirm_request`. Mac narrates
+   the prompt.
+5. User approves. Phone emits `tool.confirm_decision { approved }`, executes,
+   then emits `tool.result { status: ok }`.
+6. Orchestrator turns the result into a `tool` role message and runs the model
+   again. The model produces the final spoken reply, streamed to TTS.
+
+## Appendix B. Validation and error rules
+
+- Arguments that fail schema validation are never dispatched; the orchestrator
+  returns a synthetic tool message with `{"status":"error","message":"invalid
+  arguments: ..."}` so the model can retry.
+- A call to a tool that is not currently callable (policy-disabled or capability
+  missing) is never dispatched; the orchestrator returns
+  `{"status":"unavailable", ...}` and drops the tool to tier two for the rest of
+  the turn.
+- The phone independently refuses to execute a tool it believes is disabled or
+  ungranted, returning `tool.result { status: unavailable }`. The Mac authority
+  and the phone veto are both enforced (defense in depth).
+- Protocol version mismatch (`v` unknown to the receiver) results in a
+  `turn.cancel { reason: error }` and a logged warning.
+
+## Appendix C. Confirmed external facts
+
+- The OpenAI chat completions function-calling request shape
+  (`tools[].type = "function"`, `function.{name, description, parameters}`),
+  the assistant `tool_calls[].{id, type, function.{name, arguments}}` response
+  with `finish_reason: "tool_calls"`, and the streaming delta shape (per-chunk
+  `delta.tool_calls[].index` with `id`, `function.name`, and `type` only on the
+  first fragment, and `function.arguments` accumulated across fragments) were
+  confirmed against the current OpenAI chat completions specification and the
+  OpenAI streaming documentation in June 2026. SOTTO adopts this shape verbatim
+  at the model boundary, which keeps the orchestrator's existing
+  OpenAI-compatible surface (`server/orchestrator/src/orchestrator/schemas.py`,
+  `main.py`) consistent across the model side and the client side.
+
+## Appendix D. Delivery and checkpoints
+
+Per the project workflow: each issue PRs into its milestone or phase-N
+integration branch and is auto-merged on a green gate, with one final PR per
+milestone to `main`. The green gate for any change touching the policy store
+must include the shared `ChatStore`-style contract test passing against both the
+SQLite (default and native) and the Postgres (container) implementations, with
+Alembic migrations applied for both. The tool-call and confirmation protocol
+must ship with a fixture-based conformance test that exercises every message
+type and status in section 3, runnable by both the Python and Kotlin sides
+against the same recorded transcripts so the two implementations stay
+compatible.
+

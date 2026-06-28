@@ -1,0 +1,327 @@
+# SOTTO contract: configuration and secrets
+
+> Status: living contract. This document is the single source of truth for SOTTO configuration and secret handling. It changes as the system grows. When it disagrees with `docs/index.html`, the design page is the intent and this spec is corrected to match. When code disagrees with this spec, treat it as a bug in the code or a PR against this spec, never a silent divergence.
+
+## 1. Why this document exists
+
+SOTTO is built from independent pieces that must agree on a small set of names and shapes without ever reading each other's source:
+
+- the Python orchestrator (`server/orchestrator/`),
+- the Rust iroh sidecar daemon (one implementation, shared by all hosts),
+- the Kotlin app (`app/`),
+- the Swift mac-app supervisor (`mac-app/`),
+- the two Docker Compose stacks (`server/docker-compose.yml`, `deploy/compose.linux-nvidia.yml`).
+
+Two agents implementing opposite sides of any of these boundaries should be able to read only this file and produce code that connects on the first try. To that end, every configuration variable, every secret, every file path, and every default is named and pinned here.
+
+Scope: this spec covers configuration (the knobs) and secrets (the sensitive material). The wire protocol of the OpenAI-compatible HTTP surface (request and response bodies, SSE streaming) lives in the API contract spec; this document only fixes the variables that decide where that surface binds and which models it drives.
+
+## 2. Configuration model and precedence
+
+SOTTO server-side processes are configured by environment variables. A process resolves each value in this order, first hit wins:
+
+1. a real environment variable already set in the process (what Compose injects, what a launchd or systemd unit sets),
+2. a variable loaded from a `.env` file in the working directory, if present,
+3. the documented default in this spec.
+
+Rules that both sides of every boundary must honor:
+
+- The committed file is `.env.example`. It is the canonical template, it is tracked in git, and it contains no secrets, only placeholders and safe defaults.
+- The real file is `.env`. It is never committed. `.gitignore` already excludes `.env`, `.env.local`, and `.env.*.local`. Do not force-add them.
+- Every variable name uses the `SOTTO_` prefix except the two ecosystem-standard names the Compose files already use unprefixed: `OLLAMA_HOST` and `DATABASE_URL`. Do not rename those two; renaming breaks alignment with the existing compose files.
+- Defaults are chosen so that a native macOS run with no `.env` at all still boots in a safe local-only posture (loopback binds, SQLite store, sidecar over a local socket).
+
+The Kotlin app does not read `.env`. Its equivalent settings live in Android DataStore, set during first-run setup. Section 9 maps each relevant server variable to its app-side DataStore counterpart so the two sides stay coherent.
+
+## 3. The canonical `.env.example`
+
+This is the exact content of the committed `server/.env.example`. Copy it to `.env` and edit. Comments explain intent inline. Tags marked UNVERIFIED are human-acquisition tasks (see Section 6).
+
+```bash
+# ---------------------------------------------------------------------------
+# SOTTO server configuration. Copy to .env and edit. NEVER commit .env.
+# Every value here is a non-secret placeholder or a safe local default.
+# Secrets (the iroh identity key) live in files referenced by path, not here.
+# ---------------------------------------------------------------------------
+
+# --- Model engine (Ollama) -------------------------------------------------
+# Where the orchestrator reaches the LLM engine. OpenAI-compatible.
+#   macOS native / server compose: host-native Ollama over Metal.
+#   Linux + NVIDIA compose:        the in-container ollama service.
+OLLAMA_HOST=http://host.docker.internal:11434
+
+# --- Datastore (ChatStore backend) -----------------------------------------
+# SQLite is the default native store. Postgres is the container variant.
+# SQLite (default, native):
+DATABASE_URL=sqlite+aiosqlite:///./data/sotto.db
+# Postgres (container variant), example:
+# DATABASE_URL=postgresql+asyncpg://sotto:sotto@db:5432/sotto
+
+# --- Model tags per tier ---------------------------------------------------
+# UNVERIFIED: these tags are NOT confirmed as real pullable tags. Acquiring
+# and verifying them is a human task. Treat them as placeholders until then.
+SOTTO_MODEL_FAST=gemma4:26b-moe       # primary, low-latency conversational
+SOTTO_MODEL_QUALITY=gemma4:31b        # quality tier for hard reasoning/tools
+SOTTO_EMBED_MODEL=nomic-embed-text    # embeddings for RAG over files/memories
+# The on-device edge model (Gemma 4 E4B) runs on the PHONE, not the server.
+# It is configured in the app, recorded here only for cross-reference:
+# SOTTO_MODEL_EDGE=gemma4:e4b
+
+# --- Speech services -------------------------------------------------------
+SOTTO_STT_HOST=http://127.0.0.1:8001  # whisper.cpp server (Linux/container)
+SOTTO_STT_MODEL=parakeet-v3           # UNVERIFIED tag; Parakeet on Mac/ANE
+SOTTO_TTS_HOST=http://127.0.0.1:8880  # Kokoro-FastAPI /v1/audio/speech
+SOTTO_TTS_VOICE=af_heart              # default Kokoro voice
+
+# --- Orchestrator bind -----------------------------------------------------
+# Native default is loopback (no public surface; the sidecar is the only
+# remote path in). Containers override to 0.0.0.0 so the published port works.
+SOTTO_ORCH_HOST=127.0.0.1
+SOTTO_ORCH_PORT=8000
+
+# --- iroh sidecar ----------------------------------------------------------
+# Local IPC socket the orchestrator, mac-app, and (its own copy) the app use
+# to talk to the Rust sidecar. One Rust impl, one socket protocol.
+SOTTO_SIDECAR_SOCKET=./run/iroh.sock
+# The sidecar's iroh identity secret key file. SECRET. 0600. Never committed.
+SOTTO_IROH_SECRET_KEY_FILE=./secrets/iroh_secret.key
+# Peer public-key allowlist (the trust store). Plain text, one key per line.
+SOTTO_TRUST_STORE=./config/trust_store.txt
+# ALPN string that both peers must match to connect. Bump on protocol breaks.
+SOTTO_IROH_ALPN=sotto/1
+# UDP port the sidecar binds for QUIC. 0 = ephemeral (recommended).
+SOTTO_IROH_BIND_PORT=0
+# Relay fallback used only when a direct path cannot be punched. Empty = use
+# the default n0 community relays. Set to your self-hosted relay to own it.
+SOTTO_IROH_RELAY_URL=
+
+# --- Logging ---------------------------------------------------------------
+# One of: trace, debug, info, warn, error. Applies to orchestrator + sidecar.
+SOTTO_LOG_LEVEL=info
+```
+
+## 4. Variable reference
+
+Every variable, its owner, its consumers, and its contract. "Owner" is the process that defines the default; "Consumers" are the processes that read it.
+
+### 4.1 Model engine
+
+| Variable | Owner | Consumers | Contract |
+| --- | --- | --- | --- |
+| `OLLAMA_HOST` | orchestrator | orchestrator | Base URL of the OpenAI-compatible model engine. No trailing slash. The orchestrator appends OpenAI paths (for example `/v1/chat/completions`). Native and `server/docker-compose.yml` use `http://host.docker.internal:11434`; `deploy/compose.linux-nvidia.yml` uses `http://ollama:11434`. Unprefixed by design; do not rename. |
+
+### 4.2 Datastore
+
+| Variable | Owner | Consumers | Contract |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | orchestrator | orchestrator, Alembic | SQLAlchemy-style URL selecting the `ChatStore` backend. SQLite default uses the async driver form `sqlite+aiosqlite:///<path>`; Postgres uses `postgresql+asyncpg://user:pass@host:port/db`. The scheme alone decides which `ChatStore` implementation and which migration path is active. See Section 8. Unprefixed by design; do not rename. |
+
+### 4.3 Model tags per tier
+
+| Variable | Owner | Consumers | Contract |
+| --- | --- | --- | --- |
+| `SOTTO_MODEL_FAST` | orchestrator | orchestrator | Tag passed to the engine for the everyday low-latency turn (Gemma 4 26B MoE tier). UNVERIFIED tag. |
+| `SOTTO_MODEL_QUALITY` | orchestrator | orchestrator | Tag for the quality tier the router escalates hard requests to (Gemma 4 31B Dense). UNVERIFIED tag. |
+| `SOTTO_EMBED_MODEL` | orchestrator | orchestrator | Embedding model tag used to vectorize files and memories for RAG. UNVERIFIED tag. |
+| `SOTTO_MODEL_EDGE` | app | app | The on-device fallback model (Gemma 4 E4B) that runs on the phone with zero network. Lives in the app, not the server. Listed in `.env.example` as a commented cross-reference only. UNVERIFIED tag. |
+
+The orchestrator must treat an unset or unpullable tag as a startup error with a clear message ("model tag X is not available; pull it or set SOTTO_MODEL_FAST"), never a silent fallback to a different model.
+
+### 4.4 Speech services
+
+| Variable | Owner | Consumers | Contract |
+| --- | --- | --- | --- |
+| `SOTTO_STT_HOST` | orchestrator | orchestrator | Base URL of the speech-to-text service (whisper.cpp server in the Linux/container path; on the Mac, Parakeet runs natively and the mac-app sets this to the local Parakeet endpoint). Port `8001` matches both compose files. |
+| `SOTTO_STT_MODEL` | orchestrator | orchestrator | STT model identifier (Parakeet V3 on the Mac, whisper Large V3 Turbo in containers). UNVERIFIED tag. |
+| `SOTTO_TTS_HOST` | orchestrator | orchestrator | Base URL of Kokoro-FastAPI. The orchestrator calls its streaming OpenAI-compatible `/v1/audio/speech`. Port `8880` matches both compose files. |
+| `SOTTO_TTS_VOICE` | orchestrator | orchestrator | Default Kokoro voice id (for example `af_heart`). The app may override per request; this is the server default. |
+
+### 4.5 Bind addresses
+
+| Variable | Owner | Consumers | Contract |
+| --- | --- | --- | --- |
+| `SOTTO_ORCH_HOST` | orchestrator | orchestrator | Interface the FastAPI app binds. Native default `127.0.0.1`: there is no public surface, the iroh sidecar is the only remote path in. Containers set `0.0.0.0` so the published port reaches the service. Never bind a Mac native run to `0.0.0.0` in the default posture. |
+| `SOTTO_ORCH_PORT` | orchestrator | orchestrator | Port the FastAPI app binds. Default `8000`, matching the `8000:8000` mapping in both compose files. |
+| `SOTTO_IROH_BIND_PORT` | sidecar | sidecar | UDP port the sidecar binds for QUIC. `0` means ephemeral, which is correct for the default direct-or-relay posture. Set a fixed port only if you are manually forwarding it. |
+
+`SOTTO_STT_HOST` and `SOTTO_TTS_HOST` double as the bind contract for those services in the compose files (the published ports must match the URLs the orchestrator dials).
+
+### 4.6 iroh sidecar and trust
+
+| Variable | Owner | Consumers | Contract |
+| --- | --- | --- | --- |
+| `SOTTO_SIDECAR_SOCKET` | sidecar | sidecar, orchestrator, mac-app | Path to the local IPC socket the sidecar listens on. On macOS and Linux this is a Unix domain socket. All local clients (orchestrator, mac-app, and on the phone the app's own sidecar copy) connect here. See Section 7. |
+| `SOTTO_IROH_SECRET_KEY_FILE` | sidecar | sidecar | Path to the file holding the sidecar's iroh identity secret key (Ed25519). SECRET. Created on first run if absent, written `0600`. The public key derived from it is this peer's address. Never committed, never logged. See Section 5. |
+| `SOTTO_TRUST_STORE` | sidecar | sidecar | Path to the peer public-key allowlist. App-layer auth is peer identity: the sidecar accepts an inbound connection only if the dialing peer's public key is in this file. See Section 6. |
+| `SOTTO_IROH_ALPN` | sidecar | sidecar | ALPN protocol string both peers must present to establish a connection. Default `sotto/1`. Increment the version suffix on any breaking change to the sidecar socket or stream framing so mismatched builds fail to connect rather than misbehave. |
+| `SOTTO_IROH_RELAY_URL` | sidecar | sidecar | URL of the relay used only when two peers cannot punch a direct path. Empty means use the default n0 community relays. Set to your self-hosted `iroh-relay` (public IP, DNS name, ACME TLS) to keep all fallback traffic on infrastructure you own. Relays forward ciphertext only. |
+
+### 4.7 Logging
+
+| Variable | Owner | Consumers | Contract |
+| --- | --- | --- | --- |
+| `SOTTO_LOG_LEVEL` | shared | orchestrator, sidecar | Log verbosity, one of `trace`, `debug`, `info`, `warn`, `error`. Default `info`. The orchestrator maps this onto the Python logging levels (`trace` collapses to `debug`); the Rust sidecar maps it onto `tracing` / `RUST_LOG`. Secrets and raw audio must never be logged at any level. |
+
+## 5. Where secrets live, and what counts as one
+
+The guiding rule: nothing secret is ever committed, ever printed in logs, or ever placed in `docs/` (the Pages site is world-readable even though the repo is private).
+
+What is secret in SOTTO:
+
+- The iroh identity secret key, the Ed25519 private key at `SOTTO_IROH_SECRET_KEY_FILE`. This is the only true cryptographic secret on the server. It is the device's identity; anyone holding it can impersonate the peer.
+- The Postgres password embedded in `DATABASE_URL` when the container variant is used.
+
+What is NOT secret and is therefore safe to commit or display:
+
+- Peer public keys (the trust store contents). Public keys are public by construction.
+- Model tags, host URLs, bind addresses, ALPN, relay URL, log level.
+- The entire `.env.example`.
+
+Storage and handling:
+
+- The secret key file is created by the sidecar on first run if it does not exist, written with `0600` permissions, owner-only. The sidecar refuses to start if the file exists with looser permissions.
+- In the native macOS deployment, default secret and config paths resolve under the mac-app's application support directory (for example `~/Library/Application Support/SOTTO/`), with the socket under a per-user runtime location. The mac-app sets the absolute paths in the environment it hands the orchestrator and sidecar; the relative defaults in `.env.example` are for the container and bare-metal cases.
+- In containers, mount the secret key from a path outside the image (a bind mount or a Docker/Compose secret), never bake it into a layer. Provide `DATABASE_URL` for the Postgres service through the environment or a Compose secret, not a committed file.
+- `.gitignore` already excludes `.env*`. Add `secrets/` and `run/` to it before either directory is first created so a stray key or socket cannot be staged. Do not `git add -f` anything under those paths.
+
+There are no bearer tokens or API keys in SOTTO. Because the Mac exposes no public endpoint and the only remote path is an authenticated iroh connection, app-layer auth is the peer's public key (Section 6). Do not introduce a token scheme; it would add a secret to manage for no security gain.
+
+## 6. The trust store: peer public-key allowlist
+
+Authentication is peer identity. The Mac's sidecar accepts an inbound iroh connection only if the remote peer's public key appears in the trust store at `SOTTO_TRUST_STORE`. There is no other gate, and there does not need to be one.
+
+File format (`config/trust_store.txt`):
+
+- UTF-8 plain text, one entry per line.
+- An entry is a single iroh peer public key in its canonical text encoding (the same string the iroh endpoint prints as its id).
+- Blank lines and lines beginning with `#` are ignored, so entries can be labeled.
+- The sidecar reads the file at startup and re-reads it on change (or on `SIGHUP`) so a newly paired phone is trusted without a restart.
+
+Example `trust_store.txt`:
+
+```text
+# SOTTO trust store: iroh public keys allowed to dial this peer.
+# One key per line. Public keys are not secret; this file may be backed up.
+
+# doyled-it's phone (GrapheneOS, paired 2026-06-28)
+ee2a1c0b9f7d4e3a8c6b5d4f3e2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a
+
+# Spare phone
+3f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0
+```
+
+Pairing flow (informative, so both sides build compatible setup UX):
+
+1. During first-run setup the app displays its own peer public key (and the user can copy or QR it).
+2. The operator adds that key to the Mac's trust store (the mac-app offers a paste or scan field that appends a labeled line).
+3. The app is told the Mac's peer public key (scanned or pasted from the mac-app), which it pins. From then on the app dials the Mac by that key and the Mac admits the app by its key. Mutual, no shared secret, no coordinator.
+
+The phone keeps the symmetric setting (the pinned Mac key) in DataStore rather than a trust-store file, since a phone trusts exactly one Mac.
+
+## 7. The iroh sidecar socket contract
+
+One Rust daemon implements iroh for every platform. Each host process talks to its local sidecar over the IPC socket at `SOTTO_SIDECAR_SOCKET` rather than linking iroh through per-language FFI. The sidecar owns the iroh `Endpoint` (identity from `SOTTO_IROH_SECRET_KEY_FILE`, ALPN from `SOTTO_IROH_ALPN`, relay from `SOTTO_IROH_RELAY_URL`) and relays application byte streams between the local socket and remote peers.
+
+Transport of the local socket:
+
+- macOS and Linux: a Unix domain socket at the configured path. Permissions `0600`, owner-only, since any local process on the socket can open peer connections.
+- Android (the app's own sidecar copy): an app-private local socket inside the app sandbox. The path is app-internal and not set through `.env`; the app passes it to its embedded sidecar directly. The protocol framing below is identical across platforms so one Rust impl serves all of them.
+
+Framing (fixes the shape so the Python, Swift, and Kotlin clients agree):
+
+- The client opens the socket and sends a single line of newline-terminated JSON as a control request. The sidecar replies with one line of newline-terminated JSON.
+- After a successful `dial` or `accept`, the connection switches to raw bidirectional bytes for that peer stream until either side closes. The orchestrator's OpenAI-compatible HTTP/SSE traffic rides inside that raw byte stream, so the sidecar never parses application payloads.
+
+Example control exchange. Orchestrator asks the sidecar to dial the Mac peer:
+
+```json
+{"op":"dial","peer":"ee2a1c0b9f7d4e3a8c6b5d4f3e2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a","alpn":"sotto/1"}
+```
+
+Sidecar reply on success (then the socket becomes the raw stream to that peer):
+
+```json
+{"ok":true,"stream_id":"s_01J9","path":"direct","remote":"ee2a1c0b...d6e5f4a"}
+```
+
+Sidecar reply when the peer is not trusted or unreachable:
+
+```json
+{"ok":false,"error":"peer_not_trusted","detail":"public key not in trust store"}
+```
+
+Inbound side. The Mac sidecar accepts a connection, checks the trust store, and surfaces an accepted stream to the orchestrator the same way (`{"op":"accept", ...}` long-poll, replied with an `{"ok":true,"path":"relay","remote":"..."}` line, then raw bytes). A connection whose peer key is absent from the trust store is dropped before any stream reaches the orchestrator and is logged at `warn` as `peer_not_trusted` with the rejected key.
+
+This keeps the security decision (trust) and the transport (iroh) entirely inside one audited Rust binary; the language-specific clients only ever speak this small JSON-then-bytes protocol.
+
+## 8. The `DATABASE_URL` contract
+
+`DATABASE_URL` selects the `ChatStore` backend behind the interface in `server/orchestrator/src/orchestrator/store.py`. Two backends are first-class:
+
+- SQLite, the default and native store: `sqlite+aiosqlite:///./data/sotto.db`. Vector search for RAG uses the `sqlite-vec` extension loaded into the connection.
+- Postgres, the container variant: `postgresql+asyncpg://sotto:sotto@db:5432/sotto`. Vector search uses the `pgvector` extension.
+
+Contract both implementations must satisfy:
+
+- Both implement the same `ChatStore` abstract interface. A shared `ChatStore` contract test suite runs against both backends and must pass for each. Neither backend may add behavior the other lacks; the interface is the contract, the URL only chooses the engine.
+- The scheme prefix is authoritative. `sqlite` selects the SQLite implementation and its migration head; `postgresql` selects the Postgres implementation. An unrecognized scheme is a startup error.
+- Schema is managed by Alembic. Migrations live under `server/orchestrator/` and run before the service serves traffic (`alembic upgrade head`). Migrations must be written to apply cleanly on both engines, or be guarded per-dialect where the engines genuinely differ (for example the vector column type: `sqlite-vec` virtual table versus `pgvector` `vector` column).
+- The SQLite file path is created if missing, including parent directories. The default `./data/` directory is git-ignored data, never committed.
+- When `DATABASE_URL` carries a Postgres password it is a secret (Section 5); supply it through the environment or a Compose secret, never a committed file.
+
+## 9. App-side mapping (DataStore, not `.env`)
+
+The Kotlin app is configured at first-run setup and stores its settings in DataStore. For the two sides to interoperate, these app settings correspond to server variables:
+
+| App setting (DataStore) | Server counterpart | Notes |
+| --- | --- | --- |
+| Mac peer public key (pinned) | the public key derived from `SOTTO_IROH_SECRET_KEY_FILE` | The app dials this key. The operator reads it from the mac-app. |
+| App peer public key (shown to operator) | an entry in `SOTTO_TRUST_STORE` | The operator adds it to the Mac's trust store. |
+| ALPN | `SOTTO_IROH_ALPN` | Must match exactly or no connection forms. Default `sotto/1`. |
+| Relay URL | `SOTTO_IROH_RELAY_URL` | App and Mac should agree on the relay (or both use defaults). |
+| Default model tier | `SOTTO_MODEL_FAST` / `SOTTO_MODEL_QUALITY` | The app picks a tier per chat; the server resolves the tier name to a tag. |
+| Voice | `SOTTO_TTS_VOICE` | App may override the server default per request. |
+| On-device fallback model | `SOTTO_MODEL_EDGE` | Lives entirely on the phone; not a server concern. UNVERIFIED tag. |
+
+The app never reads `.env` and never holds the Mac's secret key. It holds only public keys and its own iroh identity.
+
+## 10. Alignment with the compose files
+
+The values in `.env.example` are chosen to match what the two compose files already do. This table is the alignment contract; a change to either compose file or to this spec must update the other in the same change.
+
+| Variable | `server/docker-compose.yml` (Mac-friendly) | `deploy/compose.linux-nvidia.yml` (full GPU) | Native macOS (mac-app) |
+| --- | --- | --- | --- |
+| `OLLAMA_HOST` | `http://host.docker.internal:11434` (set today) | `http://ollama:11434` (set today) | `http://127.0.0.1:11434` |
+| `DATABASE_URL` | Postgres via a `db` service (to add with migrations) | Postgres via a `db` service (to add with migrations) | SQLite at `./data/sotto.db` |
+| `SOTTO_ORCH_HOST` / `SOTTO_ORCH_PORT` | `0.0.0.0` / `8000`, published `8000:8000` | `0.0.0.0` / `8000`, published `8000:8000` | `127.0.0.1` / `8000` |
+| `SOTTO_TTS_HOST` | `http://tts:8880`, published `8880:8880` | `http://tts:8880`, published `8880:8880` | `http://127.0.0.1:8880` |
+| `SOTTO_STT_HOST` | `http://stt:8001`, published `8001:8001` | `http://stt:8001`, published `8001:8001` | Parakeet native endpoint |
+| `SOTTO_SIDECAR_SOCKET` | bind-mounted Unix socket | bind-mounted Unix socket | runtime dir under app support |
+| `SOTTO_IROH_SECRET_KEY_FILE` | mounted secret, `0600` | mounted secret, `0600` | under app support, `0600` |
+| `SOTTO_TRUST_STORE` | mounted config | mounted config | under app support |
+
+Notes on current state and intended additions:
+
+- The compose files today set only `OLLAMA_HOST`. The orchestrator service block in each must additionally receive `DATABASE_URL` (pointing at a Postgres `db` service to be added), `SOTTO_TTS_HOST`, `SOTTO_STT_HOST`, `SOTTO_SIDECAR_SOCKET`, and `SOTTO_LOG_LEVEL` as the corresponding issues land. Add them via `env_file: .env` plus explicit `environment:` overrides for the container-only values (`SOTTO_ORCH_HOST=0.0.0.0`, the service-name hosts).
+- Adding the `db` service and wiring `DATABASE_URL` is the migrations issue's responsibility; this spec fixes the variable name and URL shape so that work has no ambiguity.
+- The sidecar is not a container service in the Mac-friendly compose; it runs natively alongside Ollama. In the Linux GPU stack it can run as its own container with the secret and trust store mounted, exposing the socket on a shared volume.
+
+## 11. Defaults at a glance
+
+A native macOS run with no `.env` present must boot in this posture:
+
+- Datastore: SQLite at `./data/sotto.db`.
+- Orchestrator bind: `127.0.0.1:8000`, no public surface.
+- Speech: TTS at `http://127.0.0.1:8880`, STT at the native Parakeet endpoint.
+- Sidecar: Unix socket at the runtime path, ephemeral QUIC port, default n0 relays, identity key created `0600` on first run.
+- Trust store: empty (no peer admitted until the operator pairs a phone). An empty trust store is a valid, secure default, not an error.
+- Logging: `info`, with secrets and audio never emitted.
+
+## 12. Checkpoints and CI relationship
+
+This spec is implemented across issues that each PR into a milestone/phase-N integration branch and auto-merge on a green gate, with one final PR per milestone to `main`. Implications for anyone changing configuration:
+
+- The `ChatStore` contract test (Section 8) is part of the gate and must pass for both the SQLite and Postgres backends before any datastore-touching PR merges into its integration branch.
+- A change to a variable name, default, or to `.env.example` must update this spec, both compose files, and the affected code in the same PR so the integration branch is never internally inconsistent.
+- No PR may add a committed secret, a public bind in the native default posture, or a token-based auth scheme. Any of these is a gate failure by policy, not a style preference.
+
