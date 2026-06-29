@@ -14,10 +14,13 @@ touching this file.
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import FastAPI, HTTPException
 
 from orchestrator.__about__ import __version__
 from orchestrator.agent import run_agent_turn
+from orchestrator.config import Settings
 from orchestrator.schemas import (
     ChatCompletionChoice,
     ChatCompletionRequest,
@@ -27,6 +30,12 @@ from orchestrator.schemas import (
 )
 from orchestrator.store import InMemoryChatStore, Message
 
+logger = logging.getLogger(__name__)
+
+# The single typed configuration layer. Resolved once at import from the
+# environment (and an optional .env), per docs/specs/config-and-secrets.md.
+settings = Settings()
+
 app = FastAPI(
     title="SOTTO Orchestrator",
     version=__version__,
@@ -34,6 +43,7 @@ app = FastAPI(
 )
 
 # A process-wide store. Swap for a database-backed ChatStore in production.
+# The SQLite/Postgres store selector (issue #69) reads settings.database_url.
 store = InMemoryChatStore()
 
 
@@ -93,8 +103,19 @@ def run() -> None:
     """Run the application with uvicorn.
 
     This is the entry point referenced by the ``sotto-orchestrator`` script in
-    pyproject.toml. It binds to localhost on port 8000.
+    pyproject.toml. The bind address and log level come from the typed settings
+    layer; with no ``.env`` this is the native local-only posture (loopback bind,
+    ``info`` logging). The settings are logged in redacted form so a Postgres
+    password embedded in ``DATABASE_URL`` never reaches the logs.
     """
     import uvicorn
 
-    uvicorn.run("orchestrator.main:app", host="127.0.0.1", port=8000, reload=False)
+    logging.basicConfig(level=settings.log_level.upper().replace("TRACE", "DEBUG"))
+    logger.info("orchestrator configuration: %s", settings.redacted_summary())
+
+    uvicorn.run(
+        "orchestrator.main:app",
+        host=settings.orch_host,
+        port=settings.orch_port,
+        reload=False,
+    )

@@ -5,5 +5,6 @@ placeholders for the agent loop and a chat/project store interface.
 """
 
 from orchestrator.__about__ import __version__
+from orchestrator.config import Settings
 
-__all__ = ["__version__"]
+__all__ = ["Settings", "__version__"]

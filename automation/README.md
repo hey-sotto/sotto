@@ -1,8 +1,9 @@
 # SOTTO autonomous engine
 
 This directory is the control surface for running SOTTO's roadmap autonomously.
-One issue is implemented per run, through the pipeline in [`playbook.md`](playbook.md),
-with all state in GitHub and git so any run resumes where the last left off.
+Each issue goes through the pipeline in [`playbook.md`](playbook.md); the local
+runner drains ready issues back to back until none remain or a limit is hit. All
+state lives in GitHub and git, so any run resumes where the last one left off.
 
 ## Pieces
 
@@ -22,9 +23,12 @@ Same playbook, two ways to run it:
 
 - **Foreground**: ask Claude in a session to "run the engine on the next issue."
   You watch it live; it is bounded by your current session.
-- **Cron routine (unattended)**: a scheduled cloud agent fires on an interval, runs
-  the playbook for one issue, and exits. If a run stops on a usage limit, the next
-  firing resumes from GitHub state. The routine no-ops while `STATE.json` is paused.
+- **Local runner (`run_engine.sh`, unattended)**: drains issues back to back, one
+  Claude call per issue, until the ready queue is empty, a session/usage limit is
+  hit, or a step fails. `launchd` fires it every 2 hours purely as a retry
+  heartbeat, so after a limit the next firing resumes draining once the limit has
+  reset. It self-heals stale state at the start of each run and no-ops while
+  `STATE.json` is paused. Cap per invocation: `SOTTO_MAX_ISSUES_PER_RUN` (default 25).
 
 ## Selector usage
 
