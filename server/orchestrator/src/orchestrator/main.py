@@ -2,25 +2,46 @@
 
 Exposes an OpenAI-compatible surface:
 
-- GET  /health                 Liveness and version probe.
-- POST /v1/chat/completions    Chat completion endpoint. Currently a stub that
-                               echoes the most recent user message through the
-                               agent-loop placeholder.
+- GET  /health                 Liveness and version probe. Never touches the
+                               model backend, so it answers even when the engine
+                               is down.
+- GET  /health/ready           Readiness probe. Reports whether the model backend
+                               is actually usable via ``ModelClient.health()``.
+- POST /v1/chat/completions    Chat completion endpoint. Runs the conversation
+                               through the agent loop against the configured
+                               model backend.
 
-The agent loop and chat/project store are wired through dedicated modules so
-that the HTTP layer stays thin and the placeholders can be replaced without
-touching this file.
+The agent loop, model backend, and chat/project store are wired through
+dedicated modules so the HTTP layer stays thin. The model client is provided via
+a FastAPI dependency so tests can override it with an in-process fake.
+
+Authentication is the iroh peer identity, not an HTTP concern. The Mac's sidecar
+admits an inbound iroh connection only if the dialing peer's public key is in the
+trust store (``SOTTO_TRUST_STORE``), dropping anyone else before a single HTTP
+byte is read (transport.md section 5.2, api.md section 3.1). Every request that
+reaches this app is therefore from a trusted peer by construction, so the
+orchestrator requires no ``Authorization`` header, validates none, and never
+returns 401/403. Introducing a bearer-token scheme here would add a secret to
+manage for no security gain (config-and-secrets.md section 5); do not add one.
 """
 
 from __future__ import annotations
 
 import logging
+import time
+import uuid
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, Response
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from orchestrator.__about__ import __version__
-from orchestrator.agent import run_agent_turn
-from orchestrator.config import Settings
+from orchestrator.agent import run_agent_turn, run_agent_turn_buffered
+from orchestrator.config import load_model_config, load_router_config, load_server_config
+from orchestrator.errors import APIError, install_error_handlers
+from orchestrator.model.backends.ollama import OllamaModelClient
+from orchestrator.model.router import ModelRouter, UnknownModelAliasError
+from orchestrator.model.types import ModelClient, ModelMessage, TurnContext
+from orchestrator.rest import router as rest_router
 from orchestrator.schemas import (
     ChatCompletionChoice,
     ChatCompletionRequest,
@@ -28,13 +49,12 @@ from orchestrator.schemas import (
     ChatMessage,
     Usage,
 )
-from orchestrator.store import InMemoryChatStore, Message
+from orchestrator.sql_store import build_store
+from orchestrator.sse import sse_chat_stream
+from orchestrator.store import Message, Project
+from orchestrator.tools import resolve_tools
 
 logger = logging.getLogger(__name__)
-
-# The single typed configuration layer. Resolved once at import from the
-# environment (and an optional .env), per docs/specs/config-and-secrets.md.
-settings = Settings()
 
 app = FastAPI(
     title="SOTTO Orchestrator",
@@ -42,14 +62,224 @@ app = FastAPI(
     summary="OpenAI-compatible orchestration surface for SOTTO.",
 )
 
-# A process-wide store. Swap for a database-backed ChatStore in production.
-# The SQLite/Postgres store selector (issue #69) reads settings.database_url.
-store = InMemoryChatStore()
+# Every error this app returns uses the OpenAI envelope, not FastAPI's default
+# {"detail": ...} shape (api.md section 9). The handlers re-wrap APIError, request
+# validation failures, and any other HTTPException into that single envelope.
+install_error_handlers(app)
+
+# The projects/chats/messages management surface (data-and-rest.md section 4),
+# separate from the OpenAI-compatible completion surface below. It resolves the
+# process store lazily so it tracks the same `store` swapped in by tests.
+app.include_router(rest_router)
+
+# The process-wide store, selected from DATABASE_URL: a migrated SQLite file by
+# default (native posture), Postgres in the container variant, or the in-memory
+# store for throwaway runs (DATABASE_URL=memory). build_store applies the Alembic
+# schema at startup, so a fresh install is immediately usable.
+store = build_store()
+
+# Model configuration and the real backend, constructed once from config. Tests
+# override get_model_client with a deterministic in-process fake.
+model_config = load_model_config()
+_model_client: ModelClient = OllamaModelClient(model_config.base_url, api_key=model_config.api_key)
+
+# Name of the implicit project a stock client with no SOTTO routing falls back to.
+DEFAULT_PROJECT_NAME = "default"
+
+# Cached id of the default project, created lazily on first use.
+_default_project_id: str | None = None
+
+
+def _default_project() -> Project:
+    """Return the default project, creating it once if absent.
+
+    A stock OpenAI SDK client that knows nothing about SOTTO projects sends no
+    project id, so its turns fall back to this single implicit project (api.md
+    section 7.3). The id is cached process-wide and recreated if the backing store
+    no longer has it (for example after a test swaps in a fresh store).
+
+    Returns:
+        The default project.
+    """
+    global _default_project_id
+    if _default_project_id is not None:
+        existing = store.get_project(_default_project_id)
+        if existing is not None:
+            return existing
+    project = store.create_project(DEFAULT_PROJECT_NAME)
+    _default_project_id = project.id
+    return project
+
+
+def _resolve_routing(
+    request: ChatCompletionRequest,
+    *,
+    project_header: str | None,
+    chat_header: str | None,
+) -> tuple[Project, str]:
+    """Resolve the project and chat a turn belongs to (api.md section 7).
+
+    A header wins over the matching body field; a header/body disagreement is an
+    ``id_conflict``. An absent project falls back to the configured default
+    project; an absent chat creates a new one via ``ChatStore.create_chat``. An
+    unknown project or an unknown chat under the resolved project is a 404.
+
+    Arguments:
+        request: The parsed request body, carrying optional ``project_id`` /
+            ``chat_id`` fallbacks.
+        project_header: The ``X-Sotto-Project-Id`` header value, or None.
+        chat_header: The ``X-Sotto-Chat-Id`` header value, or None.
+
+    Returns:
+        The resolved ``(project, chat_id)`` pair. The project object is returned
+        (not just its id) so the caller can thread its instructions and tool
+        overrides into the turn without a second store lookup.
+
+    Raises:
+        APIError: 400 ``id_conflict`` on a header/body disagreement, 404
+            ``project_not_found`` for an unknown project, or 404 ``chat_not_found``
+            for an unknown chat under the resolved project.
+    """
+    project_id = _pick_id(project_header, request.project_id, field="project_id")
+    chat_id = _pick_id(chat_header, request.chat_id, field="chat_id")
+
+    if project_id is None:
+        project = _default_project()
+    else:
+        resolved = store.get_project(project_id)
+        if resolved is None:
+            raise APIError(
+                status_code=404,
+                message=f"project '{project_id}' does not exist",
+                type_="not_found",
+                param="project_id",
+                code="project_not_found",
+            )
+        project = resolved
+
+    if chat_id is None:
+        chat_id = store.create_chat(project.id).id
+    else:
+        chat = store.get_chat(chat_id)
+        if chat is None or chat.project_id != project.id:
+            raise APIError(
+                status_code=404,
+                message=f"chat '{chat_id}' does not exist under project '{project.id}'",
+                type_="not_found",
+                param="chat_id",
+                code="chat_not_found",
+            )
+
+    return project, chat_id
+
+
+def _pick_id(header: str | None, body: str | None, *, field: str) -> str | None:
+    """Choose the canonical id between header and body (api.md section 7.3).
+
+    The header is canonical and wins when both are present; a disagreement is a
+    client bug surfaced as ``id_conflict`` rather than silently resolved.
+
+    Arguments:
+        header: The header-supplied id, or None.
+        body: The body-supplied id, or None.
+        field: The field name, used in the conflict message and ``param``.
+
+    Returns:
+        The chosen id, or None when neither channel supplied one. A blank or
+        whitespace-only value is treated as absent, so a proxy that injects an
+        empty header falls back to the default rather than 404ing on an empty id.
+
+    Raises:
+        APIError: 400 ``id_conflict`` when header and body disagree.
+    """
+    header = header.strip() if header is not None and header.strip() else None
+    body = body.strip() if body is not None and body.strip() else None
+    if header is not None and body is not None and header != body:
+        raise APIError(
+            status_code=400,
+            message=f"{field} disagrees between header and body",
+            type_="invalid_request_error",
+            param=field,
+            code="id_conflict",
+        )
+    return header if header is not None else body
+
+
+def create_router() -> ModelRouter:
+    """Build the tier router from configuration, validating tags at startup.
+
+    The tags are injected from config (``SOTTO_MODEL_FAST`` / ``SOTTO_MODEL_QUALITY``)
+    and never hardcoded in the router or the loop. Construction raises
+    ``MissingModelTagError`` when a served tier's tag is unset, so the process
+    fails loudly at launch rather than silently substituting a model. This runs in
+    ``run()`` (real startup), not at import, so the GPU-free test suite need not
+    set the tags.
+
+    Returns:
+        The configured ModelRouter.
+    """
+    config = load_router_config()
+    return ModelRouter(
+        config.tags,
+        token_budget=config.token_budget,
+        hard_task_min_chars=config.hard_task_min_chars,
+        hard_task_keywords=config.hard_task_keywords,
+    )
+
+
+def request_router() -> ModelRouter:
+    """Build the tier router used on the live request path.
+
+    The router is the only place that maps a tier to a backend tag, so the loop
+    never hardcodes one. Strict per-tier validation belongs to startup wiring
+    (``create_router`` in ``run``); on the request path, until the per-tier tags
+    and the OpenAI alias surface land (api.md section 6), both served tiers fall
+    back to the single configured ``SOTTO_MODEL_TAG`` so a dev or test run with
+    only that tag set still serves. The edge tag comes from config and is never
+    served live (the router downgrades an edge request to fast).
+
+    Returns:
+        A ModelRouter built from the configured tags and routing knobs.
+    """
+    config = load_router_config()
+    tags = dict(config.tags)
+    for tier in ("fast", "quality"):
+        if not tags.get(tier):
+            logger.warning(
+                "served tier '%s' has no tag; backfilling from SOTTO_MODEL_TAG "
+                "for the dev/test request path (quality turns are served from the "
+                "single configured model). Set SOTTO_MODEL_%s to silence this.",
+                tier,
+                tier.upper(),
+            )
+            tags[tier] = model_config.model
+    return ModelRouter(
+        tags,
+        token_budget=config.token_budget,
+        hard_task_min_chars=config.hard_task_min_chars,
+        hard_task_keywords=config.hard_task_keywords,
+    )
+
+
+def get_model_client() -> ModelClient:
+    """Provide the process-wide model client.
+
+    Returns:
+        The configured model client. Overridden in tests via
+        app.dependency_overrides to inject a deterministic fake.
+    """
+    return _model_client
 
 
 @app.get("/health")
 async def health() -> dict[str, str]:
     """Report service liveness and version.
+
+    Liveness only: this never calls the model backend, so it succeeds even when
+    the engine is down. Use ``/health/ready`` to learn whether a turn can be
+    served. Authentication is the iroh peer identity enforced at the sidecar
+    against ``SOTTO_TRUST_STORE`` (see the module docstring); this probe requires
+    no token and never returns 401/403.
 
     Returns:
         A mapping with the service status and current package version.
@@ -57,38 +287,228 @@ async def health() -> dict[str, str]:
     return {"status": "ok", "version": __version__}
 
 
-@app.post("/v1/chat/completions")
-async def chat_completions(request: ChatCompletionRequest) -> ChatCompletionResponse:
-    """Complete a chat conversation.
+@app.get("/health/ready")
+async def health_ready(
+    client: ModelClient = Depends(get_model_client),
+) -> JSONResponse:
+    """Report whether the model backend can actually serve a turn.
 
-    This is a stub. It runs the conversation through the agent-loop placeholder,
-    which echoes the most recent user message, and returns the result in the
-    OpenAI chat completion response shape.
+    Distinct from plain liveness (``/health``): this calls ``ModelClient.health()``
+    and reports the verdict, so "is the server up" and "can the server serve a
+    turn" are independently observable. A healthy backend yields 200
+    ``{"status": "ready"}``; an unreachable one yields 503 with the OpenAI error
+    envelope (api.md section 9, ``upstream_error`` / ``model_backend_unavailable``).
+
+    Peer authentication is enforced upstream at the iroh sidecar against the trust
+    store (``SOTTO_TRUST_STORE``) before any HTTP byte reaches this app, so it is
+    out of scope here: the readiness path introduces no bearer-token scheme and
+    never returns 401/403 (api.md section 3.1, transport.md section 5.2).
+
+    Arguments:
+        client: The model client, injected via dependency for testability.
+
+    Returns:
+        A 200 JSON ``{"status": "ready"}`` when the backend is reachable, or a 503
+        JSON error envelope when it is not.
+    """
+    if await client.health():
+        return JSONResponse(status_code=200, content={"status": "ready"})
+    return JSONResponse(
+        status_code=503,
+        content={
+            "error": {
+                "message": "model backend is unreachable",
+                "type": "upstream_error",
+                "param": None,
+                "code": "model_backend_unavailable",
+            }
+        },
+    )
+
+
+def _persist_user_message(chat_id: str, history: list[ModelMessage]) -> None:
+    """Persist the incoming user turn to the resolved chat before generation.
+
+    Appends the latest user message in the request to the chat resolved for this
+    turn, before the agent loop runs, so an interrupted turn (a barge-in) still
+    records what the user said (data-and-rest.md section 6). Only the most recent
+    user message is persisted; earlier messages are replayed history the client
+    already owns, not new turns. If the request carries no user message there is
+    nothing to record.
+
+    Arguments:
+        chat_id: The resolved chat the turn belongs to.
+        history: The chronological turn history, ending in the incoming user turn.
+    """
+    latest_user = next((m for m in reversed(history) if m.role == "user" and m.content), None)
+    if latest_user is not None:
+        store.append_message(chat_id, Message(role="user", content=latest_user.content or ""))
+
+
+def _persist_assistant_message(chat_id: str, text: str) -> None:
+    """Persist a completed assistant reply to the resolved chat.
+
+    Appends the assistant message to the chat resolved for this turn (api.md
+    section 7). Called only after a turn completes, never on a partial (api.md
+    section 8.3 persistence note).
+
+    Arguments:
+        chat_id: The resolved chat the reply belongs to.
+        text: The full assistant reply text.
+    """
+    store.append_message(chat_id, Message(role="assistant", content=text))
+
+
+@app.post("/v1/chat/completions", response_model=ChatCompletionResponse)
+async def chat_completions(
+    request: ChatCompletionRequest,
+    response: Response,
+    client: ModelClient = Depends(get_model_client),
+    x_sotto_project_id: str | None = Header(default=None),
+    x_sotto_chat_id: str | None = Header(default=None),
+) -> ChatCompletionResponse | StreamingResponse:
+    """Complete a chat conversation (api.md sections 5-8).
+
+    Resolves the model-tier alias and the owning project/chat, then runs the
+    conversation through the agent loop against the injected model client. When
+    ``stream`` is true the reply is a Server-Sent Events stream of
+    ``chat.completion.chunk`` events (api.md section 8); otherwise the aggregated
+    JSON response is returned. Both forms echo the resolved ids in the
+    ``X-Sotto-Project-Id`` / ``X-Sotto-Chat-Id`` response headers (api.md 7.4).
 
     Arguments:
         request: The chat completion request body.
+        response: The response object, used to set the echoed id headers on the
+            non-streamed path.
+        client: The model client, injected via dependency for testability.
+        x_sotto_project_id: The canonical ``X-Sotto-Project-Id`` routing header.
+        x_sotto_chat_id: The canonical ``X-Sotto-Chat-Id`` routing header.
 
     Returns:
-        An OpenAI-compatible chat completion response.
+        An OpenAI-compatible chat completion response, or a streaming SSE response
+        when ``stream`` is true.
 
     Raises:
-        HTTPException: With status 400 if the request contains no messages.
+        APIError: 400 ``messages_empty`` for empty messages, 404 ``model_not_found``
+            for an unknown model, or the routing errors from ``_resolve_routing``.
     """
     if not request.messages:
-        raise HTTPException(status_code=400, detail="messages must not be empty")
+        raise APIError(
+            status_code=400,
+            message="messages must not be empty",
+            type_="invalid_request_error",
+            param="messages",
+            code="messages_empty",
+        )
 
-    history = [Message(role=m.role, content=m.content) for m in request.messages]
-    reply = await run_agent_turn(history)
+    history = [ModelMessage(role=m.role, content=m.content) for m in request.messages]
+    ctx = TurnContext(
+        chat_id="",
+        project_id=None,
+        history=history,
+        enabled_tools=[],
+        disabled_tools=[],
+    )
+    router = request_router()
 
-    prompt_tokens = sum(len(m.content.split()) for m in history)
+    # Resolve the model alias before any routing side effect (chat creation) so an
+    # unknown model fails cleanly without leaving an orphan chat (api.md section 6).
+    try:
+        alias = router.resolve_alias(request.model, ctx)
+    except UnknownModelAliasError as exc:
+        raise APIError(
+            status_code=404,
+            message=f"model '{request.model}' matches no known alias",
+            type_="not_found",
+            param="model",
+            code="model_not_found",
+        ) from exc
+
+    project, chat_id = _resolve_routing(
+        request, project_header=x_sotto_project_id, chat_header=x_sotto_chat_id
+    )
+    project_id = project.id
+    ctx.project_id = project_id
+    ctx.chat_id = chat_id
+
+    # Thread the owning project's settings into the turn so two projects never
+    # leak instructions or tool policy into each other (issue #21).
+    ctx.project_instructions = project.instructions
+    ctx.enabled_tools, ctx.disabled_tools = resolve_tools(project.tool_overrides)
+
+    # Pin the dispatch tier now that the full turn context (enabled tools, project
+    # instructions) is built. The early resolve_alias above only validated the
+    # model and guarded against an orphan chat. Re-resolving here means sotto-auto
+    # runs router.choose against the REAL context, so a turn enabling a high-risk
+    # tool or assembling a large prompt escalates to quality (agent-loop.md
+    # section 5 rule 2); an explicit sotto-fast/quality keeps its requested tier
+    # (rule 1). The agent loop re-runs choose, so the override keeps the dispatch
+    # aligned with the echoed alias.
+    alias = router.resolve_alias(request.model, ctx)
+    ctx.tier_override = alias.tier
+
+    # Persist the incoming user turn before generation so a barge-in still records
+    # what the user said (data-and-rest.md section 6). Symmetric across both
+    # response forms, like the assistant write below.
+    _persist_user_message(chat_id, history)
+
+    if request.stream:
+        events = run_agent_turn(ctx, client=client, router=router)
+        include_usage = request.stream_options is not None and request.stream_options.include_usage
+        body = sse_chat_stream(
+            events,
+            completion_id=f"chatcmpl-{uuid.uuid4().hex}",
+            created=int(time.time()),
+            model=alias.alias,
+            include_usage=include_usage,
+            on_complete=lambda text, _reason, _usage: _persist_assistant_message(chat_id, text),
+        )
+        return StreamingResponse(
+            body,
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+                "X-Sotto-Project-Id": project_id,
+                "X-Sotto-Chat-Id": chat_id,
+            },
+        )
+
+    turn = await run_agent_turn_buffered(ctx, client=client, router=router)
+    # A backend that failed mid-turn yields finish_reason "error". Surface it as a
+    # 502 rather than a 200 with empty content, and return before persisting so a
+    # failed generation never pollutes the canonical store (api.md section 9.1).
+    # The streaming path does the same in sse.py.
+    if turn.finish_reason == "error":
+        raise APIError(
+            status_code=502,
+            message="the model backend did not complete the turn",
+            type_="upstream_error",
+            param=None,
+            code="model_backend_unavailable",
+        )
+    reply = turn.text
+    # Persist symmetrically with the streamed path (api.md section 7): a completed
+    # turn is saved under its resolved chat regardless of response form, so a
+    # client that reuses the returned chat_id finds the reply in its history.
+    _persist_assistant_message(chat_id, reply)
+
+    prompt_tokens = sum(len((m.content or "").split()) for m in history)
     completion_tokens = len(reply.split())
 
+    response.headers["X-Sotto-Project-Id"] = project_id
+    response.headers["X-Sotto-Chat-Id"] = chat_id
     return ChatCompletionResponse(
-        model=request.model,
+        model=alias.alias,
+        system_fingerprint=alias.tag,
+        project_id=project_id,
+        chat_id=chat_id,
         choices=[
             ChatCompletionChoice(
                 index=0,
                 message=ChatMessage(role="assistant", content=reply),
+                finish_reason=turn.finish_reason,
             )
         ],
         usage=Usage(
@@ -103,19 +523,18 @@ def run() -> None:
     """Run the application with uvicorn.
 
     This is the entry point referenced by the ``sotto-orchestrator`` script in
-    pyproject.toml. The bind address and log level come from the typed settings
-    layer; with no ``.env`` this is the native local-only posture (loopback bind,
-    ``info`` logging). The settings are logged in redacted form so a Postgres
-    password embedded in ``DATABASE_URL`` never reaches the logs.
+    pyproject.toml. The bind host and port come from config
+    (``SOTTO_ORCH_HOST`` / ``SOTTO_ORCH_PORT``), defaulting to loopback
+    ``127.0.0.1:8000``. The native default never binds ``0.0.0.0``: the Mac
+    exposes no public surface and the iroh sidecar is the only remote path in
+    (config-and-secrets.md section 4.5). Containers opt into a public bind through
+    the environment.
     """
     import uvicorn
 
-    logging.basicConfig(level=settings.log_level.upper().replace("TRACE", "DEBUG"))
-    logger.info("orchestrator configuration: %s", settings.redacted_summary())
+    # Validate the model tags at startup: an unset SOTTO_MODEL_FAST / _QUALITY
+    # fails loudly here rather than silently substituting a model mid-turn.
+    create_router()
 
-    uvicorn.run(
-        "orchestrator.main:app",
-        host=settings.orch_host,
-        port=settings.orch_port,
-        reload=False,
-    )
+    config = load_server_config()
+    uvicorn.run("orchestrator.main:app", host=config.host, port=config.port, reload=False)

@@ -1,0 +1,194 @@
+"""The Server-Sent Events wire adapter for chat completions.
+
+This is the seam marked in ``agent.py``: it converts the agent loop's normalized
+``AgentEvent`` stream into the exact ``chat.completion.chunk`` SSE wire shape from
+docs/specs/api.md section 8. The adapter owns framing only; it knows nothing about
+HTTP, FastAPI, or the model backend, so it is unit-testable against any async
+iterator of events.
+
+The emitted sequence is the conformance-mandated five steps (api.md section 8.3):
+
+1. A role-first chunk whose delta announces ``{"role": "assistant"}``.
+2. Zero or more content chunks, each ``{"content": "<fragment>"}``. Concatenated,
+   the fragments are the full assistant reply.
+3. Exactly one terminal chunk with an empty delta and a non-null ``finish_reason``.
+4. An optional usage-only chunk (``choices: []``) when ``include_usage`` is set.
+5. The literal sentinel ``data: [DONE]``.
+
+Cancellation safety: the adapter wraps the event source in ``contextlib.aclosing``,
+so abandoning the stream (a client disconnect) promptly closes the underlying
+``ModelClient`` stream and tears down the backend connection. An aborted turn is
+never reported complete, so ``on_complete`` (persistence) does not run on a partial.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator, Callable
+from contextlib import aclosing
+
+from orchestrator.model.types import AgentEvent, AssistantTextDelta, TurnCompleted
+from orchestrator.schemas import Usage
+
+# The terminal sentinel event. ``[DONE]`` is the raw six-character string, not
+# JSON (api.md section 8.2). Its presence is the definitive "stream completed"
+# signal; a stream that ends without it is a failed turn.
+DONE_SENTINEL = "data: [DONE]\n\n"
+
+type OnComplete = Callable[[str, str, Usage], None]
+
+
+def _error_event(message: str, *, type_: str, code: str) -> str:
+    """Frame the mid-stream error envelope event (api.md section 9.2).
+
+    Arguments:
+        message: Human-readable explanation.
+        type_: The OpenAI error type, for example ``upstream_error``.
+        code: The stable machine code, for example ``model_backend_unavailable``.
+
+    Returns:
+        A framed ``data: {"error": {...}}`` SSE event string.
+    """
+    return _event({"error": {"message": message, "type": type_, "param": None, "code": code}})
+
+
+def _event(payload: dict[str, object]) -> str:
+    """Frame one chunk object as a single SSE ``data:`` event.
+
+    Arguments:
+        payload: The ``chat.completion.chunk`` object to serialize.
+
+    Returns:
+        A compact ``data: <json>\\n\\n`` SSE event string.
+    """
+    return f"data: {json.dumps(payload, separators=(',', ':'))}\n\n"
+
+
+def _chunk(
+    *,
+    completion_id: str,
+    created: int,
+    model: str,
+    delta: dict[str, object] | None = None,
+    finish_reason: str | None = None,
+    choices_override: list[dict[str, object]] | None = None,
+    usage: Usage | None = None,
+) -> str:
+    """Build one framed ``chat.completion.chunk`` event.
+
+    Arguments:
+        completion_id: The ``chatcmpl-<hex>`` id, identical across the response.
+        created: Unix seconds, identical across the response.
+        model: The resolved model alias, identical across the response.
+        delta: The delta object for the single choice, when present.
+        finish_reason: The choice finish reason, null except on the terminal chunk.
+        choices_override: Replaces the computed choices list (used for the
+            usage-only chunk, which carries an empty choices list).
+        usage: Token accounting, populated only on the usage-only chunk.
+
+    Returns:
+        The framed SSE event string.
+    """
+    if choices_override is not None:
+        choices: list[dict[str, object]] = choices_override
+    else:
+        choices = [{"index": 0, "delta": delta or {}, "finish_reason": finish_reason}]
+    payload: dict[str, object] = {
+        "id": completion_id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": choices,
+        "usage": usage.model_dump() if usage is not None else None,
+    }
+    return _event(payload)
+
+
+async def sse_chat_stream(
+    events: AsyncIterator[AgentEvent],
+    *,
+    completion_id: str,
+    created: int,
+    model: str,
+    include_usage: bool = False,
+    on_complete: OnComplete | None = None,
+) -> AsyncIterator[str]:
+    """Adapt an agent event stream into the chat-completion SSE wire shape.
+
+    Streams chunks as text arrives so the phone can begin TTS on the first
+    sentence; it never buffers the whole completion before the first chunk.
+
+    Arguments:
+        events: The agent loop's event stream for one turn.
+        completion_id: The ``chatcmpl-<hex>`` id shared by every chunk.
+        created: Unix seconds shared by every chunk.
+        model: The resolved model alias echoed on every chunk.
+        include_usage: When true, emit one usage-only chunk before ``[DONE]``.
+        on_complete: Called once with the full reply text, finish reason, and
+            usage after the model finishes generating and before the terminal
+            chunk, so a fully generated turn is persisted even if the client
+            drops at the very end. It is not called for an aborted turn.
+
+    Yields:
+        Framed SSE event strings, ending with the ``[DONE]`` sentinel.
+    """
+    yield _chunk(
+        completion_id=completion_id,
+        created=created,
+        model=model,
+        delta={"role": "assistant"},
+    )
+
+    parts: list[str] = []
+    finish_reason = "stop"
+    usage = Usage()
+    async with aclosing(events) as source:
+        async for event in source:
+            if isinstance(event, AssistantTextDelta):
+                if event.text:
+                    parts.append(event.text)
+                    yield _chunk(
+                        completion_id=completion_id,
+                        created=created,
+                        model=model,
+                        delta={"content": event.text},
+                    )
+            elif isinstance(event, TurnCompleted):
+                finish_reason = event.finish_reason
+                usage = event.usage
+            # ClientToolCallRequested is not surfaced on the wire in this slice;
+            # the tool-streaming contract lands with the tool-dispatch loop.
+
+    # A non-success terminal reason means the backend failed mid-generation
+    # (api.md section 9.2): emit the error envelope and close WITHOUT [DONE], so
+    # the absence of the sentinel is the client's definitive failure signal. The
+    # turn is not complete, so it is never persisted.
+    if finish_reason == "error":
+        yield _error_event(
+            "model backend error during generation",
+            type_="upstream_error",
+            code="model_backend_unavailable",
+        )
+        return
+
+    if on_complete is not None:
+        on_complete("".join(parts), finish_reason, usage)
+
+    yield _chunk(
+        completion_id=completion_id,
+        created=created,
+        model=model,
+        delta={},
+        finish_reason=finish_reason,
+    )
+
+    if include_usage:
+        yield _chunk(
+            completion_id=completion_id,
+            created=created,
+            model=model,
+            choices_override=[],
+            usage=usage,
+        )
+
+    yield DONE_SENTINEL

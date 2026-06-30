@@ -1,0 +1,135 @@
+# Model tier and backend benchmarks (issue #29)
+
+Measured latency, throughput, memory, and tool-calling behavior for the served
+model tiers on the real SOTTO host, across both serving backends. Backend is a
+benchmark axis, not a tier property: on Apple Silicon Ollama serves GGUF tags
+with llama.cpp and MLX-format tags (`*-mlx`) with the MLX engine.
+
+Reproduce with the committed harnesses (they read tags from config, never
+hardcoded):
+
+```bash
+cd server/orchestrator
+SOTTO_MODEL_FAST_MLX=gemma4:26b-mlx SOTTO_MODEL_QUALITY_MLX=gemma4:31b-mlx \
+  uv run python scripts/benchmark_tiers.py     # latency / throughput / memory
+SOTTO_MODEL_FAST_MLX=gemma4:26b-mlx SOTTO_MODEL_QUALITY_MLX=gemma4:31b-mlx \
+  uv run python scripts/eval_tool_calling.py   # tool-calling behavior
+```
+
+## Setup
+
+- Host: Mac mini M4 Pro, 48GB unified memory, macOS. Ollama v0.30.11, native
+  (Metal), reached at `http://127.0.0.1:11434` (direct, not through any proxy).
+- Method: each model driven through `OllamaModelClient` (the spec backend,
+  agent-loop.md 4.1) over a fixed seed-pinned prompt set, warmup then 3 timed
+  runs, temperature 0. TTFT is reported three ways because Gemma 4 emits
+  reasoning tokens before visible content (see below). `decode tok/s` is tokens
+  from the usage chunk over the time from the first streamed token to the end.
+- Backend verification: each model is unloaded then cold-loaded, and the
+  `ollama.log` lines from that load are read. `gemma4:26b` / `gemma4:31b-it-qat`
+  / `gemma4:e4b` log a llama.cpp load; `gemma4:26b-mlx` / `gemma4:31b-mlx` log
+  `MLX engine initialized` (MLX 0.31.2, device=gpu). No silent fallback observed.
+- MLX builds are Ollama's native `*-mlx` registry tags (`ollama pull
+  gemma4:26b-mlx`), not `ollama create --experimental` from mlx-community
+  safetensors. The latter imports but fails at load for the MoE tier
+  (`missing MoE expert weights`); the native tags serve MoE correctly.
+
+## Results (tier x backend)
+
+| tier | backend | tag | TTFT no-think | TTFT first-token | TTFT content (think on) | decode tok/s | peak mem |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| fast (26B MoE) | llama.cpp | `gemma4:26b` | 0.45s | 0.36s | 5.6s | 38 | 17.3GB |
+| fast (26B MoE) | MLX | `gemma4:26b-mlx` | 0.19s | 0.12s | 4.0s | 66 | 16.4GB |
+| quality (31B Dense) | llama.cpp | `gemma4:31b-it-qat` | 1.00s | 0.91s | 15.5s | 11.8 | 19.1GB |
+| quality (31B Dense) | MLX | `gemma4:31b-mlx` | 0.67s | 0.53s | 20.2s | 11.8 | 20.1GB |
+| edge (E4B, cross-ref) | llama.cpp | `gemma4:e4b` | 0.37s | 0.39s | 5.7s | 48 | 9.7GB |
+
+Single greedy samples; treat as indicative, not a statistical study. TTFT on the
+larger Dense tier showed meaningful run-to-run variance under memory pressure
+(an earlier run measured `gemma4:31b-mlx` TTFT at 2.8s); the fast-tier ordering
+was stable across runs.
+
+### The 400ms TTFT budget (design section 05)
+
+The budget is "LLM time to first token". Gemma 4 reasons for hundreds of tokens
+before any visible content, so there are two readings:
+
+- **First token (any, reasoning included):** all tiers are well under 400ms.
+- **First content token, thinking on:** 4 to 20 seconds (reasoning runs first) —
+  far over budget. Voice cannot wait through silent reasoning.
+- **First content token, thinking off** (`think: false`, the voice-relevant
+  number): fast/MLX **194ms PASS**, fast/llama.cpp **~450ms FAIL (borderline)**,
+  edge 366ms, quality ~0.7 to 1.0s (escalation tier, latency-tolerant).
+
+So the fast voice tier must run **thinking off**, and on **MLX** to clear 400ms
+with margin (llama.cpp straddles the budget at ~330 to 450ms across runs).
+
+## Tool-calling behavior
+
+Decision (call the right tool, don't over-call, disambiguate, multi-tool first
+hop), thinking off, 11 scenarios:
+
+| config | MoE/GGUF | MoE/MLX | Dense/GGUF | Dense/MLX |
+| --- | --- | --- | --- | --- |
+| passed | 11/11 | 11/11 | 11/11 | 11/11 |
+
+All four are perfect on tool-call decisions. Tool-result incorporation (does the
+final answer use a fresh injected tool result instead of stale training
+knowledge), over 5 recency facts:
+
+| config | think on | think off |
+| --- | --- | --- |
+| MoE/GGUF | 4/5 | 5/5 |
+| MoE/MLX | 5/5 | 3/5 |
+| Dense/GGUF | 5/5 | 5/5 |
+| Dense/MLX | 4/5 | 5/5 |
+
+Incorporation is mostly reliable and mixed at n=5 (no clean backend effect).
+Thinking-off does not hurt tool use; on the contrary, thinking-on occasionally
+lets the model reason itself off a fresh result. A larger `test:manual` eval
+should quantify this before it gates anything.
+
+## Ship verdicts
+
+- **Fast tier: ship MLX (`gemma4:26b-mlx`).** Robustly faster (TTFT ~195ms vs
+  ~450ms, the only option that clears the 400ms budget; ~62 to 66 vs ~38 to 48
+  tok/s) and smaller (16.4 vs 17.3GB). Run it thinking-off for voice.
+- **Quality tier: lean llama.cpp (`gemma4:31b-it-qat`).** GGUF and MLX are
+  decode-equal (11.8 tok/s); TTFT is comparable but noisy and the quality tier
+  is the latency-tolerant escalation path, so the smaller footprint (19.1 vs
+  20.1GB) and the verified QAT lineage win. MLX is competitive; re-measure with
+  more samples if quality-tier latency becomes a concern.
+- **Edge tier:** `gemma4:e4b` is phone-side; server numbers are cross-reference
+  only.
+
+Resident footprints confirm the design budget: fast (~16 to 17GB) plus quality
+(~19 to 20GB) plus the speech pipeline plus macOS fit within 48GB unified memory
+(testing.md 1), with on-demand loading so both tiers are not resident at once.
+
+## Inputs for the router (#28)
+
+`ModelRouter.choose` (agent-loop.md 5) should adopt:
+
+- **Default fast, thinking off.** The fast tier meets the latency budget only
+  with reasoning disabled; wire a per-tier "think" control so fast turns set
+  `think: false` and content streams immediately to TTS (plain speech only).
+- **Escalation latency cost.** Escalating to quality costs ~1s TTFT and ~12
+  tok/s (vs ~195ms and ~64 tok/s on fast/MLX). Reserve escalation for genuinely
+  hard tasks and high-risk tool planning, as the router already does.
+- **Token budget is not memory-bound.** Both tiers carry 256K context, so the
+  fast-to-quality budget threshold is a quality call, not a memory limit; a
+  generous fast-tier budget is safe.
+- **Reasoning vs tool results.** Keep thinking off whenever tool results must be
+  honored; thinking-on showed occasional override of fresh results on the MoE.
+
+## Cross-check (MLX is real, not a fallback)
+
+Standalone `mlx-lm` on the fast MoE build reported ~72 tok/s, in line with the
+Ollama MLX number (~66) and well above llama.cpp (~38 to 48), confirming the
+`*-mlx` tags genuinely run on MLX rather than silently falling back to
+llama.cpp.
+
+## Not covered
+
+- A larger, multi-sample tool-result-incorporation eval (`test:manual`).
+- The Parakeet STT and on-device edge model tags (tracked separately).

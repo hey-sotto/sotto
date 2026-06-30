@@ -29,10 +29,39 @@ services:
     build: ../server/orchestrator
     environment:
       OLLAMA_HOST: http://ollama:11434
+      # Bind all interfaces inside the container so the published 8000:8000 port
+      # reaches the service. The native default is loopback; this override is
+      # required for the container path (config-and-secrets.md sections 4.5, 10).
+      SOTTO_ORCH_HOST: 0.0.0.0
+      # Canonical store is the Postgres db service. The documented asyncpg URL is
+      # normalized to the synchronous psycopg driver at startup, and Alembic
+      # migrates before traffic. The password is an interpolated secret (set
+      # POSTGRES_PASSWORD in the shell or a git-ignored .env), never committed.
+      DATABASE_URL: postgresql+asyncpg://sotto:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/sotto
     ports:
       - "8000:8000"
     depends_on:
-      - ollama
+      ollama:
+        condition: service_started
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db:
+    # Canonical chat/project/memory store for the container variant.
+    image: postgres:16
+    environment:
+      POSTGRES_USER: sotto
+      # Supplied through the environment or a git-ignored .env, never committed.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: sotto
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sotto -d sotto"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     restart: unless-stopped
 
   tts:
@@ -63,3 +92,5 @@ services:
 
 volumes:
   ollama:
+  # Durable Postgres data for the container variant.
+  pgdata:

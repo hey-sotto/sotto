@@ -7,9 +7,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "milestone/**"]
   pull_request:
-    branches: [main]
+    branches: [main, "milestone/**"]
 
 # Cancel superseded runs on the same ref to save CI minutes.
 concurrency:
@@ -26,6 +26,23 @@ jobs:
     defaults:
       run:
         working-directory: server/orchestrator
+    # Ephemeral Postgres so the dialect-neutral migrations are exercised on both
+    # SQLite and Postgres. SOTTO_TEST_PG_URL points the marked migration tests at
+    # it; without that variable those tests skip (local runs).
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: sotto
+          POSTGRES_PASSWORD: sotto
+          POSTGRES_DB: sotto
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sotto"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
 
@@ -47,4 +64,6 @@ jobs:
         run: uv run ruff check .
 
       - name: Unit tests (pytest)
+        env:
+          SOTTO_TEST_PG_URL: postgresql+psycopg://sotto:sotto@localhost:5432/sotto
         run: uv run pytest -q

@@ -122,15 +122,18 @@ A green gate means every `test:ci` test for the touched component passed and for
 
 `server/orchestrator/src/orchestrator/store.py` defines the `ChatStore` ABC. The design pins SQLite as the default/native store and Postgres as the container variant, with migrations via Alembic. Both must satisfy one shared contract test so the orchestrator is genuinely backend-agnostic.
 
+### Canonical contract suite
+
+The single shared suite is `server/orchestrator/tests/test_chatstore_contract.py`. It encodes the behavioral guarantees of `docs/specs/data-and-rest.md` section 5.3 once and runs them against every backend; that spec (section 5.4) is the source of truth for the persistence contract, and this section is its testing-tier companion. When the two disagree, fix `data-and-rest.md` and mirror it here in the same PR.
+
 ### Implementations under test
 
-- `SqliteChatStore`: default. Backed by a SQLite file (or `:memory:` in tests). The native store on the Mac.
-- `PostgresChatStore`: the container-stack variant.
-- `InMemoryChatStore`: the existing dev/test fake; it must also pass the contract so the contract itself stays honest.
+- `SqlChatStore`: the one SQLAlchemy-backed store. Pointed at a SQLite URL (a file, or `:memory:` in tests) it is the default native store on the Mac; pointed at a Postgres URL it is the container-stack variant. One class, one schema, one set of Alembic migrations, not two implementations.
+- `InMemoryChatStore`: the existing dev/test fake; it must also pass the contract so the contract itself stays honest. It is the only backend allowed to skip the durability leg, since it has nowhere to persist.
 
 ### Contract shape
 
-The suite is parameterized over a store factory fixture and runs the identical assertions against every implementation. SQLite and in-memory run as pure `test:ci`. Postgres runs in CI against an ephemeral container service (a database container is not GPU/hardware, so it stays `test:ci`); if a particular CI environment cannot start the Postgres service, the Postgres parameter is skipped there and run on the self-hosted runner instead, but it is never deleted.
+The suite is parameterized over a store factory fixture and runs the identical assertions against every backend, so adding a new backend means registering one fixture parameter, never writing new test code. SQLite and in-memory run as pure `test:ci`. Postgres runs in CI against an ephemeral container service (a database container is not GPU/hardware, so it stays `test:ci`); the Postgres parameter is marked `postgres` and skips when `SOTTO_TEST_PG_URL` is unset (local runs), so a local `uv run pytest` exercises only memory and SQLite while the full CI gate, which sets that variable against a Postgres service, exercises all three. If a particular CI environment cannot start the Postgres service, that parameter is skipped there and run on the self-hosted runner instead, but it is never deleted.
 
 ```python
 import pytest
@@ -289,7 +292,7 @@ The phase-1 golden path exercises the orchestrator and store with no app and no 
 1. Create a project via the store; create a chat in it.
 2. Send a chat completion with `"stream": true` against a **fake** model backend that emits a known token sequence; assert the SSE framing rules from section 6 and that the reconstructed reply matches the fake's known output.
 3. Persist: append the user message and the assistant reply to the chat through the store.
-4. Restart: drop the store instance, construct a fresh `SqliteChatStore` pointed at the same database file, and assert the chat, its project, and both messages are still there in order. This is invariant 6 of the `ChatStore` contract, run end-to-end through the HTTP layer.
+4. Restart: drop the store instance, construct a fresh `SqlChatStore` pointed at the same SQLite database file, and assert the chat, its project, and both messages are still there in order. This is invariant 6 of the `ChatStore` contract, run end-to-end through the HTTP layer.
 
 Transcript of the slice:
 
@@ -302,6 +305,11 @@ append_message(C1, assistant "Hello.")
 # process restarts, new store over same DB file
 get_chat(C1).messages              -> [user "hi", assistant "Hello."]
 ```
+
+Realized as `test:ci` across two files in `server/orchestrator/tests/`:
+
+- `test_golden_path_phase1.py` is the single cohesive golden path: it creates a project and a chat through the REST surface (`POST /v1/projects`, `POST /v1/chats`), runs a user turn through `POST /v1/chat/completions` both non-streamed and streamed against the fake model, and reads both turns back through the messages REST endpoint (`GET /v1/chats/{id}/messages`) to confirm the user messages and assistant replies persisted in order. This is the test the issue queue points at as the phase-1 acceptance narrative.
+- `test_api_conformance.py` pins the supporting slices: the exact SSE framing rules (section 6) and the store-restart persistence (step 4, invariant 6 of the `ChatStore` contract) run through the HTTP layer.
 
 `test:hardware` (milestone acceptance): the same path with a **real** Gemma 4 tier served by Ollama/MLX on the Mac, hit by the design's one-line script over the iroh link, with the TTFT budget observed. Requires a verified model tag (human task per section 2).
 

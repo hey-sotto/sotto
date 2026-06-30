@@ -268,32 +268,29 @@ Response `200 OK`, a `Page` of Message objects.
 
 ### 4.8 Errors
 
-The API uses standard HTTP status codes and FastAPI's default error envelope, `{"detail": <string>}`, for the errors this code raises directly. This keeps the new endpoints consistent with the existing `POST /v1/chat/completions`, which already returns `{"detail": "messages must not be empty"}` on a bad request.
-
-| Status | When | `detail` example |
-| --- | --- | --- |
-| `400 Bad Request` | Bad `cursor`, bad `limit`, or other semantic request error raised by handler code. | `"invalid cursor"` |
-| `404 Not Found` | Unknown project or chat in a path or referenced by `project_id`. | `"unknown project: 9b2d..."` |
-| `422 Unprocessable Entity` | Request body fails Pydantic validation (missing `name`, wrong type, extra field). | FastAPI's structured validation array, see below. |
-
-The `404` detail strings mirror the `KeyError` messages the store raises (`unknown project: <id>`, `unknown chat: <id>`), so the handler can translate `KeyError` to `404` mechanically.
-
-A `422` validation body is FastAPI's default and looks like:
+The API uses standard HTTP status codes and the **single OpenAI-style error envelope** from `api.md` section 9, the same one the rest of the service returns:
 
 ```json
-{
-  "detail": [
-    {
-      "type": "missing",
-      "loc": ["body", "name"],
-      "msg": "Field required",
-      "input": {}
-    }
-  ]
-}
+{ "error": { "message": "unknown project: 9b2d...", "type": "not_found", "param": "project_id", "code": "not_found" } }
 ```
 
-Clients must treat `detail` as either a string (for `400` and `404`) or an array of validation objects (for `422`) and branch on the type.
+(An earlier revision of this section specified FastAPI's default `{"detail": <string>}` shape, on the rationale that it matched `POST /v1/chat/completions`. That rationale has since inverted: `api.md` made the OpenAI envelope the service-wide contract and `POST /v1/chat/completions` was conformed to it, so a global handler now rewraps every error, including these endpoints', into `{"error": {...}}`. Consistency with completions now means the OpenAI envelope, not `{"detail": ...}`. The `{"detail": ...}` shape is no longer reachable and is not part of this contract.)
+
+| Status | When | `type` / `code` |
+| --- | --- | --- |
+| `400 Bad Request` | Bad `cursor`, bad `limit`, or other semantic request error raised by handler code. | `invalid_request_error` / `invalid_cursor`, `invalid_limit` |
+| `404 Not Found` | Unknown project or chat in a path or referenced by `project_id`. | `not_found` / `not_found` |
+| `422 Unprocessable Entity` | Request body fails Pydantic validation (missing `name`, wrong type, extra field). | `invalid_request_error` / `schema_validation` |
+
+The `404` messages mirror the `KeyError` messages the store raises (`unknown project: <id>`, `unknown chat: <id>`), so the handler can translate `KeyError` to `404` mechanically.
+
+A `422` validation error carries the same envelope, with the first offending body field in `param` and `code` set to `schema_validation`:
+
+```json
+{ "error": { "message": "Field required", "type": "invalid_request_error", "param": "name", "code": "schema_validation" } }
+```
+
+Clients read `error.type` and `error.code` to branch; the structured per-field array of FastAPI's default validation body is not returned.
 
 ## 5. The `ChatStore` contract
 
@@ -433,14 +430,18 @@ Per the locked decision and the design doc section 13:
 - **SQLite is the default and native store.** On the Mac app it is a file under the app's data directory (for example `~/Library/Application Support/SOTTO/sotto.db`). It is the source of truth for a single-machine install.
 - **Postgres is the container variant.** In the Linux/NVIDIA compose stack and any containerized deployment, the orchestrator points at a Postgres service. Same `SqlChatStore`, same schema, same migrations.
 
-The backend is selected by a single environment variable, a SQLAlchemy URL:
+The backend is selected by a single environment variable, a SQLAlchemy URL.
+This variable is `DATABASE_URL`, intentionally unprefixed (it is the ecosystem
+standard the compose files already use). It is the one place the variable name is
+fixed; see `config-and-secrets.md` section 8, which owns the full config surface.
+Do not reintroduce a `SOTTO_`-prefixed alias for it.
 
 ```
-SOTTO_DB_URL=sqlite+pysqlite:////absolute/path/sotto.db        # default (native)
-SOTTO_DB_URL=postgresql+psycopg://sotto:sotto@db:5432/sotto    # container variant
+DATABASE_URL=sqlite+pysqlite:////absolute/path/sotto.db        # default (native)
+DATABASE_URL=postgresql+psycopg://sotto:sotto@db:5432/sotto    # container variant
 ```
 
-If `SOTTO_DB_URL` is unset, the orchestrator defaults to a SQLite file in its data directory. The in-memory store is selected only by tests and by an explicit `SOTTO_DB_URL=memory` for throwaway runs.
+If `DATABASE_URL` is unset, the orchestrator defaults to a SQLite file in its data directory. The in-memory store is selected only by tests and by an explicit `DATABASE_URL=memory` for throwaway runs.
 
 ### 7.2 Dialect-neutral schema
 
@@ -478,7 +479,7 @@ SQLite note: foreign keys are off by default in SQLite, so the SQLite engine is 
 
 Migrations are managed with **Alembic**, living under `server/orchestrator/migrations/` with `alembic.ini` and `env.py`.
 
-- `env.py` sets `target_metadata = Base.metadata` and reads `SOTTO_DB_URL` (not a hardcoded URL) so the same migrations run against SQLite and Postgres.
+- `env.py` sets `target_metadata = Base.metadata` and reads `DATABASE_URL` (not a hardcoded URL) so the same migrations run against SQLite and Postgres.
 - **Every schema change is a migration.** No `Base.metadata.create_all()` in any deployment path. The only blessed way to reach the current schema is `alembic upgrade head`.
 - Migrations are generated with `alembic revision --autogenerate -m "..."` and then **hand-reviewed**. Autogenerate is a starting point, never committed unread, especially for type and JSON columns where dialects differ.
 - Every migration provides a working `downgrade`.

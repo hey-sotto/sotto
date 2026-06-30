@@ -45,10 +45,16 @@ This is the exact content of the committed `server/.env.example`. Copy it to `.e
 # ---------------------------------------------------------------------------
 
 # --- Model engine (Ollama) -------------------------------------------------
-# Where the orchestrator reaches the LLM engine. OpenAI-compatible.
+# Where the orchestrator reaches the LLM engine. OpenAI-compatible. A path
+# prefix is preserved, so this may point at a gateway (see the optional proxy
+# key below) as well as at Ollama directly.
 #   macOS native / server compose: host-native Ollama over Metal.
 #   Linux + NVIDIA compose:        the in-container ollama service.
 OLLAMA_HOST=http://host.docker.internal:11434
+# Optional, off by default: a bearer token sent on every backend request when
+# OLLAMA_HOST points at an authenticating gateway (for example the self-hosted
+# ollama-admin observable proxy). Leave unset for a direct, token-free Ollama.
+# SOTTO_OLLAMA_API_KEY=
 
 # --- Datastore (ChatStore backend) -----------------------------------------
 # SQLite is the default native store. Postgres is the container variant.
@@ -58,11 +64,10 @@ DATABASE_URL=sqlite+aiosqlite:///./data/sotto.db
 # DATABASE_URL=postgresql+asyncpg://sotto:sotto@db:5432/sotto
 
 # --- Model tags per tier ---------------------------------------------------
-# UNVERIFIED: these tags are NOT confirmed as real pullable tags. Acquiring
-# and verifying them is a human task. Treat them as placeholders until then.
-SOTTO_MODEL_FAST=gemma4:26b-moe       # primary, low-latency conversational
-SOTTO_MODEL_QUALITY=gemma4:31b        # quality tier for hard reasoning/tools
-SOTTO_EMBED_MODEL=nomic-embed-text    # embeddings for RAG over files/memories
+# Verified pullable Ollama tags (issue #91; see Decision Log #98).
+SOTTO_MODEL_FAST=gemma4:26b            # primary 26B MoE (3.8B active), low-latency
+SOTTO_MODEL_QUALITY=gemma4:31b-it-qat  # 31B dense quality tier (Q4 QAT)
+SOTTO_EMBED_MODEL=nomic-embed-text     # embeddings for RAG over files/memories
 # The on-device edge model (Gemma 4 E4B) runs on the PHONE, not the server.
 # It is configured in the app, recorded here only for cross-reference:
 # SOTTO_MODEL_EDGE=gemma4:e4b
@@ -108,7 +113,8 @@ Every variable, its owner, its consumers, and its contract. "Owner" is the proce
 
 | Variable | Owner | Consumers | Contract |
 | --- | --- | --- | --- |
-| `OLLAMA_HOST` | orchestrator | orchestrator | Base URL of the OpenAI-compatible model engine. No trailing slash. The orchestrator appends OpenAI paths (for example `/v1/chat/completions`). Native and `server/docker-compose.yml` use `http://host.docker.internal:11434`; `deploy/compose.linux-nvidia.yml` uses `http://ollama:11434`. Unprefixed by design; do not rename. |
+| `OLLAMA_HOST` | orchestrator | orchestrator | Base URL of the OpenAI-compatible model engine. No trailing slash. The orchestrator appends OpenAI paths (for example `/v1/chat/completions`), preserving any path prefix, so a gateway base such as `http://host:3000/api/proxy` (an ollama-admin observable proxy) works. Native and `server/docker-compose.yml` use `http://host.docker.internal:11434`; `deploy/compose.linux-nvidia.yml` uses `http://ollama:11434`. Unprefixed by design; do not rename. |
+| `SOTTO_OLLAMA_API_KEY` | orchestrator | orchestrator | Optional bearer token sent as `Authorization: Bearer` on every backend request. Empty for a direct, unauthenticated Ollama (the default). Set when `OLLAMA_HOST` points at an authenticated gateway (for example the ollama-admin observable proxy, which logs tokens, latency, and model per request). Secret: lives in `.env`, never in `.env.example`. |
 
 ### 4.2 Datastore
 
@@ -120,12 +126,14 @@ Every variable, its owner, its consumers, and its contract. "Owner" is the proce
 
 | Variable | Owner | Consumers | Contract |
 | --- | --- | --- | --- |
-| `SOTTO_MODEL_FAST` | orchestrator | orchestrator | Tag passed to the engine for the everyday low-latency turn (Gemma 4 26B MoE tier). UNVERIFIED tag. |
-| `SOTTO_MODEL_QUALITY` | orchestrator | orchestrator | Tag for the quality tier the router escalates hard requests to (Gemma 4 31B Dense). UNVERIFIED tag. |
-| `SOTTO_EMBED_MODEL` | orchestrator | orchestrator | Embedding model tag used to vectorize files and memories for RAG. UNVERIFIED tag. |
-| `SOTTO_MODEL_EDGE` | app | app | The on-device fallback model (Gemma 4 E4B) that runs on the phone with zero network. Lives in the app, not the server. Listed in `.env.example` as a commented cross-reference only. UNVERIFIED tag. |
+| `SOTTO_MODEL_FAST` | orchestrator | orchestrator | Tag for the everyday low-latency turn (Gemma 4 26B MoE tier). VERIFIED (#91): `gemma4:26b` (GGUF, served by llama.cpp). |
+| `SOTTO_MODEL_QUALITY` | orchestrator | orchestrator | Tag for the quality tier the router escalates hard requests to (Gemma 4 31B Dense). VERIFIED (#91): `gemma4:31b-it-qat` (GGUF, Q4 QAT). |
+| `SOTTO_MODEL_FAST_MLX` | benchmark | `scripts/benchmark_tiers.py` | Optional MLX build of the fast tier, addressable so the backend (llama.cpp vs MLX) can be benchmarked as an axis (#29). An Ollama tag created via `ollama create --experimental` from an `mlx-community` safetensors build. Empty unless set; not served in production until the benchmark verdict selects it. |
+| `SOTTO_MODEL_QUALITY_MLX` | benchmark | `scripts/benchmark_tiers.py` | Optional MLX build of the quality tier, same role as `SOTTO_MODEL_FAST_MLX`. Empty unless set. |
+| `SOTTO_EMBED_MODEL` | orchestrator | orchestrator | Embedding model tag used to vectorize files and memories for RAG. UNVERIFIED tag (out of #91 scope; the design recommends EmbeddingGemma 300M, see memory.md). |
+| `SOTTO_MODEL_EDGE` | app | app | The on-device fallback model (Gemma 4 E4B) that runs on the phone with zero network. Lives in the app, not the server. Listed in `.env.example` as a commented cross-reference only. VERIFIED pullable (#91): `gemma4:e4b`. |
 
-The orchestrator must treat an unset or unpullable tag as a startup error with a clear message ("model tag X is not available; pull it or set SOTTO_MODEL_FAST"), never a silent fallback to a different model.
+The orchestrator must treat an unset or unpullable tag as a startup error with a clear message ("model tag X is not available; pull it or set SOTTO_MODEL_FAST"), never a silent fallback to a different model. Backend (llama.cpp/GGUF vs MLX) is not a tier property: Ollama picks it from the tag's format, so which backend each tier ships is a measured choice (see `docs/benchmarks/model-tiers.md`), expressed by which tag the `SOTTO_MODEL_*` variable points at.
 
 ### 4.4 Speech services
 
@@ -170,6 +178,7 @@ What is secret in SOTTO:
 
 - The iroh identity secret key, the Ed25519 private key at `SOTTO_IROH_SECRET_KEY_FILE`. This is the only true cryptographic secret on the server. It is the device's identity; anyone holding it can impersonate the peer.
 - The Postgres password embedded in `DATABASE_URL` when the container variant is used.
+- `SOTTO_OLLAMA_API_KEY` only when a user opts into it (it is empty by default). It is an optional outbound credential, handled like any secret: `.env` only, never committed, never logged.
 
 What is NOT secret and is therefore safe to commit or display:
 
@@ -184,7 +193,9 @@ Storage and handling:
 - In containers, mount the secret key from a path outside the image (a bind mount or a Docker/Compose secret), never bake it into a layer. Provide `DATABASE_URL` for the Postgres service through the environment or a Compose secret, not a committed file.
 - `.gitignore` already excludes `.env*`. Add `secrets/` and `run/` to it before either directory is first created so a stray key or socket cannot be staged. Do not `git add -f` anything under those paths.
 
-There are no bearer tokens or API keys in SOTTO. Because the Mac exposes no public endpoint and the only remote path is an authenticated iroh connection, app-layer auth is the peer's public key (Section 6). Do not introduce a token scheme; it would add a secret to manage for no security gain.
+SOTTO requires no bearer token or API key for its own auth, and never validates one on its inbound surface. Because the Mac exposes no public endpoint and the only remote path is an authenticated iroh connection, app-layer auth is the peer's public key (Section 6). Do not add an inbound token scheme to the orchestrator's HTTP surface; it would add a secret to manage for no security gain.
+
+The one permitted token is outbound and optional: `SOTTO_OLLAMA_API_KEY` (Section 4.1), empty by default. A user who chooses to place an authenticating gateway in front of their own Ollama (for example the self-hosted ollama-admin observable proxy, for usage metrics) can set it so the orchestrator sends `Authorization: Bearer` on its backend calls. It is strictly opt-in, off by default, lives only in `.env`, and changes nothing about SOTTO's own auth posture. It is not an inbound auth scheme, and the default zero-config posture remains token-free.
 
 ## 6. The trust store: peer public-key allowlist
 
@@ -324,4 +335,31 @@ This spec is implemented across issues that each PR into a milestone/phase-N int
 - The `ChatStore` contract test (Section 8) is part of the gate and must pass for both the SQLite and Postgres backends before any datastore-touching PR merges into its integration branch.
 - A change to a variable name, default, or to `.env.example` must update this spec, both compose files, and the affected code in the same PR so the integration branch is never internally inconsistent.
 - No PR may add a committed secret, a public bind in the native default posture, or a token-based auth scheme. Any of these is a gate failure by policy, not a style preference.
+
+## 13. Model serving runbook (Mac mini)
+
+The fast tier is served by native Ollama (Metal) on the Mac mini, reached over its OpenAI-compatible endpoint at the `OLLAMA_HOST` base URL. This is the real-hardware backing referenced by the `gpu`-marked tests and issue #25. Tags are the verified ones from Decision Log #98 (fast `gemma4:26b`, quality `gemma4:31b-it-qat`); they are read from `SOTTO_MODEL_FAST` / `SOTTO_MODEL_QUALITY`, never hardcoded.
+
+How serving is started and kept alive:
+
+- Native Ollama runs as a launchd service (`brew services start ollama`), so it restarts on login and survives reboots. The mac-app supervisor owns this in the packaged build; on the mini today it is the brew service.
+- Host value: `http://127.0.0.1:11434` in the native posture (loopback, no public surface). Containers reach host-native Ollama via `http://host.docker.internal:11434`; see Section 4.1 and Section 10.
+- Pull the served tags once with `ollama pull gemma4:26b` and `ollama pull gemma4:31b-it-qat`; confirm with `ollama list` and `ollama ps` (the latter shows resident size and that the model is on the GPU).
+- Verify serving end to end: `curl -sS $OLLAMA_HOST/v1/chat/completions -d '{"model":"gemma4:26b","messages":[{"role":"user","content":"ping"}],"stream":false}'` returns HTTP 200 with an OpenAI-shaped `choices[0].message.content`; the streaming variant emits `data:` chunks ending in `data: [DONE]`.
+
+Measured on the Mac mini M4 Pro (48GB), `gemma4:26b`, default 32K context (rough numbers for #29 benchmarking and #92 host sizing, not a pinned SLO):
+
+| Metric | Value |
+| --- | --- |
+| Resident memory (`ollama ps`) | ~17 GB, 100% GPU |
+| Cold first token (after unload: load + first token) | ~2.4 s |
+| Cold full short reply | ~5.3 s |
+| Warm first token (TTFT) | ~0.37 s |
+| Warm full short reply | ~2.7 s |
+
+Notes:
+
+- Gemma 4 emits reasoning tokens (a separate `reasoning` field on the OpenAI delta) before visible `content`. The agent loop must not speak the `reasoning` field (the design requires plain speech) and must budget for the extra tokens, or disable thinking for fast voice turns. See Decision Log #98.
+- The `OllamaModelClient` that owns its transport uses a generous read timeout (not httpx's 5s default), since a real generation or a cold load routinely exceeds 5s; otherwise the stream aborts as `Completed("error")`.
+- The quality tier (`gemma4:31b-it-qat`, ~18 GB resident) coexists with the fast tier, Parakeet STT, Kokoro TTS, and macOS inside 48 GB. A larger quant for the quality tier (q8_0 ~32 GB, bf16 ~63 GB) would break that budget; the design fixes the quality tier at Q4.
 

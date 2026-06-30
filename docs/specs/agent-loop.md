@@ -315,7 +315,7 @@ Client tools are not executed by the orchestrator at all; they are surfaced to t
 
 ```
 build (messages, tools) via assembler
-tier   = ctx.tier_override or router.choose(ctx)
+tier   = router.choose(ctx)    # choose() honors ctx.tier_override and downgrades edge to fast
 model  = router.resolve(tier)
 
 for iteration in range(ctx.max_tool_iterations):

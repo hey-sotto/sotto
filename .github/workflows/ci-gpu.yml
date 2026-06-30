@@ -1,0 +1,49 @@
+name: CI (GPU, self-hosted)
+
+# Live model-serving tests for the fast tier (issue #25). These need a real
+# Ollama with the fast-tier model pulled, so they run on the self-hosted Mac
+# mini runner (labels: self-hosted, macOS, ARM64, gpu) and run the `gpu`-marked
+# suite that the default cloud CI deselects (`-m 'not gpu'`). The cloud `ci.yml`
+# gate is untouched and remains the required check; this is a supplementary,
+# hardware-backed signal that runs when the self-hosted runner is online.
+
+on:
+  pull_request:
+    branches: [main, "milestone/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-gpu-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  orchestrator-gpu:
+    name: Orchestrator GPU (self-hosted Mac)
+    runs-on: [self-hosted, macOS, ARM64, gpu]
+    defaults:
+      run:
+        working-directory: server/orchestrator
+    env:
+      # The runner is the inference host, so the live backend is loopback. The
+      # fast tag is read from the environment, never hardcoded in a module.
+      OLLAMA_HOST: http://127.0.0.1:11434
+      SOTTO_MODEL_FAST: gemma4:26b
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.13
+
+      - name: Install dependencies
+        run: uv sync --all-extras --dev
+
+      - name: GPU tests (pytest -m gpu)
+        run: uv run pytest -m gpu

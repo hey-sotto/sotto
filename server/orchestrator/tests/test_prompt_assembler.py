@@ -1,0 +1,113 @@
+"""Tests for inside-out prompt assembly (docs/specs/agent-loop.md section 7).
+
+These exercise PromptAssembler.build directly, asserting the labeled-section
+ordering, the two-tier tool exposure invariant, and that project instructions
+appear only when the turn belongs to a project that carries them.
+"""
+
+from __future__ import annotations
+
+from orchestrator.agent import BASE_SYSTEM_PROMPT, PromptAssembler
+from orchestrator.model.types import ModelMessage, RagChunk, ToolSpec, TurnContext
+
+_PARAMS: dict[str, object] = {"type": "object", "properties": {}}
+
+
+def _ctx(**overrides: object) -> TurnContext:
+    """Build a minimal TurnContext, overriding named fields."""
+    base: dict[str, object] = {
+        "chat_id": "chat-1",
+        "project_id": None,
+        "history": [ModelMessage(role="user", content="hi")],
+        "enabled_tools": [],
+        "disabled_tools": [],
+    }
+    base.update(overrides)
+    return TurnContext(**base)  # type: ignore[arg-type]
+
+
+def _system_text(ctx: TurnContext) -> str:
+    """Return the single leading system message text the assembler produced."""
+    messages, _tools = PromptAssembler().build(ctx)
+    assert messages[0].role == "system"
+    return messages[0].content or ""
+
+
+def test_empty_context_is_exactly_the_base_prompt() -> None:
+    """With no tools, instructions, memory, or RAG the system text is the base."""
+    assert _system_text(_ctx()) == BASE_SYSTEM_PROMPT
+
+
+def test_history_follows_the_system_message_in_order() -> None:
+    """Block 6: the recent window trails the single system message, unchanged."""
+    history = [
+        ModelMessage(role="user", content="first"),
+        ModelMessage(role="assistant", content="second"),
+        ModelMessage(role="user", content="third"),
+    ]
+    messages, _tools = PromptAssembler().build(_ctx(history=history))
+    assert messages[0].role == "system"
+    assert [(m.role, m.content) for m in messages[1:]] == [
+        ("user", "first"),
+        ("assistant", "second"),
+        ("user", "third"),
+    ]
+
+
+def test_project_instructions_render_under_their_header() -> None:
+    """A set project_instructions appears under a ## Project instructions header."""
+    text = _system_text(_ctx(project_instructions="Be concise. Default to checklists."))
+    assert "## Project instructions" in text
+    _before, _, after = text.partition("## Project instructions")
+    assert after.lstrip().startswith("Be concise. Default to checklists.")
+
+
+def test_no_project_instructions_omits_the_header() -> None:
+    """When project_instructions is None the header is absent entirely."""
+    assert "## Project instructions" not in _system_text(_ctx(project_instructions=None))
+
+
+def test_disabled_tools_are_a_visible_only_catalog() -> None:
+    """Disabled tools list name and description under the OFF header, sorted."""
+    disabled = [
+        ToolSpec("send_sms", "Send a text message.", _PARAMS, "client", "high", enabled=False),
+        ToolSpec("place_call", "Start a phone call.", _PARAMS, "client", "high", enabled=False),
+    ]
+    text = _system_text(_ctx(disabled_tools=disabled))
+    assert "## Tools that exist but are OFF" in text
+    assert "send_sms: Send a text message." in text
+    assert "place_call: Start a phone call." in text
+    # Deterministic ordering: sorted by name, so place_call precedes send_sms.
+    assert text.index("place_call") < text.index("send_sms")
+
+
+def test_build_returns_only_enabled_tools_disjoint_from_disabled() -> None:
+    """The returned tools equal enabled_tools and are disjoint from disabled."""
+    enabled = [ToolSpec("get_time", "Tell the time.", _PARAMS, "server")]
+    disabled = [ToolSpec("send_sms", "Send a text message.", _PARAMS, "client", enabled=False)]
+    _messages, tools = PromptAssembler().build(_ctx(enabled_tools=enabled, disabled_tools=disabled))
+    names = {t.name for t in tools}
+    assert names == {"get_time"}
+    assert names.isdisjoint({t.name for t in disabled})
+
+
+def test_sections_render_in_inside_out_order() -> None:
+    """Tools, then project instructions, then memory, then RAG (section 7)."""
+    ctx = _ctx(
+        enabled_tools=[ToolSpec("get_time", "Tell the time.", _PARAMS, "server")],
+        disabled_tools=[ToolSpec("send_sms", "Send a text.", _PARAMS, "client", enabled=False)],
+        project_instructions="Stay on topic.",
+        memories=["The user prefers metric units."],
+        rag_chunks=[RagChunk(text="Launch is on Friday.", source="notes.md")],
+    )
+    text = _system_text(ctx)
+    order = [
+        text.index("## Tools you can call"),
+        text.index("## Tools that exist but are OFF"),
+        text.index("## Project instructions"),
+        text.index("## Memory"),
+        text.index("## Retrieved context"),
+    ]
+    assert order == sorted(order)
+    assert "The user prefers metric units." in text
+    assert "Launch is on Friday." in text

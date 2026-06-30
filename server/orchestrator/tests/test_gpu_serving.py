@@ -1,0 +1,142 @@
+"""Live GPU serving tests for the fast tier (issue #25).
+
+These talk to a real Ollama on the Mac mini over its OpenAI-compatible endpoint,
+so they are marked ``gpu`` and deselected from the default cloud suite
+(``-m 'not gpu'``); they run only on the self-hosted Mac runner. They are the
+real-hardware backing for the fast tier and assert the same ModelClient
+invariants the mocked suite asserts (docs/specs/agent-loop.md sections 3.3, 5,
+11): ``health()`` is true against the live backend, a no-tool turn yields zero or
+more ``TextDelta`` then exactly one ``Completed`` with ``finish_reason == "stop"``,
+and the conformance ordering holds for both the scripted fake and the live
+backend.
+
+The backend URL and model tag come from the environment, never hardcoded, so the
+same test runs against any reachable Ollama: ``OLLAMA_HOST`` (default loopback)
+and ``SOTTO_MODEL_FAST`` (default the verified fast tag, see Decision Log #98).
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import AsyncIterator
+
+import pytest
+
+from orchestrator.model.backends.ollama import OllamaModelClient
+from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
+from orchestrator.model.types import (
+    Completed,
+    ModelClient,
+    ModelMessage,
+    ModelRequest,
+    TextDelta,
+    ToolCallEmitted,
+)
+
+pytestmark = pytest.mark.gpu
+
+OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
+FAST_TAG = os.environ.get("SOTTO_MODEL_FAST", "gemma4:26b")
+
+# Gemma 4 emits reasoning tokens before visible content, so a trivial turn needs
+# enough headroom to finish reasoning and still produce content under the cap.
+_MAX_TOKENS = 512
+
+
+def _trivial_request() -> ModelRequest:
+    """A short, no-tool completion request used by the live checks."""
+    return ModelRequest(
+        model=FAST_TAG,
+        messages=[
+            ModelMessage(
+                role="user", content="In one short sentence, what is the capital of France?"
+            )
+        ],
+        tools=[],
+        temperature=0.0,
+        max_tokens=_MAX_TOKENS,
+    )
+
+
+@pytest.fixture
+async def live_client() -> AsyncIterator[OllamaModelClient]:
+    """Yield an OllamaModelClient bound to the live backend, closed on teardown."""
+    client = OllamaModelClient(base_url=OLLAMA_HOST)
+    try:
+        yield client
+    finally:
+        await client.aclose()
+
+
+async def test_health_true_against_live_backend(live_client: OllamaModelClient) -> None:
+    """health() returns True when pointed at the running mini."""
+    assert await live_client.health() is True
+
+
+async def test_stream_no_tool_turn_orders_text_then_one_completed_stop(
+    live_client: OllamaModelClient,
+) -> None:
+    """A no-tool turn yields zero or more TextDelta then exactly one Completed/stop.
+
+    This is the section 3.3 ordering contract exercised against real generation:
+    no ToolCallEmitted on a no-tool turn, a single terminal Completed, and a
+    ``stop`` finish reason with non-empty streamed content.
+    """
+    events = [event async for event in live_client.stream(_trivial_request())]
+
+    completed_positions = [i for i, e in enumerate(events) if isinstance(e, Completed)]
+    assert completed_positions == [len(events) - 1], "exactly one Completed, and it is last"
+    assert not any(isinstance(e, ToolCallEmitted) for e in events), (
+        "no tool calls on a no-tool turn"
+    )
+    assert all(isinstance(e, TextDelta) for e in events[:-1]), "only TextDelta precedes Completed"
+
+    terminal = events[-1]
+    assert isinstance(terminal, Completed)
+    assert terminal.finish_reason == "stop"
+
+    text = "".join(e.text for e in events if isinstance(e, TextDelta))
+    assert text.strip(), "expected non-empty streamed content from the live model"
+
+
+def _scripted_factory() -> ScriptedModelClient:
+    """A scripted client that yields text then a clean stop, no tools."""
+    return ScriptedModelClient([ScriptedStep(text="The capital of France is Paris.")])
+
+
+def _live_ollama_factory() -> OllamaModelClient:
+    """A fresh live Ollama client against the configured backend."""
+    return OllamaModelClient(base_url=OLLAMA_HOST)
+
+
+# The same conformance, judged on the scripted fake and the live backend, so the
+# fake cannot drift from real serving (issue #25 acceptance, agent-loop.md 11).
+_CONFORMANCE_FACTORIES = [
+    pytest.param(_scripted_factory, id="scripted"),
+    pytest.param(_live_ollama_factory, id="ollama-live"),
+]
+
+
+@pytest.mark.parametrize("make_client", _CONFORMANCE_FACTORIES)
+async def test_conformance_no_tool_ordering(make_client) -> None:
+    """Both implementations honor the no-tool ordering and single-terminal rule."""
+    client: ModelClient = make_client()
+    try:
+        events = [event async for event in client.stream(_trivial_request())]
+    finally:
+        aclose = getattr(client, "aclose", None)
+        if aclose is not None:
+            await aclose()
+
+    last_text = max((i for i, e in enumerate(events) if isinstance(e, TextDelta)), default=-1)
+    first_call = min(
+        (i for i, e in enumerate(events) if isinstance(e, ToolCallEmitted)), default=len(events)
+    )
+    completed_positions = [i for i, e in enumerate(events) if isinstance(e, Completed)]
+
+    assert last_text < first_call, "every TextDelta must precede every ToolCallEmitted"
+    assert completed_positions == [len(events) - 1], "exactly one Completed, and it is last"
+
+    terminal = events[-1]
+    assert isinstance(terminal, Completed)
+    assert terminal.finish_reason in {"stop", "length"}

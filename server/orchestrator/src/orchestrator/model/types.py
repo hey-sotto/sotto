@@ -1,0 +1,249 @@
+"""Core data types for the model-client boundary.
+
+These are framework-free dataclasses and protocols, importable without pulling
+in FastAPI or any model backend. They are the shared contract from
+docs/specs/agent-loop.md sections 3 and 4: every implementation, the scripted
+fake and the real Ollama backend alike, speaks in these types so the agent loop
+never depends on a concrete backend.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from typing import Any, Literal, Protocol
+
+from orchestrator.schemas import Usage
+
+type Role = Literal["system", "user", "assistant", "tool"]
+type ToolExecutor = Literal["server", "client"]
+type RiskTier = Literal["low", "med", "high"]
+type ModelTier = Literal["fast", "quality", "edge"]
+
+
+@dataclass(slots=True)
+class ToolCall:
+    """A single tool invocation the model asked for.
+
+    Arguments:
+        id: Stable id, echoed back on the matching tool result.
+        name: Tool name, must match a ToolSpec.name.
+        arguments: Decoded JSON object, never a raw string at this layer.
+    """
+
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass(slots=True)
+class ModelMessage:
+    """A single message in a model request or the assistant's reply.
+
+    Arguments:
+        role: The author role.
+        content: Text content. None is valid for an assistant turn that only
+            calls tools.
+        tool_calls: Tool invocations, only on an assistant message.
+        tool_call_id: Matches ToolCall.id, only on a tool-result message.
+        name: The tool name, only on a tool-result message.
+    """
+
+    role: Role
+    content: str | None = None
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    tool_call_id: str | None = None
+    name: str | None = None
+
+
+@dataclass(slots=True)
+class ToolSpec:
+    """A tool the model may be told about or allowed to call.
+
+    Arguments:
+        name: Unique tool name.
+        description: One line, used as both the function description and the
+            disabled-catalog blurb.
+        parameters: JSON Schema object in the OpenAI function-parameters shape.
+        executor: "server" runs in the orchestrator, "client" runs on the phone.
+        risk: Risk tier governing confirmation.
+        enabled: Disabled tools are catalog-only and never callable.
+    """
+
+    name: str
+    description: str
+    parameters: dict[str, Any]
+    executor: ToolExecutor
+    risk: RiskTier = "low"
+    enabled: bool = True
+
+
+@dataclass(slots=True)
+class TextDelta:
+    """A run of generated text. Concatenation yields the full content.
+
+    Arguments:
+        text: One token or a token run.
+    """
+
+    text: str
+
+
+@dataclass(slots=True)
+class ToolCallEmitted:
+    """A fully assembled tool call, arguments already JSON-decoded.
+
+    Arguments:
+        call: The decoded tool call.
+    """
+
+    call: ToolCall
+
+
+@dataclass(slots=True)
+class Completed:
+    """The terminal event of a single stream() call.
+
+    Arguments:
+        finish_reason: Why generation stopped.
+        usage: Token accounting for the completion.
+    """
+
+    finish_reason: Literal["stop", "tool_calls", "length", "error"]
+    usage: Usage = field(default_factory=Usage)
+
+
+type ModelEvent = TextDelta | ToolCallEmitted | Completed
+
+
+@dataclass(slots=True)
+class ModelRequest:
+    """A single completion request to a model backend.
+
+    Arguments:
+        model: Resolved backend tag, for example the value the router produced.
+        messages: The conversation to complete.
+        tools: Only enabled tools, attached as callable functions.
+        temperature: Sampling temperature.
+        top_p: Nucleus sampling cutoff.
+        max_tokens: Optional output cap.
+        stop: Optional stop sequences.
+        seed: Optional seed for reproducibility in tests.
+    """
+
+    model: str
+    messages: list[ModelMessage]
+    tools: list[ToolSpec] = field(default_factory=list)
+    temperature: float = 0.7
+    top_p: float = 0.95
+    max_tokens: int | None = None
+    stop: list[str] = field(default_factory=list)
+    seed: int | None = None
+
+
+@dataclass(slots=True)
+class RagChunk:
+    """A retrieved context chunk attached to a turn.
+
+    Arguments:
+        text: The chunk text folded into the system prompt's retrieved-context
+            block.
+        source: A human-readable reference to the origin file or chat.
+    """
+
+    text: str
+    source: str = ""
+
+
+@dataclass(slots=True)
+class TurnContext:
+    """Everything one assistant turn needs to assemble, route, and dispatch.
+
+    This is the shared input to prompt assembly, tier routing, and the tool
+    dispatch loop (docs/specs/agent-loop.md section 6). It lives here in the
+    core types module, rather than in ``agent.py`` as the spec text sketches, so
+    the router (model layer) can consume it without the model layer depending on
+    the agent layer; the agent loop imports it from here when that slice lands.
+
+    Arguments:
+        chat_id: The conversation this turn belongs to.
+        project_id: The owning project, or None for an unscoped chat.
+        history: Chronological messages, including the just-received user message.
+        enabled_tools: Callable tools passed to the model as functions. Membership
+            here, not a ToolSpec.enabled flag, is authoritative for routing: a
+            caller must not place a disabled tool in this list.
+        disabled_tools: Catalog-only tools folded into the system prompt.
+        project_instructions: Project-scoped instructions, if any.
+        memories: Global memory bullets (empty until the memory release).
+        rag_chunks: Retrieved context chunks for this turn.
+        tier_override: An explicit tier request that wins over the heuristics.
+        max_tool_iterations: Cap on the server-side tool dispatch loop.
+    """
+
+    chat_id: str
+    project_id: str | None
+    history: list[ModelMessage]
+    enabled_tools: list[ToolSpec]
+    disabled_tools: list[ToolSpec]
+    project_instructions: str | None = None
+    memories: list[str] = field(default_factory=list)
+    rag_chunks: list[RagChunk] = field(default_factory=list)
+    tier_override: ModelTier | None = None
+    max_tool_iterations: int = 8
+
+
+@dataclass(slots=True)
+class AssistantTextDelta:
+    """A run of assistant text streamed to the caller.
+
+    Arguments:
+        text: One token or token run. Concatenation across a turn yields the full
+            assistant reply.
+    """
+
+    text: str
+
+
+@dataclass(slots=True)
+class ClientToolCallRequested:
+    """A client-executor tool the phone must run, surfaced by the loop.
+
+    Arguments:
+        call: The tool call to hand to the app's ToolExecutor.
+    """
+
+    call: ToolCall
+
+
+@dataclass(slots=True)
+class TurnCompleted:
+    """The terminal event of one assistant turn.
+
+    Arguments:
+        finish_reason: Why the turn ended.
+        usage: Token accounting for the turn.
+    """
+
+    finish_reason: Literal["stop", "tool_calls", "length", "error"]
+    usage: Usage = field(default_factory=Usage)
+
+
+type AgentEvent = AssistantTextDelta | ClientToolCallRequested | TurnCompleted
+
+
+class ModelClient(Protocol):
+    """The mockable boundary every backend implements.
+
+    Implementations yield events in the order defined in the spec (zero or more
+    TextDelta, then zero or more ToolCallEmitted, then exactly one Completed)
+    and must be cancellable: if the consumer stops iterating, the backend
+    connection is torn down promptly.
+    """
+
+    def stream(self, request: ModelRequest) -> AsyncIterator[ModelEvent]:
+        """Stream a single completion as normalized events."""
+        ...
+
+    async def health(self) -> bool:
+        """Return True if the backend is reachable."""
+        ...

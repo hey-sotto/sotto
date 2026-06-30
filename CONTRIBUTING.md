@@ -65,6 +65,8 @@ uv run ruff format --check . && uv run ruff check . && uv run pytest
 swiftformat --lint . && swiftlint && swift test
 ```
 
+The orchestrator `pytest` gate deselects live-backend tests by default (`-m 'not gpu'`), so it needs no model or GPU. The `gpu`-marked suite (`uv run pytest -m gpu`) needs a real Ollama with the fast tier pulled and runs on the self-hosted Mac runner via the `CI (GPU, self-hosted)` workflow; it is a supplementary signal, not the required cloud gate.
+
 ### Commit hooks
 
 The repository uses [pre-commit](https://pre-commit.com/) with the tracked
