@@ -117,3 +117,57 @@ phase advancement are unchanged.
   the engine cadence (`StartInterval`) if needed.
 - Everything else (playbook, selector, self-heal recovery) is identical; only the
   host changed.
+
+## Personal environment (match your laptop)
+
+The engine only strictly needs `claude`, `gh`, `uv`, `python3`, `jq`, and `git`
+(step 1). This section is for getting the mini to your full daily setup.
+
+### Fastest and exact: replicate the laptop with a Brewfile
+
+This captures everything you actually have (formulae, casks, and Mac App Store
+apps) instead of guessing names. On the **laptop**:
+
+```bash
+brew install mas                                   # so the dump includes App Store apps
+brew bundle dump --describe --force --file=~/Brewfile
+```
+
+Copy `~/Brewfile` to the **mini** (AirDrop, scp, or a gist), then:
+
+```bash
+brew bundle install --file=~/Brewfile
+```
+
+One command installs the same formulae, casks, and App Store apps you run here.
+Sign in to iCloud first so `mas` can fetch App Store items (Apple Music lives in
+the built-in Music.app, so it comes with macOS; just sign in).
+
+### Or, a curated starter set
+
+If you would rather hand-pick rather than mirror everything:
+
+```bash
+# GUI apps (casks)
+brew install --cask \
+  orbstack \      # containers + Docker engine; the SOTTO compose stack uses this
+  wave \           # Wave terminal
+  zen \            # Zen browser
+  obsidian \       # notes
+  ente-auth        # Ente authenticator (use 'ente' as well for Ente Photos)
+
+# CLI / dev tools (formulae): core plus the engine's deps
+brew install git gh uv jq ripgrep fzf
+```
+
+Then the Claude Code CLI per its current install method, and `gh auth login` +
+`claude` login as in step 2.
+
+Notes:
+- Apple Music: built into macOS as Music.app, no install, just sign in.
+- Cask names occasionally differ from the app's display name. If one does not
+  resolve, find it with `brew search <name>`.
+- OrbStack is worth installing regardless: it provides the Docker engine the SOTTO
+  `docker compose` stacks (`server/docker-compose.yml`, `deploy/`) expect.
+- The Brewfile approach above is the reliable way to get parity; this list is just
+  the SOTTO-relevant must-haves plus the apps you named.
