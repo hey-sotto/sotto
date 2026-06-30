@@ -15,3 +15,9 @@ or `version:patch` merges into `main`.
 <!-- Released sections are inserted below this marker by the Version Bump workflow, newest first. -->
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
+
+## [0.2.0] - 2026-06-30
+
+### Changed
+
+- Phase 1: Server Text Loop -> main (#127) (@doyled-it)
