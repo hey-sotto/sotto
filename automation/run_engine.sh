@@ -84,7 +84,13 @@ ship_handoff() {
     fi
   fi
 
-  if ! git push -u origin "$branch"; then
+  # --force-with-lease so a stale remote feat branch left by an interrupted prior
+  # run (which recover_stale will have reset the issue for) cannot reject this push
+  # as a non-fast-forward and stall the engine. These feat/ branches are
+  # engine-owned and disposable; the lease (checked against the origin/<branch>
+  # remote-tracking ref that clean_main's fetch just refreshed) still refuses if
+  # something else raced the branch.
+  if ! git push -u --force-with-lease origin "$branch"; then
     log "FAIL: git push $branch (committed locally; left for a human)"; return 1
   fi
 
