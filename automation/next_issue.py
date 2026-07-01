@@ -7,6 +7,13 @@ blocked on an unfinished dependency, and not reserved for a human or already in
 flight. State lives entirely in GitHub (issue state, labels, dependency notes)
 so any session, foreground or scheduled, resumes from the same truth.
 
+The active milestone is a floor rather than a hard filter: when it has no ready
+work left (only human-gated or blocked issues remain, as at the tail of a phase
+whose field test or decision waits on later work), selection falls through to the
+next milestone in phase order, so the engine keeps building the next phase instead
+of idling. Cross-milestone dependencies still hold because readiness is computed
+against every issue, not just the current milestone.
+
 Usage:
     python automation/next_issue.py            # print the next issue as JSON
     python automation/next_issue.py --list     # print ready/blocked breakdown
@@ -32,6 +39,7 @@ STATE_PATH = Path(__file__).resolve().parent / "STATE.json"
 
 _RESERVED = {"status:needs-human", "status:in-progress", "status:done"}
 _REF = re.compile(r"#(\d+)")
+_PHASE = re.compile(r"[Pp]hase\s+(\d+)")
 
 
 def _gh_json(args: list[str]) -> Any:
@@ -42,6 +50,18 @@ def _gh_json(args: list[str]) -> Any:
 def read_state() -> dict[str, Any]:
     """Read the kill switch and active milestone."""
     return json.loads(STATE_PATH.read_text())
+
+
+def _phase_num(title: str) -> int:
+    """Order key parsed from a milestone title (its phase number)."""
+    match = _PHASE.search(title or "")
+    return int(match.group(1)) if match else 999
+
+
+def open_milestone_titles() -> list[str]:
+    """Open milestone titles, ordered by phase number."""
+    data = _gh_json(["api", f"repos/{REPO}/milestones"])
+    return sorted((m["title"] for m in data), key=_phase_num)
 
 
 def _labels(issue: dict[str, Any]) -> set[str]:
@@ -195,16 +215,32 @@ def main() -> int:
         print(json.dumps({"paused": True, "next": None}))
         return 0
 
-    report = evaluate(state["active_milestone"])
+    active = state["active_milestone"]
 
-    if args.sync_labels:
-        report["label_actions"] = sync_labels(report)
     if args.list or args.sync_labels:
+        report = evaluate(active)
+        if args.sync_labels:
+            report["label_actions"] = sync_labels(report)
         print(json.dumps(report, indent=2))
         return 0
 
-    nxt = report["ready"][0] if report["ready"] else None
-    print(json.dumps({"paused": False, "milestone": report["milestone"], "next": nxt}))
+    # The active milestone is a floor. Try it, then fall through to later
+    # milestones in phase order until one has ready work, so a phase whose only
+    # remaining issues are human-gated (a field test, a decision) does not stall
+    # the engine. Return the first ready issue from the earliest such milestone.
+    floor = _phase_num(active)
+    for milestone in open_milestone_titles():
+        if _phase_num(milestone) < floor:
+            continue
+        report = evaluate(milestone)
+        if report["ready"]:
+            result = {"paused": False, "milestone": milestone, "next": report["ready"][0]}
+            if milestone != active:
+                result["advanced_from"] = active
+            print(json.dumps(result))
+            return 0
+
+    print(json.dumps({"paused": False, "milestone": active, "next": None}))
     return 0
 
 

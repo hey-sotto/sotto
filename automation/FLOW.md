@@ -30,25 +30,28 @@ per-issue procedure and `README.md` for the control surface.
         │   ...repeats issue by issue until the phase's ready+blocked queue is empty...
         ▼
   ┌──────────────────────────────────────────────────────────────────────────────────┐
-  │  END OF MILESTONE  ->  engine STOPS and opens one  milestone/phase-N -> main  PR    │
+  │  PHASE DRAINED  ->  engine stacks milestone/phase-(N+1) off phase-N and keeps going │
   └──────────────────────────────────────────────────────────────────────────────────┘
         │
         ▼
-   YOU:  review the whole phase as one diff  ->  merge to main (closes the issues)
-         ->  bump STATE.active_milestone to the next phase  ->  loop restarts
+   YOU (whenever, non-blocking):  review a completed phase's stacked branch
+         ->  open + merge its  milestone/phase-N -> main  PR  (the stack promotes in order)
 ```
 
 ## When you get involved
 
-**Mainly at the end of each milestone.** That is the real checkpoint:
+**Reviewing completed phases, on your own schedule (non-blocking).**
 
-- The engine self-merges each issue into the integration branch
+- The engine self-merges each issue into its integration branch
   (`milestone/phase-N`), never into `main`. A whole phase accumulates there,
   untouched by you.
-- When the phase is drained, the engine stops and opens the single
-  `milestone/phase-N -> main` PR, then waits. You review the entire phase as one
-  diff, merge it (that is what closes all the issues via their `Closes #N`), then
-  point `STATE.active_milestone` at the next phase. The loop restarts.
+- When a phase has no ready work left, the engine does NOT stop: it stacks
+  `milestone/phase-(N+1)` off the current phase branch (so the next phase carries
+  all prior phases' code and finalized specs) and keeps building. The phases pile
+  up as a stack of `milestone/phase-N` branches.
+- You review each completed phase as one diff and promote it to `main` with a
+  `milestone/phase-N -> main` PR whenever you like, oldest phase first. That review
+  no longer blocks the engine from making progress on later phases.
 
 Three smaller, non-blocking touchpoints in between, whenever you feel like it:
 
@@ -60,12 +63,12 @@ Three smaller, non-blocking touchpoints in between, whenever you feel like it:
 3. **A CI-red PR** (rare). The engine never merges a red PR; it leaves it open and
    moves on, so it shows up in `gh pr list` and you can nudge it.
 
-So day to day you do nothing. Per phase (roughly once every week or two of engine
-time) you review one PR, merge, and advance the pointer. Everything else is the
-loop above.
+So day to day you do nothing. Per phase you review one PR and merge it to main
+whenever you like; the engine advances to the next phase on its own. Everything
+else is the loop above.
 
 ## The controls, in one place
 
 - Pause: set `paused: true` in `STATE.json`, or `launchctl bootout gui/$(id -u)/com.sotto.engine`.
-- Advance a phase: set `active_milestone` to the next phase title after its PR merges.
+- Advance a phase: automatic. The engine treats `active_milestone` as a floor and falls through to later phases when the current one has no ready work. Set it only to raise the floor (skip ahead) or pin the engine to one phase.
 - Watch: `gh pr list --repo doyled-it/sotto`, `tail -f automation/.engine-logs/run-*.log`, Decision Log #98.

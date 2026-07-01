@@ -49,7 +49,7 @@ clean_main() {
 
 # Ship the issue described by the handoff file. Returns 0 on merge, 1 on failure.
 ship_handoff() {
-  local issue branch base pr_title pr_body_file decision pr_url ci out l n dlog
+  local issue branch base pr_title pr_body_file decision pr_url ci out l n dlog basenum parent m
   issue="$(jq -r '.issue' "$HANDOFF")"
   branch="$(jq -r '.branch' "$HANDOFF")"
   base="$(jq -r '.base' "$HANDOFF")"
@@ -60,6 +60,30 @@ ship_handoff() {
   while IFS= read -r l; do [ -n "$l" ] && labels+=("$l"); done < <(jq -r '.labels[]?' "$HANDOFF")
 
   log "shipping issue #$issue on $branch -> $base"
+
+  # Ensure the target integration branch exists on origin. A brand-new phase's
+  # branch (e.g. milestone/phase-2) is created locally by the headless step but
+  # never pushed (pushing is our job), so create it here, stacked off the highest
+  # existing lower-numbered milestone branch, so it carries all prior phases' code
+  # and finalized specs; fall back to main. Nothing is merged into main here: the
+  # phases accumulate in stacked milestone branches for a human to promote.
+  if ! git ls-remote --exit-code --heads origin "$base" >/dev/null 2>&1; then
+    basenum="$(printf '%s' "$base" | sed -n 's|.*milestone/phase-\([0-9]\{1,\}\).*|\1|p')"
+    parent="main"
+    if [ -n "$basenum" ]; then
+      for m in $(git ls-remote --heads origin 'milestone/phase-*' 2>/dev/null \
+                 | sed -n 's|.*refs/heads/milestone/phase-\([0-9]\{1,\}\)$|\1|p' | sort -n); do
+        [ "$m" -lt "$basenum" ] && parent="milestone/phase-$m"
+      done
+    fi
+    git fetch origin -q >/dev/null 2>&1 || true
+    if git push origin "origin/$parent:refs/heads/$base" >/dev/null 2>&1; then
+      log "created integration branch $base off $parent (stacked; not merged to main)"
+    else
+      log "FAIL: could not create integration branch $base off $parent"; return 1
+    fi
+  fi
+
   if ! git push -u origin "$branch"; then
     log "FAIL: git push $branch (committed locally; left for a human)"; return 1
   fi
