@@ -29,11 +29,26 @@ CI_MAX_POLLS="${SOTTO_CI_MAX_POLLS:-40}"          # ~10 min at 15s
 MAX_ISSUES="${SOTTO_MAX_ISSUES_PER_RUN:-25}"      # safety cap per invocation
 
 mkdir -p "$LOG_DIR"
+# PID-aware lock. mkdir is the atomic mutex; the pid file inside lets a later run
+# tell a live run (skip) from a lock orphaned by a hard kill such as a power cut
+# (reclaim), so the engine self-heals instead of skipping forever.
 if ! mkdir "$LOCKDIR" 2>/dev/null; then
-  echo "$(date -u +%FT%TZ) another engine run is in progress; skipping" >> "$LOG_DIR/skips.log"
-  exit 0
+  lock_pid="$(cat "$LOCKDIR/pid" 2>/dev/null || true)"
+  if [ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null; then
+    echo "$(date -u +%FT%TZ) another engine run (pid $lock_pid) is in progress; skipping" >> "$LOG_DIR/skips.log"
+    exit 0
+  fi
+  echo "$(date -u +%FT%TZ) reclaiming stale lock (pid ${lock_pid:-none} not alive)" >> "$LOG_DIR/skips.log"
+  # rm -rf, not rmdir: the lock dir holds a pid file, so rmdir (empty dirs only)
+  # would fail and the stale lock would never be reclaimed.
+  rm -rf "$LOCKDIR" 2>/dev/null || true
+  if ! mkdir "$LOCKDIR" 2>/dev/null; then
+    echo "$(date -u +%FT%TZ) lock reclaim raced by another run; skipping" >> "$LOG_DIR/skips.log"
+    exit 0
+  fi
 fi
-trap 'rmdir "$LOCKDIR" 2>/dev/null || true' EXIT
+echo "$$" > "$LOCKDIR/pid"
+trap 'rm -rf "$LOCKDIR" 2>/dev/null || true' EXIT
 
 cd "$REPO_DIR"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
