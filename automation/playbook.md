@@ -79,6 +79,17 @@ cd server/orchestrator && uv run ruff format --check . && uv run ruff check . &&
 (Run the relevant component gate; for app/mac-app use their gradle/swift gates.) The
 gate must be green and the output pristine.
 
+If any new files were added, stamp their license headers before committing:
+
+```
+python scripts/license_headers.py --apply
+```
+
+The `test_license_headers` check enforces a per-file AGPL-3.0 header but only over
+tracked files, so a local `pytest` run before `git add` passes while CI (which sees
+the committed files) fails. The tool is idempotent and preserves shebangs, so it is
+safe to run every time.
+
 ## 7. Adversarial self-review
 
 Spawn an independent reviewer (the code-reviewer agent) against the diff and the
