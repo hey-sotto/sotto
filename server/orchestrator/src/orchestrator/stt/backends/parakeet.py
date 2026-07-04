@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Parakeet V3 STT backend.
 
 Talks to a Parakeet V3 recognizer exposed as an OpenAI-compatible transcription

@@ -378,9 +378,24 @@ Realized as `test:ci`:
 
 `test:manual` (milestone acceptance): the Android assistant-role gesture invocation, the permission screens, and the per-use confirmation feel on a real phone. The gesture and the confirmation card are judged by a person, not a runner.
 
-### Phases 0 and 5 (reference)
+### Phase 5: packaging: full-stack compose bring-up
 
-Not the focus of this contract, but for completeness: phase 0 has its own golden-path section above (the `test:ci` two-sidecar link is closeable by a runner; the iroh link from real cellular with relay fallback stays `test:manual` over the section 7 sidecar and is tracked in issue #14); phase 5 (packaging as the `.dmg` and the compose files) is `test:hardware` for the real install on each deploy path.
+The phase-5 golden path proves the packaging itself works: from a clean checkout, Compose builds and starts the whole server stack, every service reports healthy, one text turn succeeds end to end, and the teardown leaves nothing behind. It is the packaged mirror of the phase-1 loop, run through the real orchestrator image and the real Postgres store rather than the in-process app and SQLite.
+
+`test:ci` (closeable by a runner): `.github/workflows/golden-path-phase5.yml` brings the stack up with the base `server/docker-compose.yml` layered under the CI override `server/docker-compose.ci.yml`. Because a stock runner has no GPU and no pullable model weights, the three backends that would otherwise need a model or a GPU (the Ollama model engine and the two speech services `tts` and `stt`) are replaced by the single deterministic stand-in in `deploy/ci` (`stand_in.py`, selected per container by `STANDIN_ROLE`); the orchestrator and the `db` service are the real images. The workflow then asserts each acceptance point:
+
+1. `docker compose ... up -d --build --wait` builds the images from the clean checkout and blocks until `db`, `orchestrator`, `fake-model`, `tts`, and `stt` are all healthy.
+2. Health and readiness answer for every service: the orchestrator's `/health` (liveness) and `/health/ready` (which calls the stand-in model engine's `/v1/models`), the `tts` and `stt` `/health` endpoints, and `pg_isready` for the store.
+3. One completion turn against `POST /v1/chat/completions` with the `sotto-fast` alias returns an OpenAI-shaped `chat.completion` whose content the stand-in streamed, proving the real orchestrator drives a turn through the model client and aggregates the SSE reply. This mirrors the verify step in the operator quickstart (`docs/quickstart.md` section 5).
+4. `docker compose ... down -v --remove-orphans` runs in an `always()` step and the workflow asserts no container or volume survives, so even a failed run never orphans state on the runner.
+
+The stand-in is a test fixture only. The real service images are built and validated by `.github/workflows/docker-images.yml`; the real Kokoro/whisper/Gemma backends and the real install on each deploy path are the `test:hardware` acceptance below.
+
+`test:hardware` (milestone acceptance): the real install on each deploy path, the Mac `.dmg` supervisor bundle and the Linux + NVIDIA `deploy/compose.linux-nvidia.yml` stack, with real Gemma, Kokoro, and whisper serving a turn on real silicon.
+
+### Phase 0 (reference)
+
+Not the focus of this contract, but for completeness: phase 0 has its own golden-path section above (the `test:ci` two-sidecar link is closeable by a runner; the iroh link from real cellular with relay fallback stays `test:manual` over the section 7 sidecar and is tracked in issue #14).
 
 ## 9. Phase 6 harnesses: scope-leakage and recall quality
 

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Text-to-speech client boundary for the orchestrator.
 
 The ``/v1/audio/speech`` endpoint (audio.md section 6) talks to a synthesizer

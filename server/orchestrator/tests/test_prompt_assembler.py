@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tests for inside-out prompt assembly (docs/specs/agent-loop.md section 7).
 
 These exercise PromptAssembler.build directly, asserting the labeled-section

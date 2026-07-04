@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Schema-level tests for the declarative models and the built database.
 
 These assert that the SQLAlchemy metadata in ``orchestrator.models`` matches the

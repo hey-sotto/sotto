@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 # Doc-lint gate for SOTTO's prose docs.
 #
 # This is the CI checker for issue #17: it asserts that the networking guidance

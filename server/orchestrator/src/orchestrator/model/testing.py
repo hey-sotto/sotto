@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Deterministic model clients for tests.
 
 ScriptedModelClient is the shared fixture both sides of the agent-loop contract

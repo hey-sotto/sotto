@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """The Server-Sent Events wire adapter for chat completions.
 
 This is the seam marked in ``agent.py``: it converts the agent loop's normalized

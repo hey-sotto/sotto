@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tests for DB URL resolution, the store factory, and startup migration.
 
 These cover the wiring half of #69: how ``main.py`` chooses a store from the

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tier routing: the single place that knows model tags and the choose policy.
 
 The ModelRouter resolves a ModelTier to a backend tag from injected configuration

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 #
 # Local driver for the SOTTO autonomous engine. Drains ready issues back to back:
 # each iteration, headless Claude does the creative work for ONE issue (code,

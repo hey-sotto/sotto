@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tests for SSE token streaming on POST /v1/chat/completions.
 
 Two levels are covered: unit tests of the SSE wire adapter (``orchestrator.sse``)

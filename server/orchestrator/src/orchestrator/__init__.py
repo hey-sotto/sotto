@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """SOTTO orchestrator package.
 
 A FastAPI service that exposes an OpenAI-compatible HTTP surface, plus

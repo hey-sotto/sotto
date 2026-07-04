@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """The single shared ChatStore contract suite (data-and-rest spec section 5.4).
 
 One parametrized module encodes the behavioral guarantees of spec section 5.3

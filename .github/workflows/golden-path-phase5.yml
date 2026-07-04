@@ -1,0 +1,116 @@
+name: Golden path Phase 5
+
+# The Phase 5 golden path (issue #89, docs/specs/testing.md section 8): bring the
+# full server stack up from a clean checkout with Compose, prove every service is
+# healthy, run one text completion turn end to end, and tear it all down cleanly.
+#
+# It runs on a stock Ubuntu runner with no GPU and no pullable model weights, so
+# the three backends that would otherwise need a model or a GPU (the Ollama model
+# engine and the two speech services) are replaced by the deterministic stand-in
+# in deploy/ci via server/docker-compose.ci.yml. The orchestrator and the Postgres
+# store are the real images; the real speech/model images are built and validated
+# by docker-images.yml, and the real full install per deploy path is test:hardware.
+
+on:
+  push:
+    branches: [main, "milestone/**"]
+    paths:
+      - "server/**"
+      - "deploy/ci/**"
+      - ".github/workflows/golden-path-phase5.yml"
+  pull_request:
+    branches: [main, "milestone/**"]
+    paths:
+      - "server/**"
+      - "deploy/ci/**"
+      - ".github/workflows/golden-path-phase5.yml"
+
+concurrency:
+  group: golden-path-phase5-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  golden-path:
+    name: Full-stack compose bring-up
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # A throwaway CI value injected as the interpolated secret the base compose
+      # requires (its `:?` guard). It is not a real secret: the db service
+      # publishes no port, nothing outside the compose network can reach it, and it
+      # is discarded when the stack is torn down. The compose files themselves never
+      # bake a literal in; only this ephemeral CI run supplies one.
+      POSTGRES_PASSWORD: sotto-golden-path-ci
+      # A fixed project name so the teardown can deterministically assert that no
+      # container or named volume for this run survives.
+      COMPOSE: docker compose -p sotto-golden-path -f server/docker-compose.yml -f server/docker-compose.ci.yml
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Bring up the full stack from a clean checkout
+        # --build builds the real orchestrator image and the stand-ins; --wait
+        # blocks until every service (db, orchestrator, fake-model, tts, stt) is
+        # healthy, so a service that never becomes ready fails here.
+        run: $COMPOSE up -d --build --wait --wait-timeout 300
+
+      - name: Orchestrator liveness and readiness
+        run: |
+          # Liveness never touches the model backend; readiness calls it, so a
+          # 200 here proves the orchestrator reached the stand-in model engine.
+          curl -fsS http://127.0.0.1:8000/health
+          echo
+          curl -fsS http://127.0.0.1:8000/health/ready
+          echo
+
+      - name: Speech services report healthy
+        run: |
+          curl -fsS http://127.0.0.1:8880/health
+          echo
+          curl -fsS http://127.0.0.1:8001/health
+          echo
+
+      - name: Database reports ready
+        run: $COMPOSE exec -T db pg_isready -U sotto -d sotto
+
+      - name: One text completion turn, end to end
+        run: |
+          # A real turn through the real orchestrator against the stand-in model.
+          # The client alias resolves to the fast tier (api.md section 6); the
+          # stand-in streams a fixed reply the orchestrator aggregates into JSON.
+          body=$(curl -fsS http://127.0.0.1:8000/v1/chat/completions \
+            -H 'content-type: application/json' \
+            -d '{"model": "sotto-fast", "messages": [{"role": "user", "content": "ping"}]}')
+          echo "$body"
+          echo "$body" | python3 -c "import sys, json; d = json.load(sys.stdin); assert d['object'] == 'chat.completion', d; assert d['choices'][0]['message']['content'], d; print('golden path: text turn ok')"
+
+      - name: Dump logs on failure
+        if: failure()
+        run: $COMPOSE logs
+
+      - name: Tear down and assert a clean stack
+        if: always()
+        run: |
+          # Remove containers, named volumes, and any orphan, then prove nothing
+          # survived so a failed run never leaks state onto the runner.
+          $COMPOSE down -v --remove-orphans
+          containers=$($COMPOSE ps -aq)
+          if [ -n "$containers" ]; then
+            echo "teardown left containers behind:" >&2
+            echo "$containers" >&2
+            exit 1
+          fi
+          # The named pgdata volume is prefixed with the fixed project name, so a
+          # surviving volume is detectable rather than assumed gone.
+          volumes=$(docker volume ls -q -f name=sotto-golden-path)
+          if [ -n "$volumes" ]; then
+            echo "teardown left volumes behind:" >&2
+            echo "$volumes" >&2
+            exit 1
+          fi
+          echo "teardown clean: no containers or volumes remain"

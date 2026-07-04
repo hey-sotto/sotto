@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Ollama model backend.
 
 Talks to Ollama's OpenAI-compatible endpoint and normalizes its streamed

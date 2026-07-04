@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Baseline schema: projects, chats, and messages.
 
 Creates the three canonical tables from data-and-rest spec section 7.2 with their

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Content and link-integrity checks for ``docs/bootstrap.md`` (issue #18).
 
 The Phase 0 bootstrap guide is operator-facing prose, but its accuracy is

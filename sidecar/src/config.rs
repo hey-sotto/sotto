@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
 //! Sidecar configuration: relay policy and connection tuning.
 //!
 //! Parsed from the optional `--config` TOML file. Every field has a default so

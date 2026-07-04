@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """The tool-invocation and permission-grant audit trail.
 
 Issue #49 (epic #7): "every invocation is auditable." The orchestrator is the

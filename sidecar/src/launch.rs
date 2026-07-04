@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
 //! Resolving runtime launch settings from CLI flags or their `SOTTO_*` env vars.
 //!
 //! `clap` merges a flag with its `SOTTO_*` environment fallback before the binary

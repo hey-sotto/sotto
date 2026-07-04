@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """The OpenAI-compatible audio surface: speech-to-text and text-to-speech.
 
 ``POST /v1/audio/transcriptions`` is the composable STT primitive from

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tests for the E4B edge tier and the edge-to-fast switchover.
 
 The orchestrator carries the ``edge`` tier only as a shared vocabulary with the

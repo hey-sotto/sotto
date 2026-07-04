@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Phase 1 golden-path end-to-end test (testing.md section 8).
 
 This is the single automated test that proves the Phase 1 server text loop is

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """The orchestrator-side sidecar client.
 
 The orchestrator reaches the iroh transport only through the Rust sidecar's

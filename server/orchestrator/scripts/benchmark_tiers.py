@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Latency and memory benchmark per model tier and backend (issue #29).
 
 Drives each served tier through the spec backend ``OllamaModelClient``

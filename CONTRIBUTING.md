@@ -157,3 +157,17 @@ issue for those.
 
 By contributing, you agree that your contributions will be licensed under the
 [GNU AGPL-3.0](LICENSE).
+
+Every first-party source file carries a two-line SPDX header
+(`SPDX-License-Identifier: AGPL-3.0-or-later`) so the license travels with the
+file. When you add a new `.py`, `.rs`, `.kt`, `.kts`, `.swift`, or `.sh` file,
+stamp it with:
+
+```bash
+python scripts/license_headers.py --apply   # add the header where missing
+python scripts/license_headers.py --check   # verify (the Python gate runs this)
+```
+
+The tool is idempotent and preserves shebangs and the `Package.swift`
+tools-version directive. Coverage is enforced by `test_license_headers.py` in
+the required Python gate.

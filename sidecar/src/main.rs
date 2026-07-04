@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
 //! `sotto-sidecar`: the SOTTO iroh transport daemon.
 //!
 //! One binary with a subcommand selecting role. It owns one iroh endpoint and

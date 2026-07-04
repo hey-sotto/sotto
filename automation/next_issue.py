@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Deterministic work selector for the SOTTO autonomous engine.
 
 Reads the active milestone and kill switch from automation/STATE.json, then

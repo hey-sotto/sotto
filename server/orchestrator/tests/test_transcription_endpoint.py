@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tests for POST /v1/audio/transcriptions (audio.md section 5).
 
 The endpoint is exercised against the ASGI app with the STT client dependency

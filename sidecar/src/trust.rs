@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
 //! The trust store: a small JSON file that, on the listener, *is* the allowlist.
 //!
 //! A peer is admitted only if its NodeId is present and not revoked. This is the

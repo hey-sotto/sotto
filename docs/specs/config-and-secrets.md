@@ -322,8 +322,8 @@ The values in `.env.example` are chosen to match what the two compose files alre
 
 | Variable | `server/docker-compose.yml` (Mac-friendly) | `deploy/compose.linux-nvidia.yml` (full GPU) | Native macOS (mac-app) |
 | --- | --- | --- | --- |
-| `OLLAMA_HOST` | `http://host.docker.internal:11434` (set today) | `http://ollama:11434` (set today) | `http://127.0.0.1:11434` |
-| `DATABASE_URL` | Postgres via a `db` service (to add with migrations) | Postgres via a `db` service (to add with migrations) | SQLite at `./data/sotto.db` |
+| `OLLAMA_HOST` | `http://host.docker.internal:11434` | `http://ollama:11434` | `http://127.0.0.1:11434` |
+| `DATABASE_URL` | Postgres via the `db` service | Postgres via the `db` service | SQLite at `./data/sotto.db` |
 | `SOTTO_ORCH_HOST` / `SOTTO_ORCH_PORT` | `0.0.0.0` / `8000`, published `8000:8000` | `0.0.0.0` / `8000`, published `8000:8000` | `127.0.0.1` / `8000` |
 | `SOTTO_TTS_HOST` | `http://tts:8880`, published `8880:8880` | `http://tts:8880`, published `8880:8880` | `http://127.0.0.1:8880` |
 | `SOTTO_STT_HOST` | `http://stt:8001`, published `8001:8001` | `http://stt:8001`, published `8001:8001` | Parakeet native endpoint |
@@ -331,11 +331,11 @@ The values in `.env.example` are chosen to match what the two compose files alre
 | `SOTTO_IROH_SECRET_KEY_FILE` | mounted secret, `0600` | mounted secret, `0600` | under app support, `0600` |
 | `SOTTO_TRUST_STORE` | mounted config | mounted config | under app support |
 
-Notes on current state and intended additions:
+Notes on the finalized state:
 
-- The compose files today set only `OLLAMA_HOST`. The orchestrator service block in each must additionally receive `DATABASE_URL` (pointing at a Postgres `db` service to be added), `SOTTO_TTS_HOST`, `SOTTO_STT_HOST`, `SOTTO_SIDECAR_SOCKET`, and `SOTTO_LOG_LEVEL` as the corresponding issues land. Add them via `env_file: .env` plus explicit `environment:` overrides for the container-only values (`SOTTO_ORCH_HOST=0.0.0.0`, the service-name hosts).
-- Adding the `db` service and wiring `DATABASE_URL` is the migrations issue's responsibility; this spec fixes the variable name and URL shape so that work has no ambiguity.
-- The sidecar is not a container service in the Mac-friendly compose; it runs natively alongside Ollama. In the Linux GPU stack it can run as its own container with the secret and trust store mounted, exposing the socket on a shared volume.
+- The orchestrator service block in each stack sets the container-only values explicitly in `environment:` (`SOTTO_ORCH_HOST=0.0.0.0`, the service-name `SOTTO_TTS_HOST`/`SOTTO_STT_HOST`, `SOTTO_SIDECAR_SOCKET`, `DATABASE_URL`, and `OLLAMA_HOST`) and loads the remaining non-container knobs (`SOTTO_LOG_LEVEL`, model tags, sidecar settings) from an optional `.env` via `env_file`. The `env_file` is marked `required: false` so a fresh clone with no `.env` still boots on the Section 11 defaults, and the explicit `environment:` overrides always win over it.
+- The `db` service is present in both stacks and `DATABASE_URL` points at it; the orchestrator waits on its health check before taking traffic. Both orchestrator services also carry a liveness `healthcheck` that probes `GET /health`.
+- The sidecar is not a container service in the Mac-friendly compose; it runs natively (the mac-app supervises it) and the orchestrator reaches it over a bind-mounted socket directory (`./run` -> `/run/sotto`). In the Linux GPU stack the sidecar runs as its own container with the secret and trust store mounted read-only and the socket exposed on a shared `sidecar-run` volume; its Rust build context (`../sidecar`) gains a Dockerfile alongside the other build contexts (issue #79).
 
 ## 11. Defaults at a glance
 

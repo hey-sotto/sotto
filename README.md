@@ -68,9 +68,15 @@ Why the split: Docker on macOS cannot access the Apple GPU (a Hypervisor.framewo
 limitation), so the model engine runs natively and only the non-GPU services are
 containerized. A Linux host with an NVIDIA card runs everything in containers.
 
-## Quickstart (orchestrator)
+## Quickstart
 
-The orchestrator is the first runnable piece. It needs [uv](https://docs.astral.sh/uv/).
+To bring up the whole stack from a clean machine, on either a Mac or a Linux host
+with an NVIDIA card, follow [`docs/quickstart.md`](docs/quickstart.md). It covers
+prerequisites, configuration, pulling the models, both deploy paths, verifying the
+server answers, and pairing the phone.
+
+For just the Python orchestrator, the first runnable piece (needs
+[uv](https://docs.astral.sh/uv/)):
 
 ```bash
 cd server/orchestrator

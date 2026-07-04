@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
+"""Contract test: the required CI workflow gates every component with runnable code.
+
+`.github/workflows/ci.yml` is the required check. The orchestrator (Python) gate
+has always lived there; issue #55 extends it to the two client components that now
+carry real build files, the Android `app/` and the macOS `mac-app/`. Each must be
+linted, statically analysed, unit-tested, and built by CI. The lint and test steps
+mirror the per-component gate commands in `CONTRIBUTING.md` and CLAUDE.md; CI adds a
+build step on top (an APK assemble, a `swift build`) so a broken build fails here
+rather than at release.
+
+This test parses the real workflow so a drift (a job dropped, a gate step removed,
+the wrong runner) fails the required gate rather than surfacing as an unbuilt
+client at release time. It lives with the orchestrator suite because that is the
+required gate, but it governs the repository-level workflow.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+
+
+@pytest.fixture(scope="module")
+def workflow() -> dict[str, Any]:
+    return yaml.safe_load(CI_WORKFLOW.read_text())
+
+
+def _jobs(workflow: dict[str, Any]) -> dict[str, Any]:
+    return workflow["jobs"]
+
+
+def _run_script(job: dict[str, Any]) -> str:
+    """Concatenate every `run:` script across a job's steps for substring checks."""
+    return "\n".join(step.get("run", "") for step in job.get("steps", []))
+
+
+def _uses(job: dict[str, Any]) -> list[str]:
+    return [step.get("uses", "") for step in job.get("steps", [])]
+
+
+def _runs_on(job: dict[str, Any]) -> str:
+    raw = job.get("runs-on", "")
+    return " ".join(raw) if isinstance(raw, list) else str(raw)
+
+
+# --- The workflow still fires on the same refs for every job. ------------------
+
+
+def test_workflow_triggers_on_prs_and_integration_branches(workflow: dict[str, Any]) -> None:
+    # PyYAML parses the bare `on:` key as the boolean True, so read it either way.
+    triggers = workflow.get("on", workflow.get(True))
+    assert set(triggers) == {"push", "pull_request"}
+    for event in ("push", "pull_request"):
+        branches = triggers[event]["branches"]
+        assert "main" in branches
+        assert any("milestone" in b for b in branches)
+
+
+# --- The Python orchestrator gate stays the required job. ----------------------
+
+
+def test_orchestrator_job_still_gates_python(workflow: dict[str, Any]) -> None:
+    orchestrator = _jobs(workflow)["orchestrator"]
+    assert "ubuntu" in _runs_on(orchestrator)
+    script = _run_script(orchestrator)
+    assert "ruff format --check" in script
+    assert "ruff check" in script
+    assert "pytest" in script
+
+
+# --- Android app: lint, static analysis, unit tests, and a build. -------------
+
+
+def test_app_job_runs_the_android_gate(workflow: dict[str, Any]) -> None:
+    app = _jobs(workflow)["app"]
+    # The Android SDK ships on the Linux image; no macOS runner is needed to build.
+    assert "ubuntu" in _runs_on(app)
+    script = _run_script(app)
+    # The component gate documented in app/README.md and CONTRIBUTING.md.
+    assert "ktlintCheck" in script
+    assert "detekt" in script
+    assert "test" in script
+    # The issue asks for a build, not just the gate.
+    assert "assembleDebug" in script
+
+
+def test_app_job_provisions_jdk_17(workflow: dict[str, Any]) -> None:
+    app = _jobs(workflow)["app"]
+    assert any("setup-java" in u for u in _uses(app)), "app build needs a provisioned JDK"
+    java_step = next(s for s in app["steps"] if "setup-java" in s.get("uses", ""))
+    # app/README.md pins JDK 17 (source/target/jvmTarget).
+    assert str(java_step["with"]["java-version"]) == "17"
+
+
+def test_app_job_validates_the_gradle_wrapper(workflow: dict[str, Any]) -> None:
+    # app/README.md: "Wrapper committed; validated in CI."
+    app = _jobs(workflow)["app"]
+    assert any("wrapper-validation" in u for u in _uses(app))
+
+
+# --- macOS supervisor: format lint, lint, unit tests, and a build. ------------
+
+
+def test_mac_app_job_runs_the_swift_gate(workflow: dict[str, Any]) -> None:
+    mac_app = _jobs(workflow)["mac-app"]
+    # SwiftPM and the toolchain need a macOS runner.
+    assert "macos" in _runs_on(mac_app)
+    script = _run_script(mac_app)
+    # The component gate documented in mac-app/README.md and CONTRIBUTING.md.
+    assert "swiftformat --lint" in script
+    assert "swiftlint" in script
+    assert "swift test" in script
+    # The issue asks for a build, not just the gate.
+    assert "swift build" in script

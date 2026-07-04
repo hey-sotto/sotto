@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """The STT switchover: a primary recognizer with a whisper.cpp fallback.
 
 On the Mac, Parakeet V3 runs natively on the Neural Engine and whisper.cpp is a

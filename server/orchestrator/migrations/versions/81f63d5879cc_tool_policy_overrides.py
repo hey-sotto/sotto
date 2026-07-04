@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tool policy overrides: per-scope tool enablement and confirmation.
 
 Creates the ``tool_policies`` table from tools.md section 4.2: one row per tool

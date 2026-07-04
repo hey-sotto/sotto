@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
 //! Loopback round-trip integration test (transport spec section 9).
 //!
 //! Two sidecar instances connect by public key on one host and exchange a message

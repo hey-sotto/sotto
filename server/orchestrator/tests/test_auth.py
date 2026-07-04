@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tests for the no-token authentication posture (api.md section 3.1).
 
 App-layer auth is the iroh peer public key, enforced at the sidecar against the
@@ -93,7 +96,10 @@ async def test_missing_peer_header_is_rejected_when_required(
     """
     monkeypatch.delenv("SOTTO_ALLOW_MISSING_PEER", raising=False)
 
-    resp = await client.get("/health")
+    resp = await client.post(
+        "/v1/chat/completions",
+        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+    )
     assert resp.status_code == 403
     error = resp.json()["error"]
     assert error["code"] == "peer_header_required"
@@ -105,7 +111,11 @@ async def test_present_peer_header_passes_when_required(
     """A request that carries a non-empty X-Sotto-Peer is admitted even with the check on."""
     monkeypatch.delenv("SOTTO_ALLOW_MISSING_PEER", raising=False)
 
-    resp = await client.get("/health", headers={"X-Sotto-Peer": "z-base-32-endpoint-id"})
+    resp = await client.post(
+        "/v1/chat/completions",
+        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        headers={"X-Sotto-Peer": "z-base-32-endpoint-id"},
+    )
     assert resp.status_code == 200
 
 
@@ -115,6 +125,25 @@ async def test_blank_peer_header_is_rejected_when_required(
     """A present-but-empty X-Sotto-Peer is treated as absent and rejected (403)."""
     monkeypatch.delenv("SOTTO_ALLOW_MISSING_PEER", raising=False)
 
-    resp = await client.get("/health", headers={"X-Sotto-Peer": "   "})
+    resp = await client.post(
+        "/v1/chat/completions",
+        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        headers={"X-Sotto-Peer": "   "},
+    )
     assert resp.status_code == 403
     assert resp.json()["error"]["code"] == "peer_header_required"
+
+
+@pytest.mark.parametrize("path", ["/health", "/health/ready"])
+async def test_health_probes_are_exempt_from_peer_header(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """Health and readiness probes never require X-Sotto-Peer, even with the check on.
+
+    The container healthcheck and the compose bring-up hit these paths without a
+    sidecar-stamped header, so the peer backstop must not fail them closed.
+    """
+    monkeypatch.delenv("SOTTO_ALLOW_MISSING_PEER", raising=False)
+
+    resp = await client.get(path)
+    assert resp.status_code not in (401, 403)

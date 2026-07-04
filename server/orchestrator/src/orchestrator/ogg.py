@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Fuse per-sentence Ogg/Opus streams into one continuous downlink bitstream.
 
 The voice loop synthesizes a reply one sentence at a time (audio.md section 7), and

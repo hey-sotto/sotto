@@ -53,7 +53,11 @@ Running the Parakeet or whisper.cpp server (the model download and native servin
 a hardware-backed, self-hosted step outside the cloud test gate; the switchover logic
 itself is covered by `test:ci` through a mocked transport.
 
-This is a placeholder until the service Dockerfile and config land (roadmap Phase 3).
+The `Dockerfile` builds the whisper.cpp HTTP server from source at a pinned tag, so
+the image is multi-arch (the upstream published image is amd64 only). The transcription
+model is never baked in: mount a ggml weights file at `WHISPER_MODEL` (the path is
+injected via config, not committed content), and the container fails loudly if it is
+absent.
 
 Upstream:
 

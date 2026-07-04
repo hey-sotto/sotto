@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Cross-implementation conformance for ModelClient (docs/specs/agent-loop.md 11).
 
 Every ModelClient, the scripted fake and the real Ollama adapter alike, must

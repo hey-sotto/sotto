@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
 //! The local control socket: an NDJSON request/response server plus a
 //! server-to-client event stream, sharing one Unix domain socket.
 //!

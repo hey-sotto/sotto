@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """SQLAlchemy-backed AuditLog and its store-selection factory.
 
 ``SqlAuditLog`` implements the :class:`~orchestrator.audit.AuditLog` contract on

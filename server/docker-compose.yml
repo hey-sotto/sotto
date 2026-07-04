@@ -5,13 +5,23 @@
 # the non-GPU services are containerized here. For a fully containerized GPU stack on
 # Linux + NVIDIA, use ../deploy/compose.linux-nvidia.yml instead.
 #
-# This is scaffolding. The service images and build contexts are filled in during
-# roadmap Phase 1 (orchestrator) and Phase 3 (speech).
+# The iroh sidecar is NOT a container here: it runs natively on the Mac (the
+# mac-app supervises it) so its socket sits on the host filesystem, and the
+# orchestrator reaches it over a bind-mounted socket directory. The variables and
+# ports below are the alignment contract in config-and-secrets.md section 10;
+# non-container knobs (log level, model tags, sidecar settings) arrive from an
+# optional .env via env_file, and the container-only overrides win over it.
 
 services:
   orchestrator:
     # Agent loop + OpenAI-compatible front door + chat/project/memory store.
     build: ./orchestrator
+    # Optional: a fresh clone with no .env still boots on the spec defaults
+    # (config-and-secrets.md section 11). Present values (SOTTO_LOG_LEVEL, model
+    # tags, sidecar knobs) are read from here; the overrides below take priority.
+    env_file:
+      - path: .env
+        required: false
     environment:
       # Point the orchestrator at host-native Ollama (Metal) on the Mac.
       OLLAMA_HOST: http://host.docker.internal:11434
@@ -19,6 +29,12 @@ services:
       # reaches the service. The native default is loopback; this override is
       # required for the container path (config-and-secrets.md sections 4.5, 10).
       SOTTO_ORCH_HOST: 0.0.0.0
+      # The speech services are sibling containers, so dial them by service name.
+      # The .env.example loopback defaults do not resolve across the network.
+      SOTTO_TTS_HOST: http://tts:8880
+      SOTTO_STT_HOST: http://stt:8001
+      # The host-native sidecar's Unix socket, shared in via the volume below.
+      SOTTO_SIDECAR_SOCKET: /run/sotto/iroh.sock
       # Container variant: the canonical store is the Postgres db service. The
       # documented asyncpg URL is normalized to the synchronous psycopg driver at
       # startup (the store is synchronous), and Alembic migrates before traffic.
@@ -27,11 +43,29 @@ services:
       DATABASE_URL: postgresql+asyncpg://sotto:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/sotto
     ports:
       - "8000:8000"
+    volumes:
+      # The sidecar runs natively on the host; share its socket directory so the
+      # orchestrator can dial it. Read-write because it connects to the socket.
+      - ./run:/run/sotto
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      # Liveness only: GET /health never touches the model backend. Uses the
+      # image's own Python so no extra tool is baked into the container. Same
+      # loopback spelling (127.0.0.1) and same success predicate (HTTP 200) as the
+      # image HEALTHCHECK in the Dockerfile; only the timing knobs differ here.
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health').status == 200 else 1)\"",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     restart: unless-stopped
 
   db:

@@ -1,0 +1,17 @@
+# Keep the sidecar build context lean and free of local state or secrets. The
+# identity key and trust store are mounted at runtime, never built in
+# (config-and-secrets.md section 5).
+
+# Rust build output (rebuilt inside the image).
+target/
+
+# Local secrets, state, and sockets, should any exist in a checkout.
+secrets/
+run/
+state/
+*.key
+
+# Dev-only and VCS trees the release build does not need.
+tests/
+.git/
+.gitignore

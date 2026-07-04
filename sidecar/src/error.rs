@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
 //! Closed set of machine error codes for the control protocol.
 //!
 //! Clients switch on the stable `code` string, never on the human `message`.

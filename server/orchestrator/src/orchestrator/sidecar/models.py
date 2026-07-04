@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Typed models for the sidecar control protocol (docs/specs/transport.md).
 
 These are Pydantic models so they share the validation and serialization

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """SQLAlchemy declarative schema for projects, chats, and messages.
 
 This is the dialect-neutral persistence schema defined in

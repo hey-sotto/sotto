@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """The fused voice turn: STT to the LLM to TTS in one server-side pipeline.
 
 ``POST /v1/voice/turn`` and ``GET /v1/voice/turn/{turn_id}/audio`` implement the

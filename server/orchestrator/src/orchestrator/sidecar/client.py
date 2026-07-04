@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """An async client for the iroh sidecar's local control socket.
 
 The orchestrator owns none of the transport itself: iroh lives in the Rust

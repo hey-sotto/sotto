@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Kokoro-FastAPI TTS backend.
 
 Talks to Kokoro-FastAPI, which exposes the streaming, OpenAI-compatible

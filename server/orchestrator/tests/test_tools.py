@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tests for the canonical tool interface and the two-tier exposure model.
 
 Covers docs/specs/tools.md sections 1 (the SOTTO tool descriptor and its derived

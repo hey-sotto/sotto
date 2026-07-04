@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Live GPU serving tests for the fast tier (issue #25).
 
 These talk to a real Ollama on the Mac mini over its OpenAI-compatible endpoint,

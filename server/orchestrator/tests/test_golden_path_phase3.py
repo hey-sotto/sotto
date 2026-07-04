@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Phase 3 golden-path end-to-end test (testing.md section 8).
 
 This is the single automated test that proves the Phase 3 voice loop is real on

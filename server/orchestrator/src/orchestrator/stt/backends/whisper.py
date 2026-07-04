@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """whisper.cpp STT backend.
 
 The whisper.cpp server is the multilingual STT fallback and the recognizer used in

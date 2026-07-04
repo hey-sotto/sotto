@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Pydantic schemas for the OpenAI-compatible chat completions surface.
 
 These models cover the subset of the OpenAI chat completions API that the

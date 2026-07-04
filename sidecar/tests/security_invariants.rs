@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
 //! Security invariants the transport rests on (transport spec sections 1, 5.2,
 //! 6.3, and the connectivity smoke test in section 9, steps 3 and 8).
 //!

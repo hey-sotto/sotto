@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Deterministic STT clients for tests.
 
 ScriptedSttClient is the shared fake both the endpoint tests and the voice-loop

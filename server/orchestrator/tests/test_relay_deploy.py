@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Deploy and documentation consistency tests for the self-hostable iroh relay.
 
 Issue #15 stands up a self-hostable relay in ``deploy/compose.linux-nvidia.yml``

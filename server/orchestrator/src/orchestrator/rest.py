@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """REST handlers for projects, chats, and messages (data-and-rest.md section 4).
 
 This is the management surface the phone and mac-app call to list and create

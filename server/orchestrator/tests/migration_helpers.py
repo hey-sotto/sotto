@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Shared fixtures and helpers for orchestrator tests.
 
 The schema and migration tests build a real database from the Alembic baseline

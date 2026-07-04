@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tests for the STT client boundary and the Parakeet backend.
 
 The Parakeet backend is exercised with a mocked httpx transport so no live

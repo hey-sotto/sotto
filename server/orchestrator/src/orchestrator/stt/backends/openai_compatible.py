@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Shared OpenAI-compatible transcription backend.
 
 Both recognizers SOTTO ships (Parakeet V3 via parakeet-mlx on the Mac, whisper.cpp

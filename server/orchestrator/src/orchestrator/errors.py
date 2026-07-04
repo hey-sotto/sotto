@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """The OpenAI-compatible error envelope and its FastAPI integration.
 
 Every error this service returns, streamed or not, uses the single envelope from

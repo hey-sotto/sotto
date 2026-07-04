@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
 //! NDJSON control-protocol wire types.
 //!
 //! One JSON object per line, UTF-8, `\n` terminated. Requests carry an `id` the

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tool-calling behavior eval across model tiers and backends (issue #29).
 
 Compares the four served configurations, MoE and Dense each as GGUF (llama.cpp)

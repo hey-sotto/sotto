@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
 //! Device pairing: the QR-ticket plus 6-digit short-auth-string (SAS) handshake
 //! and its trust commitment.
 //!

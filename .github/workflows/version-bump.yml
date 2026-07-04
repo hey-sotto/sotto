@@ -14,6 +14,14 @@ on:
     types: [closed]
     branches: [main]
 
+# Serialize bumps so two near-simultaneous merges never race the VERSION edit and
+# the push. cancel-in-progress is false so a queued run waits for the in-flight one
+# to finish (and push) rather than being dropped; the queued run then checks out the
+# already-bumped tip and derives the next version from it, so no bump is lost.
+concurrency:
+  group: version-bump
+  cancel-in-progress: false
+
 jobs:
   bump:
     if: github.event.pull_request.merged == true
@@ -21,7 +29,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           # Check out the base branch (main) so HEAD is attached, not the
           # detached merge ref a pull_request event checks out by default.
@@ -48,9 +56,19 @@ jobs:
       - name: Bump version
         id: version
         if: steps.bump.outputs.type != ''
+        # Untrusted pull request fields (title, number, author) and the base ref are
+        # passed through the environment, never interpolated into the script body.
+        # The runner sets these as real env vars, so a title containing quotes,
+        # backticks, or $(...) cannot break out of quoting or inject shell commands
+        # (a title like `x"; rm -rf / #` would otherwise run with the write token).
+        env:
+          BUMP_TYPE: ${{ steps.bump.outputs.type }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -e
-          BUMP_TYPE="${{ steps.bump.outputs.type }}"
           CURRENT_VERSION="$(tr -d '[:space:]' < VERSION)"
           MAJOR="$(echo "$CURRENT_VERSION" | cut -d. -f1)"
           MINOR="$(echo "$CURRENT_VERSION" | cut -d. -f2)"
@@ -72,9 +90,6 @@ jobs:
             sed -i "s/__version__: str = \".*\"/__version__: str = \"${NEW_VERSION}\"/" "$ABOUT"
           fi
 
-          PR_TITLE="${{ github.event.pull_request.title }}"
-          PR_NUMBER="${{ github.event.pull_request.number }}"
-          PR_AUTHOR="${{ github.event.pull_request.user.login }}"
           TODAY="$(date +%Y-%m-%d)"
 
           # The new section is inserted at the marker line that sits just below
@@ -105,4 +120,4 @@ jobs:
           [ -f "$ABOUT" ] && git add "$ABOUT"
           git commit -m "chore: bump version to ${NEW_VERSION} [skip ci]"
           git tag "v${NEW_VERSION}"
-          git push origin "HEAD:${{ github.event.pull_request.base.ref }}" "v${NEW_VERSION}"
+          git push origin "HEAD:${BASE_REF}" "v${NEW_VERSION}"

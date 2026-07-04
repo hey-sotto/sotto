@@ -285,6 +285,7 @@
     <p class="seclabel">03 · System architecture</p>
     <h2>Topology: two trusted devices, one tunnel</h2>
     <p class="lead muted">The phone runs the SOTTO app, the always-available voice client and the hands. The Mac mini is a stateful inference server on the home LAN. iroh makes the Mac reachable from anywhere by dialing its public key — a direct encrypted link with relay fallback; the next section covers the transport in full.</p>
+    <p class="muted">Building on SOTTO? The <a href="architecture.md">architecture overview</a> is the contributor's map of the transport, orchestrator, models, and speech pipeline, with pointers into every interface contract.</p>
     <div class="diagram">
       <div class="cap"><span class="fig">FIG 1</span> Device topology &amp; trust boundary</div>
       <svg viewBox="0 0 1000 470" role="img" aria-label="Topology diagram">
@@ -974,6 +975,7 @@ sotto/
     <div class="phase"><div class="pn">4</div><div><h4>Assistant role + tools</h4><p>The assistant role for gesture invocation, the tool registry, and the permissions screen, wiring native actions and the Shizuku bridge behind their toggles.</p></div></div>
     <div class="phase"><div class="pn">5</div><div><h4>Package &amp; open-source</h4><p>The server wrapped as the Mac app and the compose files, with quickstarts, pinned versions, and defaults. The public release.</p></div></div>
     <div class="phase"><div class="pn">6</div><div><h4>Global memory</h4><p>The future release: the memories table, retrieval, and the management UI, scoped per project, fully user-controlled.</p></div></div>
+    <p class="muted">Self-hosting? The <a href="setup.md">phase-by-phase setup guide</a> walks you through standing SOTTO up one roadmap phase at a time, from the iroh link to voice and tools, and points at the right detailed guide for each step.</p>
   </div>
 </section>
 
@@ -990,6 +992,7 @@ sotto/
       <li><b>No public endpoint by default.</b> The Mac's services bind to the tunnel interface only, never the open internet. A directly-reachable posture (one allowlist-gated iroh port) is an explicit opt-in for a relay-free direct link.</li>
       <li><b>Audio is ephemeral.</b> Transcribe, act, discard. Only the rolling text context is kept.</li>
     </ul>
+    <p class="muted">Working on SOTTO, or found a security issue? The <a href="contributing.md">contributing and governance guide</a> covers how to contribute, how to report a vulnerability privately, and what the AGPL-3.0 license means when you self-host or redistribute.</p>
   </div>
 </section>
 

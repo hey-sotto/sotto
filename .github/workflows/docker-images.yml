@@ -1,0 +1,124 @@
+name: Docker images
+
+# Build the three service images from their build contexts on every pull request
+# and on pushes to main or a milestone integration branch, so a broken Dockerfile
+# is caught before it reaches a deploy. The orchestrator image is additionally
+# smoke-tested: the container is started and its /health endpoint must answer 200,
+# which also exercises the start-up Alembic migration against the SQLite default.
+#
+# Images are built but never pushed; this is a validation gate, not a publish.
+
+on:
+  push:
+    branches: [main, "milestone/**"]
+    paths:
+      - "server/orchestrator/**"
+      - "server/tts/**"
+      - "server/stt/**"
+      - "sidecar/**"
+      - "server/docker-compose.yml"
+      - "deploy/compose.linux-nvidia.yml"
+      - ".github/workflows/docker-images.yml"
+  pull_request:
+    branches: [main, "milestone/**"]
+    paths:
+      - "server/orchestrator/**"
+      - "server/tts/**"
+      - "server/stt/**"
+      - "sidecar/**"
+      - "server/docker-compose.yml"
+      - "deploy/compose.linux-nvidia.yml"
+      - ".github/workflows/docker-images.yml"
+
+concurrency:
+  group: docker-images-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build service images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build orchestrator image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: server/orchestrator
+          push: false
+          load: true
+          tags: sotto-orchestrator:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build tts image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: server/tts
+          push: false
+          load: true
+          tags: sotto-tts:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build stt image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: server/stt
+          push: false
+          load: true
+          tags: sotto-stt:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build sidecar image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: sidecar
+          push: false
+          load: true
+          tags: sotto-sidecar:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Verify the STT binary links
+        # The STT image builds whisper.cpp from source and copies its shared
+        # libraries by path; running --help forces the dynamic linker to load
+        # every one, so a missing library (a build-layout change upstream) fails
+        # here rather than only when a model is mounted at deploy time.
+        run: docker run --rm --entrypoint whisper-server sotto-stt:ci --help
+
+      - name: Smoke-test the orchestrator /health
+        run: |
+          # Start the image with the SQLite default so the entrypoint migration
+          # runs without a database service. Dummy model tags satisfy the fail-loud
+          # tier validation at start-up; /health never calls the model backend, so
+          # liveness is independent of whether Ollama is reachable.
+          docker run -d --name orch-smoke -p 8000:8000 \
+            -e SOTTO_MODEL_FAST=gemma4:26b \
+            -e SOTTO_MODEL_QUALITY=gemma4:31b-it-qat \
+            -e DATABASE_URL=sqlite+pysqlite:////tmp/sotto.db \
+            sotto-orchestrator:ci
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/health; then
+              echo
+              echo "orchestrator /health is healthy"
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "orchestrator /health did not become healthy" >&2
+          docker logs orch-smoke
+          exit 1
+
+      - name: Tear down the smoke container
+        if: always()
+        run: docker rm -f orch-smoke || true

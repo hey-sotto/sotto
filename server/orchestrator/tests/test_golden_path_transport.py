@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Phase 0 golden path: transport connectivity through the orchestrator client.
 
 This is the single automated `test:ci` slice that proves the Phase 0 transport

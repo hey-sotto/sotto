@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tests for the single-turn agent loop.
 
 These drive run_agent_turn with deterministic in-process model clients and an

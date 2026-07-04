@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tests for the voice-loop latency measurement harness.
 
 The harness times the STT and TTS boundaries so a human can run it against real

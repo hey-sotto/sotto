@@ -6,12 +6,19 @@
 #
 #   docker compose -f deploy/compose.linux-nvidia.yml up
 #
-# This is scaffolding. Images and build contexts are filled in during roadmap
-# Phase 1 (orchestrator) and Phase 3 (speech), and Phase 5 (packaging).
+# Everything runs in-container, including the iroh sidecar, which owns the node
+# identity and exposes its Unix socket on a volume the orchestrator shares. The
+# variables and ports below are the alignment contract in config-and-secrets.md
+# section 10; non-container knobs arrive from an optional .env via env_file.
 
 services:
   ollama:
-    image: ollama/ollama:latest
+    # Pinned to a concrete release, not the mutable `latest` tag, so a `docker
+    # compose pull` cannot silently swap the model engine (a runner/GGUF change
+    # could break the Gemma 4 tag contract the ModelRouter depends on). Bump this
+    # intentionally after verifying against the deployed Gemma 4 tags. Every other
+    # image in this file is likewise version-pinned.
+    image: ollama/ollama:0.31.1
     ports:
       - "11434:11434"
     volumes:
@@ -27,12 +34,23 @@ services:
 
   orchestrator:
     build: ../server/orchestrator
+    # Optional: a fresh clone with no .env still boots on the spec defaults
+    # (config-and-secrets.md section 11). The overrides below take priority.
+    env_file:
+      - path: .env
+        required: false
     environment:
       OLLAMA_HOST: http://ollama:11434
       # Bind all interfaces inside the container so the published 8000:8000 port
       # reaches the service. The native default is loopback; this override is
       # required for the container path (config-and-secrets.md sections 4.5, 10).
       SOTTO_ORCH_HOST: 0.0.0.0
+      # The speech services are sibling containers, so dial them by service name.
+      # The .env.example loopback defaults do not resolve across the network.
+      SOTTO_TTS_HOST: http://tts:8880
+      SOTTO_STT_HOST: http://stt:8001
+      # The sidecar service exposes its socket on the shared sidecar-run volume.
+      SOTTO_SIDECAR_SOCKET: /run/sotto/iroh.sock
       # Canonical store is the Postgres db service. The documented asyncpg URL is
       # normalized to the synchronous psycopg driver at startup, and Alembic
       # migrates before traffic. The password is an interpolated secret (set
@@ -40,11 +58,55 @@ services:
       DATABASE_URL: postgresql+asyncpg://sotto:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/sotto
     ports:
       - "8000:8000"
+    volumes:
+      # Shared with the sidecar so the orchestrator can dial its Unix socket.
+      - sidecar-run:/run/sotto
     depends_on:
       ollama:
         condition: service_started
       db:
         condition: service_healthy
+      sidecar:
+        condition: service_started
+    healthcheck:
+      # Liveness only: GET /health never touches the model backend. Uses the
+      # image's own Python so no extra tool is baked into the container. Same
+      # loopback spelling (127.0.0.1) and same success predicate (HTTP 200) as the
+      # image HEALTHCHECK in the Dockerfile; only the timing knobs differ here.
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health').status == 200 else 1)\"",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  sidecar:
+    # The iroh sidecar daemon: owns the node Endpoint (identity, ALPN, relay) and
+    # bridges application byte streams between its local Unix socket and remote
+    # peers (config-and-secrets.md section 4.6, transport.md). It holds no GPU.
+    # The build context is the Rust sidecar; its Dockerfile builds the daemon from
+    # source and mounts the identity key and trust store at runtime (issue #79).
+    build: ../sidecar
+    # Optional .env supplies SOTTO_IROH_ALPN, SOTTO_IROH_RELAY_URL, and
+    # SOTTO_IROH_BIND_PORT; the container-path overrides below take priority.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # The socket lives on the shared volume so the orchestrator can reach it.
+      SOTTO_SIDECAR_SOCKET: /run/sotto/iroh.sock
+      # Identity secret (0600) and the peer trust store are mounted read-only,
+      # never baked into the image (config-and-secrets.md sections 4.6, 12).
+      SOTTO_IROH_SECRET_KEY_FILE: /secrets/iroh_secret.key
+      SOTTO_TRUST_STORE: /config/trust.json
+    volumes:
+      - sidecar-run:/run/sotto
+      - ./secrets:/secrets:ro
+      - ./config:/config:ro
     restart: unless-stopped
 
   db:
@@ -122,3 +184,6 @@ volumes:
   pgdata:
   # Persisted iroh relay state (ACME cert cache, config).
   relay-data:
+  # Shared socket directory: the sidecar exposes its Unix socket here and the
+  # orchestrator dials it (config-and-secrets.md section 10).
+  sidecar-run:

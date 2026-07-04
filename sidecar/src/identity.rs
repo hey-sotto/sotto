@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
 //! Node identity: a persisted ed25519 secret key whose public key is the NodeId.
 //!
 //! The 32-byte secret is stored as raw bytes (not PEM) so every language client

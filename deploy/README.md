@@ -13,6 +13,10 @@ in [`../server/docker-compose.yml`](../server/docker-compose.yml). The best-expe
 Mac path is the menu-bar app in [`../mac-app/`](../mac-app/). See
 https://sotto.doyled-it.com for the reasoning behind the split.
 
+For the full clean-machine walkthrough of either path (prerequisites, configuration,
+pulling the models, verifying the server, pairing the phone), see
+[`../docs/quickstart.md`](../docs/quickstart.md).
+
 ## The iroh relay
 
 The iroh link is direct peer-to-peer. A relay is only a fallback: it is used when

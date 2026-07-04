@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Phase 0 data-plane integration: real sidecars bridging to the real orchestrator.
 
 This is the ``test:ci`` slice for issue #12. Where ``test_golden_path_transport``

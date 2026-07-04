@@ -10,7 +10,8 @@ voice features grow inside it; the full appliance experience is roadmap Phase 5.
 
 ## Package layout
 
-A single SwiftPM package (`SottoMacApp`) with three targets and two test targets:
+A single SwiftPM package (`SottoMacApp`) with one app executable, three libraries, a
+packaging helper executable, and their test targets:
 
 - `SottoMenuBar` (executable): the SwiftUI `MenuBarExtra` app shell. No dock icon, no
   main window; it renders a placeholder status menu over the supervised services.
@@ -20,6 +21,13 @@ A single SwiftPM package (`SottoMacApp`) with three targets and two test targets
   with the sidecar wiring.
 - `Supervisor` (library): a placeholder manager for the Mac's native services
   (Ollama, Parakeet, Kokoro, the orchestrator, the sidecar).
+- `Packaging` (library): the app-bundle manifest. `SottoIdentity` single-sources the
+  bundle identity (bundle id, names, menu-bar-agent flag, macOS floor) that the
+  distributable `.app` carries, and `BundleManifest` renders it to an `Info.plist`, so
+  the identity, the copied binary name, and `CFBundleExecutable` cannot drift.
+- `sotto-package` (executable): a build-time CLI that renders the `Info.plist` and
+  reports the bundle and executable names for the packaging script. It is not shipped
+  inside the app.
 
 ## Build settings
 
@@ -38,6 +46,39 @@ swiftformat --lint . && swiftlint && swift test
 ```
 
 CI runs this gate on a macOS runner (see `../.github/workflows/ci.yml`).
+
+## Packaging a distributable bundle
+
+`scripts/package.sh` (or `make package`) turns a release build into a distributable
+`.app` and `.dmg` under `dist/` (git-ignored):
+
+```bash
+cd mac-app
+make package
+# -> dist/Sotto.app          the menu-bar app bundle
+# -> dist/Sotto-<version>.dmg a compressed disk image of it
+```
+
+The script builds `--configuration release`, assembles `Sotto.app/Contents` around the
+`SottoMenuBar` binary with an `Info.plist` rendered from the `Packaging` library, ad-hoc
+signs the bundle so it launches locally, and wraps it in a `UDZO` `.dmg`. The version
+comes from the top-level [`../VERSION`](../VERSION).
+
+### Signing and notarization (manual, credentialed)
+
+Ad-hoc signing is enough to run the app on the machine that built it, but Gatekeeper
+blocks an ad-hoc bundle downloaded from elsewhere. Distributing to other Macs needs a
+Developer ID signature and Apple notarization, which require an Apple Developer account
+and secrets, so the automated build does not perform them. To release a signed build:
+
+```bash
+# 1. Sign with a Developer ID Application identity (hardened runtime).
+SOTTO_CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./scripts/package.sh
+
+# 2. Notarize the .dmg with your stored credentials, then staple the ticket.
+xcrun notarytool submit dist/Sotto-<version>.dmg --keychain-profile sotto-notary --wait
+xcrun stapler staple dist/Sotto-<version>.dmg
+```
 
 ## Why a native supervisor, not just Docker
 

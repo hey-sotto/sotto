@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tests for the agent loop's tool-dispatch loop (agent-loop.md section 8).
 
 These drive ``run_agent_turn`` with an injected :class:`ToolDispatcher` and an

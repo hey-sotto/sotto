@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tests for the projects/chats/messages REST surface (data-and-rest.md section 4).
 
 These exercise the HTTP handlers against a fresh in-memory ``ChatStore`` per test,

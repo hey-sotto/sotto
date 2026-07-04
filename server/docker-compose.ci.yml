@@ -1,0 +1,91 @@
+# SOTTO Phase 5 golden-path CI override (issue #89).
+#
+# Layered on top of server/docker-compose.yml, this override turns the production
+# stack into one that a stock CI runner can bring up with no GPU and no pullable
+# model weights, while still exercising a real text turn end to end through the
+# real orchestrator image. The three backends that would otherwise need a model or
+# a GPU (the Ollama model engine and the two speech services) are replaced by the
+# deterministic stand-in in deploy/ci (docs/specs/testing.md sections 1 and 8). The
+# orchestrator and the Postgres store are the real thing.
+#
+# Run it with both files, so Compose finds server/.env and the base build contexts:
+#   docker compose -f server/docker-compose.yml -f server/docker-compose.ci.yml \
+#     up -d --build --wait
+#
+# POSTGRES_PASSWORD is supplied by the environment (the workflow), never committed.
+
+services:
+  # The stand-in for the Ollama model engine. GET /v1/models answers 200 so the
+  # orchestrator's /health/ready reports ready, and POST /v1/chat/completions
+  # streams a fixed OpenAI SSE completion so one text turn completes.
+  fake-model:
+    build: ../deploy/ci
+    environment:
+      STANDIN_ROLE: model
+      STANDIN_PORT: 11434
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:11434/v1/models').read()\"",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  orchestrator:
+    environment:
+      # The one production knob the golden path repoints: dial the stand-in model
+      # engine instead of host-native Ollama (config-and-secrets.md section 4.1).
+      OLLAMA_HOST: http://fake-model:11434
+      # The router fails loud on an unset served tier, so supply placeholder tags.
+      # The stand-in ignores them; they only satisfy the fail-loud tier validation.
+      SOTTO_MODEL_FAST: gemma4:26b
+      SOTTO_MODEL_QUALITY: gemma4:31b-it-qat
+      # This CI stack has no iroh sidecar to stamp X-Sotto-Peer, so the golden path
+      # curls the orchestrator directly. Open the documented sidecar-less escape
+      # hatch (config-and-secrets.md) so the peer-header backstop does not 403 the
+      # turn. Production keeps the backstop on; only this CI overlay disables it.
+      SOTTO_ALLOW_MISSING_PEER: "true"
+    depends_on:
+      # Do not send a turn before the stand-in model engine is reachable.
+      fake-model:
+        condition: service_healthy
+
+  # The TTS service stand-in: it only needs to come up and answer /health so the
+  # full topology is healthy under up --wait. The real Kokoro image is test:hardware.
+  tts:
+    build: ../deploy/ci
+    environment:
+      STANDIN_ROLE: tts
+      STANDIN_PORT: 8880
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8880/health').read()\"",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  # The STT service stand-in. The real whisper.cpp image needs a mounted ggml
+  # model to start (config-and-secrets.md section 4.4), so it is test:hardware; the
+  # stand-in stands up the topology deterministically.
+  stt:
+    build: ../deploy/ci
+    environment:
+      STANDIN_ROLE: stt
+      STANDIN_PORT: 8001
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8001/health').read()\"",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Unit tests for the Ogg/Opus downlink concatenator (audio.md section 6.2).
 
 These build synthetic but structurally valid Ogg pages and assert that fusing the

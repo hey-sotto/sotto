@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tests for the whisper.cpp backend and the STT switchover logic.
 
 Parakeet V3 runs natively on the Mac; whisper.cpp is the multilingual fallback

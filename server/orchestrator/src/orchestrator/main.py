@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """FastAPI application for the SOTTO orchestrator.
 
 Exposes an OpenAI-compatible surface:
@@ -84,9 +87,19 @@ app = FastAPI(
 install_error_handlers(app)
 
 
+# Liveness and readiness probes are local infrastructure checks (the container
+# healthcheck and the compose bring-up hit them without a peer header), not peer
+# traffic, so they are exempt from the backstop below. This preserves the module
+# contract that /health never returns 401/403.
+_PEER_EXEMPT_PATHS = frozenset({"/health", "/health/ready"})
+
+
 @app.middleware("http")
 async def enforce_peer_header(request: Request, call_next):  # type: ignore[no-untyped-def]
     """Reject any inbound request that did not arrive through the sidecar.
+
+    The liveness and readiness probes (``/health``, ``/health/ready``) are exempt so
+    the container healthcheck and compose bring-up work without a peer header.
 
     The Mac sidecar stamps ``X-Sotto-Peer`` (the dialing peer's iroh EndpointId) on
     every request it forwards, so a request reaching this loopback surface without it
@@ -106,7 +119,11 @@ async def enforce_peer_header(request: Request, call_next):  # type: ignore[no-u
         The downstream response, or a 403 envelope when the header is required and
         absent.
     """
-    if require_peer_header() and not request.headers.get(PEER_HEADER, "").strip():
+    if (
+        request.url.path not in _PEER_EXEMPT_PATHS
+        and require_peer_header()
+        and not request.headers.get(PEER_HEADER, "").strip()
+    ):
         return JSONResponse(
             status_code=403,
             content=error_body(

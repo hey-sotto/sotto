@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tests for the fused voice turn (audio.md section 7).
 
 ``/v1/voice/turn`` co-locates STT, the LLM, and TTS on the Mac so the first

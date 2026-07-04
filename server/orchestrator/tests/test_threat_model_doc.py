@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Content and link-integrity checks for ``docs/specs/threat-model.md`` (issue #50).
 
 The threat model is security prose, but its completeness is machine-checkable: it

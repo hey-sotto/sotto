@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Unit tests for the voice-turn internals (audio.md section 7).
 
 These exercise the streaming sentence splitter that drives the sentence-by-sentence

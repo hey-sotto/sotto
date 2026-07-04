@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Exceptions raised by the sidecar client.
 
 The sidecar reports failures two ways (docs/specs/transport.md section 2.4): a

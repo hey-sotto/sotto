@@ -1,9 +1,9 @@
 name: CI
 
-# Format, lint, and unit-test the SOTTO codebase on every pull request and on
-# pushes to main. Jobs are scoped per language so the matrix grows as the app
-# and mac-app gain real build files. Today the Python orchestrator is the only
-# component with executable code, so its job is the gate.
+# Format, lint, build, and unit-test the SOTTO codebase on every pull request and
+# on pushes to main. Jobs are scoped per language: the Python orchestrator, the
+# Rust sidecar and its data-plane integration, the relay container, the Android
+# app, and the macOS supervisor each run their own component gate.
 
 on:
   push:
@@ -44,10 +44,10 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
         with:
           enable-cache: true
 
@@ -75,15 +75,15 @@ jobs:
       run:
         working-directory: sidecar
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
         with:
           components: rustfmt, clippy
 
       - name: Cache cargo build
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
           workspaces: sidecar
 
@@ -105,10 +105,10 @@ jobs:
     # fixture skips at runtime when no binary is built; here we build it and set
     # SOTTO_SIDECAR_BIN so the marked tests run for real.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
         with:
           enable-cache: true
 
@@ -116,10 +116,10 @@ jobs:
         run: uv python install 3.13
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
 
       - name: Cache cargo build
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
           workspaces: sidecar
 
@@ -149,7 +149,7 @@ jobs:
       POSTGRES_PASSWORD: ci-not-used
       COMPOSE_FILE: deploy/compose.linux-nvidia.yml
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Start the relay
         run: docker compose -f "$COMPOSE_FILE" up -d relay
@@ -183,19 +183,25 @@ jobs:
     # assembles the debug APK to prove a clean checkout builds. The Android SDK is
     # provisioned by the setup-android action; no local.properties is committed.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      # Verify the committed gradle-wrapper.jar matches a known-good release
+      # checksum before running it, so a tampered wrapper cannot execute in CI
+      # (app/README.md: "Wrapper committed; validated in CI").
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
 
       - name: Lint (ktlint)
         run: ./gradlew ktlintCheck
@@ -220,7 +226,7 @@ jobs:
     # proves a clean checkout builds and tests on macOS. swiftformat and swiftlint
     # are installed via Homebrew; the Swift toolchain ships with the runner's Xcode.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Install SwiftFormat and SwiftLint
         run: brew install swiftformat swiftlint
@@ -231,7 +237,13 @@ jobs:
       - name: Lint (swiftlint)
         run: swiftlint
 
-      - name: Build and test (swift)
+      # `swift test` only compiles the test targets and their dependencies, which
+      # leaves the executable products (SottoMenuBar, sotto-package) unbuilt. Build
+      # every product first so a break in the app shell fails CI, not release.
+      - name: Build (swift)
+        run: swift build
+
+      - name: Test (swift)
         run: swift test
 
   docs:
@@ -242,7 +254,7 @@ jobs:
     # mandatory-VPN or Tailscale dependency outside its fenced historical note,
     # and stays linked from the published design page (issue #17).
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Doc-lint (networking guidance)
         run: scripts/lint-docs.sh

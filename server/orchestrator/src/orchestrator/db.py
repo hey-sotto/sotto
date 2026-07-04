@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Engine construction for the SQL-backed store.
 
 This owns the one place where a SQLAlchemy ``Engine`` is built from a

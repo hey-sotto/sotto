@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Audit trail: tool invocations and permission-grant snapshots.
 
 Creates the two append-only audit tables from tools.md section 7:

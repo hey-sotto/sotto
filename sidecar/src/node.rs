@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
 //! The sidecar's iroh endpoint: identity, listening, dialing, and the data-plane
 //! bridge.
 //!

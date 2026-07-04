@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tests for the orchestrator-side sidecar client.
 
 Everything runs against a fake sidecar (:class:`FakeSidecar`) that speaks the

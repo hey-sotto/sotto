@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """The canonical tool interface, the v1 registry, and two-tier exposure.
 
 The orchestrator owns the single source of truth for tools: the **SOTTO tool

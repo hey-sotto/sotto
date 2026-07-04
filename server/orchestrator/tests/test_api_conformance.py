@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """End-to-end conformance gate for the orchestrator HTTP surface (api.md section 12).
 
 This suite is the single place that pins the on-the-wire contract so two

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Phase 4 golden-path end-to-end test (testing.md section 8).
 
 This is the single automated test that proves the Phase 4 tool and permission
@@ -243,7 +246,7 @@ def test_phase4_golden_path_is_documented() -> None:
     # Scope the content assertions to the Phase 4 section so they cannot pass on
     # words that merely appear elsewhere in the contract.
     start = text.index("### Phase 4")
-    end = text.index("### Phases 0 and 5", start)
+    end = text.index("### Phase 5", start)
     section = text[start:end].lower()
     assert "test_golden_path_phase4.py" in section
     # The three pillars of the golden path are named in the section itself.

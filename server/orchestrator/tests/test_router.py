@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tests for the ModelRouter tier-routing policy.
 
 These exercise the deterministic routing logic over plain dataclasses with no

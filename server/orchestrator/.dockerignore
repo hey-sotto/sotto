@@ -1,0 +1,25 @@
+# Keep the orchestrator build context lean and free of local state or secrets.
+# Anything sensitive or machine-local must never enter a build layer
+# (config-and-secrets.md section 5).
+
+# Local environment and secrets.
+.env
+.env.local
+.env.*.local
+secrets/
+run/
+
+# Local datastore (the default SQLite file lives here) and caches.
+data/
+.venv/
+.ruff_cache/
+.pytest_cache/
+**/__pycache__/
+*.pyc
+
+# Dev-only trees the runtime image does not need.
+tests/
+scripts/
+README.md.orig
+.git/
+.gitignore

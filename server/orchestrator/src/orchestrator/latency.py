@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Voice-loop latency measurement harness and budgets.
 
 The perceived-latency win the design is built on comes from streaming: the first

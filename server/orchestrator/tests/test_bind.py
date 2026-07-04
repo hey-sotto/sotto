@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tests that ``run()`` binds the loopback interface in the native default.
 
 config-and-secrets.md section 4.5 forbids a public bind in the native default

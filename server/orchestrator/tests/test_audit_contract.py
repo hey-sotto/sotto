@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """The shared AuditLog contract suite (docs/specs/tools.md section 7).
 
 One parametrized module encodes the audit-trail persistence guarantees once and

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """The single-turn agent loop.
 
 This module drives one assistant turn against an injected ModelClient and an

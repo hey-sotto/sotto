@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Chat and project store interface.
 
 This module defines the abstract persistence contract for projects, chats, and

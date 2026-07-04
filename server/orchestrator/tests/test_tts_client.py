@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tests for the TTS client boundary and the Kokoro backend.
 
 The Kokoro backend is exercised with a mocked httpx transport so no live

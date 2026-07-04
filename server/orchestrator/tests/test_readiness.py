@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tests for the liveness and readiness probes.
 
 ``GET /health`` is liveness only and must succeed even when the model backend is

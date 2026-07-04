@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Migration-path tests: up/down/up, autogenerate parity, and the SQLite PRAGMA.
 
 The same up/down/up sequence runs against SQLite locally and, when

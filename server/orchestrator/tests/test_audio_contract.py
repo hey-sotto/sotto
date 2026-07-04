@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Tests for the shared audio contract (audio.md, issue #38).
 
 ``orchestrator.audio_contract`` is the single machine-readable source of truth for

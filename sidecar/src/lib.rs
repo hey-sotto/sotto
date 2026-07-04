@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
 //! SOTTO iroh transport sidecar.
 //!
 //! One Rust daemon owns the iroh endpoint and exposes a local socket so the

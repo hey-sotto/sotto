@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """The shared audio wire contract: one source of truth for both sides.
 
 This module is the machine-readable form of docs/specs/audio.md. The orchestrator

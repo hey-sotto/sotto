@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
 //! Pairing and trust integration tests (transport spec sections 4 and 5).
 //!
 //! Two (or three) in-process sidecars pair over loopback with the relay disabled,

@@ -41,8 +41,15 @@ dev = [
 # ``postgresql+asyncpg`` URL is normalized to ``postgresql+psycopg`` at startup;
 # psycopg, not asyncpg, is the driver actually loaded. Install with
 # ``uv sync --extra postgres`` (or build the image with it) for Postgres.
+#
+# We depend on plain ``psycopg`` (the pure-Python implementation), not
+# ``psycopg[binary]``. psycopg's own docs discourage the binary bundle in
+# production: it ships a pinned libpq and OpenSSL that never receive host security
+# updates. Plain psycopg loads the system libpq at runtime instead, so the OS
+# patches the TLS stack. The runtime image installs the distro ``libpq5`` package
+# (see the Dockerfile); no build toolchain is needed to install the wheel.
 postgres = [
-    "psycopg[binary]>=3.2",
+    "psycopg>=3.2",
 ]
 
 [project.scripts]
