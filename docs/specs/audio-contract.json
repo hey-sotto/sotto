@@ -1,0 +1,115 @@
+{
+  "version": "1",
+  "headers": {
+    "contract": "X-Sotto-Contract",
+    "peer": "X-Sotto-Peer",
+    "transport": "X-Sotto-Transport"
+  },
+  "sidecar": {
+    "socket": "127.0.0.1:8787",
+    "orchestrator_socket": "127.0.0.1:8000",
+    "alpn": "sotto/http/1",
+    "transport_direct": "iroh-direct",
+    "transport_relay": "iroh-relay"
+  },
+  "uplink": {
+    "codec": "opus",
+    "container": "ogg",
+    "media_type": "audio/ogg; codecs=opus",
+    "sample_rate": 16000,
+    "channels": 1,
+    "frame_ms": 20,
+    "bitrate_bps": 24000,
+    "application": "voip",
+    "vbr": true,
+    "dtx": true,
+    "fec": true
+  },
+  "downlink": {
+    "codec": "opus",
+    "container": "ogg",
+    "media_type": "audio/ogg; codecs=opus",
+    "sample_rate": 24000,
+    "channels": 1,
+    "frame_ms": 20,
+    "bitrate_bps": 32000,
+    "application": "audio",
+    "vbr": true,
+    "dtx": false,
+    "fec": false
+  },
+  "stt_response_formats": [
+    "json",
+    "text",
+    "verbose_json"
+  ],
+  "tts_media_types": {
+    "opus": "audio/ogg; codecs=opus",
+    "pcm": "audio/pcm",
+    "wav": "audio/wav",
+    "flac": "audio/flac"
+  },
+  "endpointing": {
+    "pre_roll_ms": 300,
+    "trailing_silence_default_ms": 600,
+    "trailing_silence_range_ms": [
+      300,
+      1200
+    ],
+    "max_utterance_s": 30,
+    "min_speech_ms": 200,
+    "min_decodable_ms": 100
+  },
+  "voice_turn": {
+    "correlation_timeout_s": 2,
+    "sse_events": [
+      "audio.mark",
+      "done",
+      "error",
+      "text.delta",
+      "tool.call",
+      "transcript"
+    ],
+    "sse_event_order": [
+      "transcript",
+      "text.delta",
+      "tool.call",
+      "audio.mark",
+      "done"
+    ],
+    "sse_done_sentinel": "[DONE]"
+  },
+  "endpoints": {
+    "transcriptions": "/v1/audio/transcriptions",
+    "speech": "/v1/audio/speech",
+    "chat": "/v1/chat/completions",
+    "voice_turn": "/v1/voice/turn",
+    "voice_turn_audio": "/v1/voice/turn/{turn_id}/audio"
+  },
+  "error_codes": [
+    "audio_undecodable",
+    "contract_version_mismatch",
+    "invalid_input",
+    "invalid_response_format",
+    "invalid_temperature",
+    "stt_failed",
+    "stt_model_unavailable",
+    "synthesis_failed",
+    "tts_model_unavailable",
+    "turn_correlation_timeout",
+    "unsupported_uplink_format"
+  ],
+  "error_status": {
+    "contract_version_mismatch": 426,
+    "unsupported_uplink_format": 415,
+    "audio_undecodable": 422,
+    "invalid_response_format": 422,
+    "invalid_temperature": 422,
+    "invalid_input": 422,
+    "synthesis_failed": 422,
+    "stt_model_unavailable": 503,
+    "tts_model_unavailable": 503,
+    "turn_correlation_timeout": 409
+  },
+  "retry_after_seconds": 2
+}

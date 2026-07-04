@@ -79,3 +79,42 @@ async def test_no_endpoint_returns_401_or_403(
     unknown = await client.get("/does-not-exist", headers=headers)
     assert unknown.status_code == 404
     assert unknown.status_code not in (401, 403)
+
+
+async def test_missing_peer_header_is_rejected_when_required(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the escape hatch off, a request lacking X-Sotto-Peer is rejected (403).
+
+    audio.md sections 2.1 and 9 make the sidecar-stamped X-Sotto-Peer header mandatory
+    as defense in depth: only the sidecar should reach the loopback surface. This is
+    distinct from the no-token Authorization posture above; it fails closed so a local
+    process cannot bypass the iroh trust boundary and hit the full API.
+    """
+    monkeypatch.delenv("SOTTO_ALLOW_MISSING_PEER", raising=False)
+
+    resp = await client.get("/health")
+    assert resp.status_code == 403
+    error = resp.json()["error"]
+    assert error["code"] == "peer_header_required"
+
+
+async def test_present_peer_header_passes_when_required(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request that carries a non-empty X-Sotto-Peer is admitted even with the check on."""
+    monkeypatch.delenv("SOTTO_ALLOW_MISSING_PEER", raising=False)
+
+    resp = await client.get("/health", headers={"X-Sotto-Peer": "z-base-32-endpoint-id"})
+    assert resp.status_code == 200
+
+
+async def test_blank_peer_header_is_rejected_when_required(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A present-but-empty X-Sotto-Peer is treated as absent and rejected (403)."""
+    monkeypatch.delenv("SOTTO_ALLOW_MISSING_PEER", raising=False)
+
+    resp = await client.get("/health", headers={"X-Sotto-Peer": "   "})
+    assert resp.status_code == 403
+    assert resp.json()["error"]["code"] == "peer_header_required"

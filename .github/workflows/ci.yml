@@ -209,6 +209,31 @@ jobs:
       - name: Assemble debug APK
         run: ./gradlew assembleDebug
 
+  mac-app:
+    name: Mac app (Swift)
+    runs-on: macos-14
+    defaults:
+      run:
+        working-directory: mac-app
+    # The menu-bar supervisor's SwiftPM skeleton (issue #78). The gate mirrors the
+    # mac-app component gate in CLAUDE.md (swiftformat, swiftlint, swift test) and
+    # proves a clean checkout builds and tests on macOS. swiftformat and swiftlint
+    # are installed via Homebrew; the Swift toolchain ships with the runner's Xcode.
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SwiftFormat and SwiftLint
+        run: brew install swiftformat swiftlint
+
+      - name: Format check (swiftformat)
+        run: swiftformat --lint .
+
+      - name: Lint (swiftlint)
+        run: swiftlint
+
+      - name: Build and test (swift)
+        run: swift test
+
   docs:
     name: Docs (prose lint)
     runs-on: ubuntu-latest

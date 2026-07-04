@@ -4,6 +4,8 @@
 
 Contract version: `1`. Every request and response in this spec carries the header `X-Sotto-Contract: 1`. A peer that receives a contract version it does not implement MUST fail closed with `426 Upgrade Required` and MUST NOT guess.
 
+The normative constants in this document (the contract version, the uplink and downlink formats, the response formats and media types, the endpointing bounds, the voice-turn SSE events and order, the endpoint paths, and the error codes and their HTTP statuses) also live as a single machine-readable source of truth in `server/orchestrator/src/orchestrator/audio_contract.py`, rendered to a language-neutral copy at [`audio-contract.json`](audio-contract.json) that the app pins to. A test locks the JSON to the module, and the orchestrator's audio endpoints consume the module rather than re-declaring the literals, so the two sides cannot drift. This prose stays the human-readable design; the module and the JSON are the exact values.
+
 ## 0. Scope and audience
 
 This spec covers the audio path of one conversational turn: phone microphone to Mac (uplink), reasoning, and Mac to phone speaker (downlink). It is written so that two independent teams, one building the Kotlin/Swift client side and one building the Python orchestrator side, produce code that interoperates on first connection without a meeting.

@@ -35,6 +35,40 @@ DEFAULT_MODEL_TAG = "gemma4:26b"
 # overridable via SOTTO_MODEL_EDGE.
 DEFAULT_EDGE_TAG = "gemma4:e4b"
 
+# Native STT default: the Parakeet V3 recognizer runs on the Mac as a local
+# OpenAI-compatible server (parakeet-mlx on the Neural Engine), supervised by the
+# mac-app, not containerized (server/stt/README.md). The orchestrator dials it
+# over loopback. The container path points this at the whisper.cpp server instead.
+DEFAULT_STT_URL = "http://127.0.0.1:8001"
+
+# Placeholder STT model tag (audio.md section 5.1, field ``model``). The tag is
+# placeholder-safe: the recognizer maps an unknown tag to its loaded model and
+# echoes the resolved name, so swapping the verified Parakeet V3 tag is a config
+# change with no code edit. Override via SOTTO_STT_MODEL.
+DEFAULT_STT_MODEL = "parakeet-v3"
+
+# Placeholder tag for the whisper.cpp fallback recognizer (server/stt/README.md,
+# the multilingual standby whisper Large V3 Turbo per config-and-secrets.md). The
+# tag is placeholder-safe like DEFAULT_STT_MODEL. The fallback URL has no default:
+# the switchover is opt-in, armed only when SOTTO_STT_FALLBACK_URL is set.
+DEFAULT_STT_FALLBACK_MODEL = "whisper-large-v3-turbo"
+
+# TTS default: Kokoro-FastAPI serves the streaming OpenAI-compatible
+# /v1/audio/speech endpoint (server/tts/README.md, audio.md section 6). It runs
+# out-of-process, containerized on port 8880 (server/docker-compose.yml) or as a
+# native service on the Mac; the orchestrator dials it. Override via SOTTO_TTS_URL.
+DEFAULT_TTS_URL = "http://127.0.0.1:8880"
+
+# Placeholder TTS model tag (audio.md section 6.1, field ``model``). Kokoro maps
+# an unknown tag to its loaded model, so swapping the verified tag is a config
+# change with no code edit. Override via SOTTO_TTS_MODEL.
+DEFAULT_TTS_MODEL = "kokoro"
+
+# Default voice id (audio.md section 6.1, field ``voice``). A request selects a
+# voice with its ``voice`` field; this is used when none is named so a bare
+# request still synthesizes with a real voice. Override via SOTTO_TTS_VOICE.
+DEFAULT_TTS_VOICE = "af_heart"
+
 # Native bind defaults (config-and-secrets.md section 4.5). Loopback only: there
 # is no public surface, the iroh sidecar is the sole remote path in. The
 # container variants override these to 0.0.0.0:8000 through the environment.
@@ -136,6 +170,92 @@ def load_router_config() -> RouterConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class SttConfig:
+    """Resolved speech-to-text backend configuration.
+
+    Arguments:
+        base_url: Base URL of the OpenAI-compatible primary recognizer (Parakeet on
+            the Mac). May carry a path prefix; the client preserves it.
+        model: The default STT model tag sent when a request names none.
+            Placeholder-safe (audio.md section 5.1).
+        fallback_url: Base URL of the whisper.cpp switchover recognizer. Empty when
+            no fallback is configured, which leaves a single primary in the path.
+        fallback_model: The default STT model tag for the fallback recognizer.
+            Placeholder-safe; only consulted when ``fallback_url`` is set.
+    """
+
+    base_url: str
+    model: str
+    fallback_url: str = ""
+    fallback_model: str = ""
+
+    @property
+    def has_fallback(self) -> bool:
+        """Whether a whisper.cpp switchover target is configured."""
+        return bool(self.fallback_url)
+
+
+def load_stt_config() -> SttConfig:
+    """Load speech-to-text configuration from the environment.
+
+    Reads ``SOTTO_STT_URL`` and ``SOTTO_STT_MODEL`` (audio.md section 5), falling
+    back to the loopback native defaults when unset so a Mac install that runs the
+    Parakeet server locally works with no configuration. The container path
+    overrides ``SOTTO_STT_URL`` to reach the whisper.cpp service.
+
+    The whisper.cpp switchover is opt-in: ``SOTTO_STT_FALLBACK_URL`` arms it (for
+    example a Mac install that also runs a standby whisper.cpp server), and
+    ``SOTTO_STT_FALLBACK_MODEL`` names its tag, defaulting to the documented
+    placeholder. With no fallback URL a single primary recognizer serves.
+
+    Returns:
+        The resolved STT configuration.
+    """
+    return SttConfig(
+        base_url=os.environ.get("SOTTO_STT_URL", DEFAULT_STT_URL),
+        model=os.environ.get("SOTTO_STT_MODEL", DEFAULT_STT_MODEL),
+        fallback_url=os.environ.get("SOTTO_STT_FALLBACK_URL", ""),
+        fallback_model=os.environ.get("SOTTO_STT_FALLBACK_MODEL", DEFAULT_STT_FALLBACK_MODEL),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class TtsConfig:
+    """Resolved text-to-speech backend configuration.
+
+    Arguments:
+        base_url: Base URL of the Kokoro-FastAPI synthesizer. May carry a path
+            prefix; the client preserves it.
+        model: The default TTS model tag sent when a request names none.
+            Placeholder-safe (audio.md section 6.1).
+        voice: The default voice id used when a request names none, so a bare
+            request still synthesizes with a real voice.
+    """
+
+    base_url: str
+    model: str
+    voice: str
+
+
+def load_tts_config() -> TtsConfig:
+    """Load text-to-speech configuration from the environment.
+
+    Reads ``SOTTO_TTS_URL``, ``SOTTO_TTS_MODEL``, and ``SOTTO_TTS_VOICE`` (audio.md
+    section 6), falling back to the documented placeholder defaults when unset so a
+    Mac install that runs Kokoro-FastAPI locally works with no configuration. The
+    container path overrides ``SOTTO_TTS_URL`` to reach the ``tts`` service.
+
+    Returns:
+        The resolved TTS configuration.
+    """
+    return TtsConfig(
+        base_url=os.environ.get("SOTTO_TTS_URL", DEFAULT_TTS_URL),
+        model=os.environ.get("SOTTO_TTS_MODEL", DEFAULT_TTS_MODEL),
+        voice=os.environ.get("SOTTO_TTS_VOICE", DEFAULT_TTS_VOICE),
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class ServerConfig:
     """Resolved FastAPI bind configuration.
 
@@ -165,3 +285,28 @@ def load_server_config() -> ServerConfig:
         host=os.environ.get("SOTTO_ORCH_HOST", DEFAULT_ORCH_HOST),
         port=int(os.environ.get("SOTTO_ORCH_PORT", DEFAULT_ORCH_PORT)),
     )
+
+
+# Environment values counted as an affirmative flag, case-insensitive.
+_TRUE_FLAGS = frozenset({"1", "true", "yes", "on"})
+
+# The escape hatch documented in audio.md section 2.1: a developer running the
+# orchestrator directly against 127.0.0.1:8000 with no sidecar sets this to disable
+# the mandatory peer-header check for local testing. Default posture requires the
+# header, so the defense-in-depth layer is on unless explicitly opened.
+PEER_HEADER_ESCAPE_HATCH_ENV = "SOTTO_ALLOW_MISSING_PEER"
+
+
+def require_peer_header() -> bool:
+    """Whether every inbound request must carry X-Sotto-Peer (audio.md 2.1, 9).
+
+    The sidecar stamps ``X-Sotto-Peer`` on every request it forwards, so a request
+    that reaches the orchestrator without it did not come through the sidecar. The
+    orchestrator rejects it as defense in depth (only the sidecar should reach the
+    loopback surface), unless the documented dev escape hatch is set for a direct,
+    sidecar-less local run.
+
+    Returns:
+        True when the header is mandatory, False when the escape hatch is set.
+    """
+    return os.environ.get(PEER_HEADER_ESCAPE_HATCH_ENV, "").strip().lower() not in _TRUE_FLAGS

@@ -1,0 +1,3 @@
+# SwiftFormat configuration for the SOTTO mac-app.
+--swiftversion 5.9
+--exclude .build

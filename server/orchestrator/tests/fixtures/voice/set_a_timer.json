@@ -1,0 +1,10 @@
+{
+  "audio": "set_a_timer.wav",
+  "expected_transcript": "set a timer for ten minutes",
+  "language": "en",
+  "sample_rate": 16000,
+  "channels": 1,
+  "sample_width_bytes": 2,
+  "duration_seconds": 0.4,
+  "tolerance": "The test:ci golden path drives a deterministic fixture recognizer that decodes this exact WAV and returns the paired transcript, so CI asserts an exact string match. The test:hardware tier replays the same clip through real Parakeet V3 and accepts a word error rate of at most 0.10."
+}

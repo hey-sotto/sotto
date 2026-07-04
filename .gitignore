@@ -57,6 +57,7 @@ captures/
 .cxx/
 
 # --- Swift / Xcode / macOS app ---
+.build/
 DerivedData/
 .swiftpm/
 *.xcuserstate

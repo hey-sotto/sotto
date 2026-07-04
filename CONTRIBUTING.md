@@ -18,8 +18,8 @@ development environment, the expected code style, and the pull request workflow.
 | `docs/` | Design and docs site (GitHub Pages) | static HTML |
 
 Most work today is in `server/orchestrator/`, which is the only component with
-runnable code. The `app/` and `mac-app/` directories carry their plans until their
-build files land.
+runnable code. The `app/` directory now has its Gradle scaffold, and `mac-app/` now
+has its Swift package skeleton.
 
 ## Getting started
 
@@ -62,10 +62,10 @@ uv run ruff format --check . && uv run ruff check . && uv run pytest
 # sidecar  (Rust)
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 
-# app  (once the Gradle project exists)
+# app  (run from app/)
 ./gradlew ktlintCheck detekt test
 
-# mac-app  (once the Swift package exists)
+# mac-app  (run from mac-app/)
 swiftformat --lint . && swiftlint && swift test
 ```
 

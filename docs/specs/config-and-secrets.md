@@ -152,6 +152,8 @@ The orchestrator must treat an unset or unpullable tag as a startup error with a
 | --- | --- | --- | --- |
 | `SOTTO_STT_HOST` | orchestrator | orchestrator | Base URL of the speech-to-text service (whisper.cpp server in the Linux/container path; on the Mac, Parakeet runs natively and the mac-app sets this to the local Parakeet endpoint). Port `8001` matches both compose files. |
 | `SOTTO_STT_MODEL` | orchestrator | orchestrator | STT model identifier (Parakeet V3 on the Mac, whisper Large V3 Turbo in containers). UNVERIFIED tag. |
+| `SOTTO_STT_FALLBACK_URL` | orchestrator | orchestrator | Base URL of the whisper.cpp switchover recognizer. Empty (the default) leaves a single primary in the path; setting it arms the reactive failover (`FallbackSttClient`), where a turn tries the primary and fails over only when it is unavailable. Used on the Mac to keep a whisper.cpp standby behind native Parakeet. |
+| `SOTTO_STT_FALLBACK_MODEL` | orchestrator | orchestrator | STT model tag for the fallback recognizer. Default `whisper-large-v3-turbo`, placeholder-safe. Only consulted when `SOTTO_STT_FALLBACK_URL` is set. |
 | `SOTTO_TTS_HOST` | orchestrator | orchestrator | Base URL of Kokoro-FastAPI. The orchestrator calls its streaming OpenAI-compatible `/v1/audio/speech`. Port `8880` matches both compose files. |
 | `SOTTO_TTS_VOICE` | orchestrator | orchestrator | Default Kokoro voice id (for example `af_heart`). The app may override per request; this is the server default. |
 

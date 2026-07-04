@@ -21,8 +21,16 @@ trust store (``SOTTO_TRUST_STORE``), dropping anyone else before a single HTTP
 byte is read (transport.md section 5.2, api.md section 3.1). Every request that
 reaches this app is therefore from a trusted peer by construction, so the
 orchestrator requires no ``Authorization`` header, validates none, and never
-returns 401/403. Introducing a bearer-token scheme here would add a secret to
-manage for no security gain (config-and-secrets.md section 5); do not add one.
+returns a 401/403 for one. Introducing a bearer-token scheme here would add a
+secret to manage for no security gain (config-and-secrets.md section 5); do not
+add one.
+
+As defense in depth, the ``enforce_peer_header`` middleware fails closed on any
+request that did not arrive through the sidecar: the sidecar stamps every
+forwarded request with ``X-Sotto-Peer``, so a request on the loopback surface
+without it is rejected with a 403 (audio.md sections 2.1 and 9). The documented
+``SOTTO_ALLOW_MISSING_PEER`` escape hatch opens this for a direct, sidecar-less
+local run.
 """
 
 from __future__ import annotations
@@ -31,13 +39,20 @@ import logging
 import time
 import uuid
 
-from fastapi import Depends, FastAPI, Header, Response
+from fastapi import Depends, FastAPI, Header, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from orchestrator.__about__ import __version__
 from orchestrator.agent import run_agent_turn, run_agent_turn_buffered
-from orchestrator.config import load_model_config, load_router_config, load_server_config
-from orchestrator.errors import APIError, install_error_handlers
+from orchestrator.audio import router as audio_router
+from orchestrator.audio_contract import PEER_HEADER
+from orchestrator.config import (
+    load_model_config,
+    load_router_config,
+    load_server_config,
+    require_peer_header,
+)
+from orchestrator.errors import APIError, error_body, install_error_handlers
 from orchestrator.model.backends.ollama import OllamaModelClient
 from orchestrator.model.router import ModelRouter, UnknownModelAliasError
 from orchestrator.model.types import ModelClient, ModelMessage, TurnContext
@@ -53,6 +68,7 @@ from orchestrator.sql_store import build_store
 from orchestrator.sse import sse_chat_stream
 from orchestrator.store import Message, Project
 from orchestrator.tools import resolve_tools
+from orchestrator.voice import router as voice_router
 
 logger = logging.getLogger(__name__)
 
@@ -67,10 +83,59 @@ app = FastAPI(
 # validation failures, and any other HTTPException into that single envelope.
 install_error_handlers(app)
 
+
+@app.middleware("http")
+async def enforce_peer_header(request: Request, call_next):  # type: ignore[no-untyped-def]
+    """Reject any inbound request that did not arrive through the sidecar.
+
+    The Mac sidecar stamps ``X-Sotto-Peer`` (the dialing peer's iroh EndpointId) on
+    every request it forwards, so a request reaching this loopback surface without it
+    did not come through the sidecar. The orchestrator rejects it as defense in depth
+    (audio.md sections 2.1 and 9): only the sidecar should reach ``127.0.0.1:8000``,
+    so a local process or user must not be able to bypass the iroh trust boundary and
+    hit the full API. This is not app-layer authorization (the peer identity is still
+    enforced at the sidecar); it is a fail-closed backstop, disabled only by the
+    documented ``SOTTO_ALLOW_MISSING_PEER`` escape hatch for a direct, sidecar-less
+    local run (audio.md section 2.1).
+
+    Arguments:
+        request: The inbound request.
+        call_next: The downstream ASGI handler.
+
+    Returns:
+        The downstream response, or a 403 envelope when the header is required and
+        absent.
+    """
+    if require_peer_header() and not request.headers.get(PEER_HEADER, "").strip():
+        return JSONResponse(
+            status_code=403,
+            content=error_body(
+                "requests must reach the orchestrator through the sidecar; "
+                f"the {PEER_HEADER} header is required",
+                type_="invalid_request_error",
+                param=None,
+                code="peer_header_required",
+            ),
+        )
+    return await call_next(request)
+
+
 # The projects/chats/messages management surface (data-and-rest.md section 4),
 # separate from the OpenAI-compatible completion surface below. It resolves the
 # process store lazily so it tracks the same `store` swapped in by tests.
 app.include_router(rest_router)
+
+# The OpenAI-compatible audio surface (audio.md section 5): speech-to-text
+# transcription over the streaming Opus uplink or a multipart body. Kept in its
+# own module so the HTTP layer stays thin and recognition lives behind the
+# SttClient boundary.
+app.include_router(audio_router)
+
+# The fused voice turn (audio.md section 7): STT to the LLM to TTS in one
+# server-side pipeline, so the first sentence is spoken while the model is still
+# generating. Two correlated HTTP streams per turn (the SSE drive POST and the
+# audio downlink GET) live behind their own module to keep the HTTP layer thin.
+app.include_router(voice_router)
 
 # The process-wide store, selected from DATABASE_URL: a migrated SQLite file by
 # default (native posture), Postgres in the container variant, or the in-memory
@@ -142,7 +207,31 @@ def _resolve_routing(
     """
     project_id = _pick_id(project_header, request.project_id, field="project_id")
     chat_id = _pick_id(chat_header, request.chat_id, field="chat_id")
+    return resolve_project_chat(project_id, chat_id)
 
+
+def resolve_project_chat(project_id: str | None, chat_id: str | None) -> tuple[Project, str]:
+    """Resolve a project and chat from already-canonical ids (api.md section 7).
+
+    Shared by the chat surface (after ``_resolve_routing`` reconciles the header and
+    body channels) and the voice turn (whose only id channel is the query string).
+    An absent project falls back to the configured default; an absent chat creates a
+    new one via ``ChatStore.create_chat``. An unknown project, or an unknown chat
+    under the resolved project, is a 404.
+
+    Arguments:
+        project_id: The resolved project id, or None to use the default project.
+        chat_id: The resolved chat id, or None to create a fresh chat.
+
+    Returns:
+        The resolved ``(project, chat_id)`` pair. The project object is returned so
+        the caller can thread its instructions and tool overrides into the turn
+        without a second store lookup.
+
+    Raises:
+        APIError: 404 ``project_not_found`` for an unknown project, or 404
+            ``chat_not_found`` for an unknown chat under the resolved project.
+    """
     if project_id is None:
         project = _default_project()
     else:

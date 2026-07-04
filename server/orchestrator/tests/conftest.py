@@ -15,3 +15,10 @@ from pathlib import Path
 
 _TMP_DIR = Path(tempfile.mkdtemp(prefix="sotto-tests-"))
 os.environ.setdefault("DATABASE_URL", f"sqlite+pysqlite:///{_TMP_DIR / 'app.db'}")
+
+# The suite drives the ASGI app directly over loopback with no iroh sidecar in front,
+# which is exactly the documented sidecar-less local-testing posture (audio.md section
+# 2.1). Enable the escape hatch so the mandatory X-Sotto-Peer defense-in-depth check
+# does not reject every hermetic request. The dedicated test in test_auth.py flips this
+# off to prove the check enforces.
+os.environ.setdefault("SOTTO_ALLOW_MISSING_PEER", "1")

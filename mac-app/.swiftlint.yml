@@ -1,0 +1,8 @@
+# SwiftLint configuration for the SOTTO mac-app.
+excluded:
+  - .build
+
+# SwiftFormat owns comma style and adds trailing commas in multiline collections,
+# so this rule is disabled here to avoid the two tools fighting.
+disabled_rules:
+  - trailing_comma

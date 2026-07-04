@@ -1,0 +1,353 @@
+"""Tests for the fused voice turn (audio.md section 7).
+
+``/v1/voice/turn`` co-locates STT, the LLM, and TTS on the Mac so the first
+sentence is spoken while the model is still generating. A turn is two concurrent
+HTTP requests correlated by a client-minted turn id: the audio downlink ``GET``
+holds open and streams Ogg/Opus as sentences are synthesized, and the drive
+``POST`` streams the uplink and returns the SSE control stream (transcript, text
+deltas, audio marks, done).
+
+These exercise the endpoint against the ASGI app with the STT, TTS, and model
+clients overridden by in-process scripted fakes, so no live recognizer,
+synthesizer, GPU, or network is needed. They assert the two-stream correlation,
+the fixed SSE event order, the spoken audio, persistence, and the error paths the
+contract specifies.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator, Iterator
+
+import httpx
+import pytest
+
+from orchestrator import main, voice
+from orchestrator.audio import get_stt_client, get_tts_client
+from orchestrator.main import app
+from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
+from orchestrator.stt.testing import ScriptedSttClient
+from orchestrator.stt.types import Transcript
+from orchestrator.tts.testing import ScriptedTtsClient
+
+
+@pytest.fixture
+def scripted(request: pytest.FixtureRequest) -> Iterator[dict[str, object]]:
+    """Override the STT, TTS, and model clients with scripted fakes.
+
+    A test parametrizes the transcript, the assistant reply, and the synthesized
+    audio chunks through ``request.param`` when it needs to; otherwise a small
+    default turn is used.
+    """
+    params: dict[str, object] = getattr(request, "param", {}) or {}
+    transcript = params.get("transcript", "set a timer for ten minutes")
+    reply = params.get("reply", "Your ten minute timer is set.")
+    audio_chunks = params.get("audio", [b"OpusHead", b"OpusTags", b"sentence-audio"])
+
+    stt = ScriptedSttClient([Transcript(text=transcript, duration=1.9, model="parakeet-v3")])  # type: ignore[arg-type]
+    tts = ScriptedTtsClient(list(audio_chunks))  # type: ignore[arg-type]
+    model = ScriptedModelClient([ScriptedStep(text=reply)])  # type: ignore[arg-type]
+
+    app.dependency_overrides[get_stt_client] = lambda: stt
+    app.dependency_overrides[get_tts_client] = lambda: tts
+    app.dependency_overrides[voice.get_model_client] = lambda: model
+    yield {"stt": stt, "tts": tts, "model": model}
+    app.dependency_overrides.pop(get_stt_client, None)
+    app.dependency_overrides.pop(get_tts_client, None)
+    app.dependency_overrides.pop(voice.get_model_client, None)
+
+
+@pytest.fixture
+async def client() -> AsyncIterator[httpx.AsyncClient]:
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac
+
+
+def _parse_sse(text: str) -> list[tuple[str, object]]:
+    """Parse an SSE body into a list of (event, data) pairs.
+
+    ``data: [DONE]`` is surfaced as the pair ``("", "[DONE]")`` so a test can
+    assert the terminal sentinel is present and last.
+    """
+    events: list[tuple[str, object]] = []
+    event_name = ""
+    for block in text.strip().split("\n\n"):
+        if not block.strip():
+            continue
+        event_name = ""
+        data = ""
+        for line in block.splitlines():
+            if line.startswith("event:"):
+                event_name = line[len("event:") :].strip()
+            elif line.startswith("data:"):
+                data = line[len("data:") :].strip()
+        if data == "[DONE]":
+            events.append(("", "[DONE]"))
+        else:
+            events.append((event_name, json.loads(data)))
+    return events
+
+
+async def _run_turn(
+    client: httpx.AsyncClient,
+    turn_id: str,
+    *,
+    query: str = "",
+    uplink: bytes = b"ogg-opus-uplink",
+) -> tuple[httpx.Response, bytes, list[tuple[str, object]]]:
+    """Drive one full voice turn: the audio GET and the drive POST concurrently.
+
+    Returns the POST response, the concatenated downlink audio bytes, and the
+    parsed SSE events. The two requests run as concurrent tasks, mirroring the two
+    real connections the phone opens (audio.md section 7): the GET registers the
+    downlink and blocks on the turn's channel while the POST drives STT, the LLM,
+    and TTS, pushing synthesized audio into that channel.
+
+    They must be concurrent rather than sequential because httpx's ASGITransport
+    buffers each response in full before returning it, so awaiting the GET first
+    would block before the POST could ever drive the channel. The client-minted
+    turn id correlates them regardless of which task the loop runs first.
+    """
+    audio_url = f"/v1/voice/turn/{turn_id}/audio"
+    sse_url = f"/v1/voice/turn?turn_id={turn_id}{query}"
+    headers = {"X-Sotto-Contract": "1"}
+
+    async def get_audio() -> httpx.Response:
+        return await client.get(audio_url, headers={**headers, "Accept": "audio/ogg"})
+
+    async def drive() -> httpx.Response:
+        return await client.post(
+            sse_url,
+            content=uplink,
+            headers={**headers, "Content-Type": "audio/ogg; codecs=opus"},
+        )
+
+    audio_task = asyncio.create_task(get_audio())
+    post_resp = await drive()
+    audio_resp = await audio_task
+
+    assert audio_resp.status_code == 200
+    return post_resp, audio_resp.content, _parse_sse(post_resp.text)
+
+
+async def test_spoken_turn_returns_spoken_audio(
+    client: httpx.AsyncClient, scripted: dict[str, object]
+) -> None:
+    """A spoken question returns spoken audio and the fixed SSE event sequence."""
+    post_resp, audio_bytes, events = await _run_turn(client, "turn-happy")
+
+    assert post_resp.status_code == 200
+    assert post_resp.headers["content-type"].startswith("text/event-stream")
+    assert post_resp.headers["x-sotto-contract"] == "1"
+
+    # The downlink carried the synthesized audio, container header first.
+    assert audio_bytes == b"OpusHeadOpusTagssentence-audio"
+
+    names = [name for name, _ in events]
+    # Exactly one transcript, then text deltas, then audio marks, then done, then [DONE].
+    assert names[0] == "transcript"
+    assert names[-1] == ""  # the [DONE] sentinel
+    assert names[-2] == "done"
+    assert "audio.mark" in names
+    # Every audio.mark comes after the last text.delta (audio.md section 7.2).
+    assert max(i for i, n in enumerate(names) if n == "text.delta") < min(
+        i for i, n in enumerate(names) if n == "audio.mark"
+    )
+
+    transcript_data = events[0][1]
+    assert isinstance(transcript_data, dict)
+    assert transcript_data["text"] == "set a timer for ten minutes"
+
+    done_data = events[-2][1]
+    assert isinstance(done_data, dict)
+    assert done_data["assistant_text"] == "Your ten minute timer is set."
+    assert done_data["finish_reason"] == "stop"
+
+
+async def test_turn_persists_user_and_assistant_to_store(
+    client: httpx.AsyncClient, scripted: dict[str, object]
+) -> None:
+    """The turn writes the user transcript and the assistant reply to ChatStore."""
+    _, _, events = await _run_turn(client, "turn-persist")
+    done_data = events[-2][1]
+    assert isinstance(done_data, dict)
+    chat_id = done_data["chat_id"]
+    assert isinstance(chat_id, str)
+
+    page = main.store.list_messages(chat_id, limit=50)
+    roles = [(m.role, m.content) for m in page.items]
+    assert ("user", "set a timer for ten minutes") in roles
+    assert ("assistant", "Your ten minute timer is set.") in roles
+
+
+@pytest.mark.parametrize(
+    "scripted",
+    [{"reply": "Your timer is set. It will ring in ten minutes."}],
+    indirect=True,
+)
+async def test_multiple_sentences_emit_ordered_marks(
+    client: httpx.AsyncClient, scripted: dict[str, object]
+) -> None:
+    """A multi-sentence reply is synthesized per sentence with ordered marks."""
+    _, _, events = await _run_turn(client, "turn-multi")
+    marks = [data for name, data in events if name == "audio.mark"]
+    assert len(marks) == 2
+    assert [m["sentence_index"] for m in marks] == [0, 1]  # type: ignore[index]
+    # Offsets are non-decreasing and the first sentence starts at zero.
+    assert marks[0]["audio_ms_offset"] == 0  # type: ignore[index]
+    assert marks[1]["audio_ms_offset"] >= marks[0]["audio_ms_offset"]  # type: ignore[index]
+    # The TTS backend was asked to speak each sentence separately.
+    tts = scripted["tts"]
+    assert isinstance(tts, ScriptedTtsClient)
+    spoken = [c.input for c in tts.calls]
+    assert spoken == ["Your timer is set.", "It will ring in ten minutes."]
+
+
+async def test_post_without_audio_get_times_out_with_409(
+    client: httpx.AsyncClient, scripted: dict[str, object]
+) -> None:
+    """A drive POST whose audio GET never arrives is aborted with 409.
+
+    The 2 s correlation window (audio.md section 7) is patched down so the test is
+    fast, then a POST is sent with no matching GET.
+    """
+    import orchestrator.voice as voice_mod
+
+    original = voice_mod.TURN_CORRELATION_TIMEOUT_S
+    voice_mod.TURN_CORRELATION_TIMEOUT_S = 0.2
+    try:
+        resp = await client.post(
+            "/v1/voice/turn?turn_id=orphan",
+            content=b"ogg-opus",
+            headers={"X-Sotto-Contract": "1", "Content-Type": "audio/ogg; codecs=opus"},
+        )
+    finally:
+        voice_mod.TURN_CORRELATION_TIMEOUT_S = original
+
+    assert resp.status_code == 409
+    body = resp.json()
+    assert body["error"]["code"] == "turn_correlation_timeout"
+
+
+async def test_contract_version_mismatch_is_426(
+    client: httpx.AsyncClient, scripted: dict[str, object]
+) -> None:
+    resp = await client.post(
+        "/v1/voice/turn?turn_id=x",
+        content=b"ogg",
+        headers={"X-Sotto-Contract": "2", "Content-Type": "audio/ogg; codecs=opus"},
+    )
+    assert resp.status_code == 426
+
+
+async def test_unsupported_uplink_type_is_415(
+    client: httpx.AsyncClient, scripted: dict[str, object]
+) -> None:
+    resp = await client.post(
+        "/v1/voice/turn?turn_id=x",
+        json={"not": "audio"},
+        headers={"X-Sotto-Contract": "1"},
+    )
+    assert resp.status_code == 415
+
+
+async def test_missing_turn_id_is_400(
+    client: httpx.AsyncClient, scripted: dict[str, object]
+) -> None:
+    resp = await client.post(
+        "/v1/voice/turn",
+        content=b"ogg",
+        headers={"X-Sotto-Contract": "1", "Content-Type": "audio/ogg; codecs=opus"},
+    )
+    assert resp.status_code == 400
+
+
+async def test_stt_failure_emits_error_event(client: httpx.AsyncClient) -> None:
+    """When STT fails, the SSE stream carries an error event, not a done."""
+    stt = ScriptedSttClient(unavailable=True)
+    tts = ScriptedTtsClient()
+    model = ScriptedModelClient([ScriptedStep(text="unused")])
+    app.dependency_overrides[get_stt_client] = lambda: stt
+    app.dependency_overrides[get_tts_client] = lambda: tts
+    app.dependency_overrides[voice.get_model_client] = lambda: model
+    try:
+        _, _, events = await _run_turn(client, "turn-stt-fail")
+    finally:
+        app.dependency_overrides.pop(get_stt_client, None)
+        app.dependency_overrides.pop(get_tts_client, None)
+        app.dependency_overrides.pop(voice.get_model_client, None)
+
+    names = [name for name, _ in events]
+    assert "error" in names
+    assert "done" not in names
+    error_data = next(data for name, data in events if name == "error")
+    assert isinstance(error_data, dict)
+    assert error_data["code"] == "stt_failed"
+
+
+async def test_audio_get_without_a_drive_closes_within_the_window(
+    client: httpx.AsyncClient,
+) -> None:
+    """An audio GET whose drive POST never arrives closes with EOF, not a hang.
+
+    The GET side has its own correlation ceiling: without it, a downlink opened for
+    a turn_id no POST ever drives would block on the channel queue forever and leak
+    the streaming response plus its registry entry. The window is patched down so the
+    test is fast.
+    """
+    import orchestrator.voice as voice_mod
+
+    original = voice_mod.TURN_CORRELATION_TIMEOUT_S
+    voice_mod.TURN_CORRELATION_TIMEOUT_S = 0.2
+    try:
+        resp = await client.get(
+            "/v1/voice/turn/lonely-get/audio",
+            headers={"X-Sotto-Contract": "1", "Accept": "audio/ogg"},
+        )
+    finally:
+        voice_mod.TURN_CORRELATION_TIMEOUT_S = original
+
+    assert resp.status_code == 200
+    # No drive fed the channel, so the body is empty and the turn was dropped.
+    assert resp.content == b""
+    assert "lonely-get" not in voice_mod._registry._turns
+
+
+async def test_routing_404_tears_down_the_correlated_downlink(
+    client: httpx.AsyncClient, scripted: dict[str, object]
+) -> None:
+    """An unknown project_id 404s the drive and releases the correlated audio GET.
+
+    The 404 is raised after the downlink has attached, so it must tear the turn
+    down like the 409/422 paths: the audio GET receives EOF (an empty body) rather
+    than hanging on the channel queue, and the registry entry does not leak.
+    """
+    import orchestrator.voice as voice_mod
+
+    turn_id = "turn-bad-project"
+
+    async def get_audio() -> httpx.Response:
+        return await client.get(
+            f"/v1/voice/turn/{turn_id}/audio",
+            headers={"X-Sotto-Contract": "1", "Accept": "audio/ogg"},
+        )
+
+    async def drive() -> httpx.Response:
+        return await client.post(
+            f"/v1/voice/turn?turn_id={turn_id}&project_id=does-not-exist",
+            content=b"ogg-opus-uplink",
+            headers={"X-Sotto-Contract": "1", "Content-Type": "audio/ogg; codecs=opus"},
+        )
+
+    audio_task = asyncio.create_task(get_audio())
+    post_resp = await drive()
+    audio_resp = await audio_task
+
+    assert post_resp.status_code == 404
+    assert post_resp.json()["error"]["code"] == "project_not_found"
+    # The downlink completed (did not hang) with no audio, and the turn was dropped.
+    assert audio_resp.status_code == 200
+    assert audio_resp.content == b""
+    assert turn_id not in voice_mod._registry._turns
