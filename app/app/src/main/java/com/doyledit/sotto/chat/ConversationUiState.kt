@@ -1,0 +1,163 @@
+package com.doyledit.sotto.chat
+
+import com.doyledit.sotto.projects.Project
+import com.doyledit.sotto.transport.LinkStatus
+
+/**
+ * The immutable UI state for the conversation screen (the single source of truth the
+ * ViewModel exposes as a `StateFlow`, per the MVI convention in CLAUDE.md).
+ *
+ * [messages] is the rendered transcript of the selected project, oldest first, with
+ * the in-flight assistant turn last while [isStreaming] is true. [input] is the draft
+ * in the composer. [error] holds a human-readable message when the last turn or a
+ * load failed, and is cleared when the next turn or selection starts.
+ *
+ * [projects] backs the selector, most recent first. [selectedProjectId] names the
+ * active project, with `null` meaning the project-less "Recent" bucket. [histories]
+ * caches each bucket's transcript keyed by that same nullable id, so switching between
+ * projects restores the prior conversation instead of refetching it. [messages] is
+ * always the transcript of the selected bucket.
+ *
+ * [linkStatus] mirrors the iroh link to the Mac. Sending is blocked only once the link
+ * is confirmed [LinkStatus.Offline]; a still-[LinkStatus.Connecting] link is treated
+ * optimistically so the first turn is not gated on the sidecar's first event.
+ */
+data class ConversationUiState(
+    val messages: List<ChatMessage> = emptyList(),
+    val input: String = "",
+    val isStreaming: Boolean = false,
+    val error: String? = null,
+    val projects: List<Project> = emptyList(),
+    val selectedProjectId: String? = null,
+    val histories: Map<String?, List<ChatMessage>> = emptyMap(),
+    val linkStatus: LinkStatus = LinkStatus.Connecting,
+) {
+    /**
+     * True when there is a non-blank draft, no turn is currently streaming, and the
+     * link to the Mac is not known to be down.
+     */
+    val canSend: Boolean
+        get() = input.isNotBlank() && !isStreaming && linkStatus != LinkStatus.Offline
+
+    /** True once the bucket named by [projectId] has a cached transcript. */
+    fun hasHistoryFor(projectId: String?): Boolean = histories.containsKey(projectId)
+}
+
+/**
+ * Folds a new [LinkStatus] onto the state. Only the link indicator changes; the
+ * transcript, the composer draft, and any standing error are left untouched, so a link
+ * flap never disturbs what the user is reading or the message they are about to retry.
+ *
+ * @param state the current state.
+ * @param status the link status just reported by the transport.
+ * @return the next state.
+ */
+fun reduceLinkStatus(
+    state: ConversationUiState,
+    status: LinkStatus,
+): ConversationUiState = state.copy(linkStatus = status)
+
+/**
+ * Applies one [StreamEvent] to the state, returning the next immutable state.
+ *
+ * This is the pure core of the streaming turn: it appends [StreamEvent.Delta]
+ * fragments to the trailing assistant message as they arrive (so the UI renders
+ * token-by-token, not only at end of stream) and finalizes that message on
+ * completion or failure.
+ *
+ * @param state the current state, whose last message is the streaming assistant turn.
+ * @param event the decoded stream event to apply.
+ * @return the next state.
+ */
+fun reduceStreamEvent(
+    state: ConversationUiState,
+    event: StreamEvent,
+): ConversationUiState =
+    when (event) {
+        StreamEvent.RoleStarted -> state
+        is StreamEvent.Delta -> state.appendToStreamingTurn(event.content)
+        is StreamEvent.Completed -> state.finalizeStreamingTurn()
+        is StreamEvent.Failed -> state.finalizeStreamingTurn().copy(error = event.message)
+        StreamEvent.Done -> state.finalizeStreamingTurn()
+    }
+
+/**
+ * Folds a freshly loaded project list onto the state. Selection, the visible
+ * transcript, and cached histories are untouched, so a refresh does not disturb the
+ * conversation the user is reading.
+ *
+ * @param state the current state.
+ * @param projects the projects returned by the store, most recent first.
+ * @return the next state.
+ */
+fun reduceProjectsLoaded(
+    state: ConversationUiState,
+    projects: List<Project>,
+): ConversationUiState = state.copy(projects = projects)
+
+/**
+ * Switches the active project to [projectId] (`null` for the "Recent" bucket). The
+ * current transcript is finalized and stashed under the outgoing project so a later
+ * switch back is lossless, then the incoming project's cached transcript becomes the
+ * visible one (empty until the ViewModel loads it for a bucket seen for the first
+ * time). The composer draft, any in-flight stream, and any error are reset.
+ *
+ * @param state the current state.
+ * @param projectId the project to select, or `null` for the project-less bucket.
+ * @return the next state.
+ */
+fun reduceProjectSelected(
+    state: ConversationUiState,
+    projectId: String?,
+): ConversationUiState {
+    if (projectId == state.selectedProjectId) return state
+    val settled = state.finalizeStreamingTurn()
+    val stashed = settled.histories + (settled.selectedProjectId to settled.messages)
+    return settled.copy(
+        selectedProjectId = projectId,
+        histories = stashed,
+        messages = stashed[projectId].orEmpty(),
+        input = "",
+        error = null,
+    )
+}
+
+/**
+ * Caches [messages] as the transcript of the bucket named by [projectId] and, when
+ * that bucket is the one currently selected, makes it the visible transcript.
+ *
+ * @param state the current state.
+ * @param projectId the bucket the transcript belongs to, `null` for "Recent".
+ * @param messages the loaded history, oldest first.
+ * @return the next state.
+ */
+fun reduceHistoryLoaded(
+    state: ConversationUiState,
+    projectId: String?,
+    messages: List<ChatMessage>,
+): ConversationUiState {
+    val cached = state.histories + (projectId to messages)
+    return if (state.selectedProjectId == projectId) {
+        state.copy(histories = cached, messages = messages)
+    } else {
+        state.copy(histories = cached)
+    }
+}
+
+private fun ConversationUiState.appendToStreamingTurn(fragment: String): ConversationUiState {
+    val last = messages.lastOrNull()
+    if (last == null || !last.isStreaming) return this
+    val updated = last.copy(content = last.content + fragment)
+    return copy(messages = messages.dropLast(1) + updated)
+}
+
+private fun ConversationUiState.finalizeStreamingTurn(): ConversationUiState {
+    val last = messages.lastOrNull()
+    val finalized =
+        if (last != null && last.isStreaming) {
+            messages.dropLast(1) + last.copy(isStreaming = false)
+        } else {
+            messages
+        }
+    return copy(messages = finalized, isStreaming = false)
+}

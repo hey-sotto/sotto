@@ -1,0 +1,143 @@
+package com.doyledit.sotto.chat
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * Unit tests for [ConversationViewModel], driven with a fake orchestrator that emits
+ * the docs/specs/api.md section 8 stream. These are the `test:ci` assertions called
+ * out in docs/specs/testing.md: sending issues the correct request, content deltas
+ * are appended incrementally (not only at end of stream), and the terminal chunk plus
+ * `[DONE]` close the turn.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class ConversationViewModelTest {
+    private val dispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(dispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    private class FakeClient : ChatCompletionsClient {
+        var captured: List<ChatMessage>? = null
+        val events = Channel<StreamEvent>(Channel.UNLIMITED)
+
+        override fun stream(messages: List<ChatMessage>): Flow<StreamEvent> {
+            captured = messages
+            return events.receiveAsFlow()
+        }
+    }
+
+    @Test
+    fun sendIssuesRequestAndStreamsTokensIncrementally() =
+        runTest(dispatcher) {
+            val fake = FakeClient()
+            val viewModel = ConversationViewModel(fake)
+
+            viewModel.onIntent(ConversationIntent.InputChanged("Say hello in three words."))
+            viewModel.onIntent(ConversationIntent.Send)
+            runCurrent()
+
+            assertEquals(Role.User, fake.captured?.last()?.role)
+            assertEquals("Say hello in three words.", fake.captured?.last()?.content)
+            assertTrue(viewModel.state.value.isStreaming)
+            assertEquals("", viewModel.state.value.input)
+
+            fake.events.send(StreamEvent.RoleStarted)
+            fake.events.send(StreamEvent.Delta("Hello"))
+            runCurrent()
+            assertEquals("Hello", viewModel.state.value.messages.last().content)
+
+            fake.events.send(StreamEvent.Delta(" there"))
+            runCurrent()
+            assertEquals("Hello there", viewModel.state.value.messages.last().content)
+
+            fake.events.send(StreamEvent.Delta(" friend"))
+            fake.events.send(StreamEvent.Completed("stop"))
+            fake.events.send(StreamEvent.Done)
+            fake.events.close()
+            advanceUntilIdle()
+
+            val last = viewModel.state.value.messages.last()
+            assertEquals("Hello there friend", last.content)
+            assertFalse(last.isStreaming)
+            assertFalse(viewModel.state.value.isStreaming)
+            assertNull(viewModel.state.value.error)
+        }
+
+    @Test
+    fun streamThatEndsWithoutDoneFailsTheTurn() =
+        runTest(dispatcher) {
+            val fake = FakeClient()
+            val viewModel = ConversationViewModel(fake)
+            viewModel.onIntent(ConversationIntent.InputChanged("Hi"))
+            viewModel.onIntent(ConversationIntent.Send)
+            runCurrent()
+
+            fake.events.send(StreamEvent.RoleStarted)
+            fake.events.send(StreamEvent.Delta("Let me check"))
+            fake.events.close()
+            advanceUntilIdle()
+
+            assertFalse(viewModel.state.value.isStreaming)
+            assertEquals("Let me check", viewModel.state.value.messages.last().content)
+            assertNotNull(viewModel.state.value.error)
+        }
+
+    @Test
+    fun midStreamErrorSetsErrorAndKeepsPartialContent() =
+        runTest(dispatcher) {
+            val fake = FakeClient()
+            val viewModel = ConversationViewModel(fake)
+            viewModel.onIntent(ConversationIntent.InputChanged("Hi"))
+            viewModel.onIntent(ConversationIntent.Send)
+            runCurrent()
+
+            val error = StreamEvent.Failed("model backend disconnected", "backend_down")
+            fake.events.send(StreamEvent.RoleStarted)
+            fake.events.send(StreamEvent.Delta("Let me check"))
+            fake.events.send(error)
+            fake.events.close()
+            advanceUntilIdle()
+
+            assertFalse(viewModel.state.value.isStreaming)
+            assertEquals("Let me check", viewModel.state.value.messages.last().content)
+            assertEquals("model backend disconnected", viewModel.state.value.error)
+        }
+
+    @Test
+    fun blankInputDoesNotSend() =
+        runTest(dispatcher) {
+            val fake = FakeClient()
+            val viewModel = ConversationViewModel(fake)
+            viewModel.onIntent(ConversationIntent.InputChanged("   "))
+            viewModel.onIntent(ConversationIntent.Send)
+            runCurrent()
+
+            assertTrue(viewModel.state.value.messages.isEmpty())
+            assertNull(fake.captured)
+        }
+}

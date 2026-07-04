@@ -1,0 +1,27 @@
+package com.doyledit.sotto.chat
+
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * Source of a streamed chat completion.
+ *
+ * The conversation ViewModel depends only on this narrow interface, not on the
+ * transport. The real implementation will `POST /v1/chat/completions` with
+ * `stream: true` through the iroh sidecar (docs/specs/api.md, docs/specs/transport.md)
+ * and decode the SSE body with [ChatStreamParser]; tests supply a fake that emits a
+ * canned sequence of [StreamEvent]s.
+ *
+ * The returned flow must emit a [StreamEvent.Done] when the stream ends cleanly. A
+ * flow that completes without [StreamEvent.Done] (and without a [StreamEvent.Failed])
+ * is treated by the collector as a dropped connection, per docs/specs/api.md 9.2.
+ */
+fun interface ChatCompletionsClient {
+    /**
+     * Streams the assistant reply for the given conversation.
+     *
+     * @param messages the full conversation so far, oldest first, ending with the new
+     *     user message.
+     * @return a cold flow of decoded stream events for the assistant's reply.
+     */
+    fun stream(messages: List<ChatMessage>): Flow<StreamEvent>
+}

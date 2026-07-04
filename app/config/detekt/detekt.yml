@@ -1,0 +1,17 @@
+# Detekt static-analysis configuration for the SOTTO Android app.
+# buildUponDefaultConfig = true (see app/app/build.gradle.kts), so this file only
+# records deviations from detekt's shipped defaults.
+build:
+  maxIssues: 0
+
+style:
+  # Compose dimensions and design tokens are inherently numeric; the magic-number
+  # rule is noise for UI code and is disabled project-wide.
+  MagicNumber:
+    active: false
+
+naming:
+  # Jetpack Compose composables are PascalCase by Google's convention; exempt
+  # @Composable (and @Preview) functions from the function-naming rule.
+  FunctionNaming:
+    ignoreAnnotated: ['Composable', 'Preview']

@@ -1,0 +1,6 @@
+root = true
+
+# Jetpack Compose composable functions are PascalCase by Google's convention, so
+# exempt @Composable (and @Preview) functions from ktlint's function-naming rule.
+[*.{kt,kts}]
+ktlint_function_naming_ignore_when_annotated_with = Composable, Preview

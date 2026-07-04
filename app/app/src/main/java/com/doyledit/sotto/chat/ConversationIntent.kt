@@ -1,0 +1,22 @@
+package com.doyledit.sotto.chat
+
+/**
+ * User intents for the conversation screen. The UI sends these down; the ViewModel
+ * is the only place that mutates state in response (unidirectional data flow).
+ */
+sealed interface ConversationIntent {
+    /** The composer text changed. */
+    data class InputChanged(val text: String) : ConversationIntent
+
+    /** The user asked to send the current draft. */
+    data object Send : ConversationIntent
+
+    /** Retry the last turn (or load) after a failure, without retyping. */
+    data object Retry : ConversationIntent
+
+    /** Load the project list and the selected bucket's history (fired on first show). */
+    data object LoadWorkspace : ConversationIntent
+
+    /** Select a project by id, or the project-less "Recent" bucket with `null`. */
+    data class SelectProject(val id: String?) : ConversationIntent
+}
