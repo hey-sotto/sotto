@@ -19,11 +19,25 @@ import json
 import time
 import uuid
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import Literal
 
 # Type aliases for the identifiers used throughout the store.
 type ProjectId = str
 type ChatId = str
+
+# The scope a tool policy applies at, narrowest last (tools.md section 4.2).
+type ToolScope = Literal["global", "project", "chat"]
+# The per-scope confirmation override (tools.md section 4.2, the ``confirm``
+# column): force or suppress a per-use consent prompt, or null to inherit the
+# tier default (section 5).
+type ConfirmPolicy = Literal["always", "never"]
+
+# Scope precedence for enablement resolution: a chat override beats its project,
+# which beats the account-wide global default (tools.md section 4.2).
+_SCOPE_RANK: dict[str, int] = {"global": 1, "project": 2, "chat": 3}
+_CONFIRM_VALUES: frozenset[str] = frozenset({"always", "never"})
 
 
 @dataclass(slots=True)
@@ -86,6 +100,100 @@ class Project:
     instructions: str | None = None
     tool_overrides: dict[str, bool] = field(default_factory=dict)
     created_at: float = field(default_factory=time.time)
+
+
+@dataclass(slots=True)
+class ToolPolicy:
+    """One tool's enablement and confirmation override at a single scope.
+
+    This is a row of the ``tool_policy`` table (tools.md section 4.2). Scopes
+    layer narrowest-wins (chat over project over global) when resolved into an
+    effective enablement; a single row records only one scope's stated override.
+
+    Arguments:
+        tool_name: The tool's stable ``name`` from the registry (tools.md 1.1).
+        scope: One of ``global``, ``project``, or ``chat``.
+        scope_id: The project or chat id the override applies to. None for the
+            ``global`` scope, required for ``project`` and ``chat``.
+        enabled: Whether this scope enables the tool.
+        confirm: A per-scope confirmation override (``always`` or ``never``), or
+            None to inherit the tier default (section 5).
+        updated_at: Unix timestamp (seconds), the last-write-wins key for sync.
+    """
+
+    tool_name: str
+    scope: ToolScope
+    scope_id: str | None = None
+    enabled: bool = False
+    confirm: ConfirmPolicy | None = None
+    updated_at: float = field(default_factory=time.time)
+
+
+def validate_tool_policy(scope: str, scope_id: str | None, confirm: str | None) -> None:
+    """Validate a tool policy's scope, scope_id, and confirm against tools.md 4.2.
+
+    Arguments:
+        scope: The claimed scope; must be ``global``, ``project``, or ``chat``.
+        scope_id: The scope's target id; must be null for ``global`` and set for
+            ``project`` and ``chat``.
+        confirm: The confirmation override; must be ``always``, ``never``, or
+            None.
+
+    Raises:
+        ValueError: If the scope is unknown, the scope_id does not match the
+            scope, or confirm is outside the section 5 vocabulary.
+    """
+    if scope not in _SCOPE_RANK:
+        raise ValueError(f"unknown tool policy scope: {scope!r}")
+    if scope == "global" and scope_id is not None:
+        raise ValueError("global scope must not carry a scope_id")
+    if scope != "global" and scope_id is None:
+        raise ValueError(f"{scope} scope requires a scope_id")
+    if confirm is not None and confirm not in _CONFIRM_VALUES:
+        raise ValueError(f"invalid confirm override: {confirm!r}")
+
+
+def resolve_enablement(
+    policies: Iterable[ToolPolicy],
+    *,
+    project_id: ProjectId | None,
+    chat_id: ChatId | None,
+) -> dict[str, bool]:
+    """Layer tool policies into effective per-tool enablement (tools.md 4.2).
+
+    For each tool, the narrowest applicable scope wins: a chat override beats its
+    project's, which beats the account-wide global. A tool with no applicable
+    policy is absent from the result, so the caller reads it as off by default
+    (design section 12).
+
+    Arguments:
+        policies: Candidate policy rows across all scopes.
+        project_id: The owning project's id, or None.
+        chat_id: The chat's id, or None.
+
+    Returns:
+        A mapping of tool name to effective enablement, one entry per tool that
+        has at least one applicable policy.
+    """
+    winners: dict[str, ToolPolicy] = {}
+    for policy in policies:
+        if not _policy_applies(policy, project_id, chat_id):
+            continue
+        current = winners.get(policy.tool_name)
+        if current is None or _SCOPE_RANK[policy.scope] > _SCOPE_RANK[current.scope]:
+            winners[policy.tool_name] = policy
+    return {name: policy.enabled for name, policy in winners.items()}
+
+
+def _policy_applies(
+    policy: ToolPolicy, project_id: ProjectId | None, chat_id: ChatId | None
+) -> bool:
+    """Return whether a policy row is in scope for a given project and chat."""
+    if policy.scope == "global":
+        return True
+    if policy.scope == "project":
+        return project_id is not None and policy.scope_id == project_id
+    return chat_id is not None and policy.scope_id == chat_id
 
 
 @dataclass(slots=True)
@@ -289,6 +397,84 @@ class ChatStore(ABC):
             KeyError: If the chat does not exist.
         """
 
+    # --- Tool policy -------------------------------------------------------
+
+    @abstractmethod
+    def set_tool_policy(
+        self,
+        tool_name: str,
+        scope: ToolScope,
+        scope_id: str | None,
+        enabled: bool,
+        confirm: ConfirmPolicy | None = None,
+        updated_at: float | None = None,
+    ) -> ToolPolicy:
+        """Create or replace one tool policy at a scope (tools.md section 4.2).
+
+        Upserts on the unique ``(tool_name, scope, scope_id)`` key: a second write
+        to the same triple replaces the row rather than duplicating it.
+
+        Arguments:
+            tool_name: The tool's stable registry ``name``.
+            scope: One of ``global``, ``project``, or ``chat``.
+            scope_id: The project or chat id, or None for ``global``.
+            enabled: Whether this scope enables the tool.
+            confirm: A per-scope confirmation override, or None to inherit.
+            updated_at: The last-write-wins timestamp; defaults to now when None.
+
+        Returns:
+            The stored policy.
+
+        Raises:
+            ValueError: If the scope, scope_id, or confirm value is invalid.
+        """
+
+    @abstractmethod
+    def get_tool_policy(
+        self, tool_name: str, scope: ToolScope, scope_id: str | None
+    ) -> ToolPolicy | None:
+        """Fetch one tool policy by its scope key.
+
+        Arguments:
+            tool_name: The tool's stable registry ``name``.
+            scope: One of ``global``, ``project``, or ``chat``.
+            scope_id: The project or chat id, or None for ``global``.
+
+        Returns:
+            The policy, or None if that triple has no override.
+        """
+
+    @abstractmethod
+    def list_tool_policies(self) -> list[ToolPolicy]:
+        """List every stored tool policy across all scopes.
+
+        Returns:
+            All policy rows, ordered deterministically by scope key.
+        """
+
+    @abstractmethod
+    def resolve_tool_enablement(
+        self,
+        *,
+        project_id: ProjectId | None = None,
+        chat_id: ChatId | None = None,
+    ) -> dict[str, bool]:
+        """Resolve effective per-tool enablement for a project and chat.
+
+        Layers the stored policies narrowest-wins (chat over project over global,
+        tools.md section 4.2). A tool with no applicable policy is omitted, so the
+        caller reads it as off by default. When ``chat_id`` is given but
+        ``project_id`` is not, the chat's owning project is resolved so its
+        overrides still apply.
+
+        Arguments:
+            project_id: The owning project's id, or None.
+            chat_id: The chat's id, or None.
+
+        Returns:
+            A mapping of tool name to effective enablement.
+        """
+
 
 def _paginate[T](
     rows: list[T],
@@ -336,9 +522,10 @@ class InMemoryChatStore(ChatStore):
     """In-memory implementation of ChatStore for development and tests."""
 
     def __init__(self) -> None:
-        """Initialize empty project and chat tables."""
+        """Initialize empty project, chat, and tool-policy tables."""
         self._projects: dict[ProjectId, Project] = {}
         self._chats: dict[ChatId, Chat] = {}
+        self._tool_policies: dict[tuple[str, str, str | None], ToolPolicy] = {}
 
     def create_project(
         self,
@@ -418,3 +605,52 @@ class InMemoryChatStore(ChatStore):
             raise KeyError(f"unknown chat: {chat_id}")
         rows = sorted(chat.messages, key=lambda m: (m.created_at, m.id))
         return _paginate(rows, lambda m: (m.created_at, m.id), limit, cursor, descending=False)
+
+    def set_tool_policy(
+        self,
+        tool_name: str,
+        scope: ToolScope,
+        scope_id: str | None,
+        enabled: bool,
+        confirm: ConfirmPolicy | None = None,
+        updated_at: float | None = None,
+    ) -> ToolPolicy:
+        """Upsert a tool policy. See ChatStore.set_tool_policy."""
+        validate_tool_policy(scope, scope_id, confirm)
+        policy = ToolPolicy(
+            tool_name=tool_name,
+            scope=scope,
+            scope_id=scope_id,
+            enabled=enabled,
+            confirm=confirm,
+            updated_at=updated_at if updated_at is not None else time.time(),
+        )
+        self._tool_policies[(tool_name, scope, scope_id)] = policy
+        return policy
+
+    def get_tool_policy(
+        self, tool_name: str, scope: ToolScope, scope_id: str | None
+    ) -> ToolPolicy | None:
+        """Fetch a tool policy by scope key. See ChatStore.get_tool_policy."""
+        return self._tool_policies.get((tool_name, scope, scope_id))
+
+    def list_tool_policies(self) -> list[ToolPolicy]:
+        """List every tool policy. See ChatStore.list_tool_policies."""
+        return sorted(
+            self._tool_policies.values(),
+            key=lambda p: (p.tool_name, p.scope, p.scope_id or ""),
+        )
+
+    def resolve_tool_enablement(
+        self,
+        *,
+        project_id: ProjectId | None = None,
+        chat_id: ChatId | None = None,
+    ) -> dict[str, bool]:
+        """Resolve effective enablement. See ChatStore.resolve_tool_enablement."""
+        if project_id is None and chat_id is not None:
+            chat = self._chats.get(chat_id)
+            project_id = chat.project_id if chat is not None else None
+        return resolve_enablement(
+            self._tool_policies.values(), project_id=project_id, chat_id=chat_id
+        )

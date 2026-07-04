@@ -15,7 +15,17 @@ overrides are a portable ``JSON`` column.
 
 from __future__ import annotations
 
-from sqlalchemy import JSON, Float, ForeignKey, Index, MetaData, String, Text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Float,
+    ForeignKey,
+    Index,
+    MetaData,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 # Deterministic naming for primary keys, foreign keys, unique constraints, and
@@ -86,4 +96,91 @@ class Message(Base):
     __table_args__ = (
         # Chronological message list query (spec section 4.7).
         Index(None, "chat_id", "created_at", "id"),
+    )
+
+
+class ToolPolicy(Base):
+    """One tool's enablement and confirmation override at a single scope.
+
+    The ``tool_policy`` table from tools.md section 4.2: global, project, and chat
+    scopes layer narrowest-wins into an effective enablement. ``scope_id`` is null
+    for the global scope, so uniqueness of the global row is enforced by the
+    store's upsert (SQL leaves nulls distinct in a UNIQUE constraint); the
+    constraint still enforces uniqueness for the non-null project and chat rows.
+    ``enabled`` is a portable ``Boolean`` (INTEGER on SQLite, BOOLEAN on
+    Postgres); ``updated_at`` is the last-write-wins key for phone-edit sync.
+    """
+
+    __tablename__ = "tool_policies"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    tool_name: Mapped[str] = mapped_column(Text, nullable=False)
+    scope: Mapped[str] = mapped_column(Text, nullable=False)
+    scope_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    confirm: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[float] = mapped_column(Float, nullable=False)
+
+    __table_args__ = (
+        # Unique on the scope key (tools.md section 4.2).
+        UniqueConstraint("tool_name", "scope", "scope_id"),
+        # Scoped lookup of a project's or chat's overrides.
+        Index(None, "scope", "scope_id"),
+    )
+
+
+class ToolInvocation(Base):
+    """One audited tool invocation (tools.md section 7).
+
+    Append-only: the orchestrator records a row per tool call it dispatches, so
+    every invocation is auditable (epic #7). ``chat_id`` is a plain identifier
+    rather than a foreign key so an audit row is never lost to a missing or
+    later-deleted chat; audit durability is decoupled from referential integrity.
+    ``arguments`` is a portable ``JSON`` column and the confirmation and result
+    fields are the resolved policy and terminal status from tools.md section 3.
+    """
+
+    __tablename__ = "tool_invocations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    chat_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    turn_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    invocation_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    tool_name: Mapped[str] = mapped_column(Text, nullable=False)
+    risk: Mapped[str] = mapped_column(Text, nullable=False)
+    executor: Mapped[str] = mapped_column(Text, nullable=False)
+    arguments: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
+    requires_confirmation: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    decision: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    error_code: Mapped[str | None] = mapped_column(Text, nullable=True)
+    peer_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[float] = mapped_column(Float, nullable=False)
+
+    __table_args__ = (
+        # Chat-filtered newest-first audit list query (leading chat_id).
+        Index(None, "chat_id", "created_at", "id"),
+    )
+
+
+class PermissionGrant(Base):
+    """One audited ``caps.report`` snapshot of granted capabilities (tools.md 7).
+
+    Append-only: a row per capability snapshot the phone reports, so the granted
+    permission set and the Shizuku state are auditable over time. ``granted`` is
+    the full capability-key list as a portable ``JSON`` column, so the trail is
+    the sequence of states rather than an inferred diff.
+    """
+
+    __tablename__ = "permission_grants"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    peer_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    granted: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    shizuku: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    created_at: Mapped[float] = mapped_column(Float, nullable=False)
+
+    __table_args__ = (
+        # Newest-first grant-snapshot list query.
+        Index(None, "created_at", "id"),
     )

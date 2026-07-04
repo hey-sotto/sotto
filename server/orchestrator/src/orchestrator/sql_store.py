@@ -20,26 +20,32 @@ from __future__ import annotations
 import time
 import uuid
 
-from sqlalchemy import Select, select, tuple_
+from sqlalchemy import Select, func, or_, select, tuple_
 from sqlalchemy.orm import sessionmaker
 
 from orchestrator.db import make_engine, resolve_database_url, run_migrations, to_sync_url
 from orchestrator.models import Chat as ChatRow
 from orchestrator.models import Message as MessageRow
 from orchestrator.models import Project as ProjectRow
+from orchestrator.models import ToolPolicy as ToolPolicyRow
 from orchestrator.store import (
     UNSET,
     Chat,
     ChatId,
     ChatStore,
+    ConfirmPolicy,
     InMemoryChatStore,
     Message,
     Page,
     Project,
     ProjectId,
+    ToolPolicy,
+    ToolScope,
     _Unset,
     decode_cursor,
     encode_cursor,
+    resolve_enablement,
+    validate_tool_policy,
 )
 
 # Database backends the SqlChatStore supports, keyed by the URL scheme prefix.
@@ -192,6 +198,127 @@ class SqlChatStore(ChatStore):
             rows = session.execute(stmt.limit(limit + 1)).scalars().all()
         return _page([_to_message(r) for r in rows], limit)
 
+    # --- Tool policy -------------------------------------------------------
+
+    def set_tool_policy(
+        self,
+        tool_name: str,
+        scope: ToolScope,
+        scope_id: str | None,
+        enabled: bool,
+        confirm: ConfirmPolicy | None = None,
+        updated_at: float | None = None,
+    ) -> ToolPolicy:
+        """Upsert a tool policy. See ChatStore.set_tool_policy."""
+        validate_tool_policy(scope, scope_id, confirm)
+        policy = ToolPolicy(
+            tool_name=tool_name,
+            scope=scope,
+            scope_id=scope_id,
+            enabled=enabled,
+            confirm=confirm,
+            updated_at=updated_at if updated_at is not None else time.time(),
+        )
+        # Upsert by the scope key in Python so uniqueness (including the global
+        # row, where a nullable scope_id is distinct under a SQL UNIQUE) holds
+        # identically across dialects, matching the FK-in-Python approach above.
+        with self._session_factory.begin() as session:
+            row = _tool_policy_by_key(session, tool_name, scope, scope_id)
+            if row is None:
+                session.add(
+                    ToolPolicyRow(
+                        id=str(uuid.uuid4()),
+                        tool_name=policy.tool_name,
+                        scope=policy.scope,
+                        scope_id=policy.scope_id,
+                        enabled=policy.enabled,
+                        confirm=policy.confirm,
+                        updated_at=policy.updated_at,
+                    )
+                )
+            else:
+                row.enabled = policy.enabled
+                row.confirm = policy.confirm
+                row.updated_at = policy.updated_at
+        return policy
+
+    def get_tool_policy(
+        self, tool_name: str, scope: ToolScope, scope_id: str | None
+    ) -> ToolPolicy | None:
+        """Fetch a tool policy by scope key. See ChatStore.get_tool_policy."""
+        with self._session_factory() as session:
+            row = _tool_policy_by_key(session, tool_name, scope, scope_id)
+            return _to_tool_policy(row) if row is not None else None
+
+    def list_tool_policies(self) -> list[ToolPolicy]:
+        """List every tool policy. See ChatStore.list_tool_policies."""
+        # Coalesce the nullable scope_id so the global row (null id) sorts before
+        # the project and chat rows identically on SQLite and Postgres, matching
+        # the in-memory backend's ``scope_id or ""`` ordering.
+        stmt = select(ToolPolicyRow).order_by(
+            ToolPolicyRow.tool_name,
+            ToolPolicyRow.scope,
+            func.coalesce(ToolPolicyRow.scope_id, ""),
+        )
+        with self._session_factory() as session:
+            rows = session.execute(stmt).scalars().all()
+        return [_to_tool_policy(r) for r in rows]
+
+    def resolve_tool_enablement(
+        self,
+        *,
+        project_id: ProjectId | None = None,
+        chat_id: ChatId | None = None,
+    ) -> dict[str, bool]:
+        """Resolve effective enablement. See ChatStore.resolve_tool_enablement."""
+        with self._session_factory() as session:
+            if project_id is None and chat_id is not None:
+                chat = session.get(ChatRow, chat_id)
+                project_id = chat.project_id if chat is not None else None
+            # Only the rows that can apply to this project and chat, so resolution
+            # never scans the whole table.
+            clauses = [ToolPolicyRow.scope == "global"]
+            if project_id is not None:
+                clauses.append(
+                    (ToolPolicyRow.scope == "project") & (ToolPolicyRow.scope_id == project_id)
+                )
+            if chat_id is not None:
+                clauses.append(
+                    (ToolPolicyRow.scope == "chat") & (ToolPolicyRow.scope_id == chat_id)
+                )
+            stmt = select(ToolPolicyRow).where(or_(*clauses))
+            rows = session.execute(stmt).scalars().all()
+        policies = [_to_tool_policy(r) for r in rows]
+        return resolve_enablement(policies, project_id=project_id, chat_id=chat_id)
+
+
+def _tool_policy_by_key(
+    session: object, tool_name: str, scope: str, scope_id: str | None
+) -> ToolPolicyRow | None:
+    """Fetch the single policy row for a scope key, or None.
+
+    The nullable ``scope_id`` needs ``IS NULL`` rather than ``= NULL`` for the
+    global scope, so the comparison is built with :func:`sqlalchemy.sql.operators`
+    equality which renders the right predicate on both dialects.
+
+    Arguments:
+        session: The active SQLAlchemy session.
+        tool_name: The tool's registry name.
+        scope: The scope being looked up.
+        scope_id: The scope's target id, or None for the global scope.
+
+    Returns:
+        The matching row, or None.
+    """
+    stmt = select(ToolPolicyRow).where(
+        ToolPolicyRow.tool_name == tool_name,
+        ToolPolicyRow.scope == scope,
+        ToolPolicyRow.scope_id.is_(scope_id)
+        if scope_id is None
+        else ToolPolicyRow.scope_id == scope_id,
+    )
+    return session.execute(stmt).scalar_one_or_none()  # type: ignore[attr-defined]
+
 
 def _apply_cursor(stmt: Select, row_type: type, cursor: str | None, *, descending: bool) -> Select:
     """Add a keyset ``WHERE`` to a statement from an opaque cursor.
@@ -257,6 +384,18 @@ def _to_chat(row: ChatRow) -> Chat:
         project_id=row.project_id,
         title=row.title,
         created_at=row.created_at,
+    )
+
+
+def _to_tool_policy(row: ToolPolicyRow) -> ToolPolicy:
+    """Map a tool policy row to its dataclass."""
+    return ToolPolicy(
+        tool_name=row.tool_name,
+        scope=row.scope,  # type: ignore[arg-type]
+        scope_id=row.scope_id,
+        enabled=row.enabled,
+        confirm=row.confirm,  # type: ignore[arg-type]
+        updated_at=row.updated_at,
     )
 
 

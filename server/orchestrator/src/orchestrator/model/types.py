@@ -19,6 +19,10 @@ type Role = Literal["system", "user", "assistant", "tool"]
 type ToolExecutor = Literal["server", "client"]
 type RiskTier = Literal["low", "med", "high"]
 type ModelTier = Literal["fast", "quality", "edge"]
+# A per-scope confirmation override (tools.md section 4.2, the ``confirm`` column):
+# "always" forces "ask every time", "never" suppresses it, and None (absent) means
+# inherit the broader scope, then the risk-tier default.
+type ConfirmPolicy = Literal["always", "never"]
 
 
 @dataclass(slots=True)
@@ -178,6 +182,16 @@ class TurnContext:
         rag_chunks: Retrieved context chunks for this turn.
         tier_override: An explicit tier request that wins over the heuristics.
         max_tool_iterations: Cap on the server-side tool dispatch loop.
+        confirm_overrides_chat: The chat scope's per-tool ``confirm`` overrides
+            (tool name to "always"/"never"/None), narrowest in precedence. Fed to
+            the canonical confirmation resolver at dispatch (tools.md sections
+            4.2, 5) so an escalated lower-risk tool still gates on consent.
+        confirm_overrides_project: The owning project scope's ``confirm`` overrides.
+        confirm_overrides_global: The account-wide ``confirm`` overrides, broadest
+            in precedence.
+        peer_id: The verified iroh peer NodeId that drove the turn, recorded on
+            every audited tool invocation for attribution (tools.md section 7.1),
+            or None when the turn has no authenticated peer.
     """
 
     chat_id: str
@@ -190,6 +204,10 @@ class TurnContext:
     rag_chunks: list[RagChunk] = field(default_factory=list)
     tier_override: ModelTier | None = None
     max_tool_iterations: int = 8
+    confirm_overrides_chat: dict[str, ConfirmPolicy | None] = field(default_factory=dict)
+    confirm_overrides_project: dict[str, ConfirmPolicy | None] = field(default_factory=dict)
+    confirm_overrides_global: dict[str, ConfirmPolicy | None] = field(default_factory=dict)
+    peer_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -246,4 +264,60 @@ class ModelClient(Protocol):
 
     async def health(self) -> bool:
         """Return True if the backend is reachable."""
+        ...
+
+
+type ToolStatus = Literal["ok", "denied", "error", "unavailable", "timeout"]
+type ConfirmDecision = Literal["approved", "denied"]
+
+
+@dataclass(slots=True)
+class ToolResult:
+    """The terminal result of dispatching one tool call (tools.md section 3.6).
+
+    A ``ToolDispatcher`` returns this for every call it handles, whether the tool
+    ran inside the orchestrator (a server tool) or round-tripped to the phone for
+    execution and human confirmation (a client tool). The agent loop turns it into
+    both the ``role="tool"`` message it feeds back to the model and the audited
+    :class:`~orchestrator.audit.ToolInvocation` record.
+
+    Arguments:
+        status: The terminal status ``ok``, ``denied``, ``error``,
+            ``unavailable``, or ``timeout``.
+        output: The tool output on ``ok``, serialized into the tool message.
+        error: ``{"code": ..., "message": ...}`` on a non-ok status, or None.
+        decision: The human confirmation decision (``approved`` or ``denied``)
+            when the call required confirmation, or None when it did not.
+    """
+
+    status: ToolStatus
+    output: dict[str, Any] | None = None
+    error: dict[str, str] | None = None
+    decision: ConfirmDecision | None = None
+
+
+class ToolDispatcher(Protocol):
+    """The port that hides where a tool runs (agent-loop.md section 8).
+
+    A server tool executes inside the orchestrator; a client tool round-trips to
+    the phone over the iroh control stream, where a high-risk call is gated on
+    human confirmation before it runs (tools.md section 3). The agent loop depends
+    only on this port, so both cases look identical to it: dispatch a call, get a
+    :class:`ToolResult` back, feed it to the model.
+    """
+
+    async def dispatch(
+        self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool
+    ) -> ToolResult:
+        """Execute one tool call and return its terminal result.
+
+        Arguments:
+            call: The decoded tool call the model emitted.
+            spec: The resolved spec for the called tool (executor and risk tier).
+            requires_confirmation: Whether the call must obtain a recorded human
+                approval before it runs, as resolved by the orchestrator.
+
+        Returns:
+            The terminal :class:`ToolResult` for the call.
+        """
         ...

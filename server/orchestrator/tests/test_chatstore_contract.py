@@ -341,6 +341,126 @@ def test_durability(factory: _Factory) -> None:
     assert [m.content for m in messages] == ["hello"]
 
 
+def test_set_then_get_tool_policy_round_trip(store: ChatStore) -> None:
+    """A tool policy set at project scope reads back field-for-field (tools.md 4.2)."""
+    policy = store.set_tool_policy(
+        tool_name="send_sms", scope="project", scope_id="proj1", enabled=True, confirm="always"
+    )
+    assert policy.tool_name == "send_sms"
+    assert policy.scope == "project"
+    assert policy.scope_id == "proj1"
+    assert policy.enabled is True
+    assert policy.confirm == "always"
+    assert policy.updated_at > 0
+    assert store.get_tool_policy("send_sms", "project", "proj1") == policy
+
+
+def test_get_unknown_tool_policy_returns_none(store: ChatStore) -> None:
+    """An unset policy triple returns None and never raises (off by default)."""
+    assert store.get_tool_policy("send_sms", "project", "proj1") is None
+    assert store.get_tool_policy("send_sms", "global", None) is None
+
+
+def test_tool_policy_defaults(store: ChatStore) -> None:
+    """An enablement-only policy stores a null confirm (inherit the tier default)."""
+    policy = store.set_tool_policy(
+        tool_name="set_timer", scope="global", scope_id=None, enabled=True
+    )
+    assert policy.confirm is None
+    assert store.get_tool_policy("set_timer", "global", None) == policy
+
+
+def test_set_tool_policy_upserts_on_scope_key(store: ChatStore) -> None:
+    """Re-setting the same (tool, scope, scope_id) updates in place, no duplicate."""
+    store.set_tool_policy(tool_name="send_sms", scope="project", scope_id="proj1", enabled=True)
+    updated = store.set_tool_policy(
+        tool_name="send_sms", scope="project", scope_id="proj1", enabled=False, confirm="never"
+    )
+    assert updated.enabled is False
+    assert updated.confirm == "never"
+    assert store.get_tool_policy("send_sms", "project", "proj1") == updated
+    matching = [
+        p
+        for p in store.list_tool_policies()
+        if (p.tool_name, p.scope, p.scope_id) == ("send_sms", "project", "proj1")
+    ]
+    assert len(matching) == 1
+
+
+def test_tool_policy_scope_validation(store: ChatStore) -> None:
+    """A global policy carries no scope_id; a project or chat policy requires one."""
+    with pytest.raises(ValueError, match="global"):
+        store.set_tool_policy(tool_name="send_sms", scope="global", scope_id="x", enabled=True)
+    with pytest.raises(ValueError, match="project"):
+        store.set_tool_policy(tool_name="send_sms", scope="project", scope_id=None, enabled=True)
+    with pytest.raises(ValueError, match="scope"):
+        store.set_tool_policy(tool_name="send_sms", scope="nonsense", scope_id="x", enabled=True)
+
+
+def test_tool_policy_confirm_validation(store: ChatStore) -> None:
+    """The confirm override is limited to the section 5 vocabulary or null."""
+    with pytest.raises(ValueError, match="confirm"):
+        store.set_tool_policy(
+            tool_name="send_sms", scope="global", scope_id=None, enabled=True, confirm="maybe"
+        )
+
+
+def test_resolve_tool_enablement_off_by_default(store: ChatStore) -> None:
+    """With no policies set, resolution enables nothing (design section 12)."""
+    assert store.resolve_tool_enablement(project_id="proj1") == {}
+
+
+def test_resolve_tool_enablement_project_override(store: ChatStore) -> None:
+    """A project override enables a tool the global default leaves off (tools.md 4.2)."""
+    store.set_tool_policy(tool_name="calendar_read", scope="project", scope_id="work", enabled=True)
+    assert store.resolve_tool_enablement(project_id="work") == {"calendar_read": True}
+    # A different project does not inherit another project's override.
+    assert store.resolve_tool_enablement(project_id="home") == {}
+
+
+def test_resolve_tool_enablement_precedence(store: ChatStore) -> None:
+    """Chat beats project beats global, narrowest wins (tools.md 4.2)."""
+    store.set_tool_policy(tool_name="send_sms", scope="global", scope_id=None, enabled=True)
+    store.set_tool_policy(tool_name="send_sms", scope="project", scope_id="p", enabled=False)
+    # Global only.
+    assert store.resolve_tool_enablement() == {"send_sms": True}
+    # Project override wins over global.
+    assert store.resolve_tool_enablement(project_id="p") == {"send_sms": False}
+    # Chat override wins over both.
+    store.set_tool_policy(tool_name="send_sms", scope="chat", scope_id="c", enabled=True)
+    assert store.resolve_tool_enablement(project_id="p", chat_id="c") == {"send_sms": True}
+
+
+def test_resolve_tool_enablement_derives_project_from_chat(store: ChatStore) -> None:
+    """A chat inherits its project's overrides even when only the chat id is given."""
+    project = store.create_project("Work")
+    chat = store.create_chat(project_id=project.id)
+    store.set_tool_policy(
+        tool_name="calendar_read", scope="project", scope_id=project.id, enabled=True
+    )
+    assert store.resolve_tool_enablement(chat_id=chat.id) == {"calendar_read": True}
+
+
+def test_list_tool_policies_returns_every_scope(store: ChatStore) -> None:
+    """Every set policy is listed once, across all scopes."""
+    store.set_tool_policy(tool_name="send_sms", scope="global", scope_id=None, enabled=True)
+    store.set_tool_policy(tool_name="send_sms", scope="project", scope_id="p", enabled=False)
+    keys = {(p.tool_name, p.scope, p.scope_id) for p in store.list_tool_policies()}
+    assert keys == {("send_sms", "global", None), ("send_sms", "project", "p")}
+
+
+def test_tool_policy_durability(factory: _Factory) -> None:
+    """A durable backend reads policies back after a reopen (the JSON-free table)."""
+    if not factory.durable:
+        pytest.skip("backend does not persist across reopen")
+    store = factory.open()
+    written = store.set_tool_policy(
+        tool_name="send_sms", scope="project", scope_id="p", enabled=True, confirm="always"
+    )
+    reopened = factory.open()
+    assert reopened.get_tool_policy("send_sms", "project", "p") == written
+
+
 @pytest.mark.postgres
 def test_tool_overrides_round_trip_postgres() -> None:
     """tool_overrides survives a reopen on Postgres, field-for-field (the JSON column).

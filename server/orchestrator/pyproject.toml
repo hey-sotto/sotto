@@ -18,6 +18,10 @@ dependencies = [
     "sqlalchemy>=2.0",
     "alembic>=1.13",
     "python-multipart>=0.0.9",
+    # The agent loop validates model-supplied tool arguments against each tool's
+    # closed draft 2020-12 schema before dispatch (tools.md section 1.2, Appendix
+    # B); jsonschema is that validator.
+    "jsonschema>=4.23",
 ]
 
 [project.optional-dependencies]

@@ -1,0 +1,309 @@
+"""Tests for the agent loop's tool-dispatch loop (agent-loop.md section 8).
+
+These drive ``run_agent_turn`` with an injected :class:`ToolDispatcher` and an
+:class:`AuditLog`, so the multi-step loop, the audit wiring, and the risk-tier
+confirmation gate are exercised with no network, no model, and no device. The
+legacy single-step behavior (no dispatcher) keeps its own coverage in
+``test_agent.py``.
+"""
+
+from __future__ import annotations
+
+import json
+
+from orchestrator.agent import run_agent_turn, run_agent_turn_buffered
+from orchestrator.audit import InMemoryAuditLog
+from orchestrator.model.router import ModelRouter
+from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
+from orchestrator.model.types import (
+    ModelMessage,
+    ToolCall,
+    ToolResult,
+    ToolSpec,
+    TurnContext,
+)
+
+
+def _router() -> ModelRouter:
+    """Build a router with distinct tags so the resolved tier is observable."""
+    return ModelRouter({"fast": "tag-fast", "quality": "tag-quality", "edge": "tag-edge"})
+
+
+def _spec(name: str, *, executor: str, risk: str) -> ToolSpec:
+    """Build a callable ToolSpec for the loop.
+
+    The closed schema declares the optional string fields these dispatch tests
+    pass as arguments (``query``/``to``/``body``), so a well-formed sample call
+    validates and the tests exercise dispatch mechanics rather than the argument
+    validator (which has its own coverage in test_phase4_review_fixes.py).
+    """
+    return ToolSpec(
+        name=name,
+        description=f"{name} tool",
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "to": {"type": "string"},
+                "body": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        executor=executor,  # type: ignore[arg-type]
+        risk=risk,  # type: ignore[arg-type]
+    )
+
+
+class RecordingDispatcher:
+    """A ToolDispatcher that returns a canned result and records what it saw."""
+
+    def __init__(self, result_for: dict[str, ToolResult]) -> None:
+        """Initialize with a per-tool result map.
+
+        Arguments:
+            result_for: Tool name to the ToolResult dispatch returns for it.
+        """
+        self._result_for = result_for
+        self.seen: list[tuple[ToolCall, bool]] = []
+
+    async def dispatch(
+        self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool
+    ) -> ToolResult:
+        """Record the call and return the canned result for its name."""
+        self.seen.append((call, requires_confirmation))
+        return self._result_for[call.name]
+
+
+def _ctx(history: list[ModelMessage], enabled: list[ToolSpec]) -> TurnContext:
+    """Build a TurnContext with the given enabled tools."""
+    return TurnContext(
+        chat_id="chat-1",
+        project_id=None,
+        history=history,
+        enabled_tools=enabled,
+        disabled_tools=[],
+    )
+
+
+async def test_server_tool_result_feeds_back_into_reply() -> None:
+    """A low-risk server tool runs, its result is appended, and the model answers."""
+    web = _spec("web_search", executor="server", risk="low")
+    client = ScriptedModelClient(
+        [
+            ScriptedStep(
+                tool_calls=[ToolCall("call_1", "web_search", {"query": "weather"})],
+                finish_reason="tool_calls",
+            ),
+            ScriptedStep(text="It is sunny.", finish_reason="stop"),
+        ]
+    )
+    dispatcher = RecordingDispatcher(
+        {"web_search": ToolResult(status="ok", output={"results": ["sunny"]})}
+    )
+    audit = InMemoryAuditLog()
+
+    reply = await run_agent_turn_buffered(
+        _ctx([ModelMessage(role="user", content="weather?")], [web]),
+        client=client,
+        router=_router(),
+        dispatcher=dispatcher,
+        audit=audit,
+    )
+
+    assert reply.text == "It is sunny."
+    assert reply.finish_reason == "stop"
+    # The tool result was fed back before the second model call.
+    second = client.calls[1].messages
+    tool_msgs = [m for m in second if m.role == "tool"]
+    assert tool_msgs and tool_msgs[-1].tool_call_id == "call_1"
+    assert json.loads(tool_msgs[-1].content or "") == {"results": ["sunny"]}
+    # A low-risk server tool never asks for confirmation.
+    assert dispatcher.seen == [(ToolCall("call_1", "web_search", {"query": "weather"}), False)]
+    # It produced exactly one audit invocation, mac-side, ok, no decision.
+    records = audit.list_invocations().items
+    assert len(records) == 1
+    rec = records[0]
+    assert (rec.tool_name, rec.executor, rec.risk, rec.status) == (
+        "web_search",
+        "mac",
+        "low",
+        "ok",
+    )
+    assert rec.requires_confirmation is False
+    assert rec.decision is None
+    assert rec.invocation_id == "call_1"
+
+
+async def test_high_risk_client_tool_denied_without_consent() -> None:
+    """A high-risk client tool denied at the phone yields a denied result and audit."""
+    sms = _spec("send_sms", executor="client", risk="high")
+    client = ScriptedModelClient(
+        [
+            ScriptedStep(
+                tool_calls=[ToolCall("call_1", "send_sms", {"to": "Mom", "body": "late"})],
+                finish_reason="tool_calls",
+            ),
+            ScriptedStep(text="Okay, I will not send it.", finish_reason="stop"),
+        ]
+    )
+    dispatcher = RecordingDispatcher(
+        {
+            "send_sms": ToolResult(
+                status="denied",
+                decision="denied",
+                error={"code": "user_denied", "message": "User declined."},
+            )
+        }
+    )
+    audit = InMemoryAuditLog()
+
+    reply = await run_agent_turn_buffered(
+        _ctx([ModelMessage(role="user", content="text mom")], [sms]),
+        client=client,
+        router=_router(),
+        dispatcher=dispatcher,
+        audit=audit,
+    )
+
+    assert reply.text == "Okay, I will not send it."
+    # The high-risk call was dispatched with confirmation required.
+    assert dispatcher.seen[0][1] is True
+    # The denied status round-trips to the model as a compact status object.
+    tool_msg = next(m for m in client.calls[1].messages if m.role == "tool")
+    assert json.loads(tool_msg.content or "") == {
+        "status": "denied",
+        "message": "User declined.",
+    }
+    rec = audit.list_invocations().items[0]
+    assert (rec.tool_name, rec.executor, rec.risk, rec.status) == (
+        "send_sms",
+        "phone",
+        "high",
+        "denied",
+    )
+    assert rec.requires_confirmation is True
+    assert rec.decision == "denied"
+    assert rec.error_code == "user_denied"
+
+
+async def test_high_risk_client_tool_succeeds_after_consent() -> None:
+    """An approved high-risk client tool runs, feeds back, and is audited approved."""
+    sms = _spec("send_sms", executor="client", risk="high")
+    client = ScriptedModelClient(
+        [
+            ScriptedStep(
+                tool_calls=[ToolCall("call_1", "send_sms", {"to": "Mom", "body": "late"})],
+                finish_reason="tool_calls",
+            ),
+            ScriptedStep(text="Sent.", finish_reason="stop"),
+        ]
+    )
+    dispatcher = RecordingDispatcher(
+        {"send_sms": ToolResult(status="ok", output={"delivered": True}, decision="approved")}
+    )
+    audit = InMemoryAuditLog()
+
+    reply = await run_agent_turn_buffered(
+        _ctx([ModelMessage(role="user", content="text mom")], [sms]),
+        client=client,
+        router=_router(),
+        dispatcher=dispatcher,
+        audit=audit,
+    )
+
+    assert reply.text == "Sent."
+    rec = audit.list_invocations().items[0]
+    assert (rec.status, rec.decision, rec.requires_confirmation) == ("ok", "approved", True)
+
+
+async def test_unknown_tool_is_unavailable_and_not_dispatched() -> None:
+    """A call to a tool absent from enabled_tools is refused without a dispatch."""
+    client = ScriptedModelClient(
+        [
+            ScriptedStep(
+                tool_calls=[ToolCall("call_1", "ghost_tool", {})],
+                finish_reason="tool_calls",
+            ),
+            ScriptedStep(text="I cannot do that.", finish_reason="stop"),
+        ]
+    )
+    dispatcher = RecordingDispatcher({})
+    audit = InMemoryAuditLog()
+
+    await run_agent_turn_buffered(
+        _ctx([ModelMessage(role="user", content="do ghost")], []),
+        client=client,
+        router=_router(),
+        dispatcher=dispatcher,
+        audit=audit,
+    )
+
+    # The dispatcher was never asked to run an unknown tool.
+    assert dispatcher.seen == []
+    tool_msg = next(m for m in client.calls[1].messages if m.role == "tool")
+    assert json.loads(tool_msg.content or "")["status"] == "unavailable"
+    # The audit row does not invent an executor or tier for an unknown tool.
+    rec = audit.list_invocations().items[0]
+    assert (rec.status, rec.executor, rec.risk) == ("unavailable", "unknown", "unknown")
+
+
+async def test_zero_iteration_budget_ends_without_a_model_call() -> None:
+    """A degenerate max_tool_iterations of 0 yields 'length' with no model call.
+
+    agent-loop.md section 8.1 uses ``range(ctx.max_tool_iterations)``, so a budget
+    of 0 never enters the loop: the turn ends immediately without querying the
+    model, rather than being silently promoted to a single step.
+    """
+    web = _spec("web_search", executor="server", risk="low")
+    client = ScriptedModelClient([])
+    dispatcher = RecordingDispatcher({})
+
+    ctx = TurnContext(
+        chat_id="chat-1",
+        project_id=None,
+        history=[ModelMessage(role="user", content="hi")],
+        enabled_tools=[web],
+        disabled_tools=[],
+        max_tool_iterations=0,
+    )
+    events = [
+        e async for e in run_agent_turn(ctx, client=client, router=_router(), dispatcher=dispatcher)
+    ]
+
+    from orchestrator.model.types import TurnCompleted
+
+    assert client.calls == []
+    assert len(events) == 1
+    assert isinstance(events[0], TurnCompleted)
+    assert events[0].finish_reason == "length"
+
+
+async def test_dispatch_loop_caps_runaway_iterations() -> None:
+    """The loop stops at max_tool_iterations if the model keeps calling tools."""
+    web = _spec("web_search", executor="server", risk="low")
+    # The model always asks for another tool call; the loop must not spin forever.
+    client = ScriptedModelClient(
+        matcher=lambda _r: ScriptedStep(
+            tool_calls=[ToolCall("call_x", "web_search", {"query": "again"})],
+            finish_reason="tool_calls",
+        )
+    )
+    dispatcher = RecordingDispatcher({"web_search": ToolResult(status="ok", output={})})
+
+    ctx = TurnContext(
+        chat_id="chat-1",
+        project_id=None,
+        history=[ModelMessage(role="user", content="loop")],
+        enabled_tools=[web],
+        disabled_tools=[],
+        max_tool_iterations=3,
+    )
+    events = [
+        e async for e in run_agent_turn(ctx, client=client, router=_router(), dispatcher=dispatcher)
+    ]
+
+    from orchestrator.model.types import TurnCompleted
+
+    assert isinstance(events[-1], TurnCompleted)
+    assert events[-1].finish_reason == "length"
+    assert len(dispatcher.seen) == 3

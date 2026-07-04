@@ -677,6 +677,75 @@ the orchestrator registry.
 
 ---
 
+## 7. The audit trail
+
+The epic's definition of done (issue #7) requires that "every invocation is
+auditable." The orchestrator is the trust anchor and the one place that
+dispatches tool calls (section 0.3), so it owns the canonical, **append-only**
+audit trail. The phone keeps its own local record of elevated (Shizuku) actions;
+that is a device-side convenience, not the canonical trail. The canonical trail
+lives in the Mac store next to the policy it enforces.
+
+The trail is append-only by design: there is no update or delete path, so a
+recorded entry is immutable and therefore trustworthy. It has two record kinds.
+
+### 7.1 Tool-invocation records
+
+One record per tool call the orchestrator dispatches, written after the call
+reaches a terminal status. It captures what the model asked for, the policy the
+orchestrator resolved, the human's decision, and the outcome.
+
+Stored as a `tool_invocations` table behind the same store contract as the rest
+of the persistence layer:
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `id` | text | Record id (UUID v4), assigned by the store. |
+| `chat_id` | text or null | The owning chat. A plain identifier, **not** a foreign key, so an audit row is never lost to a missing or later-deleted chat. |
+| `turn_id` | text or null | The agent turn (control envelope `turn_id`). |
+| `invocation_id` | text or null | The model `tool_calls[].id` (section 3.3). |
+| `tool_name` | text | Registry `name` of the invoked tool. |
+| `risk` | text | The resolved risk tier (section 5), or `unknown` for a call to a tool absent from the turn's callable set (refused before a tier is resolved). |
+| `executor` | text | `phone` or `mac`, or `unknown` for a call to a tool absent from the turn's callable set (never dispatched). |
+| `arguments` | json | The arguments the model supplied, validated against the descriptor schema before dispatch. A call whose arguments fail validation is recorded with `status` `error` and never dispatched. |
+| `requires_confirmation` | bool | The resolved confirmation requirement (section 5). |
+| `decision` | text or null | `approved` or `denied`, or null when no confirmation was required. |
+| `status` | text | The terminal `tool.result` status (section 3.6): `ok`, `denied`, `error`, `unavailable`, or `timeout`. |
+| `error_code` | text or null | The `error.code` on a non-ok status. |
+| `peer_id` | text or null | The verified iroh peer NodeId that drove the turn. |
+| `created_at` | real | Unix seconds, assigned on record. |
+
+### 7.2 Permission-grant records
+
+One record per `caps.report` snapshot the phone sends (section 4.3), so the set
+of granted capabilities and the Shizuku state are auditable over time. A snapshot
+records the full granted list, so the trail is the sequence of states rather than
+an inferred diff.
+
+Stored as a `permission_grants` table:
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `id` | text | Record id (UUID v4). |
+| `peer_id` | text or null | The reporting iroh peer NodeId. |
+| `granted` | json | The capability keys reported as granted at that moment. |
+| `shizuku` | bool | Whether the Shizuku bridge was authorized at report time. |
+| `created_at` | real | Unix seconds, assigned on record. |
+
+### 7.3 Store contract and listing
+
+Both tables are part of the store and **must pass a shared audit-log contract
+test for both the SQLite (default and native) and the Postgres (container)
+implementations**, with Alembic migrations for both, exactly as the policy store
+does (section 4.2, Appendix D). The `AuditLog` interface exposes an append and a
+newest-first listing (`created_at` then `id`, both descending, opaque-cursor
+paginated) for each record kind; invocation listing accepts an optional chat
+filter. The write-path wiring, that is, the dispatch loop recording each
+invocation and the control-stream handler recording each `caps.report`, lands
+with those slices; this contract is the persistence foundation they record into.
+
+---
+
 ## Appendix A. End-to-end turn (enabled high-risk tool)
 
 1. Orchestrator composes the prompt: enabled tools as OpenAI function schemas

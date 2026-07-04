@@ -352,9 +352,35 @@ Realized as `test:ci` on both sides of the tunnel. The server slice is the singl
 
 Audio-format note for cross-agent compatibility: captured audio is shipped compressed over the tunnel and is ephemeral (transcribe, act, discard). Kokoro is served via Kokoro-FastAPI's OpenAI-compatible `POST /v1/audio/speech`, which can stream PCM/Opus/mp3/wav; SOTTO streams so playback starts on the first sentence. The exact on-the-wire codec (Opus is the default candidate for the compressed uplink) is pinned in the audio spec, not here; this contract only asserts that the `test:ci` slice round-trips fixtures and the `test:manual` slice is judged by ear.
 
-### Phases 0, 4, 5 (reference)
+### Phase 4: assistant role and tools: permitted low-risk call, high-risk consent gate, audit trail
 
-Not the focus of this contract, but for completeness: phase 0 has its own golden-path section above (the `test:ci` two-sidecar link is closeable by a runner; the iroh link from real cellular with relay fallback stays `test:manual` over the section 7 sidecar and is tracked in issue #14); phase 4 (assistant role, tool registry, permission screen) mixes `test:ci` for the registry/permission logic with `test:manual` for the gesture invocation and per-use confirmation feel; phase 5 (packaging as the `.dmg` and the compose files) is `test:hardware` for the real install on each deploy path.
+The phase-4 golden path proves the tool and permission machinery is real on the server side: the agent loop invokes a permitted low-risk tool whose result feeds back into the reply, and it gates a high-risk tool on human consent, denying it without consent and running it after consent, with every invocation and permission grant recorded in the append-only audit trail (tools.md sections 3 and 5, and the audit trail from issue #49).
+
+`test:ci` (closeable by a runner): the loop is driven with a deterministic `ScriptedModelClient` and a fake `ToolDispatcher` standing in for the phone across the iroh control stream. Every phase-4 orchestrator piece is real: the canonical registry and two-tier exposure (`tools.resolve_exposure`), the risk-tier confirmation rule (`tools.requires_confirmation`, asserted to agree with the tier default the dispatch loop gates each call on; per-scope `confirm` overrides are resolved upstream and covered by issue #46), the multi-step dispatch loop (`agent.run_agent_turn` with an injected dispatcher and audit log, agent-loop.md section 8), and the audit trail (`audit.InMemoryAuditLog`). No model, no GPU, no network, and no real device action. The `ToolDispatcher` port hides where a tool runs: a server tool executes inline in the orchestrator, and a client tool round-trips to the phone for execution and human confirmation per tools.md section 3, so consent is resolved as part of the dispatch rather than surfaced to a second request.
+
+Transcript of the slice:
+
+```
+caps.report granted=["sms"]         -> PermissionGrant recorded
+resolve_exposure(policy, granted)   -> callable={web_search, send_sms}; place_call is catalog-only
+model calls web_search              -> dispatched inline (Mac-side), result feeds back, reply
+                                       audit: web_search ok, no confirmation
+model calls send_sms, consent=deny  -> gated, result denied, model backs off
+                                       audit: send_sms denied, requires_confirmation=true, decision=denied
+model calls send_sms, consent=allow -> runs, result ok, reply
+                                       audit: send_sms ok, decision=approved
+```
+
+Realized as `test:ci`:
+
+- `test_golden_path_phase4.py` is the single cohesive golden path: it records a capability grant, resolves the two-tier exposure from the real registry, drives the permitted low-risk Mac-side call, then the denied and the approved high-risk phone call through `run_agent_turn`, and asserts the three invocations and the grant on the audit trail. This is the test the issue queue points at as the phase-4 acceptance narrative.
+- `test_tool_dispatch.py` pins the supporting loop slices: server-tool result feedback, the risk-tier confirmation gate, the unavailable-tool refusal, and the iteration-budget cap.
+
+`test:manual` (milestone acceptance): the Android assistant-role gesture invocation, the permission screens, and the per-use confirmation feel on a real phone. The gesture and the confirmation card are judged by a person, not a runner.
+
+### Phases 0 and 5 (reference)
+
+Not the focus of this contract, but for completeness: phase 0 has its own golden-path section above (the `test:ci` two-sidecar link is closeable by a runner; the iroh link from real cellular with relay fallback stays `test:manual` over the section 7 sidecar and is tracked in issue #14); phase 5 (packaging as the `.dmg` and the compose files) is `test:hardware` for the real install on each deploy path.
 
 ## 9. Phase 6 harnesses: scope-leakage and recall quality
 

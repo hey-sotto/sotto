@@ -8,22 +8,31 @@ endpoint). The backend and the router are injected, so the loop never couples to
 Ollama, httpx, or a GPU and runs deterministically in tests against the scripted
 fakes in orchestrator.model.testing.
 
-Scope of this slice (docs/specs/agent-loop.md sections 5, 6, 7): tier routing via
-the injected ModelRouter (including the edge-to-fast switchover of section 5), a
-single streaming model step, and minimal inside-out prompt assembly (the base
-system prompt plus the recent history window). The multi-step tool-dispatch loop
-(section 8), the full PromptAssembler (tools as functions, the disabled-tool
-catalog, project instructions, memory, RAG), and the SSE wire adapter are
-separate slices; their seams are marked below.
+Scope (docs/specs/agent-loop.md sections 5, 6, 7, 8): tier routing via the
+injected ModelRouter (including the edge-to-fast switchover of section 5),
+streaming model steps, minimal inside-out prompt assembly (the base system prompt
+plus the recent history window), and the multi-step tool-dispatch loop (section
+8) when a ToolDispatcher is injected. Without a dispatcher the loop is a single
+model step and tool calls are a documented seam, which is the phase-1 text-loop
+behavior; with one, every emitted tool call is dispatched through the port (a
+server tool runs in the orchestrator, a client tool round-trips to the phone for
+execution and human confirmation, tools.md section 3) and audited. The full
+PromptAssembler (project instructions, memory, RAG) and the SSE wire adapter for
+client-tool surfacing remain separate slices.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import best_match
+
+from orchestrator.audit import AuditLog, ToolInvocation
 from orchestrator.model.router import ModelRouter
 from orchestrator.model.types import (
     AgentEvent,
@@ -32,13 +41,26 @@ from orchestrator.model.types import (
     ModelClient,
     ModelMessage,
     ModelRequest,
+    RiskTier,
     TextDelta,
+    ToolCall,
     ToolCallEmitted,
+    ToolDispatcher,
+    ToolExecutor,
+    ToolResult,
     ToolSpec,
     TurnCompleted,
     TurnContext,
 )
 from orchestrator.schemas import Usage
+from orchestrator.tools import requires_confirmation_spec
+
+# The runtime ``ToolSpec`` vocabulary (``server``/``client`` and ``low``/``med``/
+# ``high``) maps onto the audit record's documented vocabulary (``mac``/``phone``
+# and ``low``/``medium``/``high``, audit.ToolInvocation) at the one place the loop
+# writes an audit row.
+_AUDIT_EXECUTOR: dict[ToolExecutor, str] = {"server": "mac", "client": "phone"}
+_AUDIT_RISK: dict[RiskTier, str] = {"low": "low", "med": "medium", "high": "high"}
 
 # The base persona. It MUST carry the speech constraint because the same text is
 # spoken by TTS downstream (docs/specs/agent-loop.md section 7.1).
@@ -135,13 +157,15 @@ async def run_agent_turn(
     client: ModelClient,
     router: ModelRouter,
     assembler: PromptAssembler = _DEFAULT_ASSEMBLER,
+    dispatcher: ToolDispatcher | None = None,
+    audit: AuditLog | None = None,
 ) -> AsyncIterator[AgentEvent]:
     """Drive one assistant turn, streaming events to the caller.
 
     Routes the turn to a tier via the injected router, resolves the tier to a
-    backend tag, assembles the model input, and streams a single completion.
-    Assistant text is yielded as it arrives (so TTS can start on the first
-    sentence) and the turn ends with exactly one ``TurnCompleted``.
+    backend tag, assembles the model input, and streams the completion. Assistant
+    text is yielded as it arrives (so TTS can start on the first sentence) and the
+    turn ends with exactly one ``TurnCompleted``.
 
     Tier routing runs through ``router.choose``, which honors an explicit
     ``tier_override`` and switches an ``edge`` override over to ``fast`` with a
@@ -149,11 +173,24 @@ async def run_agent_turn(
     never served live by the orchestrator (agent-loop.md section 5). The
     switchover is transparent to the caller; the turn completes normally.
 
-    Seam for later slices: this is a single model step. The multi-step
-    tool-dispatch loop (assistant text, then dispatch server tools and re-query,
-    or surface client tools and stop) is specified in agent-loop.md section 8 and
-    lands in a later issue. Until then any emitted tool call is neither executed
-    nor surfaced, so a tool-only turn yields no assistant text.
+    Two modes:
+
+    - Without a ``dispatcher`` this is a single model step. Any emitted tool call
+      is neither executed nor surfaced (a tool-only turn yields no assistant
+      text). This is the phase-1 text-loop behavior every non-tool caller uses.
+    - With a ``dispatcher`` the multi-step tool-dispatch loop runs (agent-loop.md
+      section 8): stream assistant text, then dispatch every emitted tool call
+      through the port and re-query the model with the results in history, until a
+      step emits no tool calls or ``max_tool_iterations`` is reached. The port
+      hides where a tool runs; a server tool executes in the orchestrator and a
+      client tool round-trips to the phone for execution and human confirmation
+      (tools.md section 3). Each call's arguments are validated against its closed
+      descriptor schema before dispatch, and ``requires_confirmation`` is resolved
+      through the canonical override-aware resolver (the risk-tier default plus any
+      per-scope ``confirm`` override from the turn context), so the phone gates a
+      confirmed call on a recorded approval and the orchestrator verifies that
+      approval on return. When an ``audit`` log is supplied, every dispatched call
+      appends one immutable :class:`~orchestrator.audit.ToolInvocation`.
 
     Arguments:
         ctx: The turn context: history, tools, and an optional tier override.
@@ -163,38 +200,248 @@ async def run_agent_turn(
         assembler: The prompt assembler that composes the system message and
             selects the callable tools (agent-loop.md section 7). Injectable for
             tests; defaults to the process-wide assembler.
+        dispatcher: The tool-dispatch port. When None, tool calls are a documented
+            seam and are not dispatched.
+        audit: The append-only audit trail. When supplied, one record is written
+            per dispatched tool call (tools.md sections 3 and 5).
 
     Yields:
         ``AssistantTextDelta`` per streamed text run, then exactly one
         ``TurnCompleted`` carrying the finish reason and usage.
     """
     tier = router.choose(ctx)
-    messages, tools = assembler.build(ctx)
-    request = ModelRequest(
-        model=router.resolve(tier),
-        messages=messages,
-        tools=tools,
+    base_messages, tools = assembler.build(ctx)
+    model = router.resolve(tier)
+
+    if dispatcher is None:
+        request = ModelRequest(model=model, messages=base_messages, tools=tools)
+        finish_reason: str = "stop"
+        usage = Usage()
+        # aclosing makes backend-stream teardown deterministic on barge-in or a
+        # consumer disconnect (the inner generator is closed synchronously rather
+        # than on the asyncgen GC finalizer), matching the SSE adapter.
+        async with aclosing(client.stream(request)) as stream:
+            async for event in stream:
+                match event:
+                    case TextDelta(text):
+                        yield AssistantTextDelta(text)
+                    case ToolCallEmitted():
+                        # Seam: without a dispatcher, tool calls are not executed
+                        # or surfaced (agent-loop.md section 8).
+                        continue
+                    case Completed(reason, completed_usage):
+                        finish_reason = reason
+                        usage = completed_usage
+        yield TurnCompleted(finish_reason, usage)  # type: ignore[arg-type]
+        return
+
+    # Multi-step dispatch loop (agent-loop.md section 8, tools.md section 3).
+    specs_by_name = {spec.name: spec for spec in ctx.enabled_tools}
+    messages = list(base_messages)
+    usage = Usage()
+    for _ in range(ctx.max_tool_iterations):
+        request = ModelRequest(model=model, messages=messages, tools=tools)
+        text_parts: list[str] = []
+        calls: list[ToolCall] = []
+        finish_reason = "stop"
+        async with aclosing(client.stream(request)) as stream:
+            async for event in stream:
+                match event:
+                    case TextDelta(text):
+                        text_parts.append(text)
+                        yield AssistantTextDelta(text)
+                    case ToolCallEmitted(call):
+                        calls.append(call)
+                    case Completed(reason, completed_usage):
+                        finish_reason = reason
+                        # Accumulate rather than overwrite: a turn makes one model
+                        # round-trip per dispatch iteration, so the reported usage
+                        # must sum every step, not report only the last one.
+                        usage = _add_usage(usage, completed_usage)
+        messages.append(
+            ModelMessage(
+                role="assistant",
+                content="".join(text_parts) or None,
+                tool_calls=list(calls),
+            )
+        )
+        if not calls:
+            yield TurnCompleted(finish_reason, usage)  # type: ignore[arg-type]
+            return
+        for call in calls:
+            messages.append(await _dispatch_call(call, specs_by_name, dispatcher, audit, ctx))
+
+    # The model kept calling tools past the iteration budget; end the turn.
+    yield TurnCompleted("length", usage)
+
+
+def _add_usage(a: Usage, b: Usage) -> Usage:
+    """Sum two token accountings field-wise for the multi-step usage total."""
+    return Usage(
+        prompt_tokens=a.prompt_tokens + b.prompt_tokens,
+        completion_tokens=a.completion_tokens + b.completion_tokens,
+        total_tokens=a.total_tokens + b.total_tokens,
     )
 
-    finish_reason: str = "stop"
-    usage = Usage()
-    # aclosing makes backend-stream teardown deterministic on barge-in or a
-    # consumer disconnect (the inner generator is closed synchronously rather than
-    # on the asyncgen GC finalizer), matching the SSE adapter (agent-loop.md 8.1).
-    async with aclosing(client.stream(request)) as stream:
-        async for event in stream:
-            match event:
-                case TextDelta(text):
-                    yield AssistantTextDelta(text)
-                case ToolCallEmitted():
-                    # Seam: tool dispatch and the multi-step iteration loop land in
-                    # a later slice (agent-loop.md section 8). Not executed/surfaced.
-                    continue
-                case Completed(reason, completed_usage):
-                    finish_reason = reason
-                    usage = completed_usage
 
-    yield TurnCompleted(finish_reason, usage)  # type: ignore[arg-type]
+def _validate_arguments(schema: dict[str, Any], arguments: dict[str, Any]) -> str | None:
+    """Validate model-supplied arguments against a tool's closed schema.
+
+    The descriptor carries a closed draft 2020-12 JSON Schema (``type: object``
+    with ``additionalProperties: false`` plus ``required``/``type``/``enum``
+    constraints, tools.md section 1.2). This enforces it at dispatch time so an
+    out-of-schema call the model produced (a missing required field, a wrong type,
+    or an injected extra property) is caught before it reaches the executor.
+
+    Arguments:
+        schema: The tool's ``parameters`` JSON Schema.
+        arguments: The decoded arguments object the model emitted.
+
+    Returns:
+        A human-readable validation message when the arguments violate the schema,
+        or None when they are valid.
+    """
+    error = best_match(Draft202012Validator(schema).iter_errors(arguments))
+    return None if error is None else error.message
+
+
+def _enforce_consent(result: ToolResult, requires_confirmation: bool) -> ToolResult:
+    """Verify the consent invariant server-side before trusting a result.
+
+    The orchestrator is the trust anchor (tools.md section 0.3), so a call that
+    required confirmation must not be reported to the model as a legitimate
+    success unless the round-trip actually carried a recorded approval. A buggy or
+    hostile client returning ``ok`` with no ``approved`` decision is coerced to an
+    error so the model never sees a phantom success and the audit row never claims
+    a consent-required action completed without a recorded approval.
+
+    Arguments:
+        result: The dispatch result returned by the port.
+        requires_confirmation: Whether the call required human confirmation.
+
+    Returns:
+        The original result, or an ``error`` result when the consent invariant
+        was violated.
+    """
+    if requires_confirmation and result.status == "ok" and result.decision != "approved":
+        return ToolResult(
+            status="error",
+            error={
+                "code": "consent_not_recorded",
+                "message": "a required confirmation was not approved",
+            },
+        )
+    return result
+
+
+def _result_content(result: ToolResult) -> str:
+    """Serialize a ToolResult into the ``role="tool"`` message content.
+
+    On ``ok`` the tool output is returned verbatim; on any other status a compact
+    ``{"status": ..., "message": ...}`` object is returned so the model can
+    recover gracefully (tools.md section 3.6).
+
+    Arguments:
+        result: The terminal dispatch result.
+
+    Returns:
+        A JSON string for ``ModelMessage.content``.
+    """
+    if result.status == "ok":
+        return json.dumps(result.output or {})
+    message = (result.error or {}).get("message", result.status)
+    return json.dumps({"status": result.status, "message": message})
+
+
+async def _dispatch_call(
+    call: ToolCall,
+    specs_by_name: dict[str, ToolSpec],
+    dispatcher: ToolDispatcher,
+    audit: AuditLog | None,
+    ctx: TurnContext,
+) -> ModelMessage:
+    """Dispatch one tool call, record the audit row, and build its result message.
+
+    A call to a tool that is not currently callable (absent from the turn's
+    enabled tools) is never dispatched; it resolves to an ``unavailable`` result
+    so the model drops it for the rest of the turn (tools.md Appendix B). A
+    callable tool's arguments are first validated against its closed descriptor
+    schema, and a call that fails validation is never dispatched (it resolves to an
+    ``error`` result so the model can correct itself, tools.md Appendix B). An
+    in-schema call is dispatched through the port with ``requires_confirmation``
+    resolved by the canonical resolver, which layers the per-scope ``confirm``
+    overrides over the risk-tier default (tools.md section 5). After dispatch the
+    consent invariant is verified server-side. Every attempt appends one immutable
+    audit record, carrying the verified peer, when an audit log is supplied.
+
+    Arguments:
+        call: The decoded tool call the model emitted.
+        specs_by_name: The turn's callable specs, keyed by tool name.
+        dispatcher: The tool-dispatch port.
+        audit: The append-only audit trail, or None to skip recording.
+        ctx: The turn context, carrying the owning chat, the verified peer, and
+            the per-scope confirm overrides.
+
+    Returns:
+        The ``role="tool"`` message to append to the model input.
+    """
+    spec = specs_by_name.get(call.name)
+    if spec is None:
+        requires_confirmation = False
+        result = ToolResult(
+            status="unavailable",
+            error={"code": "unavailable", "message": f"{call.name} is not callable"},
+        )
+        # The tool is not in the turn's registry, so its real executor and tier
+        # are unknown; record that rather than inventing a mac-side low-risk row.
+        audit_risk = "unknown"
+        audit_executor = "unknown"
+    else:
+        requires_confirmation = requires_confirmation_spec(
+            spec,
+            chat=ctx.confirm_overrides_chat,
+            project=ctx.confirm_overrides_project,
+            global_=ctx.confirm_overrides_global,
+        )
+        audit_risk = _AUDIT_RISK[spec.risk]
+        audit_executor = _AUDIT_EXECUTOR[spec.executor]
+        invalid = _validate_arguments(spec.parameters, call.arguments)
+        if invalid is not None:
+            # Out-of-schema arguments are never dispatched; the audit row records
+            # the rejection, so the "schema-validated arguments" claim holds.
+            result = ToolResult(
+                status="error",
+                error={"code": "invalid_arguments", "message": f"invalid arguments: {invalid}"},
+            )
+        else:
+            result = await dispatcher.dispatch(
+                call, spec, requires_confirmation=requires_confirmation
+            )
+            result = _enforce_consent(result, requires_confirmation)
+
+    if audit is not None:
+        audit.record_invocation(
+            ToolInvocation(
+                tool_name=call.name,
+                risk=audit_risk,
+                executor=audit_executor,
+                status=result.status,
+                arguments=call.arguments,
+                requires_confirmation=requires_confirmation,
+                decision=result.decision,
+                error_code=(result.error or {}).get("code"),
+                chat_id=ctx.chat_id,
+                invocation_id=call.id,
+                peer_id=ctx.peer_id,
+            )
+        )
+
+    return ModelMessage(
+        role="tool",
+        content=_result_content(result),
+        tool_call_id=call.id,
+        name=call.name,
+    )
 
 
 @dataclass(slots=True)
@@ -221,6 +468,8 @@ async def run_agent_turn_buffered(
     client: ModelClient,
     router: ModelRouter,
     assembler: PromptAssembler = _DEFAULT_ASSEMBLER,
+    dispatcher: ToolDispatcher | None = None,
+    audit: AuditLog | None = None,
 ) -> BufferedTurn:
     """Collect one turn into text plus its terminal reason and usage.
 
@@ -234,6 +483,9 @@ async def run_agent_turn_buffered(
         client: The injected model client.
         router: The injected tier router.
         assembler: The prompt assembler, forwarded to ``run_agent_turn``.
+        dispatcher: The tool-dispatch port, forwarded to ``run_agent_turn``. When
+            None, tool calls are not dispatched.
+        audit: The append-only audit trail, forwarded to ``run_agent_turn``.
 
     Returns:
         A ``BufferedTurn`` with the reply text (empty when the turn produced only
@@ -242,7 +494,14 @@ async def run_agent_turn_buffered(
     parts: list[str] = []
     finish_reason: Literal["stop", "tool_calls", "length", "error"] = "error"
     usage = Usage()
-    async for event in run_agent_turn(ctx, client=client, router=router, assembler=assembler):
+    async for event in run_agent_turn(
+        ctx,
+        client=client,
+        router=router,
+        assembler=assembler,
+        dispatcher=dispatcher,
+        audit=audit,
+    ):
         if isinstance(event, AssistantTextDelta):
             parts.append(event.text)
         elif isinstance(event, TurnCompleted):
