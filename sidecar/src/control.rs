@@ -1,0 +1,546 @@
+//! The local control socket: an NDJSON request/response server plus a
+//! server-to-client event stream, sharing one Unix domain socket.
+//!
+//! A client's first control message picks the channel. To open a data channel it
+//! sends `tunnel.open`; on `ok`, the same socket connection flips to raw byte
+//! passthrough for the rest of its life (transport spec 2.2). Control RPC and
+//! data never interleave on one connection.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use serde::Deserialize;
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::Receiver;
+use tokio::sync::{Mutex, Notify};
+use tracing::{debug, warn};
+
+use crate::error::{Code, ControlError};
+use crate::node::{Role, Sidecar, GRACEFUL_CLOSE};
+use crate::protocol::{err_line, ok_line, HelloResult, NodeAddrWire, Request, PROTOCOL_VERSION};
+use crate::SIDECAR_VERSION;
+
+/// The 1 MiB control-frame ceiling (transport spec 2.2 and the section 10
+/// constants table). A client that streams past this without a newline is
+/// rejected rather than buffered unbounded, so it cannot drive the sidecar to
+/// OOM and take the whole transport down.
+const MAX_CONTROL_FRAME: usize = 1 << 20;
+
+/// One framing outcome from the bounded control reader.
+enum Frame {
+    /// A complete newline-delimited line (terminator still attached).
+    Line(String),
+    /// The peer streamed past the 1 MiB ceiling with no line terminator.
+    Oversize,
+    /// End of stream.
+    Eof,
+}
+
+/// Read one newline-delimited control frame, bounded to [`MAX_CONTROL_FRAME`].
+///
+/// The read is capped at one byte past the ceiling so an exactly-1-MiB frame
+/// (content plus its newline) is still accepted while anything larger is caught
+/// and reported as [`Frame::Oversize`] instead of growing the buffer without
+/// limit (transport spec 2.2).
+async fn read_control_frame<R>(reader: &mut R) -> Result<Frame>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    let mut buf = Vec::new();
+    let limit = MAX_CONTROL_FRAME as u64 + 1;
+    let n = reader.take(limit).read_until(b'\n', &mut buf).await?;
+    if n == 0 {
+        return Ok(Frame::Eof);
+    }
+    if !buf.ends_with(b"\n") && buf.len() as u64 >= limit {
+        return Ok(Frame::Oversize);
+    }
+    let text = String::from_utf8(buf).context("control frame is not valid UTF-8")?;
+    Ok(Frame::Line(text))
+}
+
+/// Params for `tunnel.open` (dialer side).
+#[derive(Debug, Deserialize)]
+struct TunnelOpenParams {
+    node_id: String,
+    #[serde(default)]
+    node_addr: Option<NodeAddrWire>,
+    /// Explicit data-plane ALPN (transport spec 8.3); absent uses the default.
+    #[serde(default)]
+    alpn: Option<String>,
+}
+
+/// Params for `trust.revoke`.
+#[derive(Debug, Deserialize)]
+struct RevokeParams {
+    node_id: String,
+}
+
+/// Params for `pair.offer` (listener side).
+#[derive(Debug, Default, Deserialize)]
+struct PairOfferParams {
+    #[serde(default)]
+    label: String,
+    /// Optional override for the offer window in seconds (transport spec 4.4).
+    #[serde(default)]
+    window_s: Option<u64>,
+}
+
+/// Params for `pair.accept` (dialer side).
+#[derive(Debug, Deserialize)]
+struct PairAcceptParams {
+    ticket: String,
+    #[serde(default)]
+    label: String,
+}
+
+/// Params for `pair.confirm`.
+#[derive(Debug, Deserialize)]
+struct PairConfirmParams {
+    #[serde(rename = "match")]
+    matched: bool,
+}
+
+/// Bind the control socket and serve clients until cancelled.
+///
+/// Arguments:
+///     socket_path: Filesystem path for the Unix domain socket. Any stale file is
+///         removed first; the new socket is created with `0600` permissions.
+///     sidecar: The shared endpoint and state.
+pub async fn serve(socket_path: PathBuf, sidecar: Arc<Sidecar>) -> Result<()> {
+    if socket_path.exists() {
+        std::fs::remove_file(&socket_path)
+            .with_context(|| format!("removing stale socket {}", socket_path.display()))?;
+    }
+    if let Some(parent) = socket_path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating socket directory {}", parent.display()))?;
+        // Pin the socket's directory to `0700` before the bind. `bind` creates the
+        // socket at the umask-derived mode, and the chmod to `0600` only lands
+        // afterward; a `0700` parent keeps any other principal out of the socket
+        // during that window, since the socket is the whole trust boundary
+        // (transport spec 2.2).
+        set_dir_owner_only(parent)?;
+    }
+    let listener = UnixListener::bind(&socket_path)
+        .with_context(|| format!("binding socket {}", socket_path.display()))?;
+    set_owner_only(&socket_path)?;
+
+    loop {
+        let (stream, _) = listener
+            .accept()
+            .await
+            .context("accepting control client")?;
+        let sidecar = Arc::clone(&sidecar);
+        tokio::spawn(async move {
+            if let Err(e) = handle_conn(stream, sidecar).await {
+                debug!(error = %e, "control connection ended");
+            }
+        });
+    }
+}
+
+/// Handle one control connection up to the point it identifies itself.
+///
+/// The connection subscribes to the event stream immediately, so an event emitted
+/// while the identifying request is being dispatched (for example the dialer's own
+/// `pairing.sas`, emitted inside `pair.accept`) is buffered rather than lost. But
+/// nothing is written to the socket from that subscription until the connection has
+/// proven to be a control channel by sending a non-`tunnel.open` request. A data
+/// connection sends `tunnel.open` as its first frame and is upgraded to raw
+/// passthrough with sole ownership of the write half, so no broadcast event can ever
+/// be written ahead of the `tunnel.open` response (which the client's tunnel reader
+/// would misparse as the response). Once a control request is answered, the
+/// connection hands off to [`serve_control`], which forwards buffered and subsequent
+/// events for the rest of its life.
+async fn handle_conn(stream: UnixStream, sidecar: Arc<Sidecar>) -> Result<()> {
+    // Subscribe before reading the first frame so no event emitted during the
+    // dispatch of the identifying request is dropped. The receiver only buffers
+    // until `serve_control` starts draining it; a data connection drops it unread.
+    let event_rx = sidecar.subscribe_events();
+    let (read_half, mut write_half) = stream.into_split();
+    let mut reader = BufReader::new(read_half);
+
+    loop {
+        let line = match read_control_frame(&mut reader).await? {
+            Frame::Eof => return Ok(()),
+            Frame::Oversize => {
+                let err =
+                    ControlError::new(Code::BadParams, "control frame exceeds the 1 MiB maximum");
+                let _ = write_owned(&mut write_half, &err_line("", &err)).await;
+                // The stream is desynced past the oversized frame; close it.
+                return Ok(());
+            }
+            Frame::Line(line) => line,
+        };
+        let trimmed = line.trim_end();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: Request = match serde_json::from_str(trimmed) {
+            Ok(req) => req,
+            Err(e) => {
+                let err = ControlError::new(Code::BadParams, format!("invalid request: {e}"));
+                write_owned(&mut write_half, &err_line("", &err)).await?;
+                continue;
+            }
+        };
+
+        if req.method == "tunnel.open" {
+            // A data connection forwards no events; the subscription is dropped here.
+            return upgrade_tunnel(req, reader, write_half, sidecar).await;
+        }
+
+        // A control request identifies this connection as a control channel. Answer
+        // it with sole ownership of the write half, then hand off to the event loop.
+        let response = dispatch(&req, &sidecar).await;
+        write_owned(&mut write_half, &response).await?;
+        return serve_control(reader, write_half, event_rx, sidecar).await;
+    }
+}
+
+/// Serve a connection that has identified as a control channel: forward events and
+/// dispatch further requests until EOF or a `tunnel.open` upgrade.
+async fn serve_control(
+    mut reader: BufReader<tokio::net::unix::OwnedReadHalf>,
+    write_half: tokio::net::unix::OwnedWriteHalf,
+    mut event_rx: Receiver<String>,
+    sidecar: Arc<Sidecar>,
+) -> Result<()> {
+    let writer = Arc::new(Mutex::new(write_half));
+
+    // Forward server-to-client events on this connection until it upgrades or
+    // closes. Stopping is cooperative (a `Notify`, not an `abort`): the task only
+    // breaks between whole-line writes, so a stop can never split an event line
+    // across the `tunnel.open` upgrade response and desync the client's parser.
+    let event_writer = Arc::clone(&writer);
+    let stop_events = Arc::new(Notify::new());
+    let event_stop = Arc::clone(&stop_events);
+    let event_task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                biased;
+                _ = event_stop.notified() => break,
+                recv = event_rx.recv() => {
+                    match recv {
+                        Ok(line) => {
+                            let mut w = event_writer.lock().await;
+                            if w.write_all(line.as_bytes()).await.is_err() {
+                                break;
+                            }
+                        }
+                        // A lagged receiver dropped `n` events but the channel is
+                        // still open: skip the gap and keep delivering, so a client
+                        // that briefly fell behind does not go event-blind for the
+                        // rest of the connection. Only a closed channel ends the task.
+                        Err(RecvError::Lagged(n)) => {
+                            debug!(dropped = n, "control event stream lagged");
+                            continue;
+                        }
+                        Err(RecvError::Closed) => break,
+                    }
+                }
+            }
+        }
+    });
+
+    loop {
+        let line = match read_control_frame(&mut reader).await? {
+            Frame::Eof => break,
+            Frame::Oversize => {
+                let err =
+                    ControlError::new(Code::BadParams, "control frame exceeds the 1 MiB maximum");
+                let _ = write_line(&writer, &err_line("", &err)).await;
+                // The stream is desynced past the oversized frame; close it.
+                break;
+            }
+            Frame::Line(line) => line,
+        };
+        let trimmed = line.trim_end();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: Request = match serde_json::from_str(trimmed) {
+            Ok(req) => req,
+            Err(e) => {
+                let err = ControlError::new(Code::BadParams, format!("invalid request: {e}"));
+                write_line(&writer, &err_line("", &err)).await?;
+                continue;
+            }
+        };
+
+        if req.method == "tunnel.open" {
+            // Upgrade this connection to raw passthrough. Signal the event task to
+            // stop cooperatively and wait for it to finish (so it cannot interleave
+            // a partial event line with the upgrade response), then reclaim sole
+            // ownership of the write half.
+            stop_events.notify_one();
+            let _ = event_task.await;
+            let write_half = match Arc::try_unwrap(writer) {
+                Ok(mutex) => mutex.into_inner(),
+                Err(_) => return Ok(()),
+            };
+            return upgrade_tunnel(req, reader, write_half, sidecar).await;
+        }
+
+        let response = dispatch(&req, &sidecar).await;
+        write_line(&writer, &response).await?;
+    }
+
+    stop_events.notify_one();
+    let _ = event_task.await;
+    Ok(())
+}
+
+/// Dispatch a non-data control method to its response line.
+async fn dispatch(req: &Request, sidecar: &Arc<Sidecar>) -> String {
+    match req.method.as_str() {
+        "hello" => ok_line(
+            &req.id,
+            serde_json::to_value(HelloResult {
+                protocol_version: PROTOCOL_VERSION,
+                role: sidecar.role().as_str().to_string(),
+                node_id: sidecar.node_id(),
+                sidecar_version: SIDECAR_VERSION.to_string(),
+                tcp_port: 0,
+            })
+            .unwrap_or_else(|_| json!({})),
+        ),
+        "node.info" => ok_line(
+            &req.id,
+            serde_json::to_value(sidecar.node_info()).unwrap_or_else(|_| json!({})),
+        ),
+        "status" => ok_line(
+            &req.id,
+            serde_json::to_value(sidecar.status().await).unwrap_or_else(|_| json!({})),
+        ),
+        "trust.list" => {
+            let peers = {
+                let store = sidecar_trust(sidecar).await;
+                serde_json::to_value(store.list()).unwrap_or_else(|_| json!([]))
+            };
+            ok_line(&req.id, json!({ "peers": peers }))
+        }
+        "trust.revoke" => match serde_json::from_value::<RevokeParams>(req.params.clone()) {
+            Ok(params) => match sidecar.revoke_peer(&params.node_id).await {
+                Ok((true, torn_down)) => ok_line(
+                    &req.id,
+                    json!({"revoked_node_id": params.node_id, "torn_down": torn_down}),
+                ),
+                Ok((false, _)) => {
+                    err_line(&req.id, &ControlError::new(Code::NotPaired, "no such peer"))
+                }
+                Err(e) => err_line(&req.id, &ControlError::new(Code::Internal, e.to_string())),
+            },
+            Err(e) => err_line(
+                &req.id,
+                &ControlError::new(Code::BadParams, format!("trust.revoke: {e}")),
+            ),
+        },
+        "pair.offer" => match serde_json::from_value::<PairOfferParams>(req.params.clone()) {
+            Ok(params) => match sidecar.pair_offer(params.label, params.window_s).await {
+                Ok(result) => ok_line(&req.id, result),
+                Err(e) => err_line(&req.id, &e),
+            },
+            Err(e) => err_line(
+                &req.id,
+                &ControlError::new(Code::BadParams, format!("pair.offer: {e}")),
+            ),
+        },
+        "pair.accept" => match serde_json::from_value::<PairAcceptParams>(req.params.clone()) {
+            Ok(params) => match sidecar.pair_accept(&params.ticket, params.label).await {
+                Ok(result) => ok_line(&req.id, result),
+                Err(e) => err_line(&req.id, &e),
+            },
+            Err(e) => err_line(
+                &req.id,
+                &ControlError::new(Code::BadParams, format!("pair.accept: {e}")),
+            ),
+        },
+        "pair.confirm" => match serde_json::from_value::<PairConfirmParams>(req.params.clone()) {
+            Ok(params) => match sidecar.pair_confirm(params.matched).await {
+                Ok(result) => ok_line(&req.id, result),
+                Err(e) => err_line(&req.id, &e),
+            },
+            Err(e) => err_line(
+                &req.id,
+                &ControlError::new(Code::BadParams, format!("pair.confirm: {e}")),
+            ),
+        },
+        "pair.cancel" => match sidecar.pair_cancel().await {
+            Ok(result) => ok_line(&req.id, result),
+            Err(e) => err_line(&req.id, &e),
+        },
+        _ => err_line(
+            &req.id,
+            &ControlError::new(
+                Code::UnknownMethod,
+                format!("unknown method: {}", req.method),
+            ),
+        ),
+    }
+}
+
+/// Lock and return the shared trust store guard.
+async fn sidecar_trust(
+    sidecar: &Arc<Sidecar>,
+) -> tokio::sync::MutexGuard<'_, crate::trust::TrustStore> {
+    sidecar.trust_store().lock().await
+}
+
+/// Perform a `tunnel.open` and bridge the socket to the iroh stream.
+///
+/// This connection owns the write half outright (the event-forwarding task was
+/// stopped before the call), so no lock is needed for the upgrade response or the
+/// passthrough.
+async fn upgrade_tunnel(
+    req: Request,
+    reader: BufReader<tokio::net::unix::OwnedReadHalf>,
+    mut write_half: tokio::net::unix::OwnedWriteHalf,
+    sidecar: Arc<Sidecar>,
+) -> Result<()> {
+    if sidecar.role() != Role::Dial {
+        let err = ControlError::new(Code::UnknownMethod, "tunnel.open is dialer-only");
+        write_owned(&mut write_half, &err_line(&req.id, &err)).await?;
+        return Ok(());
+    }
+
+    let params: TunnelOpenParams = match serde_json::from_value(req.params.clone()) {
+        Ok(p) => p,
+        Err(e) => {
+            let err = ControlError::new(Code::BadParams, format!("tunnel.open: {e}"));
+            write_owned(&mut write_half, &err_line(&req.id, &err)).await?;
+            return Ok(());
+        }
+    };
+
+    let tunnel = match sidecar
+        .open_tunnel(&params.node_id, params.node_addr, params.alpn.as_deref())
+        .await
+    {
+        Ok(t) => t,
+        Err(e) => {
+            write_owned(&mut write_half, &err_line(&req.id, &e)).await?;
+            return Ok(());
+        }
+    };
+
+    let response = ok_line(
+        &req.id,
+        json!({"direct": tunnel.direct, "relay_url": tunnel.relay_url}),
+    );
+    write_owned(&mut write_half, &response).await?;
+
+    // From here the socket is raw passthrough: client bytes to the iroh stream and
+    // iroh bytes back. The sidecar imposes no framing; the carried HTTP frames
+    // itself. `copy_bidirectional` propagates a half-close on either side, which a
+    // backend that frames by EOF and SSE responses both depend on.
+    let _guard = sidecar.tunnel_guard();
+    let (conn, send, recv) = tunnel.into_stream();
+    let mut client = tokio::io::join(reader, write_half);
+    let mut peer = tokio::io::join(recv, send);
+    if let Err(e) = tokio::io::copy_bidirectional(&mut client, &mut peer).await {
+        warn!(error = %e, "tunnel passthrough ended with error");
+    }
+
+    // Let the listener drain any finished-stream bytes and close the connection
+    // before we drop it. Dropping an iroh Connection closes it immediately, which
+    // can truncate finished-stream data the peer has not yet read. This mirrors
+    // the listener's own graceful-close guard (node.rs), so a still-in-flight
+    // upload is not reset when the backend finishes first.
+    drop(peer);
+    let _ = tokio::time::timeout(GRACEFUL_CLOSE, conn.closed()).await;
+    Ok(())
+}
+
+/// Write one whole NDJSON line to an owned write half.
+async fn write_owned(write_half: &mut tokio::net::unix::OwnedWriteHalf, line: &str) -> Result<()> {
+    write_half.write_all(line.as_bytes()).await?;
+    write_half.flush().await?;
+    Ok(())
+}
+
+/// Write one whole NDJSON line under the shared writer lock.
+async fn write_line(
+    writer: &Arc<Mutex<tokio::net::unix::OwnedWriteHalf>>,
+    line: &str,
+) -> Result<()> {
+    let mut w = writer.lock().await;
+    w.write_all(line.as_bytes()).await?;
+    w.flush().await?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_owner_only(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .with_context(|| format!("chmod 0600 {}", path.display()))
+}
+
+#[cfg(not(unix))]
+fn set_owner_only(_path: &Path) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_dir_owner_only(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+        .with_context(|| format!("chmod 0700 {}", path.display()))
+}
+
+#[cfg(not(unix))]
+fn set_dir_owner_only(_path: &Path) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reads_a_complete_line() {
+        let mut reader: &[u8] = b"{\"id\":\"1\"}\n";
+        match read_control_frame(&mut reader).await.unwrap() {
+            Frame::Line(line) => assert_eq!(line, "{\"id\":\"1\"}\n"),
+            _ => panic!("expected a complete line"),
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_stream_is_eof() {
+        let mut reader: &[u8] = b"";
+        assert!(matches!(
+            read_control_frame(&mut reader).await.unwrap(),
+            Frame::Eof
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_frame_past_the_ceiling_is_rejected() {
+        // More than 1 MiB with no line terminator must be caught, not buffered.
+        let big = vec![b'a'; MAX_CONTROL_FRAME + 10];
+        let mut reader: &[u8] = &big;
+        assert!(matches!(
+            read_control_frame(&mut reader).await.unwrap(),
+            Frame::Oversize
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_frame_at_the_ceiling_is_accepted() {
+        // Exactly 1 MiB (content plus its newline) is still a valid frame.
+        let mut data = vec![b'a'; MAX_CONTROL_FRAME - 1];
+        data.push(b'\n');
+        let mut reader: &[u8] = &data;
+        assert!(matches!(
+            read_control_frame(&mut reader).await.unwrap(),
+            Frame::Line(_)
+        ));
+    }
+}

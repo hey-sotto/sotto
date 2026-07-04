@@ -1,0 +1,1329 @@
+//! The sidecar's iroh endpoint: identity, listening, dialing, and the data-plane
+//! bridge.
+//!
+//! The listener enforces the NodeId allowlist on every inbound connection before
+//! any data flows (transport spec 5.2) and bridges accepted tunnels to a backend
+//! TCP service (the orchestrator's loopback HTTP server). The dialer opens a
+//! tunnel to a trusted peer by NodeId. The data plane is opaque bytes; the
+//! sidecar imposes no framing.
+
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use data_encoding::HEXLOWER;
+use iroh::endpoint::{
+    presets, Connection, ConnectionError, Incoming, RecvStream, SendStream, VarInt,
+};
+use iroh::{Endpoint, EndpointAddr, RelayMode as IrohRelayMode, RelayUrl, Watcher};
+use serde_json::{json, Value};
+use tokio::sync::{broadcast, oneshot, Mutex};
+use tracing::{debug, warn};
+
+use crate::config::{Config, RelayMode};
+use crate::error::{Code, ControlError};
+use crate::identity::{node_id_hex, parse_node_id_hex};
+use crate::pair::{
+    self, gate, sas_digits, signal, Ticket, DEFAULT_WINDOW_S, NONCE_LEN, PAIR_METHOD,
+};
+use crate::protocol::{event_line, NodeAddrWire, NodeInfoResult, StatusResult};
+use crate::trust::TrustStore;
+use crate::PAIR_ALPN;
+
+/// How long a finished tunnel waits for the peer to close the connection before
+/// giving up and dropping it. Used by both the listener and the dialer so neither
+/// side truncates finished-stream data the other has not yet read.
+pub(crate) const GRACEFUL_CLOSE: Duration = Duration::from_secs(5);
+
+/// How long a pairing exchange waits for the peer to finish its side before
+/// tearing the connection down, so neither end truncates the other's decision.
+const PAIR_DRAIN: Duration = Duration::from_secs(5);
+
+/// Longest the offer driver waits on a single delivered connection's stream setup
+/// and nonce, capped at the offer's remaining life. A legitimate dialer opens its
+/// stream and presents the nonce in milliseconds, so a connection that stalls
+/// past this is closed and the offer re-armed rather than letting it hold the
+/// one-shot slot for the rest of the window (transport spec 4.4).
+const PAIR_STREAM_DEADLINE: Duration = Duration::from_secs(5);
+
+/// QUIC application close code for a peer that is not on the allowlist.
+const CLOSE_PEER_NOT_ALLOWED: u32 = 1;
+/// QUIC application close code for a peer whose trust was revoked.
+const CLOSE_PEER_REVOKED: u32 = 2;
+/// QUIC application close code for a pairing dial with no open offer to accept it.
+const CLOSE_NO_OFFER: u32 = 3;
+
+/// The role a sidecar instance plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// Home node: binds, accepts authenticated connections, bridges to the backend.
+    Listen,
+    /// Client node: dials a trusted peer by NodeId.
+    Dial,
+}
+
+impl Role {
+    /// The wire string used in `hello`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Listen => "listen",
+            Role::Dial => "dial",
+        }
+    }
+}
+
+/// An inbound pairing connection handed from the accept loop to the offer driver.
+struct PairConn {
+    conn: Connection,
+    /// The nonce the open offer expects this connection to present.
+    expected_nonce: [u8; NONCE_LEN],
+}
+
+/// The outcome of a pairing exchange, delivered to the pending `pair.confirm`.
+enum PairOutcome {
+    /// Both sides confirmed; the peer's NodeId was committed to the trust store.
+    Trusted(String),
+    /// One side rejected or cancelled; nothing was added to either store.
+    Mismatch,
+}
+
+/// The single active pairing session. Pairing is one-at-a-time (transport spec
+/// error `already_pairing`), so at most one of these exists.
+enum Pairing {
+    /// A dialer has reserved the slot and is dialing the offerer, but the pairing
+    /// connection is not yet established. Reserving up front makes concurrent
+    /// `pair.accept` calls fail with `already_pairing` instead of racing.
+    Dialing,
+    /// An offer is open and awaiting its one inbound pairing connection. The
+    /// accept loop hands the connection to the driver through `deliver`.
+    Offered {
+        nonce: [u8; NONCE_LEN],
+        expires_at: i64,
+        deliver: oneshot::Sender<PairConn>,
+    },
+    /// A pairing connection is established and the SAS is derived; the session is
+    /// waiting for the local human's confirm decision.
+    Confirming {
+        /// Send the local decision (true = match) to the exchange driver.
+        confirm: oneshot::Sender<bool>,
+        /// Await the exchange driver's final outcome.
+        outcome: oneshot::Receiver<PairOutcome>,
+    },
+}
+
+/// The active pairing session tagged with a monotonic generation, so a timer or
+/// driver started for one session never disturbs a later one that reused the slot.
+struct PairingSlot {
+    gen: u64,
+    state: Pairing,
+}
+
+/// A live inbound data connection, tracked so `trust.revoke` can tear it down.
+struct LiveConn {
+    id: u64,
+    node_id: String,
+    conn: Connection,
+}
+
+/// Removes a [`LiveConn`] from the registry when the bridge task ends, whether it
+/// returns normally, errors, or is cancelled.
+struct LiveGuard {
+    id: u64,
+    live: Arc<std::sync::Mutex<Vec<LiveConn>>>,
+}
+
+impl Drop for LiveGuard {
+    fn drop(&mut self) {
+        if let Ok(mut live) = self.live.lock() {
+            live.retain(|c| c.id != self.id);
+        }
+    }
+}
+
+/// An open data tunnel: the QUIC connection plus its bidirectional stream.
+///
+/// The [`Connection`] is held so the stream stays alive for the tunnel's life.
+pub struct Tunnel {
+    conn: Connection,
+    send: SendStream,
+    recv: RecvStream,
+    /// Whether the path is direct (hole-punched) rather than relayed.
+    pub direct: bool,
+    /// The relay URL in use, if any.
+    pub relay_url: Option<String>,
+}
+
+impl Tunnel {
+    /// Consume the tunnel into its connection guard and stream halves.
+    ///
+    /// The returned [`Connection`] must be kept alive for the streams' lifetime.
+    pub fn into_stream(self) -> (Connection, SendStream, RecvStream) {
+        (self.conn, self.send, self.recv)
+    }
+}
+
+/// RAII counter for the active-tunnel gauge: increments on creation and
+/// decrements on drop, so the count is correct even if a bridge task is
+/// cancelled rather than returning normally.
+pub struct TunnelGuard(Arc<AtomicUsize>);
+
+impl TunnelGuard {
+    fn new(counter: &Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(counter))
+    }
+}
+
+impl Drop for TunnelGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// The running sidecar endpoint and its shared state.
+pub struct Sidecar {
+    endpoint: Endpoint,
+    role: Role,
+    trust: Arc<Mutex<TrustStore>>,
+    config: Config,
+    backend_addr: SocketAddr,
+    /// ALPN both peers must match for the data plane (transport spec 10). Stored
+    /// so the dialer reuses exactly the bytes the listener advertised.
+    alpn: Vec<u8>,
+    /// Stable public addresses advertised alongside discovered local ones for the
+    /// directly-reachable posture (transport spec 6.4). Empty in the default
+    /// outbound-only posture.
+    public_addrs: Vec<SocketAddr>,
+    events: broadcast::Sender<String>,
+    active_tunnels: Arc<AtomicUsize>,
+    /// Live inbound data connections, for revocation teardown (transport spec
+    /// 5.3). A synchronous mutex so the [`LiveGuard`] can clean up on drop.
+    live: Arc<std::sync::Mutex<Vec<LiveConn>>>,
+    /// Monotonic id source for [`LiveConn`] entries.
+    next_live_id: AtomicU64,
+    /// The single active pairing session, if any (transport spec section 4).
+    pairing: Arc<Mutex<Option<PairingSlot>>>,
+    /// Monotonic generation source for pairing sessions.
+    next_pairing_gen: AtomicU64,
+}
+
+impl Sidecar {
+    /// Build and bind the iroh endpoint for this role.
+    ///
+    /// Arguments:
+    ///     role: Listener or dialer.
+    ///     secret_key: The persisted node identity.
+    ///     config: Relay and connection configuration.
+    ///     trust: The shared trust store (the allowlist on the listener).
+    ///     backend_addr: TCP address the listener bridges accepted tunnels to.
+    ///     bind_addr: Explicit bind address, or `None` for the iroh default. Tests
+    ///         pass a loopback address so direct dialing works without a relay.
+    ///     alpn: The data-plane ALPN both peers must match (transport spec 10).
+    ///     public_addrs: Stable public addresses to advertise for the
+    ///         directly-reachable posture (transport spec 6.4); empty for the
+    ///         default outbound-only posture.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn build(
+        role: Role,
+        secret_key: iroh::SecretKey,
+        config: Config,
+        trust: Arc<Mutex<TrustStore>>,
+        backend_addr: SocketAddr,
+        bind_addr: Option<SocketAddr>,
+        alpn: Vec<u8>,
+        public_addrs: Vec<SocketAddr>,
+    ) -> anyhow::Result<Arc<Self>> {
+        let relay_mode = match config.relay.mode {
+            RelayMode::Default => IrohRelayMode::Default,
+            RelayMode::Disabled => IrohRelayMode::Disabled,
+            RelayMode::Custom => {
+                let url = config
+                    .relay
+                    .url
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("relay.url required for custom relay"))?;
+                let url: RelayUrl = url.parse().map_err(|e| anyhow::anyhow!("relay.url: {e}"))?;
+                IrohRelayMode::custom([url])
+            }
+        };
+
+        // Advertise the data ALPN plus the pairing ALPN so the listener can accept
+        // pairing connections while an offer is open. Inbound pairing connections
+        // with no open offer are closed before the handshake runs (transport 4.4).
+        let mut builder = Endpoint::builder(presets::Minimal)
+            .secret_key(secret_key)
+            .alpns(vec![alpn.clone(), PAIR_ALPN.to_vec()])
+            .relay_mode(relay_mode);
+        if let Some(addr) = bind_addr {
+            builder = builder
+                .bind_addr(addr)
+                .map_err(|e| anyhow::anyhow!("bind addr: {e}"))?;
+        }
+        let endpoint = builder.bind().await.map_err(|e| anyhow::anyhow!("{e}"))?;
+
+        let (events, _) = broadcast::channel(64);
+        Ok(Arc::new(Self {
+            endpoint,
+            role,
+            trust,
+            config,
+            backend_addr,
+            alpn,
+            public_addrs,
+            events,
+            active_tunnels: Arc::new(AtomicUsize::new(0)),
+            live: Arc::new(std::sync::Mutex::new(Vec::new())),
+            next_live_id: AtomicU64::new(0),
+            pairing: Arc::new(Mutex::new(None)),
+            next_pairing_gen: AtomicU64::new(0),
+        }))
+    }
+
+    /// This node's role.
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    /// The shared trust store (the allowlist on the listener).
+    pub fn trust_store(&self) -> &Arc<Mutex<TrustStore>> {
+        &self.trust
+    }
+
+    /// This node's NodeId, lowercase hex.
+    pub fn node_id(&self) -> String {
+        node_id_hex(&self.endpoint.id())
+    }
+
+    /// Subscribe to the server-to-client event stream.
+    pub fn subscribe_events(&self) -> broadcast::Receiver<String> {
+        self.events.subscribe()
+    }
+
+    /// This node's reachable address: NodeId plus relay and direct-address hints.
+    pub fn node_addr(&self) -> NodeAddrWire {
+        let relay_url = match self.config.relay.mode {
+            RelayMode::Custom => self.config.relay.url.clone(),
+            _ => None,
+        };
+        // Discovered local addresses first, then the configured stable public
+        // addresses (transport spec 6.4), deduplicated so an address that is both
+        // bound and configured is advertised once.
+        let mut direct_addresses: Vec<String> = self
+            .endpoint
+            .bound_sockets()
+            .into_iter()
+            .map(|a| a.to_string())
+            .collect();
+        for addr in &self.public_addrs {
+            let addr = addr.to_string();
+            if !direct_addresses.contains(&addr) {
+                direct_addresses.push(addr);
+            }
+        }
+        NodeAddrWire {
+            node_id: self.node_id(),
+            relay_url,
+            direct_addresses,
+        }
+    }
+
+    /// Build the `node.info` result.
+    pub fn node_info(&self) -> NodeInfoResult {
+        NodeInfoResult {
+            node_id: self.node_id(),
+            node_addr: self.node_addr(),
+        }
+    }
+
+    /// Build the `status` result.
+    pub async fn status(&self) -> StatusResult {
+        let trusted_peers = self.trust.lock().await.list().len();
+        // Reflect the real endpoint health rather than a constant (transport spec
+        // 2.6): bound means at least one local socket is open, and relay_connected
+        // reflects the live home-relay connection state (empty, hence false, when
+        // the relay is disabled or no relay has connected yet).
+        let bound = !self.endpoint.bound_sockets().is_empty();
+        let relay_connected = self
+            .endpoint
+            .home_relay_status()
+            .get()
+            .iter()
+            .any(|status| status.is_connected());
+        StatusResult {
+            bound,
+            relay_connected,
+            trusted_peers,
+            active_tunnels: self.active_tunnels.load(Ordering::SeqCst),
+        }
+    }
+
+    /// Run the listener accept loop until the endpoint closes.
+    pub async fn run_listener(self: Arc<Self>) {
+        while let Some(incoming) = self.endpoint.accept().await {
+            let me = Arc::clone(&self);
+            tokio::spawn(async move {
+                if let Err(e) = me.handle_incoming(incoming).await {
+                    warn!(error = %e, "inbound tunnel failed");
+                }
+            });
+        }
+    }
+
+    /// Accept one inbound connection, enforce the allowlist, and bridge it.
+    async fn handle_incoming(self: Arc<Self>, incoming: Incoming) -> anyhow::Result<()> {
+        let conn = incoming.accept()?.await?;
+
+        // Route by ALPN: a pairing dial is handled by the open offer (if any),
+        // everything else is a data-plane tunnel gated by the allowlist.
+        if conn.alpn() == PAIR_ALPN {
+            return self.handle_pairing_incoming(conn).await;
+        }
+
+        let remote = conn.remote_id();
+        let remote_hex = node_id_hex(&remote);
+
+        // Allowlist enforcement: drop before any data flows (transport spec 5.2).
+        // The close code distinguishes a revoked peer from an unknown one so the
+        // dialer can surface `peer_revoked` versus `peer_not_allowed`. The live
+        // connection is registered while still holding the trust lock, so a
+        // concurrent `trust.revoke` cannot slip between the check and the
+        // registration and leave a revoked connection bridged (transport 5.3).
+        let live_guard = {
+            let trust = self.trust.lock().await;
+            if trust.is_revoked(&remote_hex) {
+                debug!(peer = %remote_hex, "rejecting revoked peer");
+                conn.close(VarInt::from_u32(CLOSE_PEER_REVOKED), b"peer_revoked");
+                return Ok(());
+            }
+            if !trust.is_allowed(&remote_hex) {
+                debug!(peer = %remote_hex, "rejecting unknown peer");
+                conn.close(
+                    VarInt::from_u32(CLOSE_PEER_NOT_ALLOWED),
+                    b"peer_not_allowed",
+                );
+                return Ok(());
+            }
+            self.register_live(&remote_hex, conn.clone())
+        };
+
+        // Signal acceptance on a dedicated uni stream so the dialer's `tunnel.open`
+        // can tell "allowed" from a rejection close without waiting on the opaque
+        // data stream. Sent before any data flows and kept off the data stream.
+        match conn.open_uni().await {
+            Ok(mut ack) => {
+                let _ = ack.write_all(&[1u8]).await;
+                let _ = ack.finish();
+            }
+            Err(e) => {
+                debug!(peer = %remote_hex, error = %e, "could not send accept ack");
+                return Ok(());
+            }
+        }
+
+        let direct = conn_is_direct(&conn);
+        let _ = self.events.send(event_line(
+            "peer.connected",
+            json!({"node_id": remote_hex, "direct": direct}),
+        ));
+        let _ = self.events.send(event_line(
+            "tunnel.accepted",
+            json!({"node_id": remote_hex}),
+        ));
+
+        let (send, recv) = conn.accept_bi().await?;
+        let mut backend = tokio::net::TcpStream::connect(self.backend_addr).await?;
+
+        // Full-duplex copy so a half-close on either side propagates end to end: a
+        // backend that frames a request by EOF, and SSE responses, both depend on
+        // this. `copy_bidirectional` shuts down each writer when its paired reader
+        // reaches EOF, which `tokio::io::copy` does not do.
+        let _guard = TunnelGuard::new(&self.active_tunnels);
+        let mut peer = tokio::io::join(recv, send);
+        let copy = tokio::io::copy_bidirectional(&mut peer, &mut backend).await;
+        drop(live_guard);
+        copy?;
+
+        // Let the dialer drain the final bytes and close the connection before we
+        // drop it. Dropping an iroh Connection closes it immediately, which can
+        // truncate finished-stream data the peer has not yet read.
+        drop(peer);
+        let _ = tokio::time::timeout(GRACEFUL_CLOSE, conn.closed()).await;
+        Ok(())
+    }
+
+    /// Dial a trusted peer by NodeId and open a data tunnel (dialer side).
+    ///
+    /// Arguments:
+    ///     node_id_hex: The peer's NodeId, lowercase hex.
+    ///     hint: Optional reachability hints (direct addresses and relay URL). In
+    ///         production the NodeId resolves via the relay; offline tests pass the
+    ///         listener's direct addresses so no external network is needed.
+    ///     alpn: Optional explicit data-plane ALPN (transport spec 8.3). Absent or
+    ///         empty falls back to this sidecar's configured data ALPN.
+    pub async fn open_tunnel(
+        &self,
+        node_id_hex: &str,
+        hint: Option<NodeAddrWire>,
+        alpn: Option<&str>,
+    ) -> Result<Tunnel, ControlError> {
+        let peer = parse_node_id_hex(node_id_hex)
+            .map_err(|e| ControlError::new(Code::BadParams, e.to_string()))?;
+
+        // A dialer only dials peers it trusts. Distinguish a revoked peer from one
+        // that was never paired so the UI can say which (transport spec 5.3).
+        {
+            let trust = self.trust.lock().await;
+            if trust.is_revoked(node_id_hex) {
+                return Err(ControlError::new(Code::PeerRevoked, "peer was revoked"));
+            }
+            if !trust.is_allowed(node_id_hex) {
+                return Err(ControlError::new(
+                    Code::NotPaired,
+                    "peer is not in the trust store",
+                ));
+            }
+        }
+
+        let mut addr = EndpointAddr::new(peer);
+        let mut relay_url = None;
+        if let Some(hint) = hint {
+            for direct in hint.direct_addresses {
+                if let Ok(sock) = direct.parse::<SocketAddr>() {
+                    addr = addr.with_ip_addr(sock);
+                }
+            }
+            if let Some(url) = hint.relay_url {
+                if let Ok(parsed) = url.parse::<RelayUrl>() {
+                    addr = addr.with_relay_url(parsed.clone());
+                    relay_url = Some(url);
+                }
+            }
+        }
+
+        // An explicit ALPN (transport spec 8.3) selects the data-plane protocol;
+        // an absent or empty value falls back to this sidecar's configured ALPN.
+        let alpn_bytes: &[u8] = match alpn {
+            Some(a) if !a.is_empty() => a.as_bytes(),
+            _ => &self.alpn,
+        };
+
+        let timeout = Duration::from_millis(self.config.connect.dial_timeout_ms);
+        let conn =
+            match tokio::time::timeout(timeout, self.endpoint.connect(addr, alpn_bytes)).await {
+                Err(_) => {
+                    return Err(ControlError::new(
+                        Code::DialTimeout,
+                        "dial deadline exceeded",
+                    ))
+                }
+                Ok(Err(e)) => return Err(ControlError::new(Code::DialFailed, e.to_string())),
+                Ok(Ok(conn)) => conn,
+            };
+
+        let (send, recv) = conn
+            .open_bi()
+            .await
+            .map_err(|e| ControlError::new(Code::DialFailed, e.to_string()))?;
+
+        // Wait for the listener's acceptance ack, or a rejection close whose code
+        // says why. This resolves promptly on both paths, so the allowlist verdict
+        // (transport spec 5.2, 5.3) is known before `tunnel.open` returns.
+        wait_for_accept(&conn).await?;
+
+        let direct = conn_is_direct(&conn);
+        Ok(Tunnel {
+            conn,
+            send,
+            recv,
+            direct,
+            relay_url,
+        })
+    }
+
+    /// Acquire an active-tunnel gauge guard for a dialer-side tunnel. The count
+    /// is released when the returned guard drops, including on task cancellation.
+    pub fn tunnel_guard(&self) -> TunnelGuard {
+        TunnelGuard::new(&self.active_tunnels)
+    }
+
+    /// Register a live inbound data connection for revocation teardown, returning
+    /// a guard that unregisters it when the bridge task ends.
+    fn register_live(&self, node_id: &str, conn: Connection) -> LiveGuard {
+        let id = self.next_live_id.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut live) = self.live.lock() {
+            live.push(LiveConn {
+                id,
+                node_id: node_id.to_string(),
+                conn,
+            });
+        }
+        LiveGuard {
+            id,
+            live: Arc::clone(&self.live),
+        }
+    }
+
+    /// Broadcast a server-to-client event to every connected control client.
+    fn emit_event(&self, event: &str, data: Value) {
+        let _ = self.events.send(event_line(event, data));
+    }
+
+    /// Derive the pairing SAS for `conn` from its TLS exporter (transport 4.3).
+    fn derive_sas(&self, conn: &Connection) -> Result<String, ControlError> {
+        let mut exported = [0u8; 32];
+        conn.export_keying_material(&mut exported, pair::SAS_EXPORT_LABEL, b"")
+            .map_err(|e| ControlError::new(Code::Internal, format!("sas export: {e:?}")))?;
+        let me = self.endpoint.id();
+        let peer = conn.remote_id();
+        Ok(sas_digits(&exported, me.as_bytes(), peer.as_bytes()))
+    }
+
+    /// Revoke a peer: mark it revoked in the trust store and immediately tear down
+    /// any live connection from it (transport spec 5.3).
+    ///
+    /// Returns:
+    ///     `(found, torn_down)` where `found` is whether the peer was in the store
+    ///     and `torn_down` is how many live connections were dropped.
+    pub async fn revoke_peer(&self, node_id: &str) -> anyhow::Result<(bool, usize)> {
+        // Hold the trust lock across the teardown so it serializes with the
+        // accept path, which registers a live connection under the same lock.
+        // That closes the race where a connection admitted just before the revoke
+        // could otherwise be registered just after the scan (transport 5.3).
+        let mut trust = self.trust.lock().await;
+        // Persist the revocation. Capture the outcome but do not `?`-return yet:
+        // even if the write fails (full disk, read-only mount), we still tear down
+        // any live connection so a persist fault cannot leave a revoked peer
+        // bridged and streaming (transport spec 5.3).
+        let persisted = trust.revoke(node_id);
+        let mut torn_down = 0;
+        if let Ok(mut live) = self.live.lock() {
+            live.retain(|c| {
+                if c.node_id == node_id {
+                    c.conn
+                        .close(VarInt::from_u32(CLOSE_PEER_REVOKED), b"peer_revoked");
+                    torn_down += 1;
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        drop(trust);
+        match persisted {
+            Ok(true) => Ok((true, torn_down)),
+            Ok(false) => Ok((false, torn_down)),
+            // Teardown ran; surface the persist failure but note the count so the
+            // partial success is visible rather than looking like a total failure.
+            Err(e) => Err(e.context(format!(
+                "revocation of {node_id} tore down {torn_down} live connection(s) but did not persist"
+            ))),
+        }
+    }
+
+    /// Open a pairing offer: start a single-use window (default 120s) and return
+    /// the ticket (transport spec 4.2, 4.4). The listener side of pairing.
+    ///
+    /// Arguments:
+    ///     label: Human label recorded for the peer once pairing completes.
+    ///     window_s: Optional override for the offer window, in seconds; the
+    ///         window is a documented tunable (transport spec 4.4).
+    pub async fn pair_offer(
+        self: &Arc<Self>,
+        label: String,
+        window_s: Option<u64>,
+    ) -> Result<Value, ControlError> {
+        if self.role != Role::Listen {
+            return Err(ControlError::new(
+                Code::UnknownMethod,
+                "pair.offer is listener-only",
+            ));
+        }
+        let window_s = window_s.unwrap_or(DEFAULT_WINDOW_S);
+        let gen = self.next_pairing_gen.fetch_add(1, Ordering::SeqCst);
+        {
+            let mut guard = self.pairing.lock().await;
+            if guard.is_some() {
+                return Err(ControlError::new(
+                    Code::AlreadyPairing,
+                    "a pairing session is already active",
+                ));
+            }
+            let mut nonce = [0u8; NONCE_LEN];
+            rand::fill(&mut nonce[..]);
+            let expires_at = unix_now() + window_s as i64;
+            let (deliver, deliver_rx) = oneshot::channel();
+            *guard = Some(PairingSlot {
+                gen,
+                state: Pairing::Offered {
+                    nonce,
+                    expires_at,
+                    deliver,
+                },
+            });
+
+            let me = Arc::clone(self);
+            tokio::spawn(async move { me.run_offer(gen, deliver_rx, expires_at, label).await });
+            // Close the offer (or a stalled confirm) on expiry so the slot frees
+            // and a later `pair.offer` is not stuck at `already_pairing` (4.4).
+            self.spawn_pairing_expiry(gen, Duration::from_secs(window_s));
+
+            let addr = self.node_addr();
+            let nonce_hex = HEXLOWER.encode(&nonce);
+            let ticket = Ticket {
+                node_id: addr.node_id,
+                relay_url: addr.relay_url,
+                direct_addresses: addr.direct_addresses,
+                nonce: nonce_hex.clone(),
+                expires_at,
+            };
+            Ok(json!({
+                "ticket": ticket.encode(),
+                "window_s": window_s,
+                "nonce": nonce_hex,
+            }))
+        }
+    }
+
+    /// The offer driver: await an inbound pairing connection, validate its nonce,
+    /// derive and publish the SAS, then run the confirm exchange.
+    ///
+    /// A connection that presents the wrong nonce (a forged or replayed ticket)
+    /// is rejected and the offer is re-armed, so a NodeId holder cannot burn the
+    /// one-shot offer slot and grief the legitimate dialer out of the window
+    /// (transport spec 4.4). The loop ends when the window expires or a valid
+    /// connection advances the session to Confirming.
+    async fn run_offer(
+        self: Arc<Self>,
+        gen: u64,
+        deliver_rx: oneshot::Receiver<PairConn>,
+        expires_at: i64,
+        label: String,
+    ) {
+        let mut deliver_rx = deliver_rx;
+        loop {
+            let Ok(PairConn {
+                conn,
+                expected_nonce,
+            }) = deliver_rx.await
+            else {
+                self.clear_pairing_if(gen).await;
+                return;
+            };
+
+            // Bound stream setup by the offer's remaining life so a delivered
+            // connection that never opens its bi stream cannot wedge the one-shot
+            // slot for the rest of the window (transport spec 4.4).
+            let accepted =
+                tokio::time::timeout(pair_stream_deadline(expires_at), conn.accept_bi()).await;
+            let Ok(Ok((mut send, mut recv))) = accepted else {
+                // The delivered connection stalled on or failed to open its stream.
+                // Close it and re-arm so a broken, stalled, or forged connection
+                // cannot consume the one-shot offer.
+                conn.close(VarInt::from_u32(CLOSE_NO_OFFER), b"pairing stream stalled");
+                match self.rearm_offer(gen, expected_nonce, expires_at).await {
+                    Some(rx) => {
+                        deliver_rx = rx;
+                        continue;
+                    }
+                    None => return,
+                }
+            };
+
+            // The dialer presents the ticket nonce first; a mismatch (a replayed
+            // or forged ticket) is gated out before any SAS is shown, and the
+            // offer is re-armed so the forged connection cannot burn the slot. The
+            // read is bounded so a connection that opens its stream but never sends
+            // the nonce is treated as a stall, not an indefinite hold on the slot.
+            let mut got = [0u8; NONCE_LEN];
+            let nonce_read =
+                tokio::time::timeout(pair_stream_deadline(expires_at), recv.read_exact(&mut got))
+                    .await;
+            if !matches!(nonce_read, Ok(Ok(_))) || got != expected_nonce {
+                let _ = send.write_all(&[gate::NO]).await;
+                let _ = send.finish();
+                conn.close(VarInt::from_u32(CLOSE_NO_OFFER), b"nonce mismatch");
+                match self.rearm_offer(gen, expected_nonce, expires_at).await {
+                    Some(rx) => {
+                        deliver_rx = rx;
+                        continue;
+                    }
+                    None => return,
+                }
+            }
+            if send.write_all(&[gate::OK]).await.is_err() {
+                self.clear_pairing_if(gen).await;
+                return;
+            }
+
+            let Ok(digits) = self.derive_sas(&conn) else {
+                self.clear_pairing_if(gen).await;
+                return;
+            };
+            let peer_id = node_id_hex(&conn.remote_id());
+
+            let (confirm, confirm_rx) = oneshot::channel();
+            let (outcome_tx, outcome) = oneshot::channel();
+            {
+                let mut guard = self.pairing.lock().await;
+                // Only advance to Confirming if the offer is still ours; the expiry
+                // timer may have cleared it out from under us.
+                if guard.as_ref().map(|s| s.gen) != Some(gen) {
+                    conn.close(VarInt::from_u32(CLOSE_NO_OFFER), b"offer expired");
+                    return;
+                }
+                *guard = Some(PairingSlot {
+                    gen,
+                    state: Pairing::Confirming { confirm, outcome },
+                });
+            }
+            self.emit_event(
+                "pairing.sas",
+                json!({"digits": digits, "peer_node_id": peer_id}),
+            );
+
+            // The peer being paired is a dialer (transport spec 5.1 `role`).
+            let result = run_confirm(
+                &self.trust,
+                conn,
+                send,
+                recv,
+                confirm_rx,
+                &peer_id,
+                "dialer",
+                &label,
+            )
+            .await;
+            let _ = outcome_tx.send(result);
+            return;
+        }
+    }
+
+    /// Re-install the open offer after a forged or broken inbound connection
+    /// consumed its one-shot slot, so a NodeId holder cannot grief a legitimate
+    /// dialer by burning the offer with a wrong nonce (transport spec 4.4).
+    ///
+    /// Returns a fresh delivery receiver when the slot still holds this session's
+    /// generation and the window is open, or `None` when the window has expired or
+    /// a newer session took the slot (in which case the caller stops).
+    async fn rearm_offer(
+        &self,
+        gen: u64,
+        nonce: [u8; NONCE_LEN],
+        expires_at: i64,
+    ) -> Option<oneshot::Receiver<PairConn>> {
+        if unix_now() > expires_at {
+            self.clear_pairing_if(gen).await;
+            return None;
+        }
+        let mut guard = self.pairing.lock().await;
+        // Only re-arm if the slot still holds our placeholder generation. The
+        // expiry timer or a cancel may have cleared it, or a newer session (higher
+        // generation) may already have taken it.
+        if guard.as_ref().map(|s| s.gen) != Some(gen) {
+            return None;
+        }
+        let (deliver, deliver_rx) = oneshot::channel();
+        *guard = Some(PairingSlot {
+            gen,
+            state: Pairing::Offered {
+                nonce,
+                expires_at,
+                deliver,
+            },
+        });
+        Some(deliver_rx)
+    }
+
+    /// Accept a pairing ticket: dial the offerer on the pairing ALPN, exchange the
+    /// nonce, derive the SAS, and return it for the human to compare (transport
+    /// spec 4.2). The dialer side of pairing.
+    pub async fn pair_accept(
+        self: &Arc<Self>,
+        ticket_str: &str,
+        label: String,
+    ) -> Result<Value, ControlError> {
+        if self.role != Role::Dial {
+            return Err(ControlError::new(
+                Code::UnknownMethod,
+                "pair.accept is dialer-only",
+            ));
+        }
+        let ticket = Ticket::decode(ticket_str)
+            .map_err(|e| ControlError::new(Code::BadParams, format!("ticket: {e}")))?;
+        if unix_now() > ticket.expires_at {
+            return Err(ControlError::new(
+                Code::PairingExpired,
+                "the pairing ticket has expired",
+            ));
+        }
+
+        let peer = parse_node_id_hex(&ticket.node_id)
+            .map_err(|e| ControlError::new(Code::BadParams, e.to_string()))?;
+        let nonce = HEXLOWER
+            .decode(ticket.nonce.as_bytes())
+            .ok()
+            .and_then(|b| <[u8; NONCE_LEN]>::try_from(b).ok())
+            .ok_or_else(|| ControlError::new(Code::BadParams, "ticket nonce is malformed"))?;
+
+        // Reserve the slot before dialing so a concurrent `pair.accept` fails with
+        // `already_pairing` rather than racing to overwrite this session's channels.
+        let gen = self.next_pairing_gen.fetch_add(1, Ordering::SeqCst);
+        {
+            let mut guard = self.pairing.lock().await;
+            if guard.is_some() {
+                return Err(ControlError::new(
+                    Code::AlreadyPairing,
+                    "a pairing session is already active",
+                ));
+            }
+            *guard = Some(PairingSlot {
+                gen,
+                state: Pairing::Dialing,
+            });
+        }
+        // Bound the reservation (and any later confirm) by the ticket's remaining
+        // life, so a failed dial or an abandoned confirm cannot wedge the slot.
+        let remaining = (ticket.expires_at - unix_now()).max(0) as u64;
+        self.spawn_pairing_expiry(gen, Duration::from_secs(remaining));
+
+        // From here any early return must free the reservation.
+        let outcome = self
+            .dial_and_confirm(gen, peer, nonce, &ticket, label)
+            .await;
+        if outcome.is_err() {
+            self.clear_pairing_if(gen).await;
+        }
+        outcome
+    }
+
+    /// Drive `pair.accept` past the reservation: dial the offerer, exchange the
+    /// nonce, derive the SAS, and hand off to the confirm driver.
+    async fn dial_and_confirm(
+        self: &Arc<Self>,
+        gen: u64,
+        peer: iroh::PublicKey,
+        nonce: [u8; NONCE_LEN],
+        ticket: &Ticket,
+        label: String,
+    ) -> Result<Value, ControlError> {
+        let mut addr = EndpointAddr::new(peer);
+        for direct in &ticket.direct_addresses {
+            if let Ok(sock) = direct.parse::<SocketAddr>() {
+                addr = addr.with_ip_addr(sock);
+            }
+        }
+        if let Some(url) = ticket.relay_url.as_deref() {
+            if let Ok(parsed) = url.parse::<RelayUrl>() {
+                addr = addr.with_relay_url(parsed);
+            }
+        }
+
+        let timeout = Duration::from_millis(self.config.connect.dial_timeout_ms);
+        let conn = match tokio::time::timeout(timeout, self.endpoint.connect(addr, PAIR_ALPN)).await
+        {
+            Err(_) => {
+                return Err(ControlError::new(
+                    Code::DialTimeout,
+                    "pairing dial timed out",
+                ))
+            }
+            Ok(Err(e)) => return Err(ControlError::new(Code::DialFailed, e.to_string())),
+            Ok(Ok(conn)) => conn,
+        };
+
+        let (mut send, mut recv) = conn
+            .open_bi()
+            .await
+            .map_err(|e| ControlError::new(Code::DialFailed, e.to_string()))?;
+
+        // Present the nonce, then read the offerer's gate byte. A `NO` or a closed
+        // stream means the offer was absent, expired, or already consumed.
+        send.write_all(&nonce)
+            .await
+            .map_err(|e| ControlError::new(Code::DialFailed, e.to_string()))?;
+        let mut gate_byte = [0u8; 1];
+        // Bound the gate read by the ticket's remaining life so an unresponsive
+        // offerer cannot hang the dialer's `pair.accept` indefinitely.
+        let gate_read = tokio::time::timeout(
+            pair_stream_deadline(ticket.expires_at),
+            recv.read_exact(&mut gate_byte),
+        )
+        .await;
+        if !matches!(gate_read, Ok(Ok(_))) || gate_byte[0] != gate::OK {
+            return Err(ControlError::new(
+                Code::PairingExpired,
+                "the offer is no longer open",
+            ));
+        }
+
+        let digits = self.derive_sas(&conn)?;
+        let peer_id = node_id_hex(&conn.remote_id());
+
+        let (confirm, confirm_rx) = oneshot::channel();
+        let (outcome_tx, outcome) = oneshot::channel();
+        {
+            let mut guard = self.pairing.lock().await;
+            // Advance our own reservation to Confirming; if the expiry timer or a
+            // cancel cleared it, abort rather than resurrect a dead session.
+            if guard.as_ref().map(|s| s.gen) != Some(gen) {
+                conn.close(VarInt::from_u32(0), b"pairing expired");
+                return Err(ControlError::new(
+                    Code::PairingExpired,
+                    "the pairing window closed before confirmation",
+                ));
+            }
+            *guard = Some(PairingSlot {
+                gen,
+                state: Pairing::Confirming { confirm, outcome },
+            });
+        }
+        self.emit_event(
+            "pairing.sas",
+            json!({"digits": digits, "peer_node_id": peer_id}),
+        );
+
+        // The peer being paired is a listener (transport spec 5.1 `role`).
+        let trust = Arc::clone(&self.trust);
+        let peer_for_task = peer_id.clone();
+        tokio::spawn(async move {
+            let result = run_confirm(
+                &trust,
+                conn,
+                send,
+                recv,
+                confirm_rx,
+                &peer_for_task,
+                "listener",
+                &label,
+            )
+            .await;
+            let _ = outcome_tx.send(result);
+        });
+
+        Ok(json!({"sas": digits, "peer_node_id": peer_id}))
+    }
+
+    /// Commit or reject the active pairing after the human compared the SAS.
+    pub async fn pair_confirm(&self, matched: bool) -> Result<Value, ControlError> {
+        let (confirm, outcome) = self.take_confirming().await?;
+        let _ = confirm.send(matched);
+        match outcome.await {
+            Ok(PairOutcome::Trusted(node_id)) => Ok(json!({"trusted_node_id": node_id})),
+            _ => Err(ControlError::new(
+                Code::PairingMismatch,
+                "the short-auth-string did not match on both sides",
+            )),
+        }
+    }
+
+    /// Abort the active pairing, telling the peer's pending confirm it failed.
+    pub async fn pair_cancel(&self) -> Result<Value, ControlError> {
+        match self.take_confirming().await {
+            Ok((confirm, outcome)) => {
+                let _ = confirm.send(false);
+                let _ = outcome.await;
+                Ok(json!({"cancelled": true}))
+            }
+            // No confirming session: drop any open offer so a fresh one can start.
+            Err(_) => {
+                self.clear_pairing().await;
+                Ok(json!({"cancelled": true}))
+            }
+        }
+    }
+
+    /// Take the active confirming session's channels, clearing the slot.
+    async fn take_confirming(
+        &self,
+    ) -> Result<(oneshot::Sender<bool>, oneshot::Receiver<PairOutcome>), ControlError> {
+        let mut guard = self.pairing.lock().await;
+        match guard.take() {
+            Some(PairingSlot {
+                state: Pairing::Confirming { confirm, outcome },
+                ..
+            }) => Ok((confirm, outcome)),
+            other => {
+                *guard = other;
+                Err(ControlError::new(
+                    Code::BadParams,
+                    "no pairing is awaiting confirmation",
+                ))
+            }
+        }
+    }
+
+    /// Clear the active pairing slot unconditionally.
+    async fn clear_pairing(&self) {
+        *self.pairing.lock().await = None;
+    }
+
+    /// Clear the pairing slot only if it still holds session `gen`, so a driver or
+    /// timer never tears down a newer session that reused the slot.
+    async fn clear_pairing_if(&self, gen: u64) {
+        let mut guard = self.pairing.lock().await;
+        if guard.as_ref().map(|s| s.gen) == Some(gen) {
+            *guard = None;
+        }
+    }
+
+    /// Close the active pairing session on window expiry, freeing the slot unless a
+    /// newer session (higher generation) already took it (transport spec 4.4).
+    fn spawn_pairing_expiry(self: &Arc<Self>, gen: u64, window: Duration) {
+        let me = Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(window).await;
+            me.clear_pairing_if(gen).await;
+        });
+    }
+
+    /// Route an inbound pairing connection to the open offer, or reject it when no
+    /// offer is open or it has already been consumed (transport spec 4.4).
+    async fn handle_pairing_incoming(&self, conn: Connection) -> anyhow::Result<()> {
+        let delivery = {
+            let mut guard = self.pairing.lock().await;
+            match guard.take() {
+                Some(PairingSlot {
+                    gen,
+                    state:
+                        Pairing::Offered {
+                            nonce,
+                            expires_at,
+                            deliver,
+                        },
+                }) if unix_now() <= expires_at => {
+                    // Consume the offer, but keep a placeholder of the same
+                    // generation so the driver's transition to Confirming succeeds
+                    // and a second inbound connection still sees no open offer.
+                    *guard = Some(PairingSlot {
+                        gen,
+                        state: Pairing::Dialing,
+                    });
+                    Some((deliver, nonce))
+                }
+                // Expired offer: leave the slot cleared. No open offer, a dial in
+                // flight, or already confirming: put the state back and reject.
+                Some(PairingSlot {
+                    state: Pairing::Offered { .. },
+                    ..
+                }) => None,
+                other => {
+                    *guard = other;
+                    None
+                }
+            }
+        };
+        match delivery {
+            Some((deliver, expected_nonce)) => {
+                let _ = deliver.send(PairConn {
+                    conn,
+                    expected_nonce,
+                });
+            }
+            None => {
+                conn.close(VarInt::from_u32(CLOSE_NO_OFFER), b"no open pairing offer");
+            }
+        }
+        Ok(())
+    }
+
+    /// Close the endpoint, tearing down all connections.
+    pub async fn shutdown(&self) {
+        self.endpoint.close().await;
+    }
+}
+
+/// Wait for the listener's acceptance ack on a dedicated uni stream, or map a
+/// rejection close to the allowlist verdict it carries.
+async fn wait_for_accept(conn: &Connection) -> Result<(), ControlError> {
+    tokio::select! {
+        accepted = conn.accept_uni() => match accepted {
+            Ok(mut ack) => {
+                let mut byte = [0u8; 1];
+                let _ = ack.read_exact(&mut byte).await;
+                Ok(())
+            }
+            Err(e) => Err(map_conn_error(e)),
+        },
+        reason = conn.closed() => Err(map_conn_error(reason)),
+    }
+}
+
+/// Whether the connection's currently selected path is direct (an IP path)
+/// rather than relayed.
+///
+/// Derived from the live iroh path selection, not the static relay config, so a
+/// genuinely hole-punched connection reports `direct = true` even when a relay is
+/// configured (transport spec 2.6, 6.3). Defaults to `false` (the conservative,
+/// higher-exposure reading) when no path is selected yet.
+fn conn_is_direct(conn: &Connection) -> bool {
+    conn.paths()
+        .iter()
+        .find(|p| p.is_selected())
+        .map(|p| p.remote_addr().is_ip())
+        .unwrap_or(false)
+}
+
+/// Map a QUIC connection-close error to the control error it should surface,
+/// distinguishing a revoked peer from an unknown one by close code.
+fn map_conn_error(e: ConnectionError) -> ControlError {
+    if let ConnectionError::ApplicationClosed(app) = &e {
+        if app.error_code == VarInt::from_u32(CLOSE_PEER_REVOKED) {
+            return ControlError::new(Code::PeerRevoked, "the listener revoked this peer");
+        }
+        if app.error_code == VarInt::from_u32(CLOSE_PEER_NOT_ALLOWED) {
+            return ControlError::new(Code::PeerNotAllowed, "peer is not on the allowlist");
+        }
+    }
+    ControlError::new(Code::DialFailed, e.to_string())
+}
+
+/// Run the symmetric confirm exchange over an established pairing connection.
+///
+/// Each side sends its human's decision, reads the peer's, and commits the peer
+/// to its trust store only if both decisions are `CONFIRM`. Neither side closes
+/// the connection until it has seen the peer finish, so a decision is never
+/// truncated (transport spec 4.2).
+#[allow(clippy::too_many_arguments)]
+async fn run_confirm(
+    trust: &Arc<Mutex<TrustStore>>,
+    conn: Connection,
+    mut send: SendStream,
+    mut recv: RecvStream,
+    confirm_rx: oneshot::Receiver<bool>,
+    peer_id: &str,
+    peer_role: &str,
+    label: &str,
+) -> PairOutcome {
+    // A dropped confirm channel (session cleared) counts as a rejection.
+    let decided = confirm_rx.await.unwrap_or(false);
+    let byte = if decided {
+        signal::CONFIRM
+    } else {
+        signal::REJECT
+    };
+    if send.write_all(&[byte]).await.is_err() {
+        conn.close(VarInt::from_u32(0), b"pairing aborted");
+        return PairOutcome::Mismatch;
+    }
+    let _ = send.finish();
+
+    let mut peer_byte = [0u8; 1];
+    let peer_ok = recv.read_exact(&mut peer_byte).await.is_ok() && peer_byte[0] == signal::CONFIRM;
+    // Wait for the peer to finish its side before closing, so it has had a chance
+    // to read our decision.
+    let _ = tokio::time::timeout(PAIR_DRAIN, recv.read_to_end(16)).await;
+
+    let outcome = if decided && peer_ok {
+        match trust
+            .lock()
+            .await
+            .add(peer_id, label, peer_role, PAIR_METHOD)
+        {
+            Ok(()) => PairOutcome::Trusted(peer_id.to_string()),
+            Err(e) => {
+                warn!(peer = %peer_id, error = %e, "trust store write failed during pairing");
+                PairOutcome::Mismatch
+            }
+        }
+    } else {
+        PairOutcome::Mismatch
+    };
+    conn.close(VarInt::from_u32(0), b"pairing complete");
+    outcome
+}
+
+/// The per-connection stream deadline for a pairing offer or ticket: the fixed
+/// [`PAIR_STREAM_DEADLINE`] capped at the remaining life, so the wait never
+/// outlives the window it belongs to (transport spec 4.4).
+fn pair_stream_deadline(expires_at: i64) -> Duration {
+    let remaining = Duration::from_secs((expires_at - unix_now()).max(0) as u64);
+    PAIR_STREAM_DEADLINE.min(remaining)
+}
+
+/// Current time in whole Unix seconds.
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trust::TrustStore;
+    use crate::DATA_ALPN;
+
+    /// Build a listener bound to ephemeral loopback, advertising `public_addrs`.
+    async fn listener_with_public_addrs(public_addrs: Vec<SocketAddr>) -> Arc<Sidecar> {
+        let dir = tempfile::tempdir().unwrap();
+        let key = iroh::SecretKey::generate();
+        let trust = Arc::new(Mutex::new(
+            TrustStore::load(&dir.path().join("trust.json")).unwrap(),
+        ));
+        let config = Config::parse("[relay]\nmode = \"disabled\"\n").unwrap();
+        let backend: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        Sidecar::build(
+            Role::Listen,
+            key,
+            config,
+            trust,
+            backend,
+            Some(bind),
+            DATA_ALPN.to_vec(),
+            public_addrs,
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn node_info_advertises_configured_public_addr() {
+        let public: SocketAddr = "203.0.113.7:4433".parse().unwrap();
+        let sidecar = listener_with_public_addrs(vec![public]).await;
+        let advertised = sidecar.node_info().node_addr.direct_addresses;
+        assert!(
+            advertised.contains(&public.to_string()),
+            "configured public address must be advertised, got {advertised:?}"
+        );
+        sidecar.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn pairing_ticket_carries_configured_public_addr() {
+        // Criterion 1 also requires the configured address in the pairing ticket,
+        // not only `node.info`. Both derive from `node_addr()`, so this pins it.
+        let public: SocketAddr = "203.0.113.9:4433".parse().unwrap();
+        let sidecar = listener_with_public_addrs(vec![public]).await;
+        let offer = sidecar
+            .pair_offer("phone".to_string(), Some(120))
+            .await
+            .unwrap();
+        let ticket_str = offer["ticket"].as_str().unwrap();
+        let ticket = crate::pair::Ticket::decode(ticket_str).unwrap();
+        assert!(
+            ticket.direct_addresses.contains(&public.to_string()),
+            "pairing ticket must carry the configured public address, got {:?}",
+            ticket.direct_addresses
+        );
+        sidecar.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn empty_public_addrs_advertises_only_local() {
+        // With no configured public addresses, node.info advertises exactly the
+        // discovered local (bound) addresses and nothing extra.
+        let sidecar = listener_with_public_addrs(Vec::new()).await;
+        let advertised = sidecar.node_info().node_addr.direct_addresses;
+        let bound: Vec<String> = sidecar
+            .endpoint
+            .bound_sockets()
+            .into_iter()
+            .map(|a| a.to_string())
+            .collect();
+        assert_eq!(advertised, bound);
+        sidecar.shutdown().await;
+    }
+}

@@ -42,6 +42,10 @@ node_modules/
 npm-debug.log*
 .pnpm-store/
 
+# --- Rust (sidecar) ---
+target/
+**/target/
+
 # --- Kotlin / Gradle / Android ---
 .gradle/
 **/build/

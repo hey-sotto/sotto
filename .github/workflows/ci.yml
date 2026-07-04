@@ -7,7 +7,7 @@ name: CI
 
 on:
   push:
-    branches: [main, "milestone/**"]
+    branches: [main]
   pull_request:
     branches: [main, "milestone/**"]
 
@@ -67,3 +67,120 @@ jobs:
         env:
           SOTTO_TEST_PG_URL: postgresql+psycopg://sotto:sotto@localhost:5432/sotto
         run: uv run pytest -q
+
+  sidecar:
+    name: Sidecar (Rust)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sidecar
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sidecar
+
+      - name: Format check (rustfmt)
+        run: cargo fmt --check
+
+      - name: Lint (clippy)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Tests (cargo test)
+        run: cargo test
+
+  integration:
+    name: Data-plane integration (Rust + Python)
+    runs-on: ubuntu-latest
+    # The Phase 0 data-plane slice (issue #12) drives the real sotto-sidecar
+    # binary bridging a live orchestrator on loopback, so this job needs both
+    # toolchains. The default orchestrator job collects these tests but their
+    # fixture skips at runtime when no binary is built; here we build it and set
+    # SOTTO_SIDECAR_BIN so the marked tests run for real.
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.13
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sidecar
+
+      - name: Build the sidecar binary
+        working-directory: sidecar
+        run: cargo build --bin sotto-sidecar
+
+      - name: Install orchestrator dependencies
+        working-directory: server/orchestrator
+        run: uv sync --all-extras --dev
+
+      - name: Data-plane integration tests
+        working-directory: server/orchestrator
+        env:
+          SOTTO_SIDECAR_BIN: ${{ github.workspace }}/sidecar/target/debug/sotto-sidecar
+        run: uv run pytest -m integration
+
+  relay:
+    name: Relay (iroh-relay container)
+    runs-on: ubuntu-latest
+    # Brings up only the self-hostable relay from the Linux/NVIDIA compose stack
+    # and asserts its HTTP probe answers 200 (issue #15). The relay runs in --dev
+    # mode (plain HTTP on 3340) so this needs no TLS and no GPU. POSTGRES_PASSWORD
+    # is set only to satisfy the compose file's interpolation for the other,
+    # unstarted services; the relay itself does not use it.
+    env:
+      POSTGRES_PASSWORD: ci-not-used
+      COMPOSE_FILE: deploy/compose.linux-nvidia.yml
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start the relay
+        run: docker compose -f "$COMPOSE_FILE" up -d relay
+
+      - name: Probe the relay health endpoint
+        run: |
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:3340/healthz || true)
+            if [ "$code" = "200" ]; then
+              echo "relay healthy after ${i} attempt(s)"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "relay did not return HTTP 200 within the timeout"
+          docker compose -f "$COMPOSE_FILE" logs relay
+          exit 1
+
+      - name: Tear down
+        if: always()
+        run: docker compose -f "$COMPOSE_FILE" down -v
+
+  docs:
+    name: Docs (prose lint)
+    runs-on: ubuntu-latest
+    # Text-only gate over docs/: asserts the networking guidance exists with its
+    # required headings and phrasing, uses no em dashes, does not reintroduce a
+    # mandatory-VPN or Tailscale dependency outside its fenced historical note,
+    # and stays linked from the published design page (issue #17).
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Doc-lint (networking guidance)
+        run: scripts/lint-docs.sh

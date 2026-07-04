@@ -90,7 +90,35 @@ services:
               capabilities: [gpu]
     restart: unless-stopped
 
+  relay:
+    # Self-hostable iroh relay. It is a rendezvous and ciphertext-forwarding
+    # server only: it never holds a node secret key and cannot decrypt or
+    # impersonate (transport.md sections 6.1, 6.3). It preserves the
+    # no-public-endpoint invariant because the Mac dials out to it and holds the
+    # connection open; the relay never reaches back in. Point the sidecar at it
+    # with SOTTO_IROH_RELAY_URL and [relay] mode = "custom" plus url
+    # (config-and-secrets.md section 4.6). Leaving SOTTO_IROH_RELAY_URL empty
+    # instead uses the free n0 community relays. No GPU: it forwards packets.
+    #
+    # Pinned to iroh 1.0.x, matching the sidecar's iroh pin and transport.md
+    # section 10. --dev serves plain HTTP on 3340 with no TLS, so the stack is
+    # reachable out of the box and CI can probe GET /healthz. For a public
+    # relay, drop --dev, mount a config file at /relay that enables TLS/ACME for
+    # your domain, and publish 443 (and 7842/udp for QUIC address discovery)
+    # instead of 3340.
+    image: n0computer/iroh-relay:v1.0.1
+    command: ["--dev"]
+    ports:
+      - "3340:3340"
+    volumes:
+      # Persisted relay state: the ACME certificate cache and any config file
+      # live here so issued certs survive restarts on a public TLS deployment.
+      - relay-data:/relay
+    restart: unless-stopped
+
 volumes:
   ollama:
   # Durable Postgres data for the container variant.
   pgdata:
+  # Persisted iroh relay state (ACME cert cache, config).
+  relay-data:

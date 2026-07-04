@@ -1,0 +1,46 @@
+"""The orchestrator-side sidecar client.
+
+The orchestrator reaches the iroh transport only through the Rust sidecar's
+local control socket (docs/specs/transport.md). This package is that client:
+:class:`SidecarClient` for the control channel and data tunnels, the typed wire
+models, and the error taxonomy.
+"""
+
+from __future__ import annotations
+
+from orchestrator.sidecar.client import DataTunnel, SidecarClient
+from orchestrator.sidecar.errors import (
+    SidecarError,
+    SidecarProtocolError,
+    SidecarRPCError,
+    SidecarTimeoutError,
+    SidecarUnavailableError,
+)
+from orchestrator.sidecar.models import (
+    HelloResult,
+    NodeAddr,
+    NodeInfo,
+    RevokeResult,
+    SidecarEvent,
+    Status,
+    TrustPeer,
+    TunnelInfo,
+)
+
+__all__ = [
+    "DataTunnel",
+    "HelloResult",
+    "NodeAddr",
+    "NodeInfo",
+    "RevokeResult",
+    "SidecarClient",
+    "SidecarError",
+    "SidecarEvent",
+    "SidecarProtocolError",
+    "SidecarRPCError",
+    "SidecarTimeoutError",
+    "SidecarUnavailableError",
+    "Status",
+    "TrustPeer",
+    "TunnelInfo",
+]

@@ -24,6 +24,9 @@ dev = [
     "ruff>=0.7",
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
+    # The deploy-consistency tests parse deploy/compose.linux-nvidia.yml to assert
+    # the relay service shape (image pin, port, volume); PyYAML is that parser.
+    "pyyaml>=6.0",
     # The contract and migration tests run against an ephemeral Postgres in CI;
     # pull the driver in through the runtime extra so it has a single source.
     "sotto-orchestrator[postgres]",
@@ -84,4 +87,5 @@ asyncio_mode = "auto"
 markers = [
     "gpu: live backend tests that need a real model or GPU; deselected by default",
     "postgres: schema/migration checks needing an ephemeral Postgres (set SOTTO_TEST_PG_URL; skipped locally)",
+    "integration: cross-component tests that drive the real sotto-sidecar binary; skip when it is not built",
 ]

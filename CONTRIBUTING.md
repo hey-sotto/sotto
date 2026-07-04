@@ -11,6 +11,7 @@ development environment, the expected code style, and the pull request workflow.
 | Path | Component | Toolchain |
 | --- | --- | --- |
 | `server/orchestrator/` | FastAPI brain, OpenAI-compatible API, chat/project store | Python 3.13+, uv, ruff, pytest |
+| `sidecar/` | iroh transport daemon and local socket protocol | Rust, cargo, rustfmt, clippy |
 | `server/tts/`, `server/stt/` | Kokoro TTS and whisper.cpp STT services | Docker, upstream projects |
 | `app/` | Android client | Kotlin, Gradle, ktlint, detekt |
 | `mac-app/` | macOS menu-bar supervisor | Swift, Xcode, swiftformat, swiftlint |
@@ -58,6 +59,9 @@ These are the same commands CI runs. Run the one matching what you changed.
 # server/orchestrator
 uv run ruff format --check . && uv run ruff check . && uv run pytest
 
+# sidecar  (Rust)
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+
 # app  (once the Gradle project exists)
 ./gradlew ktlintCheck detekt test
 
@@ -66,6 +70,16 @@ swiftformat --lint . && swiftlint && swift test
 ```
 
 The orchestrator `pytest` gate deselects live-backend tests by default (`-m 'not gpu'`), so it needs no model or GPU. The `gpu`-marked suite (`uv run pytest -m gpu`) needs a real Ollama with the fast tier pulled and runs on the self-hosted Mac runner via the `CI (GPU, self-hosted)` workflow; it is a supplementary signal, not the required cloud gate.
+
+The `integration`-marked suite drives the real `sotto-sidecar` binary bridging a live orchestrator on loopback (the Phase 0 data-plane slice). The default `pytest` run still collects these tests, but their fixture skips at runtime when no binary is built, so the gate stays green without Rust. To run them, build the sidecar first and point the tests at it:
+
+```bash
+(cd sidecar && cargo build --bin sotto-sidecar)
+cd server/orchestrator
+SOTTO_SIDECAR_BIN=$(git rev-parse --show-toplevel)/sidecar/target/debug/sotto-sidecar uv run pytest -m integration
+```
+
+CI runs it in the dedicated `Data-plane integration` job, which installs both toolchains.
 
 ### Commit hooks
 

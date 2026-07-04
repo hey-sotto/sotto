@@ -271,17 +271,38 @@ The sidecar exposes a small line-delimited JSON control protocol on the socket, 
 ```json
 {"type": "dial", "node_id": "b3c1...32-byte-hex...9f", "relay_url": "https://relay.sotto.example"}
 {"type": "dial_result", "ok": true, "path": "direct"}
-{"type": "dial_result", "ok": false, "error": "peer_not_allowlisted"}
+{"type": "dial_result", "ok": false, "error": "peer_not_allowed"}
 {"type": "status", "endpoint_id": "a1f0...hex...", "home_relay": "https://relay.sotto.example", "peers": [{"node_id": "b3c1...", "path": "relay"}]}
 {"type": "allow_add", "node_id": "b3c1...hex..."}
 {"type": "allow_remove", "node_id": "b3c1...hex..."}
 ```
 
-`path` is `"direct"` once hole-punching succeeds and `"relay"` while falling back. `test:ci` covers message round-trips, the allowlist add/remove effects, and that a `dial` to a non-allowlisted peer yields `ok: false, error: "peer_not_allowlisted"`. Real hole-punching and real relay fallback are `test:manual` (they need two machines and a real NAT).
+`path` is `"direct"` once hole-punching succeeds and `"relay"` while falling back. `test:ci` covers message round-trips, the allowlist add/remove effects, and that a `dial` to a non-allowlisted peer yields `ok: false, error: "peer_not_allowed"`. Real hole-punching and real relay fallback are `test:manual` (they need two machines and a real NAT).
 
 ## 8. Golden-path E2E tests per phase
 
 Each phase from the design's build order has exactly one golden path: the thin end-to-end slice that proves the phase is real. Lower-tier slices of each golden path are `test:ci`; the full real-world slice is `test:hardware` and/or `test:manual` and is part of milestone acceptance, never an autonomous close.
+
+### Phase 0: transport link: two sidecars, dial by public key, round-trip through the client
+
+The phase-0 golden path proves the private link carries a message: two sidecar instances connect by public key over the NodeId allowlist, an unallowlisted peer is turned away, and the orchestrator-side client drives a real request over the tunnel. It has two `test:ci` realizations, one per implementation side, plus the irreducibly real slice at milestone acceptance.
+
+`test:ci` (closeable by a runner), two complementary slices with the relay disabled and no external network:
+
+1. Sidecar side (`sidecar/tests/loopback.rs`, the Sidecar CI job): two real sidecar processes with real iroh endpoints on one host. The dialer opens a tunnel to the listener by NodeId and a message round-trips through the listener to a loopback backend and back; a third, unpaired sidecar is rejected by the listener's allowlist with `peer_not_allowed` and no `tunnel.accepted` is announced. This is transport spec section 9.1 steps 1, 3, and 4.
+2. Orchestrator-client side (`server/orchestrator/tests/test_golden_path_transport.py`, the Orchestrator CI job): the same shape driven through the real `SidecarClient` and its `DataTunnel` against an in-process iroh stand-in (per section 7). Two fake sidecar instances each expose a control socket; the client learns the listener's address from `node.info`, opens a tunnel by NodeId, issues `GET /health`, and asserts the `{"status":"ok",...}` reply round-trips byte-for-byte. An unallowlisted dialer's `tunnel.open` raises `SidecarRPCError(code="peer_not_allowed")`, nothing is bridged, and the listener emits no `tunnel.accepted`. This proves the transport works end to end from the orchestrator's point of view without a Rust toolchain in the Python gate.
+
+Transcript of the client-side slice:
+
+```
+node.info(listener)                -> node_addr with a loopback direct address
+open_tunnel(listener_node_id)      -> DataTunnel (direct)
+tunnel.send("GET /health ...")     -> "HTTP/1.1 200 OK ... {"status":"ok",...}" (byte-for-byte)
+# a peer not on the allowlist:
+open_tunnel(listener_node_id)      -> raises SidecarRPCError(code="peer_not_allowed")
+```
+
+`test:hardware` + `test:manual` (milestone acceptance): the same dial from a real phone to a real Mac over iroh from a cellular network, including direct hole-punching and relay fallback, tracked in issue #14 (transport spec section 9.1 steps 6 and 7). Real NAT traversal needs two machines and a real network, so it is never an autonomous close.
 
 ### Phase 1: server text loop: create project, streamed completion, persist across restart
 
@@ -329,7 +350,7 @@ Audio-format note for cross-agent compatibility: captured audio is shipped compr
 
 ### Phases 0, 4, 5 (reference)
 
-Not the focus of this contract, but for completeness: phase 0 (the iroh link from real cellular with relay fallback) is `test:manual` over the section 7 sidecar; phase 4 (assistant role, tool registry, permission screen) mixes `test:ci` for the registry/permission logic with `test:manual` for the gesture invocation and per-use confirmation feel; phase 5 (packaging as the `.dmg` and the compose files) is `test:hardware` for the real install on each deploy path.
+Not the focus of this contract, but for completeness: phase 0 has its own golden-path section above (the `test:ci` two-sidecar link is closeable by a runner; the iroh link from real cellular with relay fallback stays `test:manual` over the section 7 sidecar and is tracked in issue #14); phase 4 (assistant role, tool registry, permission screen) mixes `test:ci` for the registry/permission logic with `test:manual` for the gesture invocation and per-use confirmation feel; phase 5 (packaging as the `.dmg` and the compose files) is `test:hardware` for the real install on each deploy path.
 
 ## 9. Phase 6 harnesses: scope-leakage and recall quality
 

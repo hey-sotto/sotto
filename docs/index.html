@@ -395,12 +395,12 @@
     </div>
 
     <h3>No coordinator, no shared secret</h3>
-    <p>iroh needs no always-on service brokering your keys. Peers authenticate each other directly by public key, and the only optional infrastructure is a relay — used when two peers cannot punch a direct path — which forwards ciphertext and can be a free community relay or one you self-host. For a self-hosted setup that means no third party sits astride your identity the way a hosted control plane would: you hold the keys, and the Mac still exposes no public endpoint. Anonymizing your general internet traffic, if you want it, is a separate and independent choice rather than part of the link.</p>
+    <p>iroh needs no always-on service brokering your keys. Peers authenticate each other directly by public key, and the only optional infrastructure is a relay — used when two peers cannot punch a direct path — which forwards ciphertext and can be a free community relay or one you self-host. For a self-hosted setup that means no third party sits astride your identity the way a hosted control plane would: you hold the keys, and by default the Mac still exposes no public endpoint (a directly-reachable posture is available as an opt-in for a relay-free direct link). Anonymizing your general internet traffic, if you want it, is a separate and independent choice rather than part of the link.</p>
 
     <ul class="clean">
       <li><b>App-level, not a VPN.</b> iroh runs inside the app over QUIC, so it consumes no system VPN slot and needs no TUN device or elevated networking.</li>
-      <li><b>No public attack surface.</b> The Mac is dialed by key and answers only authenticated iroh peers; there is no internet-facing port to find or forward.</li>
-      <li><b>Bring any VPN, or none.</b> SOTTO is indifferent to your commercial VPN; exclude the app via split tunneling for the direct path, or let it ride the relay through the VPN.</li>
+      <li><b>No public attack surface by default.</b> The Mac is dialed by key and answers only authenticated iroh peers, with no internet-facing port to find or forward. Users who want a relay-free direct link can opt into a directly-reachable posture instead: a single, allowlist-gated iroh port (WireGuard-class exposure), detailed in the transport spec.</li>
+      <li><b>Bring any VPN, or none.</b> SOTTO is indifferent to your commercial VPN; exclude the app via split tunneling for the direct path, or let it ride the relay through the VPN. See the <a href="networking.md">networking guide</a> for the per-app split-tunnel steps.</li>
       <li><b>Degrades, doesn't die.</b> Off-network, or with the Mac asleep, the phone answers from the on-device Gemma 4 E4B model until the link is back.</li>
     </ul>
   </div>
@@ -983,11 +983,11 @@ sotto/
     <p class="seclabel">16 · Security &amp; privacy posture</p>
     <h2>Keeping the threat surface small</h2>
     <ul class="clean">
-      <li><b>Transport is the only exposure, and it is encrypted.</b> iroh links phone and Mac with end-to-end-encrypted QUIC, authenticated by public key; any relay used for fallback forwards ciphertext only. The Mac exposes no public endpoint, and anonymizing general traffic is a separate, optional layer.</li>
+      <li><b>Transport is the only exposure, and it is encrypted.</b> iroh links phone and Mac with end-to-end-encrypted QUIC, authenticated by public key; any relay used for fallback forwards ciphertext only. By default the Mac exposes no public endpoint (a directly-reachable, allowlist-gated posture is an opt-in), and anonymizing general traffic is a separate, optional layer.</li>
       <li><b>Compartmentalize on the phone.</b> The app runs with tight Storage and Contact Scopes, granting only what a chosen tool needs.</li>
       <li><b>No root, verified boot stays locked.</b> Shizuku grants elevated access without breaking the GrapheneOS security model.</li>
       <li><b>Capability is opt-in.</b> Every tool is off by default and maps to a real permission; high-risk tools require per-use confirmation.</li>
-      <li><b>No public endpoint.</b> The Mac's services bind to the tunnel interface only, never the open internet.</li>
+      <li><b>No public endpoint by default.</b> The Mac's services bind to the tunnel interface only, never the open internet. A directly-reachable posture (one allowlist-gated iroh port) is an explicit opt-in for a relay-free direct link.</li>
       <li><b>Audio is ephemeral.</b> Transcribe, act, discard. Only the rolling text context is kept.</li>
     </ul>
   </div>

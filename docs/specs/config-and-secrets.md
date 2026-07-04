@@ -85,20 +85,31 @@ SOTTO_ORCH_HOST=127.0.0.1
 SOTTO_ORCH_PORT=8000
 
 # --- iroh sidecar ----------------------------------------------------------
+# The sidecar reads these env vars; an explicit CLI flag overrides the env var.
 # Local IPC socket the orchestrator, mac-app, and (its own copy) the app use
 # to talk to the Rust sidecar. One Rust impl, one socket protocol.
 SOTTO_SIDECAR_SOCKET=./run/iroh.sock
+# Directory holding sidecar state. The key and trust files below default to
+# node.key and trust.json within it unless their explicit paths are set.
+SOTTO_SIDECAR_STATE_DIR=./run/sidecar
 # The sidecar's iroh identity secret key file. SECRET. 0600. Never committed.
+# Defaults to <SOTTO_SIDECAR_STATE_DIR>/node.key; set to relocate it.
 SOTTO_IROH_SECRET_KEY_FILE=./secrets/iroh_secret.key
-# Peer public-key allowlist (the trust store). Plain text, one key per line.
-SOTTO_TRUST_STORE=./config/trust_store.txt
+# Peer public-key allowlist (the trust store), a JSON file the sidecar manages.
+# Defaults to <SOTTO_SIDECAR_STATE_DIR>/trust.json; set to relocate it.
+SOTTO_TRUST_STORE=./config/trust.json
 # ALPN string that both peers must match to connect. Bump on protocol breaks.
-SOTTO_IROH_ALPN=sotto/1
+SOTTO_IROH_ALPN=sotto/data/1
 # UDP port the sidecar binds for QUIC. 0 = ephemeral (recommended).
 SOTTO_IROH_BIND_PORT=0
 # Relay fallback used only when a direct path cannot be punched. Empty = use
 # the default n0 community relays. Set to your self-hosted relay to own it.
 SOTTO_IROH_RELAY_URL=
+# Directly-reachable posture (opt-in): extra publicly reachable addresses the
+# Mac advertises so a dialer can reach it directly with no relay (host:port,
+# comma-separated). Empty keeps the default outbound-only, no-public-endpoint
+# posture. See transport.md section 6.4 before enabling, and harden the port.
+SOTTO_IROH_PUBLIC_ADDRS=
 
 # --- Logging ---------------------------------------------------------------
 # One of: trace, debug, info, warn, error. Applies to orchestrator + sidecar.
@@ -150,7 +161,7 @@ The orchestrator must treat an unset or unpullable tag as a startup error with a
 | --- | --- | --- | --- |
 | `SOTTO_ORCH_HOST` | orchestrator | orchestrator | Interface the FastAPI app binds. Native default `127.0.0.1`: there is no public surface, the iroh sidecar is the only remote path in. Containers set `0.0.0.0` so the published port reaches the service. Never bind a Mac native run to `0.0.0.0` in the default posture. |
 | `SOTTO_ORCH_PORT` | orchestrator | orchestrator | Port the FastAPI app binds. Default `8000`, matching the `8000:8000` mapping in both compose files. |
-| `SOTTO_IROH_BIND_PORT` | sidecar | sidecar | UDP port the sidecar binds for QUIC. `0` means ephemeral, which is correct for the default direct-or-relay posture. Set a fixed port only if you are manually forwarding it. |
+| `SOTTO_IROH_BIND_PORT` | sidecar | sidecar | UDP port the sidecar binds for QUIC. `0` means ephemeral, which is correct for the default direct-or-relay posture. Set a fixed port only if you are forwarding it for the directly-reachable posture (transport.md 6.4), so the forwarded port stays stable. |
 
 `SOTTO_STT_HOST` and `SOTTO_TTS_HOST` double as the bind contract for those services in the compose files (the published ports must match the URLs the orchestrator dials).
 
@@ -159,10 +170,12 @@ The orchestrator must treat an unset or unpullable tag as a startup error with a
 | Variable | Owner | Consumers | Contract |
 | --- | --- | --- | --- |
 | `SOTTO_SIDECAR_SOCKET` | sidecar | sidecar, orchestrator, mac-app | Path to the local IPC socket the sidecar listens on. On macOS and Linux this is a Unix domain socket. All local clients (orchestrator, mac-app, and on the phone the app's own sidecar copy) connect here. See Section 7. |
-| `SOTTO_IROH_SECRET_KEY_FILE` | sidecar | sidecar | Path to the file holding the sidecar's iroh identity secret key (Ed25519). SECRET. Created on first run if absent, written `0600`. The public key derived from it is this peer's address. Never committed, never logged. See Section 5. |
-| `SOTTO_TRUST_STORE` | sidecar | sidecar | Path to the peer public-key allowlist. App-layer auth is peer identity: the sidecar accepts an inbound connection only if the dialing peer's public key is in this file. See Section 6. |
-| `SOTTO_IROH_ALPN` | sidecar | sidecar | ALPN protocol string both peers must present to establish a connection. Default `sotto/1`. Increment the version suffix on any breaking change to the sidecar socket or stream framing so mismatched builds fail to connect rather than misbehave. |
+| `SOTTO_SIDECAR_STATE_DIR` | sidecar | sidecar | Directory holding sidecar state. The secret key and trust store default to `node.key` and `trust.json` within it unless their own paths are set. |
+| `SOTTO_IROH_SECRET_KEY_FILE` | sidecar | sidecar | Path to the file holding the sidecar's iroh identity secret key (Ed25519). SECRET. Defaults to `<SOTTO_SIDECAR_STATE_DIR>/node.key`. Created on first run if absent, written `0600`; the sidecar refuses to start if an existing key file is not owner-only. The public key derived from it is this peer's address. Never committed, never logged. See Section 5. |
+| `SOTTO_TRUST_STORE` | sidecar | sidecar | Path to the peer public-key allowlist, a JSON file the sidecar manages. Defaults to `<SOTTO_SIDECAR_STATE_DIR>/trust.json`. App-layer auth is peer identity: the sidecar accepts an inbound connection only if the dialing peer's public key is present and not revoked. See Section 6. |
+| `SOTTO_IROH_ALPN` | sidecar | sidecar | ALPN protocol string both peers must present to establish a connection. Default `sotto/data/1`. Increment the version suffix on any breaking change to the data-plane stream framing so mismatched builds fail to connect rather than misbehave. |
 | `SOTTO_IROH_RELAY_URL` | sidecar | sidecar | URL of the relay used only when two peers cannot punch a direct path. Empty means use the default n0 community relays. Set to your self-hosted `iroh-relay` (public IP, DNS name, ACME TLS) to keep all fallback traffic on infrastructure you own. Relays forward ciphertext only. |
+| `SOTTO_IROH_PUBLIC_ADDRS` | sidecar | sidecar | Optional. Comma-separated `host:port` addresses at which the Mac is publicly reachable (dynamic DNS plus a forwarded UDP port, or a public IP). The sidecar advertises them in `node.info` and the pairing ticket so a dialer connects directly with no relay. Empty keeps the default outbound-only, no-public-endpoint posture. Enables the directly-reachable posture (transport.md 6.4); firewall to this one port and harden per that section. |
 
 ### 4.7 Logging
 
@@ -201,30 +214,35 @@ The one permitted token is outbound and optional: `SOTTO_OLLAMA_API_KEY` (Sectio
 
 Authentication is peer identity. The Mac's sidecar accepts an inbound iroh connection only if the remote peer's public key appears in the trust store at `SOTTO_TRUST_STORE`. There is no other gate, and there does not need to be one.
 
-File format (`config/trust_store.txt`):
+File format (`config/trust.json`):
 
-- UTF-8 plain text, one entry per line.
-- An entry is a single iroh peer public key in its canonical text encoding (the same string the iroh endpoint prints as its id).
-- Blank lines and lines beginning with `#` are ignored, so entries can be labeled.
-- The sidecar reads the file at startup and re-reads it on change (or on `SIGHUP`) so a newly paired phone is trusted without a restart.
+- A versioned JSON document the sidecar owns: `{"version": 1, "peers": [...]}`, with peers sorted by `node_id` for stable diffs.
+- Each peer carries its `node_id` (the iroh public key as lowercase hex, the same value the endpoint reports as its id), a human `label`, the `role` and `added_via` method recorded at pairing, an `added_at` timestamp, and a `revoked` flag with optional `revoked_at`. A peer is admitted only if present and not revoked, so revocation is durable state rather than a deletion.
+- Public keys are not secret; this file may be backed up. The sidecar loads it at startup and rewrites it atomically (`0600`) on any trust change (for example a `trust.revoke` over the control socket).
 
-Example `trust_store.txt`:
+Example `trust.json`:
 
-```text
-# SOTTO trust store: iroh public keys allowed to dial this peer.
-# One key per line. Public keys are not secret; this file may be backed up.
-
-# doyled-it's phone (GrapheneOS, paired 2026-06-28)
-ee2a1c0b9f7d4e3a8c6b5d4f3e2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a
-
-# Spare phone
-3f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0
+```json
+{
+  "version": 1,
+  "peers": [
+    {
+      "node_id": "ee2a1c0b9f7d4e3a8c6b5d4f3e2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a",
+      "label": "doyled-it's phone (GrapheneOS)",
+      "role": "dialer",
+      "added_at": 1751155200,
+      "added_via": "pair-sas-v1",
+      "revoked": false,
+      "revoked_at": null
+    }
+  ]
+}
 ```
 
 Pairing flow (informative, so both sides build compatible setup UX):
 
 1. During first-run setup the app displays its own peer public key (and the user can copy or QR it).
-2. The operator adds that key to the Mac's trust store (the mac-app offers a paste or scan field that appends a labeled line).
+2. The operator adds that key to the Mac's trust store (the mac-app offers a paste or scan field that records a labeled peer entry).
 3. The app is told the Mac's peer public key (scanned or pasted from the mac-app), which it pins. From then on the app dials the Mac by that key and the Mac admits the app by its key. Mutual, no shared secret, no coordinator.
 
 The phone keeps the symmetric setting (the pinned Mac key) in DataStore rather than a trust-store file, since a phone trusts exactly one Mac.
@@ -246,7 +264,7 @@ Framing (fixes the shape so the Python, Swift, and Kotlin clients agree):
 Example control exchange. Orchestrator asks the sidecar to dial the Mac peer:
 
 ```json
-{"op":"dial","peer":"ee2a1c0b9f7d4e3a8c6b5d4f3e2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a","alpn":"sotto/1"}
+{"op":"dial","peer":"ee2a1c0b9f7d4e3a8c6b5d4f3e2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a","alpn":"sotto/data/1"}
 ```
 
 Sidecar reply on success (then the socket becomes the raw stream to that peer):
@@ -288,7 +306,7 @@ The Kotlin app is configured at first-run setup and stores its settings in DataS
 | --- | --- | --- |
 | Mac peer public key (pinned) | the public key derived from `SOTTO_IROH_SECRET_KEY_FILE` | The app dials this key. The operator reads it from the mac-app. |
 | App peer public key (shown to operator) | an entry in `SOTTO_TRUST_STORE` | The operator adds it to the Mac's trust store. |
-| ALPN | `SOTTO_IROH_ALPN` | Must match exactly or no connection forms. Default `sotto/1`. |
+| ALPN | `SOTTO_IROH_ALPN` | Must match exactly or no connection forms. Default `sotto/data/1`. |
 | Relay URL | `SOTTO_IROH_RELAY_URL` | App and Mac should agree on the relay (or both use defaults). |
 | Default model tier | `SOTTO_MODEL_FAST` / `SOTTO_MODEL_QUALITY` | The app picks a tier per chat; the server resolves the tier name to a tag. |
 | Voice | `SOTTO_TTS_VOICE` | App may override the server default per request. |

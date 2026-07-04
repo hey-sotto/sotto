@@ -19,21 +19,21 @@ It covers:
 
 - Transport is **iroh** (peer-to-peer QUIC, dial by public key, self-hostable relay fallback). Not Tailscale, not Mullvad, not WireGuard.
 - iroh is owned by **one Rust sidecar daemon** exposing a local socket. The Python orchestrator, the Kotlin app, and the Swift mac-app all talk to that sidecar. There is one Rust implementation, not a per-language FFI binding.
-- App-layer authentication **is the iroh peer identity**: a public-key allowlist on the Mac. No bearer tokens, because there is no public surface to protect with one.
-- The Mac **exposes no public internet endpoint**.
+- App-layer authentication **is the iroh peer identity**: a public-key allowlist on the Mac. No bearer tokens, because the allowlist, not a network boundary, is the gate.
+- The Mac **exposes no public internet endpoint by default**. A directly-reachable posture (a stable public address behind a single, allowlist-gated iroh port) is an explicit opt-in for users who want a relay-free direct link or already run other public home services; see section 6.4. The default stays no public endpoint.
 
 ### Terminology and the iroh naming note
 
 SOTTO speaks of a **NodeId** (the device's public key) and a **NodeAddr** (the public key plus any hints needed to reach it). iroh 0.95+ renamed these API types to `EndpointId` and `EndpointAddr`, with `Endpoint` as the top-level handle. This document keeps the SOTTO-facing names `NodeId` / `NodeAddr` in the wire protocol because they are stable product vocabulary. Implementers map them as:
 
-| SOTTO term | iroh 0.95+ API type |
+| SOTTO term | iroh 1.0+ API type |
 | --- | --- |
 | NodeId | `iroh::EndpointId` (a `PublicKey`, ed25519) |
 | NodeAddr | `iroh::EndpointAddr` |
 | Endpoint handle | `iroh::Endpoint` |
 | Ticket | `iroh_base` node/endpoint ticket (base32) |
 
-Pin the exact iroh version in `Cargo.toml`; do not float. The contract targets iroh **0.95.x**.
+Pin the exact iroh version in `Cargo.toml`; do not float. The contract targets iroh **1.0.x** (the first stable release; it carries the `EndpointId` / `EndpointAddr` rename above). An earlier draft of this spec named the then-unreleased 0.95 line; 1.0 is the shipped version the sidecar pins.
 
 ## 1. Roles and topology
 
@@ -73,6 +73,7 @@ sotto-sidecar dial     --socket <path> --state-dir <dir> [--config <toml>]
 - It owns the node secret key and the trust store (see 3 and 5).
 - It exposes a **control + data local socket** (see 2.2). All language clients use this one socket. There is no FFI.
 - On the Mac it is supervised by the mac-app (or by the container's init in the Linux/Postgres variant). On the phone it is started and stopped with the app lifecycle.
+- It is configured by CLI flags (`--socket`, `--state-dir`, `--key-file`, `--trust-store`, `--alpn`, `--relay-url`, `--bind-port`, `--backend`, `--config`), each of which falls back to its `SOTTO_*` environment variable from config-and-secrets.md section 4; an explicit flag overrides the env var. The supervisor sets the environment, so the env vars are the cross-process contract.
 
 ### 2.2 The local socket: transport and framing
 
@@ -226,16 +227,20 @@ The 32-byte secret key is stored under `--state-dir`:
 - **Linux/container:** `<state-dir>/node.key`, mode `0600`. In the Postgres/container variant the state dir is a mounted volume so the identity is stable across container restarts. Operators who want hardware-backed storage can override with a config hook later; out of scope here.
 - **Android:** the secret key is stored via the Android Keystore (`AndroidKeyStore`) where possible; the sidecar receives a handle, not raw bytes, when running embedded.
 
+The Mac Keychain and Android Keystore bullets are the target hardening for when the native mac-app and Android app own the identity. The daemon as built today implements the file path on every platform: it persists the raw key to `SOTTO_IROH_SECRET_KEY_FILE` (default `<state-dir>/node.key`), creates it `0600` atomically, and refuses to start if an existing key file is not owner-only.
+
 The key file format is the raw 32 bytes (`SecretKey::to_bytes` / `from_bytes`), not PEM, to keep the Rust path trivial and language-agnostic. The identity is stable for the life of the install. Rotating it is a deliberate re-pairing event (see 5.4).
 
 ### 3.3 Advertising the Mac's address
 
-The Mac never publishes a DNS name or opens a port. It advertises reachability two ways, both pull-based and both surfaced through `node.info`:
+By default the Mac never publishes a DNS name or opens a port. It advertises reachability two ways, both pull-based and both surfaced through `node.info`:
 
 1. **At pairing time**, the ticket is shown as a QR code by the mac-app (see 4). This is the normal path and carries the relay URL plus current direct addresses.
 2. **At dial time**, the dialer already holds the Mac's `NodeId` from pairing. It reaches the Mac through iroh discovery: the relay acts as a rendezvous so the dialer can find the Mac's current paths even after the Mac's LAN IP changes. The dialer never needs a fresh ticket after the first pairing; the `NodeId` is durable.
 
 Direct addresses in the ticket are hints, not requirements. If they are stale (the Mac moved networks), the connection still completes via the relay and then upgrades to a direct path through hole punching when possible.
+
+Optionally (the directly-reachable posture, section 6.4), the operator configures one or more stable public addresses via `SOTTO_IROH_PUBLIC_ADDRS`. The sidecar adds them to the `direct_addresses` it advertises in `node.info` and the pairing ticket, so a dialer reaches the Mac straight at that address with no relay rendezvous. This is what makes off-LAN direct connectivity deterministic rather than best-effort.
 
 ## 4. Pairing and trust handshake
 
@@ -347,7 +352,7 @@ Revocation is one-directional and local: revoking on the Mac stops the phone fro
 
 Rotating a node's secret key (deliberate, rare) produces a new `NodeId` and invalidates all existing trust entries that referenced the old one. The flow is: rotate, then run pairing again. There is no automatic key continuity; this is intentional so a stolen device cannot silently re-establish itself.
 
-## 6. Relay policy and the no-public-endpoint invariant
+## 6. Relay policy, connectivity postures, and the no-public-endpoint default
 
 ### 6.1 What the relay is and is not
 
@@ -368,7 +373,7 @@ dial_timeout_ms = 10000
 prefer_direct = true                    # attempt and keep a direct path when available
 ```
 
-- `mode = "disabled"` forces direct-only (LAN or manually reachable). Off-LAN connectivity then depends on a working direct path and is not guaranteed; this is for users who accept that tradeoff.
+- `mode = "disabled"` forces direct-only (LAN, or a manually reachable public address). Off-LAN connectivity then depends on a working direct path: reliable when the Mac has a stable public address (the directly-reachable posture, 6.4), best-effort otherwise.
 
 ### 6.3 How relay reconciles with "the Mac exposes no public endpoint"
 
@@ -379,6 +384,36 @@ The invariant holds because the Mac is always the one that **dials out to** the 
 - Therefore "reachable from anywhere" and "no public endpoint" coexist: reachability is brokered by an outbound relay connection and gated by public-key auth, not by an open inbound port.
 
 The `peer.connected` event's `direct` flag lets the UI show whether the current session is direct or relayed, which is useful for diagnostics and for the user's understanding of their own latency.
+
+### 6.4 Directly-reachable posture (opt-in)
+
+The default posture keeps the Mac outbound-only: it dials the relay, holds that connection open, and is never directly addressable from the internet (6.3). Some users prefer the opposite tradeoff, a **stable, directly reachable Mac**, because it removes the relay from the path entirely (no third party even on the fallback), gives deterministic low latency, and reuses reachability they may already want for other self-hosted services. This is a first-class, supported option, not a workaround.
+
+**How it works.** Give the Mac a stable public address and pin it:
+
+1. Make the Mac reachable at a fixed address: dynamic DNS plus a router rule forwarding **only** the iroh UDP port (`SOTTO_IROH_BIND_PORT`, set to a fixed value) to the Mac, or a real public IP. Some commercial VPNs (including Proton VPN) also offer port forwarding on their P2P servers, which works but hands you a rotating port.
+2. Advertise it: set `SOTTO_IROH_PUBLIC_ADDRS` so the sidecar includes those addresses in `node.info` and the pairing ticket (3.3).
+3. Pin it on the dialer: the phone stores the Mac's `NodeAddr` (its `NodeId` plus that direct address) from pairing and dials it directly.
+4. Optionally set `relay.mode = "disabled"` for a strictly relay-free link, or leave a relay configured as a backup.
+
+Because one side (the Mac) is now publicly reachable, **no hole punching and no relay rendezvous are needed**: the phone simply makes an outbound connection to the Mac's address. That works from cellular CGNAT and from inside a client-side commercial VPN (the phone's traffic is outbound), so in this posture you do **not** need to split-tunnel the SOTTO app.
+
+**Security posture.** The exposed surface is a single UDP port speaking QUIC with TLS 1.3, where the peer's identity is its ed25519 key. The NodeId allowlist (5.2) still runs on every inbound connection and drops any peer that is not paired **before any data flows**; no application logic, orchestrator traffic, or tool is reachable pre-authorization. There is no password or token to brute-force; the credential is a 256-bit keypair. This is the same shape as exposing a WireGuard endpoint: one key-authenticated UDP port that silently drops everyone else, a materially smaller risk class than exposing an HTTP service.
+
+The honest tradeoff versus the default:
+
+- **You give up "unscannable."** The port is discoverable and can be probed or flooded (QUIC's address validation limits amplification, but a home uplink can still be pushed on). The default relay posture has nothing inbound to find.
+- **You give up one layer of defense in depth.** If a pre-authentication bug ever landed in the QUIC/TLS/iroh stack, an exposed port is remotely reachable, whereas an outbound-only Mac is not. The stack is memory-safe Rust in mature libraries, so this is low-probability, but this is the box with tool access, so treat it seriously.
+
+**Hardening (required if you choose this posture).**
+
+- Firewall default-deny; allow inbound only the one iroh UDP port, and rate-limit it.
+- Keep the sidecar (iroh/quinn/rustls) patched and watch their advisories; a pre-auth CVE there is the one real remote risk.
+- Run the sidecar as a low-privilege, sandboxed service user so a hypothetical compromise does not own the box.
+- Keep SOTTO on its own key-gated port. Do not place it behind a shared HTTP reverse proxy; if you expose other home services, isolate them (their own host or VM, their own auth) so a web-app compromise cannot pivot to the assistant.
+- Source-IP allowlisting is not practical here: the phone egresses through rotating carrier or VPN addresses.
+
+**Choosing between the two.** Prefer the **default relay posture** for the smallest attack surface, with a self-hosted relay (6.2) on the fallback path and, if you run a commercial VPN, split tunneling for the direct path (7). Prefer the **directly-reachable posture** for zero third parties even on the fallback, deterministic latency, or when you already run public home services; accept the one allowlist-gated port and harden as above. Both postures keep the identical authentication model: every connection is gated by the NodeId allowlist, so "reachable" never means "trusted."
 
 ## 7. Disposition of the old mandatory-Mullvad anonymizing exit
 
@@ -485,11 +520,34 @@ A test harness (`sotto-sidecar smoke` subcommand plus a CI script) that, given t
 | Dial timeout | 10000 ms | `connect.dial_timeout_ms` |
 | Max control frame | 1 MiB | control channel |
 | Socket mode | `0600` | local socket and state files |
-| iroh target version | 0.95.x (pinned) | `Cargo.toml` |
+| iroh target version | 1.0.x (pinned) | `Cargo.toml` |
 
 ## 11. Out of scope here (pointers)
 
 - The orchestrator HTTP/SSE surface, model tags, and the ChatStore SQLite/Postgres contract live in their own specs. Note that **model tags (Gemma 4 tiers, Parakeet) are not yet verified as real pullable tags**; acquiring and verifying them is a human task and must not be assumed by transport code.
 - Audio framing for the voice loop is defined by the voice spec; for the transport it is just bytes on `sotto/data/1`.
 - The choice of any anonymizing VPN for general browsing is a user decision and explicitly not a transport dependency (section 7).
+
+## 12. Implementation status
+
+The sidecar crate lives at `sidecar/` (`sotto-sidecar`). The first landing
+(`feat/iroh-sidecar-daemon`) implements the base that the rest of Phase 0 builds on:
+
+- **Done:** node identity with file-backed key persistence (3.1, 3.2 on Linux and in
+  containers); the `listen` / `dial` process model (2.1); the NDJSON control socket
+  with framing, `hello`, `node.info`, `status`, `trust.list`, `trust.revoke`, and the
+  `tunnel.open` raw-passthrough upgrade (2.2 to 2.6); the trust-store allowlist and
+  accept-time enforcement that drops unknown and revoked peers before any data flows
+  (5.1, 5.2); immediate teardown of live connections on `trust.revoke`, which closes
+  every live connection from the revoked peer and reports the real `torn_down` count
+  (5.3); relay configuration (`default` / `custom` / `disabled`) including a
+  self-hostable relay URL (6.2); and the loopback round-trip plus negative-allowlist
+  integration tests that run in CI with the relay disabled and no external network
+  (9.1 steps 1, 3, 4).
+- **Deferred to later Phase 0 issues:** the QR plus SAS pairing handshake (section 4),
+  with `pair.*` methods and the `pairing.sas` event; macOS Keychain and Android Keystore
+  key storage (3.2), which the cross-platform crate replaces with a `0600` key file for
+  now; and the streaming-passthrough, relay-fallback, and direct-upgrade smoke steps
+  (9.1 steps 5 to 8). When code and this section disagree, update one of them in the
+  same PR.
 

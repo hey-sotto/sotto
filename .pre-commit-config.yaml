@@ -1,7 +1,7 @@
 # Pre-commit hooks for SOTTO. Install with: pre-commit install
-# The ruff hooks are scoped to server/ so they do not run against the Kotlin or
-# Swift trees. Keep this file, the CI jobs, and the gate commands in
-# CONTRIBUTING.md in sync in the same commit.
+# The ruff hooks are scoped to server/ and the cargo hooks to sidecar/ so they do
+# not run against the Kotlin or Swift trees. Keep this file, the CI jobs, and the
+# gate commands in CONTRIBUTING.md in sync in the same commit.
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
@@ -21,3 +21,20 @@ repos:
         files: ^server/
       - id: ruff-format
         files: ^server/
+
+  # Local cargo hooks for the Rust sidecar. They need the Rust toolchain (rustup)
+  # installed, the same way the ruff hooks assume uv. Scoped to sidecar/.
+  - repo: local
+    hooks:
+      - id: cargo-fmt
+        name: cargo fmt (sidecar)
+        entry: bash -c 'cd sidecar && cargo fmt --check'
+        language: system
+        files: ^sidecar/.*\.rs$
+        pass_filenames: false
+      - id: cargo-clippy
+        name: cargo clippy (sidecar)
+        entry: bash -c 'cd sidecar && cargo clippy --all-targets -- -D warnings'
+        language: system
+        files: ^sidecar/
+        pass_filenames: false
