@@ -24,6 +24,7 @@ from dataclasses import dataclass
 import pytest
 
 from orchestrator.db import to_sync_url
+from orchestrator.memory_policy import MemoryOverrides
 from orchestrator.sql_store import build_store
 from orchestrator.store import (
     UNSET,
@@ -126,6 +127,16 @@ def test_project_defaults(store: ChatStore) -> None:
     created = store.create_project("Home")
     assert created.instructions is None
     assert created.tool_overrides == {}
+    assert created.memory_overrides == MemoryOverrides()
+
+
+def test_project_memory_overrides_round_trip(store: ChatStore) -> None:
+    """Per-project memory controls survive persistence and reopen (#65)."""
+    created = store.create_project(
+        "Work", memory_overrides=MemoryOverrides(enabled=True, top_k=3, auto_capture=True)
+    )
+    assert created.memory_overrides == MemoryOverrides(enabled=True, top_k=3, auto_capture=True)
+    assert store.get_project(created.id) == created
 
 
 def test_get_unknown_returns_none(store: ChatStore) -> None:

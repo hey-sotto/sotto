@@ -21,6 +21,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Query
 
 from orchestrator.errors import APIError
+from orchestrator.memory_policy import MemoryOverrideError, MemoryOverrides
 from orchestrator.schemas import (
     ChatCreate,
     ChatOut,
@@ -122,6 +123,33 @@ def _bad_cursor(exc: ValueError) -> APIError:
     )
 
 
+def _memory_overrides(raw: dict[str, object] | None) -> MemoryOverrides:
+    """Build validated memory overrides from a create payload, or the default.
+
+    The domain type validates knob names and value ranges (memory.md section 5),
+    so a bad payload surfaces as a 422 rather than a 500 from a later comparison.
+
+    Arguments:
+        raw: The request's ``memory_overrides`` blob, or None when absent.
+
+    Returns:
+        The validated overrides, empty (inherit everything) when absent.
+
+    Raises:
+        APIError: 422 ``<knob>_type`` / ``<knob>_out_of_range`` on an invalid knob.
+    """
+    try:
+        return MemoryOverrides.from_dict(raw or {})
+    except MemoryOverrideError as exc:
+        raise APIError(
+            status_code=422,
+            message=str(exc),
+            type_="invalid_request_error",
+            param="memory_overrides",
+            code=exc.code,
+        ) from exc
+
+
 def _project_out(project: Project) -> ProjectOut:
     """Render a stored project as its response model."""
     return ProjectOut(
@@ -129,6 +157,7 @@ def _project_out(project: Project) -> ProjectOut:
         name=project.name,
         instructions=project.instructions,
         tool_overrides=project.tool_overrides,
+        memory_overrides=project.memory_overrides.to_dict(),
         created_at=project.created_at,
     )
 
@@ -179,11 +208,17 @@ def create_project(body: ProjectCreate) -> ProjectOut:
 
     Returns:
         The created project.
+
+    Raises:
+        APIError: 422 when ``memory_overrides`` carries an unknown-typed or
+            out-of-range knob (memory.md section 5).
     """
+    memory_overrides = _memory_overrides(body.memory_overrides)
     project = get_store().create_project(
         name=body.name,
         instructions=body.instructions,
         tool_overrides=body.tool_overrides,
+        memory_overrides=memory_overrides,
     )
     return _project_out(project)
 

@@ -26,6 +26,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Literal
 
+from orchestrator.memory_policy import MemoryOverrides
+
 # Type aliases for the identifiers used throughout the store.
 type ProjectId = str
 type ChatId = str
@@ -95,6 +97,8 @@ class Project:
         name: Human-readable project name.
         instructions: Project-level system instructions, or None.
         tool_overrides: Per-project tool enable/disable overrides, by tool id.
+        memory_overrides: Per-project memory sharing controls (memory.md section
+            5). The empty default inherits every deployment memory knob.
         created_at: Unix timestamp (seconds) when the project was created.
     """
 
@@ -102,6 +106,7 @@ class Project:
     name: str
     instructions: str | None = None
     tool_overrides: dict[str, bool] = field(default_factory=dict)
+    memory_overrides: MemoryOverrides = field(default_factory=MemoryOverrides)
     created_at: float = field(default_factory=time.time)
 
 
@@ -276,6 +281,7 @@ class ChatStore(ABC):
         name: str,
         instructions: str | None = None,
         tool_overrides: dict[str, bool] | None = None,
+        memory_overrides: MemoryOverrides | None = None,
     ) -> Project:
         """Create and persist a new project.
 
@@ -283,6 +289,8 @@ class ChatStore(ABC):
             name: Human-readable project name.
             instructions: Optional project-level system instructions.
             tool_overrides: Optional per-project tool overrides; defaults to {}.
+            memory_overrides: Optional per-project memory controls; defaults to the
+                inherit-everything override.
 
         Returns:
             The newly created project.
@@ -535,6 +543,7 @@ class InMemoryChatStore(ChatStore):
         name: str,
         instructions: str | None = None,
         tool_overrides: dict[str, bool] | None = None,
+        memory_overrides: MemoryOverrides | None = None,
     ) -> Project:
         """Create and persist a new project. See ChatStore.create_project."""
         project = Project(
@@ -542,6 +551,7 @@ class InMemoryChatStore(ChatStore):
             name=name,
             instructions=instructions,
             tool_overrides=dict(tool_overrides or {}),
+            memory_overrides=memory_overrides or MemoryOverrides(),
         )
         self._projects[project.id] = project
         return project

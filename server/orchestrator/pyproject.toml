@@ -22,6 +22,12 @@ dependencies = [
     # closed draft 2020-12 schema before dispatch (tools.md section 1.2, Appendix
     # B); jsonschema is that validator.
     "jsonschema>=4.23",
+    # Capped to the verified minor line: sqlite-vec is a pre-1.0, format-unstable
+    # extension, and the scope-isolation invariant leans on its 0.1.9 partition
+    # pre-filter semantics (see vector_index.SqliteVecVectorIndex). A 0.2.x bump
+    # could silently change that behavior, so it must clear the scope-leakage test
+    # before the ceiling moves.
+    "sqlite-vec>=0.1.9,<0.2",
 ]
 
 [project.optional-dependencies]
@@ -50,10 +56,15 @@ dev = [
 # (see the Dockerfile); no build toolchain is needed to install the wheel.
 postgres = [
     "psycopg>=3.2",
+    # Bounded to the verified minor line for the same reason as sqlite-vec: the
+    # pgvector scope predicate is part of the isolation invariant, so a minor bump
+    # clears the scope-leakage test before the ceiling moves.
+    "pgvector>=0.4.2,<0.5",
 ]
 
 [project.scripts]
 sotto-orchestrator = "orchestrator.main:run"
+sotto-memory-recall = "orchestrator.memory_recall:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/orchestrator"]

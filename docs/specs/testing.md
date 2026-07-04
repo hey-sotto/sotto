@@ -393,6 +393,21 @@ The stand-in is a test fixture only. The real service images are built and valid
 
 `test:hardware` (milestone acceptance): the real install on each deploy path, the Mac `.dmg` supervisor bundle and the Linux + NVIDIA `deploy/compose.linux-nvidia.yml` stack, with real Gemma, Kokoro, and whisper serving a turn on real silicon.
 
+### Phase 6: global memory: capture in one chat, recall in a later chat, no cross-scope leak
+
+The phase-6 golden path proves the memory loop is real end to end: a salient fact captured in one conversation is recalled and injected into the system prompt of a later, unrelated chat in the same scope, and never surfaces in a chat the scope does not include. It is the cohesive narrative that sits above the two dedicated harnesses in section 9 (scope-leakage and recall-quality), which stress the same machinery adversarially and by metric.
+
+`test:ci` (closeable by a runner), driven entirely through the public HTTP surface against a fake embedder and the fake model:
+
+1. Capture: a conversation in the Work project runs through `POST /v1/chat/completions`, and its salient fact is written as a project-scoped memory through `POST /v1/memories` with `source: assistant`, which is the write the propose-then-confirm capture flow lands on (memory.md section 7).
+2. Recall in a later same-scope chat: a new Work chat asks about the launch, and the captured fact is asserted present in the system prompt the model backend receives, so recall is proven to cross the chat boundary and reach the prompt (memory.md section 6), not merely echo within one thread.
+3. No cross-scope leak: the Work fact never appears in a later Home chat's prompt, the Home fact never appears in the Work chat's, and neither project fact appears in a no-project chat. This is the golden-path slice of the invariant the section 9a harness stresses adversarially.
+
+The management store and the request-path retriever share one deterministic `LexicalEmbedder` (testing.md section 9b, the "fake embedder") and one scope-filtered vector index, exactly as `main._build_memory_stack` wires them when memory is enabled, so a memory created over the API embeds into the same index a later turn's recall reads. Realized as `test:ci` in `server/orchestrator/tests/test_golden_path_phase6.py`, parametrized over every vector backend (the in-memory double and the real `sqlite-vec` backend on a bare `uv run pytest`, plus the real `pgvector` backend in CI when `SOTTO_TEST_PG_URL` is set), so the capture-then-recall and allow/deny decisions are proven identical across backends.
+
+`test:manual` (milestone acceptance): the same capture-then-recall over the real embedding model and a real Gemma, with a person judging that the recalled fact is the right one and that the assistant uses it naturally (the recall-quality taste call of section 9b) and running the adversarial scope-leakage spot checks of section 9a.
+
+
 ### Phase 0 (reference)
 
 Not the focus of this contract, but for completeness: phase 0 has its own golden-path section above (the `test:ci` two-sidecar link is closeable by a runner; the iroh link from real cellular with relay fallback stays `test:manual` over the section 7 sidecar and is tracked in issue #14).

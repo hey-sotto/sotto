@@ -28,6 +28,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -58,6 +59,9 @@ class Project(Base):
     name: Mapped[str] = mapped_column(Text, nullable=False)
     instructions: Mapped[str | None] = mapped_column(Text, nullable=True)
     tool_overrides: Mapped[dict[str, bool]] = mapped_column(JSON, nullable=False)
+    memory_overrides: Mapped[dict[str, object]] = mapped_column(
+        JSON, nullable=False, server_default=text("'{}'")
+    )
     created_at: Mapped[float] = mapped_column(Float, nullable=False)
 
 

@@ -72,6 +72,30 @@ DEFAULT_TTS_MODEL = "kokoro"
 # request still synthesizes with a real voice. Override via SOTTO_TTS_VOICE.
 DEFAULT_TTS_VOICE = "af_heart"
 
+# Placeholder embedding backend tag (memory.md section 4). EmbeddingGemma is
+# served on the Mac through Ollama; this is the tag sent to the backend. Like the
+# LLM tags it is a documented placeholder, not a verified pullable tag: acquiring
+# and verifying ``embeddinggemma`` is a human task (memory.md section 10).
+# Override via SOTTO_EMBEDDING_MODEL.
+DEFAULT_EMBEDDING_MODEL = "embeddinggemma"
+
+# Canonical embedding model id recorded on memory rows (memory.md section 1.1,
+# the ``embedding_model`` field, and section 5, ``memory.embedding_model``). The
+# ``@1`` is a SOTTO-local revision counter bumped when the served model or
+# preprocessing changes, so a change triggers a re-embed rather than silently
+# mixing vector spaces. Kept distinct from the pull tag above. Override via
+# SOTTO_EMBEDDING_MODEL_ID.
+DEFAULT_EMBEDDING_MODEL_ID = "embeddinggemma:300m@1"
+
+# Memory retrieval defaults (memory.md section 5). Phase 6 ships the recall path
+# off by default; a deployment opts in with SOTTO_MEMORY_ENABLED. The remaining
+# knobs are the contract baselines: at most six memories per turn, a normalized
+# cosine-similarity floor of 0.60, and a 512-token injection budget.
+DEFAULT_MEMORY_ENABLED = False
+DEFAULT_MEMORY_TOP_K = 6
+DEFAULT_MEMORY_MIN_SIMILARITY = 0.60
+DEFAULT_MEMORY_TOKEN_BUDGET = 512
+
 # Native bind defaults (config-and-secrets.md section 4.5). Loopback only: there
 # is no public surface, the iroh sidecar is the sole remote path in. The
 # container variants override these to 0.0.0.0:8000 through the environment.
@@ -255,6 +279,113 @@ def load_tts_config() -> TtsConfig:
         base_url=os.environ.get("SOTTO_TTS_URL", DEFAULT_TTS_URL),
         model=os.environ.get("SOTTO_TTS_MODEL", DEFAULT_TTS_MODEL),
         voice=os.environ.get("SOTTO_TTS_VOICE", DEFAULT_TTS_VOICE),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class EmbeddingConfig:
+    """Resolved embedding backend configuration (memory.md section 4).
+
+    Arguments:
+        base_url: Base URL of the Ollama-compatible backend serving the embedder,
+            shared with the LLM backend. May carry a path prefix; the client
+            preserves it.
+        model: Backend tag sent as the embeddings request ``model`` (the pull
+            tag). Placeholder-safe until the verified tag is acquired.
+        model_id: The canonical id and revision recorded on memory rows so a
+            model change can trigger a re-embed. Kept distinct from ``model``.
+        api_key: Optional bearer token sent as ``Authorization: Bearer`` on every
+            request. Empty for a direct, unauthenticated Ollama.
+    """
+
+    base_url: str
+    model: str
+    model_id: str
+    api_key: str = ""
+
+
+def load_embedding_config() -> EmbeddingConfig:
+    """Load embedding configuration from the environment (memory.md section 4).
+
+    Reads ``OLLAMA_HOST`` (shared with the LLM backend), ``SOTTO_EMBEDDING_MODEL``,
+    ``SOTTO_EMBEDDING_MODEL_ID``, and the optional ``SOTTO_OLLAMA_API_KEY``,
+    falling back to the documented placeholder defaults when unset so acquiring
+    the verified EmbeddingGemma tag is a config change with no code edit.
+
+    Returns:
+        The resolved embedding configuration.
+    """
+    return EmbeddingConfig(
+        base_url=os.environ.get("OLLAMA_HOST", DEFAULT_OLLAMA_HOST),
+        model=os.environ.get("SOTTO_EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL),
+        model_id=os.environ.get("SOTTO_EMBEDDING_MODEL_ID", DEFAULT_EMBEDDING_MODEL_ID),
+        api_key=os.environ.get("SOTTO_OLLAMA_API_KEY", ""),
+    )
+
+
+def _env_flag(name: str, default: bool) -> bool:
+    """Parse a boolean environment flag, tolerating the common truthy spellings.
+
+    An unset variable falls back to ``default``; a set one is truthy when it reads
+    as ``1``, ``true``, ``yes``, or ``on`` (case-insensitive), so a deployment can
+    flip a master switch without memorizing an exact spelling.
+
+    Arguments:
+        name: The environment variable name.
+        default: The value used when the variable is unset.
+
+    Returns:
+        The resolved boolean.
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryRetrievalConfig:
+    """Resolved request-time memory retrieval configuration (memory.md section 5).
+
+    These are the knobs the recall path reads per turn to bound how much durable
+    memory reaches the prompt. Retention thresholds are a separate concern owned by
+    :class:`~orchestrator.memory.RetentionConfig`.
+
+    Arguments:
+        enabled: Master switch. Recall is a no-op when off (the Phase 6 default),
+            so a deployment opts in explicitly.
+        top_k: Maximum memories retrieved per turn before the token-budget cut.
+        min_similarity: Normalized cosine-similarity floor in ``[0, 1]``. A hit
+            below it is dropped even when it is within top_k.
+        token_budget: Maximum tokens of injected memory text per turn. Rows are
+            added in similarity order until the budget is hit; a row that would
+            overflow is skipped, not truncated.
+    """
+
+    enabled: bool = DEFAULT_MEMORY_ENABLED
+    top_k: int = DEFAULT_MEMORY_TOP_K
+    min_similarity: float = DEFAULT_MEMORY_MIN_SIMILARITY
+    token_budget: int = DEFAULT_MEMORY_TOKEN_BUDGET
+
+
+def load_memory_retrieval_config() -> MemoryRetrievalConfig:
+    """Load request-time memory retrieval configuration (memory.md section 5).
+
+    Reads ``SOTTO_MEMORY_ENABLED``, ``SOTTO_MEMORY_TOP_K``,
+    ``SOTTO_MEMORY_MIN_SIMILARITY``, and ``SOTTO_MEMORY_TOKEN_BUDGET``, falling
+    back to the contract baselines when unset so the feature stays off until a
+    deployment turns it on.
+
+    Returns:
+        The resolved retrieval configuration.
+    """
+    return MemoryRetrievalConfig(
+        enabled=_env_flag("SOTTO_MEMORY_ENABLED", DEFAULT_MEMORY_ENABLED),
+        top_k=int(os.environ.get("SOTTO_MEMORY_TOP_K", DEFAULT_MEMORY_TOP_K)),
+        min_similarity=float(
+            os.environ.get("SOTTO_MEMORY_MIN_SIMILARITY", DEFAULT_MEMORY_MIN_SIMILARITY)
+        ),
+        token_budget=int(os.environ.get("SOTTO_MEMORY_TOKEN_BUDGET", DEFAULT_MEMORY_TOKEN_BUDGET)),
     )
 
 

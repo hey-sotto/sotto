@@ -18,7 +18,7 @@ from orchestrator.models import Base
 
 # The expected column names per table, straight from spec section 7.2.
 EXPECTED_COLUMNS = {
-    "projects": {"id", "name", "instructions", "tool_overrides", "created_at"},
+    "projects": {"id", "name", "instructions", "tool_overrides", "memory_overrides", "created_at"},
     "chats": {"id", "project_id", "title", "created_at"},
     "messages": {"id", "chat_id", "role", "content", "created_at"},
 }

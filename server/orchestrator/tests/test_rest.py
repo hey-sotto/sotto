@@ -77,6 +77,7 @@ async def test_create_project_minimal(client: httpx.AsyncClient) -> None:
     assert body["name"] == "Planning Work"
     assert body["instructions"] is None
     assert body["tool_overrides"] == {}
+    assert body["memory_overrides"] == {}
     assert isinstance(body["id"], str) and len(body["id"]) == 36
     assert isinstance(body["created_at"], (int, float))
 
@@ -89,6 +90,7 @@ async def test_create_project_full(client: httpx.AsyncClient) -> None:
             "name": "Home",
             "instructions": "Be concise.",
             "tool_overrides": {"send_sms": True, "calendar": False},
+            "memory_overrides": {"enabled": True, "top_k": 3},
         },
     )
 
@@ -96,6 +98,46 @@ async def test_create_project_full(client: httpx.AsyncClient) -> None:
     body = response.json()
     assert body["instructions"] == "Be concise."
     assert body["tool_overrides"] == {"send_sms": True, "calendar": False}
+    assert body["memory_overrides"] == {"enabled": True, "top_k": 3}
+
+
+async def test_create_project_memory_overrides_survive_get(client: httpx.AsyncClient) -> None:
+    """The per-project controls round-trip through create and a later GET (#65)."""
+    created = await client.post(
+        "/v1/projects",
+        json={"name": "Work", "memory_overrides": {"enabled": False, "min_similarity": 0.8}},
+    )
+    assert created.status_code == 201
+    project_id = created.json()["id"]
+
+    fetched = await client.get(f"/v1/projects/{project_id}")
+
+    assert fetched.status_code == 200
+    assert fetched.json()["memory_overrides"] == {"enabled": False, "min_similarity": 0.8}
+
+
+async def test_create_project_invalid_memory_override_is_422(client: httpx.AsyncClient) -> None:
+    """An out-of-range knob is a 422 with the knob's stable code, not a 500."""
+    response = await client.post(
+        "/v1/projects",
+        json={"name": "Bad", "memory_overrides": {"min_similarity": 2.0}},
+    )
+
+    assert response.status_code == 422
+    error = _error(response.json())
+    assert error["type"] == "invalid_request_error"
+    assert error["code"] == "min_similarity_out_of_range"
+
+
+async def test_create_project_wrong_typed_memory_override_is_422(client: httpx.AsyncClient) -> None:
+    """A wrong JSON type for a knob is a clean 422, never a 500 from a comparison."""
+    response = await client.post(
+        "/v1/projects",
+        json={"name": "Bad", "memory_overrides": {"top_k": "lots"}},
+    )
+
+    assert response.status_code == 422
+    assert _error(response.json())["code"] == "top_k_type"
 
 
 async def test_create_project_trims_name(client: httpx.AsyncClient) -> None:

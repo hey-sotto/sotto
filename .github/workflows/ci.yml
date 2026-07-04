@@ -31,7 +31,11 @@ jobs:
     # it; without that variable those tests skip (local runs).
     services:
       postgres:
-        image: postgres:16
+        # pgvector/pgvector is stock Postgres 16 plus the pgvector extension the
+        # global-memory vector-index contract test exercises (memory.md 2.4). It
+        # is a superset of postgres:16, so the ChatStore and migration Postgres
+        # legs keep passing unchanged.
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: sotto
           POSTGRES_PASSWORD: sotto

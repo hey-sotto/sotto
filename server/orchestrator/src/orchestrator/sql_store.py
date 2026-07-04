@@ -27,6 +27,7 @@ from sqlalchemy import Select, func, or_, select, tuple_
 from sqlalchemy.orm import sessionmaker
 
 from orchestrator.db import make_engine, resolve_database_url, run_migrations, to_sync_url
+from orchestrator.memory_policy import MemoryOverrides
 from orchestrator.models import Chat as ChatRow
 from orchestrator.models import Message as MessageRow
 from orchestrator.models import Project as ProjectRow
@@ -77,6 +78,7 @@ class SqlChatStore(ChatStore):
         name: str,
         instructions: str | None = None,
         tool_overrides: dict[str, bool] | None = None,
+        memory_overrides: MemoryOverrides | None = None,
     ) -> Project:
         """Create and persist a new project. See ChatStore.create_project."""
         project = Project(
@@ -84,6 +86,7 @@ class SqlChatStore(ChatStore):
             name=name,
             instructions=instructions,
             tool_overrides=dict(tool_overrides or {}),
+            memory_overrides=memory_overrides or MemoryOverrides(),
             created_at=time.time(),
         )
         with self._session_factory.begin() as session:
@@ -93,6 +96,7 @@ class SqlChatStore(ChatStore):
                     name=project.name,
                     instructions=project.instructions,
                     tool_overrides=project.tool_overrides,
+                    memory_overrides=project.memory_overrides.to_dict(),
                     created_at=project.created_at,
                 )
             )
@@ -376,6 +380,7 @@ def _to_project(row: ProjectRow) -> Project:
         name=row.name,
         instructions=row.instructions,
         tool_overrides=dict(row.tool_overrides or {}),
+        memory_overrides=MemoryOverrides.from_dict(row.memory_overrides or {}),
         created_at=row.created_at,
     )
 

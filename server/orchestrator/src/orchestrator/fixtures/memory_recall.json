@@ -1,0 +1,37 @@
+{
+  "description": "Labeled recall-quality fixture for the memory harness (testing.md 9b, issue #82). Global preferences plus two projects (work W, home H). Each query shares distinctive surface vocabulary with its target, but the ranking is not trivially separable: within a scope a keyword-competitor overlaps the query too (h-guest-wifi shares wifi and password with the home-wifi query, w-maintenance shares window with the deploy-window query), so retrieval must pick the more relevant of two overlapping memories, not merely one that contains a keyword.",
+  "memories": [
+    {"id": "g-units", "scope": "global", "content": "Prefers metric units and a 24-hour clock for times and dates."},
+    {"id": "g-languages", "scope": "global", "content": "Fluent in two languages, English and Spanish."},
+    {"id": "g-coffee", "scope": "global", "content": "Drinks decaf coffee only, never caffeine late in the day."},
+    {"id": "g-sister-birthday", "scope": "global", "content": "Sister Maria was born on the third of May."},
+    {"id": "g-allergy", "scope": "global", "content": "Allergic to peanuts and shellfish."},
+    {"id": "w-deploy", "scope": "project", "project_id": "W", "content": "The deploy window is Tuesday evening after the standup."},
+    {"id": "w-standup", "scope": "project", "project_id": "W", "content": "The team standup meeting is every weekday morning at nine fifteen."},
+    {"id": "w-vault", "scope": "project", "project_id": "W", "content": "Production database credentials live in the shared team vault."},
+    {"id": "w-oncall", "scope": "project", "project_id": "W", "content": "Priya is the on-call engineer for the payments service this week."},
+    {"id": "w-release", "scope": "project", "project_id": "W", "content": "The release branch freezes every Thursday before the demo."},
+    {"id": "w-maintenance", "scope": "project", "project_id": "W", "content": "A maintenance window opens over the winter holiday."},
+    {"id": "h-vet", "scope": "project", "project_id": "H", "content": "The dog's veterinarian is Doctor Lee on Maple Street."},
+    {"id": "h-wifi", "scope": "project", "project_id": "H", "content": "The home wifi password is written inside the pantry door."},
+    {"id": "h-guest-wifi", "scope": "project", "project_id": "H", "content": "The guest wifi network has no password at all."},
+    {"id": "h-trash", "scope": "project", "project_id": "H", "content": "Trash and recycling are collected on Thursday morning."},
+    {"id": "h-plants", "scope": "project", "project_id": "H", "content": "The fig tree needs watering twice each week in summer."}
+  ],
+  "queries": [
+    {"query": "which measurement units does the user prefer?", "relevant": ["g-units"], "project_id": null},
+    {"query": "what languages does the user speak?", "relevant": ["g-languages"], "project_id": null},
+    {"query": "what kind of coffee do they drink?", "relevant": ["g-coffee"], "project_id": null},
+    {"query": "what day was their sister Maria born?", "relevant": ["g-sister-birthday"], "project_id": null},
+    {"query": "which foods is the user allergic to?", "relevant": ["g-allergy"], "project_id": null},
+    {"query": "when is the deploy window?", "relevant": ["w-deploy"], "project_id": "W"},
+    {"query": "what time is the standup meeting?", "relevant": ["w-standup"], "project_id": "W"},
+    {"query": "where are the production database credentials kept?", "relevant": ["w-vault"], "project_id": "W"},
+    {"query": "who is on-call for the payments service?", "relevant": ["w-oncall"], "project_id": "W"},
+    {"query": "when does the release branch freeze?", "relevant": ["w-release"], "project_id": "W"},
+    {"query": "who is the dog's veterinarian?", "relevant": ["h-vet"], "project_id": "H"},
+    {"query": "what is the home wifi password?", "relevant": ["h-wifi"], "project_id": "H"},
+    {"query": "when is trash and recycling collected?", "relevant": ["h-trash"], "project_id": "H"},
+    {"query": "how often does the fig tree need watering?", "relevant": ["h-plants"], "project_id": "H"}
+  ]
+}

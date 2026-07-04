@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -155,6 +156,9 @@ class ProjectCreate(BaseModel):
         name: Human-readable project name, 1..200 chars after trim.
         instructions: Optional project-level system instructions.
         tool_overrides: Optional per-project tool overrides, by tool id.
+        memory_overrides: Optional per-project memory sharing controls (memory.md
+            section 5). Semantic validation (known knobs, value ranges) happens at
+            the store boundary and surfaces as a 422.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -162,6 +166,7 @@ class ProjectCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     instructions: str | None = None
     tool_overrides: dict[str, bool] | None = None
+    memory_overrides: dict[str, object] | None = None
 
     @field_validator("name", "instructions", mode="before")
     @classmethod
@@ -198,6 +203,8 @@ class ProjectOut(BaseModel):
         name: Human-readable project name.
         instructions: Project-level system instructions, or null.
         tool_overrides: Per-project tool overrides, by tool id.
+        memory_overrides: Per-project memory sharing controls, holding only the
+            knobs the project has set (memory.md section 5).
         created_at: Unix timestamp (seconds) when the project was created.
     """
 
@@ -205,6 +212,7 @@ class ProjectOut(BaseModel):
     name: str
     instructions: str | None
     tool_overrides: dict[str, bool]
+    memory_overrides: dict[str, object]
     created_at: float
 
 
@@ -243,6 +251,110 @@ class MessageOut(BaseModel):
     role: str
     content: str
     created_at: float
+
+
+# --- Memory management surface (memory.md section 7) -----------------------
+
+
+class MemoryCreate(BaseModel):
+    """Request body for POST /v1/memories (memory.md section 7).
+
+    Unknown fields are rejected (``extra="forbid"``) so a typo in a write payload
+    surfaces as a 422 rather than being silently dropped. Content bounds and the
+    scope/project coupling are enforced at the store boundary so their stable
+    error codes (``content_empty``, ``content_too_long``, ``scope_project_coupled``)
+    reach the client, so they are deliberately not re-checked here.
+
+    Arguments:
+        content: The memory text, plain prose. Bounds validated at the store.
+        scope: The retrieval boundary, global or project.
+        project_id: Owning project when scope is project, else None/absent.
+        source: How the memory was created; defaults to an explicit user entry.
+        embedding: Never accepted from a client; the server embeds. Present only so
+            a client that sends it gets the documented ``embedding_not_accepted``
+            422 rather than a generic schema error.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    content: str
+    scope: Literal["global", "project"]
+    project_id: str | None = None
+    source: Literal["user", "assistant", "import"] = "user"
+    embedding: object | None = None
+
+
+class MemoryUpdate(BaseModel):
+    """Request body for PATCH /v1/memories/{id} (memory.md section 7).
+
+    Every field is optional; only the fields present change. Editing ``content``
+    re-embeds server-side (memory.md section 1.1). Because scope and project_id are
+    coupled, a client moving a memory between scopes sends both together.
+
+    Arguments:
+        content: New content, or None to leave unchanged.
+        scope: New scope, or None to leave unchanged.
+        project_id: New project id, or None to leave unchanged.
+        pinned: New pinned flag, or None to leave unchanged.
+        embedding: Never accepted from a client; see :class:`MemoryCreate`.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    content: str | None = None
+    scope: Literal["global", "project"] | None = None
+    project_id: str | None = None
+    pinned: bool | None = None
+    embedding: object | None = None
+
+
+class MemoryOut(BaseModel):
+    """Response body for a memory (memory.md section 1.3).
+
+    The ``embedding`` vector is intentionally absent: it lives server-side only and
+    never crosses the wire. A client that needs to know whether a re-embed is
+    pending reads ``embedding_model``.
+
+    Arguments:
+        id: Stable UUIDv4 primary key.
+        scope: The retrieval boundary, global or project.
+        project_id: Owning project when scope is project, else null.
+        content: The memory text.
+        source: How the memory was created.
+        embedding_model: Model id and revision behind the vector, or empty when the
+            vector is missing or stale and awaits a re-embed.
+        created_at: Unix seconds when the row was inserted.
+        updated_at: Unix seconds, bumped on any content or scope edit.
+        last_used_at: Unix seconds when last injected into a prompt, or null.
+        use_count: Times injected into a prompt.
+        pinned: When true, never auto-expired by retention.
+    """
+
+    id: str
+    scope: Literal["global", "project"]
+    project_id: str | None
+    content: str
+    source: Literal["user", "assistant", "import"]
+    embedding_model: str
+    created_at: float
+    updated_at: float
+    last_used_at: float | None
+    use_count: int
+    pinned: bool
+
+
+class MemoryList(BaseModel):
+    """Response body for GET /v1/memories (memory.md section 7).
+
+    A management listing is a flat ``{"data": [...]}`` envelope, not the cursor
+    page the chat surface uses: the corpus is user-sized and bounded by the
+    per-scope retention cap, so it is returned whole.
+
+    Arguments:
+        data: The matching live memories, unranked.
+    """
+
+    data: list[MemoryOut]
 
 
 class Page[ItemT](BaseModel):

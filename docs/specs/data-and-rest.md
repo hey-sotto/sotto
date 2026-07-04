@@ -69,6 +69,7 @@ These are the canonical JSON objects returned by the API. The Pydantic response 
   "name": "Planning Work",
   "instructions": "Be concise. Default to checklists.",
   "tool_overrides": { "send_sms": true, "calendar": true },
+  "memory_overrides": { "enabled": true, "top_k": 3 },
   "created_at": 1751049600.0
 }
 ```
@@ -79,6 +80,7 @@ These are the canonical JSON objects returned by the API. The Pydantic response 
 | `name` | string, 1..200 chars | Required on create. |
 | `instructions` | string or null | Project-level system instructions (design doc scope 2). Defaults to `null`. |
 | `tool_overrides` | object (string to bool) | Per-project tool enable/disable overrides. Defaults to `{}`. Keys are tool ids; values are booleans. The orchestrator does not validate the keys against the tool registry at this layer; it stores them verbatim. |
+| `memory_overrides` | object | Per-project memory sharing controls (memory.md section 5). Defaults to `{}`, which inherits every deployment memory default. Holds only the knobs the project has set, from `enabled`, `top_k`, `min_similarity`, `token_budget`, and `auto_capture`; an out-of-range value is rejected at the store boundary. |
 | `created_at` | number | Unix seconds. |
 
 ### 3.2 Chat
@@ -312,6 +314,7 @@ class ChatStore(ABC):
         name: str,
         instructions: str | None = None,
         tool_overrides: dict[str, bool] | None = None,
+        memory_overrides: MemoryOverrides | None = None,
     ) -> Project: ...
 
     def get_project(self, project_id: ProjectId) -> Project | None: ...
@@ -453,7 +456,7 @@ The schema uses only SQLAlchemy types that map cleanly onto both SQLite and Post
 | `name`, `title`, `instructions` | `String` / `Text` | `TEXT` | `TEXT` / `VARCHAR` |
 | `role`, `content` | `Text` | `TEXT` | `TEXT` |
 | `created_at` | `Float` (or `Numeric`) | `REAL` | `DOUBLE PRECISION` |
-| `tool_overrides` | `JSON` | `TEXT` (JSON1) | `JSONB` is allowed; portable default is `JSON` |
+| `tool_overrides`, `memory_overrides` | `JSON` | `TEXT` (JSON1) | `JSONB` is allowed; portable default is `JSON` |
 
 Tables: `projects`, `chats` (`project_id` nullable foreign key to `projects.id`), `messages` (`chat_id` foreign key to `chats.id`, indexed). Add an index on `messages(chat_id, created_at, id)` for the chronological list query and on `chats(project_id, created_at, id)` for the filtered chat list.
 

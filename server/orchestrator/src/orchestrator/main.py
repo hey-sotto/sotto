@@ -38,11 +38,16 @@ local run.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import functools
 import logging
 import time
 import uuid
+from collections.abc import AsyncIterator
 
 from fastapi import Depends, FastAPI, Header, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from orchestrator.__about__ import __version__
@@ -50,12 +55,19 @@ from orchestrator.agent import run_agent_turn, run_agent_turn_buffered
 from orchestrator.audio import router as audio_router
 from orchestrator.audio_contract import PEER_HEADER
 from orchestrator.config import (
+    load_embedding_config,
+    load_memory_retrieval_config,
     load_model_config,
     load_router_config,
     load_server_config,
     require_peer_header,
 )
+from orchestrator.embedding import OllamaEmbedder
 from orchestrator.errors import APIError, error_body, install_error_handlers
+from orchestrator.memory import InMemoryMemoryStore, MemoryStore, RetentionConfig
+from orchestrator.memory_policy import MemoryOverrides, resolve_memory_retrieval_config
+from orchestrator.memory_rest import router as memory_router
+from orchestrator.memory_retrieval import MemoryRetriever
 from orchestrator.model.backends.ollama import OllamaModelClient
 from orchestrator.model.router import ModelRouter, UnknownModelAliasError
 from orchestrator.model.types import ModelClient, ModelMessage, TurnContext
@@ -71,14 +83,68 @@ from orchestrator.sql_store import build_store
 from orchestrator.sse import sse_chat_stream
 from orchestrator.store import Message, Project
 from orchestrator.tools import resolve_tools
+from orchestrator.vector_index import build_vector_index
 from orchestrator.voice import router as voice_router
 
 logger = logging.getLogger(__name__)
+
+# Retention thresholds and the sweep cadence for the background sweeper. The
+# contract defaults (memory.md sections 3, 5) stand until a deployment tunes them.
+_RETENTION_CONFIG = RetentionConfig()
+_SECONDS_PER_HOUR = 3600.0
+
+
+async def _retention_sweep_loop(interval_seconds: float) -> None:
+    """Drive the memory retention sweep on a fixed cadence off the event loop.
+
+    Runs ``sweep_retention`` (memory.md section 3: age expiry, tombstone purge,
+    per-scope cap eviction) every ``interval_seconds`` so a running service does
+    not let memory grow without bound or keep forgotten-by-policy facts recallable.
+    The sweep is CPU/DB work, so it is offloaded to a worker thread rather than run
+    inline on the loop. It reads the module-level ``memory_store`` each pass, so a
+    store swapped in at runtime is honored. A sweep failure is logged and the loop
+    continues; a cancel (shutdown) propagates out to stop the loop.
+
+    Arguments:
+        interval_seconds: Seconds between sweeps.
+    """
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            await run_in_threadpool(memory_store.sweep_retention, time.time(), _RETENTION_CONFIG)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # a sweep failure must not kill the periodic task
+            logger.warning("memory retention sweep failed, will retry next cycle", exc_info=True)
+
+
+@contextlib.asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Start and stop the background memory retention sweeper (memory.md section 3).
+
+    Without this hook the retention model never runs in the service: the store
+    grows without bound, tombstones never hard-purge, and the per-scope cap is
+    never enforced. The sweeper is started for the process lifetime and cancelled
+    cleanly on shutdown.
+
+    Arguments:
+        _app: The FastAPI application (unused; the sweeper reads the module store).
+    """
+    interval = _RETENTION_CONFIG.sweep_interval_hours * _SECONDS_PER_HOUR
+    sweeper = asyncio.create_task(_retention_sweep_loop(interval))
+    try:
+        yield
+    finally:
+        sweeper.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await sweeper
+
 
 app = FastAPI(
     title="SOTTO Orchestrator",
     version=__version__,
     summary="OpenAI-compatible orchestration surface for SOTTO.",
+    lifespan=lifespan,
 )
 
 # Every error this app returns uses the OpenAI envelope, not FastAPI's default
@@ -142,6 +208,12 @@ async def enforce_peer_header(request: Request, call_next):  # type: ignore[no-u
 # process store lazily so it tracks the same `store` swapped in by tests.
 app.include_router(rest_router)
 
+# The memory management surface (memory.md section 7): the CRUD the phone and
+# mac-app drive to view, edit, and forget stored memories. Like the rest router it
+# resolves the process `memory_store` lazily, so it tracks the store swapped in by
+# tests and is independent of whether request-time recall is enabled.
+app.include_router(memory_router)
+
 # The OpenAI-compatible audio surface (audio.md section 5): speech-to-text
 # transcription over the streaming Opus uplink or a multipart body. Kept in its
 # own module so the HTTP layer stays thin and recognition lives behind the
@@ -164,6 +236,41 @@ store = build_store()
 # override get_model_client with a deterministic in-process fake.
 model_config = load_model_config()
 _model_client: ModelClient = OllamaModelClient(model_config.base_url, api_key=model_config.api_key)
+
+
+def _build_memory_stack() -> tuple[MemoryStore, MemoryRetriever | None]:
+    """Build the process memory store and its recall retriever together.
+
+    The store backs the management surface (memory.md section 7): a user views,
+    edits, and forgets memories independent of the chat store. When recall is off
+    (the default, memory.md section 5) the store is the plain in-memory double,
+    since with no embedder there is nothing to index and nothing to recall.
+
+    When a deployment opts in (``SOTTO_MEMORY_ENABLED``), the store and the
+    retriever share one embedder and one scope-filtered vector index, so a create
+    over the management API embeds into exactly the index the per-turn recall
+    reads, and a delete pulls the vector from it (issue #83). The durable
+    SQLite/Postgres ``MemoryStore`` backend is still a separate concern; today
+    both paths use the in-memory double.
+
+    Returns:
+        The process memory store, and the retriever or None when recall is off.
+    """
+    config = load_memory_retrieval_config()
+    if not config.enabled:
+        return InMemoryMemoryStore(), None
+    embedder = OllamaEmbedder.from_config(load_embedding_config())
+    index = build_vector_index()
+    store = InMemoryMemoryStore(embedder=embedder, index=index)
+    retriever = MemoryRetriever(embedder=embedder, index=index, store=store, config=config)
+    return store, retriever
+
+
+# The process-wide memory store and retriever, constructed once from config. The
+# retriever is None when the feature is off (the default), so the recall call site
+# is a cheap no-op. The REST handlers resolve the store lazily off this module, so
+# a test that swaps `memory_store` is honored on the next request.
+memory_store, _memory_retriever = _build_memory_stack()
 
 # Name of the implicit project a stock client with no SOTTO routing falls back to.
 DEFAULT_PROJECT_NAME = "default"
@@ -465,6 +572,51 @@ def _persist_assistant_message(chat_id: str, text: str) -> None:
     store.append_message(chat_id, Message(role="assistant", content=text))
 
 
+async def _recall_memories(ctx: TurnContext, overrides: MemoryOverrides) -> list[str]:
+    """Recall global memories to inject into a turn (memory.md section 6).
+
+    Runs the process retriever against the latest user message and the chat's
+    project scope, returning the memory strings for ``TurnContext.memories``. A
+    disabled feature, a turn with no user text, or any recall failure degrades to
+    no memories: recall is best-effort context and must never break the reply the
+    user actually asked for.
+
+    The owning project's overrides are resolved against the retriever's base config
+    so a per-project control (memory.md section 5) governs this turn: a project can
+    switch memory off or tighten recall without touching the deployment default.
+
+    Recall embeds the query through a blocking Ollama round trip, so it is
+    dispatched to a worker thread rather than run inline: a cold embed can take
+    seconds, and running it on the event loop would stall every other in-flight
+    request for that whole time.
+
+    Arguments:
+        ctx: The turn context, already carrying its resolved project and history.
+        overrides: The owning project's per-project memory controls.
+
+    Returns:
+        The recalled memory strings, or an empty list when recall is off, has
+        nothing to match, or failed.
+    """
+    if _memory_retriever is None:
+        return []
+    latest_user = next((m for m in reversed(ctx.history) if m.role == "user" and m.content), None)
+    if latest_user is None:
+        return []
+    config = resolve_memory_retrieval_config(_memory_retriever.config, overrides)
+    recall = functools.partial(
+        _memory_retriever.recall_texts,
+        latest_user.content or "",
+        project_id=ctx.project_id,
+        config=config,
+    )
+    try:
+        return await run_in_threadpool(recall)
+    except Exception:  # best-effort context never breaks the turn
+        logger.warning("memory recall failed, continuing without memories", exc_info=True)
+        return []
+
+
 @app.post("/v1/chat/completions", response_model=ChatCompletionResponse)
 async def chat_completions(
     request: ChatCompletionRequest,
@@ -541,6 +693,12 @@ async def chat_completions(
     # leak instructions or tool policy into each other (issue #21).
     ctx.project_instructions = project.instructions
     ctx.enabled_tools, ctx.disabled_tools = resolve_tools(project.tool_overrides)
+
+    # Inject the turn's relevant global memories before the tier is pinned so the
+    # router accounts for the injected text, and so a Work fact never surfaces in a
+    # Home chat: the scope pre-filter lives in the retriever's index (memory.md
+    # section 2). Off by default, so this is a no-op until a deployment opts in.
+    ctx.memories = await _recall_memories(ctx, project.memory_overrides)
 
     # Pin the dispatch tier now that the full turn context (enabled tools, project
     # instructions) is built. The early resolve_alias above only validated the
