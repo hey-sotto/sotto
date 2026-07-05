@@ -514,6 +514,7 @@ A test harness (`sotto-sidecar smoke` subcommand plus a CI script) that, given t
 | Protocol version | `1` | control `hello` |
 | Data ALPN | `sotto/data/1` | iroh connect/accept |
 | Pairing ALPN | `sotto/pair/1` | iroh connect/accept |
+| App-control ALPN | `sotto/ctrl/1` | iroh connect/accept (tool-dispatch stream, tools.md section 3) |
 | SAS HKDF label | `sotto-pair-sas-v1` | SAS derivation (4.3) |
 | SAS length | 6 decimal digits | SAS derivation |
 | Pairing window | 120 s | `pair.offer` |
