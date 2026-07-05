@@ -53,14 +53,17 @@ The full design, with diagrams and the reasoning behind every decision, lives at
 ```
 sotto/
 ├── app/                  # Android client (Kotlin + Jetpack Compose)
+├── sidecar/              # Rust iroh transport sidecar (dial by public key, pairing, trust store)
 ├── server/
-│   ├── orchestrator/     # Python FastAPI: agent loop + chat/project/memory store
+│   ├── orchestrator/     # Python FastAPI: agent loop, tools, voice, memory, sidecar client
 │   ├── tts/              # Kokoro-FastAPI
 │   ├── stt/              # whisper.cpp server (Parakeet runs native on Mac)
 │   └── docker-compose.yml
 ├── mac-app/              # SwiftUI menu-bar supervisor; bundles native Ollama + Parakeet
 ├── deploy/
 │   └── compose.linux-nvidia.yml   # full in-container GPU
+├── automation/           # the autonomous build engine
+├── scripts/              # repo tooling (per-file AGPL license headers)
 └── docs/                 # the design + docs site (GitHub Pages)
 ```
 

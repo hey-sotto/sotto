@@ -943,20 +943,22 @@
 <pre><span class="c"># one repo, both install paths</span>
 sotto/
 ├── app/                 <span class="c"># Android · Kotlin + Compose</span>
+├── sidecar/             <span class="c"># Rust iroh transport sidecar (dial by key, pairing, trust)</span>
 ├── server/
-│   ├── orchestrator/    <span class="c"># Python FastAPI: agent loop + chat/project/memory store</span>
+│   ├── orchestrator/    <span class="c"># Python FastAPI: agent loop, tools, voice, memory</span>
 │   ├── tts/             <span class="c"># Kokoro-FastAPI</span>
 │   ├── stt/             <span class="c"># whisper.cpp server (Parakeet runs native on Mac)</span>
 │   └── <span class="k">docker-compose.yml</span>
 ├── mac-app/             <span class="c"># SwiftUI supervisor; bundles native Ollama + Parakeet</span>
 ├── deploy/
 │   └── compose.linux-nvidia.yml   <span class="c"># full in-container GPU</span>
+├── automation/          <span class="c"># the autonomous build engine</span>
 └── README.md</pre>
     <h3>The compose shape</h3>
 <pre><span class="k">services:</span>
   orchestrator:   <span class="c"># agent loop + OpenAI-compatible front door</span>
   tts:            <span class="c"># kokoro-fastapi</span>
-  stt:            <span class="c"># whisper.cpp (Linux GPU) — Parakeet/ANE on Mac instead</span>
+  stt:            <span class="c"># whisper.cpp (Linux GPU); Parakeet/ANE on Mac instead</span>
   <span class="c"># ollama: in-container on Linux/NVIDIA; on Mac point to</span>
   <span class="c"># OLLAMA_HOST=</span><span class="s">http://host.docker.internal:11434</span><span class="c"> (native, Metal)</span></pre>
     <p>A Linux user with an NVIDIA card runs <code>docker compose up</code> and the whole thing comes alive, GPU included. A Mac user opens the app, or runs <code>ollama serve</code> natively with <code>docker compose up</code> for the rest. The orchestrator speaks the OpenAI API, so contributors swap any piece without touching the app.</p>
@@ -968,13 +970,14 @@ sotto/
   <div class="wrap">
     <p class="seclabel">15 · Build order</p>
     <h2>A roadmap that always leaves something working</h2>
+    <p class="lead muted">Status: all seven phases (0 through 6) are built and merged to <code>main</code> (v0.8.0), each reviewed and its findings fixed before promotion. What remains is pre-1.0 hardening, not new build order.</p>
     <div class="phase"><div class="pn">0</div><div><h4>Link first</h4><p>The iroh link between phone and Mac, dialing by key, the phone reaching the Mac directly from cellular with relay fallback. Nothing else works until this does.</p></div></div>
     <div class="phase"><div class="pn">1</div><div><h4>Server text loop</h4><p>Ollama plus Gemma 4 and the Python orchestrator with the chat/project store and an OpenAI-compatible endpoint, hit from the phone with a one-line script.</p></div></div>
     <div class="phase"><div class="pn">2</div><div><h4>Chatbot app</h4><p>The Compose UI, chats and projects synced to the Mac, text in and out. A clean chatbot before it ever hears you.</p></div></div>
     <div class="phase"><div class="pn">3</div><div><h4>Voice loop</h4><p>Parakeet and Kokoro on the Mac; the app captures and plays audio. Push-to-talk first, then openWakeWord in a foreground service.</p></div></div>
     <div class="phase"><div class="pn">4</div><div><h4>Assistant role + tools</h4><p>The assistant role for gesture invocation, the tool registry, and the permissions screen, wiring native actions and the Shizuku bridge behind their toggles.</p></div></div>
     <div class="phase"><div class="pn">5</div><div><h4>Package &amp; open-source</h4><p>The server wrapped as the Mac app and the compose files, with quickstarts, pinned versions, and defaults. The public release.</p></div></div>
-    <div class="phase"><div class="pn">6</div><div><h4>Global memory</h4><p>The future release: the memories table, retrieval, and the management UI, scoped per project, fully user-controlled.</p></div></div>
+    <div class="phase"><div class="pn">6</div><div><h4>Global memory</h4><p>The memories table, retrieval, and the management API, scoped per project, fully user-controlled.</p></div></div>
     <p class="muted">Self-hosting? The <a href="setup.md">phase-by-phase setup guide</a> walks you through standing SOTTO up one roadmap phase at a time, from the iroh link to voice and tools, and points at the right detailed guide for each step.</p>
   </div>
 </section>

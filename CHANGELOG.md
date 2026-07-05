@@ -8,13 +8,30 @@ or `version:patch` merges into `main`.
 
 ## [Unreleased]
 
-### Added
-
-- Initial repository scaffolding: orchestrator service, component placeholders, CI, and the docs site.
-
 <!-- Released sections are inserted below this marker by the Version Bump workflow, newest first. -->
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
+
+## [0.8.0] - 2026-07-04
+
+Consolidated release promoting Phases 0 and 2 through 6 onto `main` (the prior
+0.2.0 was the Phase 1 text loop). Each phase was reviewed and its findings fixed
+before promotion. Cut as a single deliberate reconcile rather than six staggered
+tags, since all six landed together.
+
+### Added
+
+- Phase 0: iroh peer-to-peer transport with a Rust sidecar (dial by public key, SAS pairing, trust store, relay fallback) and the orchestrator-side sidecar client (#187).
+- Phase 2: native Android chatbot client (Kotlin + Jetpack Compose) with the sidecar `ApiClient` (#200).
+- Phase 3: streaming voice loop (STT, LLM, sentence-by-sentence TTS) and the SwiftUI `mac-app` menu-bar supervisor (#201).
+- Phase 4: two-tier opt-in tool system with a consent gate, an append-only audit trail, and dispatch (#202).
+- Phase 5: packaging and open-source surface: Dockerfiles, compose stacks, CI workflows, and AGPL-3.0 licensing across the tree (#203).
+- Phase 6: global memory: capture, embedding and vector index, per-project scoped recall, and forget (#204).
+
+### Changed
+
+- Re-applied the CI cost controls on `main` (single `main` push trigger, path-gated component jobs, the macOS gate on the self-hosted runner).
+- Reconciled `CLAUDE.md`, `README.md`, and the design page to the promoted state.
 
 ## [0.2.0] - 2026-06-30
 

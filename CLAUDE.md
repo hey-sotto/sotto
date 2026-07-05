@@ -20,12 +20,20 @@ or this file disagree, the design page wins and the other should be corrected.
 
 ## Current status
 
-Phase 1 (the server text loop) is complete and on `main` (v0.2.0): the orchestrator is
-a working FastAPI service, not a stub. Phase 0 (the iroh transport, including a Rust
-sidecar) and Phase 2 (the Android app) are built on stacked `milestone/phase-N`
-branches and not yet promoted, so on `main` the `app/` is still a placeholder. Phases
-3-6 (voice, tools, packaging, memory) are in progress. Most work is produced by the
-autonomous engine (see "How this repo builds itself").
+All seven phases (0-6) are now on `main` (v0.8.0), promoted from their stacked
+`milestone/phase-N` branches: the Phase 1 server text loop, the Phase 0 iroh transport
+(a Rust `sidecar/` crate plus the orchestrator sidecar client), the Phase 2 Android
+client (`app/`), the Phase 3 voice loop and the SwiftUI `mac-app/` supervisor, the
+Phase 4 tool/consent/audit system, the Phase 5 packaging surface (Dockerfiles, compose,
+CI, AGPL headers), and the Phase 6 global-memory modules. Each phase was reviewed and
+its findings fixed before promotion.
+
+Known completeness gaps (present but not yet wired end to end, hence pre-1.0): the tool
+dispatcher and audit log are built but not attached to a live endpoint, the memory
+capture (write) path is not invoked on a turn, voice turns skip global recall, the
+later-phase Android screens have no navigation host, and memory persistence is
+in-memory only (no `SqlMemoryStore`). Most work is produced by the autonomous engine
+(see "How this repo builds itself").
 
 ## Architecture, the short version
 
@@ -52,21 +60,23 @@ speech only, no markdown, so nothing pollutes the spoken output.
 
 ```
 sotto/
-├── app/                  # Android client (Kotlin + Compose); built on milestone/phase-2, a placeholder on main
+├── app/                  # Android client (Kotlin + Jetpack Compose)
+├── sidecar/              # Rust iroh transport sidecar (dial by public key, SAS pairing, trust store)
 ├── server/
-│   ├── orchestrator/     # Python FastAPI service (Phase 1, on main)
-│   │   ├── src/orchestrator/  # main, rest, sse, agent, model/, store, sql_store, models, config, errors, tools
+│   ├── orchestrator/     # Python FastAPI service: agent loop, tools, voice, memory, sidecar client
+│   │   ├── src/orchestrator/  # main, rest, sse, agent, model/, store, sql_store, tools, audit, voice, audio, memory*, embedding, vector_index, sidecar/
 │   │   ├── migrations/   # Alembic (DATABASE_URL selects SQLite or Postgres)
 │   │   └── tests/
 │   ├── tts/              # Kokoro-FastAPI
 │   ├── stt/              # whisper.cpp server (Parakeet runs native on the Mac)
 │   └── docker-compose.yml
-├── mac-app/              # SwiftUI menu-bar supervisor (planned)
+├── mac-app/              # SwiftUI menu-bar supervisor for the native services
 ├── deploy/               # compose.linux-nvidia.yml (full in-container GPU)
 ├── docs/
 │   ├── index.html        # design + docs site (GitHub Pages, sotto.doyled-it.com)
 │   └── specs/            # implementation contracts: the source of truth when building
 ├── automation/           # the autonomous build engine (see below)
+├── scripts/              # repo tooling (per-file AGPL license headers)
 ├── VERSION               # single source of truth for the project version
 └── CHANGELOG.md
 ```
@@ -99,9 +109,9 @@ uv run pytest                 # defaults to -m 'not gpu': no model, GPU, or netw
 # live model-serving tests (fast tier), self-hosted Mac only (ci-gpu.yml)
 uv run pytest -m gpu          # needs a real Ollama with the fast tier pulled
 
-# iroh sidecar, on milestone/phase-0 (Rust):  cargo fmt --check && cargo clippy && cargo test
-# app, on milestone/phase-2 (Kotlin):         ./gradlew ktlintCheck detekt test
-# mac-app, planned (Swift):                    swiftformat --lint . && swiftlint && swift test
+# iroh sidecar (Rust):   cd sidecar && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+# app (Kotlin):          cd app && ./gradlew ktlintCheck detekt test
+# mac-app (Swift):       cd mac-app && swiftformat --lint . && swiftlint && swift test
 ```
 
 The cloud `ci.yml` Python gate is the required check. `ci-gpu.yml` is a supplementary,

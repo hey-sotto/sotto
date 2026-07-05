@@ -4,10 +4,16 @@ name: CI
 # on pushes to main. Jobs are scoped per language: the Python orchestrator, the
 # Rust sidecar and its data-plane integration, the relay container, the Android
 # app, and the macOS supervisor each run their own component gate.
+#
+# Cost controls: CI runs on pull requests and on pushes to main only (pushes to
+# milestone branches are already covered by their open PR, so they are not run
+# twice). A path filter runs each component gate only when its files change; the
+# Python gate always runs because it is the required merge check. The macOS
+# supervisor gate runs on the self-hosted Mac runner, not a billed macos-14 runner.
 
 on:
   push:
-    branches: [main, "milestone/**"]
+    branches: [main]
   pull_request:
     branches: [main, "milestone/**"]
 
@@ -20,6 +26,52 @@ permissions:
   contents: read
 
 jobs:
+  # Detect which components a change touches so each component gate runs only when
+  # relevant. Any change to this workflow re-runs every gate. The Python gate below
+  # is intentionally unconditional (it is the required check), so a PR that touches
+  # no component code still reports a green required status.
+  changes:
+    name: Detect changed areas
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      python: ${{ steps.filter.outputs.python }}
+      rust: ${{ steps.filter.outputs.rust }}
+      android: ${{ steps.filter.outputs.android }}
+      swift: ${{ steps.filter.outputs.swift }}
+      docs: ${{ steps.filter.outputs.docs }}
+      relay: ${{ steps.filter.outputs.relay }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            common: &common
+              - '.github/workflows/ci.yml'
+            python:
+              - *common
+              - 'server/orchestrator/**'
+            rust:
+              - *common
+              - 'sidecar/**'
+            android:
+              - *common
+              - 'app/**'
+            swift:
+              - *common
+              - 'mac-app/**'
+            docs:
+              - *common
+              - 'docs/**'
+              - 'scripts/lint-docs.sh'
+            relay:
+              - *common
+              - 'sidecar/**'
+              - 'deploy/**'
+
   orchestrator:
     name: Orchestrator (Python)
     runs-on: ubuntu-latest
@@ -48,10 +100,10 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@v4
 
       - name: Install uv
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
 
@@ -74,20 +126,22 @@ jobs:
 
   sidecar:
     name: Sidecar (Rust)
+    needs: changes
+    if: ${{ needs.changes.outputs.rust == 'true' }}
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: sidecar
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+        uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
 
       - name: Cache cargo build
-        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        uses: Swatinem/rust-cache@v2
         with:
           workspaces: sidecar
 
@@ -102,6 +156,8 @@ jobs:
 
   integration:
     name: Data-plane integration (Rust + Python)
+    needs: changes
+    if: ${{ needs.changes.outputs.rust == 'true' || needs.changes.outputs.python == 'true' }}
     runs-on: ubuntu-latest
     # The Phase 0 data-plane slice (issue #12) drives the real sotto-sidecar
     # binary bridging a live orchestrator on loopback, so this job needs both
@@ -109,10 +165,10 @@ jobs:
     # fixture skips at runtime when no binary is built; here we build it and set
     # SOTTO_SIDECAR_BIN so the marked tests run for real.
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@v4
 
       - name: Install uv
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
 
@@ -120,10 +176,10 @@ jobs:
         run: uv python install 3.13
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Cache cargo build
-        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        uses: Swatinem/rust-cache@v2
         with:
           workspaces: sidecar
 
@@ -143,6 +199,8 @@ jobs:
 
   relay:
     name: Relay (iroh-relay container)
+    needs: changes
+    if: ${{ needs.changes.outputs.relay == 'true' }}
     runs-on: ubuntu-latest
     # Brings up only the self-hostable relay from the Linux/NVIDIA compose stack
     # and asserts its HTTP probe answers 200 (issue #15). The relay runs in --dev
@@ -153,7 +211,7 @@ jobs:
       POSTGRES_PASSWORD: ci-not-used
       COMPOSE_FILE: deploy/compose.linux-nvidia.yml
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@v4
 
       - name: Start the relay
         run: docker compose -f "$COMPOSE_FILE" up -d relay
@@ -178,6 +236,8 @@ jobs:
 
   app:
     name: App (Android)
+    needs: changes
+    if: ${{ needs.changes.outputs.android == 'true' }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -187,25 +247,25 @@ jobs:
     # assembles the debug APK to prove a clean checkout builds. The Android SDK is
     # provisioned by the setup-android action; no local.properties is committed.
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@v4
 
       # Verify the committed gradle-wrapper.jar matches a known-good release
       # checksum before running it, so a tampered wrapper cannot execute in CI
       # (app/README.md: "Wrapper committed; validated in CI").
       - name: Validate Gradle wrapper
-        uses: gradle/actions/wrapper-validation@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+        uses: gradle/actions/wrapper-validation@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        uses: android-actions/setup-android@v3
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Lint (ktlint)
         run: ./gradlew ktlintCheck
@@ -221,7 +281,15 @@ jobs:
 
   mac-app:
     name: Mac app (Swift)
-    runs-on: macos-14
+    needs: changes
+    if: ${{ needs.changes.outputs.swift == 'true' }}
+    # Runs on the self-hosted Mac runner (the SOTTO mini) rather than a billed
+    # macos-14 runner. macOS minutes bill at 10x on GitHub-hosted runners; the mini
+    # already hosts the GPU suite, so this gate is free there. If the mini is
+    # offline this job stays pending, which is fine because it is not a required
+    # check (the Python gate is). A label subset match means the gpu-labelled runner
+    # also serves this job.
+    runs-on: [self-hosted, macOS, ARM64]
     defaults:
       run:
         working-directory: mac-app
@@ -230,7 +298,7 @@ jobs:
     # proves a clean checkout builds and tests on macOS. swiftformat and swiftlint
     # are installed via Homebrew; the Swift toolchain ships with the runner's Xcode.
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@v4
 
       - name: Install SwiftFormat and SwiftLint
         run: brew install swiftformat swiftlint
@@ -252,13 +320,15 @@ jobs:
 
   docs:
     name: Docs (prose lint)
+    needs: changes
+    if: ${{ needs.changes.outputs.docs == 'true' }}
     runs-on: ubuntu-latest
     # Text-only gate over docs/: asserts the networking guidance exists with its
     # required headings and phrasing, uses no em dashes, does not reintroduce a
     # mandatory-VPN or Tailscale dependency outside its fenced historical note,
     # and stays linked from the published design page (issue #17).
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@v4
 
       - name: Doc-lint (networking guidance)
         run: scripts/lint-docs.sh

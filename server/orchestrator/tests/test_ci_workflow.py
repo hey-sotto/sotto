@@ -59,10 +59,13 @@ def test_workflow_triggers_on_prs_and_integration_branches(workflow: dict[str, A
     # PyYAML parses the bare `on:` key as the boolean True, so read it either way.
     triggers = workflow.get("on", workflow.get(True))
     assert set(triggers) == {"push", "pull_request"}
-    for event in ("push", "pull_request"):
-        branches = triggers[event]["branches"]
-        assert "main" in branches
-        assert any("milestone" in b for b in branches)
+    # Push builds main only; a milestone-branch push is already covered by its open
+    # PR, so the matrix is not run twice (CI-cost control).
+    assert "main" in triggers["push"]["branches"]
+    # Pull requests still fire on main and on the milestone integration branches.
+    pr_branches = triggers["pull_request"]["branches"]
+    assert "main" in pr_branches
+    assert any("milestone" in b for b in pr_branches)
 
 
 # --- The Python orchestrator gate stays the required job. ----------------------
@@ -113,7 +116,7 @@ def test_app_job_validates_the_gradle_wrapper(workflow: dict[str, Any]) -> None:
 def test_mac_app_job_runs_the_swift_gate(workflow: dict[str, Any]) -> None:
     mac_app = _jobs(workflow)["mac-app"]
     # SwiftPM and the toolchain need a macOS runner.
-    assert "macos" in _runs_on(mac_app)
+    assert "macos" in _runs_on(mac_app).lower()
     script = _run_script(mac_app)
     # The component gate documented in mac-app/README.md and CONTRIBUTING.md.
     assert "swiftformat --lint" in script
