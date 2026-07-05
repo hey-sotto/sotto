@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.9.0] - 2026-07-05
+
+### Changed
+
+- feat: wire voice memory recall and server-side tool dispatch (#210) (@doyled-it)
+
 ## [0.8.0] - 2026-07-04
 
 Consolidated release promoting Phases 0 and 2 through 6 onto `main` (the prior
