@@ -54,12 +54,14 @@ from orchestrator.__about__ import __version__
 from orchestrator.agent import run_agent_turn, run_agent_turn_buffered
 from orchestrator.audio import router as audio_router
 from orchestrator.audio_contract import PEER_HEADER
+from orchestrator.audit import AuditLog
 from orchestrator.config import (
     load_embedding_config,
     load_memory_retrieval_config,
     load_model_config,
     load_router_config,
     load_server_config,
+    load_tools_config,
     require_peer_header,
 )
 from orchestrator.embedding import OllamaEmbedder
@@ -79,9 +81,12 @@ from orchestrator.schemas import (
     ChatMessage,
     Usage,
 )
+from orchestrator.search import SearxngBackend, web_search_executor
+from orchestrator.sql_audit import build_audit_log
 from orchestrator.sql_store import build_store
 from orchestrator.sse import sse_chat_stream
 from orchestrator.store import Message, Project
+from orchestrator.tool_dispatch import ServerToolFn, SidecarToolDispatcher
 from orchestrator.tools import resolve_tools
 from orchestrator.vector_index import build_vector_index
 from orchestrator.voice import router as voice_router
@@ -271,6 +276,35 @@ def _build_memory_stack() -> tuple[MemoryStore, MemoryRetriever | None]:
 # is a cheap no-op. The REST handlers resolve the store lazily off this module, so
 # a test that swaps `memory_store` is honored on the next request.
 memory_store, _memory_retriever = _build_memory_stack()
+
+
+def _build_tool_dispatcher() -> SidecarToolDispatcher | None:
+    """Build the process tool dispatcher from config, or None when tools are off.
+
+    Off by default: a tool call is then surfaced to the client rather than executed
+    server-side. When enabled, the dispatcher runs server-side tools in-process
+    (web_search when a SearXNG URL is configured) and would route client-side tools
+    to the phone. The phone control channel is not built yet, so a client tool
+    resolves to unavailable until the sidecar tool stream lands (tools.md section 3).
+
+    Returns:
+        The dispatcher, or None when tool dispatch is disabled.
+    """
+    config = load_tools_config()
+    if not config.enabled:
+        return None
+    server_tools: dict[str, ServerToolFn] = {}
+    if config.searxng_url:
+        server_tools["web_search"] = web_search_executor(SearxngBackend(config.searxng_url))
+    return SidecarToolDispatcher(server_tools=server_tools, channel=None)
+
+
+# The process-wide tool dispatcher and audit log. Both are None when tool dispatch
+# is off (the default), so the endpoints pass no dispatcher and the loop stays a
+# single model step. The audit log is only built alongside the dispatcher, so every
+# dispatched call is recorded (tools.md section 3.7).
+_tool_dispatcher = _build_tool_dispatcher()
+_audit_log: AuditLog | None = build_audit_log() if _tool_dispatcher is not None else None
 
 # Name of the implicit project a stock client with no SOTTO routing falls back to.
 DEFAULT_PROJECT_NAME = "default"
@@ -717,7 +751,9 @@ async def chat_completions(
     _persist_user_message(chat_id, history)
 
     if request.stream:
-        events = run_agent_turn(ctx, client=client, router=router)
+        events = run_agent_turn(
+            ctx, client=client, router=router, dispatcher=_tool_dispatcher, audit=_audit_log
+        )
         include_usage = request.stream_options is not None and request.stream_options.include_usage
         body = sse_chat_stream(
             events,
@@ -739,7 +775,9 @@ async def chat_completions(
             },
         )
 
-    turn = await run_agent_turn_buffered(ctx, client=client, router=router)
+    turn = await run_agent_turn_buffered(
+        ctx, client=client, router=router, dispatcher=_tool_dispatcher, audit=_audit_log
+    )
     # A backend that failed mid-turn yields finish_reason "error". Surface it as a
     # 502 rather than a 200 with empty content, and return before persisting so a
     # failed generation never pollutes the canonical store (api.md section 9.1).

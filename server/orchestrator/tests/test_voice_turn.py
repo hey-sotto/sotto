@@ -28,11 +28,17 @@ import pytest
 
 from orchestrator import main, voice
 from orchestrator.audio import get_stt_client, get_tts_client
+from orchestrator.config import MemoryRetrievalConfig
+from orchestrator.embedding import LexicalEmbedder
 from orchestrator.main import app
+from orchestrator.memory import InMemoryMemoryStore, Memory, MemoryScope
+from orchestrator.memory_retrieval import MemoryRetriever
 from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
+from orchestrator.sql_store import build_store
 from orchestrator.stt.testing import ScriptedSttClient
 from orchestrator.stt.types import Transcript
 from orchestrator.tts.testing import ScriptedTtsClient
+from orchestrator.vector_index import InMemoryVectorIndex
 
 
 @pytest.fixture
@@ -354,3 +360,69 @@ async def test_routing_404_tears_down_the_correlated_downlink(
     assert audio_resp.status_code == 200
     assert audio_resp.content == b""
     assert turn_id not in voice_mod._registry._turns
+
+
+@pytest.mark.parametrize(
+    "scripted",
+    [{"transcript": "when is the product launch", "reply": "Friday."}],
+    indirect=True,
+)
+async def test_voice_turn_recalls_global_memory_into_the_prompt(
+    client: httpx.AsyncClient,
+    scripted: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A voice turn recalls scope-matched memories into the prompt, like a text turn.
+
+    Symmetric with the text path (``main._recall_memories``): a fact in the shared
+    memory index is recalled by an overlapping spoken query and injected before the
+    model runs, so a voice turn and a same-project text turn get identical memory.
+
+    Arguments:
+        client: The ASGI-backed HTTP client.
+        scripted: The scripted STT, TTS, and model fakes for this turn.
+        monkeypatch: Swaps in a recall-enabled memory stack for the process.
+    """
+    embedder = LexicalEmbedder()
+    index = InMemoryVectorIndex()
+    memory_store = InMemoryMemoryStore(embedder=embedder, index=index)
+    memory_store.add_memory(
+        Memory(content="The product launch is on Friday.", scope=MemoryScope.GLOBAL)
+    )
+    config = MemoryRetrievalConfig(
+        enabled=True, top_k=6, min_similarity=0.0, token_budget=1_000_000
+    )
+    retriever = MemoryRetriever(embedder=embedder, index=index, store=memory_store, config=config)
+    monkeypatch.setattr("orchestrator.main.memory_store", memory_store)
+    monkeypatch.setattr("orchestrator.main._memory_retriever", retriever)
+    monkeypatch.setattr("orchestrator.main.store", build_store("memory"))
+    monkeypatch.setattr("orchestrator.main._default_project_id", None)
+
+    _post, _audio, events = await _run_turn(client, "recall-turn")
+
+    assert any(name == "transcript" for name, _ in events)
+    model = scripted["model"]
+    assert model.calls, "the model was never dispatched"
+    system = model.calls[0].messages[0]
+    assert system.role == "system"
+    assert "Friday" in (system.content or "")
+
+
+async def test_voice_turn_without_recall_still_answers(
+    client: httpx.AsyncClient,
+    scripted: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With recall off (no process retriever), a voice turn still completes.
+
+    Arguments:
+        client: The ASGI-backed HTTP client.
+        scripted: The scripted STT, TTS, and model fakes for this turn.
+        monkeypatch: Disables recall by clearing the process retriever.
+    """
+    monkeypatch.setattr("orchestrator.main._memory_retriever", None)
+
+    post, _audio, events = await _run_turn(client, "no-recall-turn")
+
+    assert post.status_code == 200
+    assert ("", "[DONE]") in events

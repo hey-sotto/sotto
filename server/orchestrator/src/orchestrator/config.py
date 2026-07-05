@@ -444,3 +444,34 @@ def require_peer_header() -> bool:
         True when the header is mandatory, False when the escape hatch is set.
     """
     return os.environ.get(PEER_HEADER_ESCAPE_HATCH_ENV, "").strip().lower() not in _TRUE_FLAGS
+
+
+@dataclass(frozen=True, slots=True)
+class ToolsConfig:
+    """Server-side tool dispatch configuration (tools.md section 3).
+
+    Arguments:
+        enabled: Whether the agent loop dispatches tool calls at all. Off by
+            default, so a tool call is surfaced to the client rather than executed
+            server-side until a deployment opts in with SOTTO_TOOLS_ENABLED.
+        searxng_url: The base URL of a self-hosted SearXNG instance backing the
+            web_search tool, or None when web search is not configured.
+    """
+
+    enabled: bool
+    searxng_url: str | None
+
+
+def load_tools_config() -> ToolsConfig:
+    """Load tool-dispatch settings from the environment.
+
+    Reads SOTTO_TOOLS_ENABLED (default off) and the optional SOTTO_SEARXNG_URL that
+    backs the server-side web_search tool.
+
+    Returns:
+        The resolved tools configuration.
+    """
+    return ToolsConfig(
+        enabled=os.environ.get("SOTTO_TOOLS_ENABLED", "").strip().lower() in _TRUE_FLAGS,
+        searxng_url=(os.environ.get("SOTTO_SEARXNG_URL", "").strip() or None),
+    )

@@ -50,6 +50,7 @@ from orchestrator import audio_contract
 from orchestrator.agent import run_agent_turn
 from orchestrator.audio import get_stt_client, get_tts_client
 from orchestrator.errors import APIError
+from orchestrator.memory_policy import MemoryOverrides
 from orchestrator.model.types import (
     AssistantTextDelta,
     ModelClient,
@@ -490,6 +491,7 @@ async def _drive_turn(
     disabled_tools: list[ToolSpec],
     project_id: str | None,
     project_instructions: str | None,
+    memory_overrides: MemoryOverrides,
 ) -> AsyncIterator[str]:
     """Drive one turn: STT, then the LLM streamed into per-sentence TTS.
 
@@ -619,10 +621,22 @@ async def _drive_turn(
             disabled_tools=disabled_tools,
             project_instructions=project_instructions,
         )
+        # Inject the turn's relevant global memories, symmetric with the text path
+        # (main._recall_memories): best-effort, scope-filtered, and off by default,
+        # so a voice turn recalls exactly what a text turn in the same project would.
+        ctx.memories = await main._recall_memories(ctx, memory_overrides)
         router_ = main.request_router()
 
         worker = asyncio.create_task(synth_worker())
-        async with aclosing(run_agent_turn(ctx, client=model_client, router=router_)) as events:
+        async with aclosing(
+            run_agent_turn(
+                ctx,
+                client=model_client,
+                router=router_,
+                dispatcher=main._tool_dispatcher,
+                audit=main._audit_log,
+            )
+        ) as events:
             async for event in events:
                 if isinstance(event, AssistantTextDelta):
                     if not event.text:
@@ -827,6 +841,7 @@ async def voice_turn(
         disabled_tools=disabled_tools,
         project_id=project.id,
         project_instructions=project.instructions,
+        memory_overrides=project.memory_overrides,
     )
     return StreamingResponse(
         body,
