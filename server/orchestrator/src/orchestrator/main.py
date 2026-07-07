@@ -56,6 +56,7 @@ from orchestrator.audio import router as audio_router
 from orchestrator.audio_contract import PEER_HEADER
 from orchestrator.audit import AuditLog
 from orchestrator.config import (
+    load_capture_enabled,
     load_embedding_config,
     load_memory_retrieval_config,
     load_model_config,
@@ -66,7 +67,13 @@ from orchestrator.config import (
 )
 from orchestrator.embedding import OllamaEmbedder
 from orchestrator.errors import APIError, error_body, install_error_handlers
-from orchestrator.memory import InMemoryMemoryStore, MemoryStore, RetentionConfig
+from orchestrator.memory import MemoryStore, RetentionConfig
+from orchestrator.memory_capture import (
+    CaptureConfig,
+    proposals_to_artifact,
+    propose_memories,
+    resolve_capture_config,
+)
 from orchestrator.memory_policy import MemoryOverrides, resolve_memory_retrieval_config
 from orchestrator.memory_rest import router as memory_router
 from orchestrator.memory_retrieval import MemoryRetriever
@@ -83,6 +90,7 @@ from orchestrator.schemas import (
 )
 from orchestrator.search import SearxngBackend, web_search_executor
 from orchestrator.sql_audit import build_audit_log
+from orchestrator.sql_memory import build_memory_store
 from orchestrator.sql_store import build_store
 from orchestrator.sse import sse_chat_stream
 from orchestrator.store import Message, Project
@@ -97,6 +105,13 @@ logger = logging.getLogger(__name__)
 # contract defaults (memory.md sections 3, 5) stand until a deployment tunes them.
 _RETENTION_CONFIG = RetentionConfig()
 _SECONDS_PER_HOUR = 3600.0
+
+# Upper bound on the post-turn capture extraction. The artifact rides before the
+# stream's [DONE] sentinel (memory.md section 7), so a hung extraction would hold
+# the completed turn open; this caps that wait, degrading a slow capture to no
+# artifact rather than withholding [DONE]. Generous, since the reply already
+# streamed and capture is a cheap fast-tier completion.
+_CAPTURE_TIMEOUT_SECONDS = 30.0
 
 
 async def _retention_sweep_loop(interval_seconds: float) -> None:
@@ -247,26 +262,27 @@ def _build_memory_stack() -> tuple[MemoryStore, MemoryRetriever | None]:
     """Build the process memory store and its recall retriever together.
 
     The store backs the management surface (memory.md section 7): a user views,
-    edits, and forgets memories independent of the chat store. When recall is off
-    (the default, memory.md section 5) the store is the plain in-memory double,
-    since with no embedder there is nothing to index and nothing to recall.
+    edits, and forgets memories independent of the chat store. It is durable and
+    selected by ``DATABASE_URL`` exactly as the chat and audit stores are
+    (:func:`~orchestrator.sql_memory.build_memory_store`), so memories survive a
+    restart; a throwaway run points ``DATABASE_URL`` at ``memory``. When recall is
+    off (the default, memory.md section 5) the store is index-free, since with no
+    embedder there is nothing to index and nothing to recall.
 
     When a deployment opts in (``SOTTO_MEMORY_ENABLED``), the store and the
     retriever share one embedder and one scope-filtered vector index, so a create
     over the management API embeds into exactly the index the per-turn recall
-    reads, and a delete pulls the vector from it (issue #83). The durable
-    SQLite/Postgres ``MemoryStore`` backend is still a separate concern; today
-    both paths use the in-memory double.
+    reads, and a delete pulls the vector from it (issue #83).
 
     Returns:
         The process memory store, and the retriever or None when recall is off.
     """
     config = load_memory_retrieval_config()
     if not config.enabled:
-        return InMemoryMemoryStore(), None
+        return build_memory_store(), None
     embedder = OllamaEmbedder.from_config(load_embedding_config())
     index = build_vector_index()
-    store = InMemoryMemoryStore(embedder=embedder, index=index)
+    store = build_memory_store(embedder=embedder, index=index)
     retriever = MemoryRetriever(embedder=embedder, index=index, store=store, config=config)
     return store, retriever
 
@@ -276,6 +292,11 @@ def _build_memory_stack() -> tuple[MemoryStore, MemoryRetriever | None]:
 # is a cheap no-op. The REST handlers resolve the store lazily off this module, so
 # a test that swaps `memory_store` is honored on the next request.
 memory_store, _memory_retriever = _build_memory_stack()
+
+# The deployment-wide memory auto-capture switch (memory.md section 5). Off by
+# default; a per-project override can still enable capture for one project, so the
+# capture call site resolves this base against the project's overrides per turn.
+_capture_config = CaptureConfig(enabled=load_capture_enabled())
 
 
 def _build_tool_dispatcher() -> SidecarToolDispatcher | None:
@@ -651,6 +672,65 @@ async def _recall_memories(ctx: TurnContext, overrides: MemoryOverrides) -> list
         return []
 
 
+async def _capture_proposals(
+    ctx: TurnContext,
+    reply_text: str,
+    overrides: MemoryOverrides,
+    *,
+    client: ModelClient,
+    router: ModelRouter,
+) -> dict[str, object] | None:
+    """Propose memories from a finished turn as a deliverable artifact (section 7).
+
+    Runs after the turn's reply is complete: it appends the reply to the history,
+    asks the model to extract durable facts (:func:`propose_memories`), and frames
+    any proposals as the out-of-band ``sotto.memory.proposals`` artifact the SSE
+    adapter emits. Nothing is written here; the phone confirms each proposal and
+    POSTs it back to ``/v1/memories`` (memory.md section 7).
+
+    The deployment-wide capture switch is overlaid with the owning project's
+    ``auto_capture`` override, so a project can opt in (or out) independently. When
+    the effective config is disabled the model is never consulted. Capture is a
+    best-effort suggestion, so any failure degrades to no artifact rather than
+    breaking the reply the user already received; the extraction summarization runs
+    on the fast tier, since it is a cheap, non-interactive completion.
+
+    Arguments:
+        ctx: The finished turn's context, carrying its history and project scope.
+        reply_text: The full assistant reply, appended to the summarized history.
+        overrides: The owning project's per-project memory controls.
+        client: The model client to run the extraction completion on.
+        router: The tier router, used to resolve the fast-tier backend tag.
+
+    Returns:
+        The capture artifact when proposals were made, else None.
+    """
+    config = resolve_capture_config(_capture_config, overrides)
+    if not config.enabled:
+        return None
+    # The whole step is guarded and time-bounded: capture is best-effort context,
+    # so a tag-resolution slip, a failed extraction, or a hung model call degrades
+    # to no artifact rather than breaking a turn the user already received.
+    try:
+        history = [*ctx.history, ModelMessage(role="assistant", content=reply_text)]
+        proposals = await asyncio.wait_for(
+            propose_memories(
+                history,
+                project_id=ctx.project_id,
+                model_client=client,
+                model=router.resolve("fast"),
+                config=config,
+            ),
+            timeout=_CAPTURE_TIMEOUT_SECONDS,
+        )
+    except Exception:  # a best-effort suggestion never breaks the turn
+        logger.warning("memory capture failed, proposing nothing", exc_info=True)
+        return None
+    if not proposals:
+        return None
+    return proposals_to_artifact(proposals)
+
+
 @app.post("/v1/chat/completions", response_model=ChatCompletionResponse)
 async def chat_completions(
     request: ChatCompletionRequest,
@@ -762,6 +842,9 @@ async def chat_completions(
             model=alias.alias,
             include_usage=include_usage,
             on_complete=lambda text, _reason, _usage: _persist_assistant_message(chat_id, text),
+            on_capture=lambda text: _capture_proposals(
+                ctx, text, project.memory_overrides, client=client, router=router
+            ),
         )
         return StreamingResponse(
             body,

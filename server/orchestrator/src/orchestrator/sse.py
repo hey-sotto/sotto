@@ -27,11 +27,14 @@ never reported complete, so ``on_complete`` (persistence) does not run on a part
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Callable
+import logging
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 
 from orchestrator.model.types import AgentEvent, AssistantTextDelta, TurnCompleted
 from orchestrator.schemas import Usage
+
+logger = logging.getLogger(__name__)
 
 # The terminal sentinel event. ``[DONE]`` is the raw six-character string, not
 # JSON (api.md section 8.2). Its presence is the definitive "stream completed"
@@ -39,6 +42,11 @@ from orchestrator.schemas import Usage
 DONE_SENTINEL = "data: [DONE]\n\n"
 
 type OnComplete = Callable[[str, str, Usage], None]
+
+# Given the full assistant reply, produce the out-of-band turn artifact to emit on
+# the stream (memory.md section 7), or None to emit nothing. Awaited because
+# building it may call the model (memory capture). Runs only on a successful turn.
+type OnCapture = Callable[[str], Awaitable[dict[str, object] | None]]
 
 
 def _error_event(message: str, *, type_: str, code: str) -> str:
@@ -115,6 +123,7 @@ async def sse_chat_stream(
     model: str,
     include_usage: bool = False,
     on_complete: OnComplete | None = None,
+    on_capture: OnCapture | None = None,
 ) -> AsyncIterator[str]:
     """Adapt an agent event stream into the chat-completion SSE wire shape.
 
@@ -131,6 +140,11 @@ async def sse_chat_stream(
             usage after the model finishes generating and before the terminal
             chunk, so a fully generated turn is persisted even if the client
             drops at the very end. It is not called for an aborted turn.
+        on_capture: Called once with the full reply text after a successful turn to
+            build the out-of-band memory-capture artifact (memory.md section 7). A
+            non-None result is framed as one ``data:`` event after the terminal (and
+            optional usage) chunk and before ``[DONE]``; a stock OpenAI client
+            ignores it (api.md section 8.4). It is not called for an aborted turn.
 
     Yields:
         Framed SSE event strings, ending with the ``[DONE]`` sentinel.
@@ -193,5 +207,20 @@ async def sse_chat_stream(
             choices_override=[],
             usage=usage,
         )
+
+    # The out-of-band capture artifact (memory.md section 7) trails the completion
+    # and precedes [DONE], so the phone reads the proposals only after a clean turn.
+    # Capture is best-effort: a hook that raises must never suppress the [DONE]
+    # sentinel (whose absence is the client's definitive failure signal), so any
+    # failure degrades to no artifact rather than aborting a delivered turn. A
+    # cancellation (client disconnect) is a BaseException and still propagates.
+    if on_capture is not None:
+        try:
+            artifact = await on_capture("".join(parts))
+        except Exception:
+            logger.warning("capture artifact hook failed; omitting it", exc_info=True)
+            artifact = None
+        if artifact is not None:
+            yield _event(artifact)
 
     yield DONE_SENTINEL

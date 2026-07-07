@@ -255,6 +255,162 @@ async def test_adapter_error_finish_emits_error_event_without_done() -> None:
     assert completed_called is False
 
 
+# --- unit tests of the capture turn artifact (memory.md section 7) ----------
+
+
+async def test_adapter_emits_capture_artifact_after_terminal_before_done() -> None:
+    """A returned capture artifact rides the stream out of band, before [DONE].
+
+    The proposals travel back as a turn artifact on the same SSE stream (memory.md
+    section 7). It is not a ``chat.completion.chunk``, so a stock OpenAI client
+    ignores it (api.md section 8.4) while the SOTTO phone reads it; it MUST arrive
+    after the terminal chunk and before the ``[DONE]`` sentinel.
+    """
+    artifact = {"object": "sotto.memory.proposals", "data": [{"content": "A fact."}]}
+
+    async def on_capture(text: str) -> dict[str, object] | None:
+        assert text == "Remembered."
+        return artifact
+
+    events = _events(AssistantTextDelta("Remembered."), TurnCompleted("stop", Usage()))
+    chunks = [
+        c
+        async for c in sse_chat_stream(
+            events,
+            completion_id="chatcmpl-cap",
+            created=1,
+            model="m",
+            include_usage=False,
+            on_capture=on_capture,
+        )
+    ]
+    payloads = _parse_sse("".join(chunks))
+
+    # The artifact is the last data event before the sentinel and is not a chunk.
+    assert payloads[-1] == "[DONE]"
+    emitted = json.loads(payloads[-2])
+    assert emitted == artifact
+    assert emitted["object"] != "chat.completion.chunk"
+
+    # It trails the terminal chunk (the only non-null finish_reason).
+    terminal_index = next(
+        i
+        for i, p in enumerate(payloads)
+        if json.loads(p).get("choices") and json.loads(p)["choices"][0]["finish_reason"] is not None
+    )
+    assert terminal_index < len(payloads) - 2
+
+
+async def test_adapter_omits_artifact_when_capture_returns_none() -> None:
+    """A capture hook that proposes nothing adds no artifact event."""
+
+    async def on_capture(text: str) -> dict[str, object] | None:
+        return None
+
+    events = _events(AssistantTextDelta("hi"), TurnCompleted("stop", Usage()))
+    payloads = _parse_sse(
+        "".join(
+            [
+                c
+                async for c in sse_chat_stream(
+                    events,
+                    completion_id="chatcmpl-none",
+                    created=1,
+                    model="m",
+                    include_usage=False,
+                    on_capture=on_capture,
+                )
+            ]
+        )
+    )
+    # role, content, terminal, [DONE] -- nothing extra.
+    assert payloads[-1] == "[DONE]"
+    assert all("sotto.memory" not in p for p in payloads)
+
+
+async def test_adapter_capture_failure_still_closes_with_done() -> None:
+    """A capture hook that raises never suppresses [DONE] (best-effort invariant).
+
+    The proposals are a suggestion; a failure in building them must degrade to no
+    artifact, not turn a fully delivered turn into a client-visible failure (the
+    absence of [DONE] is the definitive failure signal, api.md section 8.2).
+    """
+
+    async def on_capture(text: str) -> dict[str, object] | None:
+        raise RuntimeError("capture blew up")
+
+    events = _events(AssistantTextDelta("hi"), TurnCompleted("stop", Usage()))
+    chunks = [
+        c
+        async for c in sse_chat_stream(
+            events,
+            completion_id="chatcmpl-boom",
+            created=1,
+            model="m",
+            include_usage=False,
+            on_capture=on_capture,
+        )
+    ]
+    assert chunks[-1] == DONE_SENTINEL
+    assert all("sotto.memory" not in c for c in chunks)
+
+
+async def test_adapter_capture_artifact_follows_the_usage_only_chunk() -> None:
+    """The artifact trails the usage-only chunk too, still just before [DONE]."""
+    artifact = {"object": "sotto.memory.proposals", "data": []}
+
+    async def on_capture(text: str) -> dict[str, object] | None:
+        return artifact
+
+    events = _events(AssistantTextDelta("hi"), TurnCompleted("stop", Usage(total_tokens=3)))
+    payloads = _parse_sse(
+        "".join(
+            [
+                c
+                async for c in sse_chat_stream(
+                    events,
+                    completion_id="chatcmpl-uc",
+                    created=1,
+                    model="m",
+                    include_usage=True,
+                    on_capture=on_capture,
+                )
+            ]
+        )
+    )
+    assert payloads[-1] == "[DONE]"
+    assert json.loads(payloads[-2]) == artifact
+    # The usage-only chunk (empty choices) precedes the artifact, which precedes [DONE].
+    usage_index = next(i for i, p in enumerate(payloads) if json.loads(p).get("choices") == [])
+    assert usage_index < len(payloads) - 2
+
+
+async def test_adapter_does_not_capture_on_error_finish() -> None:
+    """A failed turn is never summarized; the capture hook is not called."""
+    called = False
+
+    async def on_capture(text: str) -> dict[str, object] | None:
+        nonlocal called
+        called = True
+        return {"object": "sotto.memory.proposals", "data": []}
+
+    events = _events(AssistantTextDelta("partial"), TurnCompleted("error", Usage()))
+    chunks = [
+        c
+        async for c in sse_chat_stream(
+            events,
+            completion_id="chatcmpl-err2",
+            created=1,
+            model="m",
+            include_usage=False,
+            on_capture=on_capture,
+        )
+    ]
+    assert called is False
+    assert DONE_SENTINEL not in chunks
+    assert all("sotto.memory" not in c for c in chunks)
+
+
 # --- integration tests through the ASGI app --------------------------------
 
 
@@ -430,3 +586,142 @@ async def test_non_streaming_response_unchanged(client: httpx.AsyncClient) -> No
     assert body["object"] == "chat.completion"
     assert body["choices"][0]["message"]["content"] == "aggregated reply"
     assert body["choices"][0]["finish_reason"] == "stop"
+
+
+# --- capture wiring through the ASGI app (memory.md section 7) --------------
+
+
+def _capture_backend(reply: str, proposals_json: str) -> ScriptedModelClient:
+    """A backend that replies to the chat turn and extracts memories on the second call.
+
+    The capture step reuses the same injected client, so a matcher routes by the
+    extractor system prompt: the memory-capture request carries it, the chat turn
+    does not (memory_capture.build_capture_prompt).
+    """
+
+    def route(request):  # type: ignore[no-untyped-def]
+        system = request.messages[0].content if request.messages else ""
+        if system and "extract durable memories" in system:
+            return ScriptedStep(text=proposals_json)
+        return ScriptedStep(text=reply)
+
+    return ScriptedModelClient(matcher=route)
+
+
+async def test_stream_emits_capture_artifact_when_project_enables_it(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With auto_capture on for the project, a finished stream carries proposals.
+
+    The turn completes, capture summarizes the finished history, and the proposals
+    ride the same SSE stream as an out-of-band ``sotto.memory.proposals`` artifact
+    that the phone confirms and POSTs back to ``/v1/memories`` (memory.md section 7).
+    Enabled via the per-project override so no process env is needed.
+    """
+    from orchestrator.memory_policy import MemoryOverrides
+    from orchestrator.sql_store import build_store
+
+    app_store = build_store("memory")
+    project = app_store.create_project(
+        "Capturing", memory_overrides=MemoryOverrides(auto_capture=True)
+    )
+    monkeypatch.setattr("orchestrator.main.store", app_store)
+
+    app.dependency_overrides[get_model_client] = lambda: _capture_backend(
+        "Noted.",
+        '[{"content": "Prefers metric units and 24-hour time.", "scope": "global"}]',
+    )
+    async with client.stream(
+        "POST",
+        "/v1/chat/completions",
+        headers={"X-Sotto-Project-Id": project.id},
+        json={
+            "model": "sotto-fast",
+            "messages": [{"role": "user", "content": "I like metric and 24-hour time."}],
+            "stream": True,
+        },
+    ) as response:
+        assert response.status_code == 200
+        body = "".join([chunk async for chunk in response.aiter_text()])
+
+    payloads = _parse_sse(body)
+    assert payloads[-1] == "[DONE]"
+    artifacts = [
+        json.loads(p)
+        for p in payloads
+        if p != "[DONE]" and json.loads(p).get("object") == "sotto.memory.proposals"
+    ]
+    assert len(artifacts) == 1
+    assert artifacts[0]["data"] == [
+        {
+            "content": "Prefers metric units and 24-hour time.",
+            "scope": "global",
+            "project_id": None,
+            "source": "assistant",
+            "rationale": "",
+        }
+    ]
+
+
+async def test_stream_has_no_capture_artifact_by_default(
+    client: httpx.AsyncClient,
+) -> None:
+    """With capture off (the default), the stream carries no proposals artifact."""
+    app.dependency_overrides[get_model_client] = lambda: _capture_backend(
+        "Noted.", '[{"content": "should never be proposed", "scope": "global"}]'
+    )
+    async with client.stream(
+        "POST",
+        "/v1/chat/completions",
+        json={
+            "model": "sotto-fast",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+        },
+    ) as response:
+        assert response.status_code == 200
+        body = "".join([chunk async for chunk in response.aiter_text()])
+
+    assert "[DONE]" in _parse_sse(body)
+    assert "sotto.memory.proposals" not in body
+
+
+async def test_non_streaming_never_captures_even_when_enabled(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The non-streamed path has no out-of-band channel, so capture never runs.
+
+    Capture delivers through the SSE stream (memory.md section 7); the aggregated
+    JSON response carries no artifact and, since capture is not wired there, the
+    extraction model call is never made even with auto_capture on for the project.
+    """
+    from orchestrator.memory_policy import MemoryOverrides
+    from orchestrator.sql_store import build_store
+
+    app_store = build_store("memory")
+    project = app_store.create_project(
+        "Capturing", memory_overrides=MemoryOverrides(auto_capture=True)
+    )
+    monkeypatch.setattr("orchestrator.main.store", app_store)
+
+    backend = _capture_backend("Noted.", '[{"content": "never proposed", "scope": "global"}]')
+    app.dependency_overrides[get_model_client] = lambda: backend
+    try:
+        response = await client.post(
+            "/v1/chat/completions",
+            headers={"X-Sotto-Project-Id": project.id},
+            json={
+                "model": "sotto-fast",
+                "messages": [{"role": "user", "content": "hi"}],
+                "stream": False,
+            },
+        )
+    finally:
+        app.dependency_overrides.pop(get_model_client, None)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["object"] == "chat.completion"
+    assert "sotto.memory" not in json.dumps(body)
+    # Only the chat turn hit the backend: capture did not run on this path.
+    assert len(backend.calls) == 1

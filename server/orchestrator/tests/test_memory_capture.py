@@ -21,10 +21,12 @@ from orchestrator.memory import (
     validate_scope_coupling,
 )
 from orchestrator.memory_capture import (
+    CAPTURE_ARTIFACT_OBJECT,
     CaptureConfig,
     MemoryProposal,
     build_capture_prompt,
     parse_proposals,
+    proposals_to_artifact,
     propose_memories,
 )
 from orchestrator.model.testing import ScriptedModelClient
@@ -300,3 +302,58 @@ def test_parse_object_wrapper_prefers_the_content_array() -> None:
     )
     proposals = parse_proposals(raw, project_id=None, max_proposals=6)
     assert [p.content for p in proposals] == ["The real fact."]
+
+
+# --- proposals_to_artifact: the out-of-band turn artifact (spec section 7) ----
+
+
+def test_artifact_frames_the_confirm_round_trip_fields() -> None:
+    """The artifact renders exactly the fields the confirm POST /v1/memories needs."""
+    proposals = [
+        MemoryProposal(
+            content="Prefers metric units and 24-hour time.",
+            scope=MemoryScope.GLOBAL,
+            rationale="stated a standing preference",
+        ),
+        MemoryProposal(
+            content="Deploy window is Tuesdays after 6pm.",
+            scope=MemoryScope.PROJECT,
+            project_id=PROJECT,
+        ),
+    ]
+    artifact = proposals_to_artifact(proposals)
+    assert artifact["object"] == CAPTURE_ARTIFACT_OBJECT
+    assert artifact["data"] == [
+        {
+            "content": "Prefers metric units and 24-hour time.",
+            "scope": "global",
+            "project_id": None,
+            "source": "assistant",
+            "rationale": "stated a standing preference",
+        },
+        {
+            "content": "Deploy window is Tuesdays after 6pm.",
+            "scope": "project",
+            "project_id": PROJECT,
+            "source": "assistant",
+            "rationale": "",
+        },
+    ]
+
+
+def test_artifact_is_json_serializable_with_no_leaked_embedding() -> None:
+    """The artifact is plain JSON and carries no embedding or vector field."""
+    import json
+
+    artifact = proposals_to_artifact(
+        [MemoryProposal(content="A durable fact.", scope=MemoryScope.GLOBAL)]
+    )
+    encoded = json.loads(json.dumps(artifact))
+    assert encoded == artifact
+    assert "embedding" not in encoded["data"][0]
+
+
+def test_artifact_of_no_proposals_has_an_empty_data_list() -> None:
+    """No proposals still frames a well-formed artifact rather than a bare null."""
+    artifact = proposals_to_artifact([])
+    assert artifact == {"object": CAPTURE_ARTIFACT_OBJECT, "data": []}

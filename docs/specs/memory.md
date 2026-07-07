@@ -381,6 +381,25 @@ Response `201`:
 
 When `memory.auto_capture` is on and the model proposes a fact, the flow is propose then confirm, never silent write. The proposal travels back to the client as a turn artifact (out of band of this API), and on user confirmation the client issues the same `POST /v1/memories` with `source: "assistant"`. Nothing is stored without that round trip.
 
+Delivery, concretely: after the turn's reply finishes, the orchestrator summarizes the finished history into proposals and rides them back on the same chat-completion SSE stream (api.md section 8) as one extra `data:` event, emitted after the terminal (and optional usage) chunk and before `[DONE]`. It is a distinct object, not a `chat.completion.chunk`, so a stock OpenAI client ignores it (api.md section 8.4) while the SOTTO phone reads it:
+
+```json
+{
+  "object": "sotto.memory.proposals",
+  "data": [
+    {
+      "content": "Prefers metric units and 24-hour time.",
+      "scope": "global",
+      "project_id": null,
+      "source": "assistant",
+      "rationale": "stated a standing preference"
+    }
+  ]
+}
+```
+
+Each `data` entry carries exactly the fields the confirm `POST /v1/memories` needs, plus an advisory `rationale` for the confirmation surface (never embedded, never stored). No `embedding` ever crosses the wire: the server embeds only on the confirmed write. The artifact is emitted only on a clean turn, only when the effective `auto_capture` (deployment default overlaid with the project override) is on, and only when there is at least one proposal. Once the sidecar tool/control stream (issue #211) lands, this same artifact may instead ride that channel; the payload shape is unchanged. The non-streamed completion carries no artifact, since it has no out-of-band channel; a capture-driven client streams.
+
 ### Example: retrieval inside a turn (server-internal, illustrative)
 
 A chat in project `Work` asks "when can I push the release?". The orchestrator embeds the query, runs the scope-filtered KNN, and injects:

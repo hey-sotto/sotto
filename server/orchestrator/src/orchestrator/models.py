@@ -21,9 +21,11 @@ from __future__ import annotations
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     Float,
     ForeignKey,
     Index,
+    Integer,
     MetaData,
     String,
     Text,
@@ -167,6 +169,53 @@ class ToolInvocation(Base):
     __table_args__ = (
         # Chat-filtered newest-first audit list query (leading chat_id).
         Index(None, "chat_id", "created_at", "id"),
+    )
+
+
+class Memory(Base):
+    """One durable, cross-chat memory record (memory.md section 1).
+
+    The scope-agnostic half of the memory row: the embeddable ``content`` and the
+    retention and sync bookkeeping. The 768-float ``embedding`` never lives here;
+    it is held in the ``memory_vec`` vector index keyed by ``id`` (memory.md
+    sections 1.2, 2), so a row stays cheap to serialize and impossible to leak
+    over the wire by accident.
+
+    ``scope`` and ``project_id`` are coupled by a DB CHECK (memory.md section 1.1):
+    a global row carries no project and a project row must name one. ``project_id``
+    is a plain identifier rather than a foreign key so the shared cross-backend
+    store contract (memory.md section 8.1) enforces identical, FK-free behavior on
+    every backend, mirroring how ``ToolInvocation.chat_id`` decouples an audit row
+    from referential integrity. ``deleted_at`` is the soft-delete tombstone the
+    retention sweep sets before the grace-window purge (memory.md section 3.4);
+    a live row has it null.
+    """
+
+    __tablename__ = "memory"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    scope: Mapped[str] = mapped_column(Text, nullable=False)
+    project_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    source: Mapped[str] = mapped_column(Text, nullable=False)
+    embedding_model: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[float] = mapped_column(Float, nullable=False)
+    updated_at: Mapped[float] = mapped_column(Float, nullable=False)
+    last_used_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    use_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    pinned: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    deleted_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+    __table_args__ = (
+        # The load-bearing scope/project coupling (memory.md section 1.1), enforced
+        # in the database as defense in depth behind the store's Python validation.
+        CheckConstraint(
+            "(scope = 'global' AND project_id IS NULL) "
+            "OR (scope = 'project' AND project_id IS NOT NULL)",
+            name="scope_project_coupled",
+        ),
+        # Management listing filtered by scope and project (memory.md section 6).
+        Index(None, "scope", "project_id"),
     )
 
 

@@ -284,6 +284,79 @@ def _scope_key(memory: Memory) -> str:
     return f"project:{memory.project_id}"
 
 
+def scope_key(scope: MemoryScope, project_id: ProjectId | None) -> str:
+    """Return the retention grouping key for a scope/project pair.
+
+    The public form of :func:`_scope_key` a backend can call without a whole
+    :class:`Memory`, so the SQL store and the in-memory double bucket a retention
+    sweep's outcome by exactly the same key (``global`` or ``project:<id>``).
+
+    Arguments:
+        scope: The memory scope.
+        project_id: The owning project id when scope is project, else None.
+
+    Returns:
+        The scope's grouping key.
+    """
+    if scope is MemoryScope.GLOBAL:
+        return "global"
+    return f"project:{project_id}"
+
+
+def select_expired(
+    memories: Iterable[Memory], now: float, config: RetentionConfig
+) -> list[MemoryId]:
+    """Return the ids of live, unpinned memories that have aged out (spec 3.2, 3.3).
+
+    The age rule every backend applies so the in-memory double and the SQL store
+    make identical soft-delete decisions. Pinned rows are never candidates
+    (spec 3.1); the caller has already excluded tombstoned rows.
+
+    Arguments:
+        memories: The live memories to test.
+        now: The sweep time in Unix seconds.
+        config: The retention thresholds.
+
+    Returns:
+        The ids of the memories to soft-delete this sweep.
+    """
+    return [m.id for m in memories if not m.pinned and _is_expired(m, now, config)]
+
+
+def select_cap_evictions(memories: Iterable[Memory], config: RetentionConfig) -> list[MemoryId]:
+    """Return the ids to evict so each over-cap scope drops under its cap (spec 3.5).
+
+    Per-scope, once the live row count exceeds ``max_rows_per_scope`` the
+    lowest-value non-pinned rows are evicted first, value ranked by
+    ``(use_count, last_used_at)`` ascending so the least-used, longest-idle rows
+    sort first. Pinned rows are exempt and never evicted. The caller passes the
+    live rows (after this sweep's soft-deletes), so both backends converge on the
+    same victims.
+
+    Arguments:
+        memories: The live, non-tombstoned memories.
+        config: The retention thresholds carrying the per-scope cap.
+
+    Returns:
+        The ids of the memories to evict this sweep.
+    """
+    by_scope: dict[str, list[Memory]] = {}
+    for memory in memories:
+        by_scope.setdefault(_scope_key(memory), []).append(memory)
+
+    victims: list[MemoryId] = []
+    for rows in by_scope.values():
+        overflow = len(rows) - config.max_rows_per_scope
+        if overflow <= 0:
+            continue
+        evictable = [r for r in rows if not r.pinned]
+        # Ascending by value so the least valuable rows sort first: value is
+        # (pinned, use_count, last_used_at) descending, nulls last.
+        evictable.sort(key=lambda r: (r.use_count, r.last_used_at or 0.0))
+        victims.extend(r.id for r in evictable[:overflow])
+    return victims
+
+
 class MemoryStore(ABC):
     """Abstract interface for durable memory persistence (spec section 6).
 
@@ -598,19 +671,19 @@ class InMemoryMemoryStore(MemoryStore):
 
         with self._lock:
             # 1 and 2/3: age-based soft-delete of live, unpinned rows.
-            for memory_id, row in self._rows.items():
-                if memory_id in self._deleted_at or row.pinned:
-                    continue
-                if _is_expired(row, now, config):
-                    self._deleted_at[memory_id] = now
-                    # A soft-delete leaves the tombstone row but pulls the vector, so
-                    # an expired memory can no longer surface in a recall (spec 3.4).
-                    self._deindex(memory_id)
-                    report.soft_deleted += 1
-                    bucket(row).soft_deleted += 1
+            live = [row for mid, row in self._rows.items() if mid not in self._deleted_at]
+            for memory_id in select_expired(live, now, config):
+                self._deleted_at[memory_id] = now
+                # A soft-delete leaves the tombstone row but pulls the vector, so
+                # an expired memory can no longer surface in a recall (spec 3.4).
+                self._deindex(memory_id)
+                report.soft_deleted += 1
+                bucket(self._rows[memory_id]).soft_deleted += 1
 
-            # 5: per-scope cap eviction of the lowest-value survivors.
-            for memory_id in self._cap_evictions(now, config):
+            # 5: per-scope cap eviction of the lowest-value survivors, over the
+            # rows still live after this sweep's soft-deletes.
+            survivors = [row for mid, row in self._rows.items() if mid not in self._deleted_at]
+            for memory_id in select_cap_evictions(survivors, config):
                 self._deleted_at[memory_id] = now
                 self._deindex(memory_id)
                 report.cap_evicted += 1
@@ -631,26 +704,6 @@ class InMemoryMemoryStore(MemoryStore):
             report.hard_deleted,
         )
         return report
-
-    def _cap_evictions(self, now: float, config: RetentionConfig) -> list[MemoryId]:
-        """Pick the lowest-value survivors to evict per over-cap scope (spec 3.5)."""
-        by_scope: dict[str, list[Memory]] = {}
-        for memory_id, row in self._rows.items():
-            if memory_id in self._deleted_at:
-                continue
-            by_scope.setdefault(_scope_key(row), []).append(row)
-
-        victims: list[MemoryId] = []
-        for rows in by_scope.values():
-            overflow = len(rows) - config.max_rows_per_scope
-            if overflow <= 0:
-                continue
-            evictable = [r for r in rows if not r.pinned]
-            # Ascending by value so the least valuable rows sort first: value is
-            # (pinned, use_count, last_used_at) descending, nulls last.
-            evictable.sort(key=lambda r: (r.use_count, r.last_used_at or 0.0))
-            victims.extend(r.id for r in evictable[:overflow])
-        return victims
 
 
 def _is_expired(memory: Memory, now: float, config: RetentionConfig) -> bool:

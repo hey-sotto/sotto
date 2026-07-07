@@ -96,6 +96,13 @@ DEFAULT_MEMORY_TOP_K = 6
 DEFAULT_MEMORY_MIN_SIMILARITY = 0.60
 DEFAULT_MEMORY_TOKEN_BUDGET = 512
 
+# Whether the agent may propose memories from a finished turn (memory.md section 5,
+# memory.auto_capture). Ships off; a deployment opts in with
+# SOTTO_MEMORY_AUTO_CAPTURE, and a project can override it. Proposals are always
+# confirmed before any write (memory.md section 7), so this is independent of the
+# recall master switch above.
+DEFAULT_MEMORY_AUTO_CAPTURE = False
+
 # Native bind defaults (config-and-secrets.md section 4.5). Loopback only: there
 # is no public surface, the iroh sidecar is the sole remote path in. The
 # container variants override these to 0.0.0.0:8000 through the environment.
@@ -387,6 +394,19 @@ def load_memory_retrieval_config() -> MemoryRetrievalConfig:
         ),
         token_budget=int(os.environ.get("SOTTO_MEMORY_TOKEN_BUDGET", DEFAULT_MEMORY_TOKEN_BUDGET)),
     )
+
+
+def load_capture_enabled() -> bool:
+    """Load the deployment-wide memory auto-capture switch (memory.md section 5).
+
+    Reads ``SOTTO_MEMORY_AUTO_CAPTURE``, falling back to the contract baseline
+    (off) when unset so capture stays dark until a deployment turns it on. This is
+    the base value a per-project ``auto_capture`` override overlays.
+
+    Returns:
+        Whether the agent may propose memories from a finished turn.
+    """
+    return _env_flag("SOTTO_MEMORY_AUTO_CAPTURE", DEFAULT_MEMORY_AUTO_CAPTURE)
 
 
 @dataclass(frozen=True, slots=True)

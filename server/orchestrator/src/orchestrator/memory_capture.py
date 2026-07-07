@@ -58,6 +58,15 @@ DEFAULT_MAX_PROPOSALS = 3
 # A low temperature keeps extraction faithful to the turn rather than inventive.
 _CAPTURE_TEMPERATURE = 0.2
 
+# The wire ``object`` type for the capture turn artifact (spec section 7). The
+# proposals ride the completion's SSE stream out of band of the OpenAI chunk
+# shape: a stock client ignores any data event that is not a
+# ``chat.completion.chunk`` (api.md section 8.4), while the SOTTO phone reads this
+# one, shows the proposals for confirmation, and POSTs the confirmed ones back to
+# ``/v1/memories`` with ``source: assistant``. Nothing is stored without that
+# round trip.
+CAPTURE_ARTIFACT_OBJECT = "sotto.memory.proposals"
+
 
 @dataclass(frozen=True, slots=True)
 class CaptureConfig:
@@ -119,6 +128,41 @@ class MemoryProposal:
     project_id: ProjectId | None = None
     source: MemorySource = MemorySource.ASSISTANT
     rationale: str = ""
+
+
+def proposals_to_artifact(proposals: list[MemoryProposal]) -> dict[str, Any]:
+    """Frame captured proposals as the out-of-band turn artifact (spec section 7).
+
+    The result is plain JSON carrying exactly the fields the confirmation
+    round-trip's ``POST /v1/memories`` needs (``content``, ``scope``,
+    ``project_id``, ``source``) plus the advisory ``rationale`` the confirmation
+    surface renders. It is tagged with :data:`CAPTURE_ARTIFACT_OBJECT` so a stock
+    OpenAI client ignores it on the shared SSE stream (api.md section 8.4) while the
+    phone recognizes and confirms it. No embedding or vector ever appears: the
+    server embeds only on the confirmed write.
+
+    Arguments:
+        proposals: The validated candidates to deliver. May be empty.
+
+    Returns:
+        The artifact object: an ``object`` tag and a ``data`` list of proposal
+        dicts, in the order the candidates were proposed.
+    """
+    return {
+        "object": CAPTURE_ARTIFACT_OBJECT,
+        "data": [_proposal_to_wire(proposal) for proposal in proposals],
+    }
+
+
+def _proposal_to_wire(proposal: MemoryProposal) -> dict[str, Any]:
+    """Render one proposal as the JSON the confirm round-trip POSTs back."""
+    return {
+        "content": proposal.content,
+        "scope": proposal.scope.value,
+        "project_id": proposal.project_id,
+        "source": proposal.source.value,
+        "rationale": proposal.rationale,
+    }
 
 
 def build_capture_prompt(
