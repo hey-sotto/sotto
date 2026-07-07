@@ -35,7 +35,7 @@ permissions:
 jobs:
   golden-path:
     name: Full-stack compose bring-up
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 20
     env:
       # A throwaway CI value injected as the interpolated secret the base compose

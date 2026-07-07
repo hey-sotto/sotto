@@ -32,7 +32,7 @@ jobs:
   # no component code still reports a green required status.
   changes:
     name: Detect changed areas
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64]
     permissions:
       contents: read
       pull-requests: read
@@ -74,7 +74,7 @@ jobs:
 
   orchestrator:
     name: Orchestrator (Python)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64]
     defaults:
       run:
         working-directory: server/orchestrator
@@ -128,7 +128,7 @@ jobs:
     name: Sidecar (Rust)
     needs: changes
     if: ${{ needs.changes.outputs.rust == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64]
     defaults:
       run:
         working-directory: sidecar
@@ -158,7 +158,7 @@ jobs:
     name: Data-plane integration (Rust + Python)
     needs: changes
     if: ${{ needs.changes.outputs.rust == 'true' || needs.changes.outputs.python == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64]
     # The Phase 0 data-plane slice (issue #12) drives the real sotto-sidecar
     # binary bridging a live orchestrator on loopback, so this job needs both
     # toolchains. The default orchestrator job collects these tests but their
@@ -201,7 +201,7 @@ jobs:
     name: Relay (iroh-relay container)
     needs: changes
     if: ${{ needs.changes.outputs.relay == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64]
     # Brings up only the self-hostable relay from the Linux/NVIDIA compose stack
     # and asserts its HTTP probe answers 200 (issue #15). The relay runs in --dev
     # mode (plain HTTP on 3340) so this needs no TLS and no GPU. POSTGRES_PASSWORD
@@ -238,7 +238,7 @@ jobs:
     name: App (Android)
     needs: changes
     if: ${{ needs.changes.outputs.android == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64]
     defaults:
       run:
         working-directory: app
@@ -322,7 +322,7 @@ jobs:
     name: Docs (prose lint)
     needs: changes
     if: ${{ needs.changes.outputs.docs == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64]
     # Text-only gate over docs/: asserts the networking guidance exists with its
     # required headings and phrasing, uses no em dashes, does not reintroduce a
     # mandatory-VPN or Tailscale dependency outside its fenced historical note,

@@ -41,7 +41,7 @@ permissions:
 jobs:
   build:
     name: Build service images
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64]
     steps:
       - uses: actions/checkout@v4
 
