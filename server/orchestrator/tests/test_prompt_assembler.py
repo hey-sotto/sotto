@@ -10,7 +10,7 @@ appear only when the turn belongs to a project that carries them.
 
 from __future__ import annotations
 
-from orchestrator.agent import BASE_SYSTEM_PROMPT, PromptAssembler
+from orchestrator.agent import BASE_SYSTEM_PROMPT, VOICE_SYSTEM_PROMPT, PromptAssembler
 from orchestrator.model.types import ModelMessage, RagChunk, ToolSpec, TurnContext
 
 _PARAMS: dict[str, object] = {"type": "object", "properties": {}}
@@ -39,6 +39,18 @@ def _system_text(ctx: TurnContext) -> str:
 def test_empty_context_is_exactly_the_base_prompt() -> None:
     """With no tools, instructions, memory, or RAG the system text is the base."""
     assert _system_text(_ctx()) == BASE_SYSTEM_PROMPT
+
+
+def test_text_turn_uses_the_markdown_persona() -> None:
+    """A shown reply gets the text persona, which invites Markdown formatting."""
+    assert "Markdown" in _system_text(_ctx(voice=False))
+
+
+def test_voice_turn_uses_the_plain_spoken_persona() -> None:
+    """A spoken reply swaps in the plain, brief persona (no Markdown), read aloud."""
+    text = _system_text(_ctx(voice=True))
+    assert text == VOICE_SYSTEM_PROMPT
+    assert "read aloud" in text
 
 
 def test_history_follows_the_system_message_in_order() -> None:

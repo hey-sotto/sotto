@@ -78,27 +78,6 @@ jobs:
     defaults:
       run:
         working-directory: server/orchestrator
-    # Ephemeral Postgres so the dialect-neutral migrations are exercised on both
-    # SQLite and Postgres. SOTTO_TEST_PG_URL points the marked migration tests at
-    # it; without that variable those tests skip (local runs).
-    services:
-      postgres:
-        # pgvector/pgvector is stock Postgres 16 plus the pgvector extension the
-        # global-memory vector-index contract test exercises (memory.md 2.4). It
-        # is a superset of postgres:16, so the ChatStore and migration Postgres
-        # legs keep passing unchanged.
-        image: pgvector/pgvector:pg16
-        env:
-          POSTGRES_USER: sotto
-          POSTGRES_PASSWORD: sotto
-          POSTGRES_DB: sotto
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U sotto"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     steps:
       - uses: actions/checkout@v4
 
@@ -119,10 +98,31 @@ jobs:
       - name: Lint (ruff)
         run: uv run ruff check .
 
+      # GitHub Actions service containers are Linux-runner only, so on the self-hosted
+      # macOS runner start Postgres with a plain docker run (Docker is available on the
+      # mini, as the compose bring-up job uses it). pgvector/pgvector is Postgres 16 plus
+      # the pgvector extension the vector-index contract test needs. Mapped to host 55432
+      # to avoid clashing with any Postgres already on 5432; SOTTO_TEST_PG_URL points the
+      # marked migration tests at it (without it those tests skip).
+      - name: Start Postgres (pgvector)
+        run: |
+          docker rm -f sotto-ci-pg >/dev/null 2>&1 || true
+          docker run -d --name sotto-ci-pg -p 55432:5432 \
+            -e POSTGRES_USER=sotto -e POSTGRES_PASSWORD=sotto -e POSTGRES_DB=sotto \
+            pgvector/pgvector:pg16
+          for _ in $(seq 1 30); do
+            docker exec sotto-ci-pg pg_isready -U sotto -q && break
+            sleep 1
+          done
+
       - name: Unit tests (pytest)
         env:
-          SOTTO_TEST_PG_URL: postgresql+psycopg://sotto:sotto@localhost:5432/sotto
+          SOTTO_TEST_PG_URL: postgresql+psycopg://sotto:sotto@localhost:55432/sotto
         run: uv run pytest -q
+
+      - name: Stop Postgres
+        if: always()
+        run: docker rm -f sotto-ci-pg >/dev/null 2>&1 || true
 
   sidecar:
     name: Sidecar (Rust)
@@ -266,6 +266,16 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+
+      # The sherpa-onnx AAR is a compile dependency but is not committed (it is large
+      # and reproduced locally by scripts/fetch-sherpa-models.sh). Fetch just the AAR
+      # so a clean CI checkout resolves it; the on-device model assets are runtime-only
+      # and not needed to build or unit-test.
+      - name: Fetch sherpa-onnx AAR
+        run: |
+          mkdir -p app/libs
+          curl -fL -o app/libs/sherpa-onnx-1.13.3.aar \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.3/sherpa-onnx-1.13.3.aar"
 
       - name: Lint (ktlint)
         run: ./gradlew ktlintCheck

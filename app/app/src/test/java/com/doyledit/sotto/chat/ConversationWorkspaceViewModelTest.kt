@@ -7,6 +7,7 @@ import com.doyledit.sotto.projects.Project
 import com.doyledit.sotto.projects.ProjectsClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -42,7 +43,13 @@ class ConversationWorkspaceViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private val idleChatClient = ChatCompletionsClient { emptyFlow() }
+    private val idleChatClient =
+        object : ChatCompletionsClient {
+            override fun stream(
+                messages: List<ChatMessage>,
+                voice: Boolean,
+            ): Flow<StreamEvent> = emptyFlow()
+        }
 
     private class FakeProjectsClient(
         private val projectList: List<Project>,

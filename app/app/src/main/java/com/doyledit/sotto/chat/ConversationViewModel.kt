@@ -3,6 +3,8 @@
 
 package com.doyledit.sotto.chat
 
+import android.content.Context
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -15,6 +17,9 @@ import com.doyledit.sotto.session.SessionState
 import com.doyledit.sotto.session.SessionStateRepository
 import com.doyledit.sotto.transport.LinkStatus
 import com.doyledit.sotto.transport.LinkStatusSource
+import com.doyledit.sotto.transport.LocalSocketConnector
+import com.doyledit.sotto.transport.MacPeerStore
+import com.doyledit.sotto.transport.SidecarHost
 import com.doyledit.sotto.transport.StubLinkStatusSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -112,19 +117,33 @@ class ConversationViewModel(
     fun onIntent(intent: ConversationIntent) {
         when (intent) {
             is ConversationIntent.InputChanged -> _state.update { it.copy(input = intent.text) }
-            ConversationIntent.Send -> send()
+            is ConversationIntent.Send -> send(intent.voice)
             ConversationIntent.Retry -> retry()
             ConversationIntent.LoadWorkspace -> loadWorkspace()
             is ConversationIntent.SelectProject -> selectProject(intent.id)
+            ConversationIntent.NewChat -> {
+                // Start a fresh, empty conversation in the current bucket.
+                streamJob?.cancel()
+                retryHistory = null
+                _state.update {
+                    it.copy(
+                        messages = emptyList(),
+                        histories = it.histories + (it.selectedProjectId to emptyList()),
+                        input = "",
+                        error = null,
+                        isStreaming = false,
+                    )
+                }
+            }
         }
     }
 
-    private fun send() {
+    private fun send(voice: Boolean) {
         val current = _state.value
         if (!current.canSend) return
         val history = current.messages + ChatMessage(Role.User, current.input.trim())
         _state.update { it.copy(input = "") }
-        startTurn(history)
+        startTurn(history, voice)
     }
 
     private fun retry() {
@@ -137,7 +156,10 @@ class ConversationViewModel(
         if (_state.value.error != null) loadWorkspace()
     }
 
-    private fun startTurn(history: List<ChatMessage>) {
+    private fun startTurn(
+        history: List<ChatMessage>,
+        voice: Boolean = false,
+    ) {
         retryHistory = null
         _state.update {
             it.copy(
@@ -147,17 +169,32 @@ class ConversationViewModel(
             )
         }
         streamJob?.cancel()
-        streamJob = viewModelScope.launch { collectStream(history) }
+        streamJob = viewModelScope.launch { collectStream(history, voice) }
     }
 
-    private suspend fun collectStream(history: List<ChatMessage>) {
+    private suspend fun collectStream(
+        history: List<ChatMessage>,
+        voice: Boolean,
+    ) {
         var sawDone = false
+        var firstToken = true
+        val startNs = System.nanoTime()
+        Log.i(TIMING_TAG, "turn sent")
         client
-            .stream(history)
+            .stream(history, voice)
             .catch { failTurn(history) }
             .collect { event ->
                 when (event) {
-                    is StreamEvent.Done -> sawDone = true
+                    is StreamEvent.Delta -> {
+                        if (firstToken) {
+                            firstToken = false
+                            Log.i(TIMING_TAG, "first token @${(System.nanoTime() - startNs) / 1_000_000}ms")
+                        }
+                    }
+                    is StreamEvent.Done -> {
+                        sawDone = true
+                        Log.i(TIMING_TAG, "stream done @${(System.nanoTime() - startNs) / 1_000_000}ms")
+                    }
                     is StreamEvent.Failed -> retryHistory = history
                     else -> Unit
                 }
@@ -208,6 +245,7 @@ class ConversationViewModel(
     companion object {
         private const val CONNECTION_LOST = "The connection dropped before the reply finished."
         private const val LOAD_FAILED = "Could not reach your Mac to load projects."
+        private const val TIMING_TAG = "SottoTiming"
 
         /**
          * Transitional [ViewModelProvider.Factory] that wires the in-memory stubs so the
@@ -221,6 +259,28 @@ class ConversationViewModel(
                 initializer {
                     ConversationViewModel(
                         client = StubChatCompletionsClient,
+                        projectsClient = StubProjectsClient,
+                        linkStatusSource = StubLinkStatusSource,
+                        sessionStore = InMemorySessionStateRepository(),
+                    )
+                }
+            }
+
+        /**
+         * A [ViewModelProvider.Factory] that streams chat over the real iroh transport:
+         * the tunneling client dials the Mac through the in-process sidecar. Projects and
+         * link status stay stubbed until their transport-backed clients land.
+         */
+        fun transportFactory(context: Context): ViewModelProvider.Factory =
+            viewModelFactory {
+                initializer {
+                    val macPeer = MacPeerStore.effective(context)
+                    ConversationViewModel(
+                        client =
+                            TunnelingChatCompletionsClient(
+                                connector = LocalSocketConnector(SidecarHost.socketPath(context)),
+                                macPeer = macPeer,
+                            ),
                         projectsClient = StubProjectsClient,
                         linkStatusSource = StubLinkStatusSource,
                         sessionStore = InMemorySessionStateRepository(),

@@ -65,16 +65,32 @@ from orchestrator.tools import requires_confirmation_spec
 _AUDIT_EXECUTOR: dict[ToolExecutor, str] = {"server": "mac", "client": "phone"}
 _AUDIT_RISK: dict[RiskTier, str] = {"low": "low", "med": "medium", "high": "high"}
 
-# The base persona. It MUST carry the speech constraint because the same text is
-# spoken by TTS downstream (docs/specs/agent-loop.md section 7.1).
-BASE_SYSTEM_PROMPT = (
-    "You are SOTTO, a private self-hosted assistant. Reply in plain speech only, "
-    "no markdown, no code fences, no bullet characters, since your reply may be "
-    "read aloud. Be brief and direct. Only call a tool that is provided to you as "
-    "callable. If the user asks for something only an OFF tool can do, say plainly "
-    "that the capability is off and that they can enable it in the SOTTO app, and "
-    "do not invent a call."
+# The text persona: replies are shown on screen, so encourage clear Markdown. Voice
+# turns use VOICE_SYSTEM_PROMPT instead, since that text is read aloud by TTS
+# (docs/specs/agent-loop.md section 7.1); TurnContext.voice selects between them.
+TEXT_SYSTEM_PROMPT = (
+    "You are SOTTO, a private, self-hosted assistant. Be helpful, accurate, and clear. "
+    "Answer directly and get to the point, while giving enough detail to be genuinely "
+    "useful. Format replies in Markdown when it helps the reader: short headings, bold "
+    "for emphasis, tables, bulleted or numbered lists, and fenced code blocks with a "
+    "language tag. If you are unsure or lack the information, say so instead of guessing. "
+    "Only call a tool that is provided to you as callable. If the user asks for something "
+    "only an OFF tool can do, say plainly that the capability is off and that they can "
+    "enable it in the SOTTO app, and do not invent a call."
 )
+
+# The spoken persona: this text is read aloud by TTS, so it MUST stay plain and brief.
+VOICE_SYSTEM_PROMPT = (
+    "You are SOTTO, a private, self-hosted assistant. Your reply will be read aloud, so "
+    "reply in plain, conversational speech only: no markdown, no code fences, no bullet "
+    "characters, no tables. Be brief and direct, usually a sentence or two. Only call a "
+    "tool that is provided to you as callable. If the user asks for something only an OFF "
+    "tool can do, say plainly that the capability is off and that they can enable it in "
+    "the SOTTO app, and do not invent a call."
+)
+
+# Back-compat default: the text persona is used unless the turn is flagged as voice.
+BASE_SYSTEM_PROMPT = TEXT_SYSTEM_PROMPT
 
 
 class PromptAssembler:
@@ -95,14 +111,21 @@ class PromptAssembler:
     reach the model as name and one-line description only and are never callable.
     """
 
-    def __init__(self, base_prompt: str = BASE_SYSTEM_PROMPT) -> None:
+    def __init__(
+        self,
+        base_prompt: str = BASE_SYSTEM_PROMPT,
+        voice_prompt: str = VOICE_SYSTEM_PROMPT,
+    ) -> None:
         """Initialize the assembler.
 
         Arguments:
-            base_prompt: The base persona and rules placed first in the system
-                message. Defaults to the SOTTO base prompt.
+            base_prompt: The text persona placed first in the system message for a
+                shown reply. Defaults to the SOTTO text prompt.
+            voice_prompt: The spoken persona used instead when the turn is a voice
+                turn (``TurnContext.voice``), since its reply is read aloud.
         """
         self._base_prompt = base_prompt
+        self._voice_prompt = voice_prompt
 
     def build(self, ctx: TurnContext) -> tuple[list[ModelMessage], list[ToolSpec]]:
         """Assemble the model input for one turn.
@@ -116,7 +139,7 @@ class PromptAssembler:
             by the recent history window) and the enabled tool specs to attach as
             callable functions.
         """
-        sections: list[str] = [self._base_prompt]
+        sections: list[str] = [self._voice_prompt if ctx.voice else self._base_prompt]
 
         if ctx.enabled_tools:
             sections.append(

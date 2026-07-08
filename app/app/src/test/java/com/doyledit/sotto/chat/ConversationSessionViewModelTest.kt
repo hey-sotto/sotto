@@ -11,6 +11,7 @@ import com.doyledit.sotto.session.SessionState
 import com.doyledit.sotto.transport.StubLinkStatusSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -42,7 +43,13 @@ class ConversationSessionViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private val idleChatClient = ChatCompletionsClient { emptyFlow() }
+    private val idleChatClient =
+        object : ChatCompletionsClient {
+            override fun stream(
+                messages: List<ChatMessage>,
+                voice: Boolean,
+            ): Flow<StreamEvent> = emptyFlow()
+        }
 
     private class FakeProjectsClient(
         private val projectList: List<Project>,
@@ -115,7 +122,7 @@ class ConversationSessionViewModelTest {
             val viewModel = ConversationViewModel(idleChatClient, StubProjectsClient, StubLinkStatusSource, session)
 
             viewModel.onIntent(ConversationIntent.InputChanged("Say hi"))
-            viewModel.onIntent(ConversationIntent.Send)
+            viewModel.onIntent(ConversationIntent.Send())
             advanceUntilIdle()
 
             assertEquals("", session.state.value.draft)

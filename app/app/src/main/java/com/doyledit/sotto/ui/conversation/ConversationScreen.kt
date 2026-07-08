@@ -3,28 +3,60 @@
 
 package com.doyledit.sotto.ui.conversation
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.Button
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -34,45 +66,176 @@ import com.doyledit.sotto.chat.ConversationUiState
 import com.doyledit.sotto.chat.ConversationViewModel
 import com.doyledit.sotto.chat.Role
 import com.doyledit.sotto.transport.LinkStatus
-import com.doyledit.sotto.ui.projects.ProjectBar
+import com.doyledit.sotto.voice.OnDeviceDictation
+import com.doyledit.sotto.voice.OnDeviceTts
+import kotlinx.coroutines.launch
 
 /**
- * The conversation screen: a project selector above a scrolling transcript above a
- * composer, rendering assistant replies token-by-token as they stream in. State-holding
- * entry point that binds the [ConversationViewModel] and loads the workspace on first
- * show; the visual body lives in [ConversationContent], a pure function of state with
- * no ViewModel dependency.
+ * The chat-and-projects workspace: a top bar carrying the drawer handle, the active
+ * project, and the model badge, above the streaming transcript and composer. The
+ * drawer ([ConversationDrawer]) holds the projects and the links to the other core
+ * screens. The visual body lives in [ConversationContent], a pure function of state.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConversationScreen(
+    onOpenTools: () -> Unit,
+    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
-    viewModel: ConversationViewModel = viewModel(factory = ConversationViewModel.stubFactory()),
+    viewModel: ConversationViewModel =
+        viewModel(factory = ConversationViewModel.transportFactory(LocalContext.current)),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { viewModel.onIntent(ConversationIntent.LoadWorkspace) }
-    ConversationContent(
-        state = state,
-        onIntent = viewModel::onIntent,
-        modifier = modifier,
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val session = rememberVoiceSession()
+    val voice = rememberVoiceControls(viewModel, session.dictation, active = session.active)
+    val enterVoiceMode = rememberMicPermissionGate(session.start)
+    val zoom = rememberChatTextZoom()
+    CompositionLocalProvider(LocalChatTextScale provides zoom.scale) {
+        Box(modifier = modifier.fillMaxSize()) {
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                drawerContent = {
+                    ConversationDrawer(
+                        projects = state.projects,
+                        selectedProjectId = state.selectedProjectId,
+                        actions = drawerActions(scope, drawerState, viewModel, onOpenTools, onOpenSettings),
+                    )
+                },
+            ) {
+                Scaffold(
+                    topBar = {
+                        TopAppBar(
+                            navigationIcon = {
+                                IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                    Icon(Icons.Filled.Menu, contentDescription = "Open menu")
+                                }
+                            },
+                            title = { Text(activeProjectTitle(state)) },
+                            actions = { ModelBadge() },
+                        )
+                    },
+                ) { innerPadding ->
+                    ConversationContent(
+                        state = state,
+                        onIntent = viewModel::onIntent,
+                        voice = voice,
+                        onEnterVoiceMode = enterVoiceMode,
+                        // Pad by the scaffold insets, mark them consumed, then imePadding adds only
+                        // the keyboard above them, so the composer sits flush above the keyboard
+                        // without double-counting the navigation bar.
+                        modifier =
+                            Modifier
+                                .padding(innerPadding)
+                                .consumeWindowInsets(innerPadding)
+                                .pinchTextZoom(zoom.onZoom),
+                    )
+                }
+            }
+            val engine = session.tts
+            if (!session.active && engine != null) {
+                VoiceModeScreen(
+                    viewModel = viewModel,
+                    dictation = session.dictation,
+                    tts = engine,
+                    onExit = session.exit,
+                )
+            }
+        }
+    }
+}
+
+/** The shared on-device voice engines and voice-mode state (see [rememberVoiceSession]). */
+private class VoiceSession(
+    val dictation: OnDeviceDictation,
+    val tts: OnDeviceTts?,
+    val active: Boolean,
+    val start: () -> Unit,
+    val exit: () -> Unit,
+)
+
+/**
+ * Own the heavy on-device voice engines once and share them: dictation loads once (the
+ * composer needs it anyway) and voice mode reuses it instead of a second copy; the Kokoro
+ * voice is built lazily on first entry into voice mode, then kept for instant re-entry.
+ * [active] is true when the composer (not voice mode) owns the mic.
+ */
+@Composable
+private fun rememberVoiceSession(): VoiceSession {
+    val context = LocalContext.current
+    val dictation = remember { OnDeviceDictation(context.applicationContext) }
+    var tts by remember { mutableStateOf<OnDeviceTts?>(null) }
+    var voiceMode by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) {
+        onDispose {
+            dictation.close()
+            tts?.close()
+        }
+    }
+    return VoiceSession(
+        dictation = dictation,
+        tts = tts,
+        active = !voiceMode,
+        start = {
+            if (tts == null) tts = OnDeviceTts(context.applicationContext)
+            voiceMode = true
+        },
+        exit = {
+            dictation.cancel()
+            voiceMode = false
+        },
     )
+}
+
+private fun activeProjectTitle(state: ConversationUiState): String =
+    state.projects.firstOrNull { it.id == state.selectedProjectId }?.name ?: "Recent"
+
+@Composable
+private fun ModelBadge() {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.padding(end = 12.dp).wrapContentWidth(),
+    ) {
+        Text(
+            "26B",
+            color = MaterialTheme.colorScheme.secondary,
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
 }
 
 @Composable
 fun ConversationContent(
     state: ConversationUiState,
     onIntent: (ConversationIntent) -> Unit,
+    voice: VoiceControls,
+    onEnterVoiceMode: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier = modifier.fillMaxSize().imePadding()) {
-        ProjectBar(
-            projects = state.projects,
-            selectedId = state.selectedProjectId,
-            onSelect = { onIntent(ConversationIntent.SelectProject(it)) },
-        )
-        MessageList(
-            messages = state.messages,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        )
+    // A tap outside the text field and keyboard dismisses the keyboard, the usual pattern.
+    val focusManager = LocalFocusManager.current
+    Column(
+        modifier =
+            modifier
+                .fillMaxSize()
+                .imePadding()
+                .pointerInput(Unit) { detectTapGestures(onTap = { focusManager.clearFocus() }) },
+    ) {
+        if (state.messages.isEmpty()) {
+            EmptyConversation(
+                onSuggestion = { onIntent(ConversationIntent.InputChanged(it)) },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+        } else {
+            MessageList(
+                messages = state.messages,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+        }
         if (state.linkStatus == LinkStatus.Offline) {
             OfflineBanner()
         } else {
@@ -83,9 +246,12 @@ fun ConversationContent(
                 )
             }
         }
+        TranscriptPreview(voice)
         Composer(
             input = state.input,
             canSend = state.canSend,
+            voice = voice,
+            onEnterVoiceMode = onEnterVoiceMode,
             onIntent = onIntent,
         )
     }
@@ -97,37 +263,99 @@ private fun MessageList(
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
-    LaunchedEffect(messages.size, messages.lastOrNull()?.content) {
+    // Bottom-align the transcript so short conversations sit just above the composer (a
+    // reverse layout clustered them at the top, far from the composer). Scroll to the newest
+    // on a new turn; a streaming reply grows in place without a per-token scroll, so the list
+    // is not jumpy.
+    LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
     }
+    // Animate a freshly sent user message once (it rises out of the composer), without
+    // replaying when older messages scroll back into view.
+    val newestUser = messages.indexOfLast { it.role == Role.User }
+    var animatedThrough by remember { mutableIntStateOf(-1) }
+    val animateIndex = if (newestUser > animatedThrough) newestUser else -1
+    LaunchedEffect(animateIndex) { if (animateIndex >= 0) animatedThrough = animateIndex }
     LazyColumn(
         state = listState,
         modifier = modifier,
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
     ) {
-        items(messages) { message -> MessageBubble(message = message) }
+        items(count = messages.size, key = { it }) { index ->
+            MessageBubble(message = messages[index], animateEntry = index == animateIndex)
+        }
     }
 }
 
 @Composable
-private fun MessageBubble(message: ChatMessage) {
+private fun MessageBubble(
+    message: ChatMessage,
+    animateEntry: Boolean = false,
+) {
     val isUser = message.role == Role.User
-    val bubbleColor =
-        if (isUser) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant
-        }
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
-    ) {
-        Surface(color = bubbleColor, shape = MaterialTheme.shapes.medium) {
-            Text(
-                text = message.displayText(),
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            )
+    // Before the first token, show a glowy "thinking" word instead of an empty reply.
+    if (!isUser && message.isStreaming && message.content.isBlank()) {
+        ThinkingIndicator()
+        return
+    }
+    val scale = LocalChatTextScale.current
+    val base = MaterialTheme.typography.bodyLarge
+    val style = base.copy(fontSize = base.fontSize * scale, lineHeight = base.lineHeight * scale)
+    // The user's turn is a bubble; the reply spans the full width as rendered markdown, the
+    // pattern text-heavy chat apps use so long, formatted answers read like a document.
+    if (isUser) {
+        UserBubble(message.content, style, animateEntry)
+    } else {
+        MarkdownText(
+            text = message.content,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun UserBubble(
+    text: String,
+    style: TextStyle,
+    animateEntry: Boolean,
+) {
+    // A freshly sent bubble grows out of the composer: it scales up from its bottom-right
+    // corner (toward the Send button), sliding up and fading in with a little spring.
+    val appear = remember { Animatable(if (animateEntry) 0f else 1f) }
+    LaunchedEffect(Unit) {
+        if (animateEntry) appear.animateTo(1f, spring(dampingRatio = 0.6f, stiffness = 320f))
+    }
+    // Let the bubble grow to most of the width (long messages reach almost to the left),
+    // while short ones still hug their text.
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val maxBubble = maxWidth * 0.92f
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Surface(
+                color = MaterialTheme.colorScheme.primary,
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp),
+                modifier =
+                    Modifier
+                        .widthIn(max = maxBubble)
+                        .graphicsLayer {
+                            val p = appear.value
+                            alpha = p
+                            // Rise from well below (the composer/Send direction) and settle,
+                            // with a gentle grow from the bottom-right corner toward the button.
+                            val s = 0.6f + 0.4f * p
+                            scaleX = s
+                            scaleY = s
+                            translationY = (1f - p) * 90f
+                            transformOrigin = TransformOrigin(1f, 1f)
+                        },
+            ) {
+                Text(
+                    text = text,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    style = style,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                )
+            }
         }
     }
 }
@@ -136,11 +364,17 @@ private fun MessageBubble(message: ChatMessage) {
 private fun Composer(
     input: String,
     canSend: Boolean,
+    voice: VoiceControls,
+    onEnterVoiceMode: () -> Unit,
     onIntent: (ConversationIntent) -> Unit,
-    modifier: Modifier = Modifier,
 ) {
+    // While dictating, the whole composer becomes the cancel / waveform / confirm row.
+    if (voice.isListening) {
+        DictationBar(voice)
+        return
+    }
     Row(
-        modifier = modifier.fillMaxWidth().padding(8.dp),
+        modifier = Modifier.fillMaxWidth().padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -149,48 +383,21 @@ private fun Composer(
             onValueChange = { onIntent(ConversationIntent.InputChanged(it)) },
             modifier = Modifier.weight(1f),
             placeholder = { Text(text = "Message SOTTO") },
+            shape = RoundedCornerShape(24.dp),
+            maxLines = 5,
         )
-        Button(
-            onClick = { onIntent(ConversationIntent.Send) },
-            enabled = canSend,
-        ) {
-            Text(text = "Send")
+        MicButton(voice)
+        // Empty draft: offer voice mode (like Claude); with text, a round Send matching the mic.
+        if (canSend) {
+            RoundIconButton(
+                icon = Icons.AutoMirrored.Filled.Send,
+                description = "Send",
+                container = MaterialTheme.colorScheme.primary,
+                content = MaterialTheme.colorScheme.onPrimary,
+                onClick = { onIntent(ConversationIntent.Send()) },
+            )
+        } else {
+            VoiceModeButton(onClick = onEnterVoiceMode)
         }
     }
 }
-
-@Composable
-private fun ErrorBanner(
-    message: String,
-    onRetry: () -> Unit,
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.errorContainer,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(text = message, modifier = Modifier.weight(1f).padding(vertical = 8.dp))
-            TextButton(onClick = onRetry) { Text(text = "Retry") }
-        }
-    }
-}
-
-@Composable
-private fun OfflineBanner() {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Text(
-            text = "Offline. Waiting for the link to your Mac.",
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        )
-    }
-}
-
-/** Body text with a trailing caret while the assistant turn is still streaming. */
-private fun ChatMessage.displayText(): String = if (isStreaming) "$content▌" else content

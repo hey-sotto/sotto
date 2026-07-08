@@ -18,13 +18,18 @@ import kotlinx.coroutines.flow.Flow
  * flow that completes without [StreamEvent.Done] (and without a [StreamEvent.Failed])
  * is treated by the collector as a dropped connection, per docs/specs/api.md 9.2.
  */
-fun interface ChatCompletionsClient {
+interface ChatCompletionsClient {
     /**
      * Streams the assistant reply for the given conversation.
      *
      * @param messages the full conversation so far, oldest first, ending with the new
      *     user message.
+     * @param voice true when the reply will be spoken (voice mode), so the server uses
+     *     its plain, brief spoken persona instead of the Markdown text persona.
      * @return a cold flow of decoded stream events for the assistant's reply.
      */
-    fun stream(messages: List<ChatMessage>): Flow<StreamEvent>
+    fun stream(
+        messages: List<ChatMessage>,
+        voice: Boolean = false,
+    ): Flow<StreamEvent>
 }

@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.ui.conversation
+
+import android.util.Log
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.doyledit.sotto.chat.ConversationIntent
+import com.doyledit.sotto.chat.ConversationViewModel
+import com.doyledit.sotto.chat.Role
+import com.doyledit.sotto.voice.OnDeviceDictation
+import com.doyledit.sotto.voice.OnDeviceTts
+import com.doyledit.sotto.voice.VoiceInputMode
+import com.doyledit.sotto.voice.VoicePreferencesStore
+
+/** The stages of a voice turn. Idle is the resting state in push-to-talk (awaiting a hold). */
+private enum class VoicePhase { Idle, Listening, Thinking, Speaking }
+
+/** What the voice screen shows this frame. */
+private data class VoiceModeUi(
+    val phase: VoicePhase,
+    val mode: VoiceInputMode,
+    val level: Float,
+    val partial: String,
+    val muted: Boolean,
+)
+
+/** The voice screen's user actions. */
+private data class VoiceModeActions(
+    val onToggleMute: () -> Unit,
+    val onOpenSettings: () -> Unit,
+    val onExit: () -> Unit,
+    val onHoldStart: () -> Unit,
+    val onHoldEnd: () -> Unit,
+)
+
+/**
+ * Full-screen voice conversation (the design's "Hey SOTTO" loop, modelled on the Claude
+ * app's voice mode). It listens on-device, sends a finished utterance to the Mac as a
+ * normal chat turn, then speaks the reply with the chosen Kokoro voice and listens again,
+ * all without touching the network for speech.
+ *
+ * Two modes (from the settings gear): hands-free finalizes on a pause and loops; push-to-
+ * talk listens only while a button is held. The mic is off while speaking (half-duplex) so
+ * the reply is not heard back. Voice and text share the same [ConversationViewModel].
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Suppress("LongMethod", "CyclomaticComplexMethod")
+@Composable
+fun VoiceModeScreen(
+    viewModel: ConversationViewModel,
+    dictation: OnDeviceDictation,
+    tts: OnDeviceTts,
+    onExit: () -> Unit,
+) {
+    val context = LocalContext.current
+    val prefsStore = remember { VoicePreferencesStore(context.applicationContext) }
+    val dictationState by dictation.state.collectAsStateWithLifecycle()
+    val chatState by viewModel.state.collectAsStateWithLifecycle()
+    val speaking by tts.isSpeaking.collectAsStateWithLifecycle()
+    val preferences by prefsStore.state.collectAsStateWithLifecycle()
+    var phase by remember { mutableStateOf(VoicePhase.Idle) }
+    var muted by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    val handsFree = preferences.mode == VoiceInputMode.HANDS_FREE
+    val restPhase = if (handsFree) VoicePhase.Listening else VoicePhase.Idle
+
+    // Switching mode resets to that mode's resting state.
+    LaunchedEffect(preferences.mode) {
+        tts.stop()
+        dictation.cancel()
+        phase = restPhase
+    }
+
+    // Hands-free listening is on whenever it is our turn, not muted, and settings are closed.
+    LaunchedEffect(handsFree, phase, muted, showSettings) {
+        if (!handsFree) return@LaunchedEffect
+        if (phase == VoicePhase.Listening && !muted && !showSettings) {
+            dictation.start(handsFree = true)
+        } else if (phase == VoicePhase.Listening) {
+            dictation.cancel()
+        }
+    }
+
+    // A finished utterance becomes a chat turn.
+    LaunchedEffect(dictationState.finalText) {
+        val text = dictationState.finalText
+        if (phase == VoicePhase.Listening && !text.isNullOrBlank()) {
+            Log.i(VOICE_TAG, "utterance -> send (${text.length} chars)")
+            phase = VoicePhase.Thinking
+            viewModel.onIntent(ConversationIntent.InputChanged(text))
+            viewModel.onIntent(ConversationIntent.Send(voice = true))
+        }
+    }
+
+    // The reply finished streaming: speak it, or fall back to rest if it was empty or failed.
+    LaunchedEffect(chatState.isStreaming, phase) {
+        if (phase == VoicePhase.Thinking && !chatState.isStreaming) {
+            val reply = chatState.messages.lastOrNull { it.role == Role.Assistant }?.content
+            if (chatState.error == null && !reply.isNullOrBlank()) {
+                Log.i(VOICE_TAG, "reply done -> speaking (${reply.length} chars)")
+                phase = VoicePhase.Speaking
+                tts.speak(reply, preferences.speakerId, preferences.speed)
+            } else {
+                phase = restPhase
+            }
+        }
+    }
+
+    // Speech finished: back to rest (which resumes listening in hands-free).
+    LaunchedEffect(speaking, phase) {
+        if (phase == VoicePhase.Speaking && !speaking) phase = restPhase
+    }
+
+    // The engines are owned by the screen behind this overlay and reused, so leaving voice
+    // mode stops the mic and any speech but keeps them loaded for an instant next entry.
+    DisposableEffect(Unit) {
+        onDispose {
+            dictation.cancel()
+            tts.stop()
+        }
+    }
+
+    VoiceModeContent(
+        ui = VoiceModeUi(phase, preferences.mode, dictationState.level, dictationState.partialText, muted),
+        actions =
+            VoiceModeActions(
+                onToggleMute = { muted = !muted },
+                onOpenSettings = { showSettings = true },
+                onExit = onExit,
+                onHoldStart = {
+                    if (!handsFree && phase == VoicePhase.Idle) {
+                        phase = VoicePhase.Listening
+                        dictation.start(handsFree = false)
+                    }
+                },
+                onHoldEnd = {
+                    if (!handsFree && phase == VoicePhase.Listening) dictation.stop()
+                },
+            ),
+    )
+
+    if (showSettings) {
+        ModalBottomSheet(
+            onDismissRequest = { showSettings = false },
+            sheetState = rememberModalBottomSheetState(),
+        ) {
+            VoiceSettingsSheet(
+                preferences = preferences,
+                onChange = { prefsStore.update(it) },
+                // Play a random sample phrase in the tapped voice so the user can compare.
+                onPreviewVoice = { speakerId -> tts.speak(VOICE_SAMPLES.random(), speakerId, preferences.speed) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun VoiceModeContent(
+    ui: VoiceModeUi,
+    actions: VoiceModeActions,
+) {
+    Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier.fillMaxSize().systemBarsPadding().padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                VoiceOrb(phase = ui.phase, level = ui.level)
+            }
+            Text(
+                text = caption(ui),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 40.dp),
+            )
+            VoiceModeControls(ui = ui, actions = actions)
+        }
+    }
+}
+
+@Composable
+private fun VoiceModeControls(
+    ui: VoiceModeUi,
+    actions: VoiceModeActions,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CircleControl(
+            icon = Icons.Filled.Settings,
+            description = "Voice settings",
+            container = MaterialTheme.colorScheme.surfaceContainerHighest,
+            content = MaterialTheme.colorScheme.onSurfaceVariant,
+            onClick = actions.onOpenSettings,
+        )
+        if (ui.mode == VoiceInputMode.HANDS_FREE) {
+            CircleControl(
+                icon = if (ui.muted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                description = if (ui.muted) "Unmute" else "Mute",
+                container = MaterialTheme.colorScheme.surfaceContainerHighest,
+                content = MaterialTheme.colorScheme.onSurfaceVariant,
+                onClick = actions.onToggleMute,
+            )
+        } else {
+            HoldToTalkButton(active = ui.phase == VoicePhase.Listening, actions = actions)
+        }
+        CircleControl(
+            icon = Icons.Filled.Close,
+            description = "Leave voice mode",
+            container = MaterialTheme.colorScheme.primary,
+            content = MaterialTheme.colorScheme.onPrimary,
+            onClick = actions.onExit,
+        )
+    }
+}
+
+/** The push-to-talk button: hold to capture, release to send. */
+@Composable
+private fun HoldToTalkButton(
+    active: Boolean,
+    actions: VoiceModeActions,
+) {
+    Surface(
+        shape = CircleShape,
+        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+        modifier =
+            Modifier
+                .size(88.dp)
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onPress = {
+                            actions.onHoldStart()
+                            tryAwaitRelease()
+                            actions.onHoldEnd()
+                        },
+                    )
+                },
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                Icons.Filled.Mic,
+                contentDescription = "Hold to talk",
+                tint = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** A soft circle that swells with the mic while listening and pulses while busy. */
+@Composable
+private fun VoiceOrb(
+    phase: VoicePhase,
+    level: Float,
+) {
+    val transition = rememberInfiniteTransition(label = "orb")
+    val pulse by transition.animateFloat(
+        initialValue = 0.9f,
+        targetValue = 1.12f,
+        animationSpec =
+            infiniteRepeatable(
+                animation = tween(durationMillis = PULSE_MS),
+                repeatMode = RepeatMode.Reverse,
+            ),
+        label = "pulse",
+    )
+    val target =
+        when (phase) {
+            VoicePhase.Listening -> BASE_SCALE + level.coerceIn(0f, 1f) * LEVEL_SWELL
+            VoicePhase.Speaking -> pulse
+            else -> pulse * THINKING_SCALE
+        }
+    val scale by animateFloatAsState(targetValue = target, label = "orbScale")
+    Box(
+        modifier =
+            Modifier
+                .size(ORB_SIZE.dp)
+                .scale(scale)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary),
+    )
+}
+
+@Composable
+private fun CircleControl(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    container: androidx.compose.ui.graphics.Color,
+    content: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = container,
+        modifier = Modifier.size(64.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = description, tint = content)
+        }
+    }
+}
+
+private fun caption(ui: VoiceModeUi): String =
+    when {
+        ui.mode == VoiceInputMode.HANDS_FREE && ui.muted -> "Muted"
+        ui.phase == VoicePhase.Idle -> "Hold to talk"
+        ui.phase == VoicePhase.Listening -> ui.partial.ifBlank { "Start talking" }
+        ui.phase == VoicePhase.Thinking -> "Thinking…"
+        else -> "Speaking…"
+    }
+
+private const val VOICE_TAG = "SottoVoice"
+
+/** Short phrases played at random when previewing a voice in settings. */
+private val VOICE_SAMPLES =
+    listOf(
+        "Hi, I'm SOTTO. This is how I sound.",
+        "Hey there. Ready when you are.",
+        "The quick brown fox jumps over the lazy dog.",
+        "Your Mac is connected. What can I help with?",
+        "It's a bright and clear afternoon.",
+        "Testing, one, two, three. How does this sound?",
+        "I can read your messages and speak the replies.",
+        "SOTTO here, listening on-device and fully private.",
+        "Sure thing. I'll take care of that for you.",
+        "Good morning. Here's the first thing on your list.",
+        "Pick whichever voice you like best.",
+        "The weather looks pleasant today.",
+        "Let's get to work.",
+        "Nice to meet you. I'm all ears.",
+        "Say the word and I'll get started.",
+    )
+
+private const val ORB_SIZE = 160
+private const val BASE_SCALE = 0.7f
+private const val LEVEL_SWELL = 0.5f
+private const val THINKING_SCALE = 0.8f
+private const val PULSE_MS = 900

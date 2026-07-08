@@ -11,8 +11,9 @@ sealed interface ConversationIntent {
     /** The composer text changed. */
     data class InputChanged(val text: String) : ConversationIntent
 
-    /** The user asked to send the current draft. */
-    data object Send : ConversationIntent
+    /** The user asked to send the current draft. [voice] marks a spoken (voice-mode) turn,
+     * so the reply uses the server's plain, brief spoken persona. */
+    data class Send(val voice: Boolean = false) : ConversationIntent
 
     /** Retry the last turn (or load) after a failure, without retyping. */
     data object Retry : ConversationIntent
@@ -22,4 +23,7 @@ sealed interface ConversationIntent {
 
     /** Select a project by id, or the project-less "Recent" bucket with `null`. */
     data class SelectProject(val id: String?) : ConversationIntent
+
+    /** Start a fresh, empty conversation in the current bucket. */
+    data object NewChat : ConversationIntent
 }

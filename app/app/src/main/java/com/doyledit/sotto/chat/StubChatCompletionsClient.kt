@@ -24,7 +24,10 @@ object StubChatCompletionsClient : ChatCompletionsClient {
             "over the private link.",
         )
 
-    override fun stream(messages: List<ChatMessage>): Flow<StreamEvent> =
+    override fun stream(
+        messages: List<ChatMessage>,
+        voice: Boolean,
+    ): Flow<StreamEvent> =
         flow {
             emit(StreamEvent.RoleStarted)
             for (fragment in fragments) {

@@ -17,6 +17,12 @@ pub mod pair;
 pub mod protocol;
 pub mod trust;
 
+/// The Android JNI bridge, so the app can run the dial sidecar in-process (iroh on
+/// Android needs the app's JNI context; a standalone binary lacks it, transport
+/// spec section 2.6).
+#[cfg(target_os = "android")]
+mod android;
+
 /// The running sidecar version, from Cargo.
 pub const SIDECAR_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -27,6 +33,50 @@ pub const DATA_ALPN: &[u8] = b"sotto/data/1";
 /// the pairing protocol while an offer is open; there is no standing pairing
 /// listener to attack.
 pub const PAIR_ALPN: &[u8] = b"sotto/pair/1";
+
+/// Run the dial-mode sidecar to completion, serving its control socket at
+/// `socket` with state under `state_dir`. This is the library entry the CLI
+/// (`main.rs`) and the Android JNI bridge share, so both drive identical dial
+/// behavior: build the iroh endpoint as a dialer, then serve the control protocol.
+pub async fn serve_dial(
+    socket: std::path::PathBuf,
+    state_dir: std::path::PathBuf,
+) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    let config = crate::config::Config::default();
+    let resolved = crate::launch::LaunchInputs {
+        state_dir,
+        key_file: None,
+        trust_store: None,
+        alpn: None,
+        bind_port: None,
+        public_addrs: None,
+    }
+    .resolve()?;
+    let secret_key = crate::identity::load_or_create_secret_key(&resolved.key_file)?;
+    let trust = Arc::new(Mutex::new(crate::trust::TrustStore::load(
+        &resolved.trust_file,
+    )?));
+    // The dialer never bridges to a backend; the address is unused for the dial role.
+    let backend = std::net::SocketAddr::from(([127, 0, 0, 1], 8000));
+    let sidecar = crate::node::Sidecar::build(
+        crate::node::Role::Dial,
+        secret_key,
+        config,
+        trust,
+        backend,
+        resolved.bind_addr,
+        resolved.alpn,
+        resolved.public_addrs,
+    )
+    .await
+    .context("building iroh endpoint")?;
+    tracing::info!(node_id = %sidecar.node_id(), "dial sidecar serving");
+    crate::control::serve(socket, sidecar).await
+}
 
 /// Best-effort `fsync` of a directory so a rename into it is durable across a
 /// crash. Failures are logged and ignored: not every filesystem supports

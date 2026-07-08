@@ -22,6 +22,13 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+
+        // The in-process iroh sidecar (cdylib) is built for arm64 only, and the two
+        // trusted devices are arm64, so ship one ABI. This also drops the x86/x86_64/arm32
+        // copies of the sherpa-onnx native libs that would otherwise bloat the APK.
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
     }
 
     buildTypes {
@@ -41,6 +48,12 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    testOptions {
+        // Let unmocked android.* calls (e.g. android.util.Log) return defaults in JVM unit
+        // tests instead of throwing, so ViewModels can log without a Robolectric shadow.
+        unitTests.isReturnDefaultValues = true
     }
 }
 
@@ -63,8 +76,17 @@ dependencies {
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.foundation)
     implementation(libs.androidx.material3)
+    implementation(libs.androidx.material.icons.extended)
+    implementation(libs.androidx.navigation.compose)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
+    // On-device markdown rendering for assistant replies: GFM (tables, task lists), themed
+    // to the app's fonts, with syntax highlighting and a copy button on code blocks.
+    implementation(libs.markdown.renderer.m3)
+    implementation(libs.markdown.renderer.code)
+    // sherpa-onnx on-device speech (STT + punctuation + Kokoro TTS), staged into app/libs by
+    // scripts/fetch-sherpa-models.sh and resolved via the flatDir repo in settings.gradle.kts.
+    implementation(":sherpa-onnx-1.13.3@aar")
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.turbine)

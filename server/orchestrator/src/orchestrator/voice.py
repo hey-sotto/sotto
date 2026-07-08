@@ -620,6 +620,7 @@ async def _drive_turn(
             enabled_tools=enabled_tools,
             disabled_tools=disabled_tools,
             project_instructions=project_instructions,
+            voice=True,
         )
         # Inject the turn's relevant global memories, symmetric with the text path
         # (main._recall_memories): best-effort, scope-filtered, and off by default,

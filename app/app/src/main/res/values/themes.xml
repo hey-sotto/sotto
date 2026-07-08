@@ -1,5 +1,9 @@
 <resources>
-    <!-- Window chrome only. All content theming is done in Compose via SottoTheme,
-         so the framework theme just supplies a no-action-bar window. -->
-    <style name="Theme.Sotto" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- Window chrome only. All content theming is done in Compose via SottoTheme, so the
+         framework theme just supplies a no-action-bar window. It uses a dark base and the
+         deep-teal canvas as its background so no white flashes through on launch or during
+         navigation transitions (SottoTheme is a dark-only scheme). -->
+    <style name="Theme.Sotto" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/sotto_canvas</item>
+    </style>
 </resources>

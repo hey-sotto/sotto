@@ -10,3 +10,14 @@ build/
 /captures
 .externalNativeBuild
 .cxx
+
+# Cross-compiled native sidecar libraries (built by scripts/build-android-sidecar.sh)
+/app/src/main/jniLibs/
+
+# sherpa-onnx AAR + models (STT, punctuation, Kokoro TTS), fetched via
+# scripts/fetch-sherpa-models.sh, not committed.
+app/libs/*.aar
+app/src/main/assets/stt-en/
+app/src/main/assets/punct-en/
+app/src/main/assets/case-en/
+app/src/main/assets/tts-en/

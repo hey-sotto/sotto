@@ -81,7 +81,7 @@ class GoldenPathPhase2Test {
 
             // Sending issues the request with the full history plus the new user turn.
             viewModel.onIntent(ConversationIntent.InputChanged("What's the capital of France?"))
-            viewModel.onIntent(ConversationIntent.Send)
+            viewModel.onIntent(ConversationIntent.Send())
             runCurrent()
             assertEquals(
                 planningHistory + ChatMessage(Role.User, "What's the capital of France?"),
@@ -125,7 +125,7 @@ class GoldenPathPhase2Test {
             link.send(LinkStatus.Offline)
             advanceUntilIdle()
             viewModel.onIntent(ConversationIntent.InputChanged("Are you there?"))
-            viewModel.onIntent(ConversationIntent.Send)
+            viewModel.onIntent(ConversationIntent.Send())
             runCurrent()
             assertTrue("nothing is sent while offline", orchestrator.sentTurns.isEmpty())
             assertEquals("the draft is held", "Are you there?", viewModel.state.value.input)
@@ -135,7 +135,7 @@ class GoldenPathPhase2Test {
             link.send(LinkStatus.Online)
             advanceUntilIdle()
             assertTrue(viewModel.state.value.canSend)
-            viewModel.onIntent(ConversationIntent.Send)
+            viewModel.onIntent(ConversationIntent.Send())
             runCurrent()
             assertEquals(
                 listOf(ChatMessage(Role.User, "Are you there?")),
@@ -169,7 +169,10 @@ class GoldenPathPhase2Test {
         val sentTurns = mutableListOf<List<ChatMessage>>()
         private val streams = mutableListOf<Channel<String>>()
 
-        override fun stream(messages: List<ChatMessage>): Flow<StreamEvent> {
+        override fun stream(
+            messages: List<ChatMessage>,
+            voice: Boolean,
+        ): Flow<StreamEvent> {
             sentTurns += messages
             val lines = Channel<String>(Channel.UNLIMITED)
             streams += lines

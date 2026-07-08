@@ -20,6 +20,11 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // The sherpa-onnx Android AAR (on-device STT/punctuation/TTS) is not published to
+        // Maven Central, so it is staged into app/libs by scripts/fetch-sherpa-models.sh and
+        // resolved from there. FAIL_ON_PROJECT_REPOS requires it be declared here, not in the
+        // module. The path is relative to this settings file (the app/ Gradle root).
+        flatDir { dirs("app/libs") }
     }
 }
 

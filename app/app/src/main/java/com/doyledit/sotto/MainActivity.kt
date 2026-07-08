@@ -8,17 +8,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import com.doyledit.sotto.ui.conversation.ConversationScreen
+import com.doyledit.sotto.ui.SottoNavHost
 import com.doyledit.sotto.ui.theme.SottoTheme
 
 /**
- * The single entry-point activity. Hosts the conversation screen, which now carries a
- * project selector above the transcript; settings and the voice overlay arrive in the
- * following Phase 2 and Phase 3 issues.
+ * The single entry-point activity. Hosts the navigation graph: the conversation is
+ * home, with settings and pairing reachable from the top bar.
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -33,8 +30,6 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun SottoApp() {
     SottoTheme {
-        Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-            ConversationScreen(modifier = Modifier.padding(innerPadding))
-        }
+        SottoNavHost(modifier = Modifier.fillMaxSize())
     }
 }

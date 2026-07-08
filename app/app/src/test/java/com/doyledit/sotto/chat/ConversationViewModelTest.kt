@@ -48,8 +48,14 @@ class ConversationViewModelTest {
         var captured: List<ChatMessage>? = null
         val events = Channel<StreamEvent>(Channel.UNLIMITED)
 
-        override fun stream(messages: List<ChatMessage>): Flow<StreamEvent> {
+        var capturedVoice: Boolean = false
+
+        override fun stream(
+            messages: List<ChatMessage>,
+            voice: Boolean,
+        ): Flow<StreamEvent> {
             captured = messages
+            capturedVoice = voice
             return events.receiveAsFlow()
         }
     }
@@ -61,7 +67,7 @@ class ConversationViewModelTest {
             val viewModel = ConversationViewModel(fake)
 
             viewModel.onIntent(ConversationIntent.InputChanged("Say hello in three words."))
-            viewModel.onIntent(ConversationIntent.Send)
+            viewModel.onIntent(ConversationIntent.Send())
             runCurrent()
 
             assertEquals(Role.User, fake.captured?.last()?.role)
@@ -97,7 +103,7 @@ class ConversationViewModelTest {
             val fake = FakeClient()
             val viewModel = ConversationViewModel(fake)
             viewModel.onIntent(ConversationIntent.InputChanged("Hi"))
-            viewModel.onIntent(ConversationIntent.Send)
+            viewModel.onIntent(ConversationIntent.Send())
             runCurrent()
 
             fake.events.send(StreamEvent.RoleStarted)
@@ -116,7 +122,7 @@ class ConversationViewModelTest {
             val fake = FakeClient()
             val viewModel = ConversationViewModel(fake)
             viewModel.onIntent(ConversationIntent.InputChanged("Hi"))
-            viewModel.onIntent(ConversationIntent.Send)
+            viewModel.onIntent(ConversationIntent.Send())
             runCurrent()
 
             val error = StreamEvent.Failed("model backend disconnected", "backend_down")
@@ -137,7 +143,7 @@ class ConversationViewModelTest {
             val fake = FakeClient()
             val viewModel = ConversationViewModel(fake)
             viewModel.onIntent(ConversationIntent.InputChanged("   "))
-            viewModel.onIntent(ConversationIntent.Send)
+            viewModel.onIntent(ConversationIntent.Send())
             runCurrent()
 
             assertTrue(viewModel.state.value.messages.isEmpty())

@@ -73,7 +73,8 @@ def test_workflow_triggers_on_prs_and_integration_branches(workflow: dict[str, A
 
 def test_orchestrator_job_still_gates_python(workflow: dict[str, Any]) -> None:
     orchestrator = _jobs(workflow)["orchestrator"]
-    assert "ubuntu" in _runs_on(orchestrator)
+    # The gates run on the self-hosted mini (#224); GitHub-hosted minutes are not used.
+    assert "self-hosted" in _runs_on(orchestrator)
     script = _run_script(orchestrator)
     assert "ruff format --check" in script
     assert "ruff check" in script
@@ -85,8 +86,8 @@ def test_orchestrator_job_still_gates_python(workflow: dict[str, Any]) -> None:
 
 def test_app_job_runs_the_android_gate(workflow: dict[str, Any]) -> None:
     app = _jobs(workflow)["app"]
-    # The Android SDK ships on the Linux image; no macOS runner is needed to build.
-    assert "ubuntu" in _runs_on(app)
+    # The gates run on the self-hosted mini (#224); GitHub-hosted minutes are not used.
+    assert "self-hosted" in _runs_on(app)
     script = _run_script(app)
     # The component gate documented in app/README.md and CONTRIBUTING.md.
     assert "ktlintCheck" in script

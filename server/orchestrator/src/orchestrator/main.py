@@ -738,6 +738,7 @@ async def chat_completions(
     client: ModelClient = Depends(get_model_client),
     x_sotto_project_id: str | None = Header(default=None),
     x_sotto_chat_id: str | None = Header(default=None),
+    x_sotto_voice: str | None = Header(default=None),
 ) -> ChatCompletionResponse | StreamingResponse:
     """Complete a chat conversation (api.md sections 5-8).
 
@@ -774,12 +775,15 @@ async def chat_completions(
         )
 
     history = [ModelMessage(role=m.role, content=m.content) for m in request.messages]
+    # A client whose reply is spoken (the app's on-device voice mode) sets X-Sotto-Voice
+    # so the turn uses the plain, brief spoken persona instead of the Markdown one.
     ctx = TurnContext(
         chat_id="",
         project_id=None,
         history=history,
         enabled_tools=[],
         disabled_tools=[],
+        voice=(x_sotto_voice or "").strip().lower() in {"1", "true", "yes"},
     )
     router = request_router()
 

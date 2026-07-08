@@ -52,7 +52,10 @@ class ConversationConnectionViewModelTest {
         val calls = mutableListOf<List<ChatMessage>>()
         private val channels = mutableListOf<Channel<StreamEvent>>()
 
-        override fun stream(messages: List<ChatMessage>): Flow<StreamEvent> {
+        override fun stream(
+            messages: List<ChatMessage>,
+            voice: Boolean,
+        ): Flow<StreamEvent> {
             calls += messages
             val channel = Channel<StreamEvent>(Channel.UNLIMITED)
             channels += channel
@@ -69,7 +72,7 @@ class ConversationConnectionViewModelTest {
             val viewModel = ConversationViewModel(client)
 
             viewModel.onIntent(ConversationIntent.InputChanged("What's the weather?"))
-            viewModel.onIntent(ConversationIntent.Send)
+            viewModel.onIntent(ConversationIntent.Send())
             runCurrent()
 
             // The first stream drops without a [DONE]: the turn fails.
@@ -140,7 +143,7 @@ class ConversationConnectionViewModelTest {
             val viewModel = ConversationViewModel(client, StubProjectsClient) { link.receiveAsFlow() }
 
             viewModel.onIntent(ConversationIntent.InputChanged("Hi"))
-            viewModel.onIntent(ConversationIntent.Send)
+            viewModel.onIntent(ConversationIntent.Send())
             runCurrent()
             client.latest().close()
             advanceUntilIdle()
@@ -180,7 +183,7 @@ class ConversationConnectionViewModelTest {
             assertEquals(LinkStatus.Offline, viewModel.state.value.linkStatus)
             assertFalse(viewModel.state.value.canSend)
 
-            viewModel.onIntent(ConversationIntent.Send)
+            viewModel.onIntent(ConversationIntent.Send())
             runCurrent()
             assertTrue("nothing is sent while offline", client.calls.isEmpty())
             assertEquals("the draft is preserved", "Are you there?", viewModel.state.value.input)
@@ -190,7 +193,7 @@ class ConversationConnectionViewModelTest {
             assertEquals(LinkStatus.Online, viewModel.state.value.linkStatus)
             assertTrue(viewModel.state.value.canSend)
 
-            viewModel.onIntent(ConversationIntent.Send)
+            viewModel.onIntent(ConversationIntent.Send())
             runCurrent()
             assertEquals(1, client.calls.size)
         }

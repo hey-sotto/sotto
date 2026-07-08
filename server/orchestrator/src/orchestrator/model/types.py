@@ -184,6 +184,8 @@ class TurnContext:
         memories: Global memory bullets (empty until the memory release).
         rag_chunks: Retrieved context chunks for this turn.
         tier_override: An explicit tier request that wins over the heuristics.
+        voice: True when the reply will be spoken (a voice turn), selecting the
+            plain, brief spoken persona over the Markdown text persona.
         max_tool_iterations: Cap on the server-side tool dispatch loop.
         confirm_overrides_chat: The chat scope's per-tool ``confirm`` overrides
             (tool name to "always"/"never"/None), narrowest in precedence. Fed to
@@ -206,6 +208,7 @@ class TurnContext:
     memories: list[str] = field(default_factory=list)
     rag_chunks: list[RagChunk] = field(default_factory=list)
     tier_override: ModelTier | None = None
+    voice: bool = False
     max_tool_iterations: int = 8
     confirm_overrides_chat: dict[str, ConfirmPolicy | None] = field(default_factory=dict)
     confirm_overrides_project: dict[str, ConfirmPolicy | None] = field(default_factory=dict)
