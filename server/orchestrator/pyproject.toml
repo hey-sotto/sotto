@@ -41,9 +41,10 @@ dev = [
     # The contract and migration tests run against an ephemeral Postgres in CI;
     # pull the driver in through the runtime extra so it has a single source.
     "sotto-orchestrator[postgres]",
-    # Test-only: the self-contained binary bundle so the Postgres contract tests run on
-    # the self-hosted macOS CI runner, which has no system libpq. The deploy image keeps
-    # plain psycopg (the runtime extra below); this only affects the dev/test environment.
+    # Test-only: the self-contained binary bundle (bundled libpq) so the Postgres contract
+    # tests do not depend on the CI runner having system libpq, which a bare self-hosted
+    # Linux runner (CI_RUNNER_LINUX, #225) may lack. The deploy image keeps plain psycopg
+    # (the runtime extra below); this only affects the dev/test environment.
     "psycopg[binary]>=3.2",
 ]
 # The container variant talks to Postgres through the synchronous psycopg driver.

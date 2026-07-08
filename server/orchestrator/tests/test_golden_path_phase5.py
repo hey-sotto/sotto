@@ -69,13 +69,13 @@ def test_workflow_triggers_on_prs_and_integration_branches(workflow: dict[str, A
         assert any("milestone" in b for b in branches)
 
 
-def test_job_runs_on_the_self_hosted_docker_host(workflow: dict[str, Any]) -> None:
+def test_job_runs_on_a_linux_docker_host(workflow: dict[str, Any]) -> None:
     job = _job(workflow)
     runs_on = job.get("runs-on", "")
     runs_on = " ".join(runs_on) if isinstance(runs_on, list) else str(runs_on)
-    assert "self-hosted" in runs_on, (
-        "the compose stack runs on the self-hosted mini's Docker (#224)"
-    )
+    # The compose stack runs on the CI_RUNNER_LINUX runner (default GitHub-hosted ubuntu,
+    # flip-able to a self-hosted Linux runner), where Docker and its daemon are available (#225).
+    assert "ubuntu" in runs_on, "the compose stack needs a Linux Docker host"
 
 
 def test_job_brings_up_the_full_stack_from_both_compose_files(workflow: dict[str, Any]) -> None:

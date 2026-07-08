@@ -32,7 +32,9 @@ jobs:
   # no component code still reports a green required status.
   changes:
     name: Detect changed areas
-    runs-on: [self-hosted, macOS, ARM64]
+    # Every gate does `needs: changes`, so this must run on an always-available runner
+    # for the flip-to-GitHub-hosted default to work; it only runs paths-filter (#225).
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
     permissions:
       contents: read
       pull-requests: read
@@ -74,10 +76,32 @@ jobs:
 
   orchestrator:
     name: Orchestrator (Python)
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
     defaults:
       run:
         working-directory: server/orchestrator
+    # Ephemeral Postgres so the dialect-neutral migrations are exercised on both
+    # SQLite and Postgres. SOTTO_TEST_PG_URL points the marked migration tests at
+    # it; without that variable those tests skip (local runs). Service containers
+    # need a Linux runner, which CI_RUNNER_LINUX provides (#225).
+    services:
+      postgres:
+        # pgvector/pgvector is stock Postgres 16 plus the pgvector extension the
+        # global-memory vector-index contract test exercises (memory.md 2.4). It
+        # is a superset of postgres:16, so the ChatStore and migration Postgres
+        # legs keep passing unchanged.
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: sotto
+          POSTGRES_PASSWORD: sotto
+          POSTGRES_DB: sotto
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sotto"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
 
@@ -98,37 +122,16 @@ jobs:
       - name: Lint (ruff)
         run: uv run ruff check .
 
-      # GitHub Actions service containers are Linux-runner only, so on the self-hosted
-      # macOS runner start Postgres with a plain docker run (Docker is available on the
-      # mini, as the compose bring-up job uses it). pgvector/pgvector is Postgres 16 plus
-      # the pgvector extension the vector-index contract test needs. Mapped to host 55432
-      # to avoid clashing with any Postgres already on 5432; SOTTO_TEST_PG_URL points the
-      # marked migration tests at it (without it those tests skip).
-      - name: Start Postgres (pgvector)
-        run: |
-          docker rm -f sotto-ci-pg >/dev/null 2>&1 || true
-          docker run -d --name sotto-ci-pg -p 55432:5432 \
-            -e POSTGRES_USER=sotto -e POSTGRES_PASSWORD=sotto -e POSTGRES_DB=sotto \
-            pgvector/pgvector:pg16
-          for _ in $(seq 1 30); do
-            docker exec sotto-ci-pg pg_isready -U sotto -q && break
-            sleep 1
-          done
-
       - name: Unit tests (pytest)
         env:
-          SOTTO_TEST_PG_URL: postgresql+psycopg://sotto:sotto@localhost:55432/sotto
+          SOTTO_TEST_PG_URL: postgresql+psycopg://sotto:sotto@localhost:5432/sotto
         run: uv run pytest -q
-
-      - name: Stop Postgres
-        if: always()
-        run: docker rm -f sotto-ci-pg >/dev/null 2>&1 || true
 
   sidecar:
     name: Sidecar (Rust)
     needs: changes
     if: ${{ needs.changes.outputs.rust == 'true' }}
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
     defaults:
       run:
         working-directory: sidecar
@@ -158,7 +161,7 @@ jobs:
     name: Data-plane integration (Rust + Python)
     needs: changes
     if: ${{ needs.changes.outputs.rust == 'true' || needs.changes.outputs.python == 'true' }}
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
     # The Phase 0 data-plane slice (issue #12) drives the real sotto-sidecar
     # binary bridging a live orchestrator on loopback, so this job needs both
     # toolchains. The default orchestrator job collects these tests but their
@@ -201,7 +204,7 @@ jobs:
     name: Relay (iroh-relay container)
     needs: changes
     if: ${{ needs.changes.outputs.relay == 'true' }}
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
     # Brings up only the self-hostable relay from the Linux/NVIDIA compose stack
     # and asserts its HTTP probe answers 200 (issue #15). The relay runs in --dev
     # mode (plain HTTP on 3340) so this needs no TLS and no GPU. POSTGRES_PASSWORD
@@ -238,7 +241,9 @@ jobs:
     name: App (Android)
     needs: changes
     if: ${{ needs.changes.outputs.android == 'true' }}
-    runs-on: [self-hosted, macOS, ARM64]
+    # Android SDK build-tools fail on ARM64 Linux (obsolete `tools` package), so
+    # this job runs on the macOS mini where the Android toolchain works on ARM64.
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_MACOS || '["macos-latest"]') }}
     defaults:
       run:
         working-directory: app
@@ -299,7 +304,7 @@ jobs:
     # offline this job stays pending, which is fine because it is not a required
     # check (the Python gate is). A label subset match means the gpu-labelled runner
     # also serves this job.
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_MACOS || '["macos-latest"]') }}
     defaults:
       run:
         working-directory: mac-app
@@ -332,7 +337,7 @@ jobs:
     name: Docs (prose lint)
     needs: changes
     if: ${{ needs.changes.outputs.docs == 'true' }}
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
     # Text-only gate over docs/: asserts the networking guidance exists with its
     # required headings and phrasing, uses no em dashes, does not reintroduce a
     # mandatory-VPN or Tailscale dependency outside its fenced historical note,

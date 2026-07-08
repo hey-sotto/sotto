@@ -41,7 +41,7 @@ permissions:
 jobs:
   build:
     name: Build service images
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v4
 
