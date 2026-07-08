@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.10.0] - 2026-07-08
+
+### Changed
+
+- feat: on-device sherpa-onnx voice, chat UI overhaul, and modality-aware prompt (#228) (@doyled-it)
+
 ## [0.9.0] - 2026-07-05
 
 ### Changed
