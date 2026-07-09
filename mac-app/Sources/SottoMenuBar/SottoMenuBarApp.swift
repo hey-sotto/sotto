@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 SOTTO contributors
 
+import Pairing
 import Supervisor
 import SwiftUI
+import TransportClient
+
+/// The window id for the pairing sheet opened from the menu.
+private let pairingWindowID = "pairing"
 
 /// The SOTTO macOS menu-bar supervisor.
 ///
@@ -10,24 +15,41 @@ import SwiftUI
 /// native services and holds the transport link open. The menu renders a live status
 /// snapshot from `SupervisorModel`, offers per-service start/stop/restart controls, and
 /// the status-item icon reflects the aggregate fleet health so trouble is visible
-/// without opening the menu.
+/// without opening the menu. A "Pair a device" item opens the QR + SAS pairing window.
 @main
 struct SottoMenuBarApp: App {
     @StateObject private var model = SupervisorModel()
+    @StateObject private var pairing = PairingModel(connect: SottoMenuBarApp.makePairingDriver)
 
     var body: some Scene {
         MenuBarExtra {
-            MenuContent(model: model)
+            MenuContent(model: model, pairing: pairing)
         } label: {
             Image(systemName: model.health.symbolName)
         }
         .menuBarExtraStyle(.menu)
+
+        Window("Pair a device", id: pairingWindowID) {
+            PairingView(model: pairing)
+        }
+        .windowResizability(.contentSize)
+    }
+
+    /// Opens the control socket, greets the sidecar, and returns a live pairing driver.
+    ///
+    /// The default socket path is the per-user Mac path (transport.md section 2.2).
+    @Sendable private static func makePairingDriver() async throws -> PairingDriver {
+        let session = try SidecarClient().connect()
+        _ = try await session.hello(client: "mac-app", clientVersion: "0.1.0")
+        return session
     }
 }
 
 /// The status menu shown from the status item.
 struct MenuContent: View {
     @ObservedObject var model: SupervisorModel
+    @ObservedObject var pairing: PairingModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Text("SOTTO supervisor")
@@ -49,6 +71,13 @@ struct MenuContent: View {
                     systemImage: state.symbolName
                 )
             }
+        }
+
+        Divider()
+
+        Button("Pair a device...") {
+            openWindow(id: pairingWindowID)
+            pairing.begin()
         }
 
         Divider()

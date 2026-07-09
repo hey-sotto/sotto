@@ -34,16 +34,26 @@ public enum SidecarConstants {
 
 /// Errors surfaced by the sidecar control client.
 public enum SidecarError: Error, Equatable {
-    /// The operation is declared but not yet wired to the sidecar socket.
-    case notImplemented
+    /// The control socket could not be opened or connected. The string carries the
+    /// underlying reason for logs, not for branching on.
+    case connectionFailed(String)
+
+    /// A control-channel line was not the expected NDJSON shape (transport.md 2.3).
+    case malformedMessage
+
+    /// The control channel reached end of stream before the expected response.
+    case closed
+
+    /// The sidecar returned a structured error. Callers switch on `code`, never on
+    /// `message` (the closed set is transport.md section 2.4).
+    case rpc(code: String, message: String)
 }
 
-/// A placeholder control-channel client for the iroh sidecar.
+/// A control-channel client for the iroh sidecar.
 ///
-/// The real client will open the local socket, speak the NDJSON control protocol,
-/// and upgrade a connection to a raw data tunnel (see `docs/specs/transport.md`).
-/// For now it only carries the socket path so the app shell and its tests have a
-/// concrete boundary to build against.
+/// It names where the sidecar listens and opens a live `SidecarSession` on demand.
+/// The session speaks the NDJSON control protocol over the Unix domain socket (see
+/// `docs/specs/transport.md` section 2).
 public struct SidecarClient: Sendable {
     /// Filesystem path of the sidecar's control socket.
     public let socketPath: String
@@ -56,12 +66,12 @@ public struct SidecarClient: Sendable {
         self.socketPath = socketPath
     }
 
-    /// Performs the control-channel `hello` handshake.
+    /// Opens the control socket and returns a session ready for `hello`.
     ///
-    /// Not yet implemented: the socket transport lands with the sidecar wiring.
-    ///
-    /// - Throws: `SidecarError.notImplemented` until the transport is connected.
-    public func hello() throws {
-        throw SidecarError.notImplemented
+    /// - Returns: A `SidecarSession` bound to a freshly connected control channel.
+    /// - Throws: `SidecarError.connectionFailed` if the socket cannot be reached.
+    public func connect() throws -> SidecarSession {
+        let channel = try UnixControlChannel(path: socketPath)
+        return SidecarSession(channel: channel)
     }
 }
