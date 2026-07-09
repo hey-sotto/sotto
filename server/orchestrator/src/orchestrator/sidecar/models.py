@@ -131,6 +131,23 @@ class TunnelInfo(_Frame):
     relay_url: str | None = None
 
 
+class ControlAttachInfo(_Frame):
+    """The result of a successful ``control.attach`` (tools.md section 3.1).
+
+    The listener sidecar surfaces the next accepted tool-control stream and hands
+    back the verified peer identity out of band, once, binding the whole stream to
+    that one peer (there is no per-frame side channel over the raw passthrough).
+
+    Arguments:
+        node_id: The verified iroh peer NodeId on the far end, lowercase hex. This
+            is the authorization identity for every frame on the stream.
+        direct: True when the path is hole-punched direct, False when relayed.
+    """
+
+    node_id: str
+    direct: bool = False
+
+
 class SidecarEvent(BaseModel):
     """An unsolicited server-to-client event (transport spec 2.3, 2.6).
 

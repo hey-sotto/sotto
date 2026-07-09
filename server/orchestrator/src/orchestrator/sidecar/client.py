@@ -25,6 +25,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any
 
+from orchestrator.appctrl import read_frame, write_frame
 from orchestrator.sidecar.errors import (
     SidecarProtocolError,
     SidecarRPCError,
@@ -32,6 +33,7 @@ from orchestrator.sidecar.errors import (
     SidecarUnavailableError,
 )
 from orchestrator.sidecar.models import (
+    ControlAttachInfo,
     HelloResult,
     NodeInfo,
     RevokeResult,
@@ -477,6 +479,62 @@ class SidecarClient:
             raise
         return DataTunnel(reader, writer, info)
 
+    async def attach_control(self) -> ControlStream:
+        """Attach to the next inbound tool-control stream from a phone.
+
+        ``control.attach`` pulls the next accepted control stream the listener
+        sidecar has surfaced and, like ``tunnel.open``, upgrades this connection to
+        raw byte passthrough, so it cannot share the control connection. This opens
+        a fresh connection, issues ``control.attach``, and on success hands back a
+        :class:`ControlStream` bound to the verified peer whose NodeId the sidecar
+        returns out of band (tools.md section 3.1). Only a listener sidecar accepts
+        ``control.attach``; a dialer rejects it with ``unknown_method``.
+
+        Returns:
+            A connected :class:`ControlStream` carrying the peer identity and the
+            length-prefixed appctrl frames.
+
+        Raises:
+            SidecarUnavailableError: The connection could not be established or the
+                sidecar closed it before responding.
+            SidecarRPCError: The sidecar returned ``ok:false`` (for example
+                ``unknown_method`` on a dialer, or no stream is pending).
+            SidecarProtocolError: The ``control.attach`` result was malformed.
+        """
+        try:
+            reader, writer = await self._opener()
+        except OSError as exc:
+            raise SidecarUnavailableError(
+                f"could not connect to sidecar at {self._socket_path}"
+            ) from exc
+        # The writer is now open. Any non-success exit closes it, so a cancellation
+        # or a malformed result cannot leak the socket or a half-open stream.
+        try:
+            frame = json.dumps({"id": "0", "method": "control.attach", "params": {}})
+            try:
+                writer.write((frame + "\n").encode())
+                await writer.drain()
+                raw = await asyncio.wait_for(reader.readline(), self._connect_timeout)
+            except (OSError, TimeoutError, asyncio.LimitOverrunError) as exc:
+                raise SidecarUnavailableError("attaching control stream failed") from exc
+            if not raw:
+                raise SidecarUnavailableError("sidecar closed the stream before responding")
+            try:
+                message = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise SidecarProtocolError("malformed control.attach response") from exc
+            if not message.get("ok"):
+                error = message.get("error") or {}
+                raise SidecarRPCError(
+                    code=str(error.get("code", "internal")),
+                    message=str(error.get("message", "")),
+                )
+            info = ControlAttachInfo.model_validate(message.get("result") or {})
+        except BaseException:
+            writer.close()
+            raise
+        return ControlStream(reader, writer, info)
+
     async def aclose(self) -> None:
         """Close the control connection and all subscriptions."""
         self._closing = True
@@ -627,6 +685,69 @@ class DataTunnel:
             await self._writer.wait_closed()
 
     async def __aenter__(self) -> DataTunnel:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        await self.aclose()
+
+
+class ControlStream:
+    """A raw tool-control stream to one phone after ``control.attach`` upgraded it.
+
+    Carries the length-prefixed appctrl frames (tools.md section 3.1) verbatim in
+    both directions and remembers the verified peer identity the sidecar delivered
+    once at attach time, which binds the whole stream to that one peer (there is no
+    per-frame authorization side channel over the passthrough). Framing itself
+    lives in :mod:`orchestrator.appctrl`; this is only the transport.
+
+    Arguments:
+        reader: The upgraded stream reader.
+        writer: The upgraded stream writer.
+        info: The peer identity and direct/relay disposition from the attach
+            result.
+    """
+
+    def __init__(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, info: ControlAttachInfo
+    ) -> None:
+        self._reader = reader
+        self._writer = writer
+        self._info = info
+
+    @property
+    def peer_node_id(self) -> str:
+        """The verified iroh peer NodeId bound to this stream, lowercase hex."""
+        return self._info.node_id
+
+    @property
+    def direct(self) -> bool:
+        """True when the path is hole-punched direct, False when relayed."""
+        return self._info.direct
+
+    async def send_frame(self, payload: bytes) -> None:
+        """Write one length-prefixed appctrl frame to the peer.
+
+        Arguments:
+            payload: The UTF-8 JSON message body (unframed).
+        """
+        await write_frame(self._writer, payload)
+
+    async def recv_frame(self) -> bytes | None:
+        """Read one length-prefixed appctrl frame, or None at a clean stream end."""
+        return await read_frame(self._reader)
+
+    async def aclose(self) -> None:
+        """Close the control-stream connection."""
+        self._writer.close()
+        with contextlib.suppress(OSError, asyncio.TimeoutError):
+            await self._writer.wait_closed()
+
+    async def __aenter__(self) -> ControlStream:
         return self
 
     async def __aexit__(
