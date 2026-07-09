@@ -59,6 +59,20 @@ class ToolInvocationHandler(
 ) {
     private val registry = TurnRegistry()
 
+    companion object {
+        /**
+         * The phone's own high-risk floor: tools that MUST prompt for per-use confirmation
+         * regardless of the risk the Mac reports in the `tool.invoke` frame. Defense in depth
+         * against a buggy or compromised Mac that downgrades a high-risk tool below
+         * confirmation. Per tools.md sections 5-6, risk is a static property of the tool (the
+         * section 6 table), not a per-call field the sender may lower, so the phone enforces
+         * its own floor. Covers every high-risk phone tool: the Shizuku-backed set plus the
+         * messaging tools that are high-risk without Shizuku.
+         */
+        val LOCALLY_HIGH_RISK_TOOLS: Set<String> =
+            ElevatedActionGate.SHIZUKU_BACKED_TOOLS + setOf("send_sms", "place_call")
+    }
+
     /**
      * Run the inbound loop until the stream ends. Reports capabilities first (the opening
      * frame), then dispatches each inbound message, launching a child coroutine per
@@ -121,7 +135,10 @@ class ToolInvocationHandler(
     private suspend fun evaluate(invoke: ControlMessage.ToolInvoke): Evaluated {
         val block = precheck(invoke)
         if (block != null) return block
-        val needsConfirmation = invoke.requiresConfirmation || invoke.risk == Risk.HIGH
+        val needsConfirmation =
+            invoke.requiresConfirmation ||
+                invoke.risk == Risk.HIGH ||
+                invoke.tool in LOCALLY_HIGH_RISK_TOOLS
         return if (needsConfirmation) confirmedPath(invoke) else executeGuarded(invoke).toEvaluated()
     }
 

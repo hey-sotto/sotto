@@ -191,6 +191,21 @@ class ToolInvocationHandlerTest {
         }
 
     @Test
+    fun downgradedHighRiskToolStillConfirmsViaLocalFloor() =
+        runTest {
+            // Defense in depth: even when the Mac downgrades a high-risk tool's risk to low AND
+            // clears the confirmation flag, the phone's local high-risk floor forces confirmation.
+            val stream = FakeControlStream()
+            val job = launch { handler(stream, snapshot = CapabilitySnapshot(setOf(Capability.SMS), false)).run() }
+            stream.deliver(invoke("send_sms", Risk.LOW, requiresConfirmation = false))
+            stream.endInbound()
+            job.join()
+
+            assertTrue(stream.sent().any { it is ControlMessage.ToolConfirmRequest })
+            assertEquals(ResultStatus.OK, stream.sent().results().single().status)
+        }
+
+    @Test
     fun unavailableWhenPolicyDisabled() =
         runTest {
             val stream = FakeControlStream()
