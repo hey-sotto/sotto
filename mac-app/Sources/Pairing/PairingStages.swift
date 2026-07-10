@@ -50,11 +50,11 @@
                     .font(SottoFont.heading(size: 18))
                     .foregroundStyle(SottoColor.mint)
                     .multilineTextAlignment(.center)
-                Text(grouped)
+                Text(SASFormat.grouped(sas))
                     .font(.system(size: 44, weight: .bold, design: .monospaced))
                     .tracking(8)
                     .foregroundStyle(SottoColor.teal)
-                    .accessibilityLabel(spelledOut)
+                    .accessibilityLabel(SASFormat.spelledOut(sas))
                 Text("Only confirm if the digits are identical.")
                     .font(SottoFont.body(size: 12))
                     .foregroundStyle(SottoColor.slate)
@@ -62,25 +62,11 @@
                     Button("Yes, they match", action: onConfirm)
                         .keyboardShortcut(.defaultAction)
                     Button("No, they're different", role: .cancel, action: onReject)
+                        .keyboardShortcut(.cancelAction)
                         .foregroundStyle(SottoColor.peach)
                 }
                 .frame(maxWidth: .infinity)
             }
-        }
-
-        /// The SAS grouped 3 + 3 for legibility (a six-digit code splits cleanly).
-        private var grouped: String {
-            let digits = sas.filter { !$0.isWhitespace }
-            guard digits.count == 6 else {
-                return sas
-            }
-            let mid = digits.index(digits.startIndex, offsetBy: 3)
-            return "\(digits[..<mid]) \(digits[mid...])"
-        }
-
-        /// Digit-by-digit reading so VoiceOver never says "four hundred seventy-two".
-        private var spelledOut: String {
-            sas.filter { !$0.isWhitespace }.map(String.init).joined(separator: " ")
         }
     }
 
