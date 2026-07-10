@@ -24,15 +24,20 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "SottoMenuBar",
-            dependencies: ["TransportClient", "Pairing", "Supervisor"]
+            dependencies: ["TransportClient", "Pairing", "Supervisor", "SottoDesign"]
         ),
         .target(name: "TransportClient"),
         .target(
             name: "Pairing",
-            dependencies: ["TransportClient"]
+            dependencies: ["TransportClient", "SottoDesign"]
         ),
         .target(name: "Supervisor"),
         .target(name: "Packaging"),
+        .target(
+            name: "SottoDesign",
+            dependencies: ["Supervisor"],
+            resources: [.process("Resources/Fonts")]
+        ),
         .executableTarget(
             name: "sotto-package",
             dependencies: ["Packaging"]
@@ -52,6 +57,10 @@ let package = Package(
         .testTarget(
             name: "PackagingTests",
             dependencies: ["Packaging"]
+        ),
+        .testTarget(
+            name: "SottoDesignTests",
+            dependencies: ["SottoDesign"]
         ),
     ]
 )
