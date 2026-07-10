@@ -348,6 +348,83 @@ async def test_caps_report_is_cached_per_peer() -> None:
     await channel.aclose()
 
 
+async def test_summary_truncates_long_arguments() -> None:
+    stream = FakeControlStream()
+    channel = _channel(stream)
+    long_value = "x" * 200
+    call = ToolCall(id="call_8", name="send_sms", arguments={"body": long_value})
+    task = asyncio.create_task(
+        channel.invoke(call, _spec("send_sms", risk="high"), requires_confirmation=True)
+    )
+    invoke = await _next_invoke(stream)
+    summary = invoke["summary"]
+    # The long argument is capped and the whole summary stays a short single line.
+    assert "..." in summary
+    assert len(summary) < 100
+    assert "\n" not in summary
+    assert long_value not in summary
+    stream.push(
+        {
+            "type": "tool.result",
+            "turn_id": invoke["turn_id"],
+            "invocation_id": "call_8",
+            "status": "ok",
+            "output": {},
+            "error": None,
+        }
+    )
+    await asyncio.wait_for(task, 1.0)
+    await channel.aclose()
+
+
+async def test_confirm_request_fires_and_tracks_the_narrator_task() -> None:
+    stream = FakeControlStream()
+    narrated: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
+
+    async def narrator(invocation_id: str, prompt: str) -> None:
+        narrated.put_nowait((invocation_id, prompt))
+
+    async def attach() -> FakeControlStream:
+        return stream
+
+    channel = SidecarControlChannel(attach, narrator=narrator)  # type: ignore[arg-type]
+    call = ToolCall(id="call_9", name="send_sms", arguments={})
+    task = asyncio.create_task(
+        channel.invoke(call, _spec("send_sms", risk="high"), requires_confirmation=True)
+    )
+    invoke = await _next_invoke(stream)
+    turn_id = invoke["turn_id"]
+    stream.push(
+        {
+            "type": "tool.confirm_request",
+            "turn_id": turn_id,
+            "invocation_id": "call_9",
+            "prompt": "need your OK",
+        }
+    )
+    invocation_id, prompt = await asyncio.wait_for(narrated.get(), 1.0)
+    assert invocation_id == "call_9"
+    assert prompt == "need your OK"
+    # The task removed itself from the tracking set once it completed.
+    for _ in range(100):
+        if not channel._narrator_tasks:
+            break
+        await asyncio.sleep(0.01)
+    assert channel._narrator_tasks == set()
+    stream.push(
+        {
+            "type": "tool.result",
+            "turn_id": turn_id,
+            "invocation_id": "call_9",
+            "status": "ok",
+            "output": {},
+            "error": None,
+        }
+    )
+    await asyncio.wait_for(task, 1.0)
+    await channel.aclose()
+
+
 async def _wait_for_caps(channel: SidecarControlChannel, key: str) -> tuple[set[str], bool]:
     """Poll until the channel has processed a caps.report containing ``key``."""
     for _ in range(100):

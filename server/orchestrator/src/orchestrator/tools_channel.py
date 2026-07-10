@@ -31,6 +31,13 @@ The moving parts:
 The stream is bound to one verified peer whose NodeId the sidecar delivers once at
 attach time (tools.md section 3.1); there is no per-frame authorization side
 channel over the raw passthrough, so one control stream carries exactly one peer.
+
+A few public seams here are working and covered by tests but have no production
+caller yet: :meth:`SidecarControlChannel.granted_capabilities` is staged for the
+compose-time capability gate (``resolve_exposure`` / ``ToolExposure`` in
+:mod:`orchestrator.tools`), and :func:`turn_scope` with
+:meth:`SidecarControlChannel.cancel_turn` are staged for the voice barge-in path.
+Their per-symbol docstrings note the intended consumer.
 """
 
 from __future__ import annotations
@@ -50,6 +57,10 @@ from orchestrator.tools import capability_available
 
 _logger = logging.getLogger(__name__)
 
+# Cap each rendered argument in a confirmation-card summary so a long value cannot
+# bloat the card text or the narrated line.
+_MAX_SUMMARY_ARG_LEN = 40
+
 # The orchestrator has no turn_id of its own today, so the channel takes one from
 # this contextvar when a caller (a future voice/barge-in path) sets a turn scope,
 # and otherwise mints a fresh ULID per invocation. Threading it here keeps the
@@ -65,7 +76,8 @@ def turn_scope(turn_id: str) -> Iterator[None]:
 
     Lets a caller group a turn's invocations under one id so a barge-in can cancel
     the whole turn (tools.md section 3.7). Outside any scope the channel mints a
-    fresh id per invocation.
+    fresh id per invocation. No production path binds a scope yet; its consumer is
+    the voice barge-in path, and today it is exercised only by tests.
 
     Arguments:
         turn_id: The agent turn id to bind for the duration of the block.
@@ -172,6 +184,10 @@ class SidecarControlChannel:
         self._attach_lock = asyncio.Lock()
         self._pending: dict[str, _Invocation] = {}
         self._caps: dict[str, _Caps] = {}
+        # Strong references to in-flight confirm-narrator tasks. Holding them keeps
+        # the event loop from garbage-collecting a task mid-flight and surfaces any
+        # exception it raises; each task removes itself on completion.
+        self._narrator_tasks: set[asyncio.Task[None]] = set()
         self._closing = False
 
     def granted_capabilities(self, peer_node_id: str | None = None) -> tuple[set[str], bool]:
@@ -181,6 +197,11 @@ class SidecarControlChannel:
         callable only when its capability is available. A peer with no report yet is
         treated as holding no client capabilities, never as all-granted (the caps
         race, tools.md section 4.3).
+
+        This is the dispatch-side accessor the compose-time capability gate
+        (``resolve_exposure`` / ``ToolExposure`` in :mod:`orchestrator.tools`) will
+        read once per-turn tool exposure is resolved from the phone's ``caps.report``;
+        it has no live caller yet and today is exercised only by tests.
 
         Arguments:
             peer_node_id: The peer to look up, or None for the currently attached
@@ -233,6 +254,12 @@ class SidecarControlChannel:
 
         peer = stream.peer_node_id
         caps = self._caps.get(peer)
+        # When caps is None the peer has not reported yet, so the Mac cannot prove a
+        # grant is missing and deliberately does not refuse here: the phone is
+        # authoritative and rejects an ungranted call itself, so the Mac lets the
+        # call round-trip rather than falsely refusing it. This is the dispatch-time
+        # backstop, distinct from the compose-time gate (granted_capabilities), which
+        # conservatively treats an unreported peer as holding nothing.
         if caps is not None and not capability_available(
             spec.name, granted=set(caps.granted), shizuku=caps.shizuku
         ):
@@ -365,9 +392,11 @@ class SidecarControlChannel:
                 inv.confirm_received = True
                 if self._narrator is not None:
                     prompt = message.get("prompt")
-                    asyncio.create_task(  # noqa: RUF006
+                    task = asyncio.create_task(
                         self._narrator(invocation_id, prompt if isinstance(prompt, str) else "")
                     )
+                    self._narrator_tasks.add(task)
+                    task.add_done_callback(self._narrator_tasks.discard)
             return
 
         if message_type == appctrl.TOOL_CONFIRM_DECISION:
@@ -429,6 +458,9 @@ class SidecarControlChannel:
     async def cancel_turn(self, turn_id: str, reason: str = "user_cancel") -> None:
         """Cancel a turn on both ends: notify the phone and fail local invocations.
 
+        Staged for the voice barge-in path (a barge-in tears down the in-flight turn
+        on both ends); it has no live caller today.
+
         Arguments:
             turn_id: The agent turn to abandon.
             reason: One of ``barge_in``, ``user_cancel``, ``timeout``, ``error``.
@@ -487,5 +519,22 @@ def _summary(spec: ToolSpec, call: ToolCall) -> str:
     """
     if not call.arguments:
         return spec.description
-    args = ", ".join(f"{key}={value!r}" for key, value in call.arguments.items())
+    args = ", ".join(f"{key}={_render_arg(value)}" for key, value in call.arguments.items())
     return f"{spec.description} ({args})"
+
+
+def _render_arg(value: object, *, limit: int = _MAX_SUMMARY_ARG_LEN) -> str:
+    """Render one argument value as a length-capped, single-line repr.
+
+    Arguments:
+        value: The argument value to render.
+        limit: Maximum characters before the rendered text is truncated.
+
+    Returns:
+        The repr of the value, truncated with a trailing ``...`` when it exceeds
+        the limit. repr escapes newlines, so the result stays single-line.
+    """
+    text = repr(value)
+    if len(text) > limit:
+        return text[:limit] + "..."
+    return text
