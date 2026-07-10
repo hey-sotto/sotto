@@ -68,10 +68,13 @@ public struct SidecarClient: Sendable {
 
     /// Opens the control socket and returns a session ready for `hello`.
     ///
+    /// The blocking socket connect runs off the cooperative thread pool (see
+    /// `UnixControlChannel.connect(path:)`).
+    ///
     /// - Returns: A `SidecarSession` bound to a freshly connected control channel.
     /// - Throws: `SidecarError.connectionFailed` if the socket cannot be reached.
-    public func connect() throws -> SidecarSession {
-        let channel = try UnixControlChannel(path: socketPath)
+    public func connect() async throws -> SidecarSession {
+        let channel = try await UnixControlChannel.connect(path: socketPath)
         return SidecarSession(channel: channel)
     }
 }

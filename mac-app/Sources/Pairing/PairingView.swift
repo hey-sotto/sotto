@@ -27,6 +27,9 @@
             }
             .padding(24)
             .frame(minWidth: 320, minHeight: 380)
+            // Closing the window aborts an in-flight pairing so it does not linger with an
+            // open offer on the sidecar; a no-op once pairing has settled.
+            .onDisappear { model.cancel() }
         }
 
         @ViewBuilder private var content: some View {
@@ -48,13 +51,20 @@
                     Text(sas)
                         .font(.system(.largeTitle, design: .monospaced))
                         .bold()
-                    Button("Confirm") {
-                        Task { await model.confirm() }
+                    HStack(spacing: 12) {
+                        // Escape / this button rejects: if the codes differ (or the human
+                        // is unsure) the safe default is to not pair.
+                        Button("Codes don't match", role: .cancel) {
+                            Task { await model.reject() }
+                        }
+                        Button("Confirm") {
+                            Task { await model.confirm() }
+                        }
+                        .keyboardShortcut(.defaultAction)
                     }
-                    .keyboardShortcut(.defaultAction)
                 }
             case .confirming:
-                ProgressView("Confirming...")
+                ProgressView("Finishing...")
             case let .paired(nodeId):
                 VStack(spacing: 8) {
                     Image(systemName: "checkmark.seal.fill")

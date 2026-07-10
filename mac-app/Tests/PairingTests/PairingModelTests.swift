@@ -43,6 +43,42 @@ final class PairingModelTests: XCTestCase {
         XCTAssertEqual(match, true)
     }
 
+    func testRejectSendsMatchFalseAndReachesCancelled() async {
+        let driver = FakePairingDriver(
+            offer: PairOffer(ticket: "t", windowS: 120, nonce: "n"),
+            sas: PairingSas(digits: "418 209", peerNodeId: "a91c7f"),
+            confirmed: TrustedPeer(trustedNodeId: "a91c7f")
+        )
+        let model = PairingModel { driver }
+
+        model.begin()
+        await model.pairingTask?.value
+        await model.reject()
+
+        // The sidecar's pairing_mismatch abort is expected, not a failure; nothing trusted.
+        XCTAssertEqual(model.state, .cancelled)
+        let match = await driver.confirmedMatch
+        XCTAssertEqual(match, false)
+    }
+
+    func testCancelAfterPairedDoesNotRevertTheState() async {
+        let driver = FakePairingDriver(
+            offer: PairOffer(ticket: "t", windowS: 120, nonce: "n"),
+            sas: PairingSas(digits: "418 209", peerNodeId: "a91c7f"),
+            confirmed: TrustedPeer(trustedNodeId: "a91c7f")
+        )
+        let model = PairingModel { driver }
+
+        model.begin()
+        await model.pairingTask?.value
+        await model.confirm()
+        XCTAssertEqual(model.state, .paired(nodeId: "a91c7f"))
+
+        // Closing the window after a successful pair (onDisappear -> cancel) is a no-op.
+        model.cancel()
+        XCTAssertEqual(model.state, .paired(nodeId: "a91c7f"))
+    }
+
     func testConnectFailureBecomesFailedState() async {
         let model = PairingModel {
             throw SidecarError.connectionFailed("no socket at path")
@@ -158,6 +194,11 @@ actor FakePairingDriver: PairingDriver {
 
     func confirm(match: Bool) async throws -> TrustedPeer {
         confirmedMatch = match
+        if !match {
+            // Mirror the sidecar: a match:false confirm aborts with pairing_mismatch and
+            // returns no trusted peer (transport.md section 4.2).
+            throw SidecarError.rpc(code: "pairing_mismatch", message: "the codes did not match")
+        }
         return confirmResult
     }
 

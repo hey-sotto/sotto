@@ -84,4 +84,23 @@ final class UnixControlChannelTests: XCTestCase {
         let line = try await parkedRead.value
         XCTAssertEqual(line, "pong")
     }
+
+    func testMalformedUtf8LineThrows() async throws {
+        let (channel, peer) = try makePair()
+        defer { close(peer) }
+
+        // 0xFF/0xFE are not valid UTF-8; the terminating newline makes readLine attempt to
+        // decode the line, which must throw rather than silently yield an empty string.
+        let bad: [UInt8] = [0xFF, 0xFE, 0x0A]
+        bad.withUnsafeBytes { raw in
+            _ = write(peer, raw.baseAddress, raw.count)
+        }
+
+        do {
+            _ = try await channel.recvLine()
+            XCTFail("expected a malformed-message error")
+        } catch {
+            XCTAssertEqual(error as? SidecarError, .malformedMessage)
+        }
+    }
 }

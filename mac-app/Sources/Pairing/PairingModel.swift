@@ -84,12 +84,41 @@ public final class PairingModel: ObservableObject {
 
     /// Aborts an in-flight pairing: stops the attempt, tells the sidecar to cancel, and
     /// settles on `cancelled` without letting the stopped attempt revert the state.
+    ///
+    /// A no-op once the attempt has settled (paired, cancelled, failed, or never started),
+    /// so wiring it to the window's `onDisappear` cannot clobber a completed `paired`
+    /// state or fire a spurious `pair.cancel`.
     public func cancel() {
+        guard !canStart else {
+            return
+        }
         pairingTask?.cancel()
         let inFlight = driver
         driver = nil
         if let inFlight {
             Task { try? await inFlight.cancel() }
+        }
+        state = .cancelled
+    }
+
+    /// Rejects the pairing when the human sees the SAS does not match: tells the sidecar
+    /// the codes differ so it aborts and adds nothing to either trust store (transport.md
+    /// section 4.2), then settles on `cancelled`. Only valid while awaiting confirmation.
+    ///
+    /// The sidecar answers a `match: false` confirm with `pairing_mismatch`; that is the
+    /// expected abort, not a failure.
+    public func reject() async {
+        guard case .awaitingConfirmation = state, let driver else {
+            return
+        }
+        self.driver = nil
+        state = .confirming
+        do {
+            _ = try await driver.confirm(match: false)
+        } catch let SidecarError.rpc(code, _) where code == "pairing_mismatch" {
+            // Expected: the sidecar aborts and stores nothing.
+        } catch {
+            // Best effort; we are aborting regardless of how the sidecar answers.
         }
         state = .cancelled
     }

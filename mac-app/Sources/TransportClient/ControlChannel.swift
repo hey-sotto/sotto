@@ -34,6 +34,8 @@ public protocol ControlChannel: Sendable {
 /// buffered so a single `read` that returns several lines, or a line split across two
 /// reads, is reassembled correctly.
 public final class UnixControlChannel: ControlChannel, @unchecked Sendable {
+    private static let connectQueue = DispatchQueue(label: "com.doyled-it.sotto.sidecar.control.connect")
+
     private let fileDescriptor: Int32
     private let readQueue = DispatchQueue(label: "com.doyled-it.sotto.sidecar.control.read")
     private let writeQueue = DispatchQueue(label: "com.doyled-it.sotto.sidecar.control.write")
@@ -52,12 +54,32 @@ public final class UnixControlChannel: ControlChannel, @unchecked Sendable {
         self.fileDescriptor = fileDescriptor
     }
 
-    /// Connects to the sidecar control socket.
+    /// Connects to the sidecar control socket, off the Swift cooperative thread pool.
+    ///
+    /// `socket()`/`connect()` are blocking syscalls, so they run on a dedicated dispatch
+    /// queue and the caller suspends on a continuation rather than occupying a
+    /// cooperative-pool thread (transport.md section 2.2).
     ///
     /// - Parameter path: The Unix domain socket path (transport.md section 2.2).
+    /// - Returns: A channel wrapping the connected socket.
     /// - Throws: `SidecarError.connectionFailed` if the socket cannot be created or
     ///   reached, or if `path` does not fit a `sockaddr_un`.
-    public convenience init(path: String) throws {
+    public static func connect(path: String) async throws -> UnixControlChannel {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<UnixControlChannel, Error>) in
+            connectQueue.async {
+                do {
+                    let descriptor = try openConnectedSocket(path: path)
+                    continuation.resume(returning: UnixControlChannel(fileDescriptor: descriptor))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    /// Opens and connects a Unix-domain stream socket to `path`. Blocking; only called on
+    /// `connectQueue` from `connect(path:)`.
+    private static func openConnectedSocket(path: String) throws -> Int32 {
         let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
         guard descriptor >= 0 else {
             throw SidecarError.connectionFailed("socket() failed: \(String(cString: strerror(errno)))")
@@ -77,9 +99,11 @@ public final class UnixControlChannel: ControlChannel, @unchecked Sendable {
         }
 
         let length = socklen_t(MemoryLayout<sockaddr_un>.size)
+        // Qualify the global connect(2): the unqualified name now resolves to this type's
+        // own static connect(path:) factory.
         let connected = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { generic in
-                connect(descriptor, generic, length)
+                Darwin.connect(descriptor, generic, length)
             }
         }
         guard connected == 0 else {
@@ -88,7 +112,7 @@ public final class UnixControlChannel: ControlChannel, @unchecked Sendable {
             throw SidecarError.connectionFailed("connect(\(path)) failed: \(reason)")
         }
 
-        self.init(fileDescriptor: descriptor)
+        return descriptor
     }
 
     deinit {
@@ -120,15 +144,22 @@ public final class UnixControlChannel: ControlChannel, @unchecked Sendable {
         }
     }
 
-    /// Writes every byte, looping over partial writes. Runs on `writeQueue`.
+    /// Writes every byte, looping over partial writes and retrying on `EINTR`. Runs on
+    /// `writeQueue`.
     private func writeAll(_ bytes: [UInt8]) throws {
         var written = 0
         try bytes.withUnsafeBytes { raw in
             let base = raw.bindMemory(to: UInt8.self).baseAddress!
             while written < bytes.count {
                 let count = write(fileDescriptor, base + written, bytes.count - written)
-                guard count > 0 else {
+                if count < 0 {
+                    if errno == EINTR {
+                        continue // a signal interrupted the write; retry rather than close.
+                    }
                     throw SidecarError.closed
+                }
+                if count == 0 {
+                    throw SidecarError.closed // no progress possible.
                 }
                 written += count
             }
@@ -142,7 +173,7 @@ public final class UnixControlChannel: ControlChannel, @unchecked Sendable {
             if let newline = buffer.firstIndex(of: 0x0A) {
                 let lineBytes = Array(buffer[..<newline])
                 buffer.removeSubrange(...newline)
-                return String(bytes: lineBytes, encoding: .utf8) ?? ""
+                return try Self.decodeLine(lineBytes)
             }
             if reachedEndOfStream {
                 guard !buffer.isEmpty else {
@@ -150,16 +181,29 @@ public final class UnixControlChannel: ControlChannel, @unchecked Sendable {
                 }
                 let lineBytes = buffer
                 buffer.removeAll()
-                return String(bytes: lineBytes, encoding: .utf8) ?? ""
+                return try Self.decodeLine(lineBytes)
             }
             try readChunk()
         }
     }
 
-    /// Reads one chunk from the socket into the buffer, marking end of stream on 0.
+    /// Decodes one line's bytes as UTF-8, rejecting a malformed line rather than silently
+    /// substituting an empty string (which would only fail to parse downstream anyway).
+    private static func decodeLine(_ bytes: [UInt8]) throws -> String {
+        guard let line = String(bytes: bytes, encoding: .utf8) else {
+            throw SidecarError.malformedMessage
+        }
+        return line
+    }
+
+    /// Reads one chunk from the socket into the buffer, retrying on `EINTR` and marking
+    /// end of stream on 0.
     private func readChunk() throws {
         var chunk = [UInt8](repeating: 0, count: 4096)
-        let count = read(fileDescriptor, &chunk, chunk.count)
+        var count = 0
+        repeat {
+            count = read(fileDescriptor, &chunk, chunk.count)
+        } while count < 0 && errno == EINTR
         if count < 0 {
             throw SidecarError.closed
         }

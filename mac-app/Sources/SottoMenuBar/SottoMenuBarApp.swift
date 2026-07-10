@@ -39,9 +39,17 @@ struct SottoMenuBarApp: App {
     ///
     /// The default socket path is the per-user Mac path (transport.md section 2.2).
     @Sendable private static func makePairingDriver() async throws -> PairingDriver {
-        let session = try SidecarClient().connect()
-        _ = try await session.hello(client: "mac-app", clientVersion: "0.1.0")
+        let session = try await SidecarClient().connect()
+        _ = try await session.hello(client: "mac-app", clientVersion: appVersion)
         return session
+    }
+
+    /// The app's marketing version for the `hello` handshake, read from the bundle so the
+    /// packaged app reports its real `CFBundleShortVersionString` (injected by
+    /// Packaging.BundleManifest) rather than a baked-in literal; falls back to a clear
+    /// sentinel when run unbundled during development.
+    private static var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0-dev"
     }
 }
 
