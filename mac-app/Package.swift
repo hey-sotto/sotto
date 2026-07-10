@@ -6,7 +6,8 @@
 //
 // Layout:
 //   SottoMenuBar   the SwiftUI MenuBarExtra executable (the app shell)
-//   TransportClient a placeholder control client for the iroh sidecar's local socket
+//   TransportClient the control client for the iroh sidecar's local socket
+//   Pairing         the SAS pairing UI (QR ticket, SAS compare) over TransportClient
 //   Supervisor      a placeholder manager for the native services (Ollama, Parakeet, ...)
 //   Packaging       the app-bundle manifest (Info.plist) rendered for distribution
 //   sotto-package   a CLI that emits the Info.plist for scripts/package.sh
@@ -23,9 +24,13 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "SottoMenuBar",
-            dependencies: ["TransportClient", "Supervisor"]
+            dependencies: ["TransportClient", "Pairing", "Supervisor"]
         ),
         .target(name: "TransportClient"),
+        .target(
+            name: "Pairing",
+            dependencies: ["TransportClient"]
+        ),
         .target(name: "Supervisor"),
         .target(name: "Packaging"),
         .executableTarget(
@@ -35,6 +40,10 @@ let package = Package(
         .testTarget(
             name: "TransportClientTests",
             dependencies: ["TransportClient"]
+        ),
+        .testTarget(
+            name: "PairingTests",
+            dependencies: ["Pairing", "TransportClient"]
         ),
         .testTarget(
             name: "SupervisorTests",
