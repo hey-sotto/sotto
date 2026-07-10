@@ -20,6 +20,12 @@ Thumbs.db
 # CLAUDE.md is intentionally tracked in this repo (overrides the global ignore).
 !CLAUDE.md
 
+# Project skills are tracked (the global ignore hides all of .claude/). Un-ignore the
+# directory, re-ignore its other contents, then track only .claude/skills/.
+!.claude/
+.claude/*
+!.claude/skills/
+
 # Local-only design/plan documents
 docs/plans/
 
