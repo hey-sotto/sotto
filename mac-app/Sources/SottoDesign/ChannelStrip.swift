@@ -17,6 +17,12 @@ public struct ChannelStrip: View {
     private let onStop: () -> Void
     private let onRestart: () -> Void
     @State private var isHovered = false
+    @FocusState private var focusedControl: RowControl?
+
+    /// Identifies which control button (if any) currently holds keyboard focus.
+    private enum RowControl: Hashable {
+        case start, stop, restart
+    }
 
     /// Creates a channel strip.
     ///
@@ -40,6 +46,13 @@ public struct ChannelStrip: View {
         self.onRestart = onRestart
     }
 
+    /// Whether the hover-revealed controls should be visible: on pointer hover or when one
+    /// of them holds keyboard focus. The controls stay in the view tree at all times so
+    /// keyboard and VoiceOver users can always reach them; this only governs their opacity.
+    private var controlsVisible: Bool {
+        isHovered || focusedControl != nil
+    }
+
     public var body: some View {
         HStack(spacing: 10) {
             LevelMeter(state: state)
@@ -51,10 +64,10 @@ public struct ChannelStrip: View {
                     .font(SottoFont.body(size: 11, weight: .medium))
                     .foregroundStyle(MeterAppearance(for: state).color)
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(name), \(state.label)")
             Spacer(minLength: 8)
-            if isHovered {
-                controls
-            }
+            controls
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
@@ -64,22 +77,25 @@ public struct ChannelStrip: View {
         )
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(name), \(state.label)")
     }
 
     private var controls: some View {
         HStack(spacing: 4) {
             Button("Start", systemImage: "play.fill", action: onStart)
                 .disabled(state == .running || state == .starting)
+                .focused($focusedControl, equals: .start)
             Button("Stop", systemImage: "stop.fill", action: onStop)
                 .disabled(state == .stopped)
+                .focused($focusedControl, equals: .stop)
             Button("Restart", systemImage: "arrow.clockwise", action: onRestart)
+                .focused($focusedControl, equals: .restart)
         }
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
         .foregroundStyle(SottoColor.teal)
         .font(.system(size: 11))
+        .opacity(controlsVisible ? 1 : 0)
+        .animation(.easeInOut(duration: 0.12), value: controlsVisible)
     }
 }
 

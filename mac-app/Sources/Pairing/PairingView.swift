@@ -31,6 +31,10 @@
             .padding(28)
             .frame(minWidth: 320, minHeight: 380)
             .background(SottoColor.surface0)
+            // The window is always branded dark, regardless of the system appearance, so
+            // the titlebar and system-drawn controls (spinner, focus rings, button chrome)
+            // match the fixed dark canvas instead of following Light Mode.
+            .preferredColorScheme(.dark)
             // Closing the window aborts an in-flight pairing so it does not linger with an
             // open offer on the sidecar; a no-op once pairing has settled.
             .onDisappear { model.cancel() }

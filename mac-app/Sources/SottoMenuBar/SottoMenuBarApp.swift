@@ -81,6 +81,9 @@ struct PanelContent: View {
             },
             onQuit: { NSApplication.shared.terminate(nil) }
         )
+        // Keep the panel's system-drawn controls dark to match the branded surface,
+        // consistent with the pairing window's fixed dark scheme.
+        .preferredColorScheme(.dark)
     }
 
     /// Resolves a raw service id back to a `ManagedService` and runs an async action on it.

@@ -51,6 +51,9 @@
                     .foregroundStyle(SottoColor.mint)
                     .multilineTextAlignment(.center)
                 Text(SASFormat.grouped(sas))
+                    // Deliberately the system monospaced font, not SottoFont: a security
+                    // code needs fixed-width glyphs so every digit lines up for an
+                    // unambiguous read against the phone's display.
                     .font(.system(size: 44, weight: .bold, design: .monospaced))
                     .tracking(8)
                     .foregroundStyle(SottoColor.teal)
@@ -86,6 +89,9 @@
                     .font(SottoFont.body(size: 14, weight: .semibold))
                     .foregroundStyle(SottoColor.mint)
                 Text(detail)
+                    // Deliberately the system monospaced font, not SottoFont: this shows a
+                    // node id, so fixed-width glyphs keep it aligned and readable
+                    // per-character rather than reflowing with proportional kerning.
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(SottoColor.slate)
                     .multilineTextAlignment(.center)
