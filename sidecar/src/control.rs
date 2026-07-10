@@ -23,7 +23,7 @@ use tokio::sync::{Mutex, Notify};
 use tracing::{debug, warn};
 
 use crate::error::{Code, ControlError};
-use crate::node::{Role, Sidecar, GRACEFUL_CLOSE};
+use crate::node::{ControlStream, Role, Sidecar, GRACEFUL_CLOSE};
 use crate::protocol::{err_line, ok_line, HelloResult, NodeAddrWire, Request, PROTOCOL_VERSION};
 use crate::SIDECAR_VERSION;
 
@@ -75,6 +75,18 @@ struct TunnelOpenParams {
     /// Explicit data-plane ALPN (transport spec 8.3); absent uses the default.
     #[serde(default)]
     alpn: Option<String>,
+}
+
+/// Params for `control.open` (dialer side, tools.md section 3).
+///
+/// The phone may send an `alpn` field, but it is deliberately not modeled: the
+/// app-control plane pins [`crate::CTRL_ALPN`], so any `alpn` is ignored and does
+/// not select the protocol.
+#[derive(Debug, Deserialize)]
+struct ControlOpenParams {
+    node_id: String,
+    #[serde(default)]
+    node_addr: Option<NodeAddrWire>,
 }
 
 /// Params for `trust.revoke`.
@@ -193,9 +205,10 @@ async fn handle_conn(stream: UnixStream, sidecar: Arc<Sidecar>) -> Result<()> {
             }
         };
 
-        if req.method == "tunnel.open" {
-            // A data connection forwards no events; the subscription is dropped here.
-            return upgrade_tunnel(req, reader, write_half, sidecar).await;
+        if is_passthrough_method(&req.method) {
+            // A passthrough connection forwards no events; the subscription is
+            // dropped here.
+            return upgrade(req, reader, write_half, sidecar).await;
         }
 
         // A control request identifies this connection as a control channel. Answer
@@ -276,7 +289,7 @@ async fn serve_control(
             }
         };
 
-        if req.method == "tunnel.open" {
+        if is_passthrough_method(&req.method) {
             // Upgrade this connection to raw passthrough. Signal the event task to
             // stop cooperatively and wait for it to finish (so it cannot interleave
             // a partial event line with the upgrade response), then reclaim sole
@@ -287,7 +300,7 @@ async fn serve_control(
                 Ok(mutex) => mutex.into_inner(),
                 Err(_) => return Ok(()),
             };
-            return upgrade_tunnel(req, reader, write_half, sidecar).await;
+            return upgrade(req, reader, write_half, sidecar).await;
         }
 
         let response = dispatch(&req, &sidecar).await;
@@ -393,6 +406,140 @@ async fn sidecar_trust(
     sidecar: &Arc<Sidecar>,
 ) -> tokio::sync::MutexGuard<'_, crate::trust::TrustStore> {
     sidecar.trust_store().lock().await
+}
+
+/// Whether a method upgrades its local connection to raw byte passthrough.
+///
+/// All three answer once on the NDJSON socket, then flip the same connection to
+/// opaque passthrough for the rest of its life: `tunnel.open` bridges the data
+/// plane, `control.open` and `control.attach` bridge the app-control plane
+/// (tools.md section 3).
+fn is_passthrough_method(method: &str) -> bool {
+    matches!(method, "tunnel.open" | "control.open" | "control.attach")
+}
+
+/// Dispatch a passthrough method to its upgrade handler. The caller has already
+/// reclaimed sole ownership of the write half.
+async fn upgrade(
+    req: Request,
+    reader: BufReader<tokio::net::unix::OwnedReadHalf>,
+    write_half: tokio::net::unix::OwnedWriteHalf,
+    sidecar: Arc<Sidecar>,
+) -> Result<()> {
+    match req.method.as_str() {
+        "control.open" => upgrade_control_open(req, reader, write_half, sidecar).await,
+        "control.attach" => upgrade_control_attach(req, reader, write_half, sidecar).await,
+        _ => upgrade_tunnel(req, reader, write_half, sidecar).await,
+    }
+}
+
+/// Open an app-control stream to a peer (dialer side, tools.md section 3), then
+/// relay the local socket to it as opaque bytes.
+///
+/// The phone calls this. The response carries only `direct`; the endpoints frame
+/// their own messages, so the sidecar never touches the payload after the `ok`.
+async fn upgrade_control_open(
+    req: Request,
+    reader: BufReader<tokio::net::unix::OwnedReadHalf>,
+    mut write_half: tokio::net::unix::OwnedWriteHalf,
+    sidecar: Arc<Sidecar>,
+) -> Result<()> {
+    if sidecar.role() != Role::Dial {
+        let err = ControlError::new(Code::UnknownMethod, "control.open is dialer-only");
+        write_owned(&mut write_half, &err_line(&req.id, &err)).await?;
+        return Ok(());
+    }
+
+    let params: ControlOpenParams = match serde_json::from_value(req.params.clone()) {
+        Ok(p) => p,
+        Err(e) => {
+            let err = ControlError::new(Code::BadParams, format!("control.open: {e}"));
+            write_owned(&mut write_half, &err_line(&req.id, &err)).await?;
+            return Ok(());
+        }
+    };
+
+    let stream = match sidecar
+        .open_control_stream(&params.node_id, params.node_addr)
+        .await
+    {
+        Ok(s) => s,
+        Err(e) => {
+            write_owned(&mut write_half, &err_line(&req.id, &e)).await?;
+            return Ok(());
+        }
+    };
+
+    let response = ok_line(&req.id, json!({"direct": stream.direct}));
+    write_owned(&mut write_half, &response).await?;
+
+    passthrough_control(stream, reader, write_half).await
+}
+
+/// Surface the next accepted inbound control stream (listener side, tools.md
+/// section 3), then relay the local socket to it as opaque bytes.
+///
+/// The Mac orchestrator calls this. It blocks until a phone stream arrives, then
+/// answers with the verified peer NodeId and `direct` before flipping to raw.
+async fn upgrade_control_attach(
+    req: Request,
+    reader: BufReader<tokio::net::unix::OwnedReadHalf>,
+    mut write_half: tokio::net::unix::OwnedWriteHalf,
+    sidecar: Arc<Sidecar>,
+) -> Result<()> {
+    if sidecar.role() != Role::Listen {
+        let err = ControlError::new(Code::UnknownMethod, "control.attach is listener-only");
+        write_owned(&mut write_half, &err_line(&req.id, &err)).await?;
+        return Ok(());
+    }
+
+    let stream = match sidecar.accept_control_stream().await {
+        Ok(s) => s,
+        Err(e) => {
+            write_owned(&mut write_half, &err_line(&req.id, &e)).await?;
+            return Ok(());
+        }
+    };
+
+    let node_id = stream.peer_node_id().to_string();
+    let response = ok_line(
+        &req.id,
+        json!({"node_id": node_id, "direct": stream.direct}),
+    );
+    write_owned(&mut write_half, &response).await?;
+
+    passthrough_control(stream, reader, write_half).await
+}
+
+/// Relay the local socket to a peer control stream as OPAQUE bytes.
+///
+/// The endpoints (the phone client and the orchestrator) already length-prefix
+/// their own frames at the local socket, so bytes are copied verbatim between the
+/// socket and the raw iroh halves. The stream is NOT re-framed through
+/// [`ControlStream::send_frame`] / [`ControlStream::recv_frame`], which would add
+/// a second length prefix and desync both endpoints. Unlike a data tunnel there is
+/// no active-tunnel gauge: a control stream is not a data tunnel.
+async fn passthrough_control(
+    stream: ControlStream,
+    reader: BufReader<tokio::net::unix::OwnedReadHalf>,
+    write_half: tokio::net::unix::OwnedWriteHalf,
+) -> Result<()> {
+    // The `LiveGuard` (present on a listener-held stream) is bound for the whole
+    // relay so `trust.revoke` can still tear the connection down (transport 5.3).
+    let (conn, live, send, recv) = stream.into_raw();
+    let mut client = tokio::io::join(reader, write_half);
+    let mut peer = tokio::io::join(recv, send);
+    if let Err(e) = tokio::io::copy_bidirectional(&mut client, &mut peer).await {
+        warn!(error = %e, "control passthrough ended with error");
+    }
+
+    // Let the peer drain any finished-stream bytes and close the connection before
+    // we drop it, mirroring the data tunnel's graceful-close guard so a final frame
+    // is not truncated. Release the revocation guard only after the copy ends.
+    drop(peer);
+    drop(live);
+    let _ = tokio::time::timeout(GRACEFUL_CLOSE, conn.closed()).await;
+    Ok(())
 }
 
 /// Perform a `tunnel.open` and bridge the socket to the iroh stream.
