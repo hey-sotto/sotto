@@ -542,6 +542,33 @@ def _capability_available(descriptor: ToolDescriptor, granted: set[str], shizuku
     return descriptor.capability in granted
 
 
+# Registry indexed by tool name, for O(1) descriptor lookup off a runtime spec.
+_REGISTRY_BY_NAME: dict[str, ToolDescriptor] = {d.name: d for d in TOOL_REGISTRY}
+
+
+def capability_available(tool_name: str, *, granted: set[str], shizuku: bool) -> bool:
+    """Return whether the phone can currently run a tool by name (tools.md 2.1).
+
+    The dispatch-time counterpart to the prompt-compose gate: the control channel
+    holds a runtime :class:`~orchestrator.model.types.ToolSpec` (which carries no
+    capability key), so it resolves the descriptor by name and applies the same
+    ``capability_available`` rule before it round-trips a client call. A Mac-side
+    tool is always available; an unknown tool name is treated as unavailable.
+
+    Arguments:
+        tool_name: The registry ``name`` of the tool being dispatched.
+        granted: The capability keys the phone reported as granted (``caps.report``).
+        shizuku: Whether the phone's Shizuku bridge is authorized.
+
+    Returns:
+        True when the phone holds the capability this tool needs.
+    """
+    descriptor = _REGISTRY_BY_NAME.get(tool_name)
+    if descriptor is None:
+        return False
+    return _capability_available(descriptor, granted, shizuku)
+
+
 @dataclass(frozen=True, slots=True)
 class ToolExposure:
     """The two-tier split for one turn (tools.md section 2).

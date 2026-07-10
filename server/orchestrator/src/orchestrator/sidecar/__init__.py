@@ -11,7 +11,7 @@ models, and the error taxonomy.
 
 from __future__ import annotations
 
-from orchestrator.sidecar.client import DataTunnel, SidecarClient
+from orchestrator.sidecar.client import ControlStream, DataTunnel, SidecarClient
 from orchestrator.sidecar.errors import (
     SidecarError,
     SidecarProtocolError,
@@ -20,6 +20,7 @@ from orchestrator.sidecar.errors import (
     SidecarUnavailableError,
 )
 from orchestrator.sidecar.models import (
+    ControlAttachInfo,
     HelloResult,
     NodeAddr,
     NodeInfo,
@@ -31,6 +32,8 @@ from orchestrator.sidecar.models import (
 )
 
 __all__ = [
+    "ControlAttachInfo",
+    "ControlStream",
     "DataTunnel",
     "HelloResult",
     "NodeAddr",

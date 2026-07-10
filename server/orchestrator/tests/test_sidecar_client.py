@@ -110,6 +110,9 @@ class FakeSidecar:
                 if method == "tunnel.open":
                     await self._tunnel(req, reader, writer)
                     return
+                if method == "control.attach":
+                    await self._control_attach(req, reader, writer)
+                    return
                 response = self._dispatch(req)
                 writer.write((json.dumps(response) + "\n").encode())
                 await writer.drain()
@@ -177,6 +180,28 @@ class FakeSidecar:
         writer.write((json.dumps(_ok(rid, {"direct": False, "relay_url": None})) + "\n").encode())
         await writer.drain()
         # Raw passthrough for the rest of the connection: echo everything back.
+        while True:
+            chunk = await reader.read(4096)
+            if not chunk:
+                break
+            writer.write(chunk)
+            await writer.drain()
+
+    async def _control_attach(
+        self,
+        req: dict[str, object],
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        rid = req.get("id")
+        if self.role != "listen":
+            writer.write((json.dumps(_err(rid, "unknown_method", "listener-only")) + "\n").encode())
+            await writer.drain()
+            return
+        # Deliver the verified peer NodeId out of band, once, then flip to raw
+        # passthrough of the length-prefixed appctrl frames (echo them back).
+        writer.write((json.dumps(_ok(rid, {"node_id": _PEER, "direct": True})) + "\n").encode())
+        await writer.drain()
         while True:
             chunk = await reader.read(4096)
             if not chunk:
@@ -554,3 +579,45 @@ async def test_do_open_tunnel_closes_writer_on_cancellation() -> None:
     with pytest.raises(asyncio.CancelledError):
         await task
     assert writer.closed, "a cancelled tunnel open must not leak the socket"
+
+
+async def test_attach_control_delivers_peer_and_passes_frames(socket_path: Path) -> None:
+    from orchestrator import appctrl
+
+    fake = await _serve(FakeSidecar(role="listen"), socket_path)
+    try:
+        async with SidecarClient(socket_path) as client:
+            stream = await client.attach_control()
+            # The verified peer NodeId is delivered once at attach time (tools.md 3.1).
+            assert stream.peer_node_id == _PEER
+            assert stream.direct is True
+            # A length-prefixed appctrl frame crosses the passthrough verbatim.
+            frame = appctrl.encode_tool_invoke(
+                turn_id="t1",
+                invocation_id="call_1",
+                tool="set_timer",
+                arguments={"duration_seconds": 60},
+                risk="low",
+                requires_confirmation=False,
+                summary="Set a 60s timer",
+            )
+            await stream.send_frame(frame)
+            echoed = await asyncio.wait_for(stream.recv_frame(), 1.0)
+            assert echoed is not None
+            message = appctrl.decode(echoed)
+            assert message["type"] == appctrl.TOOL_INVOKE
+            assert message["invocation_id"] == "call_1"
+            await stream.aclose()
+    finally:
+        await fake.stop()
+
+
+async def test_attach_control_rejected_by_a_dialer(socket_path: Path) -> None:
+    fake = await _serve(FakeSidecar(role="dial"), socket_path)
+    try:
+        async with SidecarClient(socket_path) as client:
+            with pytest.raises(SidecarRPCError) as excinfo:
+                await client.attach_control()
+            assert excinfo.value.code == "unknown_method"
+    finally:
+        await fake.stop()

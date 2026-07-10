@@ -476,17 +476,23 @@ class ToolsConfig:
             server-side until a deployment opts in with SOTTO_TOOLS_ENABLED.
         searxng_url: The base URL of a self-hosted SearXNG instance backing the
             web_search tool, or None when web search is not configured.
+        sidecar_socket: Filesystem path to the sidecar's local control socket, used
+            to attach the phone tool-control stream for client-side tools (tools.md
+            section 3). None disables the phone channel, so a client tool resolves
+            to unavailable.
     """
 
     enabled: bool
     searxng_url: str | None
+    sidecar_socket: str | None
 
 
 def load_tools_config() -> ToolsConfig:
     """Load tool-dispatch settings from the environment.
 
-    Reads SOTTO_TOOLS_ENABLED (default off) and the optional SOTTO_SEARXNG_URL that
-    backs the server-side web_search tool.
+    Reads SOTTO_TOOLS_ENABLED (default off), the optional SOTTO_SEARXNG_URL that
+    backs the server-side web_search tool, and the optional SOTTO_SIDECAR_SOCKET
+    that backs the phone control channel for client-side tools.
 
     Returns:
         The resolved tools configuration.
@@ -494,4 +500,5 @@ def load_tools_config() -> ToolsConfig:
     return ToolsConfig(
         enabled=os.environ.get("SOTTO_TOOLS_ENABLED", "").strip().lower() in _TRUE_FLAGS,
         searxng_url=(os.environ.get("SOTTO_SEARXNG_URL", "").strip() or None),
+        sidecar_socket=(os.environ.get("SOTTO_SIDECAR_SOCKET", "").strip() or None),
     )

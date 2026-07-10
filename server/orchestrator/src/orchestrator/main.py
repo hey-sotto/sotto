@@ -89,6 +89,7 @@ from orchestrator.schemas import (
     Usage,
 )
 from orchestrator.search import SearxngBackend, web_search_executor
+from orchestrator.sidecar import SidecarClient
 from orchestrator.sql_audit import build_audit_log
 from orchestrator.sql_memory import build_memory_store
 from orchestrator.sql_store import build_store
@@ -96,6 +97,7 @@ from orchestrator.sse import sse_chat_stream
 from orchestrator.store import Message, Project
 from orchestrator.tool_dispatch import ServerToolFn, SidecarToolDispatcher
 from orchestrator.tools import resolve_tools
+from orchestrator.tools_channel import SidecarControlChannel
 from orchestrator.vector_index import build_vector_index
 from orchestrator.voice import router as voice_router
 
@@ -299,14 +301,37 @@ memory_store, _memory_retriever = _build_memory_stack()
 _capture_config = CaptureConfig(enabled=load_capture_enabled())
 
 
+def _build_tool_channel(sidecar_socket: str | None) -> SidecarControlChannel | None:
+    """Build the phone control channel from config, or None when it is not configured.
+
+    The channel round-trips client-side tool calls to the phone over the sidecar's
+    tool-control stream (tools.md section 3). It attaches lazily on the first client
+    tool call, so construction here opens no connection and needs no live phone or
+    sidecar: the channel is safe to build at import even when neither is running,
+    and a client call simply resolves to ``unavailable`` until a stream attaches.
+
+    Arguments:
+        sidecar_socket: The sidecar control-socket path, or None to leave the phone
+            channel off (a client tool then resolves to unavailable).
+
+    Returns:
+        The control channel, or None when no sidecar socket is configured.
+    """
+    if sidecar_socket is None:
+        return None
+    client = SidecarClient(sidecar_socket)
+    return SidecarControlChannel(client.attach_control)
+
+
 def _build_tool_dispatcher() -> SidecarToolDispatcher | None:
     """Build the process tool dispatcher from config, or None when tools are off.
 
     Off by default: a tool call is then surfaced to the client rather than executed
     server-side. When enabled, the dispatcher runs server-side tools in-process
-    (web_search when a SearXNG URL is configured) and would route client-side tools
-    to the phone. The phone control channel is not built yet, so a client tool
-    resolves to unavailable until the sidecar tool stream lands (tools.md section 3).
+    (web_search when a SearXNG URL is configured) and routes client-side tools to
+    the phone over the sidecar control channel, which is built only when a sidecar
+    socket is configured. Without one, a client tool resolves to unavailable
+    (tools.md section 3).
 
     Returns:
         The dispatcher, or None when tool dispatch is disabled.
@@ -317,7 +342,8 @@ def _build_tool_dispatcher() -> SidecarToolDispatcher | None:
     server_tools: dict[str, ServerToolFn] = {}
     if config.searxng_url:
         server_tools["web_search"] = web_search_executor(SearxngBackend(config.searxng_url))
-    return SidecarToolDispatcher(server_tools=server_tools, channel=None)
+    channel = _build_tool_channel(config.sidecar_socket)
+    return SidecarToolDispatcher(server_tools=server_tools, channel=channel)
 
 
 # The process-wide tool dispatcher and audit log. Both are None when tool dispatch
