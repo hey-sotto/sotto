@@ -84,6 +84,11 @@ dependencies {
     // to the app's fonts, with syntax highlighting and a copy button on code blocks.
     implementation(libs.markdown.renderer.m3)
     implementation(libs.markdown.renderer.code)
+    // Shizuku: the client API and the provider that delivers the binder on app start, so the
+    // elevated (no-root) tools can proxy privileged calls through a user-started ADB service
+    // (docs/specs/tools.md section 6.2). The grant is always explicit and off by default.
+    implementation(libs.shizuku.api)
+    implementation(libs.shizuku.provider)
     // sherpa-onnx on-device speech (STT + punctuation + Kokoro TTS), staged into app/libs by
     // scripts/fetch-sherpa-models.sh and resolved via the flatDir repo in settings.gradle.kts.
     implementation(":sherpa-onnx-1.13.3@aar")

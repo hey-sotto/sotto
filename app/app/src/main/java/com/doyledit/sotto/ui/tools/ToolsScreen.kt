@@ -15,11 +15,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Circle
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -33,6 +35,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.doyledit.sotto.tools.ShizukuGrantState
 
 /** One device capability the model may be granted, grouped and risk-tiered per tools.md. */
 private data class ToolInfo(val name: String, val detail: String, val sensitive: Boolean)
@@ -68,6 +73,7 @@ private val TOOL_GROUPS =
 fun ToolsScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    viewModel: ToolsViewModel = viewModel(),
 ) {
     val enabled = remember { mutableStateMapOf<String, Boolean>() }
     Scaffold(
@@ -96,12 +102,64 @@ fun ToolsScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            ShizukuCard(viewModel)
             for ((group, tools) in TOOL_GROUPS) {
                 ToolGroup(
                     title = group,
                     tools = tools,
                     isEnabled = { enabled[it] == true },
                     onToggle = { name, on -> enabled[name] = on },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The live Shizuku (elevated) panel: the current grant state, the explicit grant request, and
+ * a self-test that runs one real elevated action through the gate (docs/specs/tools.md 6.2).
+ */
+@Composable
+private fun ShizukuCard(viewModel: ToolsViewModel) {
+    val grantState by viewModel.grantState.collectAsStateWithLifecycle()
+    val result by viewModel.result.collectAsStateWithLifecycle()
+    val busy by viewModel.busy.collectAsStateWithLifecycle()
+
+    Text(
+        "Elevated · via Shizuku",
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
+    )
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            val (label, tint) =
+                when (grantState) {
+                    ShizukuGrantState.Granted -> "Granted" to MaterialTheme.colorScheme.primary
+                    ShizukuGrantState.NotGranted -> "Not granted" to MaterialTheme.colorScheme.error
+                    ShizukuGrantState.Unavailable ->
+                        "Unavailable (Shizuku not running)" to MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            Text("Status: $label", style = MaterialTheme.typography.bodyLarge, color = tint)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(
+                    onClick = viewModel::requestGrant,
+                    enabled = !busy && grantState != ShizukuGrantState.Unavailable,
+                ) {
+                    Text("Request grant")
+                }
+                OutlinedButton(onClick = viewModel::runElevatedTest, enabled = !busy) {
+                    Text("Run elevated test")
+                }
+            }
+            result?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
