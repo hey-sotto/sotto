@@ -131,7 +131,11 @@ struct LiveConn {
 
 /// Removes a [`LiveConn`] from the registry when the bridge task ends, whether it
 /// returns normally, errors, or is cancelled.
-struct LiveGuard {
+///
+/// `pub(crate)` so [`ControlStream::into_raw`] can hand it out for an in-crate
+/// opaque passthrough without tripping the `private_interfaces` lint; the fields
+/// stay private.
+pub(crate) struct LiveGuard {
     id: u64,
     live: Arc<std::sync::Mutex<Vec<LiveConn>>>,
 }
@@ -214,6 +218,23 @@ impl ControlStream {
     pub async fn recv_frame(&mut self) -> std::io::Result<Option<Vec<u8>>> {
         crate::appctrl::read_frame(&mut self.recv).await
     }
+
+    /// Consume the control stream into its connection guard, revocation guard, and
+    /// raw stream halves, mirroring [`Tunnel::into_stream`].
+    ///
+    /// The returned [`Connection`] must be kept alive for the streams' lifetime,
+    /// and the [`LiveGuard`] (present on a listener-held stream) must be held for
+    /// the whole relay so `trust.revoke` can still tear the connection down
+    /// (transport spec 5.3).
+    ///
+    /// The halves are for OPAQUE byte passthrough only: the local endpoints (the
+    /// phone client and the orchestrator) already length-prefix-frame at their own
+    /// sockets, so bytes must be copied verbatim and MUST NOT be re-framed through
+    /// [`ControlStream::send_frame`] / [`ControlStream::recv_frame`], which would
+    /// add a second length prefix and desync both endpoints.
+    pub(crate) fn into_raw(self) -> (Connection, Option<LiveGuard>, SendStream, RecvStream) {
+        (self._conn, self._live, self.send, self.recv)
+    }
 }
 
 /// RAII counter for the active-tunnel gauge: increments on creation and
@@ -265,6 +286,11 @@ pub struct Sidecar {
     /// The receiver end, taken once by the consumer. Behind a plain mutex so the
     /// take is a cheap non-async operation.
     control_rx: std::sync::Mutex<Option<mpsc::Receiver<ControlStream>>>,
+    /// The receiver held for the local-socket `control.attach` path, lazily filled
+    /// from [`Sidecar::take_control_streams`] on first attach. Behind an async mutex
+    /// so successive `control.attach` calls can `recv().await` the next accepted
+    /// stream in turn without ever double-taking the receiver.
+    control_attach_rx: Mutex<Option<mpsc::Receiver<ControlStream>>>,
 }
 
 impl Sidecar {
@@ -340,6 +366,7 @@ impl Sidecar {
             next_pairing_gen: AtomicU64::new(0),
             control_tx,
             control_rx: std::sync::Mutex::new(Some(control_rx)),
+            control_attach_rx: Mutex::new(None),
         }))
     }
 
@@ -707,6 +734,31 @@ impl Sidecar {
             .lock()
             .ok()
             .and_then(|mut guard| guard.take())
+    }
+
+    /// Await the next accepted inbound control stream for the local-socket
+    /// `control.attach` path (tools.md section 3). Blocks until the listener
+    /// surfaces a stream, so the caller answers its local socket only once a real
+    /// peer stream exists to relay.
+    ///
+    /// The receiver is taken from [`Sidecar::take_control_streams`] on first call
+    /// and held on the sidecar, so successive `control.attach` calls pull
+    /// successive streams. The two consumption paths are mutually exclusive by
+    /// deployment: if an in-process Rust consumer already took the receiver, this
+    /// returns an internal error rather than racing it.
+    pub async fn accept_control_stream(&self) -> Result<ControlStream, ControlError> {
+        let mut guard = self.control_attach_rx.lock().await;
+        if guard.is_none() {
+            *guard = Some(self.take_control_streams().ok_or_else(|| {
+                ControlError::new(Code::Internal, "control-stream receiver already taken")
+            })?);
+        }
+        let rx = guard
+            .as_mut()
+            .expect("control-attach receiver filled above");
+        rx.recv()
+            .await
+            .ok_or_else(|| ControlError::new(Code::Internal, "control stream channel closed"))
     }
 
     /// Accept one inbound app-control connection, enforce the allowlist, and hand
