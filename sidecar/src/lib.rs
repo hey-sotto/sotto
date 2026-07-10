@@ -7,6 +7,7 @@
 //! Python orchestrator, the Kotlin app, and the Swift mac-app all speak one
 //! transport implementation. See docs/specs/transport.md for the full contract.
 
+pub mod appctrl;
 pub mod config;
 pub mod control;
 pub mod error;
@@ -33,6 +34,14 @@ pub const DATA_ALPN: &[u8] = b"sotto/data/1";
 /// the pairing protocol while an offer is open; there is no standing pairing
 /// listener to attack.
 pub const PAIR_ALPN: &[u8] = b"sotto/pair/1";
+
+/// ALPN for the app-level control message plane: the tool-dispatch stream that
+/// carries `tool.invoke` / `tool.result` and the confirmation and cancel frames
+/// between the orchestrator and the phone (tools.md section 3). It is distinct
+/// from the opaque HTTP data plane ([`DATA_ALPN`]) so tool control never shares a
+/// stream with chat traffic, and every inbound control connection is gated by the
+/// same NodeId allowlist as the data plane.
+pub const CTRL_ALPN: &[u8] = b"sotto/ctrl/1";
 
 /// Run the dial-mode sidecar to completion, serving its control socket at
 /// `socket` with state under `state_dir`. This is the library entry the CLI

@@ -238,9 +238,12 @@ it identically.
 
 ### 3.1 Channel and framing
 
-Tool and confirmation messages travel over a dedicated **control** logical
-stream, multiplexed by the sidecar alongside the audio stream on the same iroh
-connection. Framing is **length-prefixed JSON**:
+Tool and confirmation messages travel over a dedicated **app-control stream**
+the sidecar carries to the paired peer on its own ALPN (`sotto/ctrl/1`), distinct
+from the opaque HTTP data plane (`sotto/data/1`) so tool control never shares a
+stream with chat or audio traffic. Every inbound app-control connection is gated
+by the same NodeId allowlist as the data plane, before any frame flows. Framing
+is **length-prefixed JSON**:
 
 ```
 [4-byte big-endian uint32 length N][N bytes of UTF-8 JSON]
