@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.12.0] - 2026-07-10
+
+### Changed
+
+- feat(orchestrator): ToolChannel over the sidecar control stream (#231) (@doyled-it)
+
 ## [0.11.0] - 2026-07-09
 
 ### Changed
