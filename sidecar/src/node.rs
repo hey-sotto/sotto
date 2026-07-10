@@ -43,13 +43,6 @@ pub(crate) const GRACEFUL_CLOSE: Duration = Duration::from_secs(5);
 /// tearing the connection down, so neither end truncates the other's decision.
 const PAIR_DRAIN: Duration = Duration::from_secs(5);
 
-/// Longest the listener waits for a freshly accepted control connection to open
-/// its message stream before giving up on it, so a peer that connects on
-/// [`CTRL_ALPN`] but never speaks cannot wedge the accept task. A real phone opens
-/// the stream immediately with its `caps.report` (tools.md section 4.3), so this
-/// clears in milliseconds on the happy path.
-const CTRL_STREAM_DEADLINE: Duration = Duration::from_secs(10);
-
 /// Longest the offer driver waits on a single delivered connection's stream setup
 /// and nonce, capped at the offer's remaining life. A legitimate dialer opens its
 /// stream and presents the nonce in milliseconds, so a connection that stalls
@@ -195,7 +188,9 @@ pub struct ControlStream {
     pub direct: bool,
     peer_node_id: String,
     /// Keeps the connection registered for revocation teardown until the stream is
-    /// dropped. `None` on a dialer-held stream (the dialer tracks no live table).
+    /// dropped. `None` on a dialer-held stream: as with a data-plane tunnel, only the
+    /// listener tracks live connections for revocation teardown; the dialer closes its
+    /// own connection when it revokes a peer.
     _live: Option<LiveGuard>,
 }
 
@@ -623,7 +618,8 @@ impl Sidecar {
     /// sends. The phone's `caps.report` on connect (tools.md section 4.3) is that
     /// opening frame, so a Mac-initiated `tool.invoke` is never the first message on
     /// a fresh control connection; a consumer that waits to receive before ever
-    /// sending would stall until [`CTRL_STREAM_DEADLINE`].
+    /// sending would stall until the listener's control-stream deadline
+    /// (`config.connect.ctrl_stream_deadline_ms`).
     ///
     /// Arguments:
     ///     node_id_hex: The peer's NodeId, lowercase hex.
@@ -745,19 +741,24 @@ impl Sidecar {
         // an allowlist rejection is told apart from a slow start.
         match conn.open_uni().await {
             Ok(mut ack) => {
-                let _ = ack.write_all(&[1u8]).await;
+                // A failed ack write means the connection is already gone; do not fall
+                // through to accept_bi (which would only wait out the deadline).
+                if let Err(e) = ack.write_all(&[1u8]).await {
+                    debug!(peer = %remote_hex, error = %e, "could not write control accept ack");
+                    return Ok(());
+                }
                 let _ = ack.finish();
             }
             Err(e) => {
-                debug!(peer = %remote_hex, error = %e, "could not send control accept ack");
+                debug!(peer = %remote_hex, error = %e, "could not open control accept ack");
                 return Ok(());
             }
         }
 
         // The dialer opens the message stream and sends its first frame; bound the
         // wait so a peer that connects but never speaks cannot wedge this task.
-        let (send, recv) = match tokio::time::timeout(CTRL_STREAM_DEADLINE, conn.accept_bi()).await
-        {
+        let deadline = Duration::from_millis(self.config.connect.ctrl_stream_deadline_ms);
+        let (send, recv) = match tokio::time::timeout(deadline, conn.accept_bi()).await {
             Ok(Ok(streams)) => streams,
             Ok(Err(e)) => {
                 debug!(peer = %remote_hex, error = %e, "control stream setup failed");
@@ -776,12 +777,24 @@ impl Sidecar {
             send,
             recv,
             direct,
-            peer_node_id: remote_hex,
+            peer_node_id: remote_hex.clone(),
             _live: Some(live_guard),
         };
-        // Hand off to the consumer. If none is draining yet, this awaits, holding
-        // the connection open (backpressure) rather than dropping a trusted peer.
-        let _ = self.control_tx.send(stream).await;
+        // Hand the stream to the local consumer. A full channel means the consumer is
+        // slow or not draining yet (the orchestrator bridge may be unattached); log it
+        // rather than stalling silently, then apply backpressure by awaiting instead of
+        // dropping a trusted peer. A closed channel means no consumer will ever take it,
+        // so drop the connection (the phone reconnects and resends its caps.report).
+        match self.control_tx.try_send(stream) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(stream)) => {
+                warn!(peer = %remote_hex, "control stream consumer is not keeping up; applying backpressure");
+                let _ = self.control_tx.send(stream).await;
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                warn!(peer = %remote_hex, "no control stream consumer attached; dropping the control connection");
+            }
+        }
         Ok(())
     }
 

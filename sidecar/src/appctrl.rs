@@ -79,6 +79,15 @@ where
         Err(e) => return Err(e),
     }
     let len = u32::from_be_bytes(len_buf) as usize;
+    if len == 0 {
+        // Every frame is exactly one message object, so a zero-length frame is
+        // malformed rather than an empty message; refuse it rather than yield bytes
+        // that could only fail to decode downstream.
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "empty control frame",
+        ));
+    }
     if len > MAX_CTRL_FRAME {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -481,6 +490,16 @@ mod tests {
         let (mut a, mut b) = tokio::io::duplex(64);
         let claim = (MAX_CTRL_FRAME as u32 + 1).to_be_bytes();
         a.write_all(&claim).await.unwrap();
+        a.flush().await.unwrap();
+        let err = read_frame(&mut b).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn a_zero_length_frame_is_rejected() {
+        // A length prefix of 0 is a malformed frame, not an empty message.
+        let (mut a, mut b) = tokio::io::duplex(64);
+        a.write_all(&0u32.to_be_bytes()).await.unwrap();
         a.flush().await.unwrap();
         let err = read_frame(&mut b).await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);

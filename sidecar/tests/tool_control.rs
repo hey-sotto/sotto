@@ -27,10 +27,27 @@ fn offline_config() -> Config {
     Config::parse("[relay]\nmode = \"disabled\"\n").unwrap()
 }
 
+/// The same, with a short control-stream deadline so the wedge guard fires fast.
+fn offline_config_ctrl_deadline(ms: u64) -> Config {
+    Config::parse(&format!(
+        "[relay]\nmode = \"disabled\"\n[connect]\nctrl_stream_deadline_ms = {ms}\n"
+    ))
+    .unwrap()
+}
+
 /// Build a sidecar bound to an ephemeral loopback port with a fresh state dir.
 async fn build_sidecar(
     role: Role,
     state_dir: &std::path::Path,
+) -> (Arc<Sidecar>, Arc<Mutex<TrustStore>>) {
+    build_sidecar_cfg(role, state_dir, offline_config()).await
+}
+
+/// Build a sidecar with an explicit config (for tuning the control-stream deadline).
+async fn build_sidecar_cfg(
+    role: Role,
+    state_dir: &std::path::Path,
+    config: Config,
 ) -> (Arc<Sidecar>, Arc<Mutex<TrustStore>>) {
     let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let backend: SocketAddr = "127.0.0.1:9".parse().unwrap();
@@ -41,7 +58,7 @@ async fn build_sidecar(
     let sidecar = Sidecar::build(
         role,
         key,
-        offline_config(),
+        config,
         Arc::clone(&trust),
         backend,
         Some(bind),
@@ -296,4 +313,43 @@ async fn revoking_a_peer_tears_down_its_live_control_stream() {
         .expect("teardown should not hang");
     let ended = matches!(after, Ok(None) | Err(_));
     assert!(ended, "the dialer's control stream must end after revoke");
+}
+
+#[tokio::test]
+async fn a_control_dialer_that_never_speaks_is_dropped_at_the_deadline() {
+    let listener_dir = tempfile::tempdir().unwrap();
+    let dialer_dir = tempfile::tempdir().unwrap();
+
+    // A short control-stream deadline so the wedge guard fires quickly.
+    let (listener, listener_trust) = build_sidecar_cfg(
+        Role::Listen,
+        listener_dir.path(),
+        offline_config_ctrl_deadline(300),
+    )
+    .await;
+    let (dialer, dialer_trust) = build_sidecar(Role::Dial, dialer_dir.path()).await;
+    pair(&listener, &listener_trust, &dialer, &dialer_trust).await;
+
+    let mut accepted = listener
+        .take_control_streams()
+        .expect("receiver taken once");
+    let hint = listener.node_info().node_addr;
+    let listener_id = listener.node_id();
+    tokio::spawn(Arc::clone(&listener).run_listener());
+
+    // The dialer opens the control connection and gets the accept ack, but never sends
+    // its first frame, so the bidirectional stream is never revealed to the listener.
+    // Held so the dialer side of the connection stays open for the duration.
+    let _dialer_stream = dialer
+        .open_control_stream(&listener_id, Some(hint))
+        .await
+        .expect("control stream opens to a trusted peer");
+
+    // The listener must drop the silent connection at its deadline (300ms) and never
+    // surface a stream, so this recv times out well within the 2s bound.
+    let surfaced = tokio::time::timeout(Duration::from_secs(2), accepted.recv()).await;
+    assert!(
+        surfaced.is_err(),
+        "a dialer that never speaks must be dropped at the deadline, not surfaced"
+    );
 }

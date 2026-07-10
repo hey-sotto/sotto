@@ -62,6 +62,12 @@ pub struct ConnectConfig {
     pub dial_timeout_ms: u64,
     /// Attempt and keep a direct (hole-punched) path when available.
     pub prefer_direct: bool,
+    /// Longest the listener waits, in milliseconds, for a freshly accepted app-control
+    /// connection to open its message stream before dropping it, so a peer that connects
+    /// on the control ALPN but never speaks cannot wedge the accept task. A real phone
+    /// opens the stream immediately with its `caps.report` (tools.md section 4.3), so this
+    /// clears in milliseconds on the happy path.
+    pub ctrl_stream_deadline_ms: u64,
 }
 
 impl Default for ConnectConfig {
@@ -69,6 +75,7 @@ impl Default for ConnectConfig {
         Self {
             dial_timeout_ms: 10_000,
             prefer_direct: true,
+            ctrl_stream_deadline_ms: 10_000,
         }
     }
 }
@@ -106,6 +113,13 @@ mod tests {
         assert_eq!(config.relay.mode, RelayMode::Default);
         assert_eq!(config.connect.dial_timeout_ms, 10_000);
         assert!(config.connect.prefer_direct);
+        assert_eq!(config.connect.ctrl_stream_deadline_ms, 10_000);
+    }
+
+    #[test]
+    fn control_stream_deadline_is_tunable() {
+        let config = Config::parse("[connect]\nctrl_stream_deadline_ms = 250\n").unwrap();
+        assert_eq!(config.connect.ctrl_stream_deadline_ms, 250);
     }
 
     #[test]
