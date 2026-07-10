@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.11.0] - 2026-07-09
+
+### Changed
+
+- feat(mac-app): sidecar control client and SAS pairing UI (#230) (@doyled-it)
+
 ## [0.10.0] - 2026-07-08
 
 ### Changed
