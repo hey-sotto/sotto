@@ -119,4 +119,63 @@
             }
         }
     }
+
+    /// Wraps a stage in the pairing window's chrome (wordmark, deep-teal canvas, dark
+    /// scheme) so each preview reads like the real window. Preview scaffolding only.
+    private struct PairingPreviewWindow<Content: View>: View {
+        @ViewBuilder let content: () -> Content
+        var body: some View {
+            VStack(spacing: 18) {
+                Text("SOTTO")
+                    .font(SottoFont.wordmark(size: 13))
+                    .tracking(1.5)
+                    .foregroundStyle(SottoColor.slate)
+                content()
+            }
+            .padding(28)
+            .frame(minWidth: 320, minHeight: 380)
+            .background(SottoColor.surface0)
+            .preferredColorScheme(.dark)
+        }
+    }
+
+    #Preview("Compare (SAS)") {
+        PairingPreviewWindow {
+            PairingCompareStage(sas: "472916", onConfirm: {}, onReject: {})
+        }
+    }
+
+    #Preview("Scan (QR)") {
+        PairingPreviewWindow {
+            PairingScanStage(ticket: "sotto-preview-ticket-abcdef0123456789")
+        }
+    }
+
+    #Preview("Paired") {
+        PairingPreviewWindow {
+            PairingResult(
+                symbol: "checkmark.seal.fill",
+                tint: SottoColor.teal,
+                title: "Device paired.",
+                detail: "k51qzi5uqu5dlvj2b0x1a2c3d4e5f6g7h8i9"
+            )
+        }
+    }
+
+    #Preview("Failed") {
+        PairingPreviewWindow {
+            PairingResult(
+                symbol: "exclamationmark.triangle.fill",
+                tint: SottoColor.peach,
+                title: "Pairing failed.",
+                detail: "The offer timed out before the phone confirmed."
+            )
+        }
+    }
+
+    #Preview("Connecting") {
+        PairingPreviewWindow {
+            PairingProgress(caption: "Starting pairing...")
+        }
+    }
 #endif
