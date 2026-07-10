@@ -301,4 +301,30 @@ class ToolInvocationHandlerTest {
             assertTrue(sent.any { it is ControlMessage.ToolConfirmRequest })
             assertTrue("a cancelled turn emits no result", sent.results().isEmpty())
         }
+
+    @Test
+    fun lateInvokeAfterCancelDoesNotExecute() =
+        runTest {
+            // A tool.invoke that arrives after a turn.cancel for the same turn must never run the
+            // side-effecting device action (the pre-evaluate guard), and emits no result. This
+            // complements turnCancelSuppressesALateResult, which covers the mid-flight path.
+            val stream = FakeControlStream()
+            var executed = false
+            val recordingExecutor =
+                DeviceToolExecutor { _, _ ->
+                    executed = true
+                    ToolOutcome.Ok(buildJsonObject { })
+                }
+            val job = launch { handler(stream, executor = recordingExecutor).run() }
+            stream.deliver(
+                ControlMessage.TurnCancel(id = "c", turnId = "turn_1", ts = 0.0, reason = CancelReason.USER_CANCEL),
+            )
+            runCurrent() // record the cancel before the invoke arrives
+            stream.deliver(invoke("set_timer", Risk.LOW, requiresConfirmation = false))
+            stream.endInbound()
+            job.join()
+
+            assertTrue("a cancelled turn never runs the device action", !executed)
+            assertTrue("a cancelled turn emits no result", stream.sent().results().isEmpty())
+        }
 }

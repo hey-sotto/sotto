@@ -5,8 +5,12 @@ package com.doyledit.sotto.tools.control
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.elementNames
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * The app-control message plane carried peer to peer over iroh (docs/specs/tools.md
@@ -202,6 +206,14 @@ data class ToolError(
  * Rust internally-tagged enum; `encodeDefaults` keeps `v` on the wire and, with
  * `explicitNulls`, keeps a non-ok result's `output`/`error` present as null;
  * `ignoreUnknownKeys` tolerates a future field a peer adds.
+ *
+ * Two decode paths. [decode] is strict and used by the conformance test and the client that
+ * knows every frame is a known type. [decodeOrNull] is the lenient reader path: it returns
+ * null for a well-formed frame whose `type` this build does not know, so the stream loop can
+ * skip a future message type rather than tear the stream down. This mirrors the Mac's
+ * `appctrl.py` `decode`, which parses any frame to a raw mapping and lets the reader skip an
+ * unrecognized `type`. A genuinely malformed frame (not a JSON object, or no string `type`)
+ * still throws on both paths, matching `appctrl.py` raising `ValueError` in those cases.
  */
 object ControlCodec {
     private val json: Json =
@@ -213,9 +225,44 @@ object ControlCodec {
         }
     private val serializer = ControlMessage.serializer()
 
+    /**
+     * The `type` discriminator strings this build can decode, derived from the sealed
+     * serializer's subtype descriptor so it can never drift from the [ControlMessage]
+     * subtypes. Element 0 of the sealed descriptor is the `type` tag; element 1 is the
+     * polymorphic union whose element names are the subtype [SerialName]s.
+     */
+    val KNOWN_TYPES: Set<String> = serializer.descriptor.getElementDescriptor(1).elementNames.toSet()
+
     /** Serialize one control message to its length-prefix-ready UTF-8 JSON body. */
     fun encode(message: ControlMessage): ByteArray = json.encodeToString(serializer, message).encodeToByteArray()
 
     /** Deserialize one control-frame body into a typed [ControlMessage]. */
     fun decode(bytes: ByteArray): ControlMessage = json.decodeFromString(serializer, bytes.decodeToString())
+
+    /**
+     * Lenient decode for the reader loop. Returns the typed message for a known `type`, or
+     * null for a well-formed object whose `type` this build does not recognize (a
+     * forward-compatible future frame the reader should skip). Throws [SerializationException]
+     * on a real malformed frame: a body that is not a JSON object, or one with no string
+     * `type`.
+     *
+     * Arguments:
+     *     bytes: The UTF-8 JSON frame body.
+     *
+     * Returns:
+     *     The decoded [ControlMessage], or null if the `type` is unknown and the frame should
+     *     be skipped.
+     */
+    fun decodeOrNull(bytes: ByteArray): ControlMessage? {
+        val element = json.parseToJsonElement(bytes.decodeToString())
+        if (element !is JsonObject) {
+            throw SerializationException("control frame is not a JSON object")
+        }
+        val typeElement = element["type"]
+        if (typeElement !is JsonPrimitive || !typeElement.isString) {
+            throw SerializationException("control frame has no string 'type'")
+        }
+        if (typeElement.content !in KNOWN_TYPES) return null
+        return json.decodeFromJsonElement(serializer, element)
+    }
 }

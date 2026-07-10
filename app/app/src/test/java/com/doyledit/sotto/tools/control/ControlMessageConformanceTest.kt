@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.tools.control
 
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -11,6 +12,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -152,5 +155,100 @@ class ControlMessageConformanceTest {
         val message = ControlCodec.decode(raw.toByteArray())
         assertTrue(message is ControlMessage.TurnCancel)
         assertEquals(CTRL_PROTOCOL_VERSION, (message as ControlMessage.TurnCancel).v)
+    }
+
+    @Test
+    fun knownTypesCoverEveryControlMessageSubtype() {
+        // The derived known-types set must enumerate exactly the six section 3.2 wire tags, so
+        // the lenient reader recognizes every subtype and skips only a genuinely unknown one.
+        assertEquals(
+            setOf(
+                "tool.invoke",
+                "tool.confirm_request",
+                "tool.confirm_decision",
+                "tool.result",
+                "turn.cancel",
+                "caps.report",
+            ),
+            ControlCodec.KNOWN_TYPES,
+        )
+    }
+
+    @Test
+    fun decodeOrNullSkipsAnUnknownFutureType() {
+        // A well-formed frame of a type this build does not know decodes to null so the reader
+        // skips it rather than tearing the stream down (mirrors appctrl.py's skip-unknown-type).
+        val raw = """{"type":"tool.future","v":1,"id":"m","turn_id":"t","ts":1.0,"payload":{}}"""
+        assertNull(ControlCodec.decodeOrNull(raw.toByteArray()))
+    }
+
+    @Test
+    fun decodeOrNullDecodesEveryKnownType() {
+        val frames =
+            mapOf(
+                "tool.invoke" to ControlMessage.ToolInvoke::class,
+                "tool.confirm_request" to ControlMessage.ToolConfirmRequest::class,
+                "tool.confirm_decision" to ControlMessage.ToolConfirmDecision::class,
+                "tool.result" to ControlMessage.ToolResult::class,
+                "turn.cancel" to ControlMessage.TurnCancel::class,
+                "caps.report" to ControlMessage.CapsReport::class,
+            )
+        val messages =
+            listOf(
+                ControlMessage.ToolInvoke(
+                    id = "m1",
+                    turnId = "t1",
+                    ts = 1.0,
+                    invocationId = "call_1",
+                    tool = "set_timer",
+                    arguments = buildJsonObject { put("duration_seconds", 60) },
+                    risk = Risk.LOW,
+                    requiresConfirmation = false,
+                    summary = "Set a 60s timer",
+                ),
+                ControlMessage.ToolConfirmRequest(id = "m2", turnId = "t1", ts = 2.0, invocationId = "c", prompt = "p"),
+                ControlMessage.ToolConfirmDecision(
+                    id = "m3",
+                    turnId = "t1",
+                    ts = 3.0,
+                    invocationId = "c",
+                    decision = Decision.APPROVED,
+                ),
+                ControlMessage.ToolResult(
+                    id = "m4",
+                    turnId = "t1",
+                    ts = 4.0,
+                    invocationId = "c",
+                    status = ResultStatus.OK,
+                    output = buildJsonObject { put("ok", true) },
+                ),
+                ControlMessage.TurnCancel(id = "m5", turnId = "t1", ts = 5.0, reason = CancelReason.BARGE_IN),
+                ControlMessage.CapsReport(id = "m6", ts = 6.0, granted = listOf("sms"), shizuku = true),
+            )
+        for (message in messages) {
+            val decoded = ControlCodec.decodeOrNull(ControlCodec.encode(message))
+            assertEquals(message, decoded)
+            val type =
+                json.parseToJsonElement(ControlCodec.encode(message).decodeToString())
+                    .jsonObject["type"]!!.jsonPrimitive.content
+            assertEquals(frames[type], decoded!!::class)
+        }
+    }
+
+    @Test
+    fun decodeOrNullThrowsOnAMissingOrNonStringType() {
+        assertThrows(SerializationException::class.java) {
+            ControlCodec.decodeOrNull("""{"v":1,"id":"m"}""".toByteArray())
+        }
+        assertThrows(SerializationException::class.java) {
+            ControlCodec.decodeOrNull("""{"type":5,"id":"m"}""".toByteArray())
+        }
+    }
+
+    @Test
+    fun decodeOrNullThrowsOnANonObjectBody() {
+        assertThrows(SerializationException::class.java) {
+            ControlCodec.decodeOrNull("""["not","an","object"]""".toByteArray())
+        }
     }
 }

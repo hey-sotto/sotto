@@ -27,7 +27,10 @@ interface ControlStream : Closeable {
 
     /**
      * Receive the next control message, or null at a clean end of stream (the peer closed
-     * between frames). A malformed or oversized frame throws.
+     * between frames). A frame whose `type` this build does not recognize (a
+     * forward-compatible future message) is skipped internally and the next frame is read, so
+     * null still means a clean end of stream only. A transport fault (an oversized or
+     * truncated frame) throws.
      */
     suspend fun receive(): ControlMessage?
 }
@@ -58,8 +61,15 @@ class FramedControlStream(
 
     override suspend fun receive(): ControlMessage? =
         withContext(ioDispatcher) {
-            val frame = ControlFrames.readFrame(stream.input) ?: return@withContext null
-            ControlCodec.decode(frame)
+            // Skip a well-formed frame of an unknown future `type` and read the next one, so an
+            // unrecognized message never tears the stream down. A null from readFrame is the only
+            // clean end of stream; an oversized or truncated frame still throws out of readFrame.
+            var message: ControlMessage? = null
+            while (message == null) {
+                val frame = ControlFrames.readFrame(stream.input) ?: return@withContext null
+                message = ControlCodec.decodeOrNull(frame)
+            }
+            message
         }
 
     override fun close() = stream.close()

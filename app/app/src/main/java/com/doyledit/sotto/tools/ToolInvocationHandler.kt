@@ -127,6 +127,10 @@ class ToolInvocationHandler(
     }
 
     private suspend fun handleInvoke(invoke: ControlMessage.ToolInvoke) {
+        // Drop a tool.invoke that arrives after its turn's cancel before running the
+        // side-effecting device action, so a cancelled turn never fires the action at all. The
+        // post-evaluate guard below still suppresses a result whose turn was cancelled mid-flight.
+        if (registry.isCancelled(invoke.turnId)) return
         val evaluated = evaluate(invoke)
         if (registry.isCancelled(invoke.turnId)) return
         stream.send(evaluated.toResult(invoke, config))
@@ -201,6 +205,10 @@ class ToolInvocationHandler(
         return runCatching { executor.execute(invoke.tool, invoke.arguments) }
             .getOrElse { failure ->
                 if (failure is CancellationException) throw failure
+                // A non-Exception Throwable (an Error, e.g. OOM) is unrecoverable; propagate it
+                // rather than masking it as a Failed tool result. Only genuine Exceptions map to a
+                // terminal error result the Mac can act on.
+                if (failure !is Exception) throw failure
                 ToolOutcome.Failed("execution_failed", failure.message ?: "The tool action failed.")
             }
     }
