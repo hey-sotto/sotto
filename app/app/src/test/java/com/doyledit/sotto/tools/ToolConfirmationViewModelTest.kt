@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.tools
+
+import com.doyledit.sotto.tools.control.Decision
+import com.doyledit.sotto.tools.control.Risk
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+/**
+ * Unit tests for [ToolConfirmationViewModel], the MVI bridge from the handler's suspended
+ * `confirm` to the on-screen card (docs/specs/tools.md section 3.4). They assert the card is
+ * published while a decision is pending, that Approve and Deny resolve the suspended call,
+ * that a cancelled confirmation dismisses the card, and that concurrent confirmations queue
+ * behind a single visible head.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class ToolConfirmationViewModelTest {
+    private fun request(
+        invocationId: String,
+        tool: String = "send_sms",
+    ) = ConfirmationRequest(
+        invocationId = invocationId,
+        turnId = "turn_1",
+        tool = tool,
+        risk = Risk.HIGH,
+        prompt = "Run $tool?",
+    )
+
+    @Test
+    fun approveResolvesTheSuspendedConfirmation() =
+        runTest {
+            val viewModel = ToolConfirmationViewModel()
+            val pending = async { viewModel.confirm(request("call_1")) }
+            runCurrent()
+
+            assertEquals("call_1", viewModel.state.value.pending?.invocationId)
+            viewModel.onIntent(ToolConfirmationIntent.Approve("call_1"))
+
+            assertEquals(Decision.APPROVED, pending.await())
+            assertNull(viewModel.state.value.pending)
+        }
+
+    @Test
+    fun denyResolvesWithDenied() =
+        runTest {
+            val viewModel = ToolConfirmationViewModel()
+            val pending = async { viewModel.confirm(request("call_1")) }
+            runCurrent()
+
+            viewModel.onIntent(ToolConfirmationIntent.Deny("call_1"))
+            assertEquals(Decision.DENIED, pending.await())
+        }
+
+    @Test
+    fun emitsADecidedEffect() =
+        runTest {
+            val viewModel = ToolConfirmationViewModel()
+            val effects = mutableListOf<ToolConfirmationEffect>()
+            val collector = launch { viewModel.effects.collect { effects.add(it) } }
+
+            val pending = async { viewModel.confirm(request("call_1")) }
+            runCurrent()
+            viewModel.onIntent(ToolConfirmationIntent.Approve("call_1"))
+            pending.await()
+            runCurrent()
+
+            assertEquals(ToolConfirmationEffect.Decided("call_1", Decision.APPROVED), effects.single())
+            collector.cancel()
+        }
+
+    @Test
+    fun cancellingConfirmationDismissesTheCard() =
+        runTest {
+            val viewModel = ToolConfirmationViewModel()
+            val pending = launch { viewModel.confirm(request("call_1")) }
+            runCurrent()
+            assertEquals("call_1", viewModel.state.value.pending?.invocationId)
+
+            pending.cancel()
+            runCurrent()
+            assertNull(viewModel.state.value.pending)
+        }
+
+    @Test
+    fun concurrentConfirmationsQueueBehindTheHead() =
+        runTest {
+            val viewModel = ToolConfirmationViewModel()
+            val first = async { viewModel.confirm(request("call_1")) }
+            val second = async { viewModel.confirm(request("call_2", tool = "place_call")) }
+            runCurrent()
+
+            assertEquals("call_1", viewModel.state.value.pending?.invocationId)
+            viewModel.onIntent(ToolConfirmationIntent.Approve("call_1"))
+            runCurrent()
+
+            assertEquals("call_2", viewModel.state.value.pending?.invocationId)
+            viewModel.onIntent(ToolConfirmationIntent.Deny("call_2"))
+            first.await()
+            second.await()
+            assertNull(viewModel.state.value.pending)
+        }
+}
