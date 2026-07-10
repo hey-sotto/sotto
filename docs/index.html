@@ -994,6 +994,7 @@ sotto/
       <li><b>Capability is opt-in.</b> Every tool is off by default and maps to a real permission; high-risk tools require per-use confirmation.</li>
       <li><b>No public endpoint by default.</b> The Mac's services bind to the tunnel interface only, never the open internet. A directly-reachable posture (one allowlist-gated iroh port) is an explicit opt-in for a relay-free direct link.</li>
       <li><b>Audio is ephemeral.</b> Transcribe, act, discard. Only the rolling text context is kept.</li>
+      <li><b>The tool audit is off by default.</b> The Mac can keep an append-only trail of tool calls and permission grants, but it retains nothing unless you enable it, and then records the metadata (which tool, the risk, the consent, the outcome), never the argument content, unless you explicitly turn on a debug mode that tells you it is logging it.</li>
     </ul>
     <p class="muted">Working on SOTTO, or found a security issue? The <a href="contributing.md">contributing and governance guide</a> covers how to contribute, how to report a vulnerability privately, and what the AGPL-3.0 license means when you self-host or redistribute.</p>
   </div>
