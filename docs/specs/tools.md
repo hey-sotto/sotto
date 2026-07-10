@@ -686,8 +686,10 @@ audit trail. The phone keeps its own local record of elevated (Shizuku) actions;
 that is a device-side convenience, not the canonical trail. The canonical trail
 lives in the Mac store next to the policy it enforces.
 
-The trail is append-only by design: there is no update or delete path, so a
-recorded entry is immutable and therefore trustworthy. It has two record kinds.
+The trail is append-only by design: there is no update path and no selective
+delete, so a recorded entry cannot be altered or cherry-removed to hide an event.
+It is immutable within its retention window (section 7.4) and therefore
+trustworthy. It has two record kinds.
 
 ### 7.1 Tool-invocation records
 
@@ -707,7 +709,7 @@ of the persistence layer:
 | `tool_name` | text | Registry `name` of the invoked tool. |
 | `risk` | text | The resolved risk tier (section 5), or `unknown` for a call to a tool absent from the turn's callable set (refused before a tier is resolved). |
 | `executor` | text | `phone` or `mac`, or `unknown` for a call to a tool absent from the turn's callable set (never dispatched). |
-| `arguments` | json | The arguments the model supplied, validated against the descriptor schema before dispatch. A call whose arguments fail validation is recorded with `status` `error` and never dispatched. |
+| `arguments` | json or null | The validated arguments, but **null by default**: the trail records argument *values* only under audit debug mode (section 7.4), since for a messaging tool an argument is the number and the message body. A call whose arguments fail validation is still recorded with `status` `error` and never dispatched. |
 | `requires_confirmation` | bool | The resolved confirmation requirement (section 5). |
 | `decision` | text or null | `approved` or `denied`, or null when no confirmation was required. |
 | `status` | text | The terminal `tool.result` status (section 3.6): `ok`, `denied`, `error`, `unavailable`, or `timeout`. |
@@ -743,6 +745,53 @@ paginated) for each record kind; invocation listing accepts an optional chat
 filter. The write-path wiring, that is, the dispatch loop recording each
 invocation and the control-stream handler recording each `caps.report`, lands
 with those slices; this contract is the persistence foundation they record into.
+
+### 7.4 Retention and privacy
+
+The trail records real actions, and for a messaging tool an argument is a phone
+number and a message body, so the default posture is to prove that an event
+happened without hoarding its content, and to keep the record only as long as it
+is useful. There is no external reader to guard against: the Mac exposes no
+internet-facing endpoint, so the only reader is the owner, on the box. Three
+knobs, all owned by the deployment.
+
+**Content: metadata by default, argument values only in an explicit debug mode.**
+By default an invocation record stores everything except the argument *values*,
+the tool, `risk`, `executor`, `requires_confirmation`, `decision`, `status`,
+`error_code`, the ids, `peer_id`, and `created_at`, which is enough to prove what
+ran, that consent was recorded for a high-risk call, and how it ended, without
+retaining the number texted or the words sent. The `arguments` column is null in
+this mode. A deployment may opt into **audit debug mode** (`SOTTO_AUDIT_DEBUG`,
+off by default), which additionally records the full validated `arguments`
+(potential PII). Debug mode is an *active state surfaced to the owner*, not a
+silent flag: while it is on, the app and the logs state that the audit is
+knowingly recording argument content.
+
+**Retention: opt-in, off by default.** By default the trail keeps nothing:
+`SOTTO_AUDIT_RETENTION` defaults to `off`, so no invocation or permission record
+is written at all, the privacy-maximal stance that matches tools and memory both
+being off by default. The owner opts in by setting a window, any duration in
+minutes, hours, or days (`30m`, `24h`, `14d`), or `indefinite` for a complete
+history at the cost of retained content. When a window is set, records older than
+it are expired, and permission-grant snapshots (7.2) follow the same window.
+"Auditable" (the epic #7 done-ness) is the *capability*: every dispatch still
+passes the one point that can record it, so turning retention on turns that
+capability into a kept trail; leaving it off is the owner's choice not to persist,
+not a gap in the mechanism.
+
+**Pruning: automatic sweep plus manual control.** A background sweeper enforces
+the window on a fixed cadence, reusing the memory retention sweeper's shape (the
+same periodic, thread-offloaded, failure-tolerant loop, memory.md section 3), so
+an unattended box does not accumulate expired rows. The owner can also **clear**
+the trail on demand, and **export** it (a local dump) before clearing. A clear is
+all-or-nothing; there is still no path to delete an individual record.
+
+**Reconciling with append-only (7).** The append-only guarantee holds for its
+purpose: no record can be *updated* and none can be *selectively* deleted, so an
+event cannot be altered or cherry-removed to hide it. Retention is a time-bounded,
+all-or-nothing lifetime (expire past the window, or a full owner-initiated clear),
+a privacy control over the trail's *duration*, not a tampering vector over its
+*content*. Within its window every record stays immutable.
 
 ---
 
