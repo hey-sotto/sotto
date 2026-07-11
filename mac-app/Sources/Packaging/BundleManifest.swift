@@ -26,7 +26,9 @@ public struct BundleManifest: Sendable, Equatable {
     public let bundleVersion: String
     /// The minimum macOS this bundle runs on (LSMinimumSystemVersion).
     public let minimumSystemVersion: String
-    /// Whether the app is a menu-bar agent with no dock icon (LSUIElement).
+    /// Whether the app is a dock-less menu-bar agent (LSUIElement). SOTTO ships as a
+    /// regular Dock app with a menu-bar companion, so this is a general capability of
+    /// `BundleManifest`, not something SOTTO's own manifest turns on.
     public let isMenuBarAgent: Bool
 
     /// Creates a bundle manifest.
@@ -39,7 +41,8 @@ public struct BundleManifest: Sendable, Equatable {
     ///     shortVersion: The marketing version (CFBundleShortVersionString).
     ///     bundleVersion: The build version (CFBundleVersion).
     ///     minimumSystemVersion: The minimum macOS (LSMinimumSystemVersion).
-    ///     isMenuBarAgent: Whether the app is a dock-less menu-bar agent (LSUIElement).
+    ///     isMenuBarAgent: Whether the app is a dock-less menu-bar agent
+    ///         (LSUIElement). SOTTO's own manifest sets this to false.
     public init(
         bundleName: String,
         displayName: String,
@@ -148,8 +151,9 @@ public extension BundleManifest {
     /// The manifest for SOTTO's menu-bar supervisor.
     ///
     /// Identity comes from `SottoIdentity`: bundle identifier
-    /// `com.doyled-it.sotto.macapp`, the `SottoMenuBar` executable, a macOS 14 floor,
-    /// and a dock-less menu-bar agent. Only the version varies per build.
+    /// `com.doyled-it.sotto.macapp`, the `SottoMenuBar` executable, and a macOS 14
+    /// floor. SOTTO is a regular Dock app that also shows a menu-bar item, so it is not
+    /// a dock-less agent. Only the version varies per build.
     ///
     /// Arguments:
     ///     version: The marketing and build version, from the top-level `VERSION` file.
@@ -164,7 +168,7 @@ public extension BundleManifest {
             shortVersion: version,
             bundleVersion: version,
             minimumSystemVersion: SottoIdentity.minimumSystemVersion,
-            isMenuBarAgent: true
+            isMenuBarAgent: false
         )
     }
 }

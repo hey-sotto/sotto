@@ -54,6 +54,7 @@ public struct WorkspaceWindow: View {
         }
         .toolbar { toolbar }
         .preferredColorScheme(.dark)
+        .frame(minWidth: 860, minHeight: 560)
     }
 
     @ViewBuilder private var middle: some View {
@@ -88,7 +89,7 @@ public struct WorkspaceWindow: View {
                 WorkspacePrompt("Select a service.")
             }
         default:
-            WorkspacePrompt("")
+            SottoColor.surface0
         }
     }
 
@@ -157,5 +158,5 @@ public struct WorkspaceWindow: View {
         onStart: { _ in }, onStop: { _ in }, onRestart: { _ in },
         onRefresh: {}, onPair: {}
     )
-    .frame(width: 1000, height: 640)
+    .frame(width: 1000, height: 680)
 }
