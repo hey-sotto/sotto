@@ -44,12 +44,13 @@ the **phone edge** and in **packaging**:
 - Chat: the app never sends or keeps a `chat_id` and still wires `StubProjectsClient`, so
   recents/history are empty and every turn spawns an orphan chat server-side (#227, #248).
 - Model management: no pick/pin UI, no `/v1/models`, no download flow (#226).
-- Voice: the live loop runs STT/TTS on-device and waits for the full reply before speaking,
-  so the streaming-TTS latency trick and barge-in are absent; the Mac fused voice path is
-  unused (#241, #242); the on-device vs Mac-path architecture needs reconciling (#243).
-- Packaging: the `.dmg` bundles no service binaries and native Parakeet does not exist, so
-  the appliance cannot launch its stack (#244, #243); the transport `smoke` gate is absent
-  (#246).
+- Voice: on-device STT/TTS on the phone is the canonical architecture (sherpa-onnx); the
+  Mac fused `/v1/voice/turn` path is an optional, unused server fallback (spec ratified in
+  #242). The on-device loop still waits for the full reply before speaking, so the
+  streaming-TTS latency trick and barge-in are not there yet (#241).
+- Packaging: the `.dmg` bundles no service binaries, so the appliance cannot launch its
+  required stack (orchestrator, sidecar, Ollama) (#244); the transport `smoke` gate is
+  absent (#246).
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).
