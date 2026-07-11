@@ -20,20 +20,39 @@ or this file disagree, the design page wins and the other should be corrected.
 
 ## Current status
 
-All seven phases (0-6) are now on `main` (v0.8.0), promoted from their stacked
-`milestone/phase-N` branches: the Phase 1 server text loop, the Phase 0 iroh transport
-(a Rust `sidecar/` crate plus the orchestrator sidecar client), the Phase 2 Android
-client (`app/`), the Phase 3 voice loop and the SwiftUI `mac-app/` supervisor, the
-Phase 4 tool/consent/audit system, the Phase 5 packaging surface (Dockerfiles, compose,
-CI, AGPL headers), and the Phase 6 global-memory modules. Each phase was reviewed and
-its findings fixed before promotion.
+All seven phases (0-6) are on `main`, promoted from their stacked `milestone/phase-N`
+branches: the Phase 1 server text loop, the Phase 0 iroh transport (a Rust `sidecar/`
+crate plus the orchestrator sidecar client), the Phase 2 Android client (`app/`), the
+Phase 3 voice loop and the SwiftUI `mac-app/` supervisor, the Phase 4 tool/consent/audit
+system, the Phase 5 packaging surface (Dockerfiles, compose, CI, AGPL headers), and the
+Phase 6 global-memory modules. Each phase was reviewed and its findings fixed before
+promotion. Most work is produced by the autonomous engine (see "How this repo builds
+itself"). The version lives in `VERSION`, do not read a number off this file.
 
-Known completeness gaps (present but not yet wired end to end, hence pre-1.0): the tool
-dispatcher and audit log are built but not attached to a live endpoint, the memory
-capture (write) path is not invoked on a turn, voice turns skip global recall, the
-later-phase Android screens have no navigation host, and memory persistence is
-in-memory only (no `SqlMemoryStore`). Most work is produced by the autonomous engine
-(see "How this repo builds itself").
+The Mac brain (orchestrator + sidecar) is substantially complete and wired end to end:
+the tool dispatcher and audit log run on the live `/v1/chat/completions` endpoint, memory
+recall is injected into both text and voice turns with the capture (propose) path riding
+the SSE stream, a durable `SqlMemoryStore` (sqlite-vec / pgvector) is the default, and the
+Android dialer/pairing screens sit behind a real `SottoNavHost`. (Earlier drafts of this
+file listed those five as gaps; they are closed. Memory is spec-correct off by default.)
+
+Known completeness gaps (present but not wired end to end, hence pre-1.0) now cluster on
+the **phone edge** and in **packaging**:
+- Tools: the phone half is unwired. `ToolInvocationHandler` is constructed only in tests,
+  17 of 20 tools have no on-device executor (only Shizuku `toggle_setting`), the Tools
+  toggles are in-memory only, and the phone never emits `caps.report` (#240).
+- Chat: the app never sends or keeps a `chat_id` and still wires `StubProjectsClient`, so
+  recents/history are empty and every turn spawns an orphan chat server-side (#227, #248).
+- Model management: no pick/pin UI, no `/v1/models`, no download flow (#226).
+- Voice: the live loop runs STT/TTS on-device and waits for the full reply before speaking,
+  so the streaming-TTS latency trick and barge-in are absent; the Mac fused voice path is
+  unused (#241, #242); the on-device vs Mac-path architecture needs reconciling (#243).
+- Packaging: the `.dmg` bundles no service binaries and native Parakeet does not exist, so
+  the appliance cannot launch its stack (#244, #243); the transport `smoke` gate is absent
+  (#246).
+
+When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
+and keep this paragraph current (see "Keep this file current" below).
 
 ## Architecture, the short version
 
@@ -131,6 +150,11 @@ hardware-backed signal that runs on the self-hosted mini when it is online.
 - Do not reference AI tooling, Claude, or automated attribution in commit messages.
 - The version lives only in the top-level `VERSION` file. Do not edit it by hand. On merge to `main`, the `Version Bump` workflow reads the PR's `version:major` / `version:minor` / `version:patch` label, bumps `VERSION`, syncs `server/orchestrator/src/orchestrator/__about__.py`, updates `CHANGELOG.md`, and tags. A PR with no `version:*` label merges without a bump.
 - Keep `.pre-commit-config.yaml`, the CI jobs in `.github/workflows/`, and the gate commands in `CONTRIBUTING.md` in sync in the same commit when any of them change.
+
+### Keep this file current
+
+- **Every PR must update `CLAUDE.md`.** Before a PR is merged it must include a change to this file: at minimum, reconcile the "Current status" / known-gaps section with what the PR changes (a gap closed, a new gap opened, an architecture note that is now wrong), and update any convention or gotcha the PR affects. If the PR genuinely has nothing to record here, that is rare: state why in the PR description and add the marker `[skip claude-md]` to the PR title or body to bypass the gate.
+- This is enforced by the **`CLAUDE.md updated`** CI check (`.github/workflows/claude-md-check.yml`), which fails a PR whose diff does not touch `CLAUDE.md` unless the `[skip claude-md]` marker is present. The point is to stop this file from drifting stale the way the status section did; treat it as living documentation, not a one-time write.
 
 ## Gotchas
 

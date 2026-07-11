@@ -1,0 +1,45 @@
+name: CLAUDE.md check
+
+# Enforce the "keep this file current" rule in CLAUDE.md: every PR must update
+# CLAUDE.md so the status / known-gaps section (and any convention or gotcha the
+# change affects) does not drift stale. A PR that genuinely has nothing to record
+# can bypass the gate with a [skip claude-md] marker in its title or body.
+on:
+  pull_request:
+    branches: [main, "milestone/**"]
+
+concurrency:
+  group: claude-md-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  claude-md-updated:
+    name: CLAUDE.md updated
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Require a CLAUDE.md change (or a [skip claude-md] marker)
+        # PR title/body are untrusted input, so they are read from the environment
+        # rather than interpolated into the script, and matched as a fixed string.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          if printf '%s\n%s' "$PR_TITLE" "$PR_BODY" | grep -qF '[skip claude-md]'; then
+            echo "Found [skip claude-md] marker; skipping the CLAUDE.md requirement."
+            exit 0
+          fi
+          if git diff --name-only "$BASE_SHA...$HEAD_SHA" | grep -qx 'CLAUDE.md'; then
+            echo "CLAUDE.md is updated in this PR."
+            exit 0
+          fi
+          echo "::error::This PR does not modify CLAUDE.md. Reconcile the status / known-gaps section (or the convention/gotcha this PR affects) with what changed, or add [skip claude-md] to the PR title or body if there is genuinely nothing to record."
+          exit 1
