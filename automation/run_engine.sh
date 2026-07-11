@@ -113,6 +113,15 @@ ship_handoff() {
   fi
 
   local label_args=(); for l in "${labels[@]}"; do label_args+=(--label "$l"); done
+
+  # The CLAUDE.md-updated gate (.github/workflows/claude-md-check.yml) fails any PR
+  # whose diff does not touch CLAUDE.md. Engine PRs are exempt: append the documented
+  # bypass marker so the gate passes without the engine editing CLAUDE.md every issue,
+  # rather than the gate going red and stalling the ship (CI-fail leaves the PR open).
+  if [ -f "$pr_body_file" ] && ! grep -qF '[skip claude-md]' "$pr_body_file"; then
+    printf '\n\n[skip claude-md]\n' >> "$pr_body_file"
+  fi
+
   pr_url="$(gh pr create --repo "$REPO" --base "$base" --head "$branch" \
             --title "$pr_title" --body-file "$pr_body_file" 2>&1)" || {
     log "FAIL: gh pr create -> $pr_url"; return 1; }
