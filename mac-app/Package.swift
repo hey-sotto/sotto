@@ -21,6 +21,14 @@ let package = Package(
     platforms: [
         .macOS(.v14),
     ],
+    products: [
+        // Exposing the SwiftUI layers as library products makes Xcode auto-create a
+        // shared scheme for each. Previewing a view under its own library scheme avoids
+        // Xcode's "executable target needs ENABLE_DEBUG_DYLIB" error, which fires when the
+        // whole-package scheme (which builds the SottoMenuBar executable) is selected.
+        .library(name: "SottoDesign", targets: ["SottoDesign"]),
+        .library(name: "Pairing", targets: ["Pairing"]),
+    ],
     targets: [
         .executableTarget(
             name: "SottoMenuBar",
