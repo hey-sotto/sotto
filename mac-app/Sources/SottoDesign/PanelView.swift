@@ -32,6 +32,7 @@ public struct PanelService: Identifiable, Equatable {
 public struct PanelView: View {
     private let health: SupervisorHealth
     private let services: [PanelService]
+    private let onOpenWorkspace: () -> Void
     private let onStart: (String) -> Void
     private let onStop: (String) -> Void
     private let onRestart: (String) -> Void
@@ -44,6 +45,7 @@ public struct PanelView: View {
     public init(
         health: SupervisorHealth,
         services: [PanelService],
+        onOpenWorkspace: @escaping () -> Void,
         onStart: @escaping (String) -> Void,
         onStop: @escaping (String) -> Void,
         onRestart: @escaping (String) -> Void,
@@ -54,6 +56,7 @@ public struct PanelView: View {
     ) {
         self.health = health
         self.services = services
+        self.onOpenWorkspace = onOpenWorkspace
         self.onStart = onStart
         self.onStop = onStop
         self.onRestart = onRestart
@@ -118,6 +121,8 @@ public struct PanelView: View {
 
     private var footer: some View {
         HStack(spacing: 12) {
+            Button("Open SOTTO", action: onOpenWorkspace)
+                .foregroundStyle(SottoColor.mint)
             Button("Pair a device", action: onPair)
                 .foregroundStyle(SottoColor.teal)
             Spacer()
@@ -143,6 +148,7 @@ public struct PanelView: View {
             PanelService(id: "orchestrator", name: "Orchestrator", state: .running),
             PanelService(id: "sidecar", name: "Transport (sidecar)", state: .stopped),
         ],
+        onOpenWorkspace: {},
         onStart: { _ in }, onStop: { _ in }, onRestart: { _ in },
         onStartAll: {}, onRefresh: {}, onPair: {}, onQuit: {}
     )

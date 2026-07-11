@@ -1,24 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 SOTTO contributors
 
+import AppKit
 import Pairing
 import SottoDesign
+import SottoWorkspace
 import Supervisor
 import SwiftUI
 import TransportClient
 
-/// The window id for the pairing window opened from the panel.
+/// The window id for the pairing window opened from the panel or the workspace.
 private let pairingWindowID = "pairing"
+/// The window id for the main workspace window.
+private let workspaceWindowID = "workspace"
 
-/// The SOTTO macOS menu-bar supervisor.
+/// The SOTTO macOS app: a regular Dock app with a main workspace window plus a menu-bar
+/// companion.
 ///
-/// A `MenuBarExtra`-only app (no dock icon, no main window) that supervises the Mac's
-/// native services and holds the transport link open. The status-item icon is the living
-/// waveform glyph (aggregate fleet health at a glance); clicking it drops the branded
-/// panel with per-service channel meters and controls. "Pair a device" opens the QR + SAS
-/// pairing window.
+/// The workspace window is where the user works (a three-column sidebar/list/detail). The
+/// `MenuBarExtra` panel stays as the quick-glance status and fast controls, and can open
+/// the workspace. Closing the window does not quit; the app persists in the menu bar (it is
+/// still supervising services).
 @main
 struct SottoMenuBarApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model = SupervisorModel()
     @StateObject private var pairing = PairingModel(connect: SottoMenuBarApp.makePairingDriver)
 
@@ -27,6 +32,11 @@ struct SottoMenuBarApp: App {
     }
 
     var body: some Scene {
+        Window("SOTTO", id: workspaceWindowID) {
+            WorkspaceContent(model: model, pairing: pairing)
+        }
+        .defaultSize(width: 1000, height: 680)
+
         MenuBarExtra {
             PanelContent(model: model, pairing: pairing)
         } label: {
@@ -41,24 +51,64 @@ struct SottoMenuBarApp: App {
     }
 
     /// Opens the control socket, greets the sidecar, and returns a live pairing driver.
-    ///
-    /// The default socket path is the per-user Mac path (transport.md section 2.2).
     @Sendable private static func makePairingDriver() async throws -> PairingDriver {
         let session = try await SidecarClient().connect()
         _ = try await session.hello(client: "mac-app", clientVersion: appVersion)
         return session
     }
 
-    /// The app's marketing version for the `hello` handshake, read from the bundle so the
-    /// packaged app reports its real `CFBundleShortVersionString`; falls back to a clear
-    /// sentinel when run unbundled during development.
+    /// The app's marketing version for the `hello` handshake, from the bundle.
     private static var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0-dev"
     }
 }
 
-/// Binds `SupervisorModel` to the presentation-only `PanelView` and opens the pairing
-/// window. This is the one place the app model meets the design layer.
+/// Makes the app a regular Dock app and keeps it alive when the last window closes (the
+/// menu-bar item persists, and the app is still supervising services).
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_: Notification) {
+        NSApp.setActivationPolicy(.regular)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool {
+        false
+    }
+}
+
+/// Binds `SupervisorModel` to the presentation-only `WorkspaceWindow` and opens the pairing
+/// window. The one place the app model meets the workspace layer.
+struct WorkspaceContent: View {
+    @ObservedObject var model: SupervisorModel
+    @ObservedObject var pairing: PairingModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        WorkspaceWindow(
+            health: model.health,
+            services: model.services.map { service in
+                PanelService(id: service.rawValue, name: service.displayName, state: model.state(of: service))
+            },
+            onStart: { id in run(id) { await model.start($0) } },
+            onStop: { id in run(id) { await model.stop($0) } },
+            onRestart: { id in run(id) { await model.restart($0) } },
+            onRefresh: { Task { await model.refresh() } },
+            onPair: {
+                openWindow(id: pairingWindowID)
+                pairing.begin()
+            }
+        )
+    }
+
+    private func run(_ id: String, _ action: @escaping (ManagedService) async -> Void) {
+        guard let service = model.services.first(where: { $0.rawValue == id }) else {
+            return
+        }
+        Task { await action(service) }
+    }
+}
+
+/// Binds `SupervisorModel` to the menu-bar `PanelView` and opens the pairing or workspace
+/// windows.
 struct PanelContent: View {
     @ObservedObject var model: SupervisorModel
     @ObservedObject var pairing: PairingModel
@@ -69,6 +119,10 @@ struct PanelContent: View {
             health: model.health,
             services: model.services.map { service in
                 PanelService(id: service.rawValue, name: service.displayName, state: model.state(of: service))
+            },
+            onOpenWorkspace: {
+                openWindow(id: workspaceWindowID)
+                NSApp.activate(ignoringOtherApps: true)
             },
             onStart: { id in run(id) { await model.start($0) } },
             onStop: { id in run(id) { await model.stop($0) } },
@@ -81,12 +135,8 @@ struct PanelContent: View {
             },
             onQuit: { NSApplication.shared.terminate(nil) }
         )
-        // Keep the panel's system-drawn controls dark to match the branded surface,
-        // consistent with the pairing window's fixed dark scheme.
-        .preferredColorScheme(.dark)
     }
 
-    /// Resolves a raw service id back to a `ManagedService` and runs an async action on it.
     private func run(_ id: String, _ action: @escaping (ManagedService) async -> Void) {
         guard let service = model.services.first(where: { $0.rawValue == id }) else {
             return
