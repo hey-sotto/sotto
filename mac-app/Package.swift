@@ -28,11 +28,12 @@ let package = Package(
         // whole-package scheme (which builds the SottoMenuBar executable) is selected.
         .library(name: "SottoDesign", targets: ["SottoDesign"]),
         .library(name: "Pairing", targets: ["Pairing"]),
+        .library(name: "SottoWorkspace", targets: ["SottoWorkspace"]),
     ],
     targets: [
         .executableTarget(
             name: "SottoMenuBar",
-            dependencies: ["TransportClient", "Pairing", "Supervisor", "SottoDesign"]
+            dependencies: ["TransportClient", "Pairing", "Supervisor", "SottoDesign", "SottoWorkspace"]
         ),
         .target(name: "TransportClient"),
         .target(
@@ -45,6 +46,10 @@ let package = Package(
             name: "SottoDesign",
             dependencies: ["Supervisor"],
             resources: [.process("Resources/Fonts")]
+        ),
+        .target(
+            name: "SottoWorkspace",
+            dependencies: ["SottoDesign", "Supervisor"]
         ),
         .executableTarget(
             name: "sotto-package",
@@ -69,6 +74,10 @@ let package = Package(
         .testTarget(
             name: "SottoDesignTests",
             dependencies: ["SottoDesign"]
+        ),
+        .testTarget(
+            name: "SottoWorkspaceTests",
+            dependencies: ["SottoWorkspace"]
         ),
     ]
 )
