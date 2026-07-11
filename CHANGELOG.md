@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.15.0] - 2026-07-10
+
+### Changed
+
+- feat(app): bind the concrete Shizuku bridge for elevated device actions (#239) (@doyled-it)
+
 ## [0.14.0] - 2026-07-10
 
 ### Changed
