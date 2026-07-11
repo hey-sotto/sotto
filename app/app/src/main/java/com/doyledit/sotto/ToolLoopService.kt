@@ -12,7 +12,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import com.doyledit.sotto.tools.ToolLoop
+import com.doyledit.sotto.transport.MacPeerStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -26,10 +28,16 @@ import kotlinx.coroutines.launch
  * (the assistant is a background actor). The ongoing notification is the user's visible,
  * dismissible signal that the link is live.
  *
+ * It runs only when a Mac is paired (see [start]): a fresh, unpaired install has nothing to
+ * connect to, so it shows no persistent notification and spins no reconnect loop. The link is
+ * brought up from the pairing screen on success and on every subsequent launch from
+ * [MainActivity].
+ *
  * Lifecycle: the controller runs in [scope]; [onDestroy] cancels it, which closes the current
  * control stream and stops the reconnect loop, so stopping the service leaks no coroutine or
  * socket. A voice barge-in cancels a turn through the handler, not the service, so the link
- * stays up across turns.
+ * stays up across turns. On Android 14+ a `dataSync` foreground service is time-limited, so
+ * [onTimeout] stops it cleanly rather than letting the platform kill the app.
  */
 class ToolLoopService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -49,15 +57,36 @@ class ToolLoopService : Service() {
         startId: Int,
     ): Int = START_STICKY
 
+    // Android 14+ time-limits a dataSync foreground service (a cumulative budget of about six
+    // hours a day). When it is spent the platform calls onTimeout, and the service MUST stop
+    // promptly or the app is killed for the policy violation. Stop cleanly; the link is
+    // re-established the next time the app is foregrounded (MainActivity restarts it). Both the
+    // API 34 and API 35 signatures are overridden so the right one is honored per platform.
+    override fun onTimeout(startId: Int) = stopOnTimeout()
+
+    override fun onTimeout(
+        startId: Int,
+        fgsType: Int,
+    ) = stopOnTimeout()
+
     override fun onDestroy() {
         scope.cancel()
         super.onDestroy()
     }
 
+    private fun stopOnTimeout() {
+        Log.i(TAG, "dataSync foreground-service timeout reached; stopping the tool link")
+        stopSelf()
+    }
+
     private fun startForegroundNotified() {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(
+                CHANNEL_ID,
+                getString(R.string.tool_loop_channel_name),
+                NotificationManager.IMPORTANCE_LOW,
+            ),
         )
         val notification: Notification =
             Notification.Builder(this, CHANNEL_ID)
@@ -74,18 +103,21 @@ class ToolLoopService : Service() {
     }
 
     companion object {
+        private const val TAG = "ToolLoopService"
         private const val CHANNEL_ID = "sotto_tool_loop"
-        private const val CHANNEL_NAME = "Assistant link"
         private const val NOTIFICATION_ID = 1001
 
         /**
-         * Start the tool-loop foreground service. Called from a foreground context (the
-         * activity) so the start is allowed under the background-start restrictions.
+         * Start the tool-loop foreground service, but only when a Mac is actually paired.
+         * Called from a foreground context (the activity, or the pairing screen on success) so
+         * the start is allowed under the background-start restrictions. A no-op when the phone
+         * has not paired (there is nothing to connect to), and idempotent when already running.
          *
          * Arguments:
          *     context: The context to start the service from.
          */
         fun start(context: Context) {
+            if (MacPeerStore.forContext(context).load() == null) return
             context.startForegroundService(Intent(context, ToolLoopService::class.java))
         }
     }

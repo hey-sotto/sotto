@@ -20,7 +20,7 @@ import kotlinx.coroutines.SupervisorJob
  * control stream to the Mac attached, from the collaborators that already exist on device:
  * the [SidecarControlStreamClient] over the local sidecar socket, the paired Mac from
  * [MacPeerStore], the [ElevatedActionGate] fed by the live Shizuku grant, the
- * [ToolConfirmationViewModel] confirmation bridge, and the [DeviceToolExecutorRegistry].
+ * [ToolConfirmationController] confirmation bridge, and the [DeviceToolExecutorRegistry].
  *
  * A process singleton (see [getInstance]) so the foreground [com.doyledit.sotto.ToolLoopService]
  * and the confirmation UI share one [confirmation] prompter and one grant view. The Shizuku
@@ -44,7 +44,7 @@ class ToolLoop private constructor(context: Context) {
     private val gate = ElevatedActionGate(InMemoryElevatedActionAuditLog())
 
     /** The confirmation prompter shared with the on-screen confirmation card. */
-    val confirmation: ToolConfirmationViewModel = ToolConfirmationViewModel()
+    val confirmation: ToolConfirmationController = ToolConfirmationController()
 
     /** The on-device executor registry; empty until the sibling executors register. */
     val executors: DeviceToolExecutorRegistry = DeviceToolExecutorRegistry()
@@ -65,7 +65,13 @@ class ToolLoop private constructor(context: Context) {
     private val opener =
         sidecarControlStreamOpener(
             SidecarControlStreamClient(LocalSocketConnector(SidecarHost.socketPath(appContext))),
-        ) { MacPeerStore.effective(appContext).nodeId }
+        ) {
+            // The real paired Mac only: load() is null until the phone pairs (the dev-seed
+            // fallback in effective() is not a dial target for the tool loop), so an unpaired
+            // phone makes the opener throw and the controller idles on its backoff instead of
+            // dialing a peer the user never trusted.
+            MacPeerStore.forContext(appContext).load()?.nodeId
+        }
 
     /** Drives the control stream to the Mac; run in the foreground service's scope. */
     val controller: ToolLoopController = ToolLoopController(opener, ::buildHandler)

@@ -11,6 +11,10 @@
          section 3). It is a persistent data sync to the paired peer. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Show the ongoing tool-link notification on Android 13+, where posting a notification
+         is a runtime permission (requested from MainActivity). The service runs either way;
+         this is only so the user sees the link's status. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:name=".SottoApplication"

@@ -26,12 +26,14 @@ import kotlinx.coroutines.isActive
  * Arguments:
  *     opener: Opens a fresh [ControlStream] to the paired Mac on each connect.
  *     handlerFactory: Builds the per-connection handler bound to the just-opened stream.
- *     reconnectDelayMillis: The pause before re-dialing after a drop or a failed open.
+ *     baseReconnectDelayMillis: The pause before re-dialing after a connection that opened.
+ *     maxReconnectDelayMillis: The ceiling the failed-dial backoff doubles up to.
  */
 class ToolLoopController(
     private val opener: ControlStreamOpener,
     private val handlerFactory: (ControlStream) -> ToolInvocationHandler,
-    private val reconnectDelayMillis: Long = DEFAULT_RECONNECT_DELAY_MILLIS,
+    private val baseReconnectDelayMillis: Long = DEFAULT_BASE_RECONNECT_DELAY_MILLIS,
+    private val maxReconnectDelayMillis: Long = DEFAULT_MAX_RECONNECT_DELAY_MILLIS,
 ) {
     /**
      * Run the connect-pump-reconnect loop until the calling scope is cancelled. Suspends for
@@ -39,33 +41,42 @@ class ToolLoopController(
      * A benign per-connection failure (a dial that failed, a transport fault, even a socket
      * close that throws) is swallowed here so the loop always reconnects; only a fatal throw
      * (a cancellation, or a non-[Exception] [Error]) stops it.
+     *
+     * Reconnect backoff: after a connection that actually opened, the next retry waits
+     * [baseReconnectDelayMillis]. Consecutive failed dials (an unpaired phone, or a Mac that
+     * is asleep or off the network) double the wait up to [maxReconnectDelayMillis], so an
+     * unreachable Mac lets the phone idle instead of waking the radio every couple of seconds.
      */
     suspend fun run() {
+        var delayMillis = baseReconnectDelayMillis
         while (currentCoroutineContext().isActive) {
-            runCatching { connectOnce() }.exceptionOrNull()?.let(::rethrowIfFatal)
-            delay(reconnectDelayMillis)
+            val opened = runCatching { connectOnce() }.onFailure(::rethrowIfFatal).getOrDefault(false)
+            if (opened) delayMillis = baseReconnectDelayMillis
+            delay(delayMillis)
+            if (!opened) delayMillis = (delayMillis * 2).coerceAtMost(maxReconnectDelayMillis)
         }
     }
 
     /**
-     * Open one stream, pump it through a handler until it ends, and close it. A failed open
-     * returns early so the caller retries after the delay; a transport fault falls through to
-     * the same retry. The stream close is itself guarded, since a real socket close can throw
-     * and must not abort the reconnect loop. A fatal throw propagates out (after the stream is
-     * closed) to end [run].
+     * Open one stream, pump it through a handler until it ends, and close it. Returns true when
+     * a stream opened (so the caller resets the backoff), false when the dial failed (so the
+     * caller backs off). A transport fault while pumping still counts as opened. The stream
+     * close is itself guarded, since a real socket close can throw and must not abort the
+     * reconnect loop. A fatal throw propagates out (after the stream is closed) to end [run].
      */
-    private suspend fun connectOnce() {
+    private suspend fun connectOnce(): Boolean {
         val stream =
             runCatching { opener.open() }.getOrElse { failure ->
                 rethrowIfFatal(failure)
-                // The dial failed (unpaired, or the sidecar is down); retry after the delay.
-                return
+                // The dial failed (unpaired, or the sidecar is down); the caller backs off.
+                return false
             }
         try {
             runCatching { handlerFactory(stream).run() }.exceptionOrNull()?.let(::rethrowIfFatal)
         } finally {
             runCatching { stream.close() }
         }
+        return true
     }
 
     /**
@@ -80,7 +91,10 @@ class ToolLoopController(
     }
 
     companion object {
-        /** The pause before re-dialing after the stream ends or an open fails: 2 s. */
-        const val DEFAULT_RECONNECT_DELAY_MILLIS: Long = 2_000L
+        /** The pause before re-dialing after a connection that opened: 2 s. */
+        const val DEFAULT_BASE_RECONNECT_DELAY_MILLIS: Long = 2_000L
+
+        /** The ceiling the failed-dial backoff doubles up to: 60 s. */
+        const val DEFAULT_MAX_RECONNECT_DELAY_MILLIS: Long = 60_000L
     }
 }

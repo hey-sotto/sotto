@@ -5,6 +5,7 @@ package com.doyledit.sotto.tools
 
 import com.doyledit.sotto.tools.control.ControlMessage
 import com.doyledit.sotto.tools.control.ControlStream
+import com.doyledit.sotto.tools.control.ControlStreamException
 import com.doyledit.sotto.tools.control.ControlStreamOpener
 import com.doyledit.sotto.tools.control.Decision
 import com.doyledit.sotto.tools.control.ResultStatus
@@ -15,6 +16,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -182,5 +184,30 @@ class ToolLoopControllerTest {
 
             assertEquals("a close() that throws must not stop the reconnect loop", 2, streams.size)
             job.cancelAndJoin()
+        }
+
+    @Test
+    fun backsOffOnConsecutiveOpenFailures() =
+        runTest {
+            val scheduler = testScheduler
+            val attemptTimes = mutableListOf<Long>()
+            val opener =
+                ControlStreamOpener {
+                    attemptTimes.add(scheduler.currentTime)
+                    throw ControlStreamException("no reachable Mac")
+                }
+            val controller = ToolLoopController(opener, handlerFactory(okExecutor), 100, 10_000)
+            val job = launch { controller.run() }
+
+            advanceTimeBy(1_000) // let several failed dials back off
+            runCurrent()
+            job.cancelAndJoin()
+
+            // Dials at t = 0, 100, 300, 700: the wait doubles (100, 200, 400) after each failure.
+            assertTrue("several retries happened", attemptTimes.size >= 4)
+            val gaps = attemptTimes.zipWithNext { a, b -> b - a }
+            assertEquals(100L, gaps[0])
+            assertEquals(200L, gaps[1])
+            assertEquals(400L, gaps[2])
         }
 }

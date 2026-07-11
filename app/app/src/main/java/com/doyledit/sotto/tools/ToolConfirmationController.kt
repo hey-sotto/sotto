@@ -3,7 +3,6 @@
 
 package com.doyledit.sotto.tools
 
-import androidx.lifecycle.ViewModel
 import com.doyledit.sotto.tools.control.Decision
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
@@ -48,11 +47,15 @@ sealed interface ToolConfirmationEffect {
  * 120 s timeout, or a barge-in `turn.cancel`) removes the request and dismisses the card in
  * its `finally`, so the card never outlives the invocation.
  *
- * One immutable [ToolConfirmationUiState] is exposed as a [StateFlow]; one-shot effects
- * travel on a separate [effects] channel, matching the app's unidirectional-state
- * convention (CLAUDE.md).
+ * This is a plain class, not a `ViewModel`: it is held by the process-scoped [ToolLoop] so the
+ * background [com.doyledit.sotto.ToolLoopService] and the confirmation card share one instance.
+ * The card obtains it from `ToolLoop.getInstance(context).confirmation`, collects [state], and
+ * routes taps through [onIntent]; a `ViewModel` (scoped to a screen's store) could not be
+ * shared with the service. One immutable [ToolConfirmationUiState] is exposed as a [StateFlow];
+ * one-shot effects travel on a separate [effects] channel, matching the app's
+ * unidirectional-state convention (CLAUDE.md).
  */
-class ToolConfirmationViewModel : ViewModel(), ConfirmationPrompter {
+class ToolConfirmationController : ConfirmationPrompter {
     private val lock = Any()
     private val queue = LinkedHashMap<String, Pending>()
 
