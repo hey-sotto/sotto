@@ -38,9 +38,15 @@ file listed those five as gaps; they are closed. Memory is spec-correct off by d
 
 Known completeness gaps (present but not wired end to end, hence pre-1.0) now cluster on
 the **phone edge** and in **packaging**:
-- Tools: the phone half is unwired. `ToolInvocationHandler` is constructed only in tests,
-  17 of 20 tools have no on-device executor (only Shizuku `toggle_setting`), the Tools
-  toggles are in-memory only, and the phone never emits `caps.report` (#240).
+- Tools: the phone half is partially wired. The `ToolLoopService` foreground service now
+  runs the `ToolLoopController`, which opens the `sotto/ctrl/1` control stream to the paired
+  Mac (via `MacPeerStore`), keeps it attached with reconnect, and pumps `tool.invoke` frames
+  through a single `ToolInvocationHandler` (emitting the opening `caps.report`); results are
+  written back (#251). Still open in the sibling parts of #240: 17 of 20 tools have no
+  on-device executor (the `DeviceToolExecutorRegistry` is empty, so a call cleanly resolves
+  `unavailable`; only Shizuku `toggle_setting` has an executor), the Tools toggles are
+  in-memory so the loop's policy mirror is fail-closed, and the `caps.report` `granted` list
+  is still empty pending the per-permission capability probe.
 - Chat: the app never sends or keeps a `chat_id` and still wires `StubProjectsClient`, so
   recents/history are empty and every turn spawns an orphan chat server-side (#227, #248).
 - Model management: no pick/pin UI, no `/v1/models`, no download flow (#226).

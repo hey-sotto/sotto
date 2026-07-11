@@ -20,6 +20,10 @@ import com.doyledit.sotto.ui.theme.SottoTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Start the tool-loop link from this foreground context, so the foreground-service
+        // start is allowed under the background-start restrictions (docs/specs/tools.md
+        // section 3). The service is idempotent: a repeat start is a no-op.
+        ToolLoopService.start(this)
         enableEdgeToEdge()
         setContent {
             SottoApp()
