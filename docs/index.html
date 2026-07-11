@@ -436,7 +436,7 @@
     </div>
     <div class="callout">
       <span class="ct">The single most important trick</span>
-      The TTS streams. The system does not wait for the full LLM response before speaking; tokens pipe into Kokoro sentence-by-sentence so the first words are audible while the model is still generating. The model is instructed with <code>plain speech only, no markdown</code> so nothing pollutes the spoken output.
+      The TTS streams. The system does not wait for the full LLM response before speaking; reply text pipes into the phone's on-device TTS sentence-by-sentence so the first words are audible while the model is still generating. The model is instructed with <code>plain speech only, no markdown</code> so nothing pollutes the spoken output. (On the shipped on-device path, speech synthesis runs on the phone; the sentence-by-sentence hand-off is the active build item.)
     </div>
   </div>
 </section>
@@ -494,7 +494,11 @@
   <div class="wrap">
     <p class="seclabel">08 · The ears &amp; the voice</p>
     <h2>Speech-to-text and text-to-speech</h2>
-    <h3>STT · Parakeet V3, with a Whisper fallback</h3>
+    <div class="callout coral">
+      <span class="ct">Shipped path: on-device</span>
+      SOTTO runs speech <b>on the phone</b>. The client does streaming STT and TTS locally (sherpa-onnx) and exchanges only text with the Mac, because that is materially faster (no audio round-trips) and works fully offline. The Mac-side Parakeet and Kokoro stack described below is the <b>optional server path</b>: it stays implemented and test-covered as a fallback for a future non-phone client, but the phone does not use it today.
+    </div>
+    <h3>STT · Parakeet V3, with a Whisper fallback (optional, server-side)</h3>
     <p><a href="https://github.com/FluidInference/FluidAudio" target="_blank" rel="noopener">NVIDIA Parakeet V3</a> is the speed leader on Apple Silicon: it predicts the whole utterance at once for ~80ms-class latency and runs on the Neural Engine via <a href="https://github.com/FluidInference/FluidAudio" target="_blank" rel="noopener">FluidAudio</a> or a <a href="https://github.com/senstella/parakeet-mlx" target="_blank" rel="noopener">parakeet-mlx</a> server. <a href="https://github.com/ggml-org/whisper.cpp" target="_blank" rel="noopener">whisper.cpp</a> (Large V3 Turbo, Metal) is the multilingual fallback, and <a href="https://github.com/usefulsensors/moonshine" target="_blank" rel="noopener">Moonshine</a> is the path to true streaming later.</p>
     <h3>TTS · Kokoro</h3>
     <p><a href="https://github.com/hexgrad/kokoro" target="_blank" rel="noopener">Kokoro</a> is an 82M-parameter model that sounds close to far larger systems and runs faster than real-time. It is served through <a href="https://github.com/remsky/Kokoro-FastAPI" target="_blank" rel="noopener">Kokoro-FastAPI</a>, which exposes a streaming OpenAI-compatible <code>/v1/audio/speech</code> endpoint so playback starts on the first sentence.</p>

@@ -1,6 +1,8 @@
 # SOTTO Audio Streaming Contract
 
-> Status: Living contract. This document is the single source of truth for the voice loop wire format between the SOTTO phone app, the Mac orchestrator, and the iroh sidecar. It changes by PR into the current phase integration branch. Treat every MUST / MUST NOT here as binding on both sides. When in doubt, the side that diverges from this file is wrong.
+> Status: Living contract. This document is the single source of truth for the voice loop wire format between the SOTTO phone app, the Mac orchestrator, and the iroh sidecar. It changes by PR into the current phase integration branch. Treat every MUST / MUST NOT here as binding on any peer that uses the server-side audio path. When in doubt, the side that diverges from this file is wrong.
+
+> Canonical architecture: SOTTO's shipped voice path is **on-device**. The phone runs streaming STT and TTS locally (sherpa-onnx) and exchanges only text with the Mac over the ordinary chat endpoint. That path is canonical because it is materially faster (no audio round-trips to and from the Mac) and works fully offline. This document specifies the **optional server-side audio path**: the Opus uplink, Mac STT, the streaming Kokoro downlink, and the fused `/v1/voice/turn`. That path remains implemented and test-covered on the orchestrator as a fallback for a future non-phone client or a phone that cannot run its on-device models, but no client drives it today, and the phone is NOT required to implement it. Every "both sides MUST" below binds a peer that opts into the server audio path; the on-device phone is exempt.
 
 Contract version: `1`. Every request and response in this spec carries the header `X-Sotto-Contract: 1`. A peer that receives a contract version it does not implement MUST fail closed with `426 Upgrade Required` and MUST NOT guess.
 
@@ -49,7 +51,7 @@ What rides where, concretely:
 | Transcript and reasoning events | Mac to phone | `POST /v1/voice/turn` response, or `POST /v1/chat/completions` | `text/event-stream` (SSE) | yes |
 | TTS audio | Mac to phone | `GET /v1/voice/turn/{turn_id}/audio` and `POST /v1/audio/speech` | `audio/ogg; codecs=opus`, chunked response body | yes, sentence by sentence |
 
-The live voice loop uses `/v1/voice/turn` (section 7), which fuses STT, reasoning, and TTS server-side so the sentence-by-sentence TTS trick works without the phone round-tripping each sentence. The three `/v1/*` primitives (sections 5, 6, and the existing chat endpoint) are the composable building blocks used by the text chatbot, by tests, and as a degraded fallback when the fused endpoint is unavailable. Both paths are fully specified; both sides MUST implement both. JSON control and binary audio always travel on separate concurrent HTTP requests, never interleaved in one body.
+The server-side voice loop uses `/v1/voice/turn` (section 7), which fuses STT, reasoning, and TTS server-side so the sentence-by-sentence TTS trick works without the phone round-tripping each sentence. Per the canonical-architecture note above, this is the optional path: SOTTO's phone runs STT and TTS on-device and does not drive it today. The three `/v1/*` primitives (sections 5, 6, and the existing chat endpoint) are the composable building blocks used by the text chatbot, by tests, and by any peer that opts into server-side audio. The orchestrator MUST implement these; a client is not required to. JSON control and binary audio always travel on separate concurrent HTTP requests, never interleaved in one body.
 
 ### 2.1 The sidecar local socket
 
