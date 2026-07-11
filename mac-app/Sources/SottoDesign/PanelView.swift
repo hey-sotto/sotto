@@ -80,6 +80,10 @@ public struct PanelView: View {
         .padding(12)
         .frame(width: 300)
         .background(SottoColor.surface0)
+        // The panel is always branded dark so its system-drawn chrome (scrollbars,
+        // materials, focus rings) matches the deep-teal canvas rather than following
+        // the system appearance.
+        .preferredColorScheme(.dark)
     }
 
     private var header: some View {

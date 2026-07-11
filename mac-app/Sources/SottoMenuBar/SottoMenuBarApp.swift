@@ -99,6 +99,7 @@ struct WorkspaceContent: View {
         )
     }
 
+    /// Resolves a raw service id back to a `ManagedService` and runs an async action on it.
     private func run(_ id: String, _ action: @escaping (ManagedService) async -> Void) {
         guard let service = model.services.first(where: { $0.rawValue == id }) else {
             return
