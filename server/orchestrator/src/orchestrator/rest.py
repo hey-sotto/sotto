@@ -29,6 +29,8 @@ from orchestrator.schemas import (
     Page,
     ProjectCreate,
     ProjectOut,
+    ToolPolicyOut,
+    ToolPolicySet,
 )
 from orchestrator.store import (
     UNSET,
@@ -36,10 +38,13 @@ from orchestrator.store import (
     ChatStore,
     Message,
     Project,
+    ToolPolicy,
+    validate_tool_policy,
 )
 from orchestrator.store import (
     Page as StorePage,
 )
+from orchestrator.tools import is_registered_tool
 
 router = APIRouter(prefix="/v1", tags=["projects", "chats", "messages"])
 
@@ -180,6 +185,18 @@ def _message_out(message: Message) -> MessageOut:
         role=message.role,
         content=message.content,
         created_at=message.created_at,
+    )
+
+
+def _tool_policy_out(policy: ToolPolicy) -> ToolPolicyOut:
+    """Render a stored tool policy as its response model."""
+    return ToolPolicyOut(
+        tool_name=policy.tool_name,
+        scope=policy.scope,
+        scope_id=policy.scope_id,
+        enabled=policy.enabled,
+        confirm=policy.confirm,
+        updated_at=policy.updated_at,
     )
 
 
@@ -386,3 +403,75 @@ def list_messages(
     except ValueError as exc:
         raise _bad_cursor(exc) from exc
     return _page(page, _message_out)
+
+
+# --- Tool policy -----------------------------------------------------------
+
+
+@router.put("/tools/policy")
+def put_tool_policy(body: ToolPolicySet) -> ToolPolicyOut:
+    """Write a Tools-screen toggle through to the canonical policy store.
+
+    The phone owns the toggles in its DataStore mirror and writes each edit through
+    to the Mac, which is the source of truth for enablement (tools.md section 4.1).
+    This is the interim data-plane binding of that write-through, peer-authenticated
+    over the same link as the completion surface; the ``SyncEngine`` ``tool_toggle``
+    path (sync.md section 7.4) will later subsume it, reconciling against the same
+    ``tool_policy`` row by last-write-wins on ``updated_at``, so the two converge.
+
+    Arguments:
+        body: The validated toggle: tool name, scope, enablement, optional confirm
+            override, and the phone edit's last-write-wins timestamp.
+
+    Returns:
+        The stored policy row (the winning one when a stale edit is rejected).
+
+    Raises:
+        APIError: 422 when the tool name is not registered, or the scope, scope_id,
+            or confirm value is invalid (tools.md sections 4.2, 5).
+    """
+    if not is_registered_tool(body.tool_name):
+        raise APIError(
+            status_code=422,
+            message=f"unknown tool: {body.tool_name}",
+            type_="invalid_request_error",
+            param="tool_name",
+            code="unknown_tool",
+        )
+    try:
+        validate_tool_policy(body.scope, body.scope_id, body.confirm)
+    except ValueError as exc:
+        raise APIError(
+            status_code=422,
+            message=str(exc),
+            type_="invalid_request_error",
+            param="scope",
+            code="invalid_tool_policy",
+        ) from exc
+
+    store = get_store()
+    existing = store.get_tool_policy(body.tool_name, body.scope, body.scope_id)
+    # Last-write-wins: a stale edit (an older timestamp than the stored row) does not
+    # clobber a newer one (tools.md section 4.2, sync.md section 4). When the incoming
+    # edit carries no timestamp the Mac stamps it now, so it wins as the latest write.
+    if (
+        existing is not None
+        and body.updated_at is not None
+        and existing.updated_at > body.updated_at
+    ):
+        return _tool_policy_out(existing)
+
+    # A phone toggle expresses only enablement, so a write that names no confirm override
+    # preserves any existing one rather than clearing an escalation: the store upsert is a
+    # full replace, and tools.md sections 4.2/5 forbid silently downgrading a tool below
+    # confirmation. An explicit confirm in the body still overrides.
+    confirm = body.confirm if body.confirm is not None else (existing.confirm if existing else None)
+    policy = store.set_tool_policy(
+        tool_name=body.tool_name,
+        scope=body.scope,
+        scope_id=body.scope_id,
+        enabled=body.enabled,
+        confirm=confirm,
+        updated_at=body.updated_at,
+    )
+    return _tool_policy_out(policy)

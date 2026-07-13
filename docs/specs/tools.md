@@ -544,6 +544,40 @@ Shizuku-backed tools). The Mac caches this per peer and recomputes the two-tier
 split on the next turn. A tool that is policy-enabled but not in `granted`
 falls to tier two with the `(permission needed)` annotation.
 
+Each `caps.report` the Mac receives is also appended to the `permission_grants`
+audit trail (section 7.2), so the sequence of granted-capability states is
+auditable over time. The recording is best-effort: an audit-write fault is logged
+and swallowed rather than tearing down the control stream, since the caps cache is
+already updated and the turn's callability is unaffected.
+
+### 4.4 Policy write-through: interim binding
+
+The phone owns the Tools-screen toggles in its DataStore mirror and writes each
+edit through to the Mac canonical `tool_policy` store (section 4.1). The canonical
+transport for that write-through is the `SyncEngine` `tool_toggle` change
+(sync.md section 7.4), which reconciles last-write-wins on `updated_at`.
+
+Until the `SyncEngine` lands, the write-through has an **interim binding**: a
+peer-authenticated data-plane call, carried on the same `sotto/data/1` link as the
+completion surface (so it is no new attack surface and is authorized by the same
+verified peer identity), not the control stream:
+
+```
+PUT /v1/tools/policy
+{ "tool_name": "send_sms", "scope": "global", "scope_id": null,
+  "enabled": true, "confirm": null, "updated_at": 1751130000.0 }
+```
+
+The Mac validates `tool_name` against the registry and the scope against
+section 4.2, then upserts the `tool_policy` row, honoring last-write-wins: a stale
+edit (an `updated_at` older than the stored row) does not clobber a newer one. A
+write that names no `confirm` override preserves the stored one, so a plain
+enable/disable never silently clears a per-scope escalation. The response is the
+stored (winning) row. This interim binding is a one-way push (the phone does not
+pull a rejected write's winning value back), so full two-way convergence against
+the same table and `updated_at` reconciliation arrives only with the bidirectional
+`SyncEngine` path, which then subsumes and retires this route.
+
 ---
 
 ## 5. Risk-tier enum and confirmation policy

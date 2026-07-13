@@ -301,7 +301,9 @@ memory_store, _memory_retriever = _build_memory_stack()
 _capture_config = CaptureConfig(enabled=load_capture_enabled())
 
 
-def _build_tool_channel(sidecar_socket: str | None) -> SidecarControlChannel | None:
+def _build_tool_channel(
+    sidecar_socket: str | None, audit: AuditLog | None
+) -> SidecarControlChannel | None:
     """Build the phone control channel from config, or None when it is not configured.
 
     The channel round-trips client-side tool calls to the phone over the sidecar's
@@ -313,6 +315,9 @@ def _build_tool_channel(sidecar_socket: str | None) -> SidecarControlChannel | N
     Arguments:
         sidecar_socket: The sidecar control-socket path, or None to leave the phone
             channel off (a client tool then resolves to unavailable).
+        audit: The append-only audit trail, so each phone ``caps.report`` is
+            recorded as a permission-grant snapshot (tools.md sections 4.3, 7.2), or
+            None to leave the grant trail unwritten.
 
     Returns:
         The control channel, or None when no sidecar socket is configured.
@@ -320,10 +325,10 @@ def _build_tool_channel(sidecar_socket: str | None) -> SidecarControlChannel | N
     if sidecar_socket is None:
         return None
     client = SidecarClient(sidecar_socket)
-    return SidecarControlChannel(client.attach_control)
+    return SidecarControlChannel(client.attach_control, audit=audit)
 
 
-def _build_tool_dispatcher() -> SidecarToolDispatcher | None:
+def _build_tool_dispatcher(audit: AuditLog | None = None) -> SidecarToolDispatcher | None:
     """Build the process tool dispatcher from config, or None when tools are off.
 
     Off by default: a tool call is then surfaced to the client rather than executed
@@ -332,6 +337,10 @@ def _build_tool_dispatcher() -> SidecarToolDispatcher | None:
     the phone over the sidecar control channel, which is built only when a sidecar
     socket is configured. Without one, a client tool resolves to unavailable
     (tools.md section 3).
+
+    Arguments:
+        audit: The audit trail passed on to the phone control channel so each
+            ``caps.report`` is recorded (tools.md section 7.2), or None.
 
     Returns:
         The dispatcher, or None when tool dispatch is disabled.
@@ -342,16 +351,17 @@ def _build_tool_dispatcher() -> SidecarToolDispatcher | None:
     server_tools: dict[str, ServerToolFn] = {}
     if config.searxng_url:
         server_tools["web_search"] = web_search_executor(SearxngBackend(config.searxng_url))
-    channel = _build_tool_channel(config.sidecar_socket)
+    channel = _build_tool_channel(config.sidecar_socket, audit)
     return SidecarToolDispatcher(server_tools=server_tools, channel=channel)
 
 
-# The process-wide tool dispatcher and audit log. Both are None when tool dispatch
-# is off (the default), so the endpoints pass no dispatcher and the loop stays a
-# single model step. The audit log is only built alongside the dispatcher, so every
-# dispatched call is recorded (tools.md section 3.7).
-_tool_dispatcher = _build_tool_dispatcher()
-_audit_log: AuditLog | None = build_audit_log() if _tool_dispatcher is not None else None
+# The process-wide audit log and tool dispatcher. Both are gated on tool dispatch
+# being enabled (off by default), so the endpoints pass no dispatcher and the loop
+# stays a single model step. The audit log is built first and threaded into the
+# dispatcher's control channel, so every dispatched call is recorded (tools.md
+# section 3.7) and every phone caps.report snapshot is too (section 7.2).
+_audit_log: AuditLog | None = build_audit_log() if load_tools_config().enabled else None
+_tool_dispatcher = _build_tool_dispatcher(_audit_log)
 
 # Name of the implicit project a stock client with no SOTTO routing falls back to.
 DEFAULT_PROJECT_NAME = "default"

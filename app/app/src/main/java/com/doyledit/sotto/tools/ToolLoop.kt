@@ -4,8 +4,10 @@
 package com.doyledit.sotto.tools
 
 import android.content.Context
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.doyledit.sotto.tools.control.ControlStream
 import com.doyledit.sotto.tools.control.SidecarControlStreamClient
+import com.doyledit.sotto.tools.control.TunnelingToolPolicyClient
 import com.doyledit.sotto.tools.control.sidecarControlStreamOpener
 import com.doyledit.sotto.transport.LocalSocketConnector
 import com.doyledit.sotto.transport.MacPeerStore
@@ -13,6 +15,7 @@ import com.doyledit.sotto.transport.SidecarHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import java.io.File
 
 /**
  * The process-scoped tool-loop graph (docs/specs/tools.md sections 3 and 4). It wires the
@@ -29,9 +32,11 @@ import kotlinx.coroutines.SupervisorJob
  *
  * Wiring notes for the sibling tool-loop issues (#240): the executor registry is empty until
  * the real on-device executors register, so every tool call currently resolves to
- * `unavailable`; the policy mirror is fail-closed and the capability snapshot reports only the
- * live Shizuku state until the Tools-screen policy store and the per-permission capability
- * probe land. `caps.report` is already emitted on connect.
+ * `unavailable`. The policy mirror is now the DataStore-backed [ToolPolicyStore] (the
+ * Tools-screen toggles), whose edits are written through to the Mac by
+ * [TunnelingToolPolicyClient] when a Mac is paired. The capability snapshot still reports
+ * only the live Shizuku state until the per-permission capability probe lands. `caps.report`
+ * is emitted on connect.
  *
  * Arguments:
  *     context: Any context; the application context is retained.
@@ -54,10 +59,36 @@ class ToolLoop private constructor(context: Context) {
             gate.authorize(tool, invocationId, grantManager.currentState())
         }
 
+    /**
+     * The write-through to the Mac authority (docs/specs/tools.md section 4.1). It resolves
+     * the paired Mac lazily per edit, so a toggle flipped before pairing simply stays local
+     * (the reconciling sync pushes it once a Mac is paired) instead of dialing a peer the
+     * user never trusted.
+     */
+    private val policyWriteThrough =
+        ToolPolicyWriteThrough { tool, enabled ->
+            MacPeerStore.forContext(appContext).load()?.let { macPeer ->
+                TunnelingToolPolicyClient(
+                    LocalSocketConnector(SidecarHost.socketPath(appContext)),
+                    macPeer,
+                ).write(tool, enabled)
+            }
+        }
+
+    /** The DataStore-backed Tools-screen policy mirror, shared with the Tools screen. */
+    val policyStore: ToolPolicyStore =
+        ToolPolicyStore(
+            PreferenceDataStoreFactory.create(scope = scope) {
+                File(appContext.filesDir, "tool_policy.preferences_pb")
+            },
+            scope,
+            policyWriteThrough,
+        )
+
     private val availability =
         ToolAvailability.of(
-            // Fail closed until the Tools-screen policy store is wired: refuse every tool.
-            policy = { false },
+            // The persisted Tools-screen toggles are the phone's hard local veto.
+            policy = policyStore,
             // Report only the live Shizuku state; per-permission capabilities land later.
             capabilities = { CapabilitySnapshot(granted = emptySet(), shizuku = grantManager.capabilityGranted) },
         )

@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.tools
+
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+
+/**
+ * Written through to the Mac when a Tools-screen toggle flips (docs/specs/tools.md
+ * section 4.1). The Mac canonical `tool_policy` store is the source of truth; the phone
+ * DataStore is a write-through cache, so every local edit is pushed to the Mac. The
+ * transport binding is [com.doyledit.sotto.tools.control.TunnelingToolPolicyClient];
+ * tests supply a fake, and [NONE] is the no-op used before a Mac is paired.
+ */
+fun interface ToolPolicyWriteThrough {
+    /**
+     * Push one enablement edit to the Mac authority.
+     *
+     * Arguments:
+     *     toolName: The tool's canonical registry `name` (for example `send_sms`).
+     *     enabled: The new enablement at the account-wide (global) scope.
+     */
+    suspend fun write(
+        toolName: String,
+        enabled: Boolean,
+    )
+
+    companion object {
+        /** A write-through that does nothing, used until a Mac is paired. */
+        val NONE: ToolPolicyWriteThrough = ToolPolicyWriteThrough { _, _ -> }
+    }
+}
+
+/**
+ * The phone's DataStore-backed mirror of the Mac's tool-enablement policy (docs/specs/
+ * tools.md section 4.1). It is the persistent home of the Tools-screen toggles: an edit
+ * survives a relaunch, and the tool loop reads it as its hard local veto.
+ *
+ * Two reads, one write:
+ *
+ *  - [isEnabled] is synchronous, since [ToolInvocationHandler] gates on it inside a
+ *    non-suspending precheck. It answers from an in-memory [cached] snapshot kept
+ *    current from the DataStore flow, defaulting to empty (fail closed) until the first
+ *    read lands, so a tool is never callable before policy has loaded.
+ *  - [enabledTools] is the observable snapshot the Tools screen renders.
+ *  - [setEnabled] persists an edit locally (optimistic) and writes it through to the Mac
+ *    authority via [writeThrough]; a write-through failure leaves the local edit intact,
+ *    matching the design's optimistic-local, written-through model.
+ *
+ * Arguments:
+ *     dataStore: The Preferences DataStore holding the enabled-tool id set.
+ *     scope: The scope the DataStore flow is collected on for the whole store lifetime.
+ *     writeThrough: The Mac write-through binding; defaults to a no-op.
+ */
+class ToolPolicyStore(
+    private val dataStore: DataStore<Preferences>,
+    scope: CoroutineScope,
+    private val writeThrough: ToolPolicyWriteThrough = ToolPolicyWriteThrough.NONE,
+) : ToolPolicy {
+    private val mutableEnabledTools = MutableStateFlow<Set<String>>(emptySet())
+
+    /** The enabled tool ids the Tools screen renders, kept current from the DataStore. */
+    val enabledTools: StateFlow<Set<String>> = mutableEnabledTools.asStateFlow()
+
+    @Volatile
+    private var cached: Set<String> = emptySet()
+
+    init {
+        scope.launch {
+            dataStore.data.map { prefs -> prefs[ENABLED_TOOLS] ?: emptySet() }.collect { tools ->
+                cached = tools
+                mutableEnabledTools.value = tools
+            }
+        }
+    }
+
+    /** Whether [tool] is currently policy-enabled on this phone (the synchronous veto). */
+    override fun isEnabled(tool: String): Boolean = tool in cached
+
+    /**
+     * Flip [tool]'s enablement, persisting locally and writing through to the Mac.
+     *
+     * The local edit persists first (optimistic), then the change is pushed to the Mac
+     * authority. A write-through failure is swallowed so a transient dropped link never
+     * loses the user's local edit; the reconciling sync retries later (tools.md 4.1).
+     *
+     * Arguments:
+     *     tool: The tool's canonical registry `name`.
+     *     enabled: The new enablement.
+     */
+    suspend fun setEnabled(
+        tool: String,
+        enabled: Boolean,
+    ) {
+        dataStore.edit { prefs ->
+            val current = prefs[ENABLED_TOOLS]?.toMutableSet() ?: mutableSetOf()
+            if (enabled) current.add(tool) else current.remove(tool)
+            prefs[ENABLED_TOOLS] = current
+        }
+        // Best effort: a dropped link must not lose the optimistic local edit, but a
+        // cancellation is not a write-through failure and must propagate to tear down
+        // the scope cleanly (structured concurrency).
+        runCatching { writeThrough.write(tool, enabled) }
+            .exceptionOrNull()
+            ?.let { failure -> if (failure is CancellationException) throw failure }
+    }
+
+    private companion object {
+        val ENABLED_TOOLS = stringSetPreferencesKey("enabled_tools")
+    }
+}

@@ -546,6 +546,22 @@ def _capability_available(descriptor: ToolDescriptor, granted: set[str], shizuku
 _REGISTRY_BY_NAME: dict[str, ToolDescriptor] = {d.name: d for d in TOOL_REGISTRY}
 
 
+def is_registered_tool(tool_name: str) -> bool:
+    """Return whether ``tool_name`` names a tool in the canonical registry.
+
+    Used by the policy write-through surface to reject an unknown tool name before
+    it is persisted, so a typo cannot create an orphan ``tool_policy`` row (tools.md
+    section 4.2, where ``tool_name`` is a registry ``name``).
+
+    Arguments:
+        tool_name: The candidate tool name.
+
+    Returns:
+        True when the name is in :data:`TOOL_REGISTRY`.
+    """
+    return tool_name in _REGISTRY_BY_NAME
+
+
 def capability_available(tool_name: str, *, granted: set[str], shizuku: bool) -> bool:
     """Return whether the phone can currently run a tool by name (tools.md 2.1).
 
