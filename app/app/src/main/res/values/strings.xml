@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">SOTTO</string>
+    <string name="tool_loop_notification_text">Assistant tools link is active</string>
+    <string name="tool_loop_channel_name">Assistant link</string>
 </resources>

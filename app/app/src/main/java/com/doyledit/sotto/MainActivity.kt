@@ -3,10 +3,14 @@
 
 package com.doyledit.sotto
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -18,12 +22,30 @@ import com.doyledit.sotto.ui.theme.SottoTheme
  * home, with settings and pairing reachable from the top bar.
  */
 class MainActivity : ComponentActivity() {
+    // Result ignored: the tool-loop service runs whether or not notifications are granted;
+    // the permission only governs whether the user sees the ongoing link notification.
+    private val requestNotificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        maybeRequestNotificationPermission()
+        // Start the tool-loop link from this foreground context, so the foreground-service
+        // start is allowed under the background-start restrictions (docs/specs/tools.md
+        // section 3). A no-op until a Mac is paired, and idempotent once running.
+        ToolLoopService.start(this)
         enableEdgeToEdge()
         setContent {
             SottoApp()
         }
+    }
+
+    // Android 13+ gates posting a notification behind a runtime permission; ask once so the
+    // ongoing tool-link notification is visible. Pre-13 the permission does not exist.
+    private fun maybeRequestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 }
 

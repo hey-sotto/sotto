@@ -6,6 +6,15 @@
     <!-- The in-process iroh sidecar dials the Mac over the network (transport spec 2.6). -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- The tool-loop foreground service keeps the app-control stream to the Mac attached
+         while backgrounded, so phone-side tool.invoke frames are answered (docs/specs/tools.md
+         section 3). It is a persistent data sync to the paired peer. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Show the ongoing tool-link notification on Android 13+, where posting a notification
+         is a runtime permission (requested from MainActivity). The service runs either way;
+         this is only so the user sees the link's status. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:name=".SottoApplication"
@@ -24,6 +33,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Keeps the tool-control stream to the Mac attached while backgrounded so
+             phone-side tool.invoke frames are answered (docs/specs/tools.md section 3). -->
+        <service
+            android:name=".ToolLoopService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- Shizuku delivers its binder to the app through this provider on start (Shizuku
              docs; docs/specs/tools.md section 6.2). No multiprocess: the app is single-process. -->

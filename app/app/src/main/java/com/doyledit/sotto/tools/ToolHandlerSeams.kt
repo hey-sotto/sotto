@@ -71,7 +71,7 @@ data class ConfirmationRequest(
 
 /**
  * Presents a confirmation card and suspends until the human decides (docs/specs/tools.md
- * section 3.4). The app's [ToolConfirmationViewModel] implements this over an immutable UI
+ * section 3.4). The app's [ToolConfirmationController] implements this over an immutable UI
  * state and a Compose card; unit tests supply a fake that answers immediately. Cancellation
  * of the call (a barge-in `turn.cancel`, or the handler's 120 s timeout) must dismiss the
  * card, so implementations dismiss on cancellation.

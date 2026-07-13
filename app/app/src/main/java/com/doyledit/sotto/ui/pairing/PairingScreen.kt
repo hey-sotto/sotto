@@ -22,6 +22,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.doyledit.sotto.ToolLoopService
 
 /**
  * The pairing screen: paste or scan the Mac's ticket, then confirm the short code
@@ -47,6 +49,12 @@ fun PairingScreen(
         viewModel(factory = PairingViewModel.factory(LocalContext.current)),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    LaunchedEffect(state.phase) {
+        // Bring the tool link up the moment pairing succeeds, so it does not wait for the next
+        // app launch. start() is idempotent and gated on the pairing this flow just saved.
+        if (state.phase == PairingPhase.Paired) ToolLoopService.start(context)
+    }
     Scaffold(
         modifier = modifier,
         topBar = {

@@ -15,14 +15,14 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * Unit tests for [ToolConfirmationViewModel], the MVI bridge from the handler's suspended
+ * Unit tests for [ToolConfirmationController], the MVI bridge from the handler's suspended
  * `confirm` to the on-screen card (docs/specs/tools.md section 3.4). They assert the card is
  * published while a decision is pending, that Approve and Deny resolve the suspended call,
  * that a cancelled confirmation dismisses the card, and that concurrent confirmations queue
  * behind a single visible head.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-class ToolConfirmationViewModelTest {
+class ToolConfirmationControllerTest {
     private fun request(
         invocationId: String,
         tool: String = "send_sms",
@@ -37,38 +37,38 @@ class ToolConfirmationViewModelTest {
     @Test
     fun approveResolvesTheSuspendedConfirmation() =
         runTest {
-            val viewModel = ToolConfirmationViewModel()
-            val pending = async { viewModel.confirm(request("call_1")) }
+            val controller = ToolConfirmationController()
+            val pending = async { controller.confirm(request("call_1")) }
             runCurrent()
 
-            assertEquals("call_1", viewModel.state.value.pending?.invocationId)
-            viewModel.onIntent(ToolConfirmationIntent.Approve("call_1"))
+            assertEquals("call_1", controller.state.value.pending?.invocationId)
+            controller.onIntent(ToolConfirmationIntent.Approve("call_1"))
 
             assertEquals(Decision.APPROVED, pending.await())
-            assertNull(viewModel.state.value.pending)
+            assertNull(controller.state.value.pending)
         }
 
     @Test
     fun denyResolvesWithDenied() =
         runTest {
-            val viewModel = ToolConfirmationViewModel()
-            val pending = async { viewModel.confirm(request("call_1")) }
+            val controller = ToolConfirmationController()
+            val pending = async { controller.confirm(request("call_1")) }
             runCurrent()
 
-            viewModel.onIntent(ToolConfirmationIntent.Deny("call_1"))
+            controller.onIntent(ToolConfirmationIntent.Deny("call_1"))
             assertEquals(Decision.DENIED, pending.await())
         }
 
     @Test
     fun emitsADecidedEffect() =
         runTest {
-            val viewModel = ToolConfirmationViewModel()
+            val controller = ToolConfirmationController()
             val effects = mutableListOf<ToolConfirmationEffect>()
-            val collector = launch { viewModel.effects.collect { effects.add(it) } }
+            val collector = launch { controller.effects.collect { effects.add(it) } }
 
-            val pending = async { viewModel.confirm(request("call_1")) }
+            val pending = async { controller.confirm(request("call_1")) }
             runCurrent()
-            viewModel.onIntent(ToolConfirmationIntent.Approve("call_1"))
+            controller.onIntent(ToolConfirmationIntent.Approve("call_1"))
             pending.await()
             runCurrent()
 
@@ -79,32 +79,32 @@ class ToolConfirmationViewModelTest {
     @Test
     fun cancellingConfirmationDismissesTheCard() =
         runTest {
-            val viewModel = ToolConfirmationViewModel()
-            val pending = launch { viewModel.confirm(request("call_1")) }
+            val controller = ToolConfirmationController()
+            val pending = launch { controller.confirm(request("call_1")) }
             runCurrent()
-            assertEquals("call_1", viewModel.state.value.pending?.invocationId)
+            assertEquals("call_1", controller.state.value.pending?.invocationId)
 
             pending.cancel()
             runCurrent()
-            assertNull(viewModel.state.value.pending)
+            assertNull(controller.state.value.pending)
         }
 
     @Test
     fun concurrentConfirmationsQueueBehindTheHead() =
         runTest {
-            val viewModel = ToolConfirmationViewModel()
-            val first = async { viewModel.confirm(request("call_1")) }
-            val second = async { viewModel.confirm(request("call_2", tool = "place_call")) }
+            val controller = ToolConfirmationController()
+            val first = async { controller.confirm(request("call_1")) }
+            val second = async { controller.confirm(request("call_2", tool = "place_call")) }
             runCurrent()
 
-            assertEquals("call_1", viewModel.state.value.pending?.invocationId)
-            viewModel.onIntent(ToolConfirmationIntent.Approve("call_1"))
+            assertEquals("call_1", controller.state.value.pending?.invocationId)
+            controller.onIntent(ToolConfirmationIntent.Approve("call_1"))
             runCurrent()
 
-            assertEquals("call_2", viewModel.state.value.pending?.invocationId)
-            viewModel.onIntent(ToolConfirmationIntent.Deny("call_2"))
+            assertEquals("call_2", controller.state.value.pending?.invocationId)
+            controller.onIntent(ToolConfirmationIntent.Deny("call_2"))
             first.await()
             second.await()
-            assertNull(viewModel.state.value.pending)
+            assertNull(controller.state.value.pending)
         }
 }
