@@ -54,6 +54,11 @@ public struct ServiceDetail: View {
             }
             .buttonStyle(.bordered)
             .tint(SottoColor.teal)
+            Text(ServiceGuide.summary(forID: service.id))
+                .font(SottoFont.body(size: 13))
+                .foregroundStyle(SottoColor.mint)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: 440, alignment: .leading)
             Divider().overlay(SottoColor.slateDim.opacity(0.4))
             Text("Logs and health history are coming to this view.")
                 .font(SottoFont.body(size: 12))

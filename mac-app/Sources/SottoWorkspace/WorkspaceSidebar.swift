@@ -21,13 +21,11 @@ public struct WorkspaceSidebar: View {
     }
 
     public var body: some View {
-        List(selection: $selection) {
+        List {
             ForEach(SidebarGroup.allCases) { group in
                 Section {
                     ForEach(group.items) { item in
-                        Label(item.title, systemImage: item.systemImage)
-                            .font(SottoFont.body(size: 13))
-                            .tag(item)
+                        row(for: item)
                     }
                 } header: {
                     Text(group.title)
@@ -37,12 +35,30 @@ public struct WorkspaceSidebar: View {
             }
         }
         .listStyle(.sidebar)
-        .tint(SottoColor.teal)
         .scrollContentBackground(.hidden)
         .background(SottoColor.surface0)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             SidebarBrainStatus(health: health)
         }
+    }
+
+    /// One sidebar row as a button, so the selection highlight is the brand teal (macOS
+    /// does not tint `List` selection) and the whole row width is clickable.
+    private func row(for item: SidebarItem) -> some View {
+        let isSelected = selection == item
+        return Button {
+            selection = item
+        } label: {
+            Label(item.title, systemImage: item.systemImage)
+                .font(SottoFont.body(size: 13))
+                .foregroundStyle(isSelected ? SottoColor.teal : SottoColor.mint)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(
+            isSelected ? SottoColor.teal.opacity(0.3) : Color.clear
+        )
     }
 }
 

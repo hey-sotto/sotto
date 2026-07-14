@@ -91,6 +91,7 @@ struct WorkspaceContent: View {
             onStart: { id in run(id) { await model.start($0) } },
             onStop: { id in run(id) { await model.stop($0) } },
             onRestart: { id in run(id) { await model.restart($0) } },
+            onStartAll: { Task { await model.startAll() } },
             onRefresh: { Task { await model.refresh() } },
             onPair: {
                 openWindow(id: pairingWindowID)

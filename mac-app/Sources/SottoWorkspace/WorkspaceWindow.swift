@@ -5,18 +5,20 @@ import SottoDesign
 import Supervisor
 import SwiftUI
 
-/// The main workspace window: a three-column NavigationSplitView (sidebar, list, detail).
+/// The main workspace window: a sidebar plus a branded main area.
 ///
 /// Presentation only. The health and services arrive as values and every action is an
 /// injected closure the executable wires to `SupervisorModel`, so this previews with no
-/// supervisor. Services is the real reference section (list + detail); the other five
-/// sections are branded placeholders until their own sub-projects land.
+/// supervisor. The Services section is the real reference (a service list plus a detail);
+/// the other five sections are branded placeholders centered in the main area until their
+/// own sub-projects land.
 public struct WorkspaceWindow: View {
     private let health: SupervisorHealth
     private let services: [PanelService]
     private let onStart: (String) -> Void
     private let onStop: (String) -> Void
     private let onRestart: (String) -> Void
+    private let onStartAll: () -> Void
     private let onRefresh: () -> Void
     private let onPair: () -> Void
 
@@ -30,6 +32,7 @@ public struct WorkspaceWindow: View {
         onStart: @escaping (String) -> Void,
         onStop: @escaping (String) -> Void,
         onRestart: @escaping (String) -> Void,
+        onStartAll: @escaping () -> Void,
         onRefresh: @escaping () -> Void,
         onPair: @escaping () -> Void
     ) {
@@ -38,6 +41,7 @@ public struct WorkspaceWindow: View {
         self.onStart = onStart
         self.onStop = onStop
         self.onRestart = onRestart
+        self.onStartAll = onStartAll
         self.onRefresh = onRefresh
         self.onPair = onPair
     }
@@ -53,6 +57,10 @@ public struct WorkspaceWindow: View {
             detail
         }
         .toolbar { toolbar }
+        .toolbarBackground(SottoColor.surface0, for: .windowToolbar)
+        .toolbarBackground(.visible, for: .windowToolbar)
+        // Force the brand teal for selection and controls, overriding the system accent.
+        .tint(SottoColor.teal)
         .preferredColorScheme(.dark)
         .frame(minWidth: 860, minHeight: 560)
     }
@@ -60,9 +68,21 @@ public struct WorkspaceWindow: View {
     @ViewBuilder private var middle: some View {
         switch section {
         case .services:
-            List(selection: $selectedServiceID) {
+            List {
                 ForEach(services) { service in
-                    ServiceListRow(service: service)
+                    Button {
+                        selectedServiceID = service.id
+                    } label: {
+                        ServiceListRow(service: service)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(
+                        selectedServiceID == service.id
+                            ? SottoColor.teal.opacity(0.3)
+                            : Color.clear
+                    )
                 }
             }
             .listStyle(.inset)
@@ -86,7 +106,7 @@ public struct WorkspaceWindow: View {
                     onRestart: { onRestart(selected.id) }
                 )
             } else {
-                WorkspacePrompt("Select a service.")
+                ServicesOverview()
             }
         default:
             SottoColor.surface0
@@ -132,15 +152,27 @@ public struct WorkspaceWindow: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
-            switch section {
-            case .services:
-                Button("Refresh", systemImage: "arrow.clockwise", action: onRefresh)
-            case .devices:
-                Button("Pair a device", systemImage: "plus", action: onPair)
-            default:
-                EmptyView()
+        switch section {
+        case .services:
+            if selectedServiceID != nil {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("What needs to run?", systemImage: "info.circle") {
+                        selectedServiceID = nil
+                    }
+                }
             }
+            ToolbarItem(placement: .primaryAction) {
+                Button("Start all", systemImage: "play.fill", action: onStartAll)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button("Refresh", systemImage: "arrow.clockwise", action: onRefresh)
+            }
+        case .devices:
+            ToolbarItem(placement: .primaryAction) {
+                Button("Pair a device", systemImage: "plus", action: onPair)
+            }
+        default:
+            ToolbarItem(placement: .primaryAction) { EmptyView() }
         }
     }
 }
@@ -156,7 +188,7 @@ public struct WorkspaceWindow: View {
             PanelService(id: "sidecar", name: "Transport (sidecar)", state: .stopped),
         ],
         onStart: { _ in }, onStop: { _ in }, onRestart: { _ in },
-        onRefresh: {}, onPair: {}
+        onStartAll: {}, onRefresh: {}, onPair: {}
     )
     .frame(width: 1000, height: 680)
 }
