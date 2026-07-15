@@ -102,6 +102,19 @@ ship_handoff() {
     fi
   fi
 
+  # Keep the target integration branch current with main. Every PR that lands on main
+  # directly (a human one-off, a phase promotion) leaves the milestone branches behind,
+  # so a feat branch cut from current code shows a huge diff against a stale base and its
+  # merge drags in unrelated commits. When the base has no commits of its own that are not
+  # already on main (the normal case once a phase is promoted), fast-forward it to main so
+  # PR diffs stay scoped to the issue. Skipped when the base carries unpromoted work.
+  if [ "$base" != "main" ] \
+     && git merge-base --is-ancestor "origin/$base" origin/main >/dev/null 2>&1; then
+    if git push origin "origin/main:refs/heads/$base" >/dev/null 2>&1; then
+      log "fast-forwarded $base to main (was behind; no unpromoted commits)"
+    fi
+  fi
+
   # --force-with-lease so a stale remote feat branch left by an interrupted prior
   # run (which recover_stale will have reset the issue for) cannot reject this push
   # as a non-fast-forward and stall the engine. These feat/ branches are
