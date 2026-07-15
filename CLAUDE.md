@@ -43,12 +43,15 @@ the **phone edge** and in **packaging**:
   Mac (via `MacPeerStore`), keeps it attached with reconnect, and pumps `tool.invoke` frames
   through a single `ToolInvocationHandler` (emitting the opening `caps.report`); results are
   written back (#251). The native `send_sms` executor is the first real device action, wired
-  into the `DeviceToolExecutorRegistry` and gated behind per-use confirmation (#252). Still
-  open in the sibling parts of #240: 16 of 20 tools have no on-device executor (a call to one
-  cleanly resolves `unavailable`; the Shizuku `toggle_setting` executor is written but not yet
-  registered), the Tools toggles are in-memory so the loop's policy mirror is fail-closed, and
-  the `caps.report` `granted` list is still empty pending the per-permission capability probe
-  (so `send_sms` is still gated `unavailable` end to end until that probe lands).
+  into the `DeviceToolExecutorRegistry` and gated behind per-use confirmation (#252). Every
+  other non-Shizuku phone tool now has a native `DeviceToolExecutor` too (place_call, timers
+  and alarms, calendar read/write, notifications, the intent tools, clipboard, battery, media,
+  flashlight), each seam-mocked and unit-tested, and the Shizuku `toggle_setting` executor is
+  registered (#254). Still open in the sibling parts of #240: `app_control` and
+  `set_location_mode` (both Shizuku) have no executor yet (a call cleanly resolves
+  `unavailable`), the Tools toggles are in-memory so the loop's policy mirror is fail-closed,
+  and the `caps.report` `granted` list is still empty pending the per-permission capability
+  probe (so every phone tool is still gated `unavailable` end to end until that probe lands).
 - Chat: the app never sends or keeps a `chat_id` and still wires `StubProjectsClient`, so
   recents/history are empty and every turn spawns an orphan chat server-side (#227, #248).
 - Model management: no pick/pin UI, no `/v1/models`, no download flow (#226).
