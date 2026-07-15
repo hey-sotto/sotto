@@ -29,6 +29,31 @@ public enum ManagedService: String, CaseIterable, Sendable {
         case .sidecar: "Transport (sidecar)"
         }
     }
+
+    /// Whether the appliance requires this service to be healthy.
+    ///
+    /// On-device STT/TTS is canonical (#242), so the phone does speech locally and the
+    /// Mac never has to transcribe or synthesize on the hot path. That makes the model
+    /// engine, the orchestrator, and the transport sidecar the required fleet, and the
+    /// Mac speech services (Parakeet, Kokoro) optional: they only back the unused Mac
+    /// fused `/v1/voice/turn` fallback, are not launched by default, and their absence
+    /// is not an unhealthy state.
+    public var isRequired: Bool {
+        switch self {
+        case .ollama, .orchestrator, .sidecar: true
+        case .parakeet, .kokoro: false
+        }
+    }
+
+    /// The services the appliance must run, in menu order.
+    public static var requiredServices: [ManagedService] {
+        allCases.filter(\.isRequired)
+    }
+
+    /// The opt-in services (the Mac speech stack), in menu order.
+    public static var optionalServices: [ManagedService] {
+        allCases.filter { !$0.isRequired }
+    }
 }
 
 /// The lifecycle state of a supervised service.

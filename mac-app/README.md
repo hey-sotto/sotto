@@ -1,9 +1,10 @@
 # SOTTO macOS supervisor
 
-A SwiftUI menu-bar app that makes the Mac mini a one-click appliance. It bundles and
-launches the native model engine (Ollama on Metal) and native Parakeet (Neural
-Engine), and runs Kokoro, the orchestrator, and the tunnel client alongside. One
-`.dmg`, open, done. This is the best-experience path on Apple Silicon.
+A SwiftUI menu-bar app that makes the Mac mini a one-click appliance. It launches and
+supervises the required fleet (the native model engine Ollama on Metal, the
+orchestrator, and the iroh transport sidecar), with the Mac speech services (Kokoro,
+whisper) as opt-in extras. One `.dmg`, open, done. This is the best-experience path on
+Apple Silicon.
 
 This directory now holds the buildable Swift package skeleton. The supervisor and
 voice features grow inside it; the full appliance experience is roadmap Phase 5.
@@ -60,9 +61,27 @@ make package
 ```
 
 The script builds `--configuration release`, assembles `Sotto.app/Contents` around the
-`SottoMenuBar` binary with an `Info.plist` rendered from the `Packaging` library, ad-hoc
-signs the bundle so it launches locally, and wraps it in a `UDZO` `.dmg`. The version
-comes from the top-level [`../VERSION`](../VERSION).
+`SottoMenuBar` binary with an `Info.plist` rendered from the `Packaging` library, stages
+the native service helpers the supervisor launches into `Contents/MacOS`, signs the
+staged helpers bottom-up and then the bundle (so a nested helper does not invalidate the
+signature), and wraps it in a `UDZO` `.dmg`. The version comes from the top-level
+[`../VERSION`](../VERSION).
+
+### Bundled native service helpers
+
+The supervisor resolves each service executable inside the bundle first
+(`Contents/MacOS`), then the standard package-manager and system locations, never
+`PATH`. `package.sh` stages the helpers it can build reproducibly:
+
+- the Rust iroh sidecar (`sotto-sidecar`), built from [`../sidecar`](../sidecar).
+- the orchestrator (`sotto-orchestrator`), copied from `SOTTO_ORCHESTRATOR_BIN` when set
+  (a self-contained build produced separately).
+
+Ollama is not vendored (it is a large, separately-pinned third-party binary the runner
+resolves from `/opt/homebrew/bin`, `/usr/local/bin`, or an install path an installer
+provisions). The required fleet is the orchestrator, the sidecar, and Ollama. The Mac
+speech services (Kokoro, whisper) are optional (on-device STT/TTS is canonical), are not
+launched by default, and their absence is not an unhealthy state.
 
 ### Signing and notarization (manual, credentialed)
 
@@ -90,7 +109,7 @@ reference build.
 
 ## Responsibilities (planned)
 
-- Bundle and version-pin native Ollama and Parakeet.
+- Version-pin and provision native Ollama (resolved from its install path, not vendored).
 - Start, stop, restart, and health-check the native services and the containers.
 - Surface status in the menu bar and a simple settings window.
 - Keep the tunnel client connected.

@@ -31,7 +31,10 @@ let package = Package(
             name: "Pairing",
             dependencies: ["TransportClient"]
         ),
-        .target(name: "Supervisor"),
+        .target(
+            name: "Supervisor",
+            dependencies: ["TransportClient"]
+        ),
         .target(name: "Packaging"),
         .executableTarget(
             name: "sotto-package",
@@ -47,7 +50,7 @@ let package = Package(
         ),
         .testTarget(
             name: "SupervisorTests",
-            dependencies: ["Supervisor"]
+            dependencies: ["Supervisor", "TransportClient"]
         ),
         .testTarget(
             name: "PackagingTests",
