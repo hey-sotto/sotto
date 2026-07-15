@@ -54,9 +54,14 @@ the **phone edge** and in **packaging**:
   Mac fused `/v1/voice/turn` path is an optional, unused server fallback (spec ratified in
   #242). The on-device loop still waits for the full reply before speaking, so the
   streaming-TTS latency trick and barge-in are not there yet (#241).
-- Packaging: the `.dmg` bundles no service binaries, so the appliance cannot launch its
-  required stack (orchestrator, sidecar, Ollama) (#244); the transport `smoke` gate is
-  absent (#246).
+- Packaging: `package.sh` now stages the built iroh sidecar into the `.dmg` and defines
+  the appliance's required fleet (orchestrator, sidecar, Ollama) versus the opt-in Mac
+  speech services (Kokoro/whisper, not launched by default, absence not unhealthy) via
+  `ManagedService.isRequired` / `ServiceSpec.defaults` (#244). Still open on #244: the
+  orchestrator is only staged when `SOTTO_ORCHESTRATOR_BIN` points at a self-contained
+  build (no PyInstaller build in the script yet), Ollama is resolved from its install
+  path rather than vendored, and the clean-Mac smoke of a built `.dmg` is a human check.
+  The transport `smoke` gate is absent (#246).
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).

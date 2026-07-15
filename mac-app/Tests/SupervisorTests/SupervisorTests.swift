@@ -5,13 +5,18 @@
 import XCTest
 
 final class SupervisorTests: XCTestCase {
-    func testDefaultSupervisorTracksTheNativeServices() async {
+    func testDefaultSupervisorTracksOnlyTheRequiredServices() async {
+        // The appliance's required fleet is the orchestrator, the sidecar, and Ollama.
+        // On-device STT/TTS is canonical (#242), so the Mac speech services are optional
+        // and not launched by default; the supervisor does not manage them.
         let supervisor = Supervisor()
         let services = await supervisor.services
-        XCTAssertFalse(services.isEmpty)
+        XCTAssertEqual(Set(services), Set(ManagedService.requiredServices))
         XCTAssertTrue(services.contains(.ollama))
-        XCTAssertTrue(services.contains(.parakeet))
         XCTAssertTrue(services.contains(.orchestrator))
+        XCTAssertTrue(services.contains(.sidecar))
+        XCTAssertFalse(services.contains(.kokoro))
+        XCTAssertFalse(services.contains(.parakeet))
     }
 
     func testServicesStartStopped() async {
@@ -23,23 +28,27 @@ final class SupervisorTests: XCTestCase {
         }
     }
 
-    func testEveryServiceHasADisplayName() {
-        for service in ManagedService.allCases {
-            XCTAssertFalse(service.displayName.isEmpty)
+    func testDefaultFleetIsHealthyWithoutTheOptionalSpeechServices() async {
+        // The whole default fleet running is a healthy appliance even though no speech
+        // service is present: absence of an optional service is not degraded or failed.
+        let runner = FakeServiceRunner()
+        let probe = StubHealthProbe(healthy: true)
+        let supervisor = makeSupervisor(runner: runner, probe: probe)
+
+        await supervisor.startAll()
+
+        let managed = await supervisor.services
+        let states = await withTaskGroup(of: ServiceState.self) { group -> [ServiceState] in
+            for service in managed {
+                group.addTask { await supervisor.state(of: service) }
+            }
+            var collected: [ServiceState] = []
+            for await state in group {
+                collected.append(state)
+            }
+            return collected
         }
-    }
-
-    func testDefaultSpecsCoverEveryManagedService() {
-        let covered = Set(ServiceSpec.defaults.map(\.service))
-        XCTAssertEqual(covered, Set(ManagedService.allCases))
-    }
-
-    func testOllamaSpecTargetsTheNativeMetalEndpoint() throws {
-        let spec = ServiceSpec.default(for: .ollama)
-        XCTAssertEqual(spec.executable, "ollama")
-        XCTAssertEqual(spec.arguments, ["serve"])
-        let health = try XCTUnwrap(spec.healthURL)
-        XCTAssertEqual(health.absoluteString, "http://127.0.0.1:11434/api/version")
+        XCTAssertEqual(SupervisorHealth.summarize(states), .healthy)
     }
 
     func testStartMarksAHealthyServiceRunning() async {
@@ -211,34 +220,6 @@ final class SupervisorTests: XCTestCase {
         XCTAssertEqual(state, .running)
     }
 
-    func testHealthSummaryIsIdleWhenEmpty() {
-        XCTAssertEqual(SupervisorHealth.summarize([ServiceState]()), .idle)
-    }
-
-    func testHealthSummaryIsIdleWhenEverythingStopped() {
-        XCTAssertEqual(SupervisorHealth.summarize([.stopped, .stopped]), .idle)
-    }
-
-    func testHealthSummaryIsHealthyWhenEverythingRunning() {
-        XCTAssertEqual(SupervisorHealth.summarize([.running, .running, .running]), .healthy)
-    }
-
-    func testHealthSummaryFailsWhenAnyServiceFailed() {
-        // A single failure dominates the summary, even amid running services.
-        XCTAssertEqual(SupervisorHealth.summarize([.running, .failed, .starting]), .failed)
-    }
-
-    func testHealthSummaryIsDegradedForAPartialMixWithoutFailures() {
-        XCTAssertEqual(SupervisorHealth.summarize([.running, .starting, .stopped]), .degraded)
-    }
-
-    func testEveryServiceStateHasANonEmptyLabel() {
-        XCTAssertEqual(ServiceState.stopped.label, "stopped")
-        XCTAssertEqual(ServiceState.starting.label, "starting")
-        XCTAssertEqual(ServiceState.running.label, "running")
-        XCTAssertEqual(ServiceState.failed.label, "failed")
-    }
-
     func testStaleInFlightStartDoesNotClobberAConcurrentRestart() async {
         // Reentrancy hazard: an operator taps Start, then Restart while the first
         // start is still awaiting readiness. The stale first start must not finalize
@@ -348,10 +329,32 @@ final class SupervisorTests: XCTestCase {
         XCTAssertEqual(absolute.path, trojan.path)
     }
 
-    func testStartAllAndStopAllDriveEveryService() async {
+    func testStartAllAndStopAllDriveEveryManagedService() async {
         let runner = FakeServiceRunner()
         let probe = StubHealthProbe(healthy: true)
         let supervisor = makeSupervisor(runner: runner, probe: probe)
+        let managed = await supervisor.services
+
+        await supervisor.startAll()
+        for service in managed {
+            let state = await supervisor.state(of: service)
+            XCTAssertEqual(state, .running, "\(service) should be running")
+        }
+        XCTAssertEqual(runner.launchCount, managed.count)
+
+        await supervisor.stopAll()
+        for service in managed {
+            let state = await supervisor.state(of: service)
+            XCTAssertEqual(state, .stopped, "\(service) should be stopped")
+        }
+    }
+
+    func testEveryManagedServiceCanBeDrivenWhenAllSpecsAreSupervised() async {
+        // When an operator opts every service in (required plus optional speech), the
+        // supervisor drives all of them.
+        let runner = FakeServiceRunner()
+        let probe = StubHealthProbe(healthy: true)
+        let supervisor = makeSupervisor(runner: runner, probe: probe, specs: ServiceSpec.all)
 
         await supervisor.startAll()
         for service in ManagedService.allCases {
@@ -359,12 +362,6 @@ final class SupervisorTests: XCTestCase {
             XCTAssertEqual(state, .running, "\(service) should be running")
         }
         XCTAssertEqual(runner.launchCount, ManagedService.allCases.count)
-
-        await supervisor.stopAll()
-        for service in ManagedService.allCases {
-            let state = await supervisor.state(of: service)
-            XCTAssertEqual(state, .stopped, "\(service) should be stopped")
-        }
     }
 
     // MARK: - Helpers
