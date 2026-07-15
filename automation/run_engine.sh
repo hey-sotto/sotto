@@ -65,6 +65,26 @@ clean_main() {
   git reset --hard origin/main >/dev/null 2>&1 || true
 }
 
+# Merge any of the engine's own open PRs that have since gone green into their milestone
+# integration branch. The ship step only polls CI for a bounded window; a PR whose checks
+# pass after that window would otherwise orphan (staying open and blocking dependents), so
+# sweep them at the start of a run. Only milestone/phase-* bases are touched, never main
+# (which is human-reviewed); a PR that now conflicts is left for a human.
+reconcile_open_prs() {
+  local pr base out
+  for pr in $(gh pr list --repo "$REPO" --author "@me" --state open --json number -q '.[].number' 2>/dev/null); do
+    base="$(gh pr view "$pr" --repo "$REPO" --json baseRefName -q .baseRefName 2>/dev/null)"
+    case "$base" in milestone/phase-*) : ;; *) continue ;; esac
+    out="$(gh pr checks "$pr" --repo "$REPO" 2>&1 || true)"
+    echo "$out" | grep -qiw fail && continue
+    echo "$out" | grep -qiw pending && continue
+    echo "$out" | grep -qiw pass || continue
+    if gh pr merge "$pr" --repo "$REPO" --merge --delete-branch >/dev/null 2>&1; then
+      log "reconciled: merged late-green PR #$pr into $base"
+    fi
+  done
+}
+
 # Ship the issue described by the handoff file. Returns 0 on merge, 1 on failure.
 ship_handoff() {
   local issue branch base pr_title pr_body_file decision pr_url ci out l n dlog basenum parent m
@@ -159,7 +179,7 @@ ship_handoff() {
     log "not merging (CI=$ci); PR left open: $pr_url"; return 1
   fi
 
-  if ! gh pr merge "$pr_url" --repo "$REPO" --squash --delete-branch; then
+  if ! gh pr merge "$pr_url" --repo "$REPO" --merge --delete-branch; then
     log "FAIL: gh pr merge $pr_url"; return 1
   fi
   log "merged $pr_url into $base"
@@ -187,6 +207,7 @@ ship_handoff() {
     git branch -D "$b" >/dev/null 2>&1 || true   # stale local feature branch from a crash
   done
   echo "recovery: $(python3 automation/next_issue.py --recover 2>/dev/null | tr -d '\n')"
+  reconcile_open_prs
 
   shipped=0
   for i in $(seq 1 "$MAX_ISSUES"); do
