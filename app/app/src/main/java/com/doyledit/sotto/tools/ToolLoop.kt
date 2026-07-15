@@ -27,11 +27,12 @@ import kotlinx.coroutines.SupervisorJob
  * bridge it holds only runs on a device, so this class carries no unit tests; the tested
  * seams are [ToolLoopController] and [DeviceToolExecutorRegistry].
  *
- * Wiring notes for the sibling tool-loop issues (#240): the executor registry is empty until
- * the real on-device executors register, so every tool call currently resolves to
- * `unavailable`; the policy mirror is fail-closed and the capability snapshot reports only the
- * live Shizuku state until the Tools-screen policy store and the per-permission capability
- * probe land. `caps.report` is already emitted on connect.
+ * Wiring notes for the sibling tool-loop issues (#240): the executor registry now carries the
+ * native `send_sms` executor; the remaining tools resolve to `unavailable` until their
+ * executors register. The policy mirror is fail-closed and the capability snapshot reports
+ * only the live Shizuku state until the Tools-screen policy store and the per-permission
+ * capability probe land, so a `send_sms` call is still gated `unavailable` by the empty
+ * capability snapshot until that probe lands. `caps.report` is already emitted on connect.
  *
  * Arguments:
  *     context: Any context; the application context is retained.
@@ -46,8 +47,15 @@ class ToolLoop private constructor(context: Context) {
     /** The confirmation prompter shared with the on-screen confirmation card. */
     val confirmation: ToolConfirmationController = ToolConfirmationController()
 
-    /** The on-device executor registry; empty until the sibling executors register. */
-    val executors: DeviceToolExecutorRegistry = DeviceToolExecutorRegistry()
+    /**
+     * The on-device executor registry. `send_sms` is wired to the native [SmsToolExecutor]
+     * (the first real device action); the remaining tools resolve to `unavailable` until their
+     * sibling executors register.
+     */
+    val executors: DeviceToolExecutorRegistry =
+        DeviceToolExecutorRegistry(
+            mapOf("send_sms" to SmsToolExecutor.fromContext(appContext)),
+        )
 
     private val elevated =
         ElevatedActionAuthorizer { tool, invocationId ->

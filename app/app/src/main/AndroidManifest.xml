@@ -15,6 +15,9 @@
          is a runtime permission (requested from MainActivity). The service runs either way;
          this is only so the user sees the link's status. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- The high-risk send_sms tool sends a text through SmsManager after per-use confirmation
+         (docs/specs/tools.md section 6). Off by default; requested at runtime when enabled. -->
+    <uses-permission android:name="android.permission.SEND_SMS" />
 
     <application
         android:name=".SottoApplication"
