@@ -114,7 +114,7 @@ usually running on the Mac mini. Understand this before touching the repo, so yo
 with it, not against it:
 
 - Work is GitHub issues grouped into milestones (Phase 0-6). `automation/next_issue.py` picks the next ready issue; `automation/STATE.json` is the kill switch (`paused`) and a milestone floor that falls through to later phases as each drains.
-- Each issue is implemented on a `feat/...` branch, then squash-merged into a **stacked `milestone/phase-N` integration branch** (phase-N is branched off phase-(N-1)), never straight to `main`.
+- Each issue is implemented on a `feat/...` branch, then squash-merged into a **stacked `milestone/phase-N` integration branch** (phase-N is branched off phase-(N-1)), never straight to `main`. Before shipping, `run_engine.sh` fast-forwards the target `milestone/phase-N` to `main` when it carries no unpromoted commits, so a PR that landed on `main` directly does not leave the integration branch stale and bloat later feat-PR diffs.
 - Promotion `milestone/phase-N -> main` is a **human-reviewed, non-blocking** PR: the engine keeps building the next phase without waiting for the review.
 - Non-trivial engine decisions that want human eyes are logged in pinned issue **#98** (the Decision Log).
 - Start with `automation/README.md`, `FLOW.md`, and `playbook.md`. Respect the `status:*` labels and the branch model; do not hand-edit `VERSION` (the release workflow owns it) or race the engine on an in-progress issue.
