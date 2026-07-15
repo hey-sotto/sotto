@@ -84,10 +84,13 @@ CI runs it in the dedicated `Data-plane integration` job, which installs both to
 ### Commit hooks
 
 The repository uses [pre-commit](https://pre-commit.com/) with the tracked
-`.pre-commit-config.yaml`. The ruff hooks are scoped to `server/`. Do not bypass
-hooks with `--no-verify`. If a hook fails, fix the underlying issue and commit
-again. Keep `.pre-commit-config.yaml`, the CI jobs, and the gate commands above in
-sync in the same commit when you change any of them.
+`.pre-commit-config.yaml`. The ruff hooks are scoped to `server/`, the cargo hooks
+to `sidecar/`, and the `license-headers` hook runs `scripts/license_headers.py
+--check` over every stamped language so a file missing its AGPL-3.0 header is caught
+before the commit rather than after CI. Do not bypass hooks with `--no-verify`. If a
+hook fails, fix the underlying issue and commit again. Keep `.pre-commit-config.yaml`,
+the CI jobs, and the gate commands above in sync in the same commit when you change
+any of them.
 
 ## Code style
 
@@ -170,5 +173,6 @@ python scripts/license_headers.py --check   # verify (the Python gate runs this)
 ```
 
 The tool is idempotent and preserves shebangs and the `Package.swift`
-tools-version directive. Coverage is enforced by `test_license_headers.py` in
-the required Python gate.
+tools-version directive. Coverage is enforced two ways: the `license-headers`
+pre-commit hook runs the `--check` before each commit, and
+`test_license_headers.py` re-runs it in the required Python gate.

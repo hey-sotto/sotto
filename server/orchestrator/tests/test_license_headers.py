@@ -12,10 +12,12 @@ import tomllib
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TOOL_PATH = REPO_ROOT / "scripts" / "license_headers.py"
 PYPROJECT = REPO_ROOT / "server" / "orchestrator" / "pyproject.toml"
+PRECOMMIT_CONFIG = REPO_ROOT / ".pre-commit-config.yaml"
 
 
 def _load_tool():
@@ -102,3 +104,30 @@ def test_every_target_file_is_headered(tool):
         if wanted not in "\n".join(path.read_text(encoding="utf-8").splitlines()[:5])
     ]
     assert not missing, "files missing an AGPL-3.0 header:\n" + "\n".join(missing)
+
+
+def test_precommit_config_enforces_license_headers():
+    """A pre-commit hook must run the header check so a bare file is caught locally.
+
+    The header check was enforced only in the required Python gate; without a
+    pre-commit hook a contributor found out a header was missing only after CI
+    ran. This wires the same ``--check`` invocation into ``.pre-commit-config.yaml``
+    so the failure surfaces before the commit lands (issue #245).
+    """
+    config = yaml.safe_load(PRECOMMIT_CONFIG.read_text(encoding="utf-8"))
+    hooks = [
+        hook
+        for repo in config["repos"]
+        for hook in repo.get("hooks", [])
+        if "license_headers.py --check" in hook.get("entry", "")
+    ]
+    assert hooks, "no pre-commit hook runs scripts/license_headers.py --check"
+
+    hook = hooks[0]
+    # The tool discovers its own targets via ``git ls-files``, so filenames must
+    # not be passed through, and it must fire for every stamped language, not just
+    # the file that happened to change.
+    assert hook.get("pass_filenames") is False
+    scoped = hook.get("files", "")
+    for suffix in ("py", "sh", "rs", "kt", "kts", "swift"):
+        assert suffix in scoped, f"pre-commit header hook does not scope .{suffix}"

@@ -157,6 +157,7 @@ hardware-backed signal that runs on the self-hosted mini when it is online.
 - Do not reference AI tooling, Claude, or automated attribution in commit messages.
 - The version lives only in the top-level `VERSION` file. Do not edit it by hand. On merge to `main`, the `Version Bump` workflow reads the PR's `version:major` / `version:minor` / `version:patch` label, bumps `VERSION`, syncs `server/orchestrator/src/orchestrator/__about__.py`, updates `CHANGELOG.md`, and tags. A PR with no `version:*` label merges without a bump.
 - Keep `.pre-commit-config.yaml`, the CI jobs in `.github/workflows/`, and the gate commands in `CONTRIBUTING.md` in sync in the same commit when any of them change.
+- Per-file AGPL-3.0 headers are enforced two ways (#245): the `license-headers` pre-commit hook runs `scripts/license_headers.py --check` before each commit, and `test_license_headers.py` re-runs the same check in the required Python gate. Stamp new files with `python scripts/license_headers.py --apply`.
 
 ### Keep this file current
 
