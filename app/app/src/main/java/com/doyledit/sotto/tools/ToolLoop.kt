@@ -30,13 +30,14 @@ import java.io.File
  * bridge it holds only runs on a device, so this class carries no unit tests; the tested
  * seams are [ToolLoopController] and [DeviceToolExecutorRegistry].
  *
- * Wiring notes for the sibling tool-loop issues (#240): the executor registry is empty until
- * the real on-device executors register, so every tool call currently resolves to
- * `unavailable`. The policy mirror is now the DataStore-backed [ToolPolicyStore] (the
+ * Wiring notes for the sibling tool-loop issues (#240): the executor registry now carries the
+ * native `send_sms` executor; the remaining tools resolve to `unavailable` until their
+ * executors register. The policy mirror is the DataStore-backed [ToolPolicyStore] (the
  * Tools-screen toggles), whose edits are written through to the Mac by
- * [TunnelingToolPolicyClient] when a Mac is paired. The capability snapshot still reports
- * only the live Shizuku state until the per-permission capability probe lands. `caps.report`
- * is emitted on connect.
+ * [TunnelingToolPolicyClient] when a Mac is paired. The capability snapshot still reports only
+ * the live Shizuku state until the per-permission capability probe lands, so a `send_sms` call
+ * is still gated `unavailable` by the empty capability snapshot until then. `caps.report` is
+ * emitted on connect.
  *
  * Arguments:
  *     context: Any context; the application context is retained.
@@ -51,8 +52,15 @@ class ToolLoop private constructor(context: Context) {
     /** The confirmation prompter shared with the on-screen confirmation card. */
     val confirmation: ToolConfirmationController = ToolConfirmationController()
 
-    /** The on-device executor registry; empty until the sibling executors register. */
-    val executors: DeviceToolExecutorRegistry = DeviceToolExecutorRegistry()
+    /**
+     * The on-device executor registry. `send_sms` is wired to the native [SmsToolExecutor]
+     * (the first real device action); the remaining tools resolve to `unavailable` until their
+     * sibling executors register.
+     */
+    val executors: DeviceToolExecutorRegistry =
+        DeviceToolExecutorRegistry(
+            mapOf("send_sms" to SmsToolExecutor.fromContext(appContext)),
+        )
 
     private val elevated =
         ElevatedActionAuthorizer { tool, invocationId ->
