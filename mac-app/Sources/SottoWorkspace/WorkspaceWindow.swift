@@ -49,67 +49,78 @@ public struct WorkspaceWindow: View {
     public var body: some View {
         NavigationSplitView {
             WorkspaceSidebar(selection: $section, health: health)
-                .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 260)
-        } content: {
-            middle
-                .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
+                .navigationSplitViewColumnWidth(min: 210, ideal: 230, max: 280)
         } detail: {
-            detail
+            mainArea
+                .navigationTitle(section.title)
+                .toolbar { toolbar }
+                .toolbarBackground(SottoColor.surface0, for: .windowToolbar)
+                .toolbarBackground(.visible, for: .windowToolbar)
         }
-        .toolbar { toolbar }
-        .toolbarBackground(SottoColor.surface0, for: .windowToolbar)
-        .toolbarBackground(.visible, for: .windowToolbar)
         // Force the brand teal for selection and controls, overriding the system accent.
         .tint(SottoColor.teal)
         .preferredColorScheme(.dark)
         .frame(minWidth: 860, minHeight: 560)
     }
 
-    @ViewBuilder private var middle: some View {
+    /// The area beside the sidebar. Services is a two-pane (list plus detail); the other
+    /// sections are branded placeholders centered in the whole area.
+    @ViewBuilder private var mainArea: some View {
         switch section {
         case .services:
-            List {
-                ForEach(services) { service in
-                    Button {
-                        selectedServiceID = service.id
-                    } label: {
-                        ServiceListRow(service: service)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .listRowBackground(
-                        selectedServiceID == service.id
-                            ? SottoColor.teal.opacity(0.3)
-                            : Color.clear
-                    )
-                }
-            }
-            .listStyle(.inset)
-            .scrollContentBackground(.hidden)
-            .background(SottoColor.surface0)
-            .navigationTitle("Services")
+            servicesPane
         default:
             placeholder(for: section)
-                .navigationTitle(section.title)
         }
     }
 
-    @ViewBuilder private var detail: some View {
-        switch section {
-        case .services:
-            if let selected = services.first(where: { $0.id == selectedServiceID }) {
-                ServiceDetail(
-                    service: selected,
-                    onStart: { onStart(selected.id) },
-                    onStop: { onStop(selected.id) },
-                    onRestart: { onRestart(selected.id) }
-                )
-            } else {
-                ServicesOverview()
+    private var servicesPane: some View {
+        HStack(spacing: 0) {
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(services) { service in
+                        serviceRow(service)
+                    }
+                }
+                .padding(8)
             }
-        default:
-            SottoColor.surface0
+            .frame(width: 300)
+            .background(SottoColor.surface0)
+            Divider().overlay(SottoColor.slateDim.opacity(0.4))
+            servicesDetail
+                .frame(maxWidth: .infinity)
+        }
+        .background(SottoColor.surface0)
+    }
+
+    private func serviceRow(_ service: PanelService) -> some View {
+        let isSelected = selectedServiceID == service.id
+        return Button {
+            selectedServiceID = service.id
+        } label: {
+            ServiceListRow(service: service)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(isSelected ? SottoColor.teal.opacity(0.3) : Color.clear)
+        )
+    }
+
+    @ViewBuilder private var servicesDetail: some View {
+        if let selected = services.first(where: { $0.id == selectedServiceID }) {
+            ServiceDetail(
+                service: selected,
+                onStart: { onStart(selected.id) },
+                onStop: { onStop(selected.id) },
+                onRestart: { onRestart(selected.id) }
+            )
+        } else {
+            ServicesOverview()
         }
     }
 
