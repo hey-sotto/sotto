@@ -36,10 +36,10 @@ import java.io.File
  * flashlight), plus the Shizuku-backed `toggle_setting`; `app_control` and `set_location_mode`
  * remain the only unregistered tools and cleanly resolve `unavailable`. The policy mirror is
  * the DataStore-backed [ToolPolicyStore] (the Tools-screen toggles), whose edits are written
- * through to the Mac by [TunnelingToolPolicyClient] when a Mac is paired. The capability
- * snapshot still reports only the live Shizuku state until the per-permission capability probe
- * lands, so a call is still gated `unavailable` by the empty capability snapshot until then.
- * `caps.report` is emitted on connect.
+ * through to the Mac by [TunnelingToolPolicyClient] when a Mac is paired. The capability half is
+ * the live [CapabilityProbe], so an enabled tool whose grant the phone actually holds is
+ * callable end to end; `caps.report` is emitted on connect and re-emitted whenever a grant moves
+ * ([notifyCapabilitiesChanged] and the Shizuku grant state).
  *
  * Arguments:
  *     context: Any context; the application context is retained.
@@ -117,13 +117,26 @@ class ToolLoop private constructor(context: Context) {
             policyWriteThrough,
         )
 
+    private val capabilitySignal = CapabilityChangeSignal(grantManager.grantState)
+
     private val availability =
         ToolAvailability.of(
             // The persisted Tools-screen toggles are the phone's hard local veto.
             policy = policyStore,
-            // Report only the live Shizuku state; per-permission capabilities land later.
-            capabilities = { CapabilitySnapshot(granted = emptySet(), shizuku = grantManager.capabilityGranted) },
+            // The live per-permission, listener, and Shizuku grants are the capability half.
+            capabilities = CapabilityProbe.fromContext(appContext) { grantManager.capabilityGranted },
+            changes = capabilitySignal.changes,
         )
+
+    /**
+     * Re-probe the phone's capabilities and, if a grant moved, re-report them to the Mac
+     * (docs/specs/tools.md section 4.3). Callers are the two places that learn of a grant the
+     * tool loop cannot observe: the Tools screen, once a runtime-permission dialog resolves, and
+     * [SottoNotificationListenerService], when Android binds or unbinds the listener.
+     */
+    fun notifyCapabilitiesChanged() {
+        capabilitySignal.poke()
+    }
 
     private val opener =
         sidecarControlStreamOpener(

@@ -9,6 +9,8 @@ import com.doyledit.sotto.tools.control.Decision
 import com.doyledit.sotto.tools.control.Risk
 import com.doyledit.sotto.tools.control.Ulid
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.sync.Mutex
 
 /**
@@ -35,16 +37,34 @@ interface ToolAvailability {
     /** The capabilities the phone holds right now. */
     fun snapshot(): CapabilitySnapshot
 
+    /**
+     * Signals that an OS grant may have moved, so [snapshot] is worth re-reading and reporting
+     * (section 4.3: the phone reports on connect "and whenever a grant changes"). Each signal is
+     * a hint, not proof, since Android hands a permission result to the UI rather than to the
+     * tool loop. Defaults to never, for a fixed capability source that cannot change.
+     */
+    val changes: Flow<Unit> get() = emptyFlow()
+
     companion object {
-        /** Compose a [ToolAvailability] from the policy mirror and the capability source. */
+        /**
+         * Compose a [ToolAvailability] from the policy mirror and the capability source.
+         *
+         * Arguments:
+         *     policy: The phone's enablement mirror (the hard local veto).
+         *     capabilities: The live granted-capability source.
+         *     changes: Signals a grant may have moved; defaults to a source that never changes.
+         */
         fun of(
             policy: ToolPolicy,
             capabilities: CapabilityProvider,
+            changes: Flow<Unit> = emptyFlow(),
         ): ToolAvailability =
             object : ToolAvailability {
                 override fun isEnabled(tool: String): Boolean = policy.isEnabled(tool)
 
                 override fun snapshot(): CapabilitySnapshot = capabilities.snapshot()
+
+                override val changes: Flow<Unit> = changes
             }
     }
 }

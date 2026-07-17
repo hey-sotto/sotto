@@ -12,6 +12,7 @@ import com.doyledit.sotto.tools.control.Risk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -87,12 +88,19 @@ class ToolInvocationHandlerTest {
         snapshot: CapabilitySnapshot = grantedAll,
         prompter: ConfirmationPrompter = ConfirmationPrompter { Decision.APPROVED },
         executor: DeviceToolExecutor = okExecutor,
+    ): ToolInvocationHandler = handler(stream, ToolAvailability.of({ policyEnabled }, { snapshot }), prompter, executor)
+
+    private fun handler(
+        stream: FakeControlStream,
+        availability: ToolAvailability,
+        prompter: ConfirmationPrompter = ConfirmationPrompter { Decision.APPROVED },
+        executor: DeviceToolExecutor = okExecutor,
     ): ToolInvocationHandler {
         var counter = 0
         val config = HandlerConfig(ids = { "id-${counter++}" }, now = { 0.0 })
         return ToolInvocationHandler(
             stream = stream,
-            availability = ToolAvailability.of({ policyEnabled }, { snapshot }),
+            availability = availability,
             executor = executor,
             prompter = prompter,
             elevated = elevated,
@@ -113,6 +121,79 @@ class ToolInvocationHandlerTest {
             val first = stream.sent().first()
             assertTrue(first is ControlMessage.CapsReport)
             assertEquals(listOf("alarms", "shizuku", "sms"), (first as ControlMessage.CapsReport).granted)
+        }
+
+    @Test
+    fun aGrantChangeReEmitsCapsReport() =
+        runTest {
+            // section 4.3: the phone reports "on connect, and whenever a grant changes".
+            val stream = FakeControlStream()
+            var granted = emptySet<String>()
+            val changes = MutableSharedFlow<Unit>()
+            val availability =
+                ToolAvailability.of({ true }, { CapabilitySnapshot(granted, shizuku = false) }, changes)
+            val job = launch { handler(stream, availability).run() }
+            runCurrent() // the opening report goes out with nothing granted
+
+            granted = setOf(Capability.SMS)
+            changes.emit(Unit)
+            runCurrent()
+            stream.endInbound()
+            job.join()
+
+            val reports = stream.sent().filterIsInstance<ControlMessage.CapsReport>()
+            assertEquals(listOf(emptyList<String>(), listOf("sms")), reports.map { it.granted })
+        }
+
+    @Test
+    fun anUnchangedSnapshotDoesNotReEmitCapsReport() =
+        runTest {
+            // A change signal that did not move a grant is not news; re-reporting it would churn
+            // the Mac's per-peer caps cache and its permission_grants audit trail (section 7.2).
+            val stream = FakeControlStream()
+            val changes = MutableSharedFlow<Unit>()
+            val job = launch { handler(stream, ToolAvailability.of({ true }, { grantedAll }, changes)).run() }
+            runCurrent()
+
+            changes.emit(Unit)
+            runCurrent()
+            stream.endInbound()
+            job.join()
+
+            assertEquals(1, stream.sent().filterIsInstance<ControlMessage.CapsReport>().size)
+        }
+
+    @Test
+    fun anEnabledToolBecomesCallableOnceItsPermissionIsGranted() =
+        runTest {
+            // The end-to-end gate this closes: enabled + probed-granted is what finally lets a
+            // call reach its executor, over the real CapabilityProbe rather than a fake snapshot.
+            val stream = FakeControlStream()
+            var permissions = emptySet<String>()
+            val probe =
+                CapabilityProbe(
+                    permissions = { it in permissions },
+                    notifications =
+                        object : NotificationAccess {
+                            override fun isEnabled(): Boolean = false
+
+                            override fun active(): List<NotificationSummary> = emptyList()
+                        },
+                    shizuku = { false },
+                )
+            val job = launch { handler(stream, ToolAvailability.of({ true }, probe)).run() }
+
+            stream.deliver(invoke("send_sms", Risk.HIGH, requiresConfirmation = true, invocationId = "call_before"))
+            runCurrent()
+            permissions = setOf(SmsToolExecutor.SEND_SMS_PERMISSION)
+            stream.deliver(invoke("send_sms", Risk.HIGH, requiresConfirmation = true, invocationId = "call_after"))
+            stream.endInbound()
+            job.join()
+
+            val results = stream.sent().results().associateBy { it.invocationId }
+            assertEquals(ResultStatus.UNAVAILABLE, results.getValue("call_before").status)
+            assertEquals("permission_missing", results.getValue("call_before").error?.code)
+            assertEquals(ResultStatus.OK, results.getValue("call_after").status)
         }
 
     @Test

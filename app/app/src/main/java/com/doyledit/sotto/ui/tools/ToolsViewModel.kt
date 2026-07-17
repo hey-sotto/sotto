@@ -6,6 +6,7 @@ package com.doyledit.sotto.ui.tools
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.doyledit.sotto.tools.CapabilityProbe
 import com.doyledit.sotto.tools.ElevatedActionDecision
 import com.doyledit.sotto.tools.ElevatedActionGate
 import com.doyledit.sotto.tools.InMemoryElevatedActionAuditLog
@@ -37,9 +38,10 @@ class ToolsViewModel(app: Application) : AndroidViewModel(app) {
     private val gate = ElevatedActionGate(auditLog)
     private val executor = ShizukuElevatedExecutor()
 
-    // The process-wide policy store the tool loop also reads, so the screen and the loop
-    // share one persisted source of enablement truth.
-    private val policyStore = ToolLoop.getInstance(app).policyStore
+    // The process-wide tool loop: its policy store is the one persisted source of enablement
+    // truth the screen and the loop share, and its capability probe is what the loop reports.
+    private val toolLoop = ToolLoop.getInstance(app)
+    private val policyStore = toolLoop.policyStore
 
     /** The enabled tool ids the screen renders, persisted and shared with the tool loop. */
     val enabledTools: StateFlow<Set<String>> = policyStore.enabledTools
@@ -56,6 +58,23 @@ class ToolsViewModel(app: Application) : AndroidViewModel(app) {
         enabled: Boolean,
     ) {
         viewModelScope.launch { policyStore.setEnabled(tool, enabled) }
+    }
+
+    /**
+     * The runtime permission to request when the user enables [tool], or null when the tool has
+     * none to request (docs/specs/tools.md section 6). Enabling is policy and granting is
+     * capability, two separate axes (section 4.3): a denied dialog still leaves the tool enabled,
+     * and the Mac simply keeps it in tier two annotated `(permission needed)` (section 2.2).
+     */
+    fun permissionFor(tool: String): String? = CapabilityProbe.runtimePermissionFor(tool)
+
+    /**
+     * Re-probe and re-report the phone's capabilities after a permission dialog resolves.
+     * Android hands that result to the UI, not to the tool loop, so the screen is the only place
+     * that knows a grant may have just moved.
+     */
+    fun onPermissionResult() {
+        toolLoop.notifyCapabilitiesChanged()
     }
 
     /** The live Shizuku grant state for the card. */

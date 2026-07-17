@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.tools
+
+import android.content.Context
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+
+/**
+ * The live [CapabilityProvider]: it reads each capability key's backing grant off the OS and
+ * assembles the `caps.report` snapshot (docs/specs/tools.md sections 4.3 and 6).
+ *
+ * The v1 toolset is backed by four different kinds of grant, and the probe covers all four:
+ *
+ *  - **A runtime permission** ([CAPABILITY_PERMISSIONS]): `sms`, `phone_call`, and the two
+ *    calendar keys. Granted when the app currently holds the matching `android.permission.*`.
+ *  - **A special access**: `notifications`, granted when the user has enabled the SOTTO
+ *    notification listener in system settings and Android has bound it.
+ *  - **The Shizuku bridge**: `shizuku`, granted when the bridge is authorized. This is also the
+ *    `shizuku` flag of the report, which gates every elevated tool.
+ *  - **No grant gate at all** ([UNGATED_CAPABILITIES]): alarms, intents, clipboard, battery,
+ *    media, and the flashlight need no permission the user can withhold, so their key is always
+ *    reported. The phone's enablement policy, not a grant, is what gates those tools; an
+ *    executor still reports its own [ToolOutcome.Unavailable] when the hardware is absent (a
+ *    phone with no flash) or the platform refuses the call.
+ *
+ * `location` is the one key tools.md section 6 gives two backings, "Shizuku or
+ * `ACCESS_FINE_LOCATION`", and the probe reports only the Shizuku one. The app declares no
+ * location permission, and [CapabilitySnapshot.available] applies the elevated-tool Shizuku gate
+ * to `set_location_mode` regardless, so reporting the key off a location grant would tell the Mac
+ * the tool is callable and then have the phone veto every call. Adopting the second backing means
+ * declaring the permission and narrowing that gate together; until then the honest report is that
+ * this phone holds `location` only through Shizuku.
+ *
+ * Every seam is injected, so the mapping is exercised in plain JVM tests; [fromContext] wires the
+ * on-device sources.
+ *
+ * Arguments:
+ *     permissions: The runtime-permission source (the app's live granted permissions).
+ *     notifications: The notification-listener access, read for its enablement only.
+ *     shizuku: Whether the Shizuku bridge is authorized right now.
+ */
+class CapabilityProbe(
+    private val permissions: RuntimePermissionState,
+    private val notifications: NotificationAccess,
+    private val shizuku: () -> Boolean,
+) : CapabilityProvider {
+    override fun snapshot(): CapabilitySnapshot {
+        val shizukuGranted = shizuku()
+        val granted =
+            buildSet {
+                addAll(UNGATED_CAPABILITIES)
+                CAPABILITY_PERMISSIONS.forEach { (capability, permission) ->
+                    if (permissions.isGranted(permission)) add(capability)
+                }
+                if (notifications.isEnabled()) add(Capability.NOTIFICATIONS)
+                if (shizukuGranted) {
+                    add(Capability.SHIZUKU)
+                    add(Capability.LOCATION)
+                }
+            }
+        return CapabilitySnapshot(granted = granted, shizuku = shizukuGranted)
+    }
+
+    companion object {
+        /**
+         * The capability keys backed by a runtime permission the user grants in a system dialog.
+         * The permission strings are the executors' own constants, so the grant the probe reports
+         * and the grant the executor re-checks can never drift apart.
+         */
+        val CAPABILITY_PERMISSIONS: Map<String, String> =
+            mapOf(
+                Capability.SMS to SmsToolExecutor.SEND_SMS_PERMISSION,
+                Capability.PHONE_CALL to PlaceCallToolExecutor.CALL_PHONE_PERMISSION,
+                Capability.CALENDAR_READ to CalendarToolExecutor.READ_CALENDAR_PERMISSION,
+                Capability.CALENDAR_WRITE to CalendarToolExecutor.WRITE_CALENDAR_PERMISSION,
+            )
+
+        /**
+         * The capability keys behind no OS grant (section 6): their tools use APIs any app may
+         * call, so the key is always reported and the Tools-screen toggle is the only gate.
+         */
+        val UNGATED_CAPABILITIES: Set<String> =
+            setOf(
+                Capability.ALARMS,
+                Capability.INTENTS,
+                Capability.CLIPBOARD_READ,
+                Capability.CLIPBOARD_WRITE,
+                Capability.DEVICE_STATUS,
+                Capability.MEDIA,
+                Capability.FLASHLIGHT,
+            )
+
+        /**
+         * The runtime permission the Tools screen must request when the user enables [tool], or
+         * null when there is nothing to request: the tool is ungated, or its grant is not a
+         * runtime permission (the notification listener is a settings-screen special access, and
+         * Shizuku has its own request path on the elevated card).
+         */
+        fun runtimePermissionFor(tool: String): String? = CAPABILITY_PERMISSIONS[Capability.forTool(tool)]
+
+        /**
+         * Build the on-device probe: the app's live permission grants, the notification listener's
+         * binding, and the caller's view of the Shizuku bridge.
+         *
+         * Arguments:
+         *     context: Any context; the application context is retained.
+         *     shizuku: Whether the Shizuku bridge is authorized right now, read fresh per snapshot
+         *         (the tool-loop graph passes its grant manager's live flag).
+         */
+        fun fromContext(
+            context: Context,
+            shizuku: () -> Boolean,
+        ): CapabilityProbe {
+            val app = context.applicationContext
+            return CapabilityProbe(
+                permissions = { permission ->
+                    ContextCompat.checkSelfPermission(app, permission) == PackageManager.PERMISSION_GRANTED
+                },
+                notifications = SottoNotificationListenerService.access(app),
+                shizuku = shizuku,
+            )
+        }
+    }
+}
+
+/**
+ * The phone's "a grant may have moved, re-probe" signal (docs/specs/tools.md section 4.3), the
+ * [ToolAvailability.changes] the tool loop reports on. It merges the two ways a grant moves:
+ *
+ *  - **A poke** ([poke]), for a grant Android tells no one about: it hands a runtime-permission
+ *    result to the requesting UI, and a notification-listener flip only to the bound service.
+ *    Replayed, so a poke landing before the tool loop subscribes (the window while its opening
+ *    `caps.report` is still going out on the socket) is delivered rather than dropped. Replaying a
+ *    stale poke costs nothing: the handler re-probes, sees an unchanged snapshot, and sends nothing.
+ *  - **The Shizuku grant state**, which is already observable. Its replayed current value is
+ *    dropped, since the opening `caps.report` carried exactly that.
+ *
+ * A signal carries no payload: it says "look again", never what changed, so a spurious one is only
+ * ever a wasted re-probe.
+ *
+ * Arguments:
+ *     shizuku: The live Shizuku grant state.
+ */
+internal class CapabilityChangeSignal(shizuku: Flow<ShizukuGrantState>) {
+    private val pokes =
+        MutableSharedFlow<Unit>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** The merged signal to hand to [ToolAvailability.of]. */
+    val changes: Flow<Unit> = merge(pokes, shizuku.drop(1).map { })
+
+    /** Signal that a grant may have moved. Never suspends and never fails. */
+    fun poke() {
+        pokes.tryEmit(Unit)
+    }
+}

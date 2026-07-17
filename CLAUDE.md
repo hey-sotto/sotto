@@ -52,10 +52,12 @@ the **phone edge** and in **packaging**:
   the Mac `tool_policy` store via an interim peer-authenticated `PUT /v1/tools/policy` data-plane
   route (last-write-wins on `updated_at`, pending the `SyncEngine` `tool_toggle` path in
   sync.md 7.4); the orchestrator now records each `caps.report` to the `permission_grants` audit
-  trail (#253). Still open in the sibling parts of #240: `app_control` and `set_location_mode`
-  (both Shizuku) have no executor yet (a call cleanly resolves `unavailable`), and the
-  `caps.report` `granted` list is still empty pending the per-permission capability probe (so
-  every phone tool is still gated `unavailable` end to end until that probe lands).
+  trail (#253). The `caps.report` `granted` list is now the live `CapabilityProbe` (runtime
+  permissions, the notification-listener binding, the Shizuku grant), re-emitted whenever a grant
+  moves, and the Tools screen requests a tool's runtime permission when you enable it, so an
+  enabled + granted tool finally passes the gate and executes end to end (#268). Still open in the
+  sibling parts of #240: `app_control` and `set_location_mode` (both Shizuku) have no executor yet
+  (a call cleanly resolves `unavailable`).
 - Chat: the app never sends or keeps a `chat_id` and still wires `StubProjectsClient`, so
   recents/history are empty and every turn spawns an orphan chat server-side (#227, #248).
 - Model management: no pick/pin UI, no `/v1/models`, no download flow (#226).
