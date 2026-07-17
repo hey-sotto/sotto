@@ -77,17 +77,9 @@ struct SottoMenuBarApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_: Notification) {
         NSApp.setActivationPolicy(.regular)
-        // The workspace window opens automatically at launch by default. If the user has
-        // turned that off, close the auto-opened window so the app starts quietly in the
-        // menu bar (openable anytime from the menu-bar icon or the Dock).
-        let openAtLaunch = UserDefaults.standard.object(forKey: openWindowAtLaunchKey) as? Bool ?? true
-        if !openAtLaunch {
-            DispatchQueue.main.async {
-                for window in NSApp.windows where window.title == "SOTTO" {
-                    window.close()
-                }
-            }
-        }
+        // Closing the workspace window when "open at launch" is off is handled from the
+        // window's own content (WindowConfigurator), which acts on the real window rather
+        // than guessing it by title (the title is the section name, not a fixed string).
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool {
@@ -178,7 +170,7 @@ struct WorkspaceContent: View {
                 pairing.begin()
             }
         )
-        .background(WindowBackground())
+        .background(WindowConfigurator())
     }
 
     /// Resolves a raw service id back to a `ManagedService` and runs an async action on it.
@@ -190,23 +182,40 @@ struct WorkspaceContent: View {
     }
 }
 
-/// Sets the host window's background to the deep-teal canvas, so the window has no default
-/// dark rounded-corner edge contrasting with the sidebar (which reads as an outline).
-private struct WindowBackground: NSViewRepresentable {
+/// Configures the workspace window from its own content: sets the deep-teal background, and
+/// at first launch closes the window if the user turned "open the main window at launch"
+/// off (acting on the real window, not one guessed by title).
+private struct WindowConfigurator: NSViewRepresentable {
     func makeNSView(context _: Context) -> NSView {
-        BackgroundSettingView()
+        WindowConfiguringView()
     }
 
     func updateNSView(_: NSView, context _: Context) {}
 }
 
-/// Reliably sets its window's background color once the view is attached to a window
-/// (a one-shot async can fire before the view has a window yet).
-private final class BackgroundSettingView: NSView {
+private final class WindowConfiguringView: NSView {
+    /// Whether the launch preference has been applied once. The window can be reopened
+    /// later (via "Open SOTTO"); we only honor the preference at the initial launch.
+    private static var didApplyLaunchPreference = false
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        window?.backgroundColor = .sottoSurface0
-        window?.isOpaque = true
+        guard let window else {
+            return
+        }
+        window.backgroundColor = .sottoSurface0
+        window.isOpaque = true
+
+        guard !Self.didApplyLaunchPreference else {
+            return
+        }
+        Self.didApplyLaunchPreference = true
+        let openAtLaunch = UserDefaults.standard.object(forKey: openWindowAtLaunchKey) as? Bool ?? true
+        if !openAtLaunch {
+            DispatchQueue.main.async { [weak window] in
+                window?.close()
+            }
+        }
     }
 }
 
