@@ -220,8 +220,8 @@ private final class WindowConfiguringView: NSView {
 }
 
 private extension NSColor {
-    /// The SOTTO near-black canvas (`#04181A`) as an AppKit color for the window background.
-    static let sottoSurface0 = NSColor(srgbRed: 4 / 255, green: 24 / 255, blue: 26 / 255, alpha: 1)
+    /// The Sotto near-black canvas (`#0B0D10`) as an AppKit color for the window background.
+    static let sottoSurface0 = NSColor(srgbRed: 11 / 255, green: 13 / 255, blue: 16 / 255, alpha: 1)
 }
 
 /// Binds `SupervisorModel` to the menu-bar `PanelView` and opens the pairing or workspace
