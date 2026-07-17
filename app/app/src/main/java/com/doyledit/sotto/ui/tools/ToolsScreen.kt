@@ -3,6 +3,8 @@
 
 package com.doyledit.sotto.ui.tools
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -66,7 +68,7 @@ private val TOOL_GROUPS =
         "Device · via Shizuku" to
             listOf(
                 ToolInfo("toggle_setting", "Toggle settings", "ADB-level, Shizuku", sensitive = true),
-                ToolInfo("set_location_mode", "Location", "permission: fine location", sensitive = true),
+                ToolInfo("set_location_mode", "Location", "ADB-level, Shizuku", sensitive = true),
             ),
     )
 
@@ -85,6 +87,17 @@ fun ToolsScreen(
     viewModel: ToolsViewModel = viewModel(),
 ) {
     val enabled by viewModel.enabledTools.collectAsStateWithLifecycle()
+    // Enabling a tool is what asks the OS for its grant: the toggle is the user's intent, and the
+    // dialog is where that intent becomes a real capability the loop can report (tools.md 4.3).
+    // The result only re-probes; a denial leaves the tool enabled but not callable, by design.
+    val permissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+            viewModel.onPermissionResult()
+        }
+    val onToggle: (String, Boolean) -> Unit = { tool, on ->
+        viewModel.setEnabled(tool, on)
+        if (on) viewModel.permissionFor(tool)?.let(permissionLauncher::launch)
+    }
     Scaffold(
         modifier = modifier,
         topBar = {
@@ -117,7 +130,7 @@ fun ToolsScreen(
                     title = group,
                     tools = tools,
                     isEnabled = { it in enabled },
-                    onToggle = viewModel::setEnabled,
+                    onToggle = onToggle,
                 )
             }
         }

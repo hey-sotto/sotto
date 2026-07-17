@@ -16,12 +16,19 @@ import androidx.core.app.NotificationManagerCompat
  * live snapshot, matching the design's ephemeral posture.
  */
 class SottoNotificationListenerService : NotificationListenerService() {
+    // A bind or unbind IS the `notifications` grant moving, and these callbacks are the only place
+    // the app learns of it: the user grants the listener over in system settings, so no result
+    // ever reaches the Tools screen. Poking the loop is what re-reports the capability
+    // (docs/specs/tools.md section 4.3, "whenever a grant changes"); without it an enabled
+    // read_notifications would stay in the Mac's tier two for the life of the control stream.
     override fun onListenerConnected() {
         connected = this
+        ToolLoop.getInstance(this).notifyCapabilitiesChanged()
     }
 
     override fun onListenerDisconnected() {
         if (connected === this) connected = null
+        ToolLoop.getInstance(this).notifyCapabilitiesChanged()
     }
 
     companion object {
