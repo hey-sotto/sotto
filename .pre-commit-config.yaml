@@ -1,7 +1,8 @@
 # Pre-commit hooks for SOTTO. Install with: pre-commit install
 # The ruff hooks are scoped to server/ and the cargo hooks to sidecar/ so they do
-# not run against the Kotlin or Swift trees. Keep this file, the CI jobs, and the
-# gate commands in CONTRIBUTING.md in sync in the same commit.
+# not run against the Kotlin or Swift trees. The license-headers hook spans every
+# stamped language. Keep this file, the CI jobs, and the gate commands in
+# CONTRIBUTING.md in sync in the same commit.
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
@@ -22,10 +23,23 @@ repos:
       - id: ruff-format
         files: ^server/
 
-  # Local cargo hooks for the Rust sidecar. They need the Rust toolchain (rustup)
-  # installed, the same way the ruff hooks assume uv. Scoped to sidecar/.
+  # Local hooks that shell out to repo tooling.
   - repo: local
     hooks:
+      # Enforce the per-file AGPL-3.0 SPDX header on every stamped language. The
+      # tool discovers its own targets via `git ls-files`, so filenames are not
+      # passed through and it stays scoped to the languages it stamps. The same
+      # check runs in the required Python gate (test_license_headers.py); this
+      # hook surfaces a missing header before the commit rather than after CI.
+      - id: license-headers
+        name: AGPL-3.0 license headers
+        entry: python3 scripts/license_headers.py --check
+        language: system
+        files: \.(py|sh|rs|kt|kts|swift)$
+        pass_filenames: false
+
+      # Cargo hooks for the Rust sidecar. They need the Rust toolchain (rustup)
+      # installed, the same way the ruff hooks assume uv. Scoped to sidecar/.
       - id: cargo-fmt
         name: cargo fmt (sidecar)
         entry: bash -c 'cd sidecar && cargo fmt --check'
