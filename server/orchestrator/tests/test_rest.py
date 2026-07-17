@@ -6,7 +6,7 @@
 These exercise the HTTP handlers against a fresh in-memory ``ChatStore`` per test,
 covering the documented happy paths, project scoping, pagination, and the error
 cases. The error envelope is the api.md OpenAI shape (``{"error": {...}}``), which
-the app installs globally; see the PR note on the data-and-rest.md section 4.8
+the app installs globally; see the PR note on the data-and-rest.md section 4.10
 reconciliation.
 """
 
@@ -251,7 +251,7 @@ async def test_list_projects_bad_cursor_is_400(client: httpx.AsyncClient) -> Non
 
 @pytest.mark.parametrize("limit", [0, 201, -5])
 async def test_list_projects_bad_limit_is_400(client: httpx.AsyncClient, limit: int) -> None:
-    """An out-of-range limit yields 400 (data-and-rest.md 4.8)."""
+    """An out-of-range limit yields 400 (data-and-rest.md 4.10)."""
     response = await client.get("/v1/projects", params={"limit": limit})
 
     assert response.status_code == 400
@@ -348,6 +348,94 @@ async def test_list_chats_most_recent_first(client: httpx.AsyncClient) -> None:
     body = (await client.get("/v1/chats")).json()
 
     assert [c["id"] for c in body["items"]] == [second["id"], first["id"]]
+
+
+# --- Delete / rename chats -------------------------------------------------
+
+
+async def test_delete_chat_removes_it(client: httpx.AsyncClient, isolated_store: ChatStore) -> None:
+    """DELETE removes the chat and its messages and drops it from the list."""
+    chat = (await client.post("/v1/chats", json={"title": "temp"})).json()
+    isolated_store.append_message(chat["id"], Message(role="user", content="hi", created_at=1.0))
+
+    response = await client.delete(f"/v1/chats/{chat['id']}")
+
+    assert response.status_code == 204
+    assert not response.content
+    assert (await client.get(f"/v1/chats/{chat['id']}")).status_code == 404
+    listed = (await client.get("/v1/chats")).json()
+    assert chat["id"] not in {c["id"] for c in listed["items"]}
+    assert (await client.get(f"/v1/chats/{chat['id']}/messages")).status_code == 404
+
+
+async def test_delete_unknown_chat_is_404(client: httpx.AsyncClient) -> None:
+    """Deleting a missing chat returns 404 naming chat_id."""
+    response = await client.delete("/v1/chats/nope")
+
+    assert response.status_code == 404
+    error = _error(response.json())
+    assert error["type"] == "not_found"
+    assert error["param"] == "chat_id"
+    assert error["message"] == "unknown chat: nope"
+
+
+async def test_rename_chat_updates_title(client: httpx.AsyncClient) -> None:
+    """PATCH updates the chat title and the change is visible on a re-get."""
+    chat = (await client.post("/v1/chats", json={"title": "old"})).json()
+
+    response = await client.patch(f"/v1/chats/{chat['id']}", json={"title": "new"})
+
+    assert response.status_code == 200
+    assert response.json()["title"] == "new"
+    assert (await client.get(f"/v1/chats/{chat['id']}")).json()["title"] == "new"
+
+
+async def test_rename_chat_trims_title(client: httpx.AsyncClient) -> None:
+    """PATCH trims surrounding whitespace, matching create's trim behavior."""
+    chat = (await client.post("/v1/chats", json={})).json()
+
+    response = await client.patch(f"/v1/chats/{chat['id']}", json={"title": "  spaced  "})
+
+    assert response.status_code == 200
+    assert response.json()["title"] == "spaced"
+
+
+async def test_rename_chat_can_clear_title(client: httpx.AsyncClient) -> None:
+    """A null title clears a chat's title."""
+    chat = (await client.post("/v1/chats", json={"title": "old"})).json()
+
+    response = await client.patch(f"/v1/chats/{chat['id']}", json={"title": None})
+
+    assert response.status_code == 200
+    assert response.json()["title"] is None
+
+
+async def test_rename_unknown_chat_is_404(client: httpx.AsyncClient) -> None:
+    """Renaming a missing chat returns 404 naming chat_id."""
+    response = await client.patch("/v1/chats/nope", json={"title": "x"})
+
+    assert response.status_code == 404
+    error = _error(response.json())
+    assert error["param"] == "chat_id"
+    assert error["message"] == "unknown chat: nope"
+
+
+async def test_rename_chat_overlong_title_is_422(client: httpx.AsyncClient) -> None:
+    """A title over 200 chars fails validation."""
+    chat = (await client.post("/v1/chats", json={})).json()
+
+    response = await client.patch(f"/v1/chats/{chat['id']}", json={"title": "x" * 201})
+
+    assert response.status_code == 422
+
+
+async def test_rename_chat_extra_field_is_422(client: httpx.AsyncClient) -> None:
+    """An unexpected body field is rejected (extra='forbid')."""
+    chat = (await client.post("/v1/chats", json={})).json()
+
+    response = await client.patch(f"/v1/chats/{chat['id']}", json={"surprise": "nope"})
+
+    assert response.status_code == 422
 
 
 # --- Messages --------------------------------------------------------------

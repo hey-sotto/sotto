@@ -23,7 +23,7 @@ from __future__ import annotations
 import time
 import uuid
 
-from sqlalchemy import Select, func, or_, select, tuple_
+from sqlalchemy import Select, delete, func, or_, select, tuple_
 from sqlalchemy.orm import sessionmaker
 
 from orchestrator.db import make_engine, resolve_database_url, run_migrations, to_sync_url
@@ -163,6 +163,36 @@ class SqlChatStore(ChatStore):
         with self._session_factory() as session:
             rows = session.execute(stmt.limit(limit + 1)).scalars().all()
         return _page([_to_chat(r) for r in rows], limit)
+
+    def delete_chat(self, chat_id: ChatId) -> None:
+        """Delete a chat and everything scoped to it. See ChatStore.delete_chat.
+
+        The messages and chat-scoped tool policies are removed in Python-driven
+        statements rather than relying on a database cascade, so the behavior is
+        identical on SQLite (which does not enforce the foreign key by default)
+        and Postgres.
+        """
+        with self._session_factory.begin() as session:
+            chat = session.get(ChatRow, chat_id)
+            if chat is None:
+                raise KeyError(f"unknown chat: {chat_id}")
+            session.execute(delete(MessageRow).where(MessageRow.chat_id == chat_id))
+            session.execute(
+                delete(ToolPolicyRow).where(
+                    ToolPolicyRow.scope == "chat",
+                    ToolPolicyRow.scope_id == chat_id,
+                )
+            )
+            session.delete(chat)
+
+    def rename_chat(self, chat_id: ChatId, title: str | None) -> Chat:
+        """Set a chat's title. See ChatStore.rename_chat."""
+        with self._session_factory.begin() as session:
+            row = session.get(ChatRow, chat_id)
+            if row is None:
+                raise KeyError(f"unknown chat: {chat_id}")
+            row.title = title
+            return _to_chat(row)
 
     # --- Messages ----------------------------------------------------------
 

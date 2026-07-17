@@ -58,8 +58,15 @@ the **phone edge** and in **packaging**:
   enabled + granted tool finally passes the gate and executes end to end (#268). Still open in the
   sibling parts of #240: `app_control` and `set_location_mode` (both Shizuku) have no executor yet
   (a call cleanly resolves `unavailable`).
-- Chat: the app never sends or keeps a `chat_id` and still wires `StubProjectsClient`, so
-  recents/history are empty and every turn spawns an orphan chat server-side (#227, #248).
+- Chat: the orchestrator now owns the full chat-management API. Alongside the existing
+  `GET`/`POST /v1/chats`, `PATCH /v1/chats/{id}` renames a chat and `DELETE /v1/chats/{id}`
+  removes it, cascading to its messages and its chat-scoped `tool_policy` rows (the cascade is
+  Python-driven so it is identical on SQLite and Postgres); both return the api.md `404` envelope
+  for an unknown id (data-and-rest.md 4.8-4.9, part of #227). The app half of #227 is still open:
+  the app wires `StubProjectsClient`, has no chat-management UI (long-press / three-dot Delete and
+  Rename), and never sends or keeps a `chat_id`, so recents/history are empty and every turn spawns
+  an orphan chat server-side. Wiring a transport-backed chats client and the drawer UI is a larger
+  app-model change coupled to the `chat_id` gap (#227, #248).
 - Model management: the orchestrator side is wired (#226). `ModelRouter.set_active` overrides
   every tier with a single pinned model (routing still runs so the echoed alias stays honest),
   the `OllamaModelClient` gained native `/api/*` methods (`list_models`, `loaded_models`,
