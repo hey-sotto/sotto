@@ -1,12 +1,12 @@
 # Security Policy
 
-SOTTO is a privacy-first project. Its entire reason to exist is to keep your audio,
+Sotto is a privacy-first project. Its entire reason to exist is to keep your audio,
 your text, and your intent on hardware you control. Security and privacy reports are
 taken seriously and handled privately.
 
 ## Supported Versions
 
-SOTTO is in early, active development. Security fixes are applied to the latest
+Sotto is in early, active development. Security fixes are applied to the latest
 released version on the `main` branch. Older versions do not receive patches.
 Please upgrade to the latest release.
 
@@ -33,7 +33,7 @@ When reporting, please include as much of the following as you can:
 
 ## Privacy and data handling
 
-SOTTO's design minimizes what exists to attack in the first place:
+Sotto's design minimizes what exists to attack in the first place:
 
 - Audio is ephemeral. It is transcribed, acted on, and discarded. Only the rolling text context is kept.
 - The canonical chat, project, and memory store lives on hardware the user controls (SQLite on the Mac, or Postgres in the container stack). There is no project-operated cloud.
@@ -54,7 +54,7 @@ In scope:
 
 Out of scope:
 
-- Vulnerabilities in upstream software SOTTO orchestrates or depends on (GrapheneOS, Android, macOS, Ollama, iroh, Kokoro, whisper.cpp, Parakeet, FastAPI). Please report those to the upstream project.
+- Vulnerabilities in upstream software Sotto orchestrates or depends on (GrapheneOS, Android, macOS, Ollama, iroh, Kokoro, whisper.cpp, Parakeet, FastAPI). Please report those to the upstream project.
 - Issues that require an attacker to already have local shell or device access with the same privileges as the user.
 - Denial of service caused by deliberately abusive load against a self-hosted instance.
 

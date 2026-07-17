@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- The deep-teal app canvas (Surface0), used as the window background so the framework
+    <!-- The near-black app canvas (Ink0), used as the window background so the framework
          window never flashes a different colour behind the Compose content. -->
-    <color name="sotto_canvas">#FF04181A</color>
+    <color name="sotto_canvas">#FF0B0D10</color>
 </resources>

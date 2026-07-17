@@ -3,7 +3,7 @@
 
 # Architecture overview
 
-This is the contributor's map of SOTTO: how the pieces fit, what each one owns,
+This is the contributor's map of Sotto: how the pieces fit, what each one owns,
 and where to read the exact contract when you need interface detail. It covers
 the four load-bearing subsystems (the transport, the orchestrator, the models,
 and the speech pipeline) and how a single turn moves through them.
@@ -16,7 +16,7 @@ design page and a spec disagree, the design page wins and the spec is corrected.
 
 ## Two trusted devices, one link
 
-SOTTO is a fully private voice assistant and chatbot with no third-party AI
+Sotto is a fully private voice assistant and chatbot with no third-party AI
 provider in the path. It is two trusted devices joined by one encrypted link:
 
 - **The phone (`app/`)** is the always-available voice client and the hands. It
@@ -40,7 +40,7 @@ whose reply is spoken, so everything below the front end is shared.
 ```
    Phone (GrapheneOS)                                Mac mini (home LAN)
  +---------------------+        iroh QUIC          +--------------------------+
- |  SOTTO app          |  (dial by public key,     |  orchestrator (FastAPI)  |
+ |  Sotto app          |  (dial by public key,     |  orchestrator (FastAPI)  |
  |  capture · VAD      |===== E2E encrypted, ======|  agent loop · store      |
  |  playback · tools   |   direct P2P or relay)    |  STT · LLM · TTS         |
  +---------------------+                           +--------------------------+
@@ -115,7 +115,7 @@ and the layered test tiers (unit, live model-serving, hardware, manual) are in
 
 The language model is [Gemma 4](https://ollama.com/library/gemma4) (a real,
 Apache-2.0 family released April 2026). The choice of size is a latency-versus-quality
-dial, and SOTTO settles on three points:
+dial, and Sotto settles on three points:
 
 - **26B MoE (fast tier)**, the conversational default. Its low active-parameter
   count keeps tokens fast enough for real-time dialogue.

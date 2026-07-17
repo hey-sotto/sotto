@@ -1,8 +1,8 @@
-# SOTTO Contract: Agent Loop and Model Client
+# Sotto Contract: Agent Loop and Model Client
 
 > Status: living contract. This document is the source of truth for the agent loop and the model-client abstraction. It will change as the implementation lands. When code and this doc disagree, fix one of them in the same PR. Last revised June 2026.
 
-This spec defines the boundary that lets SOTTO's orchestrator reason, stream, and call tools without ever requiring a GPU in CI. It replaces the echo placeholder in `server/orchestrator/src/orchestrator/agent.py` with a real, streaming, tool-dispatching agent loop, and it pins down the `ModelClient` interface plus the deterministic fake used in tests.
+This spec defines the boundary that lets Sotto's orchestrator reason, stream, and call tools without ever requiring a GPU in CI. It replaces the echo placeholder in `server/orchestrator/src/orchestrator/agent.py` with a real, streaming, tool-dispatching agent loop, and it pins down the `ModelClient` interface plus the deterministic fake used in tests.
 
 Two independent agents should be able to implement the two sides of this contract (the loop and a model backend, or the loop and the app transport) and produce compatible code from this document alone. Where that requires exact field names, wire shapes, and ordering, they are given here.
 
@@ -268,7 +268,7 @@ The single system `ModelMessage` carries blocks 1 through 5 as labeled sections;
           ## Tools you can call
           (the enabled tools are provided as callable functions)
           ## Tools that exist but are OFF
-          - send_sms: send a text message  (disabled; tell the user to enable it in the SOTTO app)
+          - send_sms: send a text message  (disabled; tell the user to enable it in the Sotto app)
           - place_call: start a phone call (disabled; ...)
           ## Project instructions
           <ctx.project_instructions>
@@ -286,7 +286,7 @@ The single system `ModelMessage` carries blocks 1 through 5 as labeled sections;
 
 The base persona MUST include the speech constraint from the design, because the same text is spoken by TTS:
 
-> You are SOTTO, a private self-hosted assistant. Reply in plain speech only, no markdown, no code fences, no bullet characters, since your reply may be read aloud. Be brief and direct. Only call a tool that is provided to you as callable. If the user asks for something only an OFF tool can do, say plainly that the capability is off and that they can enable it in the SOTTO app, and do not invent a call.
+> You are Sotto, a private self-hosted assistant. Reply in plain speech only, no markdown, no code fences, no bullet characters, since your reply may be read aloud. Be brief and direct. Only call a tool that is provided to you as callable. If the user asks for something only an OFF tool can do, say plainly that the capability is off and that they can enable it in the Sotto app, and do not invent a call.
 
 ### 7.2 Two-tier tool exposure
 
@@ -499,7 +499,7 @@ data: [DONE]
 `send_sms` is in `disabled_tools`. The model, seeing it only in the OFF catalog, must not call it:
 
 ```
-data: {"choices":[{"index":0,"delta":{"content":"Texting is off right now. You can turn on Send SMS in the SOTTO app's Tools screen."},"finish_reason":null}]}
+data: {"choices":[{"index":0,"delta":{"content":"Texting is off right now. You can turn on Send SMS in the Sotto app's Tools screen."},"finish_reason":null}]}
 data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
 data: [DONE]
 ```

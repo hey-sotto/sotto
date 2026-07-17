@@ -1,4 +1,4 @@
-# SOTTO sync contract: phone and Mac
+# Sotto sync contract: phone and Mac
 
 > Status: living contract. This document is the single source of truth for the phone-to-Mac sync protocol. It will change as the implementation lands. Two independent agents, one building the Mac (canonical) side and one building the phone (mirror) side, must be able to produce compatible code from this document alone. When this file and an implementation disagree, this file is the intent and the implementation is the bug, unless this file is updated in the same change.
 

@@ -1,4 +1,4 @@
-# SOTTO Tool-Calling and Permission Contract
+# Sotto Tool-Calling and Permission Contract
 
 > Status: living contract. This document is the authoritative wire and data
 > contract for tool calling and the permission model. It will change as the
@@ -10,7 +10,7 @@
 
 This spec covers six things:
 
-1. The canonical tool JSON schema (OpenAI function-calling shape, plus the SOTTO
+1. The canonical tool JSON schema (OpenAI function-calling shape, plus the Sotto
    descriptor it is derived from).
 2. The two-tier exposure format (enabled tools as callable function schemas vs
    disabled tools injected as visible-only name and one-line description).
@@ -57,7 +57,7 @@ These are locked decisions from the design. Implementations honor them:
 | Orchestrator | Python (`server/orchestrator`) | Owns the canonical tool registry, the canonical enablement policy, prompt composition (two-tier exposure), the agent loop, and dispatch of tool calls. Executes Mac-side tools itself. |
 | Mac sidecar | Rust | Bridges the orchestrator's local socket to iroh. Tags inbound frames with the verified peer NodeId. |
 | Phone sidecar | Rust | Bridges the Kotlin app's local socket to iroh. Same binary as the Mac sidecar. |
-| SOTTO app | Kotlin + Compose | Owns the tool executor for phone-side tools, the confirmation UI, OS permission and Shizuku grants, the settings UI, and the DataStore cache of policy. |
+| Sotto app | Kotlin + Compose | Owns the tool executor for phone-side tools, the confirmation UI, OS permission and Shizuku grants, the settings UI, and the DataStore cache of policy. |
 
 The orchestrator runs the model and emits tool calls. Phone-side tools execute
 on the phone and round-trip their result back. Mac-side tools (web search,
@@ -67,9 +67,9 @@ knowledge or RAG) execute in the orchestrator and never leave the Mac.
 
 ## 1. Canonical tool schema
 
-### 1.1 The SOTTO tool descriptor (source of truth)
+### 1.1 The Sotto tool descriptor (source of truth)
 
-Every tool is defined once, in the orchestrator, as a **SOTTO tool descriptor**.
+Every tool is defined once, in the orchestrator, as a **Sotto tool descriptor**.
 The OpenAI function schema and the disabled-tool catalog entry are both derived
 from it. Two implementations must agree on this descriptor, so it is specified
 field by field.
@@ -208,7 +208,7 @@ Recommended catalog block, appended to the system prompt:
 
 ```
 # Tools you can SEE but CANNOT use right now
-# The user must enable these in the SOTTO app (Tools screen). Do not attempt to call them.
+# The user must enable these in the Sotto app (Tools screen). Do not attempt to call them.
 - Send SMS: Send a text message to a phone number or known contact.
 - Place a call: Start a phone call to a number or known contact.
 - Toggle a system setting: Change a device setting such as Wi-Fi or Bluetooth.
@@ -217,7 +217,7 @@ Recommended catalog block, appended to the system prompt:
 The format is intentionally a comment-style plain list, not JSON, so the model
 does not mistake it for a callable schema. When asked for a disabled capability,
 the model should respond in the spirit of the design example: "I do not have
-access to Send SMS right now. You can enable it in the SOTTO app's Tools
+access to Send SMS right now. You can enable it in the Sotto app's Tools
 screen." If the tool is policy-enabled but blocked only by a missing OS
 permission, the orchestrator may annotate the line with `(permission needed)`
 so the model phrases it as "you still need to grant the SMS permission."
@@ -871,7 +871,7 @@ a privacy control over the trail's *duration*, not a tampering vector over its
   `delta.tool_calls[].index` with `id`, `function.name`, and `type` only on the
   first fragment, and `function.arguments` accumulated across fragments) were
   confirmed against the current OpenAI chat completions specification and the
-  OpenAI streaming documentation in June 2026. SOTTO adopts this shape verbatim
+  OpenAI streaming documentation in June 2026. Sotto adopts this shape verbatim
   at the model boundary, which keeps the orchestrator's existing
   OpenAI-compatible surface (`server/orchestrator/src/orchestrator/schemas.py`,
   `main.py`) consistent across the model side and the client side.

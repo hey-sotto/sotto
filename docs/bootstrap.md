@@ -1,4 +1,4 @@
-# SOTTO bootstrap and connectivity smoke test
+# Sotto bootstrap and connectivity smoke test
 
 This is the operator entry point for the Phase 0 link. It takes you from two cold
 machines (a Mac listener and a phone or second-host dialer) to a verified, trusted,
@@ -189,7 +189,7 @@ Because one side (the Mac) is now publicly reachable, no hole punching and no re
 rendezvous are needed: the phone simply makes an outbound connection to the Mac's
 address. That works from cellular CGNAT and from inside a client-side commercial VPN
 (the phone's traffic is outbound), so in this posture you do **not** need to
-split-tunnel the SOTTO app.
+split-tunnel the Sotto app.
 
 ### 6.3 The security tradeoff
 
@@ -216,7 +216,7 @@ default:
   CVE there is the one real remote risk.
 - Run the sidecar as a low-privilege, sandboxed service user so a hypothetical
   compromise does not own the box.
-- Keep SOTTO on its own key-gated port. Do not place it behind a shared HTTP reverse
+- Keep Sotto on its own key-gated port. Do not place it behind a shared HTTP reverse
   proxy; if you expose other home services, isolate them (their own host or VM, their
   own auth) so a web-app compromise cannot pivot to the assistant.
 - Source-IP allowlisting is not practical here: the phone egresses through rotating

@@ -1,7 +1,7 @@
 # Model tier and backend benchmarks (issue #29)
 
 Measured latency, throughput, memory, and tool-calling behavior for the served
-model tiers on the real SOTTO host, across both serving backends. Backend is a
+model tiers on the real Sotto host, across both serving backends. Backend is a
 benchmark axis, not a tier property: on Apple Silicon Ollama serves GGUF tags
 with llama.cpp and MLX-format tags (`*-mlx`) with the MLX engine.
 
@@ -55,7 +55,7 @@ The budget is "LLM time to first token". Gemma 4 reasons for hundreds of tokens
 before any visible content, so there are two readings:
 
 - **First token (any, reasoning included):** all tiers are well under 400ms.
-- **First content token, thinking on:** 4 to 20 seconds (reasoning runs first) —
+- **First content token, thinking on:** 4 to 20 seconds (reasoning runs first),
   far over budget. Voice cannot wait through silent reasoning.
 - **First content token, thinking off** (`think: false`, the voice-relevant
   number): fast/MLX **194ms PASS**, fast/llama.cpp **~450ms FAIL (borderline)**,
