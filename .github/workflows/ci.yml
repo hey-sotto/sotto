@@ -347,3 +347,32 @@ jobs:
 
       - name: Doc-lint (networking guidance)
         run: scripts/lint-docs.sh
+
+  # Single aggregate status for branch protection. The component gates above are
+  # path-filtered, so they cannot be required directly: a docs-only PR skips the
+  # Android gate, and a required-but-skipped check would block the merge forever.
+  # This job depends on every gate, always runs, and fails if any of them failed
+  # or was cancelled. A skipped gate (its paths were untouched) is a pass, so the
+  # one required check "CI gate" enforces exactly the gates a given change ran.
+  gate:
+    name: CI gate
+    # `relay` is intentionally omitted: the iroh-relay container gate is a
+    # pre-existing failure (its --dev health endpoint never answers), tracked in
+    # #274. It still runs and reports on sidecar/deploy/ci.yml PRs, just does not
+    # block the aggregate. Re-add it here once #274 is fixed.
+    needs: [changes, orchestrator, sidecar, integration, app, mac-app, docs]
+    if: always()
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
+    steps:
+      - name: Require every triggered gate to have passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Upstream gate results: $RESULTS"
+          for r in $RESULTS; do
+            case "$r" in
+              success|skipped) ;;
+              *) echo "::error::A CI gate reported '$r'."; exit 1 ;;
+            esac
+          done
+          echo "All triggered gates passed; skipped gates were not applicable."
