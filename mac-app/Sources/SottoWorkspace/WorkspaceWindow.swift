@@ -109,6 +109,7 @@ public struct WorkspaceWindow: View {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(isSelected ? SottoColor.teal.opacity(0.3) : Color.clear)
         )
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 
     @ViewBuilder private var servicesDetail: some View {
@@ -167,7 +168,7 @@ public struct WorkspaceWindow: View {
         case .services:
             if selectedServiceID != nil {
                 ToolbarItem(placement: .primaryAction) {
-                    Button("What needs to run?", systemImage: "info.circle") {
+                    Button("Overview", systemImage: "info.circle") {
                         selectedServiceID = nil
                     }
                 }

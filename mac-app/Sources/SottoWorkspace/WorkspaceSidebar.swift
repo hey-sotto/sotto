@@ -59,6 +59,7 @@ public struct WorkspaceSidebar: View {
         .listRowBackground(
             isSelected ? SottoColor.teal.opacity(0.3) : Color.clear
         )
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 }
 
