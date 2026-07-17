@@ -18,6 +18,7 @@ import json
 import pytest
 
 from orchestrator import appctrl
+from orchestrator.audit import InMemoryAuditLog
 from orchestrator.model.types import ToolCall, ToolSpec
 from orchestrator.tools_channel import SidecarControlChannel, turn_scope
 
@@ -64,11 +65,16 @@ def _spec(name: str, *, risk: str = "low") -> ToolSpec:
     )
 
 
-def _channel(stream: FakeControlStream, **kwargs: float) -> SidecarControlChannel:
+def _channel(
+    stream: FakeControlStream,
+    *,
+    audit: InMemoryAuditLog | None = None,
+    **kwargs: float,
+) -> SidecarControlChannel:
     async def attach() -> FakeControlStream:
         return stream
 
-    return SidecarControlChannel(attach, **kwargs)  # type: ignore[arg-type]
+    return SidecarControlChannel(attach, audit=audit, **kwargs)  # type: ignore[arg-type]
 
 
 async def _next_invoke(stream: FakeControlStream) -> dict:
@@ -345,6 +351,143 @@ async def test_caps_report_is_cached_per_peer() -> None:
     granted, shizuku = await _wait_for_caps(channel, "sms")
     assert granted == {"sms", "alarms"}
     assert shizuku is True
+    await channel.aclose()
+
+
+async def test_caps_report_is_recorded_in_the_audit_trail() -> None:
+    # A live caps.report must append one PermissionGrant snapshot so the
+    # permission_grants trail is no longer always empty (tools.md sections 4.3, 7.2).
+    audit = InMemoryAuditLog()
+    stream = FakeControlStream()
+    channel = _channel(stream, audit=audit)
+    warmup = asyncio.create_task(
+        channel.invoke(
+            ToolCall(id="w", name="get_battery", arguments={}),
+            _spec("get_battery"),
+            requires_confirmation=False,
+        )
+    )
+    invoke = await _next_invoke(stream)
+    stream.push(
+        {
+            "type": "tool.result",
+            "turn_id": invoke["turn_id"],
+            "invocation_id": "w",
+            "status": "ok",
+            "output": {},
+            "error": None,
+        }
+    )
+    await asyncio.wait_for(warmup, 1.0)
+
+    stream.push({"type": "caps.report", "granted": ["sms", "alarms"], "shizuku": True})
+    await _wait_for_caps(channel, "sms")
+
+    grants = audit.list_grants().items
+    assert len(grants) == 1
+    grant = grants[0]
+    assert set(grant.granted) == {"sms", "alarms"}
+    assert grant.shizuku is True
+    assert grant.peer_id == _PEER
+    await channel.aclose()
+
+
+async def test_each_caps_report_appends_a_snapshot() -> None:
+    # The trail is the sequence of capability states over time, so every report is
+    # recorded rather than deduplicated (tools.md 7.2 PermissionGrant).
+    audit = InMemoryAuditLog()
+    stream = FakeControlStream()
+    channel = _channel(stream, audit=audit)
+    warmup = asyncio.create_task(
+        channel.invoke(
+            ToolCall(id="w", name="get_battery", arguments={}),
+            _spec("get_battery"),
+            requires_confirmation=False,
+        )
+    )
+    invoke = await _next_invoke(stream)
+    stream.push(
+        {
+            "type": "tool.result",
+            "turn_id": invoke["turn_id"],
+            "invocation_id": "w",
+            "status": "ok",
+            "output": {},
+            "error": None,
+        }
+    )
+    await asyncio.wait_for(warmup, 1.0)
+
+    stream.push({"type": "caps.report", "granted": ["sms"], "shizuku": False})
+    await _wait_for_caps(channel, "sms")
+    stream.push({"type": "caps.report", "granted": ["sms", "alarms"], "shizuku": True})
+    await _wait_for_caps(channel, "alarms")
+
+    assert len(audit.list_grants().items) == 2
+    await channel.aclose()
+
+
+async def test_caps_report_without_an_audit_log_still_caches() -> None:
+    # The audit log is optional; a channel built without one still caches caps.
+    stream = FakeControlStream()
+    channel = _channel(stream)
+    warmup = asyncio.create_task(
+        channel.invoke(
+            ToolCall(id="w", name="get_battery", arguments={}),
+            _spec("get_battery"),
+            requires_confirmation=False,
+        )
+    )
+    invoke = await _next_invoke(stream)
+    stream.push(
+        {
+            "type": "tool.result",
+            "turn_id": invoke["turn_id"],
+            "invocation_id": "w",
+            "status": "ok",
+            "output": {},
+            "error": None,
+        }
+    )
+    await asyncio.wait_for(warmup, 1.0)
+    stream.push({"type": "caps.report", "granted": ["sms"], "shizuku": False})
+    granted, _ = await _wait_for_caps(channel, "sms")
+    assert granted == {"sms"}
+    await channel.aclose()
+
+
+async def test_caps_report_survives_an_audit_write_failure() -> None:
+    # A failing audit write must not tear down the control stream: the caps cache is
+    # still updated so the turn's callability is unaffected.
+    class _BrokenAudit(InMemoryAuditLog):
+        def record_grant(self, record):  # type: ignore[override, no-untyped-def]
+            raise RuntimeError("disk is full")
+
+    stream = FakeControlStream()
+    channel = _channel(stream, audit=_BrokenAudit())
+    warmup = asyncio.create_task(
+        channel.invoke(
+            ToolCall(id="w", name="get_battery", arguments={}),
+            _spec("get_battery"),
+            requires_confirmation=False,
+        )
+    )
+    invoke = await _next_invoke(stream)
+    stream.push(
+        {
+            "type": "tool.result",
+            "turn_id": invoke["turn_id"],
+            "invocation_id": "w",
+            "status": "ok",
+            "output": {},
+            "error": None,
+        }
+    )
+    await asyncio.wait_for(warmup, 1.0)
+
+    stream.push({"type": "caps.report", "granted": ["sms"], "shizuku": False})
+    granted, _ = await _wait_for_caps(channel, "sms")
+    assert granted == {"sms"}
     await channel.aclose()
 
 

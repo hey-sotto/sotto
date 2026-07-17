@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from orchestrator.model.router import (
     DEFAULT_HARD_TASK_KEYWORDS,
@@ -37,6 +38,12 @@ DEFAULT_MODEL_TAG = "gemma4:26b"
 # than being a fail-loud startup requirement like the served tiers, and is
 # overridable via SOTTO_MODEL_EDGE.
 DEFAULT_EDGE_TAG = "gemma4:e4b"
+
+# Where the pinned active-model preference is persisted (issue #226). Defaults
+# alongside the SQLite database under ``./data`` (the same directory the default
+# DATABASE_URL uses), so a single writable data dir holds all durable state.
+# Override with SOTTO_MODEL_PREFS_FILE.
+DEFAULT_MODEL_PREFS_FILE = "./data/model_prefs.json"
 
 # Native STT default: the Parakeet V3 recognizer runs on the Mac as a local
 # OpenAI-compatible server (parakeet-mlx on the Neural Engine), supervised by the
@@ -144,6 +151,18 @@ def load_model_config() -> ModelConfig:
         model=os.environ.get("SOTTO_MODEL_TAG", DEFAULT_MODEL_TAG),
         api_key=os.environ.get("SOTTO_OLLAMA_API_KEY", ""),
     )
+
+
+def load_model_prefs_path() -> Path:
+    """Return the path to the persisted model-preferences file (issue #226).
+
+    Reads ``SOTTO_MODEL_PREFS_FILE``, falling back to the documented default under
+    ``./data``. The file need not exist yet; it is created on the first write.
+
+    Returns:
+        The path to the JSON preferences file.
+    """
+    return Path(os.environ.get("SOTTO_MODEL_PREFS_FILE", DEFAULT_MODEL_PREFS_FILE))
 
 
 @dataclass(frozen=True, slots=True)

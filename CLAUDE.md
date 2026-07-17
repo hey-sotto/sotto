@@ -3,7 +3,7 @@
 Guidance for Claude Code and other agents working in this repository. This is the
 canonical project guide. `AGENTS.md` points here.
 
-## What SOTTO is
+## What Sotto is
 
 A fully private, self-hosted voice assistant and chatbot. A GrapheneOS Android phone
 is the microphone and the hands; a Mac mini at home is the brain; a direct,
@@ -42,14 +42,32 @@ the **phone edge** and in **packaging**:
   runs the `ToolLoopController`, which opens the `sotto/ctrl/1` control stream to the paired
   Mac (via `MacPeerStore`), keeps it attached with reconnect, and pumps `tool.invoke` frames
   through a single `ToolInvocationHandler` (emitting the opening `caps.report`); results are
-  written back (#251). Still open in the sibling parts of #240: 17 of 20 tools have no
-  on-device executor (the `DeviceToolExecutorRegistry` is empty, so a call cleanly resolves
-  `unavailable`; only Shizuku `toggle_setting` has an executor), the Tools toggles are
-  in-memory so the loop's policy mirror is fail-closed, and the `caps.report` `granted` list
-  is still empty pending the per-permission capability probe.
+  written back (#251). The native `send_sms` executor is the first real device action, wired
+  into the `DeviceToolExecutorRegistry` and gated behind per-use confirmation (#252). Every
+  other non-Shizuku phone tool now has a native `DeviceToolExecutor` too (place_call, timers
+  and alarms, calendar read/write, notifications, the intent tools, clipboard, battery, media,
+  flashlight), each seam-mocked and unit-tested, and the Shizuku `toggle_setting` executor is
+  registered (#254). The Tools toggles now persist in a DataStore-backed `ToolPolicyStore` (the
+  loop's local veto and the Tools screen read one shared instance) and are written through to
+  the Mac `tool_policy` store via an interim peer-authenticated `PUT /v1/tools/policy` data-plane
+  route (last-write-wins on `updated_at`, pending the `SyncEngine` `tool_toggle` path in
+  sync.md 7.4); the orchestrator now records each `caps.report` to the `permission_grants` audit
+  trail (#253). The `caps.report` `granted` list is now the live `CapabilityProbe` (runtime
+  permissions, the notification-listener binding, the Shizuku grant), re-emitted whenever a grant
+  moves, and the Tools screen requests a tool's runtime permission when you enable it, so an
+  enabled + granted tool finally passes the gate and executes end to end (#268). Still open in the
+  sibling parts of #240: `app_control` and `set_location_mode` (both Shizuku) have no executor yet
+  (a call cleanly resolves `unavailable`).
 - Chat: the app never sends or keeps a `chat_id` and still wires `StubProjectsClient`, so
   recents/history are empty and every turn spawns an orphan chat server-side (#227, #248).
-- Model management: no pick/pin UI, no `/v1/models`, no download flow (#226).
+- Model management: the orchestrator side is wired (#226). `ModelRouter.set_active` overrides
+  every tier with a single pinned model (routing still runs so the echoed alias stays honest),
+  the `OllamaModelClient` gained native `/api/*` methods (`list_models`, `loaded_models`,
+  `pin` via `keep_alive: -1`, streaming `pull`), and `models_rest.py` exposes `GET /v1/models`
+  (the Sotto `{models, active, loaded}` shape), `POST /v1/models/active` (pin-then-persist), and
+  `POST /v1/models/pull` (ndjson progress). The active model persists in a small JSON prefs file
+  (`SOTTO_MODEL_PREFS_FILE`) read per turn and re-pinned on startup. Still open: the app side
+  (Kotlin model chip + picker + download UI with a completion notification).
 - Voice: on-device STT/TTS on the phone is the canonical architecture (sherpa-onnx); the
   Mac fused `/v1/voice/turn` path is an optional, unused server fallback (spec ratified in
   #242). The on-device loop still waits for the full reply before speaking, so the
@@ -119,8 +137,8 @@ usually running on the Mac mini. Understand this before touching the repo, so yo
 with it, not against it:
 
 - Work is GitHub issues grouped into milestones (Phase 0-6). `automation/next_issue.py` picks the next ready issue; `automation/STATE.json` is the kill switch (`paused`) and a milestone floor that falls through to later phases as each drains.
-- Each issue is implemented on a `feat/...` branch, then squash-merged into a **stacked `milestone/phase-N` integration branch** (phase-N is branched off phase-(N-1)), never straight to `main`.
-- Promotion `milestone/phase-N -> main` is a **human-reviewed, non-blocking** PR: the engine keeps building the next phase without waiting for the review.
+- Each issue is implemented on a `feat/...` branch, then merged into a **stacked `milestone/phase-N` integration branch** (phase-N is branched off phase-(N-1)), never straight to `main`. The repo allows **merge commits only** (squash and rebase are disabled in its settings), so `run_engine.sh` merges with `--merge`; do not switch it to `--squash`/`--rebase`, those calls fail and halt the engine. Before shipping, `run_engine.sh` fast-forwards the target `milestone/phase-N` to `main` when it carries no unpromoted commits, and at the start of a run it reconciles (merges) any of its own PRs that went green after the ship poll window, so a PR that landed on `main` directly does not leave the branch stale and a late-green PR does not orphan.
+- Promotion `milestone/phase-N -> main` is a **human-reviewed, non-blocking** PR: the engine keeps building the next phase without waiting for the review. **Issue-closing happens here, not on the feat PRs.** A feat PR merges into a milestone branch, which is not the default branch, so its `Closes #N` does nothing; the issue stays open. So feat PRs reference their issue as `Part of #N`, and the **promotion PR body lists `Closes #N` for every issue the milestone completes**, which auto-closes them when it merges to `main`. Do not hand-close milestone-merged issues; let the promotion close them.
 - Non-trivial engine decisions that want human eyes are logged in pinned issue **#98** (the Decision Log).
 - Start with `automation/README.md`, `FLOW.md`, and `playbook.md`. Respect the `status:*` labels and the branch model; do not hand-edit `VERSION` (the release workflow owns it) or race the engine on an in-progress issue.
 
@@ -145,8 +163,12 @@ uv run pytest -m gpu          # needs a real Ollama with the fast tier pulled
 # mac-app (Swift):       cd mac-app && swiftformat --lint . && swiftlint && swift test
 ```
 
-The cloud `ci.yml` Python gate is the required check. `ci-gpu.yml` is a supplementary,
-hardware-backed signal that runs on the self-hosted mini when it is online.
+On `main`, the required checks are the `ci.yml` **`CI gate`** job and **`CLAUDE.md updated`**.
+`CI gate` is an aggregate: it depends on every component gate (the always-run Python gate plus
+the path-filtered Rust, Android, Swift, relay, integration, and docs gates) and passes only if
+each one either succeeded or was skipped as not-applicable, so a single required status enforces
+exactly the gates a change actually triggered. Auto-merge on a `main` PR waits on it. `ci-gpu.yml`
+is a supplementary, hardware-backed signal that runs on the self-hosted mini when it is online.
 
 ## Conventions
 
@@ -154,6 +176,7 @@ hardware-backed signal that runs on the self-hosted mini when it is online.
 - **Naming**: name a component by its local role. The orchestrator package is `orchestrator`, not `sotto_orchestrator`; the repo already implies `sotto`. Do not redundantly prefix package, module, or directory names with the project name. A distribution/artifact name may keep the prefix (PyPI dist `sotto-orchestrator`) since that context is lost once packaged.
 - **Kotlin** (`app/`): Jetpack Compose + Material 3, unidirectional state (MVI). A ViewModel exposes one immutable `UiState` as a `StateFlow`; one-shot effects travel on a separate event channel. The voice loop is an explicit state machine (Idle, Listening, Transcribe, Thinking, Speaking, Executing) where every active state owns a coroutine scope so a barge-in tears it down and returns to Idle.
 - **Prose**: no em dashes anywhere (comments, docs, commit messages, issue and PR text). Use a period, comma, or parentheses instead. This applies to anything you write, including text drafted by subagents.
+- **Branding**: the product name is **Sotto** in prose (the CLI, binary, package, and repo stay lowercase `sotto`; the `SOTTO_*` env-var prefix is unchanged). The wordmark may be stylized all-caps (the Mullvad model: "Sotto" in sentences, a caps logotype), so the design-site hero, nav, and UI-mockup labels keep `SOTTO` while all prose uses `Sotto`. No trailing period in the wordmark. The canonical palette is a warm **amber `#FFB454` primary on a near-black `#0B0D10` canvas**, with teal `#5FD3C4` as the connected/safe secondary and coral `#FF8C6B` for sensitive/error states (system UI only, never in the logo). The Android theme (`SottoTheme`/`Color.kt`) and the design site (`docs/index.html`) must stay in sync on this; earlier drafts had the app on a deep-teal canvas with teal primary, which was wrong. The exact amber is a placeholder pending a designer pass (it currently matches the Ayu Dark editor theme); do not treat the hex as final.
 
 ## Commits, branches, versioning
 
@@ -173,7 +196,7 @@ hardware-backed signal that runs on the self-hosted mini when it is online.
 ## Gotchas
 
 - **Docker on macOS cannot access the Apple GPU.** This is a Hypervisor.framework limitation, not an Ollama bug, and it shapes the whole deployment. The model engine runs natively (Metal); only the non-GPU services are containerized. On a Mac, containers reach host-native Ollama via `OLLAMA_HOST=http://host.docker.internal:11434`. On Linux + NVIDIA, everything runs in-container with GPU. That is why there are two deploy paths.
-- **The transport is iroh, app-level, not a VPN.** The link runs inside the app over QUIC, dialed by the Mac's public key, so it consumes no Android system VPN slot and needs no TUN device or elevated networking. The user can run any commercial VPN (or none) for general traffic and split-tunnel-exclude the SOTTO app to keep the path direct. Anonymizing general internet traffic is a separate, optional concern, not part of the link. Do not reintroduce a system-VPN dependency (no Tailscale, no mandatory exit node); that was an earlier design that iroh replaced.
+- **The transport is iroh, app-level, not a VPN.** The link runs inside the app over QUIC, dialed by the Mac's public key, so it consumes no Android system VPN slot and needs no TUN device or elevated networking. The user can run any commercial VPN (or none) for general traffic and split-tunnel-exclude the Sotto app to keep the path direct. Anonymizing general internet traffic is a separate, optional concern, not part of the link. Do not reintroduce a system-VPN dependency (no Tailscale, no mandatory exit node); that was an earlier design that iroh replaced.
 - **No public attack surface.** Peers authenticate each other directly by public key; there is no hosted control plane brokering keys (you hold them). The only optional infrastructure is a relay used when two peers cannot punch a direct path, and it forwards ciphertext only. The Mac exposes no internet-facing endpoint. Do not add one.
 - **Audio is ephemeral.** Transcribe, act, discard. Only the rolling text context is kept. Do not add audio persistence.
 - **Tools are opt-in and two-tier.** Only enabled tools are passed to the model as callable function schemas. Disabled tools reach the model as name and one-line description only, never callable. Every tool maps to a real Android permission or Shizuku grant, carries a risk tier, and is off by default. High-risk tools require per-use confirmation. Per-project overrides apply.

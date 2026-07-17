@@ -32,6 +32,14 @@ from orchestrator.schemas import Usage
 
 _COMPLETIONS_PATH = "/v1/chat/completions"
 _MODELS_PATH = "/v1/models"
+# Ollama's native (non-OpenAI) endpoints. These live at the host root, not under
+# ``/v1``, and are the only way to list installed models, see what is resident, pin
+# a model loaded, and pull a new one (issue #226). A gateway proxy that only
+# forwards ``/v1`` will not see these, so the base URL must reach a real Ollama.
+_TAGS_PATH = "/api/tags"
+_PS_PATH = "/api/ps"
+_GENERATE_PATH = "/api/generate"
+_PULL_PATH = "/api/pull"
 _VALID_FINISH = frozenset({"stop", "tool_calls", "length", "error"})
 
 # LLM generation and cold model loads run far longer than httpx's 5s default, so
@@ -40,6 +48,25 @@ _VALID_FINISH = frozenset({"stop", "tool_calls", "length", "error"})
 # the consumer (the agent loop tears the connection down when it stops
 # iterating), which bounds runaways. Injected clients keep their own timeout.
 _DEFAULT_TIMEOUT = httpx.Timeout(600.0, connect=10.0)
+
+
+class ModelBackendError(RuntimeError):
+    """A native model-management call to Ollama failed (issue #226).
+
+    Raised by :meth:`OllamaModelClient.list_models`, ``loaded_models``, and
+    ``pin`` when the backend returns a non-2xx status or is unreachable, so the
+    caller can surface a clean error rather than a raw transport exception.
+    ``status_code`` is the backend HTTP status when there was one (for example
+    ``404`` for an unknown tag), or None for a transport-level failure.
+
+    Arguments:
+        message: Human-readable explanation.
+        status_code: The backend HTTP status, or None for a transport failure.
+    """
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def _serialize_message(message: ModelMessage) -> dict[str, Any]:
@@ -258,6 +285,147 @@ class OllamaModelClient:
         except httpx.HTTPError:
             return False
         return response.status_code == 200
+
+    async def list_models(self) -> list[dict[str, Any]]:
+        """List installed models via Ollama's native ``/api/tags`` (issue #226).
+
+        Returns:
+            One entry per installed model, each ``{"name", "size", "modified_at"}``
+            (missing fields normalized to None), so the app can render the picker.
+
+        Raises:
+            ModelBackendError: If the backend returns a non-2xx status or is
+                unreachable.
+        """
+        payload = await self._get_json(_TAGS_PATH)
+        models = payload.get("models") or []
+        return [
+            {
+                "name": entry.get("name"),
+                "size": entry.get("size"),
+                "modified_at": entry.get("modified_at"),
+            }
+            for entry in models
+            if entry.get("name")
+        ]
+
+    async def loaded_models(self) -> list[dict[str, Any]]:
+        """List resident models via Ollama's native ``/api/ps`` (issue #226).
+
+        Returns:
+            One entry per loaded model, each ``{"name", "size_vram", "expires_at"}``
+            (the ``expires_at`` is Ollama's ``UNTIL``), so the app can show which
+            models are warm and until when.
+
+        Raises:
+            ModelBackendError: If the backend returns a non-2xx status or is
+                unreachable.
+        """
+        payload = await self._get_json(_PS_PATH)
+        models = payload.get("models") or []
+        return [
+            {
+                "name": entry.get("name"),
+                "size_vram": entry.get("size_vram"),
+                "expires_at": entry.get("expires_at"),
+            }
+            for entry in models
+            if entry.get("name")
+        ]
+
+    async def pin(self, model: str) -> None:
+        """Load a model and keep it resident via ``/api/generate`` (issue #226).
+
+        Posts an empty-prompt generate with ``keep_alive: -1`` so Ollama loads the
+        model and never unloads it on idle. This is the native endpoint because the
+        OpenAI-compatible surface ignores ``keep_alive``, so it cannot pin a model
+        warm. Picking an active model both switches and pins it, fixing the
+        cold-load latency (issue #226).
+
+        Arguments:
+            model: The backend tag to load and pin resident.
+
+        Raises:
+            ModelBackendError: If the backend rejects the tag (for example a 404
+                for an unknown model) or is unreachable.
+        """
+        try:
+            response = await self._client.post(
+                self._url(_GENERATE_PATH),
+                json={"model": model, "prompt": "", "keep_alive": -1, "stream": False},
+            )
+        except httpx.HTTPError as exc:
+            raise ModelBackendError(f"cannot reach the model backend: {exc}") from exc
+        if response.status_code >= 400:
+            raise ModelBackendError(
+                f"backend rejected pin of '{model}' (HTTP {response.status_code})",
+                status_code=response.status_code,
+            )
+
+    async def pull(self, model: str) -> AsyncIterator[dict[str, Any]]:
+        """Download a model, yielding native ``/api/pull`` progress (issue #226).
+
+        Streams Ollama's newline-delimited JSON progress objects (``status`` and,
+        while transferring, ``total`` / ``completed``) so the app can render a
+        progress row and notify on completion. A transport failure or a non-2xx
+        status yields a single terminal ``{"status": "error", ...}`` object rather
+        than raising, so a consumer draining the stream always sees a clean end.
+
+        Arguments:
+            model: The backend tag to pull.
+
+        Yields:
+            Progress dicts from the backend, or one ``{"status": "error"}`` object
+            on failure.
+        """
+        try:
+            async with self._client.stream(
+                "POST", self._url(_PULL_PATH), json={"model": model, "stream": True}
+            ) as resp:
+                if resp.status_code >= 400:
+                    await resp.aread()  # drain so the connection is reusable
+                    yield {
+                        "status": "error",
+                        "error": f"backend rejected pull of '{model}' (HTTP {resp.status_code})",
+                    }
+                    return
+                async for raw_line in resp.aiter_lines():
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    yield json.loads(line)
+        except (httpx.HTTPError, json.JSONDecodeError) as exc:
+            yield {"status": "error", "error": f"pull of '{model}' failed: {exc}"}
+
+    async def _get_json(self, path: str) -> dict[str, Any]:
+        """GET a native endpoint and return its JSON object, or raise.
+
+        Arguments:
+            path: The native path, for example ``/api/tags``.
+
+        Returns:
+            The decoded JSON object.
+
+        Raises:
+            ModelBackendError: On a non-2xx status, a transport error, or a body
+                that is not a JSON object.
+        """
+        try:
+            response = await self._client.get(self._url(path))
+        except httpx.HTTPError as exc:
+            raise ModelBackendError(f"cannot reach the model backend: {exc}") from exc
+        if response.status_code >= 400:
+            raise ModelBackendError(
+                f"backend returned HTTP {response.status_code} for {path}",
+                status_code=response.status_code,
+            )
+        try:
+            payload = response.json()
+        except json.JSONDecodeError as exc:
+            raise ModelBackendError(f"backend returned a non-JSON body for {path}") from exc
+        if not isinstance(payload, dict):
+            raise ModelBackendError(f"backend returned a non-object body for {path}")
+        return payload
 
     async def aclose(self) -> None:
         """Close the underlying client if this instance owns it."""

@@ -1,6 +1,6 @@
-# SOTTO quickstart: the full stack from a clean machine
+# Sotto quickstart: the full stack from a clean machine
 
-This takes you from a freshly cloned repository to a running SOTTO server that a
+This takes you from a freshly cloned repository to a running Sotto server that a
 paired phone can talk to over the private iroh link. It is the operator entry
 point for the whole stack. For the transport link on its own (the Phase 0 iroh
 tunnel and its smoke test), see [`bootstrap.md`](bootstrap.md); for running the
@@ -23,7 +23,7 @@ change.
 
 ## 0. What you are standing up
 
-The SOTTO server is a small set of cooperating services on one home machine:
+The Sotto server is a small set of cooperating services on one home machine:
 
 - the **orchestrator** (`server/orchestrator/`), the FastAPI brain that owns the
   agent loop and the chat, project, and memory store,
@@ -204,13 +204,13 @@ orchestrator you just verified.
 
 - [`bootstrap.md`](bootstrap.md): the full iroh link runbook and connectivity smoke
   test.
-- [`networking.md`](networking.md): running SOTTO alongside a commercial VPN.
+- [`networking.md`](networking.md): running Sotto alongside a commercial VPN.
 - [`specs/`](specs/): the implementation contracts (API, transport, config, data,
   tools, memory) that are the source of truth when the prose and the code disagree.
 - [`../deploy/README.md`](../deploy/README.md): the deploy variants at a glance.
 
 ## License
 
-SOTTO is licensed under the GNU AGPL-3.0 ([`../LICENSE`](../LICENSE)). Running a
+Sotto is licensed under the GNU AGPL-3.0 ([`../LICENSE`](../LICENSE)). Running a
 modified version as a network service obligates you to offer your source to its
 users.

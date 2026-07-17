@@ -4,8 +4,10 @@
 package com.doyledit.sotto.tools
 
 import android.content.Context
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.doyledit.sotto.tools.control.ControlStream
 import com.doyledit.sotto.tools.control.SidecarControlStreamClient
+import com.doyledit.sotto.tools.control.TunnelingToolPolicyClient
 import com.doyledit.sotto.tools.control.sidecarControlStreamOpener
 import com.doyledit.sotto.transport.LocalSocketConnector
 import com.doyledit.sotto.transport.MacPeerStore
@@ -13,6 +15,7 @@ import com.doyledit.sotto.transport.SidecarHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import java.io.File
 
 /**
  * The process-scoped tool-loop graph (docs/specs/tools.md sections 3 and 4). It wires the
@@ -27,11 +30,16 @@ import kotlinx.coroutines.SupervisorJob
  * bridge it holds only runs on a device, so this class carries no unit tests; the tested
  * seams are [ToolLoopController] and [DeviceToolExecutorRegistry].
  *
- * Wiring notes for the sibling tool-loop issues (#240): the executor registry is empty until
- * the real on-device executors register, so every tool call currently resolves to
- * `unavailable`; the policy mirror is fail-closed and the capability snapshot reports only the
- * live Shizuku state until the Tools-screen policy store and the per-permission capability
- * probe land. `caps.report` is already emitted on connect.
+ * Wiring notes for the sibling tool-loop issues (#240): the executor registry now carries the
+ * native executor for every non-Shizuku phone tool (`send_sms`, `place_call`, timers and
+ * alarms, calendar read/write, notifications, the intent tools, clipboard, battery, media, and
+ * flashlight), plus the Shizuku-backed `toggle_setting`; `app_control` and `set_location_mode`
+ * remain the only unregistered tools and cleanly resolve `unavailable`. The policy mirror is
+ * the DataStore-backed [ToolPolicyStore] (the Tools-screen toggles), whose edits are written
+ * through to the Mac by [TunnelingToolPolicyClient] when a Mac is paired. The capability half is
+ * the live [CapabilityProbe], so an enabled tool whose grant the phone actually holds is
+ * callable end to end; `caps.report` is emitted on connect and re-emitted whenever a grant moves
+ * ([notifyCapabilitiesChanged] and the Shizuku grant state).
  *
  * Arguments:
  *     context: Any context; the application context is retained.
@@ -46,21 +54,89 @@ class ToolLoop private constructor(context: Context) {
     /** The confirmation prompter shared with the on-screen confirmation card. */
     val confirmation: ToolConfirmationController = ToolConfirmationController()
 
-    /** The on-device executor registry; empty until the sibling executors register. */
-    val executors: DeviceToolExecutorRegistry = DeviceToolExecutorRegistry()
+    /**
+     * The on-device executor registry. Every non-Shizuku phone tool is wired to its native
+     * executor, and Shizuku `toggle_setting` to the [ShizukuElevatedExecutor]. `app_control` and
+     * `set_location_mode` have no executor yet, so they cleanly resolve `unavailable`.
+     */
+    val executors: DeviceToolExecutorRegistry =
+        DeviceToolExecutorRegistry(
+            buildMap {
+                val sms = SmsToolExecutor.fromContext(appContext)
+                put("send_sms", sms)
+                put("place_call", PlaceCallToolExecutor.fromContext(appContext))
+                val alarms = AlarmToolExecutor.fromContext(appContext)
+                put("set_timer", alarms)
+                put("set_alarm", alarms)
+                val calendar = CalendarToolExecutor.fromContext(appContext)
+                put("calendar_read", calendar)
+                put("calendar_write", calendar)
+                put("read_notifications", NotificationToolExecutor(SottoNotificationListenerService.access(appContext)))
+                val intents = IntentToolExecutor.fromContext(appContext)
+                put("open_app", intents)
+                put("start_navigation", intents)
+                put("share_content", intents)
+                val clipboard = ClipboardToolExecutor.fromContext(appContext)
+                put("read_clipboard", clipboard)
+                put("write_clipboard", clipboard)
+                put("get_battery", BatteryToolExecutor.fromContext(appContext))
+                put("media_control", MediaToolExecutor.fromContext(appContext))
+                put("toggle_flashlight", FlashlightToolExecutor.fromContext(appContext))
+                put("toggle_setting", ShizukuElevatedExecutor())
+            },
+        )
 
     private val elevated =
         ElevatedActionAuthorizer { tool, invocationId ->
             gate.authorize(tool, invocationId, grantManager.currentState())
         }
 
+    /**
+     * The write-through to the Mac authority (docs/specs/tools.md section 4.1). It resolves
+     * the paired Mac lazily per edit, so a toggle flipped before pairing simply stays local
+     * (the reconciling sync pushes it once a Mac is paired) instead of dialing a peer the
+     * user never trusted.
+     */
+    private val policyWriteThrough =
+        ToolPolicyWriteThrough { tool, enabled ->
+            MacPeerStore.forContext(appContext).load()?.let { macPeer ->
+                TunnelingToolPolicyClient(
+                    LocalSocketConnector(SidecarHost.socketPath(appContext)),
+                    macPeer,
+                ).write(tool, enabled)
+            }
+        }
+
+    /** The DataStore-backed Tools-screen policy mirror, shared with the Tools screen. */
+    val policyStore: ToolPolicyStore =
+        ToolPolicyStore(
+            PreferenceDataStoreFactory.create(scope = scope) {
+                File(appContext.filesDir, "tool_policy.preferences_pb")
+            },
+            scope,
+            policyWriteThrough,
+        )
+
+    private val capabilitySignal = CapabilityChangeSignal(grantManager.grantState)
+
     private val availability =
         ToolAvailability.of(
-            // Fail closed until the Tools-screen policy store is wired: refuse every tool.
-            policy = { false },
-            // Report only the live Shizuku state; per-permission capabilities land later.
-            capabilities = { CapabilitySnapshot(granted = emptySet(), shizuku = grantManager.capabilityGranted) },
+            // The persisted Tools-screen toggles are the phone's hard local veto.
+            policy = policyStore,
+            // The live per-permission, listener, and Shizuku grants are the capability half.
+            capabilities = CapabilityProbe.fromContext(appContext) { grantManager.capabilityGranted },
+            changes = capabilitySignal.changes,
         )
+
+    /**
+     * Re-probe the phone's capabilities and, if a grant moved, re-report them to the Mac
+     * (docs/specs/tools.md section 4.3). Callers are the two places that learn of a grant the
+     * tool loop cannot observe: the Tools screen, once a runtime-permission dialog resolves, and
+     * [SottoNotificationListenerService], when Android binds or unbinds the listener.
+     */
+    fun notifyCapabilitiesChanged() {
+        capabilitySignal.poke()
+    }
 
     private val opener =
         sidecarControlStreamOpener(

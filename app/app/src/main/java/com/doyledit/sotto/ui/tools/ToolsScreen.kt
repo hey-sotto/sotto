@@ -3,6 +3,8 @@
 
 package com.doyledit.sotto.ui.tools
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,9 +30,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,26 +38,37 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.doyledit.sotto.tools.ShizukuGrantState
 
-/** One device capability the model may be granted, grouped and risk-tiered per tools.md. */
-private data class ToolInfo(val name: String, val detail: String, val sensitive: Boolean)
+/**
+ * One tool the model may be granted, grouped and risk-tiered per tools.md. [id] is the
+ * canonical registry `name` (tools.md section 6), which is what the policy store persists
+ * and writes through, so a toggle here maps to exactly one registry tool.
+ */
+private data class ToolInfo(
+    val id: String,
+    val label: String,
+    val detail: String,
+    val sensitive: Boolean,
+)
 
 private val TOOL_GROUPS =
     listOf(
         "Communication" to
             listOf(
-                ToolInfo("Send SMS", "permission: SMS", sensitive = true),
-                ToolInfo("Read notifications", "notification listener", sensitive = true),
-                ToolInfo("Place calls", "permission: phone", sensitive = true),
+                ToolInfo("send_sms", "Send SMS", "permission: SMS", sensitive = true),
+                ToolInfo("read_notifications", "Read notifications", "notification listener", sensitive = true),
+                ToolInfo("place_call", "Place calls", "permission: phone", sensitive = true),
             ),
         "Time & calendar" to
             listOf(
-                ToolInfo("Alarms & timers", "AlarmManager", sensitive = false),
-                ToolInfo("Calendar read / write", "permission: calendar", sensitive = false),
+                ToolInfo("set_timer", "Set a timer", "AlarmManager", sensitive = false),
+                ToolInfo("set_alarm", "Set an alarm", "AlarmManager", sensitive = false),
+                ToolInfo("calendar_read", "Read calendar", "permission: calendar", sensitive = false),
+                ToolInfo("calendar_write", "Write calendar", "permission: calendar", sensitive = false),
             ),
         "Device · via Shizuku" to
             listOf(
-                ToolInfo("Toggle settings", "ADB-level, Shizuku", sensitive = true),
-                ToolInfo("Location", "permission: fine location", sensitive = true),
+                ToolInfo("toggle_setting", "Toggle settings", "ADB-level, Shizuku", sensitive = true),
+                ToolInfo("set_location_mode", "Location", "ADB-level, Shizuku", sensitive = true),
             ),
     )
 
@@ -66,7 +76,8 @@ private val TOOL_GROUPS =
  * The tools-and-permissions control panel (design: one of the four core screens).
  * Every capability is off by default (default-deny, tools.md); toggling one on is
  * what makes it callable by the model. Sensitive capabilities are marked in coral.
- * Toggles are local for now until the tool policy store is wired.
+ * Toggles persist in the DataStore-backed policy store and are written through to the
+ * Mac authority (docs/specs/tools.md section 4.1).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,7 +86,18 @@ fun ToolsScreen(
     modifier: Modifier = Modifier,
     viewModel: ToolsViewModel = viewModel(),
 ) {
-    val enabled = remember { mutableStateMapOf<String, Boolean>() }
+    val enabled by viewModel.enabledTools.collectAsStateWithLifecycle()
+    // Enabling a tool is what asks the OS for its grant: the toggle is the user's intent, and the
+    // dialog is where that intent becomes a real capability the loop can report (tools.md 4.3).
+    // The result only re-probes; a denial leaves the tool enabled but not callable, by design.
+    val permissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+            viewModel.onPermissionResult()
+        }
+    val onToggle: (String, Boolean) -> Unit = { tool, on ->
+        viewModel.setEnabled(tool, on)
+        if (on) viewModel.permissionFor(tool)?.let(permissionLauncher::launch)
+    }
     Scaffold(
         modifier = modifier,
         topBar = {
@@ -107,8 +129,8 @@ fun ToolsScreen(
                 ToolGroup(
                     title = group,
                     tools = tools,
-                    isEnabled = { enabled[it] == true },
-                    onToggle = { name, on -> enabled[name] = on },
+                    isEnabled = { it in enabled },
+                    onToggle = onToggle,
                 )
             }
         }
@@ -181,7 +203,7 @@ private fun ToolGroup(
     )
     Card(modifier = Modifier.fillMaxWidth()) {
         Column {
-            tools.forEach { tool -> ToolRow(tool, isEnabled(tool.name)) { onToggle(tool.name, it) } }
+            tools.forEach { tool -> ToolRow(tool, isEnabled(tool.id)) { onToggle(tool.id, it) } }
         }
     }
 }
@@ -209,7 +231,7 @@ private fun ToolRow(
             )
         }
         Column(modifier = Modifier.weight(1f)) {
-            Text(tool.name, style = MaterialTheme.typography.bodyLarge)
+            Text(tool.label, style = MaterialTheme.typography.bodyLarge)
             Text(
                 tool.detail,
                 style = MaterialTheme.typography.bodyMedium,

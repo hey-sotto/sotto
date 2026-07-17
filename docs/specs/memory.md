@@ -1,4 +1,4 @@
-# SOTTO global-memory contract
+# Sotto global-memory contract
 
 > Status: living contract. This document is authoritative for the global-memory feature (Phase 6) and is specified now, ahead of implementation, so the two sides of the contract (the Python orchestrator store/retrieval on the Mac, and the management surface the phone and mac-app drive over the iroh link) do not diverge. When this file and `docs/index.html` disagree, the design page is the intent and this file should be corrected. Edit this file in the same PR as any change to memory behavior.
 
@@ -11,7 +11,7 @@ Two independent implementers must be able to build compatible code from this doc
 - Side A (server): the orchestrator's `MemoryStore` implementation, embedding, retrieval, and retention, behind the same interface pattern as `server/orchestrator/src/orchestrator/store.py`. There are two concrete impls (SQLite + `sqlite-vec`, Postgres + `pgvector`) and one shared contract test that both must pass.
 - Side B (clients): the phone (Kotlin) and mac-app (Swift), which call the management endpoints to view, edit, delete, and scope memories, and which mirror memory rows for offline reading.
 
-Everything in this contract runs on the Mac. Clients reach it over the iroh peer-to-peer link through the orchestrator's HTTP surface. Authentication is the iroh peer public-key allowlist on the Mac (the same app-layer identity used everywhere in SOTTO). There are no bearer tokens and no public surface. A request that arrives over an allowlisted peer connection is authorized; a request from any other peer never reaches the orchestrator.
+Everything in this contract runs on the Mac. Clients reach it over the iroh peer-to-peer link through the orchestrator's HTTP surface. Authentication is the iroh peer public-key allowlist on the Mac (the same app-layer identity used everywhere in Sotto). There are no bearer tokens and no public surface. A request that arrives over an allowlisted peer connection is authorized; a request from any other peer never reaches the orchestrator.
 
 ## 1. Data model
 
@@ -234,13 +234,13 @@ All retention thresholds are config (section 5). The sweep MUST log a structured
 
 Recommendation: **EmbeddingGemma 300M**, served natively on the Mac via Ollama (`ollama pull embeddinggemma`, requires Ollama v0.11.10+), with MLX as the hot-path option later, mirroring the Gemma/Ollama-to-MLX progression already used for the LLM.
 
-- Canonical id in records: `embeddinggemma:300m@1`. The `@1` is a SOTTO-local revision counter we bump whenever the served model or preprocessing changes, independent of upstream tags.
+- Canonical id in records: `embeddinggemma:300m@1`. The `@1` is a Sotto-local revision counter we bump whenever the served model or preprocessing changes, independent of upstream tags.
 - Output dimension: locked at **768** (`EMBEDDING_DIM = 768`). EmbeddingGemma is Matryoshka-trainable and can be truncated to 512, 256, or 128, but the canonical store keeps full 768 vectors. At 768 float32 a vector is ~3 KB; even tens of thousands of memories are a few hundred MB, trivial on a 48 GB Mac mini, so there is no reason to trade recall for size here. Truncation, if ever needed for the on-device fallback, is a downstream concern and does not change the stored dimension.
 - Vectors are L2-normalized at write time so cosine and dot product agree and the similarity threshold is stable.
 
 Why this model:
 
-1. On-brand and already in the stack. SOTTO's brain is Gemma 4 on Ollama (and MLX on the hot path). EmbeddingGemma is built from Gemma 3, runs on the same Ollama runtime the Mac app already supervises, and adds one small pull rather than a new serving framework.
+1. On-brand and already in the stack. Sotto's brain is Gemma 4 on Ollama (and MLX on the hot path). EmbeddingGemma is built from Gemma 3, runs on the same Ollama runtime the Mac app already supervises, and adds one small pull rather than a new serving framework.
 2. Right size for an always-on home server. At ~300M params (~622 MB) it costs almost nothing in the 48 GB unified-memory budget that the 31B-dense LLM and the speech pipeline share, and it embeds fast enough to run inline on memory writes and per-turn on the retrieval query.
 3. Quality. It is best-in-class among open on-device embedders at its size (MTEB English v2 ~69.7, multilingual v2 ~61.2 at full precision), which matters because the whole point of the scope work is precise recall.
 4. Matryoshka headroom. If the off-network on-device E4B fallback ever needs a tiny embedder, the same model truncates to 128/256 dimensions without a second model family.
@@ -381,7 +381,7 @@ Response `201`:
 
 When `memory.auto_capture` is on and the model proposes a fact, the flow is propose then confirm, never silent write. The proposal travels back to the client as a turn artifact (out of band of this API), and on user confirmation the client issues the same `POST /v1/memories` with `source: "assistant"`. Nothing is stored without that round trip.
 
-Delivery, concretely: after the turn's reply finishes, the orchestrator summarizes the finished history into proposals and rides them back on the same chat-completion SSE stream (api.md section 8) as one extra `data:` event, emitted after the terminal (and optional usage) chunk and before `[DONE]`. It is a distinct object, not a `chat.completion.chunk`, so a stock OpenAI client ignores it (api.md section 8.4) while the SOTTO phone reads it:
+Delivery, concretely: after the turn's reply finishes, the orchestrator summarizes the finished history into proposals and rides them back on the same chat-completion SSE stream (api.md section 8) as one extra `data:` event, emitted after the terminal (and optional usage) chunk and before `[DONE]`. It is a distinct object, not a `chat.completion.chunk`, so a stock OpenAI client ignores it (api.md section 8.4) while the Sotto phone reads it:
 
 ```json
 {

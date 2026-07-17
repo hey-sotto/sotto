@@ -59,6 +59,12 @@ class ToolInvocationHandler(
 ) {
     private val registry = TurnRegistry()
 
+    // The last snapshot put on the wire, so a change signal that moved no grant is not re-reported.
+    // Written by the opening report before the change collector starts, then only by that single
+    // collector coroutine; volatile for visibility across the dispatchers they may run on.
+    @Volatile
+    private var lastReported: CapabilitySnapshot? = null
+
     companion object {
         /**
          * The phone's own high-risk floor: tools that MUST prompt for per-use confirmation
@@ -75,24 +81,41 @@ class ToolInvocationHandler(
 
     /**
      * Run the inbound loop until the stream ends. Reports capabilities first (the opening
-     * frame), then dispatches each inbound message, launching a child coroutine per
-     * invocation so confirmations and device actions never block the reader.
+     * frame) and keeps re-reporting them for as long as the connection lives, then dispatches
+     * each inbound message, launching a child coroutine per invocation so confirmations and
+     * device actions never block the reader.
      */
     suspend fun run() =
         supervisorScope {
             reportCapabilities()
+            // Re-probe on each change signal, reporting only a snapshot that differs from the one
+            // already on the wire. A signal is a hint that a grant may have moved (a permission
+            // dialog closed, the Shizuku state settled), not proof that it did, so an unchanged
+            // snapshot is dropped: the Mac's caps cache would not move, and every report it does
+            // accept is an audited permission_grants row (section 7.2).
+            val reporter =
+                launch {
+                    availability.changes.collect {
+                        if (availability.snapshot() != lastReported) reportCapabilities()
+                    }
+                }
             while (isActive) {
                 val message = stream.receive() ?: break
                 dispatch(message, this)
             }
+            // The stream is done; there is nothing left to report to.
+            reporter.cancel()
         }
 
     /**
-     * Send the current granted-capability snapshot as `caps.report` (section 4.3). Called
-     * once on connect and again whenever an OS grant or the Shizuku state changes.
+     * Send the current granted-capability snapshot as `caps.report` (section 4.3). Called once
+     * on connect, and again by [run]'s change collector whenever an OS grant or the Shizuku
+     * state actually moves.
      */
     suspend fun reportCapabilities() {
-        stream.send(availability.snapshot().toReport(config.ids(), config.now()))
+        val snapshot = availability.snapshot()
+        lastReported = snapshot
+        stream.send(snapshot.toReport(config.ids(), config.now()))
     }
 
     /**

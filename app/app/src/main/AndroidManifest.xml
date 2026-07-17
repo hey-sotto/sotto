@@ -15,6 +15,19 @@
          is a runtime permission (requested from MainActivity). The service runs either way;
          this is only so the user sees the link's status. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- The high-risk send_sms tool sends a text through SmsManager after per-use confirmation
+         (docs/specs/tools.md section 6). Off by default; requested at runtime when enabled. -->
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <!-- The high-risk place_call tool starts a call through ACTION_CALL after per-use
+         confirmation (docs/specs/tools.md section 6). Off by default; requested when enabled. -->
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <!-- The calendar tools read and create events (docs/specs/tools.md section 6). Off by
+         default; requested at runtime when the tool is enabled. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <!-- The set_timer and set_alarm tools hand off to the clock app through AlarmClock intents
+         (docs/specs/tools.md section 6). A normal, install-time permission. -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
     <application
         android:name=".SottoApplication"
@@ -40,6 +53,21 @@
             android:name=".ToolLoopService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- The read_notifications tool reads active notifications through this listener, which
+             Android binds once the user enables it in system settings (docs/specs/tools.md
+             section 6). Off by default; it exposes a live snapshot and persists nothing. -->
+        <service
+            android:name=".tools.SottoNotificationListenerService"
+            android:exported="true"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+        <!-- exported=true so the system server (a separate uid) can bind the listener; the
+             signature-level BIND_NOTIFICATION_LISTENER_SERVICE permission it requires is the
+             real gate, so nothing but the system can bind it. -->
 
         <!-- Shizuku delivers its binder to the app through this provider on start (Shizuku
              docs; docs/specs/tools.md section 6.2). No multiprocess: the app is single-process. -->
