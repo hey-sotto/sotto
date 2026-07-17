@@ -3,6 +3,7 @@
 
 import AppKit
 import Pairing
+import ServiceManagement
 import SottoDesign
 import SottoWorkspace
 import Supervisor
@@ -13,6 +14,10 @@ import TransportClient
 private let pairingWindowID = "pairing"
 /// The window id for the main workspace window.
 private let workspaceWindowID = "workspace"
+/// The user preference key for whether the workspace window opens automatically at launch.
+private let openWindowAtLaunchKey = "openWindowAtLaunch"
+/// The user preference key for whether SOTTO launches automatically at login.
+private let startAtLoginKey = "startAtLogin"
 
 /// The SOTTO macOS app: a regular Dock app with a main workspace window plus a menu-bar
 /// companion.
@@ -48,6 +53,10 @@ struct SottoMenuBarApp: App {
             PairingView(model: pairing)
         }
         .windowResizability(.contentSize)
+
+        Settings {
+            SettingsView()
+        }
     }
 
     /// Opens the control socket, greets the sidecar, and returns a live pairing driver.
@@ -68,10 +77,81 @@ struct SottoMenuBarApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_: Notification) {
         NSApp.setActivationPolicy(.regular)
+        // The workspace window opens automatically at launch by default. If the user has
+        // turned that off, close the auto-opened window so the app starts quietly in the
+        // menu bar (openable anytime from the menu-bar icon or the Dock).
+        let openAtLaunch = UserDefaults.standard.object(forKey: openWindowAtLaunchKey) as? Bool ?? true
+        if !openAtLaunch {
+            DispatchQueue.main.async {
+                for window in NSApp.windows where window.title == "SOTTO" {
+                    window.close()
+                }
+            }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool {
         false
+    }
+}
+
+/// The app settings window (Cmd-,): launch and window-at-launch preferences.
+///
+/// The two toggles are linked: opening the window at launch requires SOTTO to start at
+/// login, so turning the window one on turns the login one on, and turning login off
+/// turns the window one off. Both can be off (SOTTO stays out of the way until opened).
+struct SettingsView: View {
+    @AppStorage(openWindowAtLaunchKey) private var openWindowAtLaunch = true
+    @AppStorage(startAtLoginKey) private var startAtLogin = false
+
+    var body: some View {
+        VStack(spacing: 18) {
+            row("Start SOTTO when I log in", isOn: $startAtLogin)
+            row("Open the main window at launch", isOn: $openWindowAtLaunch)
+        }
+        .padding(24)
+        .frame(width: 420, alignment: .top)
+        .background(SottoColor.surface0)
+        .preferredColorScheme(.dark)
+        .onChange(of: openWindowAtLaunch) { _, newValue in
+            if newValue {
+                startAtLogin = true
+            }
+        }
+        .onChange(of: startAtLogin) { _, newValue in
+            updateLoginItem(enabled: newValue)
+            if !newValue {
+                openWindowAtLaunch = false
+            }
+        }
+    }
+
+    /// One setting row: the label on the left, the switch pushed to the right.
+    private func row(_ title: String, isOn: Binding<Bool>) -> some View {
+        HStack {
+            Text(title)
+                .font(SottoFont.body(size: 13))
+                .foregroundStyle(SottoColor.mint)
+            Spacer()
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(SottoColor.teal)
+        }
+    }
+
+    /// Registers or unregisters SOTTO as a login item. Best effort: registration needs a
+    /// properly located and signed app bundle, so it can fail during local development.
+    private func updateLoginItem(enabled: Bool) {
+        do {
+            if enabled, SMAppService.mainApp.status != .enabled {
+                try SMAppService.mainApp.register()
+            } else if !enabled, SMAppService.mainApp.status == .enabled {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            NSLog("SOTTO: could not update the login item: \(error.localizedDescription)")
+        }
     }
 }
 
@@ -98,6 +178,7 @@ struct WorkspaceContent: View {
                 pairing.begin()
             }
         )
+        .background(WindowBackground())
     }
 
     /// Resolves a raw service id back to a `ManagedService` and runs an async action on it.
@@ -107,6 +188,25 @@ struct WorkspaceContent: View {
         }
         Task { await action(service) }
     }
+}
+
+/// Sets the host window's background to the deep-teal canvas, so the window has no default
+/// dark rounded-corner edge contrasting with the sidebar (which reads as an outline).
+private struct WindowBackground: NSViewRepresentable {
+    func makeNSView(context _: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { view.window?.backgroundColor = .sottoSurface0 }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context _: Context) {
+        DispatchQueue.main.async { nsView.window?.backgroundColor = .sottoSurface0 }
+    }
+}
+
+private extension NSColor {
+    /// The SOTTO deep-teal canvas (`#04181A`) as an AppKit color for the window background.
+    static let sottoSurface0 = NSColor(srgbRed: 4 / 255, green: 24 / 255, blue: 26 / 255, alpha: 1)
 }
 
 /// Binds `SupervisorModel` to the menu-bar `PanelView` and opens the pairing or workspace
