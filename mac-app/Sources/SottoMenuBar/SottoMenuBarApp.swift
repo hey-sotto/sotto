@@ -19,7 +19,7 @@ private let openWindowAtLaunchKey = "openWindowAtLaunch"
 /// The user preference key for whether SOTTO launches automatically at login.
 private let startAtLoginKey = "startAtLogin"
 
-/// The SOTTO macOS app: a regular Dock app with a main workspace window plus a menu-bar
+/// The Sotto macOS app: a regular Dock app with a main workspace window plus a menu-bar
 /// companion.
 ///
 /// The workspace window is where the user works (a three-column sidebar/list/detail). The
@@ -37,7 +37,7 @@ struct SottoMenuBarApp: App {
     }
 
     var body: some Scene {
-        Window("SOTTO", id: workspaceWindowID) {
+        Window("Sotto", id: workspaceWindowID) {
             WorkspaceContent(model: model, pairing: pairing)
         }
         .defaultSize(width: 1000, height: 680)
@@ -98,7 +98,7 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(spacing: 18) {
-            row("Start SOTTO when I log in", isOn: $startAtLogin)
+            row("Start Sotto when I log in", isOn: $startAtLogin)
             row("Open the main window at launch", isOn: $openWindowAtLaunch)
         }
         .padding(24)
@@ -128,7 +128,7 @@ struct SettingsView: View {
             Toggle("", isOn: isOn)
                 .labelsHidden()
                 .toggleStyle(.switch)
-                .tint(SottoColor.teal)
+                .tint(SottoColor.amber)
         }
     }
 
@@ -182,7 +182,7 @@ struct WorkspaceContent: View {
     }
 }
 
-/// Configures the workspace window from its own content: sets the deep-teal background, and
+/// Configures the workspace window from its own content: sets the near-black window background, and
 /// at first launch closes the window if the user turned "open the main window at launch"
 /// off (acting on the real window, not one guessed by title).
 private struct WindowConfigurator: NSViewRepresentable {
@@ -195,7 +195,7 @@ private struct WindowConfigurator: NSViewRepresentable {
 
 private final class WindowConfiguringView: NSView {
     /// Whether the launch preference has been applied once. The window can be reopened
-    /// later (via "Open SOTTO"); we only honor the preference at the initial launch.
+    /// later (via "Open Sotto"); we only honor the preference at the initial launch.
     private static var didApplyLaunchPreference = false
 
     override func viewDidMoveToWindow() {
@@ -220,7 +220,7 @@ private final class WindowConfiguringView: NSView {
 }
 
 private extension NSColor {
-    /// The SOTTO deep-teal canvas (`#04181A`) as an AppKit color for the window background.
+    /// The SOTTO near-black canvas (`#04181A`) as an AppKit color for the window background.
     static let sottoSurface0 = NSColor(srgbRed: 4 / 255, green: 24 / 255, blue: 26 / 255, alpha: 1)
 }
 

@@ -134,7 +134,7 @@ public enum SottoIdentity {
     /// The bundle's base name; the `.app` is `Sotto.app`.
     public static let bundleName = "Sotto"
     /// The user-facing name shown in Finder and the menu bar.
-    public static let displayName = "SOTTO"
+    public static let displayName = "Sotto"
     /// The reverse-DNS bundle identifier.
     public static let bundleIdentifier = "com.doyled-it.sotto.macapp"
     /// The executable inside `Contents/MacOS/`; matches the SwiftPM product name.

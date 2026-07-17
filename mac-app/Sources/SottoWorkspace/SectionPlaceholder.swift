@@ -49,7 +49,7 @@ public struct SectionPlaceholder: View {
             if let action {
                 Button(action.title, action: action.run)
                     .buttonStyle(.borderedProminent)
-                    .tint(SottoColor.teal)
+                    .tint(SottoColor.amber)
                     .padding(.top, 4)
             }
         }
@@ -62,7 +62,7 @@ public struct SectionPlaceholder: View {
     SectionPlaceholder(
         systemImage: "bubble.left.and.bubble.right",
         title: "Chats",
-        blurb: "Your conversations with SOTTO will live here."
+        blurb: "Your conversations with Sotto will live here."
     )
     .frame(width: 520, height: 400)
 }

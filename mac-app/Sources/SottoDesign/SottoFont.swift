@@ -32,9 +32,9 @@ public enum SottoFont {
         }
     }
 
-    /// The `SOTTO` wordmark font (Fraunces SemiBold, used all-caps with tracking).
+    /// The `SOTTO` wordmark font (Fraunces Black, the heavy display logotype).
     public static func wordmark(size: CGFloat = 15) -> Font {
-        .custom(serif, size: size).weight(.semibold)
+        .custom(serif, size: size).weight(.black)
     }
 
     /// A Fraunces heading (window titles, the aggregate status line).

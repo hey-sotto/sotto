@@ -125,10 +125,10 @@ public struct PanelView: View {
 
     private var footer: some View {
         HStack(spacing: 12) {
-            Button("Open SOTTO", action: onOpenWorkspace)
+            Button("Open Sotto", action: onOpenWorkspace)
                 .foregroundStyle(SottoColor.mint)
             Button("Pair a device", action: onPair)
-                .foregroundStyle(SottoColor.teal)
+                .foregroundStyle(SottoColor.amber)
             Spacer()
             Button("Start all", action: onStartAll)
             Button("Refresh", action: onRefresh)

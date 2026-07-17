@@ -51,13 +51,13 @@ public struct WorkspaceSidebar: View {
         } label: {
             Label(item.title, systemImage: item.systemImage)
                 .font(SottoFont.body(size: 13))
-                .foregroundStyle(isSelected ? SottoColor.teal : SottoColor.mint)
+                .foregroundStyle(isSelected ? SottoColor.amber : SottoColor.mint)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .listRowBackground(
-            isSelected ? SottoColor.teal.opacity(0.3) : Color.clear
+            isSelected ? SottoColor.amber.opacity(0.3) : Color.clear
         )
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }

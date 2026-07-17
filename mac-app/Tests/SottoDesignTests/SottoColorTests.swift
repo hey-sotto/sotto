@@ -16,10 +16,17 @@ struct SottoColorTests {
         #expect(abs(resolved.blue - 196.0 / 255.0) < 0.001)
     }
 
-    @Test("teal token is the phone's primary")
-    func tealMatchesPhone() {
-        let resolved = SottoColor.teal.resolve(in: EnvironmentValues())
-        let expected = Color(hex: 0x5FD3C4).resolve(in: EnvironmentValues())
+    @Test("amber is the brand primary and matches the phone")
+    func amberMatchesPhone() {
+        let resolved = SottoColor.amber.resolve(in: EnvironmentValues())
+        let expected = Color(hex: 0xFFB454).resolve(in: EnvironmentValues())
+        #expect(resolved == expected)
+    }
+
+    @Test("the canvas is the near-black ink")
+    func canvasIsNearBlack() {
+        let resolved = SottoColor.surface0.resolve(in: EnvironmentValues())
+        let expected = Color(hex: 0x0B0D10).resolve(in: EnvironmentValues())
         #expect(resolved == expected)
     }
 }

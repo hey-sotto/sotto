@@ -29,13 +29,15 @@ public struct HealthPresentation: Equatable, Sendable {
         case .degraded:
             accent = SottoColor.amber
             title = "Working"
-            isAnimated = false
+            // "Working" means the fleet is actively changing (starting or partially up),
+            // so the waveform moves to convey that something is happening.
+            isAnimated = true
         case .failed:
             accent = SottoColor.peach
             title = "Trouble"
             isAnimated = false
         case .idle:
-            accent = SottoColor.slateDim
+            accent = SottoColor.slate
             title = "Idle"
             isAnimated = false
         }
@@ -64,7 +66,7 @@ public struct MeterAppearance: Equatable, Sendable {
             color = SottoColor.amber
             isAnimated = true
         case .stopped:
-            color = SottoColor.slateDim
+            color = SottoColor.slate
             isAnimated = false
         case .failed:
             color = SottoColor.peach

@@ -29,7 +29,7 @@
                     .font(SottoFont.heading(size: 21))
                     .foregroundStyle(SottoColor.mint)
                 PairingQRCode(ticket: ticket)
-                Text("Scan this with the SOTTO app. A six-digit code will appear.")
+                Text("Scan this with the Sotto app. A six-digit code will appear.")
                     .font(SottoFont.body(size: 13))
                     .foregroundStyle(SottoColor.slate)
                     .multilineTextAlignment(.center)
@@ -56,7 +56,7 @@
                     // unambiguous read against the phone's display.
                     .font(.system(size: 44, weight: .bold, design: .monospaced))
                     .tracking(8)
-                    .foregroundStyle(SottoColor.teal)
+                    .foregroundStyle(SottoColor.amber)
                     .accessibilityLabel(SASFormat.spelledOut(sas))
                 Text("Only confirm if the digits are identical.")
                     .font(SottoFont.body(size: 12))
@@ -120,7 +120,7 @@
         }
     }
 
-    /// Wraps a stage in the pairing window's chrome (wordmark, deep-teal canvas, dark
+    /// Wraps a stage in the pairing window's chrome (wordmark, near-black canvas, dark
     /// scheme) so each preview reads like the real window. Preview scaffolding only.
     private struct PairingPreviewWindow<Content: View>: View {
         @ViewBuilder let content: () -> Content

@@ -33,17 +33,17 @@ public struct ServiceDetail: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                LevelMeter(state: service.state, barCount: 6)
-                    .frame(width: 40, height: 26)
-                VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .bottom, spacing: 12) {
+                    LevelMeter(state: service.state, barCount: 6)
+                        .frame(width: 40, height: 26)
                     Text(service.name)
                         .font(SottoFont.heading(size: 22))
                         .foregroundStyle(SottoColor.mint)
-                    Text(service.state.label)
-                        .font(SottoFont.body(size: 13, weight: .medium))
-                        .foregroundStyle(MeterAppearance(for: service.state).color)
                 }
+                Text(service.state.label)
+                    .font(SottoFont.body(size: 13, weight: .medium))
+                    .foregroundStyle(MeterAppearance(for: service.state).color)
             }
             HStack(spacing: 8) {
                 Button("Start", systemImage: "play.fill", action: onStart)
@@ -53,7 +53,7 @@ public struct ServiceDetail: View {
                 Button("Restart", systemImage: "arrow.clockwise", action: onRestart)
             }
             .buttonStyle(.bordered)
-            .tint(SottoColor.teal)
+            .tint(SottoColor.amber)
             Text(ServiceGuide.summary(forID: service.id))
                 .font(SottoFont.body(size: 13))
                 .foregroundStyle(SottoColor.mint)

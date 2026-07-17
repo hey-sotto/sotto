@@ -21,8 +21,8 @@ public struct ServicesOverview: View {
                     .foregroundStyle(SottoColor.slate)
             }
             VStack(alignment: .leading, spacing: 12) {
-                row(symbol: "keyboard", title: "Type to SOTTO", need: "Orchestrator and Model engine.")
-                row(symbol: "waveform", title: "Talk to SOTTO", need: "Also Speech to text and Text to speech.")
+                row(symbol: "keyboard", title: "Type to Sotto", need: "Orchestrator and Model engine.")
+                row(symbol: "waveform", title: "Talk to Sotto", need: "Also Speech to text and Text to speech.")
                 row(symbol: "iphone", title: "Use your phone", need: "Also Transport.")
             }
             Text("Select a service on the left to start it or see what it does.")
@@ -39,7 +39,7 @@ public struct ServicesOverview: View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: symbol)
                 .font(.system(size: 14))
-                .foregroundStyle(SottoColor.teal)
+                .foregroundStyle(SottoColor.amber)
                 .frame(width: 20)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)

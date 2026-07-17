@@ -64,11 +64,11 @@ public struct WaveformGlyph: View {
         case .idle:
             return 0.16
         case .degraded:
-            // Still, uneven: seeded by index so it looks stalled, not dead.
-            let seeded = (sin(Double(index) * 1.7) + 1) / 2
-            return 0.3 + 0.4 * seeded
+            // Working: the same base rate as everything else, a calmer amplitude.
+            let phase = time * 3.0 + Double(index) * 0.9
+            return 0.25 + 0.5 * (sin(phase) + 1) / 2
         case .healthy:
-            let phase = time * 3.2 + Double(index) * 0.7
+            let phase = time * 3.0 + Double(index) * 0.7
             return 0.25 + 0.7 * (sin(phase) + 1) / 2
         }
     }

@@ -13,13 +13,13 @@ struct PresentationTests {
         #expect(HealthPresentation(for: .healthy).accent == SottoColor.teal)
         #expect(HealthPresentation(for: .degraded).accent == SottoColor.amber)
         #expect(HealthPresentation(for: .failed).accent == SottoColor.peach)
-        #expect(HealthPresentation(for: .idle).accent == SottoColor.slateDim)
+        #expect(HealthPresentation(for: .idle).accent == SottoColor.slate)
     }
 
-    @Test("only a healthy fleet animates the waveform")
+    @Test("healthy and working fleets animate; trouble and idle are still")
     func healthMotion() {
         #expect(HealthPresentation(for: .healthy).isAnimated == true)
-        #expect(HealthPresentation(for: .degraded).isAnimated == false)
+        #expect(HealthPresentation(for: .degraded).isAnimated == true)
         #expect(HealthPresentation(for: .failed).isAnimated == false)
         #expect(HealthPresentation(for: .idle).isAnimated == false)
     }
@@ -38,7 +38,7 @@ struct PresentationTests {
         #expect(MeterAppearance(for: .running).isAnimated == true)
         #expect(MeterAppearance(for: .starting).color == SottoColor.amber)
         #expect(MeterAppearance(for: .starting).isAnimated == true)
-        #expect(MeterAppearance(for: .stopped).color == SottoColor.slateDim)
+        #expect(MeterAppearance(for: .stopped).color == SottoColor.slate)
         #expect(MeterAppearance(for: .stopped).isAnimated == false)
         #expect(MeterAppearance(for: .failed).color == SottoColor.peach)
         #expect(MeterAppearance(for: .failed).isAnimated == false)

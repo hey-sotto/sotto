@@ -92,7 +92,7 @@ public struct ChannelStrip: View {
         }
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
-        .foregroundStyle(SottoColor.teal)
+        .foregroundStyle(SottoColor.amber)
         .font(.system(size: 11))
         .opacity(controlsVisible ? 1 : 0)
         .animation(.easeInOut(duration: 0.12), value: controlsVisible)

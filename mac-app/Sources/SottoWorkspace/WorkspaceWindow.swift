@@ -57,8 +57,8 @@ public struct WorkspaceWindow: View {
                 .toolbarBackground(SottoColor.surface0, for: .windowToolbar)
                 .toolbarBackground(.visible, for: .windowToolbar)
         }
-        // Force the brand teal for selection and controls, overriding the system accent.
-        .tint(SottoColor.teal)
+        // Force the brand amber for selection and controls, overriding the system accent.
+        .tint(SottoColor.amber)
         .preferredColorScheme(.dark)
         .frame(minWidth: 860, minHeight: 560)
     }
@@ -107,7 +107,7 @@ public struct WorkspaceWindow: View {
         .buttonStyle(.plain)
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isSelected ? SottoColor.teal.opacity(0.3) : Color.clear)
+                .fill(isSelected ? SottoColor.amber.opacity(0.3) : Color.clear)
         )
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
@@ -131,7 +131,7 @@ public struct WorkspaceWindow: View {
             SectionPlaceholder(
                 systemImage: item.systemImage,
                 title: item.title,
-                blurb: "Your conversations with SOTTO will live here."
+                blurb: "Your conversations with Sotto will live here."
             )
         case .projects:
             SectionPlaceholder(
@@ -143,7 +143,7 @@ public struct WorkspaceWindow: View {
             SectionPlaceholder(
                 systemImage: item.systemImage,
                 title: item.title,
-                blurb: "What SOTTO remembers across conversations."
+                blurb: "What Sotto remembers across conversations."
             )
         case .devices:
             SectionPlaceholder(

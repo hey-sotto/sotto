@@ -61,8 +61,9 @@ public struct LevelMeter: View {
             // All bars rise and fall together: a synchronized "coming up" pulse.
             time * 3.0
         default:
-            // Running: each bar offset so the equalizer ripples.
-            time * 4.0 + Double(index) * 1.1
+            // Running: each bar offset so the equalizer ripples. The base rate matches the
+            // WaveformGlyph so every waveform in the app animates at one consistent speed.
+            time * 3.0 + Double(index) * 1.1
         }
         let normalized = (sin(phase) + 1) / 2 // 0...1
         return max(2, maxHeight * (0.25 + 0.75 * normalized))
