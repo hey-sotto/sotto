@@ -149,8 +149,12 @@ uv run pytest -m gpu          # needs a real Ollama with the fast tier pulled
 # mac-app (Swift):       cd mac-app && swiftformat --lint . && swiftlint && swift test
 ```
 
-The cloud `ci.yml` Python gate is the required check. `ci-gpu.yml` is a supplementary,
-hardware-backed signal that runs on the self-hosted mini when it is online.
+On `main`, the required checks are the `ci.yml` **`CI gate`** job and **`CLAUDE.md updated`**.
+`CI gate` is an aggregate: it depends on every component gate (the always-run Python gate plus
+the path-filtered Rust, Android, Swift, relay, integration, and docs gates) and passes only if
+each one either succeeded or was skipped as not-applicable, so a single required status enforces
+exactly the gates a change actually triggered. Auto-merge on a `main` PR waits on it. `ci-gpu.yml`
+is a supplementary, hardware-backed signal that runs on the self-hosted mini when it is online.
 
 ## Conventions
 
