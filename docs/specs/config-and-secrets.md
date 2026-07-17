@@ -143,6 +143,7 @@ Every variable, its owner, its consumers, and its contract. "Owner" is the proce
 | `SOTTO_MODEL_QUALITY_MLX` | benchmark | `scripts/benchmark_tiers.py` | Optional MLX build of the quality tier, same role as `SOTTO_MODEL_FAST_MLX`. Empty unless set. |
 | `SOTTO_EMBED_MODEL` | orchestrator | orchestrator | Embedding model tag used to vectorize files and memories for RAG. UNVERIFIED tag (out of #91 scope; the design recommends EmbeddingGemma 300M, see memory.md). |
 | `SOTTO_MODEL_EDGE` | app | app | The on-device fallback model (Gemma 4 E4B) that runs on the phone with zero network. Lives in the app, not the server. Listed in `.env.example` as a commented cross-reference only. VERIFIED pullable (#91): `gemma4:e4b`. |
+| `SOTTO_MODEL_PREFS_FILE` | orchestrator | orchestrator | Path to the JSON file persisting the single active-model pick (#226), so the choice survives a restart. Defaults to `./data/model_prefs.json`, alongside the SQLite database. Not a secret; a missing file means no model is pinned (tier routing is on). |
 
 The orchestrator must treat an unset or unpullable tag as a startup error with a clear message ("model tag X is not available; pull it or set SOTTO_MODEL_FAST"), never a silent fallback to a different model. Backend (llama.cpp/GGUF vs MLX) is not a tier property: Ollama picks it from the tag's format, so which backend each tier ships is a measured choice (see `docs/benchmarks/model-tiers.md`), expressed by which tag the `SOTTO_MODEL_*` variable points at.
 

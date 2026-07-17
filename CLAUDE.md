@@ -60,7 +60,14 @@ the **phone edge** and in **packaging**:
   (a call cleanly resolves `unavailable`).
 - Chat: the app never sends or keeps a `chat_id` and still wires `StubProjectsClient`, so
   recents/history are empty and every turn spawns an orphan chat server-side (#227, #248).
-- Model management: no pick/pin UI, no `/v1/models`, no download flow (#226).
+- Model management: the orchestrator side is wired (#226). `ModelRouter.set_active` overrides
+  every tier with a single pinned model (routing still runs so the echoed alias stays honest),
+  the `OllamaModelClient` gained native `/api/*` methods (`list_models`, `loaded_models`,
+  `pin` via `keep_alive: -1`, streaming `pull`), and `models_rest.py` exposes `GET /v1/models`
+  (the Sotto `{models, active, loaded}` shape), `POST /v1/models/active` (pin-then-persist), and
+  `POST /v1/models/pull` (ndjson progress). The active model persists in a small JSON prefs file
+  (`SOTTO_MODEL_PREFS_FILE`) read per turn and re-pinned on startup. Still open: the app side
+  (Kotlin model chip + picker + download UI with a completion notification).
 - Voice: on-device STT/TTS on the phone is the canonical architecture (sherpa-onnx); the
   Mac fused `/v1/voice/turn` path is an optional, unused server fallback (spec ratified in
   #242). The on-device loop still waits for the full reply before speaking, so the

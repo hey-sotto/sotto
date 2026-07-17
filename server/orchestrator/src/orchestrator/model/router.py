@@ -132,20 +132,50 @@ class ModelRouter:
         self._token_budget = token_budget
         self._hard_task_min_chars = hard_task_min_chars
         self._hard_task_keywords = tuple(kw.lower() for kw in hard_task_keywords)
+        # The single active-model override (issue #226). When set, every tier
+        # resolves to this backend tag, so a user-pinned model wins over the
+        # per-tier routing. None restores the normal per-tier resolution.
+        self._active: str | None = None
+
+    @property
+    def active(self) -> str | None:
+        """The active-model backend tag override, or None when tier routing is on."""
+        return self._active
+
+    def set_active(self, model: str | None) -> None:
+        """Override every tier's tag with a single active model, or clear it.
+
+        Picking a single active model (issue #226) makes every turn resolve to it,
+        bypassing the fast/quality auto-routing; ``choose`` still runs so the echoed
+        alias stays honest, but the served tag is the active model. Passing None
+        restores the normal per-tier resolution.
+
+        Arguments:
+            model: The backend tag to serve for every tier, or None to restore
+                per-tier routing.
+        """
+        self._active = model or None
 
     def resolve(self, tier: ModelTier) -> str:
         """Return the backend tag for a tier.
+
+        When an active model is set (:meth:`set_active`), it wins for every tier so
+        a single pinned model serves all turns; otherwise the per-tier configured
+        tag is returned.
 
         Arguments:
             tier: The tier to resolve. The orchestrator only ever resolves served
                 tiers, since ``choose`` never returns ``edge``.
 
         Returns:
-            The configured backend tag.
+            The active model tag when one is set, else the configured backend tag.
 
         Raises:
-            MissingModelTagError: If the tier has no configured tag.
+            MissingModelTagError: If no active model is set and the tier has no
+                configured tag.
         """
+        if self._active is not None:
+            return self._active
         tag = self._tags.get(tier)
         if not tag:
             variable = _TIER_ENV_VARS.get(tier, "the model tag")

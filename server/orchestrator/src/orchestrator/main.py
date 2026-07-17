@@ -60,6 +60,7 @@ from orchestrator.config import (
     load_embedding_config,
     load_memory_retrieval_config,
     load_model_config,
+    load_model_prefs_path,
     load_router_config,
     load_server_config,
     load_tools_config,
@@ -77,9 +78,11 @@ from orchestrator.memory_capture import (
 from orchestrator.memory_policy import MemoryOverrides, resolve_memory_retrieval_config
 from orchestrator.memory_rest import router as memory_router
 from orchestrator.memory_retrieval import MemoryRetriever
-from orchestrator.model.backends.ollama import OllamaModelClient
+from orchestrator.model.backends.ollama import ModelBackendError, OllamaModelClient
 from orchestrator.model.router import ModelRouter, UnknownModelAliasError
 from orchestrator.model.types import ModelClient, ModelMessage, TurnContext
+from orchestrator.model_prefs import ModelPrefs
+from orchestrator.models_rest import router as models_router
 from orchestrator.rest import router as rest_router
 from orchestrator.schemas import (
     ChatCompletionChoice,
@@ -140,6 +143,29 @@ async def _retention_sweep_loop(interval_seconds: float) -> None:
             logger.warning("memory retention sweep failed, will retry next cycle", exc_info=True)
 
 
+async def _pin_active_model_on_startup() -> None:
+    """Re-pin the persisted active model resident on startup (issue #226).
+
+    Picking a single active model pins it loaded to kill cold-load latency; that
+    residency does not survive an orchestrator restart, so the persisted choice is
+    re-pinned here. Best-effort: with no active model this is a no-op (so a
+    GPU-free test run touches no backend), and a failure to reach the backend is
+    logged and swallowed rather than blocking startup. The routing override itself
+    is applied per turn in ``request_router``, so persistence holds even if the
+    warm-up pin fails.
+    """
+    active = model_prefs.get_active()
+    if active is None:
+        return
+    pin = getattr(_model_client, "pin", None)
+    if pin is None:
+        return
+    try:
+        await pin(active)
+    except ModelBackendError:
+        logger.warning("could not re-pin active model '%s' on startup", active, exc_info=True)
+
+
 @contextlib.asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Start and stop the background memory retention sweeper (memory.md section 3).
@@ -152,6 +178,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     Arguments:
         _app: The FastAPI application (unused; the sweeper reads the module store).
     """
+    await _pin_active_model_on_startup()
     interval = _RETENTION_CONFIG.sweep_interval_hours * _SECONDS_PER_HOUR
     sweeper = asyncio.create_task(_retention_sweep_loop(interval))
     try:
@@ -248,6 +275,11 @@ app.include_router(audio_router)
 # audio downlink GET) live behind their own module to keep the HTTP layer thin.
 app.include_router(voice_router)
 
+# The model-management surface (issue #226): pick and pin a single active model
+# over the tier routing, list installed/loaded models, and download new ones. It
+# resolves the process model client and prefs lazily, so a test swap is honored.
+app.include_router(models_router)
+
 # The process-wide store, selected from DATABASE_URL: a migrated SQLite file by
 # default (native posture), Postgres in the container variant, or the in-memory
 # store for throwaway runs (DATABASE_URL=memory). build_store applies the Alembic
@@ -258,6 +290,12 @@ store = build_store()
 # override get_model_client with a deterministic in-process fake.
 model_config = load_model_config()
 _model_client: ModelClient = OllamaModelClient(model_config.base_url, api_key=model_config.api_key)
+
+# The persisted single active-model preference (issue #226). Picking a model pins
+# it resident and overrides the fast/quality routing; the choice is written here so
+# it survives a restart. request_router() reads it each turn, so the transient
+# per-request router honors the pinned model; the lifespan re-pins it on startup.
+model_prefs = ModelPrefs(load_model_prefs_path())
 
 
 def _build_memory_stack() -> tuple[MemoryStore, MemoryRetriever | None]:
@@ -557,12 +595,17 @@ def request_router() -> ModelRouter:
                 tier.upper(),
             )
             tags[tier] = model_config.model
-    return ModelRouter(
+    router = ModelRouter(
         tags,
         token_budget=config.token_budget,
         hard_task_min_chars=config.hard_task_min_chars,
         hard_task_keywords=config.hard_task_keywords,
     )
+    # Apply the persisted single active-model override (issue #226): when a model
+    # is pinned, every tier resolves to it, so the transient per-request router
+    # honors the user's pick. choose() still runs, so the echoed alias stays honest.
+    router.set_active(model_prefs.get_active())
+    return router
 
 
 def get_model_client() -> ModelClient:

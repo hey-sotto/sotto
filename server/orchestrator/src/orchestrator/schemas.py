@@ -410,6 +410,84 @@ class MemoryList(BaseModel):
     data: list[MemoryOut]
 
 
+class ModelInfo(BaseModel):
+    """One installed model on the mini (issue #226, ``GET /v1/models``).
+
+    Arguments:
+        name: The backend tag, for example ``gemma4:26b``.
+        size: On-disk size in bytes, or null when the backend omits it.
+        modified_at: Last-modified timestamp string from the backend, or null.
+    """
+
+    name: str
+    size: int | None = None
+    modified_at: str | None = None
+
+
+class LoadedModel(BaseModel):
+    """One resident model on the mini (issue #226, the ``loaded`` list).
+
+    Arguments:
+        name: The backend tag currently loaded in memory.
+        size_vram: Bytes resident, or null when the backend omits it.
+        expires_at: When the model unloads (Ollama's ``UNTIL``); a pinned model
+            reports a far-future value, or null when the backend omits it.
+    """
+
+    name: str
+    size_vram: int | None = None
+    expires_at: str | None = None
+
+
+class ModelsList(BaseModel):
+    """Response body for ``GET /v1/models`` (issue #226).
+
+    The Sotto model-management shape, distinct from OpenAI's ``{"object": "list",
+    "data": [...]}``: it carries which models are installed, which single model is
+    active (pinned over tier routing), and which are resident.
+
+    Arguments:
+        models: Every installed model.
+        active: The pinned active-model tag, or null when tier routing is on.
+        loaded: The currently resident models.
+    """
+
+    models: list[ModelInfo]
+    active: str | None
+    loaded: list[LoadedModel]
+
+
+class ActiveModelRequest(BaseModel):
+    """Request body for ``POST /v1/models/active`` (issue #226).
+
+    Arguments:
+        model: The backend tag to pin as the single active model, or null to
+            restore the fast/quality tier routing.
+    """
+
+    model: str | None = None
+
+
+class ActiveModelResponse(BaseModel):
+    """Response body for ``POST /v1/models/active`` (issue #226).
+
+    Arguments:
+        active: The active-model tag now in effect, or null when routing is on.
+    """
+
+    active: str | None
+
+
+class ModelPullRequest(BaseModel):
+    """Request body for ``POST /v1/models/pull`` (issue #226).
+
+    Arguments:
+        model: The backend tag to download.
+    """
+
+    model: str = Field(min_length=1)
+
+
 class Page[ItemT](BaseModel):
     """A page of list results with an opaque cursor (data-and-rest.md 3.4).
 
