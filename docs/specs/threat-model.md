@@ -1,7 +1,7 @@
-# SOTTO Threat Model and Default-Deny Posture
+# Sotto Threat Model and Default-Deny Posture
 
 > Status: living contract. This document is the authoritative statement of what
-> SOTTO defends, from whom, and how the default-deny posture is enforced. It
+> Sotto defends, from whom, and how the default-deny posture is enforced. It
 > consolidates the security intent in `docs/index.html` section 16 (Security and
 > privacy posture) into an implementable model. It will change as the system
 > evolves. When code and this document disagree, fix one of them in the same pull
@@ -11,7 +11,7 @@
 
 ## 0. Scope and audience
 
-This document is for anyone deploying, extending, or reviewing SOTTO who needs to
+This document is for anyone deploying, extending, or reviewing Sotto who needs to
 reason about its security properties. It answers four questions:
 
 1. What are we protecting (section 1, assets)?
@@ -23,7 +23,7 @@ It is deliberately a threat model, not a control implementation guide. Each
 control names the contract that enforces it (section 8) so a reader can trace a
 claim to enforceable code.
 
-The one architectural fact that shapes everything: SOTTO is two trusted devices
+The one architectural fact that shapes everything: Sotto is two trusted devices
 and one encrypted link. A GrapheneOS phone is the microphone and the hands, a Mac
 mini at home is the brain, and an iroh peer-to-peer link is the only network hop
 between them. No third-party AI provider ever sees the audio, the text, or the
@@ -48,7 +48,7 @@ What an attacker would want, ranked by sensitivity.
 ## 2. Trust boundaries
 
 A trust boundary is a point where data or control crosses between parties with
-different privilege. SOTTO has few of them by design, and that is the point.
+different privilege. Sotto has few of them by design, and that is the point.
 
 - **The two endpoints are trusted; everything between them is not.** The phone
   and the Mac authenticate each other by public key and are the only privileged
@@ -97,10 +97,10 @@ in section 4.
   disabled or ungranted (defense in depth, see `docs/specs/tools.md`).
 - **A thief with the physical phone** faces GrapheneOS at-rest encryption, the
   lock screen, and tight Storage and Contact Scopes that limit what any app,
-  including SOTTO, can reach. High-risk tools still require per-use confirmation.
-- **Another app on the phone** cannot read SOTTO's audio (it is never written to
+  including Sotto, can reach. High-risk tools still require per-use confirmation.
+- **Another app on the phone** cannot read Sotto's audio (it is never written to
   storage) and is confined by GrapheneOS scopes and the sandbox.
-- **An attacker on the public internet** finds no SOTTO endpoint to attack,
+- **An attacker on the public internet** finds no Sotto endpoint to attack,
   because by default the Mac binds its services to loopback and exposes no public
   endpoint. There is no hosted control plane to compromise.
 
@@ -128,7 +128,7 @@ The Mac's services bind to loopback. The only remote path in is the iroh link
 through the sidecar. The relay posture is the default and exposes nothing
 publicly. A directly-reachable posture (one allowlist-gated iroh UDP port, with a
 firewall default-deny that allows only that one rate-limited port) is an explicit
-opt-in, not the default. SOTTO never adds an internet-facing endpoint or a hosted
+opt-in, not the default. Sotto never adds an internet-facing endpoint or a hosted
 control plane. See `docs/specs/transport.md`.
 
 ### Authentication: allowlist, not reachability
@@ -191,22 +191,22 @@ system-VPN dependency to attack.
 
 ## 6. Non-goals and out of scope
 
-SOTTO does not attempt to defend against these, and says so plainly so no one
+Sotto does not attempt to defend against these, and says so plainly so no one
 assumes a guarantee that is not there.
 
 - **Anonymizing general internet traffic.** The link is app-level and direct.
   Hiding a user's other traffic is a separate, optional concern (a commercial VPN
-  the user may run and split-tunnel-exclude), not part of SOTTO.
+  the user may run and split-tunnel-exclude), not part of Sotto.
 - **A fully compromised endpoint OS.** If an attacker already has code execution
   as the user on the phone or root on the Mac, they are inside the trust boundary.
-  SOTTO relies on GrapheneOS and macOS to keep the endpoints intact.
+  Sotto relies on GrapheneOS and macOS to keep the endpoints intact.
 - **Supply-chain compromise of the model weights or dependencies.** Pinned
   versions and reproducible deploys reduce this, but a backdoored dependency is
   outside this model.
 - **A malicious operator.** The person who holds both devices' keys is trusted by
-  definition; SOTTO protects the user, it does not defend against the user.
+  definition; Sotto protects the user, it does not defend against the user.
 - **Traffic-analysis resistance.** A network observer or relay learns timing and
-  volume metadata. SOTTO hides content, not the fact that a conversation occurred.
+  volume metadata. Sotto hides content, not the fact that a conversation occurred.
 
 ## 7. Residual risks
 

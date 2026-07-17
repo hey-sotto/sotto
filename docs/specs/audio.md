@@ -1,8 +1,8 @@
-# SOTTO Audio Streaming Contract
+# Sotto Audio Streaming Contract
 
-> Status: Living contract. This document is the single source of truth for the voice loop wire format between the SOTTO phone app, the Mac orchestrator, and the iroh sidecar. It changes by PR into the current phase integration branch. Treat every MUST / MUST NOT here as binding on any peer that uses the server-side audio path. When in doubt, the side that diverges from this file is wrong.
+> Status: Living contract. This document is the single source of truth for the voice loop wire format between the Sotto phone app, the Mac orchestrator, and the iroh sidecar. It changes by PR into the current phase integration branch. Treat every MUST / MUST NOT here as binding on any peer that uses the server-side audio path. When in doubt, the side that diverges from this file is wrong.
 
-> Canonical architecture: SOTTO's shipped voice path is **on-device**. The phone runs streaming STT and TTS locally (sherpa-onnx) and exchanges only text with the Mac over the ordinary chat endpoint. That path is canonical because it is materially faster (no audio round-trips to and from the Mac) and works fully offline. This document specifies the **optional server-side audio path**: the Opus uplink, Mac STT, the streaming Kokoro downlink, and the fused `/v1/voice/turn`. That path remains implemented and test-covered on the orchestrator as a fallback for a future non-phone client or a phone that cannot run its on-device models, but no client drives it today, and the phone is NOT required to implement it. Every "both sides MUST" below binds a peer that opts into the server audio path; the on-device phone is exempt.
+> Canonical architecture: Sotto's shipped voice path is **on-device**. The phone runs streaming STT and TTS locally (sherpa-onnx) and exchanges only text with the Mac over the ordinary chat endpoint. That path is canonical because it is materially faster (no audio round-trips to and from the Mac) and works fully offline. This document specifies the **optional server-side audio path**: the Opus uplink, Mac STT, the streaming Kokoro downlink, and the fused `/v1/voice/turn`. That path remains implemented and test-covered on the orchestrator as a fallback for a future non-phone client or a phone that cannot run its on-device models, but no client drives it today, and the phone is NOT required to implement it. Every "both sides MUST" below binds a peer that opts into the server audio path; the on-device phone is exempt.
 
 Contract version: `1`. Every request and response in this spec carries the header `X-Sotto-Contract: 1`. A peer that receives a contract version it does not implement MUST fail closed with `426 Upgrade Required` and MUST NOT guess.
 
@@ -35,7 +35,7 @@ These are decided elsewhere and are not reopened here. They shape the contract, 
 
 ## 2. Transport placement: where audio rides
 
-Decision: audio rides ordinary HTTP request and response bodies on the OpenAI-compatible `/v1/audio/*` surface, carried over the iroh tunnel by the sidecar. SOTTO does NOT define a bespoke binary audio framing protocol on raw iroh streams, and it does NOT base64-embed audio inside JSON.
+Decision: audio rides ordinary HTTP request and response bodies on the OpenAI-compatible `/v1/audio/*` surface, carried over the iroh tunnel by the sidecar. Sotto does NOT define a bespoke binary audio framing protocol on raw iroh streams, and it does NOT base64-embed audio inside JSON.
 
 Why HTTP over the tunnel rather than a custom stream:
 
@@ -51,7 +51,7 @@ What rides where, concretely:
 | Transcript and reasoning events | Mac to phone | `POST /v1/voice/turn` response, or `POST /v1/chat/completions` | `text/event-stream` (SSE) | yes |
 | TTS audio | Mac to phone | `GET /v1/voice/turn/{turn_id}/audio` and `POST /v1/audio/speech` | `audio/ogg; codecs=opus`, chunked response body | yes, sentence by sentence |
 
-The server-side voice loop uses `/v1/voice/turn` (section 7), which fuses STT, reasoning, and TTS server-side so the sentence-by-sentence TTS trick works without the phone round-tripping each sentence. Per the canonical-architecture note above, this is the optional path: SOTTO's phone runs STT and TTS on-device and does not drive it today. The three `/v1/*` primitives (sections 5, 6, and the existing chat endpoint) are the composable building blocks used by the text chatbot, by tests, and by any peer that opts into server-side audio. The orchestrator MUST implement these; a client is not required to. JSON control and binary audio always travel on separate concurrent HTTP requests, never interleaved in one body.
+The server-side voice loop uses `/v1/voice/turn` (section 7), which fuses STT, reasoning, and TTS server-side so the sentence-by-sentence TTS trick works without the phone round-tripping each sentence. Per the canonical-architecture note above, this is the optional path: Sotto's phone runs STT and TTS on-device and does not drive it today. The three `/v1/*` primitives (sections 5, 6, and the existing chat endpoint) are the composable building blocks used by the text chatbot, by tests, and by any peer that opts into server-side audio. The orchestrator MUST implement these; a client is not required to. JSON control and binary audio always travel on separate concurrent HTTP requests, never interleaved in one body.
 
 ### 2.1 The sidecar local socket
 
@@ -59,7 +59,7 @@ The sidecar listens on `127.0.0.1:8787` (HTTP/1.1, keep-alive) on every host. Th
 
 - Phone and mac-app sidecars are configured with the Mac's iroh `EndpointId` (public key) as the dial target plus an optional relay URL. The sidecar opens the QUIC connection on first request and reuses it.
 - The Mac sidecar holds the peer allowlist (a set of `EndpointId`s). It rejects QUIC connections from any key not on the list before a single HTTP byte is read, and forwards accepted connections to the orchestrator at `127.0.0.1:8000`.
-- ALPN for the SOTTO HTTP tunnel is the literal string `sotto/http/1`. Both sidecars MUST negotiate this ALPN. A future raw-audio fast path, if ever added, would take a different ALPN and a new spec section; it does not exist today.
+- ALPN for the Sotto HTTP tunnel is the literal string `sotto/http/1`. Both sidecars MUST negotiate this ALPN. A future raw-audio fast path, if ever added, would take a different ALPN and a new spec section; it does not exist today.
 - The sidecar adds two headers to every forwarded request so the orchestrator knows who is calling without parsing TLS: `X-Sotto-Peer: <z-base-32 EndpointId>` and `X-Sotto-Transport: iroh-direct | iroh-relay`. The orchestrator MUST treat `X-Sotto-Peer` as authoritative identity and MUST reject any inbound request on `127.0.0.1:8000` that lacks it (defense in depth: only the sidecar should reach the orchestrator).
 
 The contract above the socket is plain HTTP. A developer can therefore run the orchestrator and a client against `127.0.0.1:8000` directly, with no sidecar, for local testing, by injecting a fake `X-Sotto-Peer`.
@@ -86,7 +86,7 @@ Recommendation: Opus, in an Ogg container, mono, 16 kHz, 20 ms frames, VBR with 
 Why Opus over the alternatives:
 
 - Versus raw PCM. 16 kHz mono PCM16 is 256 kbps. Opus at 24 kbps is roughly a tenth of that. Over the iroh relay fallback (a remote path), that difference is the gap between a snappy turn and a stuttering one. PCM also has no built-in framing or packet-loss concealment.
-- Versus AAC. AAC carries higher algorithmic delay and patent-licensing baggage. SOTTO is open source and self-hosted; a royalty-free IETF standard is the right default. Opus also concealment-handles loss better at low bitrate.
+- Versus AAC. AAC carries higher algorithmic delay and patent-licensing baggage. Sotto is open source and self-hosted; a royalty-free IETF standard is the right default. Opus also concealment-handles loss better at low bitrate.
 - Versus Speex or MP3. Opus supersedes Speex and beats MP3 at every speech bitrate. There is no reason to pick either in 2026.
 - Practical fit. Android exposes a hardware or platform Opus encoder via `MediaCodec`, and the Mac decodes with libopus or ffmpeg. Both sides already have first-class Opus.
 
@@ -187,7 +187,7 @@ Rules:
 
 - `text` is the only field a minimal client must read. `segments` carries per-segment timing; `words` is omitted unless the request asked for word granularity (Parakeet batch mode does not emit word timestamps by default, so the field is absent rather than empty).
 - `model` echoes the resolved model name (important because the requested tag is placeholder-safe and may differ).
-- `x_sotto` is a SOTTO-namespaced diagnostics object: `rtf` is the real-time factor, `decode_ms` is wall-clock decode time. Clients MUST ignore unknown keys under `x_sotto` and MUST NOT depend on it for correctness.
+- `x_sotto` is a Sotto-namespaced diagnostics object: `rtf` is the real-time factor, `decode_ms` is wall-clock decode time. Clients MUST ignore unknown keys under `x_sotto` and MUST NOT depend on it for correctness.
 - `with response_format=text`, the body is `text/plain` with just the transcript and no JSON.
 
 Errors: `415` wrong uplink content type, `422` undecodable or too-short audio, `503` model not loaded (with `Retry-After`).

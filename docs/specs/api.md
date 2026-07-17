@@ -1,12 +1,12 @@
-# SOTTO Contract Spec: OpenAI-compatible HTTP API
+# Sotto Contract Spec: OpenAI-compatible HTTP API
 
 > Status: living contract. This document is the single source of truth for the wire shape of `POST /v1/chat/completions`. It will change as the orchestrator grows. When this file and `docs/index.html` disagree on intent, the design page wins and this file must be corrected. When this file and the code under `server/orchestrator/` disagree on the wire shape, this file wins and the code must be corrected.
 
 ## 1. Purpose and audience
 
-This spec defines the HTTP contract that every SOTTO client (the Kotlin phone app, the Swift mac-app, scripts, and stock OpenAI SDK clients) uses to talk to the Python orchestrator. It is written to be concrete enough that two independent agents, one implementing the server and one implementing a client, produce byte-compatible code without further coordination.
+This spec defines the HTTP contract that every Sotto client (the Kotlin phone app, the Swift mac-app, scripts, and stock OpenAI SDK clients) uses to talk to the Python orchestrator. It is written to be concrete enough that two independent agents, one implementing the server and one implementing a client, produce byte-compatible code without further coordination.
 
-The contract is deliberately a strict subset of the OpenAI Chat Completions API plus a small, optional, backward-compatible set of SOTTO extensions. A client built against the stock OpenAI SDK, pointed at a SOTTO base URL, MUST work for both non-streamed and streamed chat completions without modification. SOTTO-specific behavior (project and chat routing, model-tier selection) MUST be reachable through mechanisms the stock SDK already exposes (`extra_headers`, `extra_body`, and the `model` field).
+The contract is deliberately a strict subset of the OpenAI Chat Completions API plus a small, optional, backward-compatible set of Sotto extensions. A client built against the stock OpenAI SDK, pointed at a Sotto base URL, MUST work for both non-streamed and streamed chat completions without modification. Sotto-specific behavior (project and chat routing, model-tier selection) MUST be reachable through mechanisms the stock SDK already exposes (`extra_headers`, `extra_body`, and the `model` field).
 
 This document covers only the HTTP surface. The iroh transport, the sidecar daemon, the `ChatStore` persistence contract, and the agent loop are referenced where they touch the wire but are specified in their own documents.
 
@@ -33,7 +33,7 @@ The relevant facts for an HTTP implementer:
 - On the Mac, the orchestrator listens on loopback only (`127.0.0.1:8000` today). The sidecar accepts iroh connections, terminates QUIC, and proxies the bytes to and from that loopback HTTP listener.
 - On the client, the sidecar exposes a loopback HTTP listener that forwards to the Mac's orchestrator over the iroh link. A stock OpenAI SDK therefore uses a base URL like `http://127.0.0.1:<local-sidecar-port>/v1`.
 - The iroh connection is dialed by the Mac's public key, with a self-hostable relay used only as fallback for hole-punching. No bearer token is required or checked.
-- The sidecar pair negotiates a fixed ALPN, `sotto/http/1`, so SOTTO traffic is distinguishable from other iroh protocols on the same node.
+- The sidecar pair negotiates a fixed ALPN, `sotto/http/1`, so Sotto traffic is distinguishable from other iroh protocols on the same node.
 
 ### 3.1 Authentication is the peer identity
 
@@ -68,8 +68,8 @@ All request and response bodies are UTF-8 JSON unless the response is an SSE str
 | `top_p` | number | no | backend default | `0.0`–`1.0`. Forwarded to the backend. |
 | `max_tokens` | integer | no | backend default | Upper bound on generated tokens. |
 | `stop` | string or array of strings | no | null | Up to 4 stop sequences. |
-| `project_id` | string | no | null | SOTTO extension. See section 7. |
-| `chat_id` | string | no | null | SOTTO extension. See section 7. |
+| `project_id` | string | no | null | Sotto extension. See section 7. |
+| `chat_id` | string | no | null | Sotto extension. See section 7. |
 
 The server MUST accept and silently ignore unknown body fields it does not implement (for example `presence_penalty`, `frequency_penalty`, `seed`, `tools`, `n`, `user`). This keeps stock SDK clients working as the backend grows. The server MUST NOT reject a request solely because it carries an unrecognized OpenAI field. `n > 1` is not supported; if sent, the server treats it as `1` and returns a single choice.
 
@@ -85,7 +85,7 @@ The server MUST accept and silently ignore unknown body fields it does not imple
 
 The model tier is requested through the standard OpenAI `model` field. This is the canonical mechanism because it is the one stock SDK clients already use and it round-trips into the response `model` field for free.
 
-SOTTO exposes stable tier aliases that decouple clients from backend tags. Clients SHOULD use aliases; backend tags MAY be sent but are not guaranteed stable.
+Sotto exposes stable tier aliases that decouple clients from backend tags. Clients SHOULD use aliases; backend tags MAY be sent but are not guaranteed stable.
 
 | Alias | Tier | Backing model (design intent) | Role |
 | --- | --- | --- | --- |
@@ -105,7 +105,7 @@ Resolution rules:
 
 ## 7. Carrying `project_id` and `chat_id`
 
-A SOTTO conversation is persisted in the `ChatStore` under a project and a chat. The request must convey which project and chat it belongs to, without breaking stock OpenAI SDK clients that know nothing about these concepts.
+A Sotto conversation is persisted in the `ChatStore` under a project and a chat. The request must convey which project and chat it belongs to, without breaking stock OpenAI SDK clients that know nothing about these concepts.
 
 Two channels are supported. HTTP headers are canonical.
 
@@ -143,7 +143,7 @@ client.chat.completions.create(
 1. If a header is present, it takes precedence over the corresponding body field.
 2. If both a header and a body field are present and they disagree, the server MUST reject with `400 invalid_request_error`, `code` `id_conflict`, naming the field. Silent precedence on a mismatch hides client bugs.
 3. If neither is present:
-   - `project_id` defaults to the server's configured default project (so a stock client with no SOTTO awareness still works).
+   - `project_id` defaults to the server's configured default project (so a stock client with no Sotto awareness still works).
    - `chat_id` absent means "start a new chat." The server creates a chat via `ChatStore.create_chat(project_id)` and MUST return the new id to the client.
 4. A `project_id` that does not exist MUST return `404 not_found`, `code` `project_not_found`. A `chat_id` that does not exist under the resolved project MUST return `404 not_found`, `code` `chat_not_found`.
 
@@ -173,8 +173,8 @@ The single field `stream` selects the response form. Everything else about the r
 | `choices` | array | Exactly one element. See below. |
 | `usage` | object | Always present. `{prompt_tokens, completion_tokens, total_tokens}`. |
 | `system_fingerprint` | string or null | Optional. MAY carry the raw backend tag. |
-| `project_id` | string | SOTTO extension. Resolved project id. |
-| `chat_id` | string | SOTTO extension. Resolved chat id. |
+| `project_id` | string | Sotto extension. Resolved project id. |
+| `chat_id` | string | Sotto extension. Resolved chat id. |
 
 Each choice:
 
@@ -186,7 +186,7 @@ Each choice:
 }
 ```
 
-`finish_reason` values: `stop` (natural end or stop sequence hit), `length` (hit `max_tokens` or context limit), `tool_calls` (model requested a tool; tool payload shape is out of scope here and will be specified with the tool contract). `content_filter` is not used by SOTTO.
+`finish_reason` values: `stop` (natural end or stop sequence hit), `length` (hit `max_tokens` or context limit), `tool_calls` (model requested a tool; tool payload shape is out of scope here and will be specified with the tool contract). `content_filter` is not used by Sotto.
 
 ### 8.2 Streamed response (`stream: true`): exact SSE shape
 
@@ -244,7 +244,7 @@ Matching OpenAI semantics exactly:
 - If the request omits `stream_options` or sets `stream_options.include_usage` to `false`, the stream MUST NOT include a usage-only chunk, and `usage` on every content chunk is `null` or absent.
 - If `stream_options.include_usage` is `true`, the server MUST, after the terminal chunk and before `[DONE]`, emit exactly one additional chunk with `"choices": []` and a fully populated `usage` object. All earlier chunks still carry `usage: null`.
 
-Clients that want token counts from a stream MUST set `{"stream_options": {"include_usage": true}}`. The SOTTO phone client SHOULD set it.
+Clients that want token counts from a stream MUST set `{"stream_options": {"include_usage": true}}`. The Sotto phone client SHOULD set it.
 
 ### 8.6 finish_reason placement
 
@@ -319,7 +319,7 @@ X-Sotto-Chat-Id: chat_456
 {
   "model": "sotto-fast",
   "messages": [
-    {"role": "system", "content": "You are SOTTO. Reply in plain speech."},
+    {"role": "system", "content": "You are Sotto. Reply in plain speech."},
     {"role": "user", "content": "What time is sunset today?"}
   ]
 }

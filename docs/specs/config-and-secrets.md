@@ -1,10 +1,10 @@
-# SOTTO contract: configuration and secrets
+# Sotto contract: configuration and secrets
 
-> Status: living contract. This document is the single source of truth for SOTTO configuration and secret handling. It changes as the system grows. When it disagrees with `docs/index.html`, the design page is the intent and this spec is corrected to match. When code disagrees with this spec, treat it as a bug in the code or a PR against this spec, never a silent divergence.
+> Status: living contract. This document is the single source of truth for Sotto configuration and secret handling. It changes as the system grows. When it disagrees with `docs/index.html`, the design page is the intent and this spec is corrected to match. When code disagrees with this spec, treat it as a bug in the code or a PR against this spec, never a silent divergence.
 
 ## 1. Why this document exists
 
-SOTTO is built from independent pieces that must agree on a small set of names and shapes without ever reading each other's source:
+Sotto is built from independent pieces that must agree on a small set of names and shapes without ever reading each other's source:
 
 - the Python orchestrator (`server/orchestrator/`),
 - the Rust iroh sidecar daemon (one implementation, shared by all hosts),
@@ -18,7 +18,7 @@ Scope: this spec covers configuration (the knobs) and secrets (the sensitive mat
 
 ## 2. Configuration model and precedence
 
-SOTTO server-side processes are configured by environment variables. A process resolves each value in this order, first hit wins:
+Sotto server-side processes are configured by environment variables. A process resolves each value in this order, first hit wins:
 
 1. a real environment variable already set in the process (what Compose injects, what a launchd or systemd unit sets),
 2. a variable loaded from a `.env` file in the working directory, if present,
@@ -39,7 +39,7 @@ This is the exact content of the committed `server/.env.example`. Copy it to `.e
 
 ```bash
 # ---------------------------------------------------------------------------
-# SOTTO server configuration. Copy to .env and edit. NEVER commit .env.
+# Sotto server configuration. Copy to .env and edit. NEVER commit .env.
 # Every value here is a non-secret placeholder or a safe local default.
 # Secrets (the iroh identity key) live in files referenced by path, not here.
 # ---------------------------------------------------------------------------
@@ -189,7 +189,7 @@ The orchestrator must treat an unset or unpullable tag as a startup error with a
 
 The guiding rule: nothing secret is ever committed, ever printed in logs, or ever placed in `docs/` (the Pages site is world-readable even though the repo is private).
 
-What is secret in SOTTO:
+What is secret in Sotto:
 
 - The iroh identity secret key, the Ed25519 private key at `SOTTO_IROH_SECRET_KEY_FILE`. This is the only true cryptographic secret on the server. It is the device's identity; anyone holding it can impersonate the peer.
 - The Postgres password embedded in `DATABASE_URL` when the container variant is used.
@@ -208,9 +208,9 @@ Storage and handling:
 - In containers, mount the secret key from a path outside the image (a bind mount or a Docker/Compose secret), never bake it into a layer. Provide `DATABASE_URL` for the Postgres service through the environment or a Compose secret, not a committed file.
 - `.gitignore` already excludes `.env*`. Add `secrets/` and `run/` to it before either directory is first created so a stray key or socket cannot be staged. Do not `git add -f` anything under those paths.
 
-SOTTO requires no bearer token or API key for its own auth, and never validates one on its inbound surface. Because the Mac exposes no public endpoint and the only remote path is an authenticated iroh connection, app-layer auth is the peer's public key (Section 6). Do not add an inbound token scheme to the orchestrator's HTTP surface; it would add a secret to manage for no security gain.
+Sotto requires no bearer token or API key for its own auth, and never validates one on its inbound surface. Because the Mac exposes no public endpoint and the only remote path is an authenticated iroh connection, app-layer auth is the peer's public key (Section 6). Do not add an inbound token scheme to the orchestrator's HTTP surface; it would add a secret to manage for no security gain.
 
-The one permitted token is outbound and optional: `SOTTO_OLLAMA_API_KEY` (Section 4.1), empty by default. A user who chooses to place an authenticating gateway in front of their own Ollama (for example the self-hosted ollama-admin observable proxy, for usage metrics) can set it so the orchestrator sends `Authorization: Bearer` on its backend calls. It is strictly opt-in, off by default, lives only in `.env`, and changes nothing about SOTTO's own auth posture. It is not an inbound auth scheme, and the default zero-config posture remains token-free.
+The one permitted token is outbound and optional: `SOTTO_OLLAMA_API_KEY` (Section 4.1), empty by default. A user who chooses to place an authenticating gateway in front of their own Ollama (for example the self-hosted ollama-admin observable proxy, for usage metrics) can set it so the orchestrator sends `Authorization: Bearer` on its backend calls. It is strictly opt-in, off by default, lives only in `.env`, and changes nothing about Sotto's own auth posture. It is not an inbound auth scheme, and the default zero-config posture remains token-free.
 
 ## 6. The trust store: peer public-key allowlist
 

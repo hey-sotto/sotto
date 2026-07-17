@@ -284,7 +284,7 @@
   <div class="wrap">
     <p class="seclabel">03 · System architecture</p>
     <h2>Topology: two trusted devices, one tunnel</h2>
-    <p class="lead muted">The phone runs the Sotto app, the always-available voice client and the hands. The Mac mini is a stateful inference server on the home LAN. iroh makes the Mac reachable from anywhere by dialing its public key — a direct encrypted link with relay fallback; the next section covers the transport in full.</p>
+    <p class="lead muted">The phone runs the Sotto app, the always-available voice client and the hands. The Mac mini is a stateful inference server on the home LAN. iroh makes the Mac reachable from anywhere by dialing its public key, a direct encrypted link with relay fallback; the next section covers the transport in full.</p>
     <p class="muted">Building on Sotto? The <a href="architecture.md">architecture overview</a> is the contributor's map of the transport, orchestrator, models, and speech pipeline, with pointers into every interface contract.</p>
     <div class="diagram">
       <div class="cap"><span class="fig">FIG 1</span> Device topology &amp; trust boundary</div>
@@ -350,7 +350,7 @@
   <div class="wrap">
     <p class="seclabel">04 · Networking</p>
     <h2>Dial the Mac by key, not IP</h2>
-    <p class="lead muted">The phone reaches the Mac through <a href="https://www.iroh.computer/" target="_blank" rel="noopener">iroh</a>: a direct, end-to-end-encrypted peer-to-peer link where you dial the Mac by its public key rather than an IP address. It runs inside the app, not as a system VPN, so it never touches Android's single VPN slot — which leaves Sotto free of any particular network setup.</p>
+    <p class="lead muted">The phone reaches the Mac through <a href="https://www.iroh.computer/" target="_blank" rel="noopener">iroh</a>: a direct, end-to-end-encrypted peer-to-peer link where you dial the Mac by its public key rather than an IP address. It runs inside the app, not as a system VPN, so it never touches Android's single VPN slot, which leaves Sotto free of any particular network setup.</p>
     <div class="diagram">
       <div class="cap"><span class="fig">FIG 2</span> Transport &amp; traffic split</div>
       <svg viewBox="0 0 1000 380" role="img" aria-label="Transport and traffic split">
@@ -396,7 +396,7 @@
     </div>
 
     <h3>No coordinator, no shared secret</h3>
-    <p>iroh needs no always-on service brokering your keys. Peers authenticate each other directly by public key, and the only optional infrastructure is a relay — used when two peers cannot punch a direct path — which forwards ciphertext and can be a free community relay or one you self-host. For a self-hosted setup that means no third party sits astride your identity the way a hosted control plane would: you hold the keys, and by default the Mac still exposes no public endpoint (a directly-reachable posture is available as an opt-in for a relay-free direct link). Anonymizing your general internet traffic, if you want it, is a separate and independent choice rather than part of the link.</p>
+    <p>iroh needs no always-on service brokering your keys. Peers authenticate each other directly by public key, and the only optional infrastructure is a relay (used when two peers cannot punch a direct path) which forwards ciphertext and can be a free community relay or one you self-host. For a self-hosted setup that means no third party sits astride your identity the way a hosted control plane would: you hold the keys, and by default the Mac still exposes no public endpoint (a directly-reachable posture is available as an opt-in for a relay-free direct link). Anonymizing your general internet traffic, if you want it, is a separate and independent choice rather than part of the link.</p>
 
     <ul class="clean">
       <li><b>App-level, not a VPN.</b> iroh runs inside the app over QUIC, so it consumes no system VPN slot and needs no TUN device or elevated networking.</li>
@@ -822,7 +822,7 @@
         <line x1="302" y1="250" x2="426" y2="250" stroke="#ff8c6b" stroke-width="1.4" marker-end="url(#tc)" opacity=".7"/>
         <line x1="560" y1="250" x2="688" y2="250" stroke="#ff8c6b" stroke-width="1.4" marker-end="url(#tc)" opacity=".7"/>
         <line x1="712" y1="250" x2="898" y2="250" stroke="#ffb454" stroke-width="1.4" marker-end="url(#t2)" opacity=".55"/>
-        <text x="495" y="318" text-anchor="middle" class="flowlbl" fill="#97a0ab">A disabled capability is never callable — the model tells you to enable it in the Sotto app.</text>
+        <text x="495" y="318" text-anchor="middle" class="flowlbl" fill="#97a0ab">A disabled capability is never callable. The model tells you to enable it in the Sotto app.</text>
       </svg>
     </div>
     <h3>Two-tier exposure</h3>

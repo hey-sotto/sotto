@@ -1,10 +1,10 @@
-# SOTTO Transport and Sidecar Contract
+# Sotto Transport and Sidecar Contract
 
 > Status: living contract. This document is the source of truth for the iroh transport and its sidecar daemon. It will change as the implementation lands. When code and this document disagree, fix one of them in the same PR. No em dashes appear in this file by policy.
 
 ## 0. Scope and audience
 
-This spec defines the network transport for SOTTO and the local process that owns it. Two independent agents should be able to implement the two sides of any contract here (sidecar and caller, dialer and listener, Mac and phone) and produce compatible code without further coordination.
+This spec defines the network transport for Sotto and the local process that owns it. Two independent agents should be able to implement the two sides of any contract here (sidecar and caller, dialer and listener, Mac and phone) and produce compatible code without further coordination.
 
 It covers:
 
@@ -24,9 +24,9 @@ It covers:
 
 ### Terminology and the iroh naming note
 
-SOTTO speaks of a **NodeId** (the device's public key) and a **NodeAddr** (the public key plus any hints needed to reach it). iroh 0.95+ renamed these API types to `EndpointId` and `EndpointAddr`, with `Endpoint` as the top-level handle. This document keeps the SOTTO-facing names `NodeId` / `NodeAddr` in the wire protocol because they are stable product vocabulary. Implementers map them as:
+Sotto speaks of a **NodeId** (the device's public key) and a **NodeAddr** (the public key plus any hints needed to reach it). iroh 0.95+ renamed these API types to `EndpointId` and `EndpointAddr`, with `Endpoint` as the top-level handle. This document keeps the Sotto-facing names `NodeId` / `NodeAddr` in the wire protocol because they are stable product vocabulary. Implementers map them as:
 
-| SOTTO term | iroh 1.0+ API type |
+| Sotto term | iroh 1.0+ API type |
 | --- | --- |
 | NodeId | `iroh::EndpointId` (a `PublicKey`, ed25519) |
 | NodeAddr | `iroh::EndpointAddr` |
@@ -223,7 +223,7 @@ On first start the sidecar generates an ed25519 secret key (`SecretKey::generate
 
 The 32-byte secret key is stored under `--state-dir`:
 
-- **Mac:** the secret key bytes are stored in the **macOS Keychain** under a SOTTO service item; the `--state-dir` holds only non-secret state (trust store, config). The mac-app owns the keychain entitlement. Rationale: the Keychain is the right home for a long-lived private key on macOS and survives app updates.
+- **Mac:** the secret key bytes are stored in the **macOS Keychain** under a Sotto service item; the `--state-dir` holds only non-secret state (trust store, config). The mac-app owns the keychain entitlement. Rationale: the Keychain is the right home for a long-lived private key on macOS and survives app updates.
 - **Linux/container:** `<state-dir>/node.key`, mode `0600`. In the Postgres/container variant the state dir is a mounted volume so the identity is stable across container restarts. Operators who want hardware-backed storage can override with a config hook later; out of scope here.
 - **Android:** the secret key is stored via the Android Keystore (`AndroidKeyStore`) where possible; the sidecar receives a handle, not raw bytes, when running embedded.
 
@@ -246,7 +246,7 @@ Optionally (the directly-reachable posture, section 6.4), the operator configure
 
 ### 4.1 Recommendation: QR ticket plus numeric short-auth-string confirmation
 
-SOTTO pairs by **scanning a QR code that encodes the Mac's iroh ticket**, then **confirming a 6-digit short-auth-string (SAS) shown identically on both devices**. The QR carries reachability; the SAS authenticates the channel against a man-in-the-middle.
+Sotto pairs by **scanning a QR code that encodes the Mac's iroh ticket**, then **confirming a 6-digit short-auth-string (SAS) shown identically on both devices**. The QR carries reachability; the SAS authenticates the channel against a man-in-the-middle.
 
 Why this combination:
 
@@ -360,7 +360,7 @@ An iroh relay is a rendezvous and ciphertext-forwarding server. It helps two pee
 
 ### 6.2 Default and configuration
 
-- **Default:** SOTTO ships pointed at a relay so that out-of-the-box pairing and off-LAN connectivity work. The self-host story is the priority, so the documented and recommended configuration is a **self-hosted relay** the user runs (a single `iroh-relay` binary, optionally in the compose stack). The community/free relay is acceptable as a zero-config starting point and is explicitly safe because it only ever sees ciphertext.
+- **Default:** Sotto ships pointed at a relay so that out-of-the-box pairing and off-LAN connectivity work. The self-host story is the priority, so the documented and recommended configuration is a **self-hosted relay** the user runs (a single `iroh-relay` binary, optionally in the compose stack). The community/free relay is acceptable as a zero-config starting point and is explicitly safe because it only ever sees ciphertext.
 - **Config keys** (sidecar `--config` TOML):
 
 ```toml
@@ -396,7 +396,7 @@ The default posture keeps the Mac outbound-only: it dials the relay, holds that 
 3. Pin it on the dialer: the phone stores the Mac's `NodeAddr` (its `NodeId` plus that direct address) from pairing and dials it directly.
 4. Optionally set `relay.mode = "disabled"` for a strictly relay-free link, or leave a relay configured as a backup.
 
-Because one side (the Mac) is now publicly reachable, **no hole punching and no relay rendezvous are needed**: the phone simply makes an outbound connection to the Mac's address. That works from cellular CGNAT and from inside a client-side commercial VPN (the phone's traffic is outbound), so in this posture you do **not** need to split-tunnel the SOTTO app.
+Because one side (the Mac) is now publicly reachable, **no hole punching and no relay rendezvous are needed**: the phone simply makes an outbound connection to the Mac's address. That works from cellular CGNAT and from inside a client-side commercial VPN (the phone's traffic is outbound), so in this posture you do **not** need to split-tunnel the Sotto app.
 
 **Security posture.** The exposed surface is a single UDP port speaking QUIC with TLS 1.3, where the peer's identity is its ed25519 key. The NodeId allowlist (5.2) still runs on every inbound connection and drops any peer that is not paired **before any data flows**; no application logic, orchestrator traffic, or tool is reachable pre-authorization. There is no password or token to brute-force; the credential is a 256-bit keypair. This is the same shape as exposing a WireGuard endpoint: one key-authenticated UDP port that silently drops everyone else, a materially smaller risk class than exposing an HTTP service.
 
@@ -410,7 +410,7 @@ The honest tradeoff versus the default:
 - Firewall default-deny; allow inbound only the one iroh UDP port, and rate-limit it.
 - Keep the sidecar (iroh/quinn/rustls) patched and watch their advisories; a pre-auth CVE there is the one real remote risk.
 - Run the sidecar as a low-privilege, sandboxed service user so a hypothetical compromise does not own the box.
-- Keep SOTTO on its own key-gated port. Do not place it behind a shared HTTP reverse proxy; if you expose other home services, isolate them (their own host or VM, their own auth) so a web-app compromise cannot pivot to the assistant.
+- Keep Sotto on its own key-gated port. Do not place it behind a shared HTTP reverse proxy; if you expose other home services, isolate them (their own host or VM, their own auth) so a web-app compromise cannot pivot to the assistant.
 - Source-IP allowlisting is not practical here: the phone egresses through rotating carrier or VPN addresses.
 
 **Choosing between the two.** Prefer the **default relay posture** for the smallest attack surface, with a self-hosted relay (6.2) on the fallback path and, if you run a commercial VPN, split tunneling for the direct path (7). Prefer the **directly-reachable posture** for zero third parties even on the fallback, deterministic latency, or when you already run public home services; accept the one allowlist-gated port and harden as above. Both postures keep the identical authentication model: every connection is gated by the NodeId allowlist, so "reachable" never means "trusted."
@@ -421,9 +421,9 @@ The honest tradeoff versus the default:
 
 The earlier design treated a mandatory Mullvad (or equivalent) anonymizing exit as part of reaching the Mac. That coupling is removed:
 
-1. **It is not needed for privacy of the SOTTO link.** The iroh connection is already end-to-end encrypted and authenticated to a specific public key, and the relay only ever forwards ciphertext. Reaching your own home does not require anonymizing who you are to your own devices.
+1. **It is not needed for privacy of the Sotto link.** The iroh connection is already end-to-end encrypted and authenticated to a specific public key, and the relay only ever forwards ciphertext. Reaching your own home does not require anonymizing who you are to your own devices.
 2. **It conflicts with the app-level transport.** iroh runs inside the app over QUIC and consumes no system VPN slot. Forcing a system-wide anonymizing VPN would fight Android's single-VPN-slot model and add a hard dependency the self-host story should not carry.
-3. **It is orthogonal.** Anonymizing your *general* internet traffic is a legitimate user preference, but it is about the rest of your browsing, not about the SOTTO link. Users who want it run whatever commercial VPN they like and, for the most direct SOTTO path, exclude the SOTTO app via split tunneling. Users who do not want it lose nothing in SOTTO's security posture.
+3. **It is orthogonal.** Anonymizing your *general* internet traffic is a legitimate user preference, but it is about the rest of your browsing, not about the Sotto link. Users who want it run whatever commercial VPN they like and, for the most direct Sotto path, exclude the Sotto app via split tunneling. Users who do not want it lose nothing in Sotto's security posture.
 
 So: no VPN is required, none is bundled, and none is assumed by the transport. The link's confidentiality, integrity, and authenticity come entirely from iroh's QUIC/TLS plus the NodeId allowlist. Any anonymizing exit is a user-side, out-of-band, optional decision and must not appear as a dependency, default, or assumption in transport code.
 
