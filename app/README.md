@@ -1,4 +1,4 @@
-# SOTTO Android app
+# Sotto Android app
 
 The native Android client: the always-available voice client and the hands. Kotlin
 and Jetpack Compose with Material 3. It claims the Android assistant role, captures

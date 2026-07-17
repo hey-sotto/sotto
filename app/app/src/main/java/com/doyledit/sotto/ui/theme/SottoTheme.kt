@@ -7,44 +7,44 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 
-// SOTTO is a dark-first product, so the app ships one deliberate deep-teal scheme
-// rather than following the system light/dark toggle. Teal is the primary (send
-// bubbles, actions), amber and lavender are the warm accents, and layered teal
-// surfaces separate the canvas, cards, and received bubbles.
+// SOTTO is a dark-first product, so the app ships one deliberate near-black scheme rather
+// than following the system light/dark toggle. Amber is the primary (send bubbles, primary
+// actions), teal is the "connected / safe" secondary, lavender the tertiary (speech), and
+// layered near-black surfaces separate the canvas, cards, and received bubbles.
 private val SottoColors =
     darkColorScheme(
-        primary = Teal,
-        onPrimary = DeepTeal,
-        primaryContainer = Surface3,
-        onPrimaryContainer = Mint,
-        inversePrimary = TealBright,
-        secondary = Amber,
-        onSecondary = DeepTeal,
-        secondaryContainer = Surface2,
-        onSecondaryContainer = Cloud,
+        primary = Amber,
+        onPrimary = Ink0,
+        primaryContainer = Ink3,
+        onPrimaryContainer = AmberTint,
+        inversePrimary = AmberTint,
+        secondary = Teal,
+        onSecondary = Ink0,
+        secondaryContainer = Ink2,
+        onSecondaryContainer = Text,
         tertiary = Lavender,
-        onTertiary = DeepTeal,
-        tertiaryContainer = Surface2,
-        onTertiaryContainer = Cloud,
-        background = Surface0,
-        onBackground = Mint,
-        surface = Surface0,
-        onSurface = Mint,
-        surfaceVariant = Surface2,
-        onSurfaceVariant = Slate,
-        surfaceContainerLowest = Surface0,
-        surfaceContainerLow = Surface1,
-        surfaceContainer = Surface1,
-        surfaceContainerHigh = Surface2,
-        surfaceContainerHighest = Surface3,
-        outline = SlateDim,
-        outlineVariant = Surface3,
-        error = Peach,
-        onError = DeepTeal,
+        onTertiary = Ink0,
+        tertiaryContainer = Ink2,
+        onTertiaryContainer = Text,
+        background = Ink0,
+        onBackground = Text,
+        surface = Ink0,
+        onSurface = Text,
+        surfaceVariant = Ink2,
+        onSurfaceVariant = Muted,
+        surfaceContainerLowest = Ink0,
+        surfaceContainerLow = Ink1,
+        surfaceContainer = Ink1,
+        surfaceContainerHigh = Ink2,
+        surfaceContainerHighest = Ink3,
+        outline = OutlineDim,
+        outlineVariant = Ink3,
+        error = Coral,
+        onError = Ink0,
     )
 
 /**
- * The app theme: the SOTTO deep-teal palette over Material 3. Dark-only by design
+ * The app theme: the SOTTO near-black palette over Material 3. Dark-only by design
  * (see [SottoColors]).
  */
 @Composable

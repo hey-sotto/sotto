@@ -1,6 +1,6 @@
 <div align="center">
 
-# SOTTO
+# Sotto
 
 **A fully private, self-hosted voice assistant and chatbot.**
 
@@ -14,9 +14,9 @@ your text, or your intent.
 
 ---
 
-> Codename SOTTO, from *sotto voce*, "in a low voice."
+> Codename Sotto, from *sotto voce*, "in a low voice."
 
-SOTTO is two trusted devices and one tunnel. A native Android app on a GrapheneOS
+Sotto is two trusted devices and one tunnel. A native Android app on a GrapheneOS
 phone captures speech and runs actions; a Mac mini runs the models and holds the
 canonical conversation store; iroh is the only network hop between them, a direct,
 end-to-end-encrypted peer-to-peer link the app dials by the Mac's public key, with a
@@ -119,5 +119,5 @@ not public issues. See [SECURITY.md](SECURITY.md) for the threat model and scope
 
 ## License
 
-SOTTO is licensed under the [GNU AGPL-3.0](LICENSE). Running a modified version as a
+Sotto is licensed under the [GNU AGPL-3.0](LICENSE). Running a modified version as a
 network service obligates you to make your source available to its users.
