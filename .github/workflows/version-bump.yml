@@ -123,5 +123,34 @@ jobs:
           git add VERSION CHANGELOG.md
           [ -f "$ABOUT" ] && git add "$ABOUT"
           git commit -m "chore: bump version to ${NEW_VERSION} [skip ci]"
-          git tag "v${NEW_VERSION}"
-          git push origin "HEAD:${BASE_REF}" "v${NEW_VERSION}"
+
+          # Land the bump commit and its tag together, riding out a concurrent merge.
+          # The version-bump concurrency group serializes bump runs, but a regular
+          # (non-bump) PR can still merge into ${BASE_REF} between this job's checkout
+          # and its push, which would reject a plain push as non-fast-forward. Such a
+          # merge never touches VERSION, so the computed NEW_VERSION stays correct and
+          # we simply rebase the bump commit onto the advanced tip and retry.
+          #
+          # Two properties make this safe against the leaked-tag failure it replaces:
+          #   - --atomic: the branch update and the tag update succeed or fail as one,
+          #     so a rejected branch push can never leave the tag pushed on its own
+          #     (that is what previously stranded a tag on an off-branch commit and
+          #     wedged every later bump on "tag already exists").
+          #   - the tag is (re)created after each rebase with `tag -f`, so it always
+          #     points at the commit actually being pushed, never a pre-rebase SHA.
+          pushed=""
+          for attempt in 1 2 3 4 5; do
+            git tag -f "v${NEW_VERSION}"
+            if git push --atomic origin "HEAD:${BASE_REF}" "refs/tags/v${NEW_VERSION}"; then
+              echo "bump pushed on attempt ${attempt}"
+              pushed=1
+              break
+            fi
+            echo "push rejected on attempt ${attempt}; rebasing onto origin/${BASE_REF}"
+            git fetch origin "${BASE_REF}"
+            git rebase "origin/${BASE_REF}"
+          done
+          if [ -z "$pushed" ]; then
+            echo "::error::version bump could not be pushed after 5 attempts"
+            exit 1
+          fi
