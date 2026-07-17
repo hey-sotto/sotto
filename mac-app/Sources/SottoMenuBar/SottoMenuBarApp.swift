@@ -194,13 +194,19 @@ struct WorkspaceContent: View {
 /// dark rounded-corner edge contrasting with the sidebar (which reads as an outline).
 private struct WindowBackground: NSViewRepresentable {
     func makeNSView(context _: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async { view.window?.backgroundColor = .sottoSurface0 }
-        return view
+        BackgroundSettingView()
     }
 
-    func updateNSView(_ nsView: NSView, context _: Context) {
-        DispatchQueue.main.async { nsView.window?.backgroundColor = .sottoSurface0 }
+    func updateNSView(_: NSView, context _: Context) {}
+}
+
+/// Reliably sets its window's background color once the view is attached to a window
+/// (a one-shot async can fire before the view has a window yet).
+private final class BackgroundSettingView: NSView {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        window?.backgroundColor = .sottoSurface0
+        window?.isOpaque = true
     }
 }
 
