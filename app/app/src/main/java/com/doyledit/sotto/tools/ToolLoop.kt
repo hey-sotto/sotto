@@ -31,13 +31,15 @@ import java.io.File
  * seams are [ToolLoopController] and [DeviceToolExecutorRegistry].
  *
  * Wiring notes for the sibling tool-loop issues (#240): the executor registry now carries the
- * native `send_sms` executor; the remaining tools resolve to `unavailable` until their
- * executors register. The policy mirror is the DataStore-backed [ToolPolicyStore] (the
- * Tools-screen toggles), whose edits are written through to the Mac by
- * [TunnelingToolPolicyClient] when a Mac is paired. The capability snapshot still reports only
- * the live Shizuku state until the per-permission capability probe lands, so a `send_sms` call
- * is still gated `unavailable` by the empty capability snapshot until then. `caps.report` is
- * emitted on connect.
+ * native executor for every non-Shizuku phone tool (`send_sms`, `place_call`, timers and
+ * alarms, calendar read/write, notifications, the intent tools, clipboard, battery, media, and
+ * flashlight), plus the Shizuku-backed `toggle_setting`; `app_control` and `set_location_mode`
+ * remain the only unregistered tools and cleanly resolve `unavailable`. The policy mirror is
+ * the DataStore-backed [ToolPolicyStore] (the Tools-screen toggles), whose edits are written
+ * through to the Mac by [TunnelingToolPolicyClient] when a Mac is paired. The capability
+ * snapshot still reports only the live Shizuku state until the per-permission capability probe
+ * lands, so a call is still gated `unavailable` by the empty capability snapshot until then.
+ * `caps.report` is emitted on connect.
  *
  * Arguments:
  *     context: Any context; the application context is retained.
@@ -53,13 +55,35 @@ class ToolLoop private constructor(context: Context) {
     val confirmation: ToolConfirmationController = ToolConfirmationController()
 
     /**
-     * The on-device executor registry. `send_sms` is wired to the native [SmsToolExecutor]
-     * (the first real device action); the remaining tools resolve to `unavailable` until their
-     * sibling executors register.
+     * The on-device executor registry. Every non-Shizuku phone tool is wired to its native
+     * executor, and Shizuku `toggle_setting` to the [ShizukuElevatedExecutor]. `app_control` and
+     * `set_location_mode` have no executor yet, so they cleanly resolve `unavailable`.
      */
     val executors: DeviceToolExecutorRegistry =
         DeviceToolExecutorRegistry(
-            mapOf("send_sms" to SmsToolExecutor.fromContext(appContext)),
+            buildMap {
+                val sms = SmsToolExecutor.fromContext(appContext)
+                put("send_sms", sms)
+                put("place_call", PlaceCallToolExecutor.fromContext(appContext))
+                val alarms = AlarmToolExecutor.fromContext(appContext)
+                put("set_timer", alarms)
+                put("set_alarm", alarms)
+                val calendar = CalendarToolExecutor.fromContext(appContext)
+                put("calendar_read", calendar)
+                put("calendar_write", calendar)
+                put("read_notifications", NotificationToolExecutor(SottoNotificationListenerService.access(appContext)))
+                val intents = IntentToolExecutor.fromContext(appContext)
+                put("open_app", intents)
+                put("start_navigation", intents)
+                put("share_content", intents)
+                val clipboard = ClipboardToolExecutor.fromContext(appContext)
+                put("read_clipboard", clipboard)
+                put("write_clipboard", clipboard)
+                put("get_battery", BatteryToolExecutor.fromContext(appContext))
+                put("media_control", MediaToolExecutor.fromContext(appContext))
+                put("toggle_flashlight", FlashlightToolExecutor.fromContext(appContext))
+                put("toggle_setting", ShizukuElevatedExecutor())
+            },
         )
 
     private val elevated =

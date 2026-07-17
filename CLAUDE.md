@@ -43,16 +43,19 @@ the **phone edge** and in **packaging**:
   Mac (via `MacPeerStore`), keeps it attached with reconnect, and pumps `tool.invoke` frames
   through a single `ToolInvocationHandler` (emitting the opening `caps.report`); results are
   written back (#251). The native `send_sms` executor is the first real device action, wired
-  into the `DeviceToolExecutorRegistry` and gated behind per-use confirmation (#252). The Tools
-  toggles now persist in a DataStore-backed `ToolPolicyStore` (the loop's local veto and the
-  Tools screen read one shared instance) and are written through to the Mac `tool_policy` store
-  via an interim peer-authenticated `PUT /v1/tools/policy` data-plane route (last-write-wins on
-  `updated_at`, pending the `SyncEngine` `tool_toggle` path in sync.md 7.4); the orchestrator
-  now records each `caps.report` to the `permission_grants` audit trail (#253). Still open in
-  the sibling parts of #240: 16 of 20 tools have no on-device executor (the Shizuku
-  `toggle_setting` executor is written but not yet registered), and the `caps.report` `granted`
-  list is still empty pending the per-permission capability probe (so `send_sms` is still gated
-  `unavailable` end to end until that probe lands).
+  into the `DeviceToolExecutorRegistry` and gated behind per-use confirmation (#252). Every
+  other non-Shizuku phone tool now has a native `DeviceToolExecutor` too (place_call, timers
+  and alarms, calendar read/write, notifications, the intent tools, clipboard, battery, media,
+  flashlight), each seam-mocked and unit-tested, and the Shizuku `toggle_setting` executor is
+  registered (#254). The Tools toggles now persist in a DataStore-backed `ToolPolicyStore` (the
+  loop's local veto and the Tools screen read one shared instance) and are written through to
+  the Mac `tool_policy` store via an interim peer-authenticated `PUT /v1/tools/policy` data-plane
+  route (last-write-wins on `updated_at`, pending the `SyncEngine` `tool_toggle` path in
+  sync.md 7.4); the orchestrator now records each `caps.report` to the `permission_grants` audit
+  trail (#253). Still open in the sibling parts of #240: `app_control` and `set_location_mode`
+  (both Shizuku) have no executor yet (a call cleanly resolves `unavailable`), and the
+  `caps.report` `granted` list is still empty pending the per-permission capability probe (so
+  every phone tool is still gated `unavailable` end to end until that probe lands).
 - Chat: the app never sends or keeps a `chat_id` and still wires `StubProjectsClient`, so
   recents/history are empty and every turn spawns an orphan chat server-side (#227, #248).
 - Model management: no pick/pin UI, no `/v1/models`, no download flow (#226).
