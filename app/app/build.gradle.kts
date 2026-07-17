@@ -80,6 +80,9 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
+    // Preferences DataStore backs the Tools-screen policy mirror (docs/specs/tools.md
+    // section 4.1: the phone DataStore is a write-through cache of the Mac authority).
+    implementation(libs.androidx.datastore.preferences)
     // On-device markdown rendering for assistant replies: GFM (tables, task lists), themed
     // to the app's fonts, with syntax highlighting and a copy button on code blocks.
     implementation(libs.markdown.renderer.m3)

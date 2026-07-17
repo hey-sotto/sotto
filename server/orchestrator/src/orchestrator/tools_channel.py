@@ -21,7 +21,10 @@ The moving parts:
 - ``caps.report`` snapshots the phone's granted capabilities per peer. Until the
   first report lands a peer is treated as holding no client capabilities (never as
   all-granted), so a policy-enabled but ungranted tool falls to ``unavailable``
-  rather than silently running (tools.md section 4.3, risk of the caps race).
+  rather than silently running (tools.md section 4.3, risk of the caps race). When
+  an :class:`~orchestrator.audit.AuditLog` is attached, each report is also recorded
+  as a :class:`~orchestrator.audit.PermissionGrant` so the granted-capability state
+  is auditable over time (tools.md section 7.2).
 - The timeout split follows tools.md section 3.8: the orchestrator owns a 30 s wait
   for a non-confirming tool, but once a ``tool.confirm_request`` arrives it extends
   to the phone-owned 120 s human budget so it does not time out a legitimately
@@ -52,6 +55,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from orchestrator import appctrl
+from orchestrator.audit import AuditLog, PermissionGrant
 from orchestrator.model.types import ConfirmDecision, ToolCall, ToolResult, ToolSpec
 from orchestrator.tools import capability_available
 
@@ -162,6 +166,10 @@ class SidecarControlChannel:
             covering the phone-owned human wait.
         attach_timeout: Seconds to wait to obtain a control stream on demand.
         narrator: Optional hook fired when the phone raises a confirmation card.
+        audit: Optional append-only audit trail. When set, each inbound
+            ``caps.report`` is recorded as a :class:`PermissionGrant` snapshot so
+            the granted-capability state is auditable over time (tools.md sections
+            4.3 and 7.2). None leaves the grant trail unwritten.
     """
 
     def __init__(
@@ -172,12 +180,14 @@ class SidecarControlChannel:
         human_timeout: float = 120.0,
         attach_timeout: float = 5.0,
         narrator: ConfirmNarrator | None = None,
+        audit: AuditLog | None = None,
     ) -> None:
         self._attacher = attacher
         self._tool_timeout = tool_timeout
         self._human_timeout = human_timeout
         self._attach_timeout = attach_timeout
         self._narrator = narrator
+        self._audit = audit
 
         self._stream: ControlStreamLike | None = None
         self._reader_task: asyncio.Task[None] | None = None
@@ -377,12 +387,31 @@ class SidecarControlChannel:
         message_type = message.get("type")
         if message_type == appctrl.CAPS_REPORT:
             granted = message.get("granted")
-            self._caps[peer_node_id] = _Caps(
-                granted=frozenset(g for g in granted if isinstance(g, str))
+            granted_keys = (
+                frozenset(g for g in granted if isinstance(g, str))
                 if isinstance(granted, list)
-                else frozenset(),
-                shizuku=bool(message.get("shizuku")),
+                else frozenset()
             )
+            shizuku = bool(message.get("shizuku"))
+            self._caps[peer_node_id] = _Caps(granted=granted_keys, shizuku=shizuku)
+            # Record the snapshot so the permission_grants trail is the sequence of
+            # granted-capability states over time, not always empty (tools.md 7.2).
+            # Every report appends a row; identical consecutive reports are not
+            # deduplicated, matching the append-only "sequence of states" design. An
+            # audit-write fault must never tear down the control stream, so it is
+            # caught here rather than escaping into the reader loop: the caps cache is
+            # already updated, so the turn's callability is unaffected.
+            if self._audit is not None:
+                try:
+                    self._audit.record_grant(
+                        PermissionGrant(
+                            granted=sorted(granted_keys),
+                            shizuku=shizuku,
+                            peer_id=peer_node_id,
+                        )
+                    )
+                except Exception:
+                    _logger.warning("recording caps.report grant failed", exc_info=True)
             return
 
         invocation_id = message.get("invocation_id")

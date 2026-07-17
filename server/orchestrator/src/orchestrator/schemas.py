@@ -195,6 +195,59 @@ class ChatCreate(BaseModel):
         return _trim(value)
 
 
+class ToolPolicySet(BaseModel):
+    """Request body for PUT /v1/tools/policy, the phone's policy write-through.
+
+    The phone owns the Tools-screen toggles in its DataStore mirror and writes each
+    edit through to the Mac canonical ``tool_policy`` store, which is the source of
+    truth (tools.md section 4.1). This is the interim data-plane binding of that
+    write-through until the ``SyncEngine`` ``tool_toggle`` path (sync.md section 7.4)
+    subsumes it and adds the reverse pull for full two-way convergence; both reconcile
+    the same row last-write-wins on ``updated_at``.
+
+    Arguments:
+        tool_name: The tool's stable registry ``name`` (tools.md 1.1). Rejected with
+            a 422 when it is not a registered tool.
+        scope: The policy scope, ``global`` (default), ``project``, or ``chat``.
+        scope_id: The project or chat id the scope applies to; must be null for
+            ``global`` and set otherwise.
+        enabled: Whether this scope enables the tool.
+        confirm: A per-scope confirmation override (``always`` or ``never``), or None
+            to inherit the tool's risk-tier default (tools.md section 5).
+        updated_at: The phone edit's Unix-seconds timestamp, the last-write-wins key.
+            None lets the Mac stamp it at receipt.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    tool_name: str = Field(min_length=1, max_length=64)
+    scope: Literal["global", "project", "chat"] = "global"
+    scope_id: str | None = None
+    enabled: bool
+    confirm: Literal["always", "never"] | None = None
+    updated_at: float | None = None
+
+
+class ToolPolicyOut(BaseModel):
+    """Response body for the tool-policy write-through (the stored row, tools.md 4.2).
+
+    Arguments:
+        tool_name: The tool's registry ``name``.
+        scope: The stored scope.
+        scope_id: The scope's target id, or None for ``global``.
+        enabled: Whether the tool is enabled at this scope.
+        confirm: The per-scope confirmation override, or None.
+        updated_at: The stored last-write-wins timestamp.
+    """
+
+    tool_name: str
+    scope: str
+    scope_id: str | None
+    enabled: bool
+    confirm: str | None
+    updated_at: float
+
+
 class ProjectOut(BaseModel):
     """Response body for a project (data-and-rest.md section 3.1).
 

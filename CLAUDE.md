@@ -42,11 +42,20 @@ the **phone edge** and in **packaging**:
   runs the `ToolLoopController`, which opens the `sotto/ctrl/1` control stream to the paired
   Mac (via `MacPeerStore`), keeps it attached with reconnect, and pumps `tool.invoke` frames
   through a single `ToolInvocationHandler` (emitting the opening `caps.report`); results are
-  written back (#251). Still open in the sibling parts of #240: 17 of 20 tools have no
-  on-device executor (the `DeviceToolExecutorRegistry` is empty, so a call cleanly resolves
-  `unavailable`; only Shizuku `toggle_setting` has an executor), the Tools toggles are
-  in-memory so the loop's policy mirror is fail-closed, and the `caps.report` `granted` list
-  is still empty pending the per-permission capability probe.
+  written back (#251). The native `send_sms` executor is the first real device action, wired
+  into the `DeviceToolExecutorRegistry` and gated behind per-use confirmation (#252). Every
+  other non-Shizuku phone tool now has a native `DeviceToolExecutor` too (place_call, timers
+  and alarms, calendar read/write, notifications, the intent tools, clipboard, battery, media,
+  flashlight), each seam-mocked and unit-tested, and the Shizuku `toggle_setting` executor is
+  registered (#254). The Tools toggles now persist in a DataStore-backed `ToolPolicyStore` (the
+  loop's local veto and the Tools screen read one shared instance) and are written through to
+  the Mac `tool_policy` store via an interim peer-authenticated `PUT /v1/tools/policy` data-plane
+  route (last-write-wins on `updated_at`, pending the `SyncEngine` `tool_toggle` path in
+  sync.md 7.4); the orchestrator now records each `caps.report` to the `permission_grants` audit
+  trail (#253). Still open in the sibling parts of #240: `app_control` and `set_location_mode`
+  (both Shizuku) have no executor yet (a call cleanly resolves `unavailable`), and the
+  `caps.report` `granted` list is still empty pending the per-permission capability probe (so
+  every phone tool is still gated `unavailable` end to end until that probe lands).
 - Chat: the app never sends or keeps a `chat_id` and still wires `StubProjectsClient`, so
   recents/history are empty and every turn spawns an orphan chat server-side (#227, #248).
 - Model management: no pick/pin UI, no `/v1/models`, no download flow (#226).
@@ -115,7 +124,7 @@ with it, not against it:
 
 - Work is GitHub issues grouped into milestones (Phase 0-6). `automation/next_issue.py` picks the next ready issue; `automation/STATE.json` is the kill switch (`paused`) and a milestone floor that falls through to later phases as each drains.
 - Each issue is implemented on a `feat/...` branch, then merged into a **stacked `milestone/phase-N` integration branch** (phase-N is branched off phase-(N-1)), never straight to `main`. The repo allows **merge commits only** (squash and rebase are disabled in its settings), so `run_engine.sh` merges with `--merge`; do not switch it to `--squash`/`--rebase`, those calls fail and halt the engine. Before shipping, `run_engine.sh` fast-forwards the target `milestone/phase-N` to `main` when it carries no unpromoted commits, and at the start of a run it reconciles (merges) any of its own PRs that went green after the ship poll window, so a PR that landed on `main` directly does not leave the branch stale and a late-green PR does not orphan.
-- Promotion `milestone/phase-N -> main` is a **human-reviewed, non-blocking** PR: the engine keeps building the next phase without waiting for the review.
+- Promotion `milestone/phase-N -> main` is a **human-reviewed, non-blocking** PR: the engine keeps building the next phase without waiting for the review. **Issue-closing happens here, not on the feat PRs.** A feat PR merges into a milestone branch, which is not the default branch, so its `Closes #N` does nothing; the issue stays open. So feat PRs reference their issue as `Part of #N`, and the **promotion PR body lists `Closes #N` for every issue the milestone completes**, which auto-closes them when it merges to `main`. Do not hand-close milestone-merged issues; let the promotion close them.
 - Non-trivial engine decisions that want human eyes are logged in pinned issue **#98** (the Decision Log).
 - Start with `automation/README.md`, `FLOW.md`, and `playbook.md`. Respect the `status:*` labels and the branch model; do not hand-edit `VERSION` (the release workflow owns it) or race the engine on an in-progress issue.
 
