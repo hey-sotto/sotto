@@ -167,6 +167,93 @@ def test_create_chat_unknown_project_raises(store: ChatStore) -> None:
         store.create_chat(project_id="ghost")
 
 
+def test_delete_chat_removes_chat_and_messages(store: ChatStore) -> None:
+    """Behavior 11: deleting a chat removes the chat and all of its messages."""
+    chat = store.create_chat(title="temp")
+    store.append_message(chat.id, Message(role="user", content="hi"))
+
+    store.delete_chat(chat.id)
+
+    assert store.get_chat(chat.id) is None
+    assert chat.id not in {c.id for c in store.list_chats().items}
+    # The messages went with the chat: listing them now reports the chat unknown.
+    with pytest.raises(KeyError, match=f"unknown chat: {chat.id}"):
+        store.list_messages(chat.id)
+
+
+def test_delete_unknown_chat_raises(store: ChatStore) -> None:
+    """Behavior 5: deleting a missing chat raises KeyError with the spec text."""
+    with pytest.raises(KeyError, match="unknown chat: ghost"):
+        store.delete_chat("ghost")
+
+
+def test_delete_chat_leaves_other_chats(store: ChatStore) -> None:
+    """Deleting one chat does not disturb another chat or its messages."""
+    keep = store.create_chat(title="keep")
+    store.append_message(keep.id, Message(role="user", content="stay"))
+    drop = store.create_chat(title="drop")
+
+    store.delete_chat(drop.id)
+
+    assert store.get_chat(keep.id) == keep
+    assert [m.content for m in store.list_messages(keep.id).items] == ["stay"]
+
+
+def test_delete_chat_removes_chat_scoped_tool_policies(store: ChatStore) -> None:
+    """A deleted chat's chat-scoped tool policies are removed with it (no orphans)."""
+    chat = store.create_chat()
+    store.set_tool_policy(tool_name="send_sms", scope="chat", scope_id=chat.id, enabled=True)
+
+    store.delete_chat(chat.id)
+
+    assert store.get_tool_policy("send_sms", "chat", chat.id) is None
+
+
+def test_rename_chat_updates_title(store: ChatStore) -> None:
+    """Behavior 12: renaming a chat updates its title and returns the stored chat."""
+    chat = store.create_chat(title="old")
+
+    renamed = store.rename_chat(chat.id, "new")
+
+    assert renamed.id == chat.id
+    assert renamed.title == "new"
+    reread = store.get_chat(chat.id)
+    assert reread is not None
+    assert reread.title == "new"
+
+
+def test_rename_chat_can_clear_title(store: ChatStore) -> None:
+    """Renaming to None clears the title (a null title is a valid state)."""
+    chat = store.create_chat(title="old")
+
+    renamed = store.rename_chat(chat.id, None)
+
+    assert renamed.title is None
+    reread = store.get_chat(chat.id)
+    assert reread is not None
+    assert reread.title is None
+
+
+def test_rename_unknown_chat_raises(store: ChatStore) -> None:
+    """Behavior 5: renaming a missing chat raises KeyError with the spec text."""
+    with pytest.raises(KeyError, match="unknown chat: ghost"):
+        store.rename_chat("ghost", "x")
+
+
+def test_delete_chat_durability(factory: _Factory) -> None:
+    """A durable backend does not resurrect a deleted chat after a reopen."""
+    if not factory.durable:
+        pytest.skip("backend does not persist across reopen")
+
+    store = factory.open()
+    chat = store.create_chat(title="temp")
+    store.append_message(chat.id, Message(role="user", content="hi"))
+    store.delete_chat(chat.id)
+
+    reopened = factory.open()
+    assert reopened.get_chat(chat.id) is None
+
+
 def test_append_message_assigns_id_and_links(store: ChatStore) -> None:
     """Behaviors 1 and 10: appending assigns an id, links the chat, and returns it."""
     chat = store.create_chat()

@@ -9,7 +9,7 @@ handlers depend only on the :class:`~orchestrator.store.ChatStore` contract; the
 never touch SQL or the in-memory dicts directly.
 
 Errors use the api.md OpenAI envelope, not the ``{"detail": ...}`` shape sketched
-in data-and-rest.md section 4.8: the app installs a global handler
+in data-and-rest.md section 4.10: the app installs a global handler
 (:func:`orchestrator.errors.install_error_handlers`) that rewraps every error into
 ``{"error": {...}}``, so that single system-wide envelope is what these endpoints
 return too. The status codes match the contract: 404 for an unknown project or
@@ -18,13 +18,14 @@ chat, 400 for a bad cursor or limit, 422 for a body that fails schema validation
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Response, status
 
 from orchestrator.errors import APIError
 from orchestrator.memory_policy import MemoryOverrideError, MemoryOverrides
 from orchestrator.schemas import (
     ChatCreate,
     ChatOut,
+    ChatUpdate,
     MessageOut,
     Page,
     ProjectCreate,
@@ -69,7 +70,7 @@ def get_store() -> ChatStore:
 
 
 def _validate_limit(limit: int) -> None:
-    """Reject an out-of-range page limit with 400 (data-and-rest.md 4.8).
+    """Reject an out-of-range page limit with 400 (data-and-rest.md 4.10).
 
     Arguments:
         limit: The requested page size.
@@ -374,6 +375,47 @@ def get_chat(chat_id: str) -> ChatOut:
             code="not_found",
         )
     return _chat_out(chat)
+
+
+@router.patch("/chats/{chat_id}")
+def rename_chat(chat_id: str, body: ChatUpdate) -> ChatOut:
+    """Rename a chat, setting or clearing its title (data-and-rest.md section 4.8).
+
+    Arguments:
+        chat_id: The chat id from the path.
+        body: The validated update payload; only ``title`` is mutable.
+
+    Returns:
+        The updated chat metadata.
+
+    Raises:
+        APIError: 404 when no such chat exists.
+    """
+    try:
+        chat = get_store().rename_chat(chat_id, body.title)
+    except KeyError as exc:
+        raise _not_found(exc, param="chat_id") from exc
+    return _chat_out(chat)
+
+
+@router.delete("/chats/{chat_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_chat(chat_id: str) -> Response:
+    """Delete a chat and its messages (data-and-rest.md section 4.9).
+
+    Arguments:
+        chat_id: The chat id from the path.
+
+    Returns:
+        An empty 204 response.
+
+    Raises:
+        APIError: 404 when no such chat exists.
+    """
+    try:
+        get_store().delete_chat(chat_id)
+    except KeyError as exc:
+        raise _not_found(exc, param="chat_id") from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/chats/{chat_id}/messages")

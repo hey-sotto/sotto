@@ -195,6 +195,28 @@ class ChatCreate(BaseModel):
         return _trim(value)
 
 
+class ChatUpdate(BaseModel):
+    """Request body for PATCH /v1/chats/{chat_id} (data-and-rest.md section 4.8).
+
+    Renames a chat. Only the title is mutable; ``project_id`` and ``created_at``
+    are immutable once the chat exists.
+
+    Arguments:
+        title: The new title, 0..200 chars after trim. A null (or omitted) title
+            clears the chat's title.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(default=None, max_length=200)
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def _strip(cls, value: str | None) -> str | None:
+        """Trim surrounding whitespace before length validation."""
+        return _trim(value)
+
+
 class ToolPolicySet(BaseModel):
     """Request body for PUT /v1/tools/policy, the phone's policy write-through.
 
