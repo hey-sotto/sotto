@@ -21,18 +21,36 @@ let package = Package(
     platforms: [
         .macOS(.v14),
     ],
+    products: [
+        // Exposing the SwiftUI layers as library products makes Xcode auto-create a
+        // shared scheme for each. Previewing a view under its own library scheme avoids
+        // Xcode's "executable target needs ENABLE_DEBUG_DYLIB" error, which fires when the
+        // whole-package scheme (which builds the SottoMenuBar executable) is selected.
+        .library(name: "SottoDesign", targets: ["SottoDesign"]),
+        .library(name: "Pairing", targets: ["Pairing"]),
+        .library(name: "SottoWorkspace", targets: ["SottoWorkspace"]),
+    ],
     targets: [
         .executableTarget(
             name: "SottoMenuBar",
-            dependencies: ["TransportClient", "Pairing", "Supervisor"]
+            dependencies: ["TransportClient", "Pairing", "Supervisor", "SottoDesign", "SottoWorkspace"]
         ),
         .target(name: "TransportClient"),
         .target(
             name: "Pairing",
-            dependencies: ["TransportClient"]
+            dependencies: ["TransportClient", "SottoDesign"]
         ),
         .target(name: "Supervisor"),
         .target(name: "Packaging"),
+        .target(
+            name: "SottoDesign",
+            dependencies: ["Supervisor"],
+            resources: [.process("Resources/Fonts")]
+        ),
+        .target(
+            name: "SottoWorkspace",
+            dependencies: ["SottoDesign", "Supervisor"]
+        ),
         .executableTarget(
             name: "sotto-package",
             dependencies: ["Packaging"]
@@ -52,6 +70,14 @@ let package = Package(
         .testTarget(
             name: "PackagingTests",
             dependencies: ["Packaging"]
+        ),
+        .testTarget(
+            name: "SottoDesignTests",
+            dependencies: ["SottoDesign"]
+        ),
+        .testTarget(
+            name: "SottoWorkspaceTests",
+            dependencies: ["SottoWorkspace"]
         ),
     ]
 )
