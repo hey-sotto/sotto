@@ -124,8 +124,18 @@ the **phone edge** and in **packaging**:
   `pin` via `keep_alive: -1`, streaming `pull`), and `models_rest.py` exposes `GET /v1/models`
   (the Sotto `{models, active, loaded}` shape), `POST /v1/models/active` (pin-then-persist), and
   `POST /v1/models/pull` (ndjson progress). The active model persists in a small JSON prefs file
-  (`SOTTO_MODEL_PREFS_FILE`) read per turn and re-pinned on startup. Still open: the app side
-  (Kotlin model chip + picker + download UI with a completion notification).
+  (`SOTTO_MODEL_PREFS_FILE`) read per turn and re-pinned on startup. The app side is now wired
+  too (#226): the top bar's static `26B` label became a live `ModelPickerBadge` showing the
+  active model (or "Auto"), tapping it opens a `ModalBottomSheet` listing the installed models
+  with their residency, and a tag can be pulled from the sheet with a progress row and a
+  completion notification (the `sotto_model_downloads` channel). `TunnelingModelsClient` drives
+  the three endpoints over the iroh passthrough. Still open: a pull is collected in the picker's
+  `viewModelScope`, so backgrounding the app far enough to kill the process cancels the collection
+  and no completion notification fires (the server-side pull keeps running, and nothing persists
+  the in-flight tag to re-attach on relaunch); a foreground service like `ToolLoopService` is the
+  fix. The ndjson reader also has no read timeout and no real de-chunker, so it relies on the peer
+  closing the connection to end a stream. The acceptance criteria needing a live mini (`ollama ps`
+  residency, the post-pin first-token latency) are `test:hardware` and unverified.
 - Voice: on-device STT/TTS on the phone is the canonical architecture (sherpa-onnx); the
   Mac fused `/v1/voice/turn` path is an optional, unused server fallback (spec ratified in
   #242). The live loop now streams TTS and supports barge-in (#241): a `StreamingSpeechSegmenter`
@@ -329,7 +339,7 @@ is a supplementary, hardware-backed signal that runs on the self-hosted mini whe
 
 - **Python**: use `uv` for everything (`uv add`, `uv run`). `ruff` is the source of truth for formatting and linting. Target 3.13+. Modern typing only (`list[T]`, `dict[K, V]`, `str | None`, `type` aliases). Google-style docstrings with an **"Arguments:"** section (not "Args:"). Type hints in signatures, never in docstrings. Keep the HTTP layer thin; the agent loop, model client, store, and tools live in their own modules (see Architecture).
 - **Naming**: name a component by its local role. The orchestrator package is `orchestrator`, not `sotto_orchestrator`; the repo already implies `sotto`. Do not redundantly prefix package, module, or directory names with the project name. A distribution/artifact name may keep the prefix (PyPI dist `sotto-orchestrator`) since that context is lost once packaged.
-- **Kotlin** (`app/`): Jetpack Compose + Material 3, unidirectional state (MVI). A ViewModel exposes one immutable `UiState` as a `StateFlow`; one-shot effects travel on a separate event channel. The voice loop is an explicit state machine (Idle, Listening, Transcribe, Thinking, Speaking, Executing) where every active state owns a coroutine scope so a barge-in tears it down and returns to Idle.
+- **Kotlin** (`app/`): Jetpack Compose + Material 3, unidirectional state (MVI). A ViewModel exposes one immutable `UiState` as a `StateFlow`; one-shot effects travel on a separate event channel. The voice loop is an explicit state machine (Idle, Listening, Transcribe, Thinking, Speaking, Executing) where every active state owns a coroutine scope so a barge-in tears it down and returns to Idle. A client that speaks the data plane must reuse `transport/SidecarDataPlane` for the `hello` + `tunnel.open` handshake and the HTTP request framing rather than copying it again (the models and tool-policy clients do; `TunnelingChatCompletionsClient` still carries its own copy for the SSE path).
 - **Prose**: no em dashes anywhere (comments, docs, commit messages, issue and PR text). Use a period, comma, or parentheses instead. This applies to anything you write, including text drafted by subagents.
 - **Branding**: the product name is **Sotto** in prose (the CLI, binary, package, and repo stay lowercase `sotto`; the `SOTTO_*` env-var prefix is unchanged). The wordmark may be stylized all-caps (the Mullvad model: "Sotto" in sentences, a caps logotype), so the design-site hero, nav, and UI-mockup labels keep `SOTTO` while all prose uses `Sotto`. No trailing period in the wordmark. The canonical palette is a warm **amber `#FFB454` primary on a near-black `#0B0D10` canvas**, with teal `#5FD3C4` as the connected/safe secondary and coral `#FF8C6B` for sensitive/error states (system UI only, never in the logo). The Android theme (`SottoTheme`/`Color.kt`) and the design site (`docs/index.html`) must stay in sync on this; earlier drafts had the app on a deep-teal canvas with teal primary, which was wrong. The exact amber is a placeholder pending a designer pass (it currently matches the Ayu Dark editor theme); do not treat the hex as final.
 

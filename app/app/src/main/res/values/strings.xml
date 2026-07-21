@@ -4,4 +4,7 @@
     <string name="tool_loop_channel_name">Assistant link</string>
     <string name="wake_word_notification_text">Listening for “Hey Sotto”</string>
     <string name="wake_word_channel_name">Wake word</string>
+    <string name="model_download_channel_name">Model downloads</string>
+    <string name="model_download_complete_title">Model ready</string>
+    <string name="model_download_complete_text">%s finished downloading</string>
 </resources>

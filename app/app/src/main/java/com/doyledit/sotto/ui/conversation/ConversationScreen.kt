@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -66,6 +65,7 @@ import com.doyledit.sotto.chat.ConversationUiState
 import com.doyledit.sotto.chat.ConversationViewModel
 import com.doyledit.sotto.chat.Role
 import com.doyledit.sotto.transport.LinkStatus
+import com.doyledit.sotto.ui.models.ModelPickerBadge
 import com.doyledit.sotto.voice.OnDeviceDictation
 import com.doyledit.sotto.voice.OnDeviceTts
 import kotlinx.coroutines.launch
@@ -157,7 +157,7 @@ private fun ConversationTopBar(
             }
         },
         title = { Text(title) },
-        actions = { ModelBadge() },
+        actions = { ModelPickerBadge() },
     )
 }
 
@@ -205,22 +205,6 @@ private fun rememberVoiceSession(): VoiceSession {
 
 private fun activeChatTitle(state: ConversationUiState): String =
     state.chats.firstOrNull { it.id == state.selectedChatId }?.title?.ifBlank { null } ?: "New chat"
-
-@Composable
-private fun ModelBadge() {
-    Surface(
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.padding(end = 12.dp).wrapContentWidth(),
-    ) {
-        Text(
-            "26B",
-            color = MaterialTheme.colorScheme.secondary,
-            style = MaterialTheme.typography.labelLarge,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-        )
-    }
-}
 
 @Composable
 fun ConversationContent(
