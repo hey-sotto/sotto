@@ -1,0 +1,25 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "sotto-sitrep",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-07-15",
+  "observability": { "enabled": true },
+
+  // A custom domain, not a route on sotto.doyled-it.com: that hostname is
+  // DNS-only to GitHub Pages, and a Worker route needs proxied DNS. Deploying
+  // this creates the proxied record for sitrep.doyled-it.com.
+  "routes": [{ "pattern": "sitrep.doyled-it.com", "custom_domain": true }],
+
+  "vars": {
+    "GH_REPO": "doyled-it/sotto",
+    // The Cloudflare Access team domain and application audience tag. Until BOTH
+    // are set the Worker serves 403 to everyone: this page renders a private
+    // repo's entire backlog, so it fails closed rather than open.
+    "ACCESS_TEAM": "",
+    "ACCESS_AUD": ""
+  }
+
+  // Secret, set with `wrangler secret put GH_TOKEN`: a GitHub token with read
+  // access to the repo (contents, issues, pull requests, metadata, and
+  // administration for the self-hosted runner list).
+}
