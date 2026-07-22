@@ -270,6 +270,108 @@ class ToolPolicyOut(BaseModel):
     updated_at: float
 
 
+class AuditStatusOut(BaseModel):
+    """Response body for GET /v1/audit/status (tools.md section 7.4).
+
+    Surfaces the deployment's retention and privacy posture so the app can show
+    it, in particular the active argument-content-recording (PII) state that debug
+    mode is not allowed to keep silent.
+
+    Arguments:
+        retention: The retention mode, one of ``off``, ``window``, or
+            ``indefinite``.
+        window_seconds: The retention window in seconds when ``retention`` is
+            ``window``, else null.
+        debug: Whether audit debug mode is configured on.
+        recording_argument_content: Whether argument values (potential PII) are
+            actually being persisted right now (debug on over a recording trail).
+    """
+
+    retention: Literal["off", "window", "indefinite"]
+    window_seconds: float | None
+    debug: bool
+    recording_argument_content: bool
+
+
+class AuditInvocationOut(BaseModel):
+    """One exported tool-invocation record (tools.md section 7.1).
+
+    Arguments:
+        id: Record id.
+        chat_id: Owning chat, or null.
+        turn_id: Owning agent turn, or null.
+        invocation_id: The model ``tool_calls[].id``, or null.
+        tool_name: Registry name of the invoked tool.
+        risk: Resolved risk tier, or ``unknown``.
+        executor: ``phone``, ``mac``, or ``unknown``.
+        arguments: Validated argument values, or null in the metadata-only posture.
+        requires_confirmation: Whether the call required confirmation.
+        decision: ``approved``/``denied``, or null when none was required.
+        status: Terminal result status.
+        error_code: Error code on a non-ok status, or null.
+        peer_id: Verified iroh peer, or null.
+        created_at: Unix seconds when recorded.
+    """
+
+    id: str
+    chat_id: str | None
+    turn_id: str | None
+    invocation_id: str | None
+    tool_name: str
+    risk: str
+    executor: str
+    arguments: dict[str, object] | None
+    requires_confirmation: bool
+    decision: str | None
+    status: str
+    error_code: str | None
+    peer_id: str | None
+    created_at: float
+
+
+class AuditGrantOut(BaseModel):
+    """One exported permission-grant snapshot (tools.md section 7.2).
+
+    Arguments:
+        id: Record id.
+        peer_id: Reporting iroh peer, or null.
+        granted: Capability keys reported as granted at that moment.
+        shizuku: Whether the Shizuku bridge was authorized at report time.
+        created_at: Unix seconds when recorded.
+    """
+
+    id: str
+    peer_id: str | None
+    granted: list[str]
+    shizuku: bool
+    created_at: float
+
+
+class AuditExportOut(BaseModel):
+    """Response body for GET /v1/audit/export (tools.md section 7.4).
+
+    A complete local dump of both record kinds, each newest first, so the owner can
+    keep a copy before clearing the trail.
+
+    Arguments:
+        invocations: Every tool-invocation record.
+        grants: Every permission-grant snapshot.
+    """
+
+    invocations: list[AuditInvocationOut]
+    grants: list[AuditGrantOut]
+
+
+class AuditClearOut(BaseModel):
+    """Response body for POST /v1/audit/clear (tools.md section 7.4).
+
+    Arguments:
+        cleared: The total number of records deleted by the all-or-nothing clear.
+    """
+
+    cleared: int
+
+
 class ProjectOut(BaseModel):
     """Response body for a project (data-and-rest.md section 3.1).
 

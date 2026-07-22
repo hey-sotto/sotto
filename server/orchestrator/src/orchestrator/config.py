@@ -13,6 +13,7 @@ tier table. Nothing in the agent loop hardcodes a tag.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -520,4 +521,126 @@ def load_tools_config() -> ToolsConfig:
         enabled=os.environ.get("SOTTO_TOOLS_ENABLED", "").strip().lower() in _TRUE_FLAGS,
         searxng_url=(os.environ.get("SOTTO_SEARXNG_URL", "").strip() or None),
         sidecar_socket=(os.environ.get("SOTTO_SIDECAR_SOCKET", "").strip() or None),
+    )
+
+
+# Audit retention and privacy defaults (tools.md section 7.4). The privacy-maximal
+# stance: the trail keeps nothing until a deployment opts into a window, and it
+# records metadata only (never argument values) until debug mode is turned on.
+DEFAULT_AUDIT_RETENTION = "off"
+DEFAULT_AUDIT_DEBUG = False
+
+# Duration-unit multipliers (seconds) for a SOTTO_AUDIT_RETENTION window. Minutes,
+# hours, and days, the units the spec's ``30m`` / ``24h`` / ``14d`` examples use.
+_AUDIT_DURATION_UNITS = {"m": 60.0, "h": 3600.0, "d": 86400.0}
+_AUDIT_DURATION_RE = re.compile(r"^(\d+)([mhd])$")
+
+
+@dataclass(frozen=True, slots=True)
+class AuditRetention:
+    """A resolved audit-trail retention policy (tools.md section 7.4).
+
+    The trail's lifetime is one of three shapes: ``off`` (record nothing, the
+    default), ``window`` (keep records younger than ``window_seconds`` and sweep
+    the rest), or ``indefinite`` (keep a complete history, never sweep).
+
+    Arguments:
+        mode: ``off``, ``window``, or ``indefinite``.
+        window_seconds: The retention window in seconds when ``mode`` is
+            ``window``, else None.
+    """
+
+    mode: str
+    window_seconds: float | None = None
+
+    @property
+    def records(self) -> bool:
+        """Whether any record is written at all (false only in ``off`` mode)."""
+        return self.mode != "off"
+
+    @property
+    def sweeps(self) -> bool:
+        """Whether a background sweep enforces a finite window (``window`` only)."""
+        return self.mode == "window"
+
+
+@dataclass(frozen=True, slots=True)
+class AuditConfig:
+    """Resolved audit retention and privacy configuration (tools.md section 7.4).
+
+    Arguments:
+        retention: The trail's lifetime policy.
+        debug: Whether audit debug mode is on, which records the full validated
+            argument values (potential PII) rather than metadata only.
+    """
+
+    retention: AuditRetention
+    debug: bool = DEFAULT_AUDIT_DEBUG
+
+    @property
+    def recording_argument_content(self) -> bool:
+        """Whether argument values are actually being persisted right now.
+
+        True only when debug mode is on *and* a retention window is keeping
+        records: debug over an ``off`` trail writes nothing, so there is no PII to
+        surface. This is the active state the app and logs announce.
+        """
+        return self.debug and self.retention.records
+
+
+def parse_audit_retention(raw: str) -> AuditRetention:
+    """Parse a ``SOTTO_AUDIT_RETENTION`` value into an :class:`AuditRetention`.
+
+    Accepts ``off`` (or blank) for no retention, ``indefinite`` for a complete
+    history, or a whole-number duration with a minute/hour/day unit (``30m``,
+    ``24h``, ``14d``). Case and surrounding whitespace are ignored.
+
+    Arguments:
+        raw: The raw environment value.
+
+    Returns:
+        The resolved retention policy.
+
+    Raises:
+        ValueError: If the value is neither ``off``/``indefinite`` nor a positive
+            ``<int><m|h|d>`` duration.
+    """
+    value = raw.strip().lower()
+    if value in {"", "off"}:
+        return AuditRetention(mode="off")
+    if value == "indefinite":
+        return AuditRetention(mode="indefinite")
+    match = _AUDIT_DURATION_RE.match(value)
+    if match is None:
+        raise ValueError(
+            f"SOTTO_AUDIT_RETENTION must be 'off', 'indefinite', or a duration like "
+            f"'30m', '24h', or '14d'; got {raw!r}"
+        )
+    amount = int(match.group(1))
+    if amount == 0:
+        raise ValueError(f"SOTTO_AUDIT_RETENTION duration must be positive; got {raw!r}")
+    return AuditRetention(
+        mode="window", window_seconds=amount * _AUDIT_DURATION_UNITS[match.group(2)]
+    )
+
+
+def load_audit_config() -> AuditConfig:
+    """Load audit retention and privacy configuration from the environment.
+
+    Reads ``SOTTO_AUDIT_RETENTION`` (default ``off``) and ``SOTTO_AUDIT_DEBUG``
+    (default off), so the trail keeps nothing and records metadata only until a
+    deployment opts in (tools.md section 7.4). A malformed retention value fails
+    the load loudly rather than silently defaulting to off.
+
+    Returns:
+        The resolved audit configuration.
+
+    Raises:
+        ValueError: If ``SOTTO_AUDIT_RETENTION`` is set to an unparseable value.
+    """
+    return AuditConfig(
+        retention=parse_audit_retention(
+            os.environ.get("SOTTO_AUDIT_RETENTION", DEFAULT_AUDIT_RETENTION)
+        ),
+        debug=_env_flag("SOTTO_AUDIT_DEBUG", DEFAULT_AUDIT_DEBUG),
     )

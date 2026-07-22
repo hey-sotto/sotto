@@ -23,10 +23,11 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import sessionmaker
 
 from orchestrator.audit import (
+    AuditExport,
     AuditLog,
     InMemoryAuditLog,
     PermissionGrant,
@@ -69,7 +70,7 @@ class SqlAuditLog(AuditLog):
                     tool_name=record.tool_name,
                     risk=record.risk,
                     executor=record.executor,
-                    arguments=dict(record.arguments),
+                    arguments=(dict(record.arguments) if record.arguments is not None else None),
                     requires_confirmation=record.requires_confirmation,
                     decision=record.decision,
                     status=record.status,
@@ -123,6 +124,40 @@ class SqlAuditLog(AuditLog):
             rows = session.execute(stmt.limit(limit + 1)).scalars().all()
         return _page([_to_grant(r) for r in rows], limit)
 
+    def prune(self, before: float) -> int:
+        """Delete records recorded before a cutoff. See AuditLog.prune."""
+        with self._session_factory.begin() as session:
+            invocations = session.execute(
+                delete(ToolInvocationRow).where(ToolInvocationRow.created_at < before)
+            ).rowcount
+            grants = session.execute(
+                delete(PermissionGrantRow).where(PermissionGrantRow.created_at < before)
+            ).rowcount
+        return int(invocations or 0) + int(grants or 0)
+
+    def clear(self) -> int:
+        """Empty the whole trail. See AuditLog.clear."""
+        with self._session_factory.begin() as session:
+            invocations = session.execute(delete(ToolInvocationRow)).rowcount
+            grants = session.execute(delete(PermissionGrantRow)).rowcount
+        return int(invocations or 0) + int(grants or 0)
+
+    def export(self) -> AuditExport:
+        """Dump the entire trail, each kind newest first. See AuditLog.export."""
+        invocation_stmt = select(ToolInvocationRow).order_by(
+            ToolInvocationRow.created_at.desc(), ToolInvocationRow.id.desc()
+        )
+        grant_stmt = select(PermissionGrantRow).order_by(
+            PermissionGrantRow.created_at.desc(), PermissionGrantRow.id.desc()
+        )
+        with self._session_factory() as session:
+            invocations = session.execute(invocation_stmt).scalars().all()
+            grants = session.execute(grant_stmt).scalars().all()
+        return AuditExport(
+            invocations=[_to_invocation(r) for r in invocations],
+            grants=[_to_grant(r) for r in grants],
+        )
+
 
 def _to_invocation(row: ToolInvocationRow) -> ToolInvocation:
     """Map a tool-invocation row to its dataclass."""
@@ -131,7 +166,7 @@ def _to_invocation(row: ToolInvocationRow) -> ToolInvocation:
         risk=row.risk,
         executor=row.executor,
         status=row.status,
-        arguments=dict(row.arguments or {}),
+        arguments=(dict(row.arguments) if row.arguments is not None else None),
         requires_confirmation=row.requires_confirmation,
         decision=row.decision,
         error_code=row.error_code,
