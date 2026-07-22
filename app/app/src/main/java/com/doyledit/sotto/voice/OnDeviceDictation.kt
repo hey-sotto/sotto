@@ -8,6 +8,7 @@ import android.content.res.AssetManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
 import android.util.Log
 import com.k2fsa.sherpa.onnx.EndpointConfig
 import com.k2fsa.sherpa.onnx.FeatureConfig
@@ -170,8 +171,13 @@ class OnDeviceDictation(
     private suspend fun captureLoop() {
         val recognizer = recognizer ?: return
         var audioRecord: AudioRecord? = null
+        var echoCanceler: AcousticEchoCanceler? = null
         try {
             audioRecord = openMicrophone()
+            // Suppress the assistant's own voice from the capture so barge-in (the mic runs
+            // during playback) is triggered by the user speaking, not by TTS looping back.
+            // Best-effort: not every device offers the effect.
+            echoCanceler = enableEchoCancellation(audioRecord.audioSessionId)
             audioRecord.startRecording()
             // Read + level metering runs here; the heavy ASR decode runs on its own
             // coroutine fed by this channel, so slow inference never stutters the mic
@@ -189,6 +195,7 @@ class OnDeviceDictation(
             Log.e(TAG, "capture failed", error)
             _state.update { it.copy(isListening = false, error = error.message ?: "Dictation error") }
         } finally {
+            echoCanceler?.runCatching { release() }
             audioRecord?.runCatching {
                 stop()
                 release()
@@ -369,6 +376,14 @@ private fun buildCaser(assets: AssetManager): OnlinePunctuation {
             model = OnlinePunctuationModelConfig(cnnBilstm = model, bpeVocab = vocab, numThreads = 1),
         )
     return OnlinePunctuation(assets, config)
+}
+
+/** Turn on the platform acoustic echo canceler for [sessionId], if the device has one. */
+private fun enableEchoCancellation(sessionId: Int): AcousticEchoCanceler? {
+    if (!AcousticEchoCanceler.isAvailable()) return null
+    return runCatching {
+        AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
+    }.onFailure { Log.w(TAG, "echo canceler unavailable", it) }.getOrNull()
 }
 
 /** Prepend the already-finalized text to the current hypothesis, both trimmed of blanks. */
