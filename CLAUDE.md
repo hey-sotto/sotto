@@ -62,11 +62,15 @@ the **phone edge** and in **packaging**:
   `GET`/`POST /v1/chats`, `PATCH /v1/chats/{id}` renames a chat and `DELETE /v1/chats/{id}`
   removes it, cascading to its messages and its chat-scoped `tool_policy` rows (the cascade is
   Python-driven so it is identical on SQLite and Postgres); both return the api.md `404` envelope
-  for an unknown id (data-and-rest.md 4.8-4.9, part of #227). The app half of #227 is still open:
-  the app wires `StubProjectsClient`, has no chat-management UI (long-press / three-dot Delete and
-  Rename), and never sends or keeps a `chat_id`, so recents/history are empty and every turn spawns
-  an orphan chat server-side. Wiring a transport-backed chats client and the drawer UI is a larger
-  app-model change coupled to the `chat_id` gap (#227, #248).
+  for an unknown id (data-and-rest.md 4.8-4.9, part of #227). The app half of #227 is now wired:
+  a transport-backed `TunnelingChatsClient` (list/create/rename/delete/messages over the same
+  sidecar tunnel the completions client uses, via the shared `SidecarHttpExchange`) replaces the
+  drawer's stub recents, and the drawer's `ChatRow` gives each real chat a long-press context menu
+  and a three-dot overflow with Rename and a confirmed Delete; `ConversationViewModel` delegates
+  create/delete/rename/select to a `ChatManager`, so New chat creates a real persisted chat and
+  deleting the open chat resets to an empty New chat. Still open: threading a `chat_id` through the
+  completion turn so a sent message appends to the open chat rather than spawning an orphan
+  server-side (#248), and per-chat message send still runs stateless.
 - Model management: the orchestrator side is wired (#226). `ModelRouter.set_active` overrides
   every tier with a single pinned model (routing still runs so the echoed alias stays honest),
   the `OllamaModelClient` gained native `/api/*` methods (`list_models`, `loaded_models`,
