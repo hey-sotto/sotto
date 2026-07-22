@@ -140,8 +140,19 @@ the **phone edge** and in **packaging**:
   (transport.md 2.6); that ALPN carries the phone. What the mac-app does take from the transport
   is its identity, `SidecarPeerIdentity` reading the Mac's own EndpointId from the sidecar for
   the `X-Sotto-Peer` header, so the orchestrator's fail-closed peer check stays armed rather
-  than being disabled with `SOTTO_ALLOW_MISSING_PEER`. Still open: no pane calls it yet, so
-  Chats/Projects/Memory remain placeholders (#287 and its siblings under #281).
+  than being disabled with `SOTTO_ALLOW_MISSING_PEER`. The **Chats pane is now real** (#287):
+  `SottoWorkspace` gained a `ChatsService` seam (with `OrchestratorChatsService` draining the
+  page cursors behind it), a `ChatsModel` owning the list, the open transcript, the draft and
+  one streamed turn, and the `ChatsPane` views (conversation list with rename/delete, bubbled
+  transcript with tool/system asides, compose box that becomes Stop while streaming). A turn
+  adopts the `chat_id` **and** the `project_id` the server echoes in the opening `routing`
+  event and sends both on the next turn, which is what keeps the Mac out of the orphan-chat
+  bug (#248) and out of a `404 chat_not_found` for any chat outside the default project
+  (api.md 7.3). The turn is guarded by a token checked per event, so a Stop or a chat switch
+  cannot let a buffered delta write into the conversation now on screen. Still open:
+  Projects/Memory/Models/Devices remain placeholders (#281's siblings), the pane has no
+  project filter or model picker, and it polls nothing: a chat created on the phone appears
+  only on the next list refresh (a turn, or reopening the section).
 - Transport (phone edge): the two pre-1.0 shortcuts are gone (#247). The hardcoded
   `DevMacPeer` bring-up peer is deleted, `SidecarHost` seeds no `dev-seed` trust entry (the
   sidecar treats an absent `trust.json` as empty and only the SAS ceremony writes trust), and
@@ -185,7 +196,7 @@ and keep this paragraph current (see "Keep this file current" below).
 Two trusted devices, one link.
 
 - **Phone (`app/`)**: the always-available voice client and the hands. Native Kotlin + Jetpack Compose. Claims the Android assistant role, captures audio, plays audio, runs tool calls as device actions (native APIs and the Shizuku bridge). A thin, smart client.
-- **Mac (`server/` + `mac-app/`)**: a stateful inference server on the home LAN. Runs the models (Gemma 4 via Ollama/MLX, Parakeet STT, Kokoro TTS) and owns the canonical chat/project/memory store. The `mac-app/` SwiftUI app is a regular Dock app with a three-column workspace window (Chats, Projects, Memory, Services, Devices, Settings) plus a menu-bar companion that supervises the native services. It carries the amber-on-near-black Sotto identity (the shared `SottoDesign` layer: tokens, Fraunces + Hanken fonts, the waveform/level-meter components), and pairs the phone over the local sidecar via the QR + SAS ceremony.
+- **Mac (`server/` + `mac-app/`)**: a stateful inference server on the home LAN. Runs the models (Gemma 4 via Ollama/MLX, Parakeet STT, Kokoro TTS) and owns the canonical chat/project/memory store. The `mac-app/` SwiftUI app is a regular Dock app with a three-column workspace window (Chats, Projects, Memory, Services, Devices, Settings) plus a menu-bar companion that supervises the native services. Chats and Services are live surfaces; the rest are still placeholders. The workspace reaches the orchestrator over loopback through `OrchestratorClient`, never through iroh (that hop carries the phone). It carries the amber-on-near-black Sotto identity (the shared `SottoDesign` layer: tokens, Fraunces + Hanken fonts, the waveform/level-meter components), and pairs the phone over the local sidecar via the QR + SAS ceremony.
 - **Orchestrator (`server/orchestrator/`)**: the Python FastAPI brain and the contract everything else is built around. The HTTP layer stays thin: routes in `main.py`/`rest.py`, streaming in `sse.py`, the agent loop in `agent.py`, the model-client boundary in `model/`, persistence behind `store.py` and `sql_store.py` (SQLite default, Postgres variant) with Alembic `migrations/`, config in `config.py`, tool registry in `tools.py`, error envelope in `errors.py`.
 
 The voice assistant and the text chatbot are the same conversation engine with

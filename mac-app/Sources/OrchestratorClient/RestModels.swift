@@ -53,6 +53,15 @@ public struct Chat: Sendable, Decodable, Identifiable, Equatable {
     /// Unix timestamp (seconds) when the chat was created.
     public let createdAt: Double
 
+    /// Creates a chat value. The server mints these; this exists so a preview, a
+    /// test double, or an optimistic local row can build one without a round trip.
+    public init(id: String, projectID: String?, title: String?, createdAt: Double) {
+        self.id = id
+        self.projectID = projectID
+        self.title = title
+        self.createdAt = createdAt
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id
         case projectID = "project_id"
@@ -73,6 +82,15 @@ public struct Message: Sendable, Decodable, Identifiable, Equatable {
     public let content: String
     /// Unix timestamp (seconds) when the message was recorded.
     public let createdAt: Double
+
+    /// Creates a message value, for a preview or a test double.
+    public init(id: String, chatID: String, role: String, content: String, createdAt: Double) {
+        self.id = id
+        self.chatID = chatID
+        self.role = role
+        self.content = content
+        self.createdAt = createdAt
+    }
 
     private enum CodingKeys: String, CodingKey {
         case id

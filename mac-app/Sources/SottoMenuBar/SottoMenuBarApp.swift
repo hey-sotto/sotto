@@ -2,6 +2,7 @@
 // Copyright (C) 2026 SOTTO contributors
 
 import AppKit
+import OrchestratorClient
 import Pairing
 import ServiceManagement
 import SottoDesign
@@ -31,6 +32,7 @@ struct SottoMenuBarApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model = SupervisorModel()
     @StateObject private var pairing = PairingModel(connect: SottoMenuBarApp.makePairingDriver)
+    @StateObject private var chats = ChatsModel(service: SottoMenuBarApp.makeChatsService())
 
     init() {
         SottoFont.registerBundledFonts()
@@ -38,7 +40,7 @@ struct SottoMenuBarApp: App {
 
     var body: some Scene {
         Window("Sotto", id: workspaceWindowID) {
-            WorkspaceContent(model: model, pairing: pairing)
+            WorkspaceContent(model: model, pairing: pairing, chats: chats)
         }
         .defaultSize(width: 1000, height: 680)
 
@@ -64,6 +66,18 @@ struct SottoMenuBarApp: App {
         let session = try await SidecarClient().connect()
         _ = try await session.hello(client: "mac-app", clientVersion: appVersion)
         return session
+    }
+
+    /// Builds the live Chats data-plane seam.
+    ///
+    /// The orchestrator runs on this same Mac, so the client talks to its loopback
+    /// port; the identity stamped in `X-Sotto-Peer` is the Mac's own EndpointId, read
+    /// from the local sidecar on first use (see `OrchestratorClient`). Nothing here
+    /// touches the network at launch: the first request is what resolves the identity.
+    private static func makeChatsService() -> ChatsService {
+        OrchestratorChatsService(
+            client: OrchestratorClient(peer: SidecarPeerIdentity(clientVersion: appVersion))
+        )
     }
 
     /// The app's marketing version for the `hello` handshake, from the bundle.
@@ -152,6 +166,7 @@ struct SettingsView: View {
 struct WorkspaceContent: View {
     @ObservedObject var model: SupervisorModel
     @ObservedObject var pairing: PairingModel
+    @ObservedObject var chats: ChatsModel
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -160,6 +175,7 @@ struct WorkspaceContent: View {
             services: model.services.map { service in
                 PanelService(id: service.rawValue, name: service.displayName, state: model.state(of: service))
             },
+            chats: chats,
             onStart: { id in run(id) { await model.start($0) } },
             onStop: { id in run(id) { await model.stop($0) } },
             onRestart: { id in run(id) { await model.restart($0) } },

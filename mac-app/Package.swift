@@ -34,7 +34,14 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "SottoMenuBar",
-            dependencies: ["TransportClient", "Pairing", "Supervisor", "SottoDesign", "SottoWorkspace"]
+            dependencies: [
+                "TransportClient",
+                "OrchestratorClient",
+                "Pairing",
+                "Supervisor",
+                "SottoDesign",
+                "SottoWorkspace",
+            ]
         ),
         .target(name: "TransportClient"),
         .target(
@@ -57,7 +64,7 @@ let package = Package(
         ),
         .target(
             name: "SottoWorkspace",
-            dependencies: ["SottoDesign", "Supervisor"]
+            dependencies: ["SottoDesign", "Supervisor", "OrchestratorClient"]
         ),
         .executableTarget(
             name: "sotto-package",
@@ -89,7 +96,7 @@ let package = Package(
         ),
         .testTarget(
             name: "SottoWorkspaceTests",
-            dependencies: ["SottoWorkspace"]
+            dependencies: ["SottoWorkspace", "OrchestratorClient"]
         ),
     ]
 )

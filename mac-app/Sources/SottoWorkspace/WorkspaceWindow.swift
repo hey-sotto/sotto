@@ -7,14 +7,20 @@ import SwiftUI
 
 /// The main workspace window: a sidebar plus a branded main area.
 ///
-/// Presentation only. The health and services arrive as values and every action is an
-/// injected closure the executable wires to `SupervisorModel`, so this previews with no
-/// supervisor. The Services section is the real reference (a service list plus a detail);
-/// the other five sections are branded placeholders centered in the main area until their
-/// own sub-projects land.
+/// Presentation only for the supervisor half: the health and services arrive as values
+/// and every action is an injected closure the executable wires to `SupervisorModel`, so
+/// this previews with no supervisor. Services and Chats are the two real sections (a
+/// list plus a detail each); the remaining four are branded placeholders centered in the
+/// main area until their own sub-projects land.
+///
+/// Chats arrives as an optional `ChatsModel` rather than as closures: it is a stateful
+/// surface (a list, a transcript, a draft, one streaming turn) and flattening that into
+/// a closure wall would only move the state somewhere less honest. Passing nil keeps the
+/// branded placeholder, which is what a preview with no orchestrator wants.
 public struct WorkspaceWindow: View {
     private let health: SupervisorHealth
     private let services: [PanelService]
+    private let chats: ChatsModel?
     private let onStart: (String) -> Void
     private let onStop: (String) -> Void
     private let onRestart: (String) -> Void
@@ -29,6 +35,7 @@ public struct WorkspaceWindow: View {
     public init(
         health: SupervisorHealth,
         services: [PanelService],
+        chats: ChatsModel? = nil,
         onStart: @escaping (String) -> Void,
         onStop: @escaping (String) -> Void,
         onRestart: @escaping (String) -> Void,
@@ -38,6 +45,7 @@ public struct WorkspaceWindow: View {
     ) {
         self.health = health
         self.services = services
+        self.chats = chats
         self.onStart = onStart
         self.onStop = onStop
         self.onRestart = onRestart
@@ -69,6 +77,10 @@ public struct WorkspaceWindow: View {
         switch section {
         case .services:
             servicesPane
+        case .chats where chats != nil:
+            // Force-unwrap-free: the `where` above is the guard, and a `if let` here
+            // would need a computed binding inside a `switch` arm.
+            chats.map { ChatsPane(model: $0) }
         default:
             placeholder(for: section)
         }
@@ -178,6 +190,12 @@ public struct WorkspaceWindow: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Button("Refresh", systemImage: "arrow.clockwise", action: onRefresh)
+            }
+        case .chats:
+            if let chats {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("New chat", systemImage: "square.and.pencil", action: chats.startNewChat)
+                }
             }
         case .devices:
             ToolbarItem(placement: .primaryAction) {
