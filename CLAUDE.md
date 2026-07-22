@@ -55,9 +55,14 @@ the **phone edge** and in **packaging**:
   trail (#253). The `caps.report` `granted` list is now the live `CapabilityProbe` (runtime
   permissions, the notification-listener binding, the Shizuku grant), re-emitted whenever a grant
   moves, and the Tools screen requests a tool's runtime permission when you enable it, so an
-  enabled + granted tool finally passes the gate and executes end to end (#268). Still open in the
-  sibling parts of #240: `app_control` and `set_location_mode` (both Shizuku) have no executor yet
-  (a call cleanly resolves `unavailable`).
+  enabled + granted tool finally passes the gate and executes end to end (#268). The audit trail now
+  carries its retention + privacy layer (#237, tools.md 7.4): `SOTTO_AUDIT_RETENTION` (off by default
+  and recording nothing, a `30m`/`24h`/`14d` window, or `indefinite`) gates whether the log is built
+  at all, records are metadata-only (argument values null) unless `SOTTO_AUDIT_DEBUG` opts into PII
+  content (an announced state, logged at startup and on `GET /v1/audit/status`), a background sweeper
+  expires past-window rows, and the owner drives `GET /v1/audit/export` + `POST /v1/audit/clear` (the
+  append-only trail has no per-record delete). Still open in the sibling parts of #240: `app_control`
+  and `set_location_mode` (both Shizuku) have no executor yet (a call cleanly resolves `unavailable`).
 - Chat: the orchestrator now owns the full chat-management API. Alongside the existing
   `GET`/`POST /v1/chats`, `PATCH /v1/chats/{id}` renames a chat and `DELETE /v1/chats/{id}`
   removes it, cascading to its messages and its chat-scoped `tool_policy` rows (the cascade is

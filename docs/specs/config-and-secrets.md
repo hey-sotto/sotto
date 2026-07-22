@@ -186,6 +186,15 @@ The orchestrator must treat an unset or unpullable tag as a startup error with a
 | --- | --- | --- | --- |
 | `SOTTO_LOG_LEVEL` | shared | orchestrator, sidecar | Log verbosity, one of `trace`, `debug`, `info`, `warn`, `error`. Default `info`. The orchestrator maps this onto the Python logging levels (`trace` collapses to `debug`); the Rust sidecar maps it onto `tracing` / `RUST_LOG`. Secrets and raw audio must never be logged at any level. |
 
+### 4.8 Tool audit retention and privacy
+
+| Variable | Owner | Consumers | Contract |
+| --- | --- | --- | --- |
+| `SOTTO_AUDIT_RETENTION` | orchestrator | orchestrator | The audit trail's lifetime (tools.md section 7.4). `off` (default) records nothing: the dispatch loop and caps handler skip the append entirely, the privacy-maximal stance. A duration (`30m`, `24h`, `14d`, a positive integer with a minute/hour/day unit) keeps records younger than the window and runs a background sweeper to expire the rest. `indefinite` keeps a complete history and never sweeps. A malformed value fails startup rather than silently defaulting to off. |
+| `SOTTO_AUDIT_DEBUG` | orchestrator | orchestrator, mac-app, app | Audit debug mode (tools.md section 7.4). Off by default: an invocation record keeps metadata only, with the argument *values* dropped to null (for a messaging tool, the number and the message body). On, it records the full validated arguments (potential PII). It is an active state, not a silent flag: while it is on and a window is recording, the orchestrator logs a warning at startup and `GET /v1/audit/status` reports `recording_argument_content: true`, so the app can surface that the trail is knowingly keeping PII. |
+
+The owner drives the trail over the peer-authenticated data plane: `GET /v1/audit/status` (posture), `GET /v1/audit/export` (a local dump of both record kinds before clearing), and `POST /v1/audit/clear` (an all-or-nothing clear). There is no per-record delete: the trail is append-only and only these whole-trail lifetime controls exist (tools.md section 7.4).
+
 ## 5. Where secrets live, and what counts as one
 
 The guiding rule: nothing secret is ever committed, ever printed in logs, or ever placed in `docs/` (the Pages site is world-readable even though the repo is private).

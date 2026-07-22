@@ -145,7 +145,9 @@ class ToolInvocation(Base):
     every invocation is auditable (epic #7). ``chat_id`` is a plain identifier
     rather than a foreign key so an audit row is never lost to a missing or
     later-deleted chat; audit durability is decoupled from referential integrity.
-    ``arguments`` is a portable ``JSON`` column and the confirmation and result
+    ``arguments`` is a portable, nullable ``JSON`` column: null is the default
+    metadata-only posture (tools.md section 7.4), populated with the validated
+    argument values only under audit debug mode. The confirmation and result
     fields are the resolved policy and terminal status from tools.md section 3.
     """
 
@@ -158,7 +160,7 @@ class ToolInvocation(Base):
     tool_name: Mapped[str] = mapped_column(Text, nullable=False)
     risk: Mapped[str] = mapped_column(Text, nullable=False)
     executor: Mapped[str] = mapped_column(Text, nullable=False)
-    arguments: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
+    arguments: Mapped[dict[str, object] | None] = mapped_column(JSON, nullable=True)
     requires_confirmation: Mapped[bool] = mapped_column(Boolean, nullable=False)
     decision: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(Text, nullable=False)

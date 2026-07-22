@@ -54,8 +54,10 @@ from orchestrator.__about__ import __version__
 from orchestrator.agent import run_agent_turn, run_agent_turn_buffered
 from orchestrator.audio import router as audio_router
 from orchestrator.audio_contract import PEER_HEADER
-from orchestrator.audit import AuditLog
+from orchestrator.audit import AuditLog, MetadataScrubbingAuditLog
+from orchestrator.audit_rest import router as audit_router
 from orchestrator.config import (
+    load_audit_config,
     load_capture_enabled,
     load_embedding_config,
     load_memory_retrieval_config,
@@ -110,6 +112,14 @@ logger = logging.getLogger(__name__)
 # contract defaults (memory.md sections 3, 5) stand until a deployment tunes them.
 _RETENTION_CONFIG = RetentionConfig()
 _SECONDS_PER_HOUR = 3600.0
+
+# Bounds on the audit retention sweep cadence (tools.md section 7.4). The sweep
+# runs at most hourly and at least every window, with a one-minute floor, so a
+# short window (``30m``) is enforced near its edge while a long one (``14d``) does
+# not spin. An expired row therefore lingers at most one interval, acceptable for a
+# duration-based privacy control.
+_AUDIT_SWEEP_MAX_INTERVAL_SECONDS = 3600.0
+_AUDIT_SWEEP_MIN_INTERVAL_SECONDS = 60.0
 
 # Upper bound on the post-turn capture extraction. The artifact rides before the
 # stream's [DONE] sentinel (memory.md section 7), so a hung extraction would hold
@@ -166,27 +176,92 @@ async def _pin_active_model_on_startup() -> None:
         logger.warning("could not re-pin active model '%s' on startup", active, exc_info=True)
 
 
-@contextlib.asynccontextmanager
-async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Start and stop the background memory retention sweeper (memory.md section 3).
+def _audit_sweep_interval(window_seconds: float) -> float:
+    """Resolve the audit sweep cadence for a retention window (tools.md 7.4).
 
-    Without this hook the retention model never runs in the service: the store
-    grows without bound, tombstones never hard-purge, and the per-scope cap is
-    never enforced. The sweeper is started for the process lifetime and cancelled
-    cleanly on shutdown.
+    Clamped so the sweep runs at most hourly and at least every window, with a
+    one-minute floor: a short window is enforced near its edge without a long one
+    causing a busy loop.
 
     Arguments:
-        _app: The FastAPI application (unused; the sweeper reads the module store).
+        window_seconds: The retention window in seconds.
+
+    Returns:
+        The seconds to wait between sweeps.
+    """
+    return max(
+        _AUDIT_SWEEP_MIN_INTERVAL_SECONDS,
+        min(window_seconds, _AUDIT_SWEEP_MAX_INTERVAL_SECONDS),
+    )
+
+
+async def _audit_sweep_loop(interval_seconds: float, window_seconds: float) -> None:
+    """Enforce the audit retention window on a fixed cadence (tools.md 7.4).
+
+    Mirrors :func:`_retention_sweep_loop`: a periodic, thread-offloaded,
+    failure-tolerant loop that prunes every audit record older than the window so
+    an unattended box does not accumulate expired rows. It reads the module-level
+    ``_audit_log`` each pass, so a log swapped in at runtime is honored, and a prune
+    failure is logged and the loop continues; a cancel (shutdown) propagates out.
+    The loop is started only when retention is a finite window, so ``off`` and
+    ``indefinite`` never sweep.
+
+    Arguments:
+        interval_seconds: Seconds between sweeps.
+        window_seconds: The retention window; records older than it are pruned.
+    """
+    while True:
+        await asyncio.sleep(interval_seconds)
+        log = _audit_log
+        if log is None:
+            continue
+        try:
+            await run_in_threadpool(log.prune, time.time() - window_seconds)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # a prune failure must not kill the periodic task
+            logger.warning("audit retention sweep failed, will retry next cycle", exc_info=True)
+
+
+@contextlib.asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Warm the model pin and run the background sweepers (memory.md 3, tools.md 7.4).
+
+    On startup the persisted active model is re-pinned resident (issue #226).
+    Without this hook the memory retention model never runs in the service either:
+    the store grows without bound, tombstones never hard-purge, and the per-scope
+    cap is never enforced. When a finite audit retention window is configured, a
+    second sweeper enforces it so expired audit rows do not accumulate. Both
+    sweepers are started for the process lifetime and cancelled cleanly on shutdown.
+
+    Audit debug mode is an active, announced state, not a silent flag (tools.md
+    7.4): when it is actually recording argument content, a warning is logged at
+    startup so the owner sees that the trail is knowingly keeping PII.
+
+    Arguments:
+        _app: The FastAPI application (unused; the sweepers read the module state).
     """
     await _pin_active_model_on_startup()
+    if _recording_argument_content():
+        logger.warning(
+            "audit debug mode is ON: the audit trail is recording tool argument "
+            "content (potential PII). Unset SOTTO_AUDIT_DEBUG to record metadata only."
+        )
     interval = _RETENTION_CONFIG.sweep_interval_hours * _SECONDS_PER_HOUR
-    sweeper = asyncio.create_task(_retention_sweep_loop(interval))
+    sweepers = [asyncio.create_task(_retention_sweep_loop(interval))]
+    if _audit_config.retention.sweeps and _audit_config.retention.window_seconds is not None:
+        window = _audit_config.retention.window_seconds
+        sweepers.append(
+            asyncio.create_task(_audit_sweep_loop(_audit_sweep_interval(window), window))
+        )
     try:
         yield
     finally:
-        sweeper.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await sweeper
+        for sweeper in sweepers:
+            sweeper.cancel()
+        for sweeper in sweepers:
+            with contextlib.suppress(asyncio.CancelledError):
+                await sweeper
 
 
 app = FastAPI(
@@ -262,6 +337,11 @@ app.include_router(rest_router)
 # resolves the process `memory_store` lazily, so it tracks the store swapped in by
 # tests and is independent of whether request-time recall is enabled.
 app.include_router(memory_router)
+
+# The audit retention and privacy surface (tools.md section 7.4): the owner reads
+# the posture, exports the trail, and clears it. Like the routers above it resolves
+# the process audit log lazily, so it tracks the log swapped in by tests.
+app.include_router(audit_router)
 
 # The OpenAI-compatible audio surface (audio.md section 5): speech-to-text
 # transcription over the streaming Opus uplink or a multipart body. Kept in its
@@ -393,13 +473,54 @@ def _build_tool_dispatcher(audit: AuditLog | None = None) -> SidecarToolDispatch
     return SidecarToolDispatcher(server_tools=server_tools, channel=channel)
 
 
+# Audit retention and privacy posture (tools.md section 7.4), resolved once at
+# import. Off by default: the trail keeps nothing and, when a window is set,
+# records metadata only unless debug mode opts into argument content.
+_audit_config = load_audit_config()
+
+
+def _build_audit_log() -> AuditLog | None:
+    """Build the process audit log honoring the tools switch and retention posture.
+
+    Returns None (so the write path skips the append entirely) when tool dispatch
+    is off or when ``SOTTO_AUDIT_RETENTION`` is ``off`` (tools.md section 7.4).
+    Otherwise the durable backend is wrapped in a
+    :class:`~orchestrator.audit.MetadataScrubbingAuditLog` that drops argument
+    values to null unless audit debug mode is on, so the privacy split is enforced
+    at the one write point.
+
+    Returns:
+        The wrapped audit log, or None when nothing should be recorded.
+    """
+    if not load_tools_config().enabled or not _audit_config.retention.records:
+        return None
+    return MetadataScrubbingAuditLog(build_audit_log(), debug=_audit_config.debug)
+
+
 # The process-wide audit log and tool dispatcher. Both are gated on tool dispatch
 # being enabled (off by default), so the endpoints pass no dispatcher and the loop
-# stays a single model step. The audit log is built first and threaded into the
-# dispatcher's control channel, so every dispatched call is recorded (tools.md
-# section 3.7) and every phone caps.report snapshot is too (section 7.2).
-_audit_log: AuditLog | None = build_audit_log() if load_tools_config().enabled else None
+# stays a single model step. The audit log is additionally gated on retention being
+# on (off by default, tools.md 7.4), built first and threaded into the dispatcher's
+# control channel, so every dispatched call is recorded (tools.md section 3.7) and
+# every phone caps.report snapshot is too (section 7.2).
+_audit_log: AuditLog | None = _build_audit_log()
 _tool_dispatcher = _build_tool_dispatcher(_audit_log)
+
+
+def _recording_argument_content() -> bool:
+    """Whether the live trail is actually persisting argument content (PII).
+
+    The active state the app and startup log announce (tools.md section 7.4). It is
+    stricter than the config intent :attr:`AuditConfig.recording_argument_content`:
+    argument values are kept only when a trail is actually built, so debug mode over
+    a disabled-tools or ``off``-retention deployment (no ``_audit_log``) records
+    nothing and must not raise a PII warning.
+
+    Returns:
+        True only when a log exists and debug mode is recording into it.
+    """
+    return _audit_log is not None and _audit_config.recording_argument_content
+
 
 # Name of the implicit project a stock client with no SOTTO routing falls back to.
 DEFAULT_PROJECT_NAME = "default"
