@@ -146,12 +146,20 @@ the **phone edge** and in **packaging**:
   keeps a second inference runtime out of the APK. The microphone is exclusive, so
   `WakeWordHandoff` pauses the loop (awaiting the recorder's release) while voice mode or
   composer dictation captures; that handoff is reactive, so a brief overlap at the instant
-  dictation opens is still possible, and a shared capture arbiter is follow-up work. Still open
-  on the epic (#282): the app does not claim `ROLE_ASSISTANT`, so a wake fired while the app is
-  backgrounded usually cannot foreground it (it latches until `ConversationScreen` is next
-  composed, and is dropped after 30 s so nothing arms the mic long after the user spoke), there
-  is no assist-gesture / long-press-home invocation. Spotting accuracy against real rooms and
-  the battery cost of always-listening are on-device (`test:hardware`) checks.
+  dictation opens is still possible, and a shared capture arbiter is follow-up work. The app now
+  also claims the Android assistant role (#289): a `SottoVoiceInteractionService` (plus its
+  session service and the `SottoRecognitionService` the platform descriptor insists on) makes
+  Sotto eligible for `ROLE_ASSISTANT`, settings carries the request button and a live status
+  card, and an assist gesture (long-press home, the power-button gesture, `ACTION_ASSIST` /
+  `ACTION_VOICE_COMMAND`) latches an `AssistInvocations` entry in `MainActivity` that
+  `AssistHandoff` turns into voice mode, the same one-claim, freshness-bounded path a wake takes.
+  Holding the role is also what lets `OnDeviceTts` route replies as `USAGE_ASSISTANT` (it falls
+  back to `USAGE_MEDIA` otherwise, since the mixer mutes assistant audio for a non-assistant app)
+  and what lets the wake-word service foreground the app from the background. Note
+  `SottoRecognitionService` declines every system recognition request: Sotto recognizes in-app
+  through `OnDeviceDictation`, and serving other apps' `SpeechRecognizer` calls is separate work.
+  Spotting accuracy against real rooms, the battery cost of always-listening, and the gesture
+  itself (granting the role, long-press home) are on-device (`test:hardware`) checks.
 - Off-network text: the on-device `gemma4:e4b` fallback is wired (#290). A paired phone whose
   Mac turn produces no content (dial failure, dropped stream, transport throw) reroutes that
   turn to Gemma 4 E4B on the phone through MediaPipe LLM Inference
