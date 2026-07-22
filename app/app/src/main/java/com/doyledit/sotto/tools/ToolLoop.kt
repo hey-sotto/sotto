@@ -142,8 +142,7 @@ class ToolLoop private constructor(context: Context) {
         sidecarControlStreamOpener(
             SidecarControlStreamClient(LocalSocketConnector(SidecarHost.socketPath(appContext))),
         ) {
-            // The real paired Mac only: load() is null until the phone pairs (the dev-seed
-            // fallback in effective() is not a dial target for the tool loop), so an unpaired
+            // The real paired Mac only: load() is null until the phone pairs, so an unpaired
             // phone makes the opener throw and the controller idles on its backoff instead of
             // dialing a peer the user never trusted.
             MacPeerStore.forContext(appContext).load()?.nodeId

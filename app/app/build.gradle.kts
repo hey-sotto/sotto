@@ -83,6 +83,15 @@ dependencies {
     // Preferences DataStore backs the Tools-screen policy mirror (docs/specs/tools.md
     // section 4.1: the phone DataStore is a write-through cache of the Mac authority).
     implementation(libs.androidx.datastore.preferences)
+    // CameraX plus the ZXing decoder back the pairing QR scan (transport spec 4.1: the
+    // phone scans the Mac's ticket rather than the user retyping a 64-hex NodeId). ZXing
+    // is a pure-JVM decoder with no Play Services dependency, which the GrapheneOS target
+    // requires and which also lets the decode path be unit-tested off-device.
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
+    implementation(libs.zxing.core)
     // On-device markdown rendering for assistant replies: GFM (tables, task lists), themed
     // to the app's fonts, with syntax highlighting and a copy button on code blocks.
     implementation(libs.markdown.renderer.m3)

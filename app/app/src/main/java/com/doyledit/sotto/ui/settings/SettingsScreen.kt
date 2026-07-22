@@ -55,8 +55,8 @@ fun SettingsScreen(
         },
     ) { innerPadding ->
         val context = LocalContext.current
-        val peer = remember { MacPeerStore.effective(context) }
-        val paired = remember { MacPeerStore.forContext(context).load() != null }
+        val peer = remember { MacPeerStore.forContext(context).load() }
+        val paired = peer != null
         Column(
             modifier =
                 Modifier
@@ -72,8 +72,14 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     LabeledValue("Status", if (paired) "Paired" else "Not paired yet")
-                    LabeledValue("Node ID", peer.nodeId)
-                    LabeledValue("Address", peer.directAddresses.joinToString(", "))
+                    // Unpaired there is no Mac to name: dial trust comes only from pairing
+                    // (docs/specs/transport.md section 5), so nothing is shown as if it were one.
+                    LabeledValue("Node ID", peer?.nodeId ?: "None yet")
+                    LabeledValue(
+                        "Address",
+                        peer?.directAddresses?.takeIf { it.isNotEmpty() }?.joinToString(", ")
+                            ?: "Discovered at pairing",
+                    )
                 }
             }
             Button(onClick = onPair, modifier = Modifier.fillMaxWidth()) {

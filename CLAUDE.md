@@ -102,7 +102,21 @@ the **phone edge** and in **packaging**:
   orchestrator is only staged when `SOTTO_ORCHESTRATOR_BIN` points at a self-contained
   build (no PyInstaller build in the script yet), Ollama is resolved from its install
   path rather than vendored, and the clean-Mac smoke of a built `.dmg` is a human check.
-- Transport: the packaged `sotto-sidecar smoke` gate now exists and runs in CI
+- Transport (phone edge): the two pre-1.0 shortcuts are gone (#247). The hardcoded
+  `DevMacPeer` bring-up peer is deleted, `SidecarHost` seeds no `dev-seed` trust entry (the
+  sidecar treats an absent `trust.json` as empty and only the SAS ceremony writes trust), and
+  `MacPeerStore` has no fallback: an unpaired phone has no dial target, so the conversation
+  wires an `UnpairedChatCompletionsClient` that fails the turn with "pair in Settings" instead
+  of dialing a peer the user never trusted. The chat clients resolve the peer per turn
+  (`PairingAwareChatCompletionsClient` / `PairingAwareChatsClient`), since the conversation
+  ViewModel outlives the trip to the pairing screen, and `PairingViewModel.connect` refuses a
+  ticket that does not decode rather than committing trust with no `MacPeer` to persist.
+  Pairing also scans now: `QrTicketScanner` (CameraX
+  preview) feeds frames to `QrTicketAnalyzer`, which decodes the Mac's QR with ZXing
+  (pure-JVM, no Play Services, so it works on GrapheneOS and the decode path is unit-tested
+  off-device) and hands the ticket straight into the handshake; pasting the ticket is still
+  there as the fallback.
+- Transport (sidecar): the packaged `sotto-sidecar smoke` gate now exists and runs in CI
   (`scripts/sidecar-smoke.sh`, the `Sidecar (Rust)` job), covering transport.md 9.1
   steps 1 to 5, 7, and 8 against real listener/dialer/intruder processes (#246). Step 6
   (relay fallback) still needs a self-hosted `iroh-relay` the harness cannot start, so it

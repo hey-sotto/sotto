@@ -3,6 +3,11 @@
 
     <!-- Push-to-talk capture records from the microphone (docs/specs/audio.md section 3.1). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Pairing scans the QR ticket the Mac displays (docs/specs/transport.md section 4.1).
+         Requested on first use from the pairing screen; the frame is decoded on device and
+         never recorded. The camera is optional hardware: the ticket can also be pasted. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <!-- The in-process iroh sidecar dials the Mac over the network (transport spec 2.6). -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
