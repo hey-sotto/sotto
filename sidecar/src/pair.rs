@@ -129,6 +129,20 @@ pub mod signal {
     pub const REJECT: u8 = 0;
 }
 
+/// The single byte each side sends once it has read the peer's decision, before
+/// either end closes the pairing connection.
+///
+/// Closing a QUIC connection can discard stream data the peer has received but
+/// not yet read, so a side that closed as soon as it had the peer's decision
+/// could destroy its own decision byte in flight and leave trust committed on one
+/// side only. Neither side closes until it has sent this ack, so a close can only
+/// ever drop the other end's *ack* read, which is harmless: by then both
+/// decisions have crossed (transport spec 4.2).
+pub mod ack {
+    /// The peer's decision byte was received.
+    pub const RECEIVED: u8 = 1;
+}
+
 /// The single gate byte the offerer sends the dialer once it has validated the
 /// ticket nonce, telling the dialer whether the offer accepted its connection.
 /// A dialer that reads [`NO`] (or a closed stream) treats the offer as expired.

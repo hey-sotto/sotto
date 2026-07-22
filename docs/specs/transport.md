@@ -277,6 +277,8 @@ mac-app (listener)                          app (dialer)
 
 Both sides must call `pair.confirm` with `match:true`. Either side sending `match:false` (or `pair.cancel`) aborts and adds nothing to either trust store; the sidecar returns `error.code="pairing_mismatch"` to the peer's pending confirm.
 
+Trust must land on both sides or neither: an outcome where one store admits the peer and the other reports `pairing_mismatch` is a bug, not a tolerable race. On the wire the two sidecars exchange their decision bytes and then a one-byte acknowledgement before either closes the pairing connection, because closing a QUIC connection discards stream data the peer has received but not yet read. A side sends its ack only after reading the peer's decision, so waiting for the peer's ack proves the peer already holds ours. Losing the ack itself is harmless and its read is bounded.
+
 ### 4.3 The SAS derivation (must match exactly on both sides)
 
 The SAS is derived from the pairing connection's TLS exporter so that an interposer cannot make both ends show the same digits without holding both sessions' secrets.
@@ -545,10 +547,18 @@ The sidecar crate lives at `sidecar/` (`sotto-sidecar`). The first landing
   self-hostable relay URL (6.2); and the loopback round-trip plus negative-allowlist
   integration tests that run in CI with the relay disabled and no external network
   (9.1 steps 1, 3, 4).
-- **Deferred to later Phase 0 issues:** the QR plus SAS pairing handshake (section 4),
-  with `pair.*` methods and the `pairing.sas` event; macOS Keychain and Android Keystore
-  key storage (3.2), which the cross-platform crate replaces with a `0600` key file for
-  now; and the streaming-passthrough, relay-fallback, and direct-upgrade smoke steps
-  (9.1 steps 5 to 8). When code and this section disagree, update one of them in the
-  same PR.
+- **Also done:** the QR plus SAS pairing handshake (section 4), with the `pair.*`
+  methods and the `pairing.sas` event; and the packaged smoke gate itself, the
+  `sotto-sidecar smoke` subcommand plus `scripts/sidecar-smoke.sh` (9.1). The
+  subcommand spawns real listener, dialer, and intruder processes against a loopback
+  test service and reports every step of 9.1; `cargo test` runs it, and the `Sidecar
+  (Rust)` CI job runs the script. Steps 1 to 5 and 8 are required green; step 7
+  reports `xfail` rather than failing unless `--require-direct` is passed.
+- **Deferred:** macOS Keychain and Android Keystore key storage (3.2), which the
+  cross-platform crate replaces with a `0600` key file for now; and step 6 (relay
+  fallback), which the harness runs only when handed a relay URL (`--relay-url`,
+  `SOTTO_IROH_RELAY_URL`) because it cannot start an `iroh-relay` itself. Standing one
+  up in CI, and the two-host run that makes step 7 required and step 6's
+  `direct = false` assertion meaningful, ride with the cellular field test (#14, #93).
+  When code and this section disagree, update one of them in the same PR.
 

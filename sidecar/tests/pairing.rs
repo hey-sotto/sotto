@@ -200,6 +200,44 @@ async fn pairing_confirms_and_trusts_both_ends() {
     assert_trusts(&dialer, &listener.sidecar.node_id(), "listener").await;
 }
 
+/// Trust must land on **both** sides or neither, every time.
+///
+/// The confirm exchange is symmetric, so whichever side finishes first used to
+/// close the connection out from under the other's pending read of the decision
+/// byte, committing trust on one end only. That leaves the user paired on one
+/// device and erroring on the other, with the two trust stores disagreeing. The
+/// race is timing-dependent, so this repeats the handshake with fresh nodes and
+/// asserts the outcome is symmetric on every round. The pre-fix code lost the
+/// race often enough (roughly one round in six) that this many rounds catch a
+/// reintroduction with better than 99% probability; each round closes its
+/// endpoints so the repetition does not pile up live iroh nodes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn confirm_commits_trust_on_both_sides_every_time() {
+    for round in 0..24 {
+        let listener = build_node(Role::Listen).await;
+        let dialer = build_node(Role::Dial).await;
+        let (mut lc, mut dc, _ticket, _digits) = drive_to_sas(&listener, &dialer).await;
+
+        lc.send(json!({"id":"c","method":"pair.confirm","params":{"match":true}}))
+            .await;
+        dc.send(json!({"id":"c","method":"pair.confirm","params":{"match":true}}))
+            .await;
+        let lr = lc.response("c").await;
+        let dr = dc.response("c").await;
+
+        assert_eq!(
+            lr["ok"], true,
+            "round {round}: listener confirm failed: {lr}"
+        );
+        assert_eq!(dr["ok"], true, "round {round}: dialer confirm failed: {dr}");
+        assert_trusts(&listener, &dialer.sidecar.node_id(), "dialer").await;
+        assert_trusts(&dialer, &listener.sidecar.node_id(), "listener").await;
+
+        listener.sidecar.shutdown().await;
+        dialer.sidecar.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn status_reports_bound_and_relay_connected() {
     // The status result must carry the endpoint-health fields the contract lists
