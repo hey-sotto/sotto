@@ -428,3 +428,108 @@ def test_gc_keeps_tombstones_inside_the_horizon(store: SyncStore) -> None:
     assert store.gc_watermark() == 0
     stored = store.get(MESSAGE_ID)
     assert stored is not None and stored.is_delete
+
+
+def test_gc_can_collect_the_row_holding_the_highest_seq(store: SyncStore) -> None:
+    """A tombstone stamped long ago can hold the newest seq, and GC takes it.
+
+    This is the case that decouples ``head`` (a monotonic counter) from the log's
+    highest surviving seq: a phone that was offline for months pushes a delete
+    stamped months ago, which is assigned the current head and is immediately
+    past the horizon. Anything deriving "is there more to pull" from ``head``
+    rather than from the log livelocks here.
+    """
+    store.apply_change(_chat())
+    old_delete = store.apply_change(_delete(_message(), updated_at=1_000_000))
+
+    collected = store.gc_tombstones(now_ms=1_000_000 + TOMBSTONE_HORIZON_MS + 1)
+
+    assert collected == 1
+    assert old_delete.seq == store.head()
+    assert store.gc_watermark() == store.head()
+    # The log's highest surviving seq is now below head, and nothing remains to
+    # pull above the last surviving change.
+    remaining = store.changes_since(0)
+    assert [c.seq for c in remaining] == [1]
+    assert store.changes_since(1) == []
+
+
+def test_a_child_upserted_after_its_parents_tombstone_is_cascaded(store: SyncStore) -> None:
+    """Order independence (section 12) extends to the cascade of section 9.1.
+
+    Applying {project delete, then chat upsert} must land the same state as
+    {chat upsert, then project delete}: in both orders the newer project delete
+    beats the older chat, so the chat ends up tombstoned rather than living on
+    under a deleted parent forever.
+    """
+    store.apply_change(_project())
+    store.apply_change(_delete(_project(), updated_at=2000))
+
+    result = store.apply_change(_chat(updated_at=100))
+
+    assert result.status == "applied"
+    assert [c.id for c in result.cascade] == [CHAT_ID]
+    stored = store.get(CHAT_ID)
+    assert stored is not None
+    assert stored.is_delete
+    assert stored.updated_at == 2000
+
+
+def test_a_child_newer_than_its_parents_tombstone_survives(store: SyncStore) -> None:
+    """The late child wins when its own clock beats the parent's delete (4.1)."""
+    store.apply_change(_project())
+    store.apply_change(_delete(_project(), updated_at=2000))
+
+    result = store.apply_change(_chat(updated_at=3000))
+
+    assert result.cascade == []
+    stored = store.get(CHAT_ID)
+    assert stored is not None and not stored.is_delete
+
+
+def test_concurrent_applies_do_not_lose_changes(factory: _Factory) -> None:
+    """Section 12: seq is never reused, including under concurrent writers.
+
+    Four threads apply distinct changes at once against one durable store. Every
+    apply must succeed with its own seq: a store that reads the sequence outside
+    its write transaction hands the same seq to two writers, and the unique index
+    then turns a silently reused seq into a lost change.
+    """
+    if not factory.durable:
+        pytest.skip("the in-memory store is single-threaded by construction")
+
+    import threading
+
+    store = factory.open()
+    errors: list[BaseException] = []
+    seqs: list[int] = []
+    lock = threading.Lock()
+    start = threading.Barrier(4)
+
+    def worker(worker_id: int) -> None:
+        start.wait()
+        for index in range(10):
+            change = _message(
+                message_id=f"0190d3a0-{worker_id:04d}-7000-8000-{index:012d}",
+                updated_at=1000 + index,
+            )
+            try:
+                result = store.apply_change(change)
+            except Exception as exc:  # recorded, then asserted on in the main thread
+                with lock:
+                    errors.append(exc)
+                return
+            with lock:
+                if result.seq is not None:
+                    seqs.append(result.seq)
+
+    threads = [threading.Thread(target=worker, args=(n,)) for n in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert not errors, f"concurrent apply raised: {errors[0]!r}"
+    assert len(seqs) == 40
+    assert len(set(seqs)) == 40, "a seq was handed out twice"
+    assert len(store.changes_since(0, limit=MAX_PULL_LIMIT)) == 40

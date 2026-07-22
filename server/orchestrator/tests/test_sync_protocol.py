@@ -309,3 +309,21 @@ def test_delete_and_upsert_are_ordered_by_the_same_keys() -> None:
 def test_anything_wins_against_nothing() -> None:
     """A first write for an id always wins: there is nothing stored to lose to."""
     assert wins(_message(), None)
+
+
+def test_a_tool_id_containing_a_colon_round_trips() -> None:
+    """The toggle id generator and its validator must agree on every tool id.
+
+    Nothing in the registry uses a colon today, so a disagreement here would sit
+    latent until one did and then reject a legitimate toggle outright.
+    """
+    entity_id = tool_toggle_id("global", "settings:wifi")
+    change = Change(
+        entity="tool_toggle",
+        id=entity_id,
+        op="upsert",
+        updated_at=1,
+        updated_by=MAC,
+        fields={"tool_id": "settings:wifi", "scope": "global", "enabled": False},
+    )
+    assert Change.from_wire(change.to_wire()) == change

@@ -30,12 +30,13 @@ is why a child edited more recently elsewhere survives its parent's delete.
 
 from __future__ import annotations
 
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, replace
 from typing import Final, Literal
 
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from orchestrator.db import make_engine, resolve_database_url, run_migrations, to_sync_url
@@ -68,6 +69,13 @@ _SUPPORTED_SCHEMES: Final[frozenset[str]] = frozenset({"sqlite", "postgresql"})
 # The single meta row's primary key: the store has exactly one epoch and one
 # sequence counter, so the row is a fixed singleton rather than a keyed table.
 _META_ID: Final[int] = 1
+
+# How many times a write that lost a race for the sequence is retried, and the
+# base backoff between attempts. Only SQLite can lose that race (see
+# :meth:`SqlSyncStore.apply_change`), and a home appliance has a handful of
+# writers, so a short bounded retry is enough.
+_APPLY_ATTEMPTS: Final[int] = 5
+_APPLY_BACKOFF_S: Final[float] = 0.01
 
 
 @dataclass(slots=True)
@@ -201,7 +209,10 @@ class InMemorySyncStore(SyncStore):
             ),
             parent_id=parent_id,
         )
-        cascade = self._cascade(change) if _cascades(change) else []
+        if _cascades(change):
+            cascade = self._cascade(change)
+        else:
+            cascade = self._catch_up_cascade(change, parent_id)
         return ApplyResult(status="applied", seq=self._rows[change.id].change.seq, cascade=cascade)
 
     def changes_since(self, since: int, limit: int = DEFAULT_PULL_LIMIT) -> list[Change]:
@@ -244,6 +255,25 @@ class InMemorySyncStore(SyncStore):
         row = self._rows.get(entity_id)
         return _copy(row.change) if row is not None else None
 
+    def _catch_up_cascade(self, change: Change, parent_id: str | None) -> list[Change]:
+        """Cascade a parent tombstone onto a child that arrived after it.
+
+        See :func:`_late_child_tombstone` for why an already-deleted parent must
+        still cascade onto a child that turns up afterwards.
+        """
+        if parent_id is None:
+            return []
+        parent = self._rows.get(parent_id)
+        if parent is None:
+            return []
+        tombstone = _late_child_tombstone(change, parent.change)
+        if tombstone is None:
+            return []
+        result = self.apply_change(tombstone)
+        if result.status != "applied":
+            return []
+        return [_copy(self._rows[change.id].change), *result.cascade]
+
     def _cascade(self, trigger: Change) -> list[Change]:
         """Tombstone every live row hanging off a just-deleted parent."""
         emitted: list[Change] = []
@@ -273,20 +303,39 @@ class SqlSyncStore(SyncStore):
         """
         self._engine = make_engine(to_sync_url(db_url))
         self._session_factory = sessionmaker(bind=self._engine)
-        # Postgres serializes concurrent sequence bumps with a row lock; SQLite
-        # has no FOR UPDATE and needs none, since its write transactions already
-        # serialize on the database lock.
+        # Postgres serializes concurrent applies pessimistically, by locking the
+        # meta row before reading anything. SQLite has no FOR UPDATE, and its
+        # driver opens transactions deferred, so two writers can read the same
+        # sequence there; the unique index on ``seq`` catches that and the retry
+        # in :meth:`apply_change` resolves it optimistically instead.
         self._locks_rows = self._engine.dialect.name != "sqlite"
         self._ensure_meta()
 
     def apply_change(self, change: Change) -> ApplyResult:
-        """Apply one change. See SyncStore.apply_change."""
+        """Apply one change. See SyncStore.apply_change.
+
+        Retries a write that lost a race for the sequence. Two concurrent
+        transactions can read the same ``seq`` on SQLite, and the unique index
+        turns the second write into an integrity error rather than a silently
+        reused sequence; retrying re-reads the committed state, so the LWW verdict
+        is taken against what actually won rather than against a stale snapshot.
+        """
         try:
             validate_change(change)
         except ChangeError as exc:
             return ApplyResult(status="rejected", reason=str(exc))
-        with self._session_factory.begin() as session:
-            return self._apply(session, change)
+
+        for attempt in range(_APPLY_ATTEMPTS):
+            try:
+                with self._session_factory.begin() as session:
+                    return self._apply(session, change)
+            except (IntegrityError, OperationalError):
+                if attempt == _APPLY_ATTEMPTS - 1:
+                    raise
+                # Back off a little so a burst of writers does not lockstep into
+                # the same collision on every retry.
+                time.sleep(_APPLY_BACKOFF_S * (attempt + 1))
+        raise RuntimeError("unreachable: the retry loop returns or raises")
 
     def changes_since(self, since: int, limit: int = DEFAULT_PULL_LIMIT) -> list[Change]:
         """Return the next page of changes. See SyncStore.changes_since."""
@@ -344,9 +393,9 @@ class SqlSyncStore(SyncStore):
         The meta row is locked before the stored record is read, not just before
         the sequence is bumped, so two transactions applying changes to the same
         entity cannot both read the pre-write state, both decide they win, and
-        have the loser overwrite the winner behind a higher ``seq``. On Postgres
-        that lock serializes the whole change log; SQLite serializes writes on the
-        database lock already, so it takes no lock and behaves identically.
+        have the loser overwrite the winner behind a higher ``seq``. That lock is
+        a Postgres FOR UPDATE; SQLite has none, and resolves the same race
+        optimistically through the retry in :meth:`apply_change`.
         """
         self._meta(session, for_update=True)
         existing = session.get(SyncRecordRow, change.id)
@@ -373,8 +422,33 @@ class SqlSyncStore(SyncStore):
         # Make the row visible to the cascade's own lookups within this transaction.
         session.flush()
 
-        cascade = self._cascade(session, change) if _cascades(change) else []
+        if _cascades(change):
+            cascade = self._cascade(session, change)
+        else:
+            cascade = self._catch_up_cascade(session, change, parent_id)
         return ApplyResult(status="applied", seq=seq, cascade=cascade)
+
+    def _catch_up_cascade(
+        self, session: Session, change: Change, parent_id: str | None
+    ) -> list[Change]:
+        """Cascade a parent tombstone onto a child that arrived after it.
+
+        See :func:`_late_child_tombstone` for why an already-deleted parent must
+        still cascade onto a child that turns up afterwards.
+        """
+        if parent_id is None:
+            return []
+        parent = session.get(SyncRecordRow, parent_id)
+        if parent is None:
+            return []
+        tombstone = _late_child_tombstone(change, _to_change(parent))
+        if tombstone is None:
+            return []
+        result = self._apply(session, tombstone)
+        if result.status != "applied":
+            return []
+        row = session.get(SyncRecordRow, change.id)
+        return [_to_change(row), *result.cascade] if row is not None else result.cascade
 
     def _cascade(self, session: Session, trigger: Change) -> list[Change]:
         """Tombstone every live row hanging off a just-deleted parent."""
@@ -406,17 +480,18 @@ class SqlSyncStore(SyncStore):
         return row
 
     def _ensure_meta(self) -> None:
-        """Create the singleton meta row with a fresh epoch on first open."""
-        with self._session_factory.begin() as session:
-            if session.get(SyncMetaRow, _META_ID) is not None:
-                return
-            session.add(SyncMetaRow(id=_META_ID, epoch=new_uuid7(), seq=0, gc_watermark=0))
-            try:
-                session.flush()
-            except IntegrityError:
-                # Another process created the row between the check and the insert;
-                # its epoch is as good as ours, so adopt it.
-                session.rollback()
+        """Create the singleton meta row with a fresh epoch on first open.
+
+        Two processes opening the same fresh store race here. The loser's whole
+        transaction rolls back on the primary-key collision and it simply adopts
+        the winner's epoch, which is what the phone will be told either way.
+        """
+        try:
+            with self._session_factory.begin() as session:
+                if session.get(SyncMetaRow, _META_ID) is None:
+                    session.add(SyncMetaRow(id=_META_ID, epoch=new_uuid7(), seq=0, gc_watermark=0))
+        except IntegrityError:
+            pass
 
 
 def build_sync_store(db_url: str | None = None) -> SyncStore:
@@ -456,6 +531,29 @@ def build_sync_store(db_url: str | None = None) -> SyncStore:
 def _cascades(change: Change) -> bool:
     """Whether accepting this change should tombstone the rows hanging off it."""
     return change.is_delete and change.entity in _CASCADING_ENTITIES
+
+
+def _late_child_tombstone(child: Change, parent: Change) -> Change | None:
+    """Return the cascade tombstone a late-arriving child owes its parent.
+
+    A child can arrive after its parent's delete (an out-of-order push, section
+    7.6). The contract says to accept and store it, and it also says LWW must be
+    deterministic across insert order (section 12): had the child arrived first,
+    the parent's delete would have cascaded onto it. So the child is stored, then
+    immediately tombstoned by the same cascade rule, unless the child's own clock
+    beats the parent's delete, in which case it legitimately outlives it.
+
+    Arguments:
+        child: The just-applied child change.
+        parent: The stored parent record.
+
+    Returns:
+        The tombstone to apply, or None when the parent is live or the child wins.
+    """
+    if not parent.is_delete:
+        return None
+    tombstone = _tombstone_for(child, parent)
+    return tombstone if wins(tombstone, child) else None
 
 
 def _tombstone_for(child: Change, trigger: Change) -> Change:

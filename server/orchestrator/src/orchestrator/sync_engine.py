@@ -116,6 +116,13 @@ class SyncSession:
             # A malformed frame (bad JSON, a non-object body, an invalid record) is
             # a protocol error, not a crash: report it and close.
             await self._send_error(stream, "bad_request", str(exc))
+        except Exception:
+            # A store fault (a locked database, a serialization failure) must not
+            # end the session mute: without an answer the phone cannot tell which
+            # of its pushed changes landed. `push` is idempotent under LWW, so the
+            # retry after its reconnect is safe (section 5.8's `internal`).
+            _logger.exception("sync session failed")
+            await self._send_error(stream, "internal", "the canonical store failed")
         finally:
             if registered and self._hub is not None:
                 self._hub.unregister(self)
@@ -144,8 +151,15 @@ class SyncSession:
             await self._send(
                 stream, _batch(changes, next_cursor=changes[-1].seq or 0, has_more=False)
             )
-        except (OSError, RuntimeError) as exc:  # pragma: no cover - transport faults
-            _logger.debug("dropping a live sync batch: %s", exc)
+        except (OSError, RuntimeError) as exc:
+            # A lost batch is not recoverable by the next one: the log is
+            # compacted, so this change's row now sits below whatever cursor a
+            # later batch would hand the phone. Stop streaming and drop the
+            # stream; the phone reconnects and re-drains from its durable cursor.
+            _logger.info("sync stream failed mid-batch, ending live delivery: %s", exc)
+            self._caught_up = False
+            self._stream = None
+            await stream.aclose()
 
     async def _handshake(self, stream: SyncStreamLike) -> bool:
         """Run the ``hello`` exchange; return whether the session may continue."""
@@ -230,10 +244,18 @@ class SyncSession:
         # next_cursor verbatim, so anything else would move it over changes it has
         # not applied (or, from a live cursor, rewind it to the start of the log).
         next_cursor = changes[-1].seq or since if changes else since
-        has_more = self._store.head() > next_cursor
-        await self._send(stream, _batch(changes, next_cursor=next_cursor, has_more=has_more))
+        # `has_more` asks the log, not `head`: `head` is a monotonic counter, and
+        # collecting a tombstone that held the newest seq leaves it above every
+        # surviving row, which would tell the phone to pull again forever.
+        has_more = bool(self._store.changes_since(next_cursor, 1))
         if not has_more:
+            # Armed before the await, not after: a change the Mac accepts while
+            # this batch is being written would otherwise be dropped as "still
+            # draining" and never pulled, since the phone now believes it is at
+            # head. Set here, its live batch queues behind this one on the write
+            # lock and arrives in order.
             self._caught_up = True
+        await self._send(stream, _batch(changes, next_cursor=next_cursor, has_more=has_more))
 
     async def _handle_push(self, stream: SyncStreamLike, message: dict[str, Any]) -> None:
         """Apply one ``push`` and answer per change (sections 5.5, 5.6, 9.1)."""
@@ -261,11 +283,11 @@ class SyncSession:
 
         # The pusher already holds its own changes, but not the cascade the Mac
         # performed on its behalf, so that comes straight back (section 9.1 and the
-        # section 11 transcript). Other sessions need both.
+        # section 11 transcript). It goes through the same drain gate as any live
+        # batch: a phone that pushed before draining pulls the cascade instead of
+        # being handed a cursor above everything it has not seen.
         if cascaded:
-            await self._send(
-                stream, _batch(cascaded, next_cursor=cascaded[-1].seq or 0, has_more=False)
-            )
+            await self.send_live(cascaded)
         if self._hub is not None and (accepted or cascaded):
             await self._hub.broadcast(accepted + cascaded, exclude=self)
 
@@ -293,15 +315,13 @@ class SyncSession:
 class SyncHub:
     """Fan-out of accepted changes to every open session (section 6.3)."""
 
-    def __init__(self, store: SyncStore, *, device_id: str) -> None:
+    def __init__(self, store: SyncStore) -> None:
         """Bind the hub to the canonical store.
 
         Arguments:
             store: The canonical change log Mac-side writes are applied to.
-            device_id: The Mac's own ``device_id``, stamped on its writes.
         """
         self._store = store
-        self._device_id = device_id
         self._sessions: list[SyncSession] = []
 
     @property

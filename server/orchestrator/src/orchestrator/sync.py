@@ -38,6 +38,7 @@ import re
 import secrets
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Final, Literal, Protocol
 
@@ -427,7 +428,9 @@ def _validate_id(entity: str, entity_id: str, *, fields: dict[str, Any] | None) 
         if not _UUID_RE.match(entity_id):
             raise ChangeError(f"id must be a canonical UUID string, got {entity_id!r}")
         return
-    parts = entity_id.split(":")
+    # Split at most twice: a tool id may itself contain a colon, and the encoding
+    # is prefix, scope, then the rest verbatim.
+    parts = entity_id.split(":", 2)
     if len(parts) != 3 or parts[0] != "tool" or not parts[1] or not parts[2]:
         raise ChangeError(f"tool_toggle id must be tool:{{scope}}:{{tool_id}}, got {entity_id!r}")
     if fields is None:
@@ -491,7 +494,7 @@ def _validate_memory(fields: dict[str, Any]) -> None:
 
 
 # Per-entity field validators (section 7), keyed by entity name.
-_FIELD_VALIDATORS: Final[dict[str, Any]] = {
+_FIELD_VALIDATORS: Final[dict[str, Callable[[dict[str, Any]], None]]] = {
     "project": _validate_project,
     "chat": _validate_chat,
     "message": _validate_message,

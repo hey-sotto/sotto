@@ -453,7 +453,16 @@ async def test_a_pushed_delete_broadcasts_its_cascade() -> None:
     store.apply_change(_chat_change(project_id=PROJECT_ID))
     session = _session(store)
     stream = FakeSyncStream()
-    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 2})
+    # A phone that has drained to head, which is the order section 10 prescribes.
+    stream.push(
+        {
+            "type": "hello",
+            "protocol_version": 1,
+            "device_id": PHONE,
+            "cursor": 2,
+            "epoch": store.epoch(),
+        }
+    )
     stream.push(
         {
             "type": "push",
@@ -525,7 +534,7 @@ async def _drain(stream: FakeSyncStream, batches: int = 1) -> None:
 async def test_live_mac_side_changes_stream_to_an_open_session() -> None:
     """Section 6.3: a change the Mac accepts is pushed to every open session."""
     store = InMemorySyncStore()
-    hub = SyncHub(store, device_id=MAC)
+    hub = SyncHub(store)
     session = _session(store, hub=hub)
     stream = FakeSyncStream()
     stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
@@ -555,7 +564,7 @@ async def test_live_batches_wait_until_the_phone_has_drained() -> None:
     simply not streamed; the phone picks it up in the drain it is already doing.
     """
     store = InMemorySyncStore()
-    hub = SyncHub(store, device_id=MAC)
+    hub = SyncHub(store)
     store.apply_change(_chat_change())
     session = _session(store, hub=hub)
     stream = FakeSyncStream()
@@ -593,7 +602,7 @@ async def test_live_batches_wait_until_the_phone_has_drained() -> None:
 async def test_a_pushed_change_is_broadcast_to_other_sessions_only() -> None:
     """A push is echoed to other peers, not back to the pusher (section 6.3)."""
     store = InMemorySyncStore()
-    hub = SyncHub(store, device_id=MAC)
+    hub = SyncHub(store)
     pusher = FakeSyncStream(peer_device_id=PHONE)
     watcher = FakeSyncStream(peer_device_id="cc" * 32)
     pushing = SyncSession(store, device_id=MAC, hub=hub)
@@ -615,3 +624,265 @@ async def test_a_pushed_change_is_broadcast_to_other_sessions_only() -> None:
     assert [c["id"] for c in live["changes"]] == [MESSAGE_ID]
     # The pusher gets its ack, not an echo of its own change.
     assert pusher.of_type("batch") == []
+
+
+class _ExplodingStore(InMemorySyncStore):
+    """A store whose applies fail, standing in for a database fault."""
+
+    def apply_change(self, change: Change) -> object:
+        """Fail the way a locked or broken database would."""
+        raise RuntimeError("the canonical store is unavailable")
+
+
+async def test_a_store_fault_during_push_reports_internal_and_closes() -> None:
+    """Section 5.8: a store fault is an `internal` error, not a silent teardown.
+
+    Dying mid-push without an answer would leave the phone with no result for any
+    change in the batch, so it could not tell applied from lost. The session says
+    `internal` and closes; push is idempotent under LWW, so the phone's retry
+    after reconnect is safe.
+    """
+    session = SyncSession(_ExplodingStore(), device_id=MAC)
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push({"type": "push", "changes": [_message()]})
+
+    await _serve(session, stream)
+
+    assert stream.of_type("error")[0]["code"] == "internal"
+    assert stream.closed
+
+
+async def test_a_pull_settles_when_gc_collected_the_highest_seq_row() -> None:
+    """`has_more` comes from the log, not from head, so a GC'd top row settles.
+
+    head is a monotonic counter and a tombstone holding the newest seq can be
+    collected (a long-offline phone's delete is stamped long ago), leaving head
+    above every surviving seq. Deriving has_more from head would tell the phone
+    to pull again forever, and the session would never start streaming live.
+    """
+    store = InMemorySyncStore()
+    hub = SyncHub(store)
+    store.apply_change(_chat_change())
+    store.apply_change(
+        Change(entity="message", id=MESSAGE_ID, op="delete", updated_at=1_000, updated_by=MAC)
+    )
+    store.gc_tombstones(now_ms=1_000 + 100 * 86_400_000)
+    assert store.head() > 1
+
+    session = _session(store, hub=hub)
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+
+    serving = asyncio.create_task(session.serve(stream))
+    await _await_message(stream, "hello_ack")
+    await _drain(stream)
+
+    batch = stream.of_type("batch")[0]
+    assert [c["seq"] for c in batch["changes"]] == [1]
+    assert batch["has_more"] is False
+
+    # The drain settled, so live streaming is armed.
+    await hub.publish(_chat_change(updated_at=5000))
+    live = await _await_message(stream, "batch", 2)
+    assert [c["id"] for c in live["changes"]] == [CHAT_ID]
+
+    stream.end()
+    await asyncio.wait_for(serving, timeout=5)
+
+
+async def test_a_change_published_during_the_final_batch_still_reaches_the_phone() -> None:
+    """A change accepted while the drain's last batch is in flight is not lost.
+
+    The window between building that batch and marking the session caught up is
+    where a live change would fall through: dropped as "still draining", then
+    never pulled because the phone believes it is at head.
+    """
+    store = InMemorySyncStore()
+    hub = SyncHub(store)
+    store.apply_change(_chat_change())
+
+    class SlowStream(FakeSyncStream):
+        """A stream whose next write takes long enough to race a Mac-side write."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.slow_next_send = False
+
+        async def send_frame(self, payload: bytes) -> None:
+            """Hold the write open so another task can publish during it."""
+            if self.slow_next_send:
+                self.slow_next_send = False
+                await asyncio.sleep(0.05)
+            await super().send_frame(payload)
+
+    session = _session(store, hub=hub)
+    stream = SlowStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+
+    serving = asyncio.create_task(session.serve(stream))
+    await _await_message(stream, "hello_ack")
+
+    async def publish_mid_send() -> None:
+        await asyncio.sleep(0.01)
+        await hub.publish(
+            Change(
+                entity="message",
+                id=MESSAGE_ID,
+                op="upsert",
+                updated_at=2000,
+                updated_by=MAC,
+                fields={
+                    "chat_id": CHAT_ID,
+                    "role": "assistant",
+                    "content": "raced",
+                    "created_at": 2000,
+                },
+            )
+        )
+
+    stream.slow_next_send = True
+    stream.push({"type": "pull", "since": 0})
+    racing = asyncio.create_task(publish_mid_send())
+
+    live = await _await_message(stream, "batch", 2)
+    await racing
+    # The drain batch went first, then the raced change, so the phone's cursor
+    # moves 0 -> 1 -> 2 with nothing skipped.
+    assert [c["id"] for c in stream.of_type("batch")[0]["changes"]] == [CHAT_ID]
+    assert [c["id"] for c in live["changes"]] == [MESSAGE_ID]
+
+    stream.end()
+    await asyncio.wait_for(serving, timeout=5)
+
+
+async def test_a_failed_live_send_stops_streaming_instead_of_skipping_changes() -> None:
+    """A dropped live batch must not let the next one jump the phone's cursor.
+
+    The log is compacted, so a change whose batch was lost is not replayed by a
+    later batch: its row now sits below the cursor the phone stored from that
+    later batch. The session stops streaming and closes, and the phone re-drains
+    from its durable cursor on reconnect.
+    """
+    store = InMemorySyncStore()
+    hub = SyncHub(store)
+
+    class FlakyStream(FakeSyncStream):
+        """A stream that fails exactly one send."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail_next_send = False
+
+        async def send_frame(self, payload: bytes) -> None:
+            """Fail the next write the way a broken transport would."""
+            if self.fail_next_send:
+                self.fail_next_send = False
+                raise OSError("stream reset")
+            await super().send_frame(payload)
+
+    session = _session(store, hub=hub)
+    stream = FlakyStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    serving = asyncio.create_task(session.serve(stream))
+    await _await_message(stream, "hello_ack")
+    await _drain(stream)
+
+    stream.fail_next_send = True
+    await hub.publish(_chat_change(updated_at=3000))
+    await hub.publish(_chat_change(updated_at=4000))
+
+    stream.end()
+    await asyncio.wait_for(serving, timeout=5)
+
+    # Only the drain's batch was delivered: the second change was not streamed
+    # behind the lost one, so the phone's cursor never passed the change it missed.
+    assert len(stream.of_type("batch")) == 1
+    assert stream.of_type("batch")[0]["changes"] == []
+
+
+async def test_a_cascade_is_not_streamed_to_a_phone_that_has_not_drained() -> None:
+    """The cascade batch obeys the same drain gate as any other live batch.
+
+    A phone that pushes before draining (section 5.5 says the Mac must not rely
+    on order) would otherwise store a next_cursor from the cascade and skip every
+    change below it.
+    """
+    store = InMemorySyncStore()
+    store.apply_change(
+        Change(
+            entity="project",
+            id=PROJECT_ID,
+            op="upsert",
+            updated_at=1000,
+            updated_by=MAC,
+            fields={"name": "Work", "instructions": "", "tool_overrides": {}, "created_at": 1000},
+        )
+    )
+    store.apply_change(_chat_change(project_id=PROJECT_ID))
+    session = _session(store)
+    stream = FakeSyncStream()
+    # cursor 0 against head 2: this phone has not drained anything yet.
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push(
+        {
+            "type": "push",
+            "changes": [
+                {
+                    "entity": "project",
+                    "id": PROJECT_ID,
+                    "op": "delete",
+                    "updated_at": 1719500070000,
+                    "updated_by": PHONE,
+                }
+            ],
+        }
+    )
+
+    await _serve(session, stream)
+
+    assert stream.of_type("push_ack")[0]["results"][0]["status"] == "applied"
+    assert stream.of_type("batch") == [], "an undrained phone pulls the cascade instead"
+
+
+async def test_a_cursor_exactly_at_the_gc_watermark_resumes() -> None:
+    """The horizon boundary: at the watermark the phone applied the last collected
+    delete, so it can still resume; only below it is a delete unrecoverable.
+    """
+    store = InMemorySyncStore()
+    store.apply_change(_chat_change())
+    store.apply_change(
+        Change(entity="message", id=MESSAGE_ID, op="delete", updated_at=1_000, updated_by=MAC)
+    )
+    store.gc_tombstones(now_ms=1_000 + 100 * 86_400_000)
+    watermark = store.gc_watermark()
+    assert watermark == 2
+
+    session = _session(store)
+    stream = FakeSyncStream()
+    stream.push(
+        {
+            "type": "hello",
+            "protocol_version": 1,
+            "device_id": PHONE,
+            "cursor": watermark,
+            "epoch": store.epoch(),
+        }
+    )
+
+    await _serve(session, stream)
+    assert stream.of_type("hello_ack")[0]["full_resync"] is False
+
+
+async def test_a_malformed_push_entry_without_an_id_still_gets_a_result() -> None:
+    """Section 5.6 promises one result per pushed change, id or no id."""
+    session = _session()
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push({"type": "push", "changes": [{"entity": "chat"}, "not-even-an-object"]})
+
+    await _serve(session, stream)
+
+    results = stream.of_type("push_ack")[0]["results"]
+    assert len(results) == 2
+    assert all(r["status"] == "rejected" and r["reason"] for r in results)
