@@ -7,6 +7,7 @@
 // Layout:
 //   SottoMenuBar   the SwiftUI MenuBarExtra executable (the app shell)
 //   TransportClient the control client for the iroh sidecar's local socket
+//   OrchestratorClient the HTTP + SSE data-plane client for the orchestrator
 //   Pairing         the SAS pairing UI (QR ticket, SAS compare) over TransportClient
 //   Supervisor      a placeholder manager for the native services (Ollama, Parakeet, ...)
 //   Packaging       the app-bundle manifest (Info.plist) rendered for distribution
@@ -37,6 +38,10 @@ let package = Package(
         ),
         .target(name: "TransportClient"),
         .target(
+            name: "OrchestratorClient",
+            dependencies: ["TransportClient"]
+        ),
+        .target(
             name: "Pairing",
             dependencies: ["TransportClient", "SottoDesign"]
         ),
@@ -61,6 +66,10 @@ let package = Package(
         .testTarget(
             name: "TransportClientTests",
             dependencies: ["TransportClient"]
+        ),
+        .testTarget(
+            name: "OrchestratorClientTests",
+            dependencies: ["OrchestratorClient", "TransportClient"]
         ),
         .testTarget(
             name: "PairingTests",

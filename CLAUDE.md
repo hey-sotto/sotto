@@ -126,6 +126,22 @@ the **phone edge** and in **packaging**:
   orchestrator is only staged when `SOTTO_ORCHESTRATOR_BIN` points at a self-contained
   build (no PyInstaller build in the script yet), Ollama is resolved from its install
   path rather than vendored, and the clean-Mac smoke of a built `.dmg` is a human check.
+- mac-app (brain surfaces): the workspace window now has a data-plane client to build on
+  (#286). `mac-app/Sources/OrchestratorClient` speaks the orchestrator's two contracts: the
+  projects/chats/messages REST surface (data-and-rest.md 4, including the `project_id=none`
+  literal and the opaque page cursors) and the OpenAI-compatible completion surface (api.md 5
+  and 8), with `stream(_:)` decoding SSE into `routing`/`role`/`delta`/`finished`/`usage`/
+  `artifact` events, treating a stream that ends without `[DONE]` as a failed turn, and
+  surfacing the echoed `X-Sotto-Project-Id` / `X-Sotto-Chat-Id` so a caller can persist the
+  binding (api.md 7.4). Everything sits behind an `HTTPTransport` seam, so the unit gate drives
+  the whole client with no orchestrator, no sidecar, and no network. **Note the transport
+  shape**: the mac-app reaches the orchestrator on **loopback**, not through the `sotto/data/1`
+  ALPN, because the Mac sidecar is the listener and its `tunnel.open` is dialer-only
+  (transport.md 2.6); that ALPN carries the phone. What the mac-app does take from the transport
+  is its identity, `SidecarPeerIdentity` reading the Mac's own EndpointId from the sidecar for
+  the `X-Sotto-Peer` header, so the orchestrator's fail-closed peer check stays armed rather
+  than being disabled with `SOTTO_ALLOW_MISSING_PEER`. Still open: no pane calls it yet, so
+  Chats/Projects/Memory remain placeholders (#287 and its siblings under #281).
 - Transport (phone edge): the two pre-1.0 shortcuts are gone (#247). The hardcoded
   `DevMacPeer` bring-up peer is deleted, `SidecarHost` seeds no `dev-seed` trust entry (the
   sidecar treats an absent `trust.json` as empty and only the SAS ceremony writes trust), and
@@ -199,7 +215,8 @@ sotto/
 │   ├── tts/              # Kokoro-FastAPI
 │   ├── stt/              # whisper.cpp server (Parakeet runs native on the Mac)
 │   └── docker-compose.yml
-├── mac-app/              # SwiftUI menu-bar supervisor for the native services
+├── mac-app/              # SwiftUI Dock app + menu-bar supervisor (SottoDesign, SottoWorkspace,
+│                         # TransportClient sidecar client, OrchestratorClient HTTP/SSE client)
 ├── deploy/               # compose.linux-nvidia.yml (full in-container GPU), ci-runners/ (self-hosted runner compose)
 ├── docs/
 │   ├── index.html        # design + docs site (GitHub Pages, sotto.doyled-it.com)
