@@ -13,6 +13,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import com.doyledit.sotto.sync.SyncGraph
 import com.doyledit.sotto.tools.ToolLoop
 import com.doyledit.sotto.transport.MacPeerStore
 import kotlinx.coroutines.CoroutineScope
@@ -22,20 +23,21 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * The foreground service that keeps the tool-control stream to the Mac attached (docs/specs/
- * tools.md sections 3 and 4.3). It runs the process-scoped [ToolLoop] controller in a
- * service-owned scope, so the phone answers `tool.invoke` frames while the app is backgrounded
- * (the assistant is a background actor). The ongoing notification is the user's visible,
- * dismissible signal that the link is live.
+ * The foreground service that keeps the phone's two standing links to the Mac attached: the
+ * tool-control stream (docs/specs/tools.md sections 3 and 4.3) and the `sotto/sync/1` session
+ * that reconciles chats, projects, messages, and tool toggles (docs/specs/sync.md section
+ * 10). Both run in a service-owned scope, so the phone answers `tool.invoke` frames and keeps
+ * its mirror current while the app is backgrounded (the assistant is a background actor). The
+ * ongoing notification is the user's visible, dismissible signal that the link is live.
  *
  * It runs only when a Mac is paired (see [start]): a fresh, unpaired install has nothing to
  * connect to, so it shows no persistent notification and spins no reconnect loop. The link is
  * brought up from the pairing screen on success and on every subsequent launch from
  * [MainActivity].
  *
- * Lifecycle: the controller runs in [scope]; [onDestroy] cancels it, which closes the current
- * control stream and stops the reconnect loop, so stopping the service leaks no coroutine or
- * socket. A voice barge-in cancels a turn through the handler, not the service, so the link
+ * Lifecycle: both loops run in [scope]; [onDestroy] cancels it, which closes the current
+ * control and sync streams and stops both reconnect loops, so stopping the service leaks no
+ * coroutine or socket. A voice barge-in cancels a turn through the handler, not the service, so the link
  * stays up across turns. On Android 14+ a `dataSync` foreground service is time-limited, so
  * [onTimeout] stops it cleanly rather than letting the platform kill the app.
  */
@@ -49,6 +51,10 @@ class ToolLoopService : Service() {
         startForegroundNotified()
         val controller = ToolLoop.getInstance(this).controller
         scope.launch { controller.run() }
+        // The sync session rides the same lifetime as the tool link: both are the phone's
+        // standing connections to the Mac, and both must die with the service (sync.md 10).
+        val sync = SyncGraph.getInstance(this).engine
+        scope.launch { sync.run() }
     }
 
     override fun onStartCommand(

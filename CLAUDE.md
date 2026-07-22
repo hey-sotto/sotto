@@ -48,10 +48,12 @@ the **phone edge** and in **packaging**:
   and alarms, calendar read/write, notifications, the intent tools, clipboard, battery, media,
   flashlight), each seam-mocked and unit-tested, and the Shizuku `toggle_setting` executor is
   registered (#254). The Tools toggles now persist in a DataStore-backed `ToolPolicyStore` (the
-  loop's local veto and the Tools screen read one shared instance) and are written through to
-  the Mac `tool_policy` store via an interim peer-authenticated `PUT /v1/tools/policy` data-plane
-  route (last-write-wins on `updated_at`, pending the `SyncEngine` `tool_toggle` path in
-  sync.md 7.4); the orchestrator now records each `caps.report` to the `permission_grants` audit
+  loop's local veto and the Tools screen read one shared instance) and are now replicated to the
+  Mac as `tool_toggle` change records on the phone `SyncEngine` (sync.md 7.4, #285), which retired
+  the interim one-way `TunnelingToolPolicyClient`; the orchestrator's `PUT /v1/tools/policy` route
+  stays only until the Mac half of the sync path is reachable (see the sync bullet below), and the
+  two converge on the same row by last-write-wins on `updated_at`. The orchestrator records each
+  `caps.report` to the `permission_grants` audit
   trail (#253). The `caps.report` `granted` list is now the live `CapabilityProbe` (runtime
   permissions, the notification-listener binding, the Shizuku grant), re-emitted whenever a grant
   moves, and the Tools screen requests a tool's runtime permission when you enable it, so an
@@ -81,6 +83,23 @@ the **phone edge** and in **packaging**:
   `"chat_id": null`. Sotto's own clients never send it. Still open: threading a `chat_id` through
   the completion turn so a sent message appends to the open chat rather than spawning a fresh
   single-turn chat per send (#227).
+- Sync (`sotto/sync/1`, epic #280): both halves now exist as libraries, but the wire between
+  them does not. The Mac has the canonical peer (change log with LWW on `updated_at`, tombstones
+  and cascade deletes, the 90-day GC horizon, `full_resync`, `SyncSession`/`SyncHub`, #284) and
+  the phone now has the mirror half (#285): a `sync/` package with the section 2.1 framing, the
+  change-record codec, a `SyncMirror` (LWW apply, atomic batch-plus-cursor, dirty tracking,
+  dead letters, buffered full-resync swap), a `SyncSession` that runs hello -> drain -> push ->
+  live, and a `SyncEngine` reconnect loop the `ToolLoopService` runs alongside the tool link.
+  `SyncProjectsClient` (which replaced `StubProjectsClient` in the production wiring) and
+  `SyncToolPolicyWriteThrough` read and write that mirror. Still open: **nothing serves the
+  ALPN yet.** The Rust sidecar accepts only `[data, pair, ctrl]` (`node.rs`), so a phone dial on
+  `sotto/sync/1` is refused and the engine just backs off, and the orchestrator never constructs
+  a `SyncSession` (no acceptor in `main.py`). Also open: the phone mirror is in-memory only, so
+  it backfills from `cursor = 0` each launch (the Room mirror the spec calls for is a drop-in
+  behind the `SyncMirror` seam); an applied `tool_toggle` is not yet projected onto the Mac's
+  `tool_policy` row, which is why the interim REST route cannot be deleted; and `ProjectsClient`
+  is still a one-shot suspend read, so the workspace samples the mirror at launch instead of
+  observing `SyncMirror.snapshot`, and a backfill that lands afterwards does not repaint.
 - Model management: the orchestrator side is wired (#226). `ModelRouter.set_active` overrides
   every tier with a single pinned model (routing still runs so the echoed alias stays honest),
   the `OllamaModelClient` gained native `/api/*` methods (`list_models`, `loaded_models`,

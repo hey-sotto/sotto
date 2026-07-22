@@ -1,0 +1,404 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.sync
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * The `sotto/sync/1` session: handshake, drain, push and ack, live batches, full resync,
+ * and the keepalive (docs/specs/sync.md sections 5 and 10). These are `test:ci` checks: the
+ * whole protocol runs against [FakeSyncStream] with no sidecar and no Mac.
+ *
+ * The tests drive virtual time with `runCurrent()` rather than `advanceUntilIdle()` so the
+ * keepalive timer only fires in the test that is actually about the keepalive.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class SyncSessionTest {
+    @Test
+    fun `hello carries the durable cursor and epoch, and the drain pulls from it`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            mirror.applyBatch(emptyList(), nextCursor = 44_119)
+            mirror.rememberEpoch("0190c0")
+            val stream = FakeSyncStream()
+            backgroundScope.launch { session(stream, mirror).run() }
+            runCurrent()
+
+            val hello = stream.onlySentOfType("hello")
+            assertEquals(SYNC_PROTOCOL_VERSION, hello["protocol_version"]?.jsonPrimitive?.content?.toInt())
+            assertEquals("phone-endpoint", hello["device_id"]?.jsonPrimitive?.content)
+            assertEquals(44_119L, hello["cursor"]?.jsonPrimitive?.longOrNull)
+            assertEquals("0190c0", hello["epoch"]?.jsonPrimitive?.content)
+
+            stream.reply(helloAck(head = 44_120))
+            runCurrent()
+
+            assertEquals(44_119L, stream.onlySentOfType("pull")["since"]?.jsonPrimitive?.longOrNull)
+        }
+
+    @Test
+    fun `a paged drain pulls again until has_more is false, then pushes`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val outbox = SyncOutbox(mirror)
+            outbox.write(localChat("local-1", updatedAt = 9))
+            val stream = FakeSyncStream()
+            backgroundScope.launch { session(stream, mirror, outbox).run() }
+            runCurrent()
+            stream.reply(helloAck(head = 2))
+            runCurrent()
+
+            stream.reply(batch(listOf(macChat("c1", seq = 1)), nextCursor = 1, hasMore = true))
+            runCurrent()
+
+            assertEquals(listOf(0L, 1L), stream.sentOfType("pull").map { it["since"]?.jsonPrimitive?.longOrNull })
+            assertTrue("a push must wait for the drain", stream.sentOfType("push").isEmpty())
+
+            stream.reply(batch(listOf(macChat("c2", seq = 2)), nextCursor = 2, hasMore = false))
+            runCurrent()
+
+            assertEquals(2L, mirror.cursor())
+            assertEquals(
+                listOf("c1", "c2"),
+                mirror.snapshot.value
+                    .live(SyncEntity.Chat)
+                    .map { it.id }
+                    .filter { it != "local-1" }
+                    .sorted(),
+            )
+            val pushed = stream.onlySentOfType("push")["changes"]?.jsonArray?.single()?.jsonObject
+            assertEquals("local-1", pushed?.get("id")?.jsonPrimitive?.content)
+            // The local write was authored before the endpoint id was known; the session stamps it.
+            assertEquals("phone-endpoint", pushed?.get("updated_by")?.jsonPrimitive?.content)
+        }
+
+    @Test
+    fun `an applied ack clears the dirty flag and records the assigned seq`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val outbox = SyncOutbox(mirror)
+            outbox.write(localChat("local-1", updatedAt = 9))
+            val stream = FakeSyncStream()
+            backgroundScope.launch { session(stream, mirror, outbox).run() }
+            drain(stream)
+
+            stream.reply(
+                buildJsonObject {
+                    put("type", "push_ack")
+                    putJsonArray("results") {
+                        add(
+                            buildJsonObject {
+                                put("id", "local-1")
+                                put("status", "applied")
+                                put("seq", 44_231)
+                            },
+                        )
+                    }
+                },
+            )
+            runCurrent()
+
+            assertTrue(mirror.pending().isEmpty())
+            assertEquals(44_231L, mirror.snapshot.value.records.getValue("local-1").change.seq)
+        }
+
+    @Test
+    fun `a stale ack adopts the winner the Mac returned and does not resend`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val outbox = SyncOutbox(mirror)
+            outbox.write(localChat("c1", updatedAt = 9))
+            val stream = FakeSyncStream()
+            backgroundScope.launch { session(stream, mirror, outbox).run() }
+            drain(stream)
+
+            stream.reply(
+                buildJsonObject {
+                    put("type", "push_ack")
+                    putJsonArray("results") {
+                        add(
+                            buildJsonObject {
+                                put("id", "c1")
+                                put("status", "stale")
+                                put("winner", macChat("c1", seq = 44_232, updatedAt = 50).toWire())
+                            },
+                        )
+                    }
+                },
+            )
+            runCurrent()
+
+            assertTrue(mirror.pending().isEmpty())
+            assertEquals(44_232L, mirror.cursor())
+            assertEquals(1, stream.sentOfType("push").size)
+        }
+
+    @Test
+    fun `a rejected ack dead-letters the change`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val outbox = SyncOutbox(mirror)
+            outbox.write(localChat("c1", updatedAt = 9))
+            val stream = FakeSyncStream()
+            backgroundScope.launch { session(stream, mirror, outbox).run() }
+            drain(stream)
+
+            stream.reply(
+                buildJsonObject {
+                    put("type", "push_ack")
+                    putJsonArray("results") {
+                        add(
+                            buildJsonObject {
+                                put("id", "c1")
+                                put("status", "rejected")
+                                put("reason", "id encoding mismatch")
+                            },
+                        )
+                    }
+                },
+            )
+            runCurrent()
+
+            assertTrue(mirror.pending().isEmpty())
+            assertEquals("id encoding mismatch", mirror.snapshot.value.deadLetters.single().reason)
+        }
+
+    @Test
+    fun `a full resync swaps the mirror only once the replacement pull has drained`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            mirror.applyBatch(listOf(macChat("stale", seq = 3)), nextCursor = 3)
+            val stream = FakeSyncStream()
+            backgroundScope.launch { session(stream, mirror).run() }
+            runCurrent()
+            stream.reply(helloAck(head = 2, fullResync = true, epoch = "new-epoch"))
+            runCurrent()
+
+            assertEquals(0L, stream.onlySentOfType("pull")["since"]?.jsonPrimitive?.longOrNull)
+
+            stream.reply(batch(listOf(macChat("fresh-1", seq = 1)), nextCursor = 1, hasMore = true))
+            runCurrent()
+
+            assertTrue(
+                "the old mirror stands until the resync drains",
+                mirror.snapshot.value.records.containsKey("stale"),
+            )
+
+            stream.reply(batch(listOf(macChat("fresh-2", seq = 2)), nextCursor = 2, hasMore = false))
+            runCurrent()
+
+            assertNull(mirror.snapshot.value.records["stale"])
+            assertEquals(2, mirror.snapshot.value.live(SyncEntity.Chat).size)
+            assertEquals("new-epoch", mirror.epoch())
+            assertEquals(2L, mirror.cursor())
+        }
+
+    @Test
+    fun `a live batch after the drain is applied`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val stream = FakeSyncStream()
+            backgroundScope.launch { session(stream, mirror).run() }
+            drain(stream)
+
+            stream.reply(batch(listOf(macChat("live", seq = 44_120)), nextCursor = 44_120, hasMore = false))
+            runCurrent()
+
+            assertEquals(44_120L, mirror.cursor())
+            assertEquals(listOf("live"), mirror.snapshot.value.live(SyncEntity.Chat).map { it.id })
+        }
+
+    @Test
+    fun `an inbound ping is answered with the same timestamp`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val stream = FakeSyncStream()
+            backgroundScope.launch { session(stream, mirror).run() }
+            drain(stream)
+
+            stream.reply(
+                buildJsonObject {
+                    put("type", "ping")
+                    put("t", 1_719_500_000_000)
+                },
+            )
+            runCurrent()
+
+            assertEquals(1_719_500_000_000L, stream.onlySentOfType("pong")["t"]?.jsonPrimitive?.longOrNull)
+        }
+
+    @Test
+    fun `two unanswered pings tear the session down`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val stream = FakeSyncStream()
+            val failure = kotlinx.coroutines.CompletableDeferred<Throwable>()
+            backgroundScope.launch {
+                runCatching { session(stream, mirror, pingInterval = 20_000).run() }
+                    .exceptionOrNull()
+                    ?.let(failure::complete)
+            }
+            drain(stream)
+
+            advanceTimeBy(20_001)
+            runCurrent()
+            stream.reply(buildJsonObject { put("type", "pong") })
+            runCurrent()
+            advanceTimeBy(20_000)
+            runCurrent()
+
+            assertEquals(2, stream.sentOfType("ping").size)
+            assertTrue("a pong resets the counter", !failure.isCompleted)
+
+            advanceTimeBy(40_000)
+            runCurrent()
+
+            assertTrue(failure.isCompleted)
+            assertTrue(failure.getCompleted() is SyncProtocolException)
+            // The real reader parks in a blocking socket read that cancellation cannot
+            // interrupt, so the keepalive has to close the stream itself or the session hangs
+            // on a link that is already gone.
+            assertTrue("the dead stream must be closed", stream.closed)
+        }
+
+    @Test
+    fun `a Mac speaking a newer protocol version ends the session with an error frame`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val stream = FakeSyncStream()
+            val failure = kotlinx.coroutines.CompletableDeferred<Throwable>()
+            backgroundScope.launch {
+                runCatching { session(stream, mirror).run() }.exceptionOrNull()?.let(failure::complete)
+            }
+            runCurrent()
+
+            stream.reply(
+                buildJsonObject {
+                    put("type", "hello_ack")
+                    put("protocol_version", SYNC_PROTOCOL_VERSION + 1)
+                    put("epoch", "e1")
+                    put("full_resync", false)
+                    put("head", 0)
+                },
+            )
+            runCurrent()
+
+            assertEquals("protocol_version", stream.onlySentOfType("error")["code"]?.jsonPrimitive?.content)
+            assertTrue(stream.sentOfType("pull").isEmpty())
+            assertTrue(failure.isCompleted)
+        }
+
+    @Test
+    fun `an unknown message type is ignored rather than fatal`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val stream = FakeSyncStream()
+            backgroundScope.launch { session(stream, mirror).run() }
+            drain(stream)
+
+            stream.reply(buildJsonObject { put("type", "attachment_offer") })
+            stream.reply(batch(listOf(macChat("after", seq = 9)), nextCursor = 9, hasMore = false))
+            runCurrent()
+
+            assertEquals(listOf("after"), mirror.snapshot.value.live(SyncEntity.Chat).map { it.id })
+        }
+
+    /** Walk a fresh session through its handshake and empty drain. */
+    private fun kotlinx.coroutines.test.TestScope.drain(stream: FakeSyncStream) {
+        runCurrent()
+        stream.reply(helloAck(head = 0))
+        runCurrent()
+        stream.reply(batch(emptyList(), nextCursor = 0, hasMore = false))
+        runCurrent()
+    }
+
+    private fun session(
+        stream: FakeSyncStream,
+        mirror: SyncMirror,
+        outbox: SyncOutbox = SyncOutbox(mirror),
+        pingInterval: Long = FOREVER,
+    ) = SyncSession(stream, mirror, outbox, pingIntervalMillis = pingInterval, now = { 1L })
+
+    private fun helloAck(
+        head: Long,
+        fullResync: Boolean = false,
+        epoch: String = "0190c0",
+    ) = buildJsonObject {
+        put("type", "hello_ack")
+        put("protocol_version", SYNC_PROTOCOL_VERSION)
+        put("device_id", "mac-endpoint")
+        put("epoch", epoch)
+        put("full_resync", fullResync)
+        put("head", head)
+    }
+
+    private fun batch(
+        changes: List<SyncChange>,
+        nextCursor: Long,
+        hasMore: Boolean,
+    ) = buildJsonObject {
+        put("type", "batch")
+        putJsonArray("changes") { changes.forEach { add(it.toWire()) } }
+        put("next_cursor", nextCursor)
+        put("has_more", hasMore)
+    }
+
+    private fun macChat(
+        id: String,
+        seq: Long,
+        updatedAt: Long = seq,
+    ) = SyncChange(
+        entity = SyncEntity.Chat,
+        id = id,
+        op = SyncOp.Upsert,
+        updatedAt = updatedAt,
+        updatedBy = "mac-endpoint",
+        seq = seq,
+        fields = chatFields("Chat $id", updatedAt),
+    )
+
+    private fun localChat(
+        id: String,
+        updatedAt: Long,
+    ) = SyncChange(
+        entity = SyncEntity.Chat,
+        id = id,
+        op = SyncOp.Upsert,
+        updatedAt = updatedAt,
+        updatedBy = "",
+        fields = chatFields("Local", updatedAt),
+    )
+
+    private fun chatFields(
+        title: String,
+        createdAt: Long,
+    ): JsonObject =
+        buildJsonObject {
+            put("project_id", null as String?)
+            put("title", title)
+            put("created_at", createdAt)
+        }
+
+    private companion object {
+        /** A keepalive interval no test advances to, for the tests that are not about it. */
+        const val FOREVER = 1_000_000_000L
+    }
+}

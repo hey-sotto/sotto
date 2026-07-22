@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.sync
+
+import android.content.Context
+import com.doyledit.sotto.projects.ProjectsClient
+import com.doyledit.sotto.tools.ToolPolicyWriteThrough
+import com.doyledit.sotto.transport.LocalSocketConnector
+import com.doyledit.sotto.transport.MacPeerStore
+import com.doyledit.sotto.transport.SidecarHost
+
+/**
+ * The process-scoped sync graph (docs/specs/sync.md sections 1 and 10). One mirror, one
+ * outbox, and one [SyncEngine] per process, so the conversation workspace, the Tools screen,
+ * and the foreground service all read and write the same replicated state.
+ *
+ * A process singleton for the same reason [com.doyledit.sotto.tools.ToolLoop] is: two
+ * mirrors would mean two cursors and two views of the same chat. The engine itself is not
+ * started here; [com.doyledit.sotto.ToolLoopService] runs it in a scope it owns and cancels,
+ * so no session outlives the service.
+ *
+ * Arguments:
+ *     context: Any context; the application context is retained.
+ */
+class SyncGraph private constructor(context: Context) {
+    private val appContext = context.applicationContext
+
+    // This phone's iroh endpoint id, learned from the sidecar on the first successful greet
+    // and reused as the last-write-wins tiebreaker on every local write after that.
+    @Volatile
+    private var deviceId: String = ""
+
+    /** The phone's offline-first mirror of the Mac's canonical store. */
+    val mirror: SyncMirror = InMemorySyncMirror()
+
+    /** The local write path: every phone-authored record goes through here. */
+    val outbox: SyncOutbox = SyncOutbox(mirror) { deviceId }
+
+    /** Reads projects and transcripts out of the mirror for the conversation workspace. */
+    val projects: ProjectsClient = SyncProjectsClient(mirror)
+
+    /** Replicates a Tools-screen toggle as a `tool_toggle` row (sync.md section 7.4). */
+    val toolPolicyWriteThrough: ToolPolicyWriteThrough = SyncToolPolicyWriteThrough(outbox)
+
+    /**
+     * Drives the session to the Mac; run in the foreground service's scope. The peer is
+     * resolved per dial rather than captured, so pairing mid-session takes effect on the
+     * next reconnect instead of the next launch.
+     */
+    val engine: SyncEngine =
+        SyncEngine(
+            opener =
+                SidecarSyncStreamClient(
+                    connector = LocalSocketConnector(SidecarHost.socketPath(appContext)),
+                    macPeer = { MacPeerStore.forContext(appContext).load() },
+                    onDeviceId = { deviceId = it },
+                ),
+            sessionFactory = { stream -> SyncSession(stream, mirror, outbox) },
+        )
+
+    companion object {
+        @Volatile
+        private var instance: SyncGraph? = null
+
+        /** The process-wide sync graph, built on first use. */
+        fun getInstance(context: Context): SyncGraph =
+            instance ?: synchronized(this) {
+                instance ?: SyncGraph(context).also { instance = it }
+            }
+    }
+}

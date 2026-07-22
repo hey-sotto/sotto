@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.sync
+
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * The mirror's last-write-wins apply, cursor atomicity, dirty tracking, and full-resync
+ * swap (docs/specs/sync.md sections 4.1, 5.2, 5.4 and 5.6). `test:ci`: no transport.
+ */
+class InMemorySyncMirrorTest {
+    @Test
+    fun `an applied batch stores its records and advances the cursor`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+
+            mirror.applyBatch(listOf(chat("c1", title = "Planning", seq = 7)), nextCursor = 7)
+
+            assertEquals(7L, mirror.cursor())
+            assertEquals(1, mirror.snapshot.value.live(SyncEntity.Chat).size)
+            assertEquals("Planning", title(mirror, "c1"))
+        }
+
+    @Test
+    fun `a losing record does not overwrite the stored one`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            mirror.applyBatch(listOf(chat("c1", title = "Newer", updatedAt = 20, seq = 2)), nextCursor = 2)
+
+            mirror.applyBatch(listOf(chat("c1", title = "Older", updatedAt = 10, seq = 3)), nextCursor = 3)
+
+            assertEquals("Newer", title(mirror, "c1"))
+            assertEquals(3L, mirror.cursor())
+        }
+
+    @Test
+    fun `a tombstone removes the row from the live view`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            mirror.applyBatch(listOf(chat("c1", updatedAt = 1, seq = 1)), nextCursor = 1)
+
+            mirror.applyBatch(
+                listOf(
+                    SyncChange(SyncEntity.Chat, "c1", SyncOp.Delete, updatedAt = 2, updatedBy = "mac", seq = 2),
+                ),
+                nextCursor = 2,
+            )
+
+            assertTrue(mirror.snapshot.value.live(SyncEntity.Chat).isEmpty())
+        }
+
+    @Test
+    fun `a local write is dirty until it is acknowledged`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val pushed = chat("c1", title = "Local", updatedAt = 5)
+
+            mirror.record(pushed)
+
+            assertEquals(listOf("c1"), mirror.pending().map { it.id })
+
+            mirror.markApplied(pushed, seq = 44)
+
+            assertTrue(mirror.pending().isEmpty())
+            assertEquals(44L, mirror.snapshot.value.records.getValue("c1").change.seq)
+        }
+
+    @Test
+    fun `an edit made while a push was in flight stays dirty`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val pushed = chat("c1", title = "First", updatedAt = 5)
+            mirror.record(pushed)
+            mirror.record(chat("c1", title = "Second", updatedAt = 6))
+
+            mirror.markApplied(pushed, seq = 44)
+
+            assertEquals(listOf("c1"), mirror.pending().map { it.id })
+            assertEquals("Second", title(mirror, "c1"))
+        }
+
+    @Test
+    fun `a second local write in the same millisecond still replaces the first`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            mirror.record(chat("c1", title = "First", updatedAt = 5))
+
+            mirror.record(chat("c1", title = "Second", updatedAt = 5))
+
+            assertEquals("Second", title(mirror, "c1"))
+            assertEquals(6L, mirror.pending().single().updatedAt)
+        }
+
+    @Test
+    fun `an ack stores the record as it was pushed, writer id and all`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val authored = chat("c1", title = "Local", updatedAt = 5).copy(updatedBy = "")
+            mirror.record(authored)
+
+            mirror.markApplied(authored.copy(updatedBy = "phone-endpoint"), seq = 7)
+
+            val stored = mirror.snapshot.value.records.getValue("c1").change
+            assertEquals("phone-endpoint", stored.updatedBy)
+            assertEquals(7L, stored.seq)
+        }
+
+    @Test
+    fun `a stale push is overwritten by the winner the Mac returned`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            mirror.record(chat("c1", title = "Local", updatedAt = 5))
+
+            mirror.overwrite(chat("c1", title = "Mac wins", updatedAt = 9, seq = 51))
+
+            assertEquals("Mac wins", title(mirror, "c1"))
+            assertTrue(mirror.pending().isEmpty())
+            assertEquals(51L, mirror.cursor())
+        }
+
+    @Test
+    fun `a rejected push is dead-lettered and not retried`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            mirror.record(chat("c1", updatedAt = 5))
+
+            mirror.deadLetter("c1", reason = "bad id")
+
+            assertTrue(mirror.pending().isEmpty())
+            assertEquals("bad id", mirror.snapshot.value.deadLetters.single().reason)
+        }
+
+    @Test
+    fun `a full resync replaces the mirror and keeps unpushed local writes`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            mirror.applyBatch(listOf(chat("stale", seq = 3)), nextCursor = 3)
+            mirror.record(chat("local", updatedAt = 8))
+
+            mirror.replaceAll(listOf(chat("fresh", seq = 2)), nextCursor = 2, epoch = "e2")
+
+            assertNull(mirror.snapshot.value.records["stale"])
+            assertEquals(2L, mirror.cursor())
+            assertEquals("e2", mirror.epoch())
+            // The local write was never pushed, so dropping it would silently lose the edit.
+            assertEquals(listOf("local"), mirror.pending().map { it.id })
+        }
+
+    @Test
+    fun `pending orders parents before children`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            mirror.record(message("m1", chatId = "c1", updatedAt = 3))
+            mirror.record(chat("c1", updatedAt = 2))
+            mirror.record(project("p1", updatedAt = 1))
+
+            assertEquals(listOf("p1", "c1", "m1"), mirror.pending().map { it.id })
+        }
+
+    private fun title(
+        mirror: SyncMirror,
+        id: String,
+    ) = mirror.snapshot.value.records
+        .getValue(id)
+        .change.fields
+        ?.get("title")
+        ?.jsonPrimitive
+        ?.content
+
+    private fun chat(
+        id: String,
+        title: String = "Chat",
+        updatedAt: Long = 1,
+        seq: Long? = null,
+    ) = SyncChange(
+        entity = SyncEntity.Chat,
+        id = id,
+        op = SyncOp.Upsert,
+        updatedAt = updatedAt,
+        updatedBy = "mac",
+        seq = seq,
+        fields =
+            buildJsonObject {
+                put("project_id", null as String?)
+                put("title", title)
+                put("created_at", updatedAt)
+            },
+    )
+
+    private fun message(
+        id: String,
+        chatId: String,
+        updatedAt: Long,
+    ) = SyncChange(
+        entity = SyncEntity.Message,
+        id = id,
+        op = SyncOp.Upsert,
+        updatedAt = updatedAt,
+        updatedBy = "phone",
+        fields =
+            buildJsonObject {
+                put("chat_id", chatId)
+                put("role", "user")
+                put("content", "hi")
+                put("created_at", updatedAt)
+            },
+    )
+
+    private fun project(
+        id: String,
+        updatedAt: Long,
+    ) = SyncChange(
+        entity = SyncEntity.Project,
+        id = id,
+        op = SyncOp.Upsert,
+        updatedAt = updatedAt,
+        updatedBy = "phone",
+        fields = JsonObject(emptyMap()),
+    )
+}

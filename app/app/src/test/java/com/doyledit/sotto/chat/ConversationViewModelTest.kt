@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.chat
 
+import com.doyledit.sotto.projects.StubProjectsClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -64,7 +65,7 @@ class ConversationViewModelTest {
     fun sendIssuesRequestAndStreamsTokensIncrementally() =
         runTest(dispatcher) {
             val fake = FakeClient()
-            val viewModel = ConversationViewModel(fake)
+            val viewModel = ConversationViewModel(fake, StubProjectsClient)
 
             viewModel.onIntent(ConversationIntent.InputChanged("Say hello in three words."))
             viewModel.onIntent(ConversationIntent.Send())
@@ -101,7 +102,7 @@ class ConversationViewModelTest {
     fun streamThatEndsWithoutDoneFailsTheTurn() =
         runTest(dispatcher) {
             val fake = FakeClient()
-            val viewModel = ConversationViewModel(fake)
+            val viewModel = ConversationViewModel(fake, StubProjectsClient)
             viewModel.onIntent(ConversationIntent.InputChanged("Hi"))
             viewModel.onIntent(ConversationIntent.Send())
             runCurrent()
@@ -120,7 +121,7 @@ class ConversationViewModelTest {
     fun midStreamErrorSetsErrorAndKeepsPartialContent() =
         runTest(dispatcher) {
             val fake = FakeClient()
-            val viewModel = ConversationViewModel(fake)
+            val viewModel = ConversationViewModel(fake, StubProjectsClient)
             viewModel.onIntent(ConversationIntent.InputChanged("Hi"))
             viewModel.onIntent(ConversationIntent.Send())
             runCurrent()
@@ -141,7 +142,7 @@ class ConversationViewModelTest {
     fun blankInputDoesNotSend() =
         runTest(dispatcher) {
             val fake = FakeClient()
-            val viewModel = ConversationViewModel(fake)
+            val viewModel = ConversationViewModel(fake, StubProjectsClient)
             viewModel.onIntent(ConversationIntent.InputChanged("   "))
             viewModel.onIntent(ConversationIntent.Send())
             runCurrent()
