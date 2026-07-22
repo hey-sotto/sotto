@@ -1,0 +1,16 @@
+{
+  "name": "sotto-sitrep-worker",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Cloudflare Worker that renders the live Sotto situation report behind Cloudflare Access",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20260721.1",
+    "typescript": "^5.7.0",
+    "wrangler": "^4.113.0"
+  }
+}

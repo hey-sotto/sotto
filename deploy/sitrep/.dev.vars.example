@@ -1,0 +1,7 @@
+# Local development only. Copy to .dev.vars (git-ignored) and fill in.
+# GH_TOKEN needs read access to the repo: contents, issues, pull requests,
+# metadata, and administration (the self-hosted runner list).
+GH_TOKEN=ghp_your_read_only_token
+# Skips Cloudflare Access verification, honored only when the request hostname
+# is localhost. Never set this anywhere but .dev.vars.
+DEV_BYPASS_ACCESS=true
