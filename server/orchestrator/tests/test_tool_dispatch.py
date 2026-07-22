@@ -310,3 +310,43 @@ async def test_dispatch_loop_caps_runaway_iterations() -> None:
     assert isinstance(events[-1], TurnCompleted)
     assert events[-1].finish_reason == "length"
     assert len(dispatcher.seen) == 3
+
+
+async def test_chatless_turn_audits_a_null_chat_id() -> None:
+    """A turn with no chat records the invocation as chatless, not as chat "".
+
+    A ``store: false`` completion (api.md 7.5) resolves no chat, so its tool calls
+    are chatless invocations. ``ToolInvocation.chat_id`` is documented as "the
+    owning chat, or None for a chatless invocation" (tools.md section 7.1), and
+    the chatless filter is ``list_invocations(chat_id=None)``. Recording an empty
+    string instead would hide the row from that filter and from every chat-scoped
+    query at once.
+    """
+    web = _spec("web_search", executor="server", risk="low")
+    client = ScriptedModelClient(
+        [
+            ScriptedStep(
+                tool_calls=[ToolCall("call_1", "web_search", {"query": "weather"})],
+                finish_reason="tool_calls",
+            ),
+            ScriptedStep(text="It is sunny.", finish_reason="stop"),
+        ]
+    )
+    dispatcher = RecordingDispatcher({"web_search": ToolResult(status="ok", output={})})
+    audit = InMemoryAuditLog()
+
+    ctx = TurnContext(
+        chat_id=None,
+        project_id=None,
+        history=[ModelMessage(role="user", content="weather?")],
+        enabled_tools=[web],
+        disabled_tools=[],
+    )
+    await run_agent_turn_buffered(
+        ctx, client=client, router=_router(), dispatcher=dispatcher, audit=audit
+    )
+
+    records = audit.list_invocations().items
+    assert len(records) == 1
+    assert records[0].chat_id is None
+    assert audit.list_invocations(chat_id=None).items == records

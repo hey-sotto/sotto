@@ -173,7 +173,9 @@ class TurnContext:
     the agent layer; the agent loop imports it from here when that slice lands.
 
     Arguments:
-        chat_id: The conversation this turn belongs to.
+        chat_id: The conversation this turn belongs to, or None for a chatless
+            turn (the ``store: false`` completion of api.md 7.5). Audited tool
+            invocations are attributed to it, where None means chatless.
         project_id: The owning project, or None for an unscoped chat.
         history: Chronological messages, including the just-received user message.
         enabled_tools: Callable tools passed to the model as functions. Membership
@@ -199,7 +201,7 @@ class TurnContext:
             or None when the turn has no authenticated peer.
     """
 
-    chat_id: str
+    chat_id: str | None
     project_id: str | None
     history: list[ModelMessage]
     enabled_tools: list[ToolSpec]

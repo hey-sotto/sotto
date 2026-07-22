@@ -61,6 +61,10 @@ class ChatCompletionRequest(BaseModel):
         stop: Up to four stop sequences, a single string or a list, or None.
         project_id: SOTTO routing extension: the owning project (api.md section 7).
         chat_id: SOTTO routing extension: the target chat (api.md section 7).
+        store: When false the turn is not recorded: no chat is created and no
+            messages are persisted (api.md section 7.5). None (absent, or an
+            explicit null, which OpenAI types as legal) means unset, which is the
+            stateful behavior every Sotto client wants.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -75,6 +79,7 @@ class ChatCompletionRequest(BaseModel):
     stop: str | list[str] | None = None
     project_id: str | None = None
     chat_id: str | None = None
+    store: bool | None = None
 
 
 class ChatCompletionChoice(BaseModel):
@@ -117,7 +122,8 @@ class ChatCompletionResponse(BaseModel):
         usage: Token accounting for the completion.
         system_fingerprint: Optional raw backend tag behind the resolved alias.
         project_id: SOTTO routing extension: the resolved owning project (api.md 7).
-        chat_id: SOTTO routing extension: the resolved target chat (api.md 7).
+        chat_id: SOTTO routing extension: the resolved target chat (api.md 7), or
+            None for a ``store: false`` turn that resolved no chat (api.md 7.5).
     """
 
     id: str = Field(default_factory=lambda: f"chatcmpl-{uuid.uuid4().hex}")
@@ -128,7 +134,7 @@ class ChatCompletionResponse(BaseModel):
     usage: Usage = Field(default_factory=Usage)
     system_fingerprint: str | None = None
     project_id: str
-    chat_id: str
+    chat_id: str | None
 
 
 # --- Projects / chats / messages REST surface (data-and-rest.md sections 3-4) ---

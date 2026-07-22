@@ -451,8 +451,10 @@ The completions endpoint is the only writer of messages in this revision. The st
   2. runs the agent loop,
   3. `append_message(chat_id, Message(role="assistant", content=...))` for the reply (after the stream completes, with the full assembled content),
   4. and may append `role="tool"` messages for tool calls and results.
-- When no `chat_id` is present, the completion is stateless and nothing is persisted, preserving the current stub behavior and OpenAI compatibility.
+- When no `chat_id` is present, the turn is **still recorded**: the orchestrator creates a chat via `create_chat(project_id)` and writes the same two messages into it, then echoes the new id so the client can adopt it. This is `api.md` section 7.3 rule 3, and it is what makes "start talking, keep the conversation" work without the client having to create a chat first. An earlier revision of this section claimed the no-`chat_id` case was stateless; that was wrong and contradicted `api.md`.
+- The one truly stateless path is the explicit `store: false` opt-out (`api.md` section 7.5): no chat is created and no message is written, not even against a supplied `chat_id`. It exists so a one-shot caller (a probe, a script, a stock OpenAI SDK client) does not leave a chat behind on every call.
 - The user message is persisted before generation so that an interrupted turn (barge-in) still records what the user said. The assistant message is persisted once, with final content, when generation finishes.
+- A client that lets the server create the chat MUST persist the echoed id and send it on the next turn, or every turn starts a fresh single-turn chat and the recents list fills with orphans. The Android client's binding of that id is tracked separately in issue #227.
 
 This means the messages returned by `GET /v1/chats/{chat_id}/messages` are the durable record assembled by completions, and the phone's offline Room cache (design doc section 10) reconciles against exactly this list.
 

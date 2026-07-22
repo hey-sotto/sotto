@@ -11,8 +11,10 @@ from collections.abc import AsyncIterator
 import httpx
 import pytest
 
+from orchestrator import main
 from orchestrator.main import app, get_model_client, request_router
 from orchestrator.model.testing import EchoModelClient, ScriptedModelClient, ScriptedStep
+from orchestrator.model.types import TurnContext
 from orchestrator.store import InMemoryChatStore
 
 
@@ -583,3 +585,207 @@ async def test_streamed_path_echoes_resolved_project_id(
     ) as response:
         assert response.status_code == 200
         assert response.headers["X-Sotto-Project-Id"] == project.id
+
+
+# --- store=false: the truly stateless completion (api.md 7.5) ---
+
+
+async def test_store_false_creates_no_chat(
+    client: httpx.AsyncClient, isolated_store: InMemoryChatStore
+) -> None:
+    """``store: false`` with no chat id persists nothing at all (api.md 7.5)."""
+    response = await client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "sotto-fast",
+            "messages": [{"role": "user", "content": "hi"}],
+            "store": False,
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["chat_id"] is None
+    assert "X-Sotto-Chat-Id" not in response.headers
+    # The project still resolves (it is read-only context), but no chat is born.
+    assert body["project_id"]
+    assert isolated_store.list_chats().items == []
+
+
+async def test_store_false_with_known_chat_persists_no_messages(
+    client: httpx.AsyncClient, isolated_store: InMemoryChatStore
+) -> None:
+    """``store: false`` against an existing chat writes no messages (api.md 7.5)."""
+    project = isolated_store.create_project("home")
+    chat = isolated_store.create_chat(project.id)
+
+    response = await client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "sotto-fast",
+            "messages": [{"role": "user", "content": "hi"}],
+            "project_id": project.id,
+            "chat_id": chat.id,
+            "store": False,
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    # The resolved chat is still echoed: the client asked for it, it exists.
+    assert body["chat_id"] == chat.id
+    assert response.headers["X-Sotto-Chat-Id"] == chat.id
+    assert isolated_store.list_messages(chat.id).items == []
+
+
+async def test_store_false_still_rejects_an_unknown_chat(
+    client: httpx.AsyncClient, isolated_store: InMemoryChatStore
+) -> None:
+    """A bad chat id is a client bug even when nothing will be stored (api.md 7.5)."""
+    project = isolated_store.create_project("home")
+
+    response = await client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "sotto-fast",
+            "messages": [{"role": "user", "content": "hi"}],
+            "store": False,
+        },
+        headers={"X-Sotto-Project-Id": project.id, "X-Sotto-Chat-Id": "chat_missing"},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "chat_not_found"
+
+
+async def test_store_false_streamed_creates_no_chat(
+    client: httpx.AsyncClient, isolated_store: InMemoryChatStore
+) -> None:
+    """The streamed path honors ``store: false`` too (api.md 7.5)."""
+    async with client.stream(
+        "POST",
+        "/v1/chat/completions",
+        json={
+            "model": "sotto-fast",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+            "store": False,
+        },
+    ) as response:
+        assert response.status_code == 200
+        assert "X-Sotto-Chat-Id" not in response.headers
+        async for _ in response.aiter_lines():
+            pass
+
+    assert isolated_store.list_chats().items == []
+
+
+async def test_store_defaults_to_true(
+    client: httpx.AsyncClient, isolated_store: InMemoryChatStore
+) -> None:
+    """Omitting ``store`` keeps the stateful default (api.md 7.3, 7.5)."""
+    response = await client.post(
+        "/v1/chat/completions",
+        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["chat_id"]
+    assert len(isolated_store.list_chats().items) == 1
+
+
+async def test_store_false_turn_carries_no_chat_id_in_context(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stateless turn hands the agent loop a null chat, not an empty string.
+
+    ``TurnContext.chat_id`` is what every audited tool invocation is attributed to
+    (tools.md section 7.1), where None means "chatless". Passing "" instead would
+    record rows that neither the chatless filter nor any chat-scoped query finds.
+    """
+    seen: list[str | None] = []
+    real = main.run_agent_turn_buffered
+
+    async def recording(ctx: TurnContext, **kwargs: object) -> object:
+        seen.append(ctx.chat_id)
+        return await real(ctx, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(main, "run_agent_turn_buffered", recording)
+
+    response = await client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "sotto-fast",
+            "messages": [{"role": "user", "content": "hi"}],
+            "store": False,
+        },
+    )
+
+    assert response.status_code == 200
+    assert seen == [None]
+
+
+async def test_store_null_is_treated_as_the_stateful_default(
+    client: httpx.AsyncClient, isolated_store: InMemoryChatStore
+) -> None:
+    """An explicit ``store: null`` is accepted, not a 422 (api.md section 5.1).
+
+    OpenAI types ``store`` as boolean-or-null, so a client that serializes unset
+    optionals as explicit nulls must not be rejected. Null means "unset", which is
+    the stateful default.
+    """
+    response = await client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "sotto-fast",
+            "messages": [{"role": "user", "content": "hi"}],
+            "store": None,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["chat_id"]
+    assert len(isolated_store.list_chats().items) == 1
+
+
+async def test_store_false_rejects_an_unknown_project(client: httpx.AsyncClient) -> None:
+    """The stateless path still 404s an unknown project (api.md 7.3 rule 4)."""
+    response = await client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "sotto-fast",
+            "messages": [{"role": "user", "content": "hi"}],
+            "project_id": "proj_missing",
+            "store": False,
+        },
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "project_not_found"
+
+
+async def test_store_false_streamed_writes_nothing_to_a_known_chat(
+    client: httpx.AsyncClient, isolated_store: InMemoryChatStore
+) -> None:
+    """The streamed reply is not appended to a named chat under ``store: false``."""
+    project = isolated_store.create_project("home")
+    chat = isolated_store.create_chat(project.id)
+
+    async with client.stream(
+        "POST",
+        "/v1/chat/completions",
+        json={
+            "model": "sotto-fast",
+            "messages": [{"role": "user", "content": "hi"}],
+            "project_id": project.id,
+            "chat_id": chat.id,
+            "stream": True,
+            "store": False,
+        },
+    ) as response:
+        assert response.status_code == 200
+        assert response.headers["X-Sotto-Chat-Id"] == chat.id
+        async for _ in response.aiter_lines():
+            pass
+
+    assert isolated_store.list_messages(chat.id).items == []

@@ -73,9 +73,14 @@ the **phone edge** and in **packaging**:
   drawer's stub recents, and the drawer's `ChatRow` gives each real chat a long-press context menu
   and a three-dot overflow with Rename and a confirmed Delete; `ConversationViewModel` delegates
   create/delete/rename/select to a `ChatManager`, so New chat creates a real persisted chat and
-  deleting the open chat resets to an empty New chat. Still open: threading a `chat_id` through the
-  completion turn so a sent message appends to the open chat rather than spawning an orphan
-  server-side (#248), and per-chat message send still runs stateless.
+  deleting the open chat resets to an empty New chat. The two completions specs no longer
+  contradict each other on persistence (#248): api.md 7.3 always won (a turn with no `chat_id`
+  creates a chat and echoes its id), data-and-rest.md section 6 wrongly called that case stateless
+  and is corrected, and the real stateless path is now an explicit `store: false` request field
+  (api.md 7.5) that creates no chat and writes no message, omitting `X-Sotto-Chat-Id` and reporting
+  `"chat_id": null`. Sotto's own clients never send it. Still open: threading a `chat_id` through
+  the completion turn so a sent message appends to the open chat rather than spawning a fresh
+  single-turn chat per send (#227).
 - Model management: the orchestrator side is wired (#226). `ModelRouter.set_active` overrides
   every tier with a single pinned model (routing still runs so the echoed alias stays honest),
   the `OllamaModelClient` gained native `/api/*` methods (`list_models`, `loaded_models`,

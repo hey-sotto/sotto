@@ -563,3 +563,33 @@ async def test_persistence_survives_a_store_restart(
         ("user", "hi"),
         ("assistant", FAKE_REPLY),
     ]
+
+
+async def test_store_false_records_nothing(
+    client: httpx.AsyncClient, sqlite_store: ChatStore
+) -> None:
+    """``store: false`` leaves the canonical store untouched (api.md section 7.5).
+
+    The stateless opt-out, pinned against a real on-disk store: the turn answers
+    normally, the project still resolves and is echoed, but no chat is created,
+    the chat id is reported as null, and the ``X-Sotto-Chat-Id`` header is omitted
+    rather than sent empty.
+    """
+    before = len(sqlite_store.list_chats().items)
+
+    response = await client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "sotto-fast",
+            "messages": [{"role": "user", "content": "hi"}],
+            "store": False,
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["choices"][0]["message"]["content"] == FAKE_REPLY
+    assert body["project_id"]
+    assert body["chat_id"] is None
+    assert "X-Sotto-Chat-Id" not in response.headers
+    assert len(sqlite_store.list_chats().items) == before
