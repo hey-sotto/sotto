@@ -53,6 +53,22 @@ dependencies. One request per issue is too slow for a page load, so an issue
 whose only dependency lives in a comment shows as ready here unless it also
 carries the `blocked` label.
 
+## Why one subdomain level
+
+`sitrep.sotto.doyled-it.com` was tried and does not work. DNS is fine, TLS is
+not: Cloudflare's free Universal SSL certificate covers the apex and exactly one
+label (`doyled-it.com` and `*.doyled-it.com`), so a second-level name has no
+certificate and the handshake fails outright:
+
+```
+sitrep.doyled-it.com        subject: CN=doyled-it.com   ->  200
+sitrep.sotto.doyled-it.com  sslv3 alert handshake failure
+```
+
+Serving a deeper name needs Advanced Certificate Manager or Total TLS (paid), so
+the Worker stays one level deep. Every other Worker on this zone (`codex`,
+`ratchet`, `turas`, `jsandtonic`) is one level deep for the same reason.
+
 ## Setup
 
 1. **GitHub token.** A fine-grained PAT on this repository with read access to
