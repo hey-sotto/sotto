@@ -54,3 +54,23 @@ python automation/next_issue.py --sync-labels  # reconcile blocked / status:read
 - Pause: set `paused: true`.
 - Advance to the next phase: set `active_milestone` to the next phase title once the
   current phase's `milestone/phase-N -> main` PR has merged.
+
+## Promoting a finished phase
+
+A milestone branch goes to `main` when its milestone is complete: every open issue in
+it is `status:done` (merged into the branch, waiting only on the promotion that closes
+it) or an epic whose sub-issues are all finished.
+
+```bash
+bash automation/promote_milestone.sh --all        # readiness of every open milestone
+bash automation/promote_milestone.sh 7 --dry-run  # print the PR body, change nothing
+bash automation/promote_milestone.sh 7            # open the promotion PR
+```
+
+The script refuses to open the PR while anything else is still open, listing exactly
+what blocks it. When it does open one, the body carries `Closes #N` for every finished
+issue, so merging closes the phase in one go. Merging stays a human action: `--auto`
+enables auto-merge once the required checks pass, and `--force` promotes a branch whose
+milestone still has a tail (that tail is left out of the `Closes` list and stays open).
+
+Nothing here merges to `main` on its own; the promotion PR is still the review point.
