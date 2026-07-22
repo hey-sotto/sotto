@@ -52,4 +52,42 @@ cp -R "$K"/espeak-ng-data "$ASSETS/tts-en/"
 # *_dict files for English TTS, and they are ~16 MB of the bundle (ru_dict alone is 8 MB).
 find "$ASSETS/tts-en/espeak-ng-data" -maxdepth 1 -name '*_dict' ! -name 'en_dict' -delete
 
-echo "Done: AAR in app/app/libs, models in app/app/src/main/assets/{stt-en,punct-en,case-en,tts-en}."
+# Wake word: the 3.3M-parameter gigaspeech KWS zipformer behind the "Hey Sotto" hotword
+# service. It is an open-vocabulary keyword spotter, so the phrase is a line of BPE tokens in
+# keywords.txt rather than a per-phrase trained model, and it is ~100x smaller than the
+# dictation recognizer, which is what makes always-listening affordable on battery.
+echo "KWS…";   curl -L -o "$TMP/kws.tar.bz2" \
+  "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2"
+tar xjf "$TMP/kws.tar.bz2" -C "$TMP"
+W="$TMP/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
+rm -rf "$ASSETS/kws-en"; mkdir -p "$ASSETS/kws-en"
+cp "$W"/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx \
+   "$W"/decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx \
+   "$W"/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx \
+   "$W"/tokens.txt "$ASSETS/kws-en/"
+
+# The keyword file is the model's BPE tokenization of the phrase, one keyword per line.
+# Derive it from the model's own bpe.model when uv is on PATH (the authoritative route), and
+# otherwise fall back to the tokenization checked below, which was produced that way. The
+# fallback keeps this script runnable with nothing but curl and tar; the check keeps the two
+# honest, because a silently wrong tokenization would simply never fire.
+KEYWORD_TOKENS="▁HE Y ▁SO T T O"
+printf '%s\n' "$KEYWORD_TOKENS" > "$ASSETS/kws-en/keywords.txt"
+# Write first, then verify: a half-populated kws-en (models but no keywords) would build fine
+# and only fail at runtime, so an unavailable tokenizer must not abort between the two.
+if DERIVED="$(cd "$W" && uv run --quiet --with sentencepiece python -c "
+import sentencepiece as spm
+sp = spm.SentencePieceProcessor()
+sp.load('bpe.model')
+print(' '.join(sp.encode('HEY SOTTO', out_type=str)))
+" 2>/dev/null)"; then
+  if [ "$DERIVED" != "$KEYWORD_TOKENS" ]; then
+    echo "error: 'HEY SOTTO' tokenizes to '$DERIVED', not the pinned '$KEYWORD_TOKENS'." >&2
+    echo "       Update KEYWORD_TOKENS in this script (the model's BPE vocabulary changed)." >&2
+    exit 1
+  fi
+else
+  echo "  (no uv or sentencepiece: kept the pinned tokenization without re-deriving it)"
+fi
+
+echo "Done: AAR in app/app/libs, models in app/app/src/main/assets/{stt-en,punct-en,case-en,tts-en,kws-en}."

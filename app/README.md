@@ -86,8 +86,15 @@ barge-in tears it down and returns to Idle.
 
 Jetpack Compose + Material 3, Hilt, Kotlin Coroutines + Flow, OkHttp (HTTP + SSE
 via `okhttp-sse`, or its raw response body fed to the existing `ChatStreamParser`),
-Room + DataStore, WorkManager, `AudioRecord` / `AudioTrack`, ONNX Runtime Mobile /
-LiteRT for openWakeWord, the Shizuku API, and kotlinx.serialization.
+Room + DataStore, WorkManager, `AudioRecord` / `AudioTrack`, sherpa-onnx for all
+on-device speech (streaming STT, Kokoro TTS, and the "Hey Sotto" keyword spotter),
+the Shizuku API, and kotlinx.serialization.
+
+The wake word runs on sherpa's `KeywordSpotter` rather than the openWakeWord /
+ONNX Runtime Mobile / LiteRT stack this file first planned: sherpa is already the
+app's speech runtime, its spotter is open vocabulary (the phrase is a line of BPE
+tokens, not a per-phrase trained model), and it keeps a second inference runtime out
+of the APK. The models are fetched by `scripts/fetch-sherpa-models.sh`, not committed.
 
 The client is single-platform (pure Android, no Kotlin Multiplatform) and talks a
 loopback HTTP/1.1 proxy, so OkHttp is the leaner fit: it is the de facto Android

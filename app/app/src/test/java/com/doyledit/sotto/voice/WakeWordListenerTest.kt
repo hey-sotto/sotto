@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.voice
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Unit tests for [WakeWordListener], the phone's always-listening hotword loop (issue #288,
+ * part of the voice-invocation epic #282). They drive the listener against a fake microphone
+ * and a fake spotter, asserting: a spotted phrase becomes one detection, a repeat inside the
+ * refractory window is suppressed while a later one is not, every spot resets the spotter,
+ * pausing releases the microphone and resuming reopens it, and a spotter that cannot load or
+ * a microphone that fails reports an error instead of spinning.
+ *
+ * They run on an [UnconfinedTestDispatcher] (the convention in this module's coroutine tests)
+ * so a captured frame reaches the listener eagerly, with no time to advance.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class WakeWordListenerTest {
+    /** A frame the fake spotter hears as the wake phrase; anything else is silence. */
+    private val wake = floatArrayOf(1f)
+    private val quiet = floatArrayOf(0f)
+
+    private class FakeMicrophone(
+        private val failure: Throwable? = null,
+    ) : AudioFrameSource {
+        private val captured = MutableSharedFlow<FloatArray>()
+
+        var opens: Int = 0
+            private set
+
+        var closes: Int = 0
+            private set
+
+        override fun frames(): Flow<FloatArray> =
+            when (failure) {
+                null -> captured.onStart { opens++ }.onCompletion { closes++ }
+                else -> flow { throw failure }
+            }
+
+        suspend fun capture(frame: FloatArray) = captured.emit(frame)
+    }
+
+    private class FakeSpotter : WakeWordEngine {
+        var resets: Int = 0
+            private set
+
+        var closed: Boolean = false
+            private set
+
+        override fun accept(samples: FloatArray): String? = if (samples.firstOrNull() == 1f) KEYWORD else null
+
+        override fun reset() {
+            resets++
+        }
+
+        override fun close() {
+            closed = true
+        }
+    }
+
+    private class Fixture {
+        val microphone = FakeMicrophone()
+        val spotter = FakeSpotter()
+        var now: Long = 0L
+        val detections = mutableListOf<WakeWordDetection>()
+
+        fun listener(): WakeWordListener =
+            WakeWordListener(
+                source = microphone,
+                engineFactory = { spotter },
+                refractoryMillis = REFRACTORY_MILLIS,
+                clock = { now },
+            )
+    }
+
+    @Test
+    fun `a spotted phrase becomes one detection`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val fixture = Fixture()
+            val listener = fixture.listener()
+            val collector = launch { listener.detections.toList(fixture.detections) }
+            val run = launch { listener.run() }
+
+            fixture.now = 1_000
+            fixture.microphone.capture(quiet)
+            fixture.microphone.capture(wake)
+
+            assertEquals(listOf(KEYWORD), fixture.detections.map { it.keyword })
+            assertEquals(listOf(1_000L), fixture.detections.map { it.atMillis })
+            assertTrue(listener.state.value.listening)
+            assertNull(listener.state.value.error)
+            run.cancelAndJoin()
+            collector.cancelAndJoin()
+        }
+
+    @Test
+    fun `a repeat inside the refractory window is suppressed and a later one is not`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val fixture = Fixture()
+            val listener = fixture.listener()
+            val collector = launch { listener.detections.toList(fixture.detections) }
+            val run = launch { listener.run() }
+
+            fixture.now = 1_000
+            fixture.microphone.capture(wake)
+            fixture.now = 1_000 + REFRACTORY_MILLIS - 1
+            fixture.microphone.capture(wake)
+            fixture.now = 1_000 + REFRACTORY_MILLIS
+            fixture.microphone.capture(wake)
+
+            assertEquals(listOf(1_000L, 1_000 + REFRACTORY_MILLIS), fixture.detections.map { it.atMillis })
+            // Every spot resets the spotter, including the suppressed one, so a stale partial
+            // cannot re-report the phrase frame after frame.
+            assertEquals(3, fixture.spotter.resets)
+            run.cancelAndJoin()
+            collector.cancelAndJoin()
+        }
+
+    @Test
+    fun `pausing releases the microphone and resuming reopens it`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val fixture = Fixture()
+            val listener = fixture.listener()
+            val collector = launch { listener.detections.toList(fixture.detections) }
+            val run = launch { listener.run() }
+            assertEquals(1, fixture.microphone.opens)
+
+            listener.pause()
+
+            assertEquals(1, fixture.microphone.closes)
+            assertTrue(listener.state.value.paused)
+            assertFalse(listener.state.value.listening)
+
+            // Nothing captured while another part of the app owns the microphone can fire.
+            fixture.microphone.capture(wake)
+            assertTrue(fixture.detections.isEmpty())
+
+            listener.resume()
+
+            assertEquals(2, fixture.microphone.opens)
+            assertTrue(listener.state.value.listening)
+
+            fixture.now = 5_000
+            fixture.microphone.capture(wake)
+            assertEquals(listOf(KEYWORD), fixture.detections.map { it.keyword })
+            run.cancelAndJoin()
+            collector.cancelAndJoin()
+        }
+
+    @Test
+    fun `a spotter that cannot load reports an error and never opens the microphone`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val fixture = Fixture()
+            val listener =
+                WakeWordListener(
+                    source = fixture.microphone,
+                    engineFactory = { error("missing asset: kws-en/tokens.txt") },
+                    clock = { fixture.now },
+                )
+
+            listener.run()
+
+            assertNotNull(listener.state.value.error)
+            assertFalse(listener.state.value.listening)
+            assertEquals(0, fixture.microphone.opens)
+        }
+
+    @Test
+    fun `a microphone failure ends the run and releases the spotter`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val spotter = FakeSpotter()
+            val listener =
+                WakeWordListener(
+                    source = FakeMicrophone(failure = SecurityException("microphone denied")),
+                    engineFactory = { spotter },
+                )
+
+            // No cancellation: the loop gives up on its own rather than spinning, which is what
+            // lets the service stop itself instead of holding a microphone notification.
+            listener.run()
+
+            assertNotNull(listener.state.value.error)
+            assertFalse(listener.state.value.listening)
+            assertTrue(spotter.closed)
+        }
+
+    @Test
+    fun `a later run clears the previous error before it loads the spotter`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val fixture = Fixture()
+            var failNext = true
+            var errorAtLoad: String? = "never loaded"
+            lateinit var listener: WakeWordListener
+            listener =
+                WakeWordListener(
+                    source = fixture.microphone,
+                    engineFactory = {
+                        // Loading the model is slow native work, so anything watching the state
+                        // while it runs must already see a clean slate, not the last failure.
+                        errorAtLoad = listener.state.value.error
+                        if (failNext) error("missing asset: kws-en/keywords.txt") else fixture.spotter
+                    },
+                    clock = { fixture.now },
+                )
+            listener.run()
+            assertNotNull(listener.state.value.error)
+
+            failNext = false
+            val run = launch { listener.run() }
+
+            assertNull(errorAtLoad)
+            assertNull(listener.state.value.error)
+            assertTrue(listener.state.value.listening)
+            run.cancelAndJoin()
+        }
+
+    @Test
+    fun `a second run while one is live is refused rather than opening a second microphone`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val fixture = Fixture()
+            val listener = fixture.listener()
+            val run = launch { listener.run() }
+            assertEquals(1, fixture.microphone.opens)
+
+            listener.run()
+
+            assertEquals(1, fixture.microphone.opens)
+            assertTrue(listener.state.value.listening)
+            assertFalse(fixture.spotter.closed)
+            run.cancelAndJoin()
+        }
+
+    @Test
+    fun `resuming while already listening does not reopen the microphone`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val fixture = Fixture()
+            val listener = fixture.listener()
+            val run = launch { listener.run() }
+
+            listener.resume()
+
+            assertEquals(1, fixture.microphone.opens)
+            run.cancelAndJoin()
+        }
+
+    @Test
+    fun `pauseAndAwait returns only once the microphone is released`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val fixture = Fixture()
+            val listener = fixture.listener()
+            val run = launch { listener.run() }
+
+            listener.pauseAndAwait()
+
+            assertEquals(1, fixture.microphone.closes)
+            assertFalse(listener.state.value.listening)
+            run.cancelAndJoin()
+        }
+
+    @Test
+    fun `pauseAndAwait on a loop that is not running returns at once`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val listener = Fixture().listener()
+
+            listener.pauseAndAwait()
+
+            assertFalse(listener.state.value.listening)
+        }
+
+    @Test
+    fun `cancelling the run closes the spotter and the microphone`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val fixture = Fixture()
+            val listener = fixture.listener()
+            val run = launch { listener.run() }
+
+            run.cancelAndJoin()
+
+            assertTrue(fixture.spotter.closed)
+            assertEquals(1, fixture.microphone.closes)
+            assertFalse(listener.state.value.listening)
+        }
+
+    private companion object {
+        const val KEYWORD = "HEY SOTTO"
+        const val REFRACTORY_MILLIS = 2_000L
+    }
+}

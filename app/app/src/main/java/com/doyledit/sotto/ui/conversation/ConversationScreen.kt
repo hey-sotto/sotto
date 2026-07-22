@@ -92,6 +92,7 @@ fun ConversationScreen(
     val session = rememberVoiceSession()
     val voice = rememberVoiceControls(viewModel, session.dictation, active = session.active)
     val enterVoiceMode = rememberMicPermissionGate(session.start)
+    WakeWordHandoff(session.dictation, voiceModeActive = !session.active, onWake = enterVoiceMode)
     val zoom = rememberChatTextZoom()
     CompositionLocalProvider(LocalChatTextScale provides zoom.scale) {
         Box(modifier = modifier.fillMaxSize()) {
@@ -107,14 +108,9 @@ fun ConversationScreen(
             ) {
                 Scaffold(
                     topBar = {
-                        TopAppBar(
-                            navigationIcon = {
-                                IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                                    Icon(Icons.Filled.Menu, contentDescription = "Open menu")
-                                }
-                            },
-                            title = { Text(activeChatTitle(state)) },
-                            actions = { ModelBadge() },
+                        ConversationTopBar(
+                            title = activeChatTitle(state),
+                            onOpenDrawer = { scope.launch { drawerState.open() } },
                         )
                     },
                 ) { innerPadding ->
@@ -145,6 +141,24 @@ fun ConversationScreen(
             }
         }
     }
+}
+
+/** The workspace top bar: the drawer handle, the active chat's title, and the model badge. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ConversationTopBar(
+    title: String,
+    onOpenDrawer: () -> Unit,
+) {
+    TopAppBar(
+        navigationIcon = {
+            IconButton(onClick = onOpenDrawer) {
+                Icon(Icons.Filled.Menu, contentDescription = "Open menu")
+            }
+        },
+        title = { Text(title) },
+        actions = { ModelBadge() },
+    )
 }
 
 /** The shared on-device voice engines and voice-mode state (see [rememberVoiceSession]). */

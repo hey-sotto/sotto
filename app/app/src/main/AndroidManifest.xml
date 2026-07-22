@@ -16,6 +16,11 @@
          section 3). It is a persistent data sync to the paired peer. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- The wake-word foreground service listens for "Hey Sotto" on-device, so it holds the
+         microphone while it runs and declares the microphone service type (the system then
+         shows the microphone indicator the whole time). Off by default; started only when the
+         user turns the wake word on. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- Show the ongoing tool-link notification on Android 13+, where posting a notification
          is a runtime permission (requested from MainActivity). The service runs either way;
          this is only so the user sees the link's status. -->
@@ -58,6 +63,14 @@
             android:name=".ToolLoopService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- Listens on-device for "Hey Sotto" so a turn can start hands-free (issue #288).
+             Started only when the user turns the wake word on and the microphone permission is
+             granted; the microphone service type keeps the system indicator lit while it runs. -->
+        <service
+            android:name=".WakeWordService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
 
         <!-- The read_notifications tool reads active notifications through this listener, which
              Android binds once the user enables it in system settings (docs/specs/tools.md
