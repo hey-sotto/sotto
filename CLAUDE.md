@@ -81,8 +81,15 @@ the **phone edge** and in **packaging**:
   (Kotlin model chip + picker + download UI with a completion notification).
 - Voice: on-device STT/TTS on the phone is the canonical architecture (sherpa-onnx); the
   Mac fused `/v1/voice/turn` path is an optional, unused server fallback (spec ratified in
-  #242). The on-device loop still waits for the full reply before speaking, so the
-  streaming-TTS latency trick and barge-in are not there yet (#241).
+  #242). The live loop now streams TTS and supports barge-in (#241): a `StreamingSpeechSegmenter`
+  hands each completed sentence of the streaming reply to `OnDeviceTts.startStreaming`/`submit`
+  as the model generates, so the first words are audible before the reply finishes (the
+  design's latency trick), and `VoiceModeScreen` keeps the mic live during Speaking so a
+  confident onset (`BargeInDetector` over the recognizer's partial, with best-effort
+  `AcousticEchoCanceler` on the capture) cuts off TTS and starts a new turn (hands-free
+  automatically, push-to-talk by holding the button). The segmenter and detector are pure and
+  unit-tested; tuning the barge-in threshold against real device echo cancellation is on-device
+  (`test:hardware`) work not exercisable in CI.
 - Packaging: `package.sh` now stages the built iroh sidecar into the `.dmg` and defines
   the appliance's required fleet (orchestrator, sidecar, Ollama) versus the opt-in Mac
   speech services (Kokoro/whisper, not launched by default, absence not unhealthy) via
