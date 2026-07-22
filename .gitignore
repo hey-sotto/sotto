@@ -73,3 +73,6 @@ DerivedData/
 # SOTTO local engine runtime
 automation/.engine-logs/
 automation/.engine.lock.d/
+
+# Self-hosted CI runner secrets (PAT); the .example is committed
+deploy/ci-runners/runner.env
