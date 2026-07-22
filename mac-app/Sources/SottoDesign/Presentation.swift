@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+import Supervisor
+import SwiftUI
+
+/// How the aggregate fleet health reads in the panel header and the menu-bar glyph.
+///
+/// This is a pure value derived from `SupervisorHealth`, so the color, motion, and copy
+/// decisions live in one testable place rather than being re-spelled inside views.
+public struct HealthPresentation: Equatable, Sendable {
+    /// The accent color for the status line and the waveform.
+    public let accent: Color
+    /// A short editorial status line (Fraunces in the header).
+    public let title: String
+    /// Whether the waveform gently animates. Only a fully healthy fleet breathes; any
+    /// other state is calmer or still so trouble does not read as liveliness.
+    public let isAnimated: Bool
+
+    /// Derives the presentation for a fleet health.
+    ///
+    /// - Parameter health: The aggregate fleet health.
+    public init(for health: SupervisorHealth) {
+        switch health {
+        case .healthy:
+            accent = SottoColor.teal
+            title = "All healthy"
+            isAnimated = true
+        case .degraded:
+            accent = SottoColor.amber
+            title = "Working"
+            // "Working" means the fleet is actively changing (starting or partially up),
+            // so the waveform moves to convey that something is happening.
+            isAnimated = true
+        case .failed:
+            accent = SottoColor.peach
+            title = "Trouble"
+            isAnimated = false
+        case .idle:
+            accent = SottoColor.slate
+            title = "Idle"
+            isAnimated = false
+        }
+    }
+}
+
+/// How one service's level meter reads.
+///
+/// Meters animate from `ServiceState`, not from real process telemetry: running is a
+/// calm idle motion, starting a synchronized pulse, stopped and failed are static.
+public struct MeterAppearance: Equatable, Sendable {
+    /// The bar color.
+    public let color: Color
+    /// Whether the bars move.
+    public let isAnimated: Bool
+
+    /// Derives the meter appearance for a service state.
+    ///
+    /// - Parameter state: The service's lifecycle state.
+    public init(for state: ServiceState) {
+        switch state {
+        case .running:
+            color = SottoColor.teal
+            isAnimated = true
+        case .starting:
+            color = SottoColor.amber
+            isAnimated = true
+        case .stopped:
+            color = SottoColor.slate
+            isAnimated = false
+        case .failed:
+            color = SottoColor.peach
+            isAnimated = false
+        }
+    }
+}

@@ -11,8 +11,8 @@ final class PackagingTests: XCTestCase {
         XCTAssertEqual(manifest.bundleName, "Sotto")
         XCTAssertEqual(manifest.bundleIdentifier, "com.doyled-it.sotto.macapp")
         XCTAssertEqual(manifest.executableName, "SottoMenuBar")
-        // A menu-bar agent: no dock icon, no default window.
-        XCTAssertTrue(manifest.isMenuBarAgent)
+        // A regular Dock app with a menu-bar companion, not a dock-less agent.
+        XCTAssertFalse(manifest.isMenuBarAgent)
         // The package targets macOS 14, so the bundle must declare the same floor.
         XCTAssertEqual(manifest.minimumSystemVersion, "14.0")
     }
@@ -43,8 +43,8 @@ final class PackagingTests: XCTestCase {
         XCTAssertEqual(dict["CFBundlePackageType"] as? String, "APPL")
         XCTAssertEqual(dict["CFBundleInfoDictionaryVersion"] as? String, "6.0")
         XCTAssertEqual(dict["LSMinimumSystemVersion"] as? String, "14.0")
-        // LSUIElement must be a real boolean so the launcher treats it as an agent.
-        XCTAssertEqual(dict["LSUIElement"] as? Bool, true)
+        // LSUIElement is a real boolean, false, since SOTTO is a regular Dock app.
+        XCTAssertEqual(dict["LSUIElement"] as? Bool, false)
     }
 
     func testVersionFlowsIntoBothVersionKeys() throws {

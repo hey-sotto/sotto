@@ -1,0 +1,49 @@
+# Self-hosted GitHub Actions runner for doyled-it/sotto CI (the Linux gates).
+#
+# This runs the Linux component gates from .github/workflows/ci.yml (the
+# Orchestrator Python gate, the Rust sidecar gate, the aggregate "CI gate", the
+# "CLAUDE.md updated" check, and so on). The macOS-only gate ("Mac app (Swift)")
+# cannot run here: it needs a native macOS runner with the Xcode/Swift toolchain,
+# which a Linux container cannot provide. See README.md for that half.
+#
+# host networking is REQUIRED, not cosmetic.
+# The Orchestrator Python gate starts a Postgres `services:` container and its
+# [postgres] tests connect to localhost:5432. This runner talks to the host Docker
+# daemon over the mounted socket (Docker-out-of-Docker), so the service container
+# is a SIBLING that publishes its port to the Docker host, not to this container.
+# On the default bridge network localhost:5432 inside the job is refused and the
+# whole Python gate fails (it reads like a flake, it is not). network_mode: host
+# puts the runner in the same network namespace as the published port, so
+# localhost:5432 resolves. If you ever recreate this runner by hand, keep the
+# --network host flag or the Postgres tests will start failing again.
+#
+# Bring up:   docker compose --env-file deploy/ci-runners/runner.env -f deploy/ci-runners/compose.yml up -d
+# Bring down: docker compose -f deploy/ci-runners/compose.yml down
+# Logs:       docker logs -f sotto-ci-laptop
+#
+# Config and the registration secret come from runner.env (copy
+# runner.env.example and fill it in). Never commit runner.env.
+
+services:
+  linux-runner:
+    image: myoung34/github-runner:latest
+    container_name: ${RUNNER_NAME:-sotto-ci-laptop}
+    # See the header: the Postgres service-container tests depend on this.
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      REPO_URL: https://github.com/doyled-it/sotto
+      RUNNER_NAME: ${RUNNER_NAME:-sotto-ci-laptop}
+      RUNNER_SCOPE: repo
+      # The Linux gates match on the sotto-ci label; self-hosted/Linux/ARM64 are
+      # added automatically from the host, so this custom label is enough.
+      LABELS: sotto-ci
+      RUNNER_WORKDIR: /tmp/runner/work
+      # A GitHub PAT with repo scope. The image self-registers with it on start
+      # and re-registers (--replace) after a recreate. Supplied via runner.env.
+      ACCESS_TOKEN: ${ACCESS_TOKEN:?set ACCESS_TOKEN in deploy/ci-runners/runner.env}
+    volumes:
+      # The host Docker socket, so the runner can create service containers. On
+      # OrbStack this is symlinked from ~/.orbstack/run/docker.sock; override
+      # DOCKER_SOCK in runner.env if yours lives elsewhere.
+      - ${DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock

@@ -126,6 +126,22 @@ the **phone edge** and in **packaging**:
   orchestrator is only staged when `SOTTO_ORCHESTRATOR_BIN` points at a self-contained
   build (no PyInstaller build in the script yet), Ollama is resolved from its install
   path rather than vendored, and the clean-Mac smoke of a built `.dmg` is a human check.
+- mac-app (brain surfaces): the workspace window now has a data-plane client to build on
+  (#286). `mac-app/Sources/OrchestratorClient` speaks the orchestrator's two contracts: the
+  projects/chats/messages REST surface (data-and-rest.md 4, including the `project_id=none`
+  literal and the opaque page cursors) and the OpenAI-compatible completion surface (api.md 5
+  and 8), with `stream(_:)` decoding SSE into `routing`/`role`/`delta`/`finished`/`usage`/
+  `artifact` events, treating a stream that ends without `[DONE]` as a failed turn, and
+  surfacing the echoed `X-Sotto-Project-Id` / `X-Sotto-Chat-Id` so a caller can persist the
+  binding (api.md 7.4). Everything sits behind an `HTTPTransport` seam, so the unit gate drives
+  the whole client with no orchestrator, no sidecar, and no network. **Note the transport
+  shape**: the mac-app reaches the orchestrator on **loopback**, not through the `sotto/data/1`
+  ALPN, because the Mac sidecar is the listener and its `tunnel.open` is dialer-only
+  (transport.md 2.6); that ALPN carries the phone. What the mac-app does take from the transport
+  is its identity, `SidecarPeerIdentity` reading the Mac's own EndpointId from the sidecar for
+  the `X-Sotto-Peer` header, so the orchestrator's fail-closed peer check stays armed rather
+  than being disabled with `SOTTO_ALLOW_MISSING_PEER`. Still open: no pane calls it yet, so
+  Chats/Projects/Memory remain placeholders (#287 and its siblings under #281).
 - Transport (phone edge): the two pre-1.0 shortcuts are gone (#247). The hardcoded
   `DevMacPeer` bring-up peer is deleted, `SidecarHost` seeds no `dev-seed` trust entry (the
   sidecar treats an absent `trust.json` as empty and only the SAS ceremony writes trust), and
@@ -169,7 +185,7 @@ and keep this paragraph current (see "Keep this file current" below).
 Two trusted devices, one link.
 
 - **Phone (`app/`)**: the always-available voice client and the hands. Native Kotlin + Jetpack Compose. Claims the Android assistant role, captures audio, plays audio, runs tool calls as device actions (native APIs and the Shizuku bridge). A thin, smart client.
-- **Mac (`server/` + `mac-app/`)**: a stateful inference server on the home LAN. Runs the models (Gemma 4 via Ollama/MLX, Parakeet STT, Kokoro TTS) and owns the canonical chat/project/memory store. The `mac-app/` SwiftUI menu-bar app supervises the native services.
+- **Mac (`server/` + `mac-app/`)**: a stateful inference server on the home LAN. Runs the models (Gemma 4 via Ollama/MLX, Parakeet STT, Kokoro TTS) and owns the canonical chat/project/memory store. The `mac-app/` SwiftUI app is a regular Dock app with a three-column workspace window (Chats, Projects, Memory, Services, Devices, Settings) plus a menu-bar companion that supervises the native services. It carries the amber-on-near-black Sotto identity (the shared `SottoDesign` layer: tokens, Fraunces + Hanken fonts, the waveform/level-meter components), and pairs the phone over the local sidecar via the QR + SAS ceremony.
 - **Orchestrator (`server/orchestrator/`)**: the Python FastAPI brain and the contract everything else is built around. The HTTP layer stays thin: routes in `main.py`/`rest.py`, streaming in `sse.py`, the agent loop in `agent.py`, the model-client boundary in `model/`, persistence behind `store.py` and `sql_store.py` (SQLite default, Postgres variant) with Alembic `migrations/`, config in `config.py`, tool registry in `tools.py`, error envelope in `errors.py`.
 
 The voice assistant and the text chatbot are the same conversation engine with
@@ -199,8 +215,9 @@ sotto/
 │   ├── tts/              # Kokoro-FastAPI
 │   ├── stt/              # whisper.cpp server (Parakeet runs native on the Mac)
 │   └── docker-compose.yml
-├── mac-app/              # SwiftUI menu-bar supervisor for the native services
-├── deploy/               # compose.linux-nvidia.yml (full in-container GPU)
+├── mac-app/              # SwiftUI Dock app + menu-bar supervisor (SottoDesign, SottoWorkspace,
+│                         # TransportClient sidecar client, OrchestratorClient HTTP/SSE client)
+├── deploy/               # compose.linux-nvidia.yml (full in-container GPU), ci-runners/ (self-hosted runner compose)
 ├── docs/
 │   ├── index.html        # design + docs site (GitHub Pages, sotto.doyled-it.com)
 │   └── specs/            # implementation contracts: the source of truth when building
@@ -278,6 +295,7 @@ is a supplementary, hardware-backed signal that runs on the self-hosted mini whe
 
 - **Docker on macOS cannot access the Apple GPU.** This is a Hypervisor.framework limitation, not an Ollama bug, and it shapes the whole deployment. The model engine runs natively (Metal); only the non-GPU services are containerized. On a Mac, containers reach host-native Ollama via `OLLAMA_HOST=http://host.docker.internal:11434`. On Linux + NVIDIA, everything runs in-container with GPU. That is why there are two deploy paths.
 - **CI compose stacks must publish no host ports.** The self-hosted Linux runner drives the host Docker daemon over a mounted socket and shares the host network namespace, so a published port is a host-wide lock: two jobs (or one leftover container from a cancelled run) both wanting 8000/8880/8001 fail the bring-up with `port is already allocated`, which reads like a flake but is not. `server/docker-compose.ci.yml` therefore clears the base file's `ports` with `ports: !reset []` and the golden path probes every service from inside the compose network (`$COMPOSE exec -T orchestrator python -`, dialing siblings by service name). Do not reintroduce a `ports:` mapping or a `curl 127.0.0.1:<port>` probe on the runner in any CI compose path.
+- **CI runs on self-hosted runners, and two of them are special.** `ci.yml` selects runners by the `CI_RUNNER_LINUX` / `CI_RUNNER_MACOS` label vars; if none are online a PR's jobs queue and look like a hang. Only two checks gate `main`: the aggregate `CI gate` (passes only when every triggered component gate passed or was skipped) and `CLAUDE.md updated`. The `Mac app (Swift)` gate needs a **native macOS** runner (a Linux container has no Xcode/Swift), so it cannot share the Linux runner. And the containerized Linux runner **must** run with `network_mode: host`: the Orchestrator Python gate's `[postgres]` tests hit `localhost:5432` against a `services:` Postgres sibling container, which on the default bridge network is refused (reads like a flake, is not). Both runners and the fix are captured in [`deploy/ci-runners/`](deploy/ci-runners/).
 - **The transport is iroh, app-level, not a VPN.** The link runs inside the app over QUIC, dialed by the Mac's public key, so it consumes no Android system VPN slot and needs no TUN device or elevated networking. The user can run any commercial VPN (or none) for general traffic and split-tunnel-exclude the Sotto app to keep the path direct. Anonymizing general internet traffic is a separate, optional concern, not part of the link. Do not reintroduce a system-VPN dependency (no Tailscale, no mandatory exit node); that was an earlier design that iroh replaced.
 - **No public attack surface.** Peers authenticate each other directly by public key; there is no hosted control plane brokering keys (you hold them). The only optional infrastructure is a relay used when two peers cannot punch a direct path, and it forwards ciphertext only. The Mac exposes no internet-facing endpoint. Do not add one.
 - **Audio is ephemeral.** Transcribe, act, discard. Only the rolling text context is kept. Do not add audio persistence.
