@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     CheckConstraint,
     Float,
@@ -219,6 +220,62 @@ class Memory(Base):
         # Management listing filtered by scope and project (memory.md section 6).
         Index(None, "scope", "project_id"),
     )
+
+
+class SyncRecord(Base):
+    """One entity's latest synced state and the ``seq`` it was assigned (sync.md 12).
+
+    The compacted change log: exactly one row per entity id, holding either the
+    current ``fields`` payload (an upsert) or a cleared payload with ``deleted``
+    set (a tombstone, sync.md section 9). ``seq`` is unique and strictly
+    increasing, so a phone pulls by cursor with a plain ordered range scan.
+
+    ``id`` is wider than the other tables' ``String(36)`` because a ``tool_toggle``
+    is keyed by its deterministic ``tool:{scope}:{tool_id}`` encoding rather than a
+    UUID (sync.md section 3). ``parent_id`` records the entity this row cascades
+    from (a chat's project, a message's chat, a project-scoped toggle's or memory's
+    project) so a parent delete emits explicit child tombstones (section 9.1); it
+    is a plain identifier, not a foreign key, because a child may legitimately
+    arrive before its parent (section 7.6). Timestamps here are integer Unix
+    milliseconds, the LWW clock of section 4, not the float seconds the REST
+    tables use.
+    """
+
+    __tablename__ = "sync_records"
+
+    id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    entity: Mapped[str] = mapped_column(Text, nullable=False)
+    deleted: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    updated_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    updated_by: Mapped[str] = mapped_column(Text, nullable=False)
+    seq: Mapped[int] = mapped_column(BigInteger, nullable=False, unique=True)
+    parent_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    fields: Mapped[dict[str, object] | None] = mapped_column(JSON, nullable=True)
+
+    __table_args__ = (
+        # The cascade lookup: every live row hanging off a deleted parent.
+        Index(None, "parent_id", "deleted"),
+        # The tombstone GC sweep (sync.md section 9.2).
+        Index(None, "deleted", "updated_at"),
+    )
+
+
+class SyncMeta(Base):
+    """The sync store's singleton epoch, sequence, and GC watermark (sync.md 8, 9.2).
+
+    Exactly one row (``id`` 1). ``seq`` is the monotonic sync sequence rather than
+    a derived ``MAX(seq)`` so tombstone collection can never make it regress and
+    hand out a value a phone has already seen. ``gc_watermark`` is the highest
+    ``seq`` whose tombstone has been collected, which is what tells the Mac a
+    long-offline phone can no longer resume incrementally.
+    """
+
+    __tablename__ = "sync_meta"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    epoch: Mapped[str] = mapped_column(String(36), nullable=False)
+    seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    gc_watermark: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
 class PermissionGrant(Base):

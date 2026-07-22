@@ -1,0 +1,425 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
+"""The Mac-side sync peer: one session per phone over ``sotto/sync/1``.
+
+:class:`SyncSession` is the canonical half of ``docs/specs/sync.md`` sections 5,
+6, and 10. It serves one attached peer stream: it answers ``hello`` with the
+store's epoch and head (deciding whether the phone must full-resync), serves
+``pull`` from the change log, applies ``push`` under last-write-wins and answers
+per change, replies to ``ping``, and streams live ``batch`` messages while the
+session stays open.
+
+:class:`SyncHub` is the fan-out: the Mac's own writes (the agent loop, the
+mac-app, the REST surface) go through :meth:`SyncHub.publish`, which applies them
+to the canonical store and pushes the resulting change to every open session. A
+change a phone pushed is broadcast to the *other* sessions, never echoed back to
+its author, which the author would only re-apply as a no-op.
+
+Authorization is the peer identity and nothing else: the sidecar hands the session
+an already-verified ``peer_device_id`` for a peer that cleared the NodeId
+allowlist, so there is no per-message auth on this plane (sync.md section 2). A
+session therefore trusts every frame on its stream and never re-checks who sent
+it.
+
+The session is transport-agnostic by design: it talks to a
+:class:`~orchestrator.sync.SyncStreamLike`, so the same engine serves an attached
+iroh stream in production and an in-memory duplex in tests.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from typing import Any
+
+from orchestrator import sync
+from orchestrator.sync import (
+    BATCH,
+    ERROR,
+    HELLO,
+    HELLO_ACK,
+    PONG,
+    PUSH_ACK,
+    SYNC_PROTOCOL_VERSION,
+    Change,
+    ChangeError,
+    ErrorCode,
+    FrameTooLargeError,
+    SyncStreamLike,
+)
+from orchestrator.sync_store import DEFAULT_PULL_LIMIT, ApplyResult, SyncStore
+
+_logger = logging.getLogger(__name__)
+
+
+class SyncSession:
+    """One phone's sync session over an attached ``sotto/sync/1`` stream."""
+
+    def __init__(
+        self,
+        store: SyncStore,
+        *,
+        device_id: str,
+        hub: SyncHub | None = None,
+    ) -> None:
+        """Bind a session to the canonical store.
+
+        Arguments:
+            store: The canonical change log this session replicates.
+            device_id: The Mac's own ``device_id`` (its endpoint id), reported in
+                ``hello_ack`` and stamped on Mac-side writes.
+            hub: The fan-out registry for live updates, or None for a session that
+                serves pulls and pushes but streams no server-initiated batches.
+        """
+        self._store = store
+        self._device_id = device_id
+        self._hub = hub
+        self._stream: SyncStreamLike | None = None
+        self._write_lock = asyncio.Lock()
+        # Live streaming starts only after the phone has drained its pulls
+        # (section 6.3); until then a live batch would carry a next_cursor above
+        # changes it has not pulled, and the phone would skip them.
+        self._caught_up = False
+
+    @property
+    def device_id(self) -> str:
+        """The Mac's own device id, as reported to the peer."""
+        return self._device_id
+
+    async def serve(self, stream: SyncStreamLike) -> None:
+        """Serve one peer stream until it closes or the protocol is violated.
+
+        The phone drives the session (section 5): the first frame must be
+        ``hello``, and anything else is a ``bad_request`` that ends the stream. A
+        protocol error is always reported with an ``error`` message before the
+        close, so the peer learns why rather than seeing a bare reset.
+
+        Arguments:
+            stream: The attached, peer-verified sync stream.
+        """
+        self._stream = stream
+        registered = False
+        try:
+            if not await self._handshake(stream):
+                return
+            if self._hub is not None:
+                self._hub.register(self)
+                registered = True
+            await self._run(stream)
+        except FrameTooLargeError as exc:
+            # A frame past the ceiling has its own code, and the stream is desynced
+            # past it either way, so the session ends (sections 2.1, 5.8).
+            await self._send_error(stream, "frame_too_large", str(exc))
+        except ValueError as exc:
+            # A malformed frame (bad JSON, a non-object body, an invalid record) is
+            # a protocol error, not a crash: report it and close.
+            await self._send_error(stream, "bad_request", str(exc))
+        finally:
+            if registered and self._hub is not None:
+                self._hub.unregister(self)
+            self._stream = None
+            await stream.aclose()
+
+    async def send_live(self, changes: list[Change]) -> None:
+        """Push a server-initiated batch to this session (section 6.3).
+
+        Silently skipped while the phone is still draining its initial pulls: a
+        live batch carries a ``next_cursor``, and the phone advances its cursor to
+        it, so streaming ahead of the drain would strand every change in between.
+        The drain the phone is already running picks the change up instead.
+
+        A closed or broken stream is logged and dropped rather than raised: the
+        phone reconnects and pulls from its durable cursor, so a lost live batch
+        costs a round trip, never data.
+
+        Arguments:
+            changes: The already-applied, already-sequenced changes to stream.
+        """
+        stream = self._stream
+        if stream is None or not changes or not self._caught_up:
+            return
+        try:
+            await self._send(
+                stream, _batch(changes, next_cursor=changes[-1].seq or 0, has_more=False)
+            )
+        except (OSError, RuntimeError) as exc:  # pragma: no cover - transport faults
+            _logger.debug("dropping a live sync batch: %s", exc)
+
+    async def _handshake(self, stream: SyncStreamLike) -> bool:
+        """Run the ``hello`` exchange; return whether the session may continue."""
+        message = await self._recv(stream)
+        if message is None:
+            return False
+        if message.get("type") != HELLO:
+            await self._send_error(stream, "bad_request", "the first message must be hello")
+            return False
+
+        version = message.get("protocol_version", SYNC_PROTOCOL_VERSION)
+        if not isinstance(version, int) or version > SYNC_PROTOCOL_VERSION:
+            await self._send_error(
+                stream,
+                "protocol_version",
+                f"server requires protocol_version {SYNC_PROTOCOL_VERSION}",
+            )
+            return False
+
+        # The phone's claimed ``device_id`` is deliberately not read: the peer's
+        # real identity is the verified endpoint the sidecar attached, and a
+        # claimed one would only be a way to spoof an LWW tiebreak (section 2).
+        head = self._store.head()
+        cursor = message.get("cursor") or 0
+        cursor = cursor if isinstance(cursor, int) and not isinstance(cursor, bool) else 0
+        epoch = self._store.epoch()
+        full_resync = _needs_full_resync(
+            peer_epoch=message.get("epoch"),
+            epoch=epoch,
+            cursor=cursor,
+            head=head,
+            gc_watermark=self._store.gc_watermark(),
+        )
+        # A phone that arrives already at head with nothing to resync has no drain
+        # to run, so live streaming may start immediately (section 6.2).
+        self._caught_up = not full_resync and cursor == head
+        await self._send(
+            stream,
+            {
+                "type": HELLO_ACK,
+                "protocol_version": SYNC_PROTOCOL_VERSION,
+                "device_id": self._device_id,
+                "epoch": epoch,
+                "full_resync": full_resync,
+                "head": head,
+            },
+        )
+        return True
+
+    async def _run(self, stream: SyncStreamLike) -> None:
+        """Dispatch messages until the peer closes the stream."""
+        while (message := await self._recv(stream)) is not None:
+            match message.get("type"):
+                case sync.PULL:
+                    await self._handle_pull(stream, message)
+                case sync.PUSH:
+                    await self._handle_push(stream, message)
+                case sync.PING:
+                    await self._send(stream, {"type": PONG, "t": message.get("t")})
+                case sync.PONG:
+                    continue
+                case sync.ERROR:
+                    _logger.info(
+                        "peer ended the sync session: %s", message.get("code", "unspecified")
+                    )
+                    return
+                case unknown:
+                    # Additive message types must not tear the link down (13).
+                    _logger.debug("ignoring unknown sync message type %r", unknown)
+
+    async def _handle_pull(self, stream: SyncStreamLike, message: dict[str, Any]) -> None:
+        """Serve one ``pull`` from the change log (section 5.3, 5.4)."""
+        since = message.get("since", 0)
+        since = since if isinstance(since, int) and not isinstance(since, bool) else 0
+        limit = message.get("limit", DEFAULT_PULL_LIMIT)
+        limit = (
+            limit if isinstance(limit, int) and not isinstance(limit, bool) else DEFAULT_PULL_LIMIT
+        )
+
+        changes = self._store.changes_since(since, limit)
+        # An empty page holds the client's cursor where it is: the phone stores
+        # next_cursor verbatim, so anything else would move it over changes it has
+        # not applied (or, from a live cursor, rewind it to the start of the log).
+        next_cursor = changes[-1].seq or since if changes else since
+        has_more = self._store.head() > next_cursor
+        await self._send(stream, _batch(changes, next_cursor=next_cursor, has_more=has_more))
+        if not has_more:
+            self._caught_up = True
+
+    async def _handle_push(self, stream: SyncStreamLike, message: dict[str, Any]) -> None:
+        """Apply one ``push`` and answer per change (sections 5.5, 5.6, 9.1)."""
+        raw_changes = message.get("changes")
+        if not isinstance(raw_changes, list):
+            await self._send_error(stream, "bad_request", "push.changes must be an array")
+            return
+
+        results: list[dict[str, Any]] = []
+        accepted: list[Change] = []
+        cascaded: list[Change] = []
+        for raw in raw_changes:
+            try:
+                change = Change.from_wire(raw)
+            except ChangeError as exc:
+                results.append({"id": _raw_id(raw), "status": "rejected", "reason": str(exc)})
+                continue
+            outcome = self._store.apply_change(change)
+            results.append(_push_result(change, outcome))
+            if outcome.status == "applied":
+                accepted.append(_sequenced(change, outcome.seq))
+                cascaded.extend(outcome.cascade)
+
+        await self._send(stream, {"type": PUSH_ACK, "results": results})
+
+        # The pusher already holds its own changes, but not the cascade the Mac
+        # performed on its behalf, so that comes straight back (section 9.1 and the
+        # section 11 transcript). Other sessions need both.
+        if cascaded:
+            await self._send(
+                stream, _batch(cascaded, next_cursor=cascaded[-1].seq or 0, has_more=False)
+            )
+        if self._hub is not None and (accepted or cascaded):
+            await self._hub.broadcast(accepted + cascaded, exclude=self)
+
+    async def _recv(self, stream: SyncStreamLike) -> dict[str, Any] | None:
+        """Read and decode one message, or None at a clean end of stream."""
+        payload = await stream.recv_frame()
+        if payload is None:
+            return None
+        message = json.loads(payload)
+        if not isinstance(message, dict):
+            raise ValueError("sync frame is not a JSON object")
+        return message
+
+    async def _send(self, stream: SyncStreamLike, message: dict[str, Any]) -> None:
+        """Serialize and write one message, serialized against live batches."""
+        payload = json.dumps(message).encode("utf-8")
+        async with self._write_lock:
+            await stream.send_frame(payload)
+
+    async def _send_error(self, stream: SyncStreamLike, code: ErrorCode, detail: str) -> None:
+        """Send one ``error`` message before the stream closes (section 5.8)."""
+        await self._send(stream, {"type": ERROR, "code": code, "message": detail})
+
+
+class SyncHub:
+    """Fan-out of accepted changes to every open session (section 6.3)."""
+
+    def __init__(self, store: SyncStore, *, device_id: str) -> None:
+        """Bind the hub to the canonical store.
+
+        Arguments:
+            store: The canonical change log Mac-side writes are applied to.
+            device_id: The Mac's own ``device_id``, stamped on its writes.
+        """
+        self._store = store
+        self._device_id = device_id
+        self._sessions: list[SyncSession] = []
+
+    @property
+    def sessions(self) -> tuple[SyncSession, ...]:
+        """The currently open sessions, in registration order."""
+        return tuple(self._sessions)
+
+    def register(self, session: SyncSession) -> None:
+        """Add a session to the fan-out for the life of its stream."""
+        self._sessions.append(session)
+
+    def unregister(self, session: SyncSession) -> None:
+        """Remove a session whose stream has ended."""
+        if session in self._sessions:
+            self._sessions.remove(session)
+
+    async def publish(self, change: Change) -> ApplyResult:
+        """Apply one Mac-side change and stream it to every open session.
+
+        This is the entry point for the Mac's own writes: the agent loop appending
+        a message, the mac-app renaming a chat, a tool toggle flipped locally. The
+        change goes through the same LWW rule as a pushed one, so a Mac write that
+        loses to a newer phone write is dropped rather than forced.
+
+        Arguments:
+            change: The Mac-side change, already stamped with ``updated_at`` and
+                ``updated_by``.
+
+        Returns:
+            The store's :class:`ApplyResult`.
+        """
+        result = self._store.apply_change(change)
+        if result.status != "applied":
+            return result
+        await self.broadcast([_sequenced(change, result.seq), *result.cascade])
+        return result
+
+    async def broadcast(self, changes: list[Change], exclude: SyncSession | None = None) -> None:
+        """Stream already-applied changes to every session but ``exclude``.
+
+        Arguments:
+            changes: The applied, sequenced changes to stream.
+            exclude: A session not to send to, normally the one that pushed them.
+        """
+        if not changes:
+            return
+        for session in list(self._sessions):
+            if session is exclude:
+                continue
+            await session.send_live(changes)
+
+
+def _needs_full_resync(
+    *, peer_epoch: object, epoch: str, cursor: int, head: int, gc_watermark: int
+) -> bool:
+    """Decide whether the phone must discard its mirror and pull from zero.
+
+    Three conditions force it (sections 5.2, 8, 9.2): the phone synced against a
+    different store epoch (including never having synced), its cursor is above the
+    Mac's head (it saw a store that was later restored), or its cursor predates the
+    tombstone GC horizon, so deletes it never saw are already collected. A cursor
+    exactly at the watermark is fine: the phone applied that collected delete, it
+    just cannot be replayed one below.
+    """
+    if peer_epoch != epoch:
+        return True
+    if cursor > head:
+        return True
+    return cursor < gc_watermark
+
+
+def _batch(changes: list[Change], *, next_cursor: int, has_more: bool) -> dict[str, Any]:
+    """Build a ``batch`` message from applied changes (section 5.4).
+
+    Arguments:
+        changes: The changes to carry, ascending by ``seq``.
+        next_cursor: The cursor the phone stores after applying them, which the
+            caller decides: the last change's ``seq`` for a non-empty batch, and
+            the client's own cursor for an empty one.
+        has_more: Whether changes exist above ``next_cursor`` right now.
+    """
+    return {
+        "type": BATCH,
+        "changes": [change.to_wire() for change in changes],
+        "next_cursor": next_cursor,
+        "has_more": has_more,
+    }
+
+
+def _push_result(change: Change, outcome: ApplyResult) -> dict[str, Any]:
+    """Build one ``push_ack`` result for a pushed change (section 5.6)."""
+    if outcome.status == "applied":
+        return {"id": change.id, "status": "applied", "seq": outcome.seq}
+    if outcome.status == "stale":
+        result: dict[str, Any] = {"id": change.id, "status": "stale"}
+        if outcome.winner is not None:
+            result["winner"] = outcome.winner.to_wire()
+        return result
+    return {"id": change.id, "status": "rejected", "reason": outcome.reason}
+
+
+def _sequenced(change: Change, seq: int | None) -> Change:
+    """Return the change as the Mac emits it: the same record carrying its seq."""
+    return Change(
+        entity=change.entity,
+        id=change.id,
+        op=change.op,
+        updated_at=change.updated_at,
+        updated_by=change.updated_by,
+        seq=seq,
+        fields=None if change.is_delete else dict(change.fields or {}),
+    )
+
+
+def _raw_id(raw: object) -> str:
+    """Return the id of a malformed pushed change so it can still be answered."""
+    if isinstance(raw, dict):
+        candidate = raw.get("id")
+        if isinstance(candidate, str):
+            return candidate
+    return ""

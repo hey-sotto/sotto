@@ -121,6 +121,20 @@ the **phone edge** and in **packaging**:
   (pure-JVM, no Play Services, so it works on GrapheneOS and the decode path is unit-tested
   off-device) and hands the ticket straight into the handshake; pasting the ticket is still
   there as the fallback.
+- Sync: the Mac canonical peer landed (#284, sync.md 14). Three orchestrator modules carry it:
+  `sync.py` (the `sotto/sync/1` wire: 8 MiB length-prefixed framing, the change record and its
+  per-entity schemas, the id encodings, the last-write-wins comparison), `sync_store.py` (the
+  canonical change log: `apply_change` / `changes_since` / `head` / `epoch`, tombstones with
+  explicit cascade, the 90-day GC horizon and its watermark, over an in-memory backend and a
+  SQLAlchemy one serving SQLite and Postgres from the `sync_records` + `sync_meta` migration),
+  and `sync_engine.py` (`SyncSession`, one peer stream: hello/hello_ack with the `full_resync`
+  decision, pull/batch, push/push_ack, ping/pong, error; `SyncHub`, the live fan-out of 6.3).
+  The log is compacted (one row per entity id at its newest `seq`), which a mirror cannot tell
+  from a full log because LWW is whole-record. Still open, all in #285: the sidecar has no
+  `sotto/sync/1` ALPN yet, so nothing feeds `SyncSession` a real stream (it takes a
+  `SyncStreamLike` port, the same shape the tool-control plane uses); the phone's Room mirror
+  and cursor; retiring the interim `PUT /v1/tools/policy` route; and write-through from the
+  existing REST and agent-loop writes into the change log.
 - Transport (sidecar): the packaged `sotto-sidecar smoke` gate now exists and runs in CI
   (`scripts/sidecar-smoke.sh`, the `Sidecar (Rust)` job), covering transport.md 9.1
   steps 1 to 5, 7, and 8 against real listener/dialer/intruder processes (#246). Step 6
@@ -160,7 +174,7 @@ sotto/
 ├── sidecar/              # Rust iroh transport sidecar (dial by public key, SAS pairing, trust store)
 ├── server/
 │   ├── orchestrator/     # Python FastAPI service: agent loop, tools, voice, memory, sidecar client
-│   │   ├── src/orchestrator/  # main, rest, sse, agent, model/, store, sql_store, tools, audit, voice, audio, memory*, embedding, vector_index, sidecar/
+│   │   ├── src/orchestrator/  # main, rest, sse, agent, model/, store, sql_store, tools, audit, voice, audio, memory*, sync*, embedding, vector_index, sidecar/
 │   │   ├── migrations/   # Alembic (DATABASE_URL selects SQLite or Postgres)
 │   │   └── tests/
 │   ├── tts/              # Kokoro-FastAPI
