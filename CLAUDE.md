@@ -102,7 +102,12 @@ the **phone edge** and in **packaging**:
   orchestrator is only staged when `SOTTO_ORCHESTRATOR_BIN` points at a self-contained
   build (no PyInstaller build in the script yet), Ollama is resolved from its install
   path rather than vendored, and the clean-Mac smoke of a built `.dmg` is a human check.
-  The transport `smoke` gate is absent (#246).
+- Transport: the packaged `sotto-sidecar smoke` gate now exists and runs in CI
+  (`scripts/sidecar-smoke.sh`, the `Sidecar (Rust)` job), covering transport.md 9.1
+  steps 1 to 5, 7, and 8 against real listener/dialer/intruder processes (#246). Step 6
+  (relay fallback) still needs a self-hosted `iroh-relay` the harness cannot start, so it
+  runs only when handed `--relay-url` and is skipped otherwise; standing one up, plus the
+  two-host run that makes step 7 required, rides with the cellular field test (#14, #93).
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).
@@ -223,6 +228,7 @@ is a supplementary, hardware-backed signal that runs on the self-hosted mini whe
 - **The transport is iroh, app-level, not a VPN.** The link runs inside the app over QUIC, dialed by the Mac's public key, so it consumes no Android system VPN slot and needs no TUN device or elevated networking. The user can run any commercial VPN (or none) for general traffic and split-tunnel-exclude the Sotto app to keep the path direct. Anonymizing general internet traffic is a separate, optional concern, not part of the link. Do not reintroduce a system-VPN dependency (no Tailscale, no mandatory exit node); that was an earlier design that iroh replaced.
 - **No public attack surface.** Peers authenticate each other directly by public key; there is no hosted control plane brokering keys (you hold them). The only optional infrastructure is a relay used when two peers cannot punch a direct path, and it forwards ciphertext only. The Mac exposes no internet-facing endpoint. Do not add one.
 - **Audio is ephemeral.** Transcribe, act, discard. Only the rolling text context is kept. Do not add audio persistence.
+- **Closing a QUIC connection discards stream data the peer has not read yet.** That is why the pairing confirm exchange sends a one-byte ack after the decision byte and waits for the peer's ack before closing: without it, whichever sidecar finished first tore the connection down and destroyed its own decision in flight, committing trust on one side only (a ~17% flake the smoke gate surfaced). Any new sidecar-to-sidecar exchange whose last message matters must end the same way, or hand the close to exactly one side. Do not "simplify" that ack away.
 - **Tools are opt-in and two-tier.** Only enabled tools are passed to the model as callable function schemas. Disabled tools reach the model as name and one-line description only, never callable. Every tool maps to a real Android permission or Shizuku grant, carries a risk tier, and is off by default. High-risk tools require per-use confirmation. Per-project overrides apply.
 - **Models are Gemma 4** (real; released April 2026), served on the mini as the **MLX variants** (`...-mlx`) for Apple Silicon acceleration, behind the orchestrator's Ollama-compatible API (the design's "Ollama then MLX on the hot path"). Quality tier (31B dense) and fast tier (26B MoE) at **Q4**, not q8, so both stay resident alongside the speech stack on the 48GB box; `gemma4:e4b` is the phone's on-device fallback. The exact tags live in config / the `ModelRouter` table (verified in #91), never hardcoded in the loop, so the plain `gemma4:*` strings still shown in `config.py` defaults and the specs are placeholders that the deploy config overrides with the real `-mlx` tags. Do not assume post-cutoff models do not exist; verify tags before changing them.
 - **Pages is public even though the repo is private.** Anything in `docs/` is world-readable once published. Do not put anything sensitive there.

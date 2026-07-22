@@ -81,6 +81,20 @@ SOTTO_SIDECAR_BIN=$(git rev-parse --show-toplevel)/sidecar/target/debug/sotto-si
 
 CI runs it in the dedicated `Data-plane integration` job, which installs both toolchains.
 
+The transport also has a packaged connectivity gate (transport spec section 9): the
+`sotto-sidecar smoke` subcommand spawns real listener, dialer, and intruder sidecar
+processes on one host against a loopback test service and asserts the eight steps of
+9.1. `cargo test` already runs it in-process via `tests/smoke.rs`; to run it as CI
+does, use the script:
+
+```bash
+scripts/sidecar-smoke.sh
+```
+
+Steps 1 to 5 and 8 are required green. Step 6 (relay fallback) runs only with
+`SOTTO_IROH_RELAY_URL` set to a self-hosted relay, and step 7 (direct upgrade) is
+`xfail-allowed` unless `SOTTO_SMOKE_REQUIRE_DIRECT=1` (the manual/staging run).
+
 ### Commit hooks
 
 The repository uses [pre-commit](https://pre-commit.com/) with the tracked

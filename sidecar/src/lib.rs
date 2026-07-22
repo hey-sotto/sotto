@@ -16,6 +16,7 @@ pub mod launch;
 pub mod node;
 pub mod pair;
 pub mod protocol;
+pub mod smoke;
 pub mod trust;
 
 /// The Android JNI bridge, so the app can run the dial sidecar in-process (iroh on
