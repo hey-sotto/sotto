@@ -73,6 +73,7 @@ All request and response bodies are UTF-8 JSON unless the response is an SSE str
 | `stop` | string or array of strings | no | null | Up to 4 stop sequences. |
 | `project_id` | string | no | null | Sotto extension. See section 7. |
 | `chat_id` | string | no | null | Sotto extension. See section 7. |
+| `store` | boolean | no | `true` | Whether the turn is recorded in the `ChatStore`. `false` is the stateless completion. See 7.5. |
 
 The server MUST accept and silently ignore unknown body fields it does not implement (for example `presence_penalty`, `frequency_penalty`, `seed`, `tools`, `n`, `user`). This keeps stock SDK clients working as the backend grows. The server MUST NOT reject a request solely because it carries an unrecognized OpenAI field. `n > 1` is not supported; if sent, the server treats it as `1` and returns a single choice.
 
@@ -169,6 +170,33 @@ So the client can persist the binding (especially when the server created a new 
 
 Stock OpenAI SDK clients ignore the extra response headers and the extra body fields, so this is backward compatible.
 
+The one carve-out is a `store: false` turn that resolved no chat: there is no chat id to echo, so the header is omitted and the body field is null. See 7.5.
+
+### 7.5 Opting out of persistence: `store: false`
+
+Rule 3 above means the default completion is stateful: a request with no `chat_id` creates a chat. That is the right default for every Sotto client, because the chat is the conversation the user will scroll back to. It is the wrong default for a caller that only wants an answer (a health probe, a one-shot script, a stock OpenAI SDK client that knows nothing about chats), because every such call would leave behind a chat nobody can reopen.
+
+The `store` request field is the opt-out. It borrows OpenAI's field name because the shape and the intent (a boolean saying "do not retain this turn") line up, but note two deliberate differences: Sotto defaults it to **true** where OpenAI defaults to false, and Sotto's flag governs the user's own canonical chat record rather than OpenAI's distillation and evals retention. A stock client that sends `store: false` out of habit therefore gets a turn Sotto does not record, which is the conservative reading of the same request.
+
+- `store` absent, null, or `true` (the default): section 7.3 applies unchanged. The chat is resolved or created, the user and assistant messages are persisted per `data-and-rest.md` section 6, and the ids are echoed per 7.4. Absent and explicit null mean the same thing, because OpenAI types the field as boolean-or-null and section 5.1 forbids rejecting a request over a legal OpenAI value.
+- `store: false`: the turn is **not recorded**. No chat is created, and no message is written, not even when the request named an existing `chat_id`. The turn still runs with the resolved project's instructions, tool policy, and memory scope, because those are read-only context.
+
+Id resolution is otherwise unchanged under `store: false`:
+
+- The project resolves exactly as in 7.3, and `X-Sotto-Project-Id` is echoed as always.
+- A supplied `chat_id` is still validated and MUST still return `404 chat_not_found` if it does not exist under the resolved project. A bad id is a client bug whether or not the turn will be written.
+- A supplied and valid `chat_id` is echoed back in `X-Sotto-Chat-Id` and in the non-streamed body, as usual.
+- When no `chat_id` was supplied, there is nothing to echo: the server MUST omit the `X-Sotto-Chat-Id` response header and MUST report `"chat_id": null` in the non-streamed body. An empty-string id MUST NOT be sent, so a client cannot mistake it for a real chat and pin its cache to it.
+
+Two scope notes:
+
+- A turn with no chat is a **chatless** turn for everything downstream that is keyed by chat. In particular an audited tool invocation from a `store: false` turn is recorded with a null `chat_id` (`tools.md` section 7.1), not with an empty string, so it still shows up under the chatless filter. Auditing is a security record and is not suppressed by `store: false`; the flag governs the conversation record only.
+- Resolving the default project may still create that project row on a virgin store, because the default project is created lazily on first use. `store: false` promises no chat and no messages, not a strictly zero-write request.
+
+`store` is scoped to `POST /v1/chat/completions`. The fused `POST /v1/voice/turn` fallback has no equivalent and always resolves a chat; it exists to record a spoken conversation, so there is no stateless case to serve.
+
+Sotto's own clients (the Android app and the mac-app) do not send `store: false`; they want the durable record and the echoed id.
+
 ## 8. Streaming versus non-streaming
 
 The single field `stream` selects the response form. Everything else about the request is identical.
@@ -187,7 +215,7 @@ The single field `stream` selects the response form. Everything else about the r
 | `usage` | object | Always present. `{prompt_tokens, completion_tokens, total_tokens}`. |
 | `system_fingerprint` | string or null | Optional. MAY carry the raw backend tag. |
 | `project_id` | string | Sotto extension. Resolved project id. |
-| `chat_id` | string | Sotto extension. Resolved chat id. |
+| `chat_id` | string or null | Sotto extension. Resolved chat id, or null for a `store: false` turn that resolved no chat (7.5). |
 
 Each choice:
 
@@ -213,6 +241,8 @@ X-Accel-Buffering: no
 X-Sotto-Project-Id: <resolved>
 X-Sotto-Chat-Id: <resolved>
 ```
+
+`X-Sotto-Chat-Id` is omitted (not sent empty) on a `store: false` turn that resolved no chat, per 7.5.
 
 The body is a Server-Sent Events stream. Each SSE event is a single `data:` line whose value is a compact JSON object of type `chat.completion.chunk`, terminated by a blank line (`\n\n`). No `event:` or `id:` SSE fields are used. The stream ends with a literal sentinel event `data: [DONE]` followed by a blank line. `[DONE]` is the raw six-character string, not JSON.
 
@@ -459,6 +489,7 @@ A server implementation conforms when:
 - [ ] `model` aliases resolve per section 6 and the response echoes the resolved alias.
 - [ ] `X-Sotto-Project-Id` / `X-Sotto-Chat-Id` headers are canonical, body fields are accepted as fallback, conflicts return `id_conflict`, and resolved ids are echoed in response headers (and body for non-streamed).
 - [ ] A missing `chat_id` creates a chat via `ChatStore` and returns its id.
+- [ ] `store: false` creates no chat and persists no message, still 404s an unknown `chat_id`, and omits the `X-Sotto-Chat-Id` header (body `chat_id` null) when no chat was supplied.
 - [ ] All errors use the envelope in section 9, including the mid-stream error event with no trailing `[DONE]`.
 - [ ] Unknown OpenAI request fields are ignored, not rejected.
 - [ ] No `Authorization` value is required or validated.

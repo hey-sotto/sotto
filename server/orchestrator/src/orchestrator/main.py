@@ -555,24 +555,28 @@ def _resolve_routing(
     *,
     project_header: str | None,
     chat_header: str | None,
-) -> tuple[Project, str]:
+) -> tuple[Project, str | None]:
     """Resolve the project and chat a turn belongs to (api.md section 7).
 
     A header wins over the matching body field; a header/body disagreement is an
     ``id_conflict``. An absent project falls back to the configured default
-    project; an absent chat creates a new one via ``ChatStore.create_chat``. An
-    unknown project or an unknown chat under the resolved project is a 404.
+    project; an absent chat creates a new one via ``ChatStore.create_chat``, unless
+    the request opted out of persistence with ``store: false`` (api.md 7.5), in
+    which case no chat is created and the resolved chat is None. An unknown project
+    or an unknown chat under the resolved project is a 404 either way: a bad id is a
+    client bug whether or not the turn will be recorded.
 
     Arguments:
         request: The parsed request body, carrying optional ``project_id`` /
-            ``chat_id`` fallbacks.
+            ``chat_id`` fallbacks and the ``store`` opt-out.
         project_header: The ``X-Sotto-Project-Id`` header value, or None.
         chat_header: The ``X-Sotto-Chat-Id`` header value, or None.
 
     Returns:
-        The resolved ``(project, chat_id)`` pair. The project object is returned
-        (not just its id) so the caller can thread its instructions and tool
-        overrides into the turn without a second store lookup.
+        The resolved ``(project, chat_id)`` pair, where ``chat_id`` is None for a
+        stateless turn that resolved no chat. The project object is returned (not
+        just its id) so the caller can thread its instructions and tool overrides
+        into the turn without a second store lookup.
 
     Raises:
         APIError: 400 ``id_conflict`` on a header/body disagreement, 404
@@ -581,7 +585,44 @@ def _resolve_routing(
     """
     project_id = _pick_id(project_header, request.project_id, field="project_id")
     chat_id = _pick_id(chat_header, request.chat_id, field="chat_id")
+
+    # A store:false turn is not recorded, so it must not mint a chat it will never
+    # write to (api.md 7.5). A chat the client did name is still resolved (and so
+    # still 404s when unknown), because a bad id is a client bug either way. Only an
+    # explicit false opts out: absent and null both mean unset, hence stateful.
+    if request.store is False and chat_id is None:
+        return _resolve_project(project_id), None
     return resolve_project_chat(project_id, chat_id)
+
+
+def _resolve_project(project_id: str | None) -> Project:
+    """Resolve the project a turn belongs to (api.md section 7.3, rules 3 and 4).
+
+    An absent id falls back to the configured default project so a stock client
+    with no Sotto awareness still works; an unknown id is a 404 rather than a
+    silent fallback, so a typo does not quietly answer from the wrong project.
+
+    Arguments:
+        project_id: The canonical project id, or None to use the default project.
+
+    Returns:
+        The resolved project.
+
+    Raises:
+        APIError: 404 ``project_not_found`` for an unknown project.
+    """
+    if project_id is None:
+        return _default_project()
+    resolved = store.get_project(project_id)
+    if resolved is None:
+        raise APIError(
+            status_code=404,
+            message=f"project '{project_id}' does not exist",
+            type_="not_found",
+            param="project_id",
+            code="project_not_found",
+        )
+    return resolved
 
 
 def resolve_project_chat(project_id: str | None, chat_id: str | None) -> tuple[Project, str]:
@@ -592,6 +633,10 @@ def resolve_project_chat(project_id: str | None, chat_id: str | None) -> tuple[P
     An absent project falls back to the configured default; an absent chat creates a
     new one via ``ChatStore.create_chat``. An unknown project, or an unknown chat
     under the resolved project, is a 404.
+
+    A chat always comes back, created if needed. The one caller that must not create
+    one (the ``store: false`` completion) short-circuits in ``_resolve_routing``
+    before reaching here.
 
     Arguments:
         project_id: The resolved project id, or None to use the default project.
@@ -606,19 +651,7 @@ def resolve_project_chat(project_id: str | None, chat_id: str | None) -> tuple[P
         APIError: 404 ``project_not_found`` for an unknown project, or 404
             ``chat_not_found`` for an unknown chat under the resolved project.
     """
-    if project_id is None:
-        project = _default_project()
-    else:
-        resolved = store.get_project(project_id)
-        if resolved is None:
-            raise APIError(
-                status_code=404,
-                message=f"project '{project_id}' does not exist",
-                type_="not_found",
-                param="project_id",
-                code="project_not_found",
-            )
-        project = resolved
+    project = _resolve_project(project_id)
 
     if chat_id is None:
         chat_id = store.create_chat(project.id).id
@@ -794,7 +827,7 @@ async def health_ready(
     )
 
 
-def _persist_user_message(chat_id: str, history: list[ModelMessage]) -> None:
+def _persist_user_message(chat_id: str | None, history: list[ModelMessage]) -> None:
     """Persist the incoming user turn to the resolved chat before generation.
 
     Appends the latest user message in the request to the chat resolved for this
@@ -805,15 +838,18 @@ def _persist_user_message(chat_id: str, history: list[ModelMessage]) -> None:
     nothing to record.
 
     Arguments:
-        chat_id: The resolved chat the turn belongs to.
+        chat_id: The resolved chat the turn belongs to, or None for a stateless
+            ``store: false`` turn, which records nothing (api.md 7.5).
         history: The chronological turn history, ending in the incoming user turn.
     """
+    if chat_id is None:
+        return
     latest_user = next((m for m in reversed(history) if m.role == "user" and m.content), None)
     if latest_user is not None:
         store.append_message(chat_id, Message(role="user", content=latest_user.content or ""))
 
 
-def _persist_assistant_message(chat_id: str, text: str) -> None:
+def _persist_assistant_message(chat_id: str | None, text: str) -> None:
     """Persist a completed assistant reply to the resolved chat.
 
     Appends the assistant message to the chat resolved for this turn (api.md
@@ -821,9 +857,12 @@ def _persist_assistant_message(chat_id: str, text: str) -> None:
     section 8.3 persistence note).
 
     Arguments:
-        chat_id: The resolved chat the reply belongs to.
+        chat_id: The resolved chat the reply belongs to, or None for a stateless
+            ``store: false`` turn, which records nothing (api.md 7.5).
         text: The full assistant reply text.
     """
+    if chat_id is None:
+        return
     store.append_message(chat_id, Message(role="assistant", content=text))
 
 
@@ -978,7 +1017,7 @@ async def chat_completions(
     # A client whose reply is spoken (the app's on-device voice mode) sets X-Sotto-Voice
     # so the turn uses the plain, brief spoken persona instead of the Markdown one.
     ctx = TurnContext(
-        chat_id="",
+        chat_id=None,
         project_id=None,
         history=history,
         enabled_tools=[],
@@ -1005,6 +1044,9 @@ async def chat_completions(
     )
     project_id = project.id
     ctx.project_id = project_id
+    # None for a stateless turn: an audited tool invocation is then recorded as
+    # chatless (tools.md section 7.1) rather than attributed to a chat id of "",
+    # which no chat-scoped query and no chatless filter would ever match.
     ctx.chat_id = chat_id
 
     # Thread the owning project's settings into the turn so two projects never
@@ -1031,8 +1073,11 @@ async def chat_completions(
 
     # Persist the incoming user turn before generation so a barge-in still records
     # what the user said (data-and-rest.md section 6). Symmetric across both
-    # response forms, like the assistant write below.
-    _persist_user_message(chat_id, history)
+    # response forms, like the assistant write below. A store:false turn records
+    # nothing even when it named an existing chat (api.md 7.5), so the write target
+    # is None there while the echoed chat_id above still reports what resolved.
+    record_chat_id = None if request.store is False else chat_id
+    _persist_user_message(record_chat_id, history)
 
     if request.stream:
         events = run_agent_turn(
@@ -1045,22 +1090,25 @@ async def chat_completions(
             created=int(time.time()),
             model=alias.alias,
             include_usage=include_usage,
-            on_complete=lambda text, _reason, _usage: _persist_assistant_message(chat_id, text),
+            on_complete=lambda text, _reason, _usage: _persist_assistant_message(
+                record_chat_id, text
+            ),
             on_capture=lambda text: _capture_proposals(
                 ctx, text, project.memory_overrides, client=client, router=router
             ),
         )
-        return StreamingResponse(
-            body,
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",
-                "X-Sotto-Project-Id": project_id,
-                "X-Sotto-Chat-Id": chat_id,
-            },
-        )
+        headers = {
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+            "X-Sotto-Project-Id": project_id,
+        }
+        # A stateless turn resolved no chat, so there is no id to echo. Omitting the
+        # header beats sending an empty one: a client that reads it back must not
+        # mistake "" for a real chat and pin its cache to it (api.md 7.5).
+        if chat_id is not None:
+            headers["X-Sotto-Chat-Id"] = chat_id
+        return StreamingResponse(body, media_type="text/event-stream", headers=headers)
 
     turn = await run_agent_turn_buffered(
         ctx, client=client, router=router, dispatcher=_tool_dispatcher, audit=_audit_log
@@ -1081,13 +1129,14 @@ async def chat_completions(
     # Persist symmetrically with the streamed path (api.md section 7): a completed
     # turn is saved under its resolved chat regardless of response form, so a
     # client that reuses the returned chat_id finds the reply in its history.
-    _persist_assistant_message(chat_id, reply)
+    _persist_assistant_message(record_chat_id, reply)
 
     prompt_tokens = sum(len((m.content or "").split()) for m in history)
     completion_tokens = len(reply.split())
 
     response.headers["X-Sotto-Project-Id"] = project_id
-    response.headers["X-Sotto-Chat-Id"] = chat_id
+    if chat_id is not None:
+        response.headers["X-Sotto-Chat-Id"] = chat_id
     return ChatCompletionResponse(
         model=alias.alias,
         system_fingerprint=alias.tag,
