@@ -9,9 +9,11 @@ import java.io.File
 
 /**
  * Persists the Mac this phone paired with, so a relaunch keeps the link without
- * re-pairing. Backed by a small JSON file in the app's private dir. The chat
- * transport reads the stored peer, falling back to the bring-up [DevMacPeer] until
- * a pairing has happened.
+ * re-pairing. Backed by a small JSON file in the app's private dir.
+ *
+ * There is no fallback peer: dial trust comes only from pairing
+ * (docs/specs/transport.md sections 4 and 5), so an unpaired phone has no dial target
+ * and [load] reports null until the SAS ceremony saves a real [MacPeer].
  */
 class MacPeerStore(
     private val file: File,
@@ -37,8 +39,5 @@ class MacPeerStore(
 
         /** The store rooted at the app's private files dir. */
         fun forContext(context: Context): MacPeerStore = MacPeerStore(File(context.filesDir, FILE_NAME))
-
-        /** The Mac to dial: the paired peer if this phone has paired, else the dev fallback. */
-        fun effective(context: Context): MacPeer = forContext(context).load() ?: DevMacPeer.macPeer()
     }
 }

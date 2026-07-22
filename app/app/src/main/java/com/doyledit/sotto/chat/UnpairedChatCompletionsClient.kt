@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.chat
+
+import com.doyledit.sotto.transport.LocalSocketConnector
+import com.doyledit.sotto.transport.MacPeer
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+
+/**
+ * The [ChatCompletionsClient] for a phone that has not paired with a Mac yet. Every
+ * turn fails immediately with a message pointing at pairing.
+ *
+ * Dial trust comes only from pairing (docs/specs/transport.md sections 4 and 5), so
+ * before it there is no NodeId to dial and nothing to fall back to. Failing the turn
+ * out loud is the honest answer: the alternative, a canned local reply, would read as
+ * the Mac having answered.
+ */
+object UnpairedChatCompletionsClient : ChatCompletionsClient {
+    /** The error code carried on the failure, so the UI can special-case the prompt. */
+    const val NOT_PAIRED = "not_paired"
+
+    private const val MESSAGE = "Pair with your Mac in Settings to start a conversation."
+
+    override fun stream(
+        messages: List<ChatMessage>,
+        voice: Boolean,
+    ): Flow<StreamEvent> = flowOf(StreamEvent.Failed(MESSAGE, NOT_PAIRED))
+}
+
+/**
+ * The conversation's completions client, resolved against the pairing state on every
+ * turn rather than once at construction.
+ *
+ * The conversation ViewModel is built on the navigation start destination and survives
+ * the trip to the pairing screen and back, so a client that captured the peer up front
+ * would keep failing turns after a successful pairing until the process restarts.
+ *
+ * @property socketPath the in-process sidecar's control socket path.
+ * @property macPeer reads the currently paired Mac, or null when unpaired.
+ */
+class PairingAwareChatCompletionsClient(
+    private val socketPath: String,
+    private val macPeer: () -> MacPeer?,
+) : ChatCompletionsClient {
+    /** The client this turn streams through, for the pairing state right now. */
+    fun delegate(): ChatCompletionsClient = completionsClientFor(macPeer(), socketPath)
+
+    override fun stream(
+        messages: List<ChatMessage>,
+        voice: Boolean,
+    ): Flow<StreamEvent> = delegate().stream(messages, voice)
+}
+
+/**
+ * The drawer's chat-management client, resolved against the pairing state on every call
+ * for the same reason as [PairingAwareChatCompletionsClient].
+ *
+ * @property socketPath the in-process sidecar's control socket path.
+ * @property macPeer reads the currently paired Mac, or null when unpaired.
+ */
+class PairingAwareChatsClient(
+    private val socketPath: String,
+    private val macPeer: () -> MacPeer?,
+) : ChatsClient {
+    /** The client this call runs against, for the pairing state right now. */
+    fun delegate(): ChatsClient = chatsClientFor(macPeer(), socketPath)
+
+    override suspend fun list(): List<Chat> = delegate().list()
+
+    override suspend fun create(title: String?): Chat = delegate().create(title)
+
+    override suspend fun rename(
+        id: String,
+        title: String?,
+    ): Chat = delegate().rename(id, title)
+
+    override suspend fun delete(id: String) = delegate().delete(id)
+
+    override suspend fun messages(id: String): List<ChatMessage> = delegate().messages(id)
+}
+
+/**
+ * Select the completions client for one pairing state: the real tunneling client once a
+ * Mac is paired, the unpaired failure client before that.
+ *
+ * @param macPeer the paired Mac, or null when this phone has not paired.
+ * @param socketPath the in-process sidecar's control socket path.
+ * @return the client the conversation should stream through.
+ */
+fun completionsClientFor(
+    macPeer: MacPeer?,
+    socketPath: String,
+): ChatCompletionsClient =
+    macPeer?.let {
+        TunnelingChatCompletionsClient(connector = LocalSocketConnector(socketPath), macPeer = it)
+    } ?: UnpairedChatCompletionsClient
+
+/**
+ * Select the chat-management client for the current pairing state. Unpaired, chat
+ * management stays local and empty: there is no Mac holding the canonical chats.
+ *
+ * @param macPeer the paired Mac, or null when this phone has not paired.
+ * @param socketPath the in-process sidecar's control socket path.
+ * @return the client the drawer lists chats through.
+ */
+fun chatsClientFor(
+    macPeer: MacPeer?,
+    socketPath: String,
+): ChatsClient =
+    macPeer?.let {
+        TunnelingChatsClient(connector = LocalSocketConnector(socketPath), macPeer = it)
+    } ?: StubChatsClient

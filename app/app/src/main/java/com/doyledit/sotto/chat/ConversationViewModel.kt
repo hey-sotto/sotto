@@ -17,7 +17,6 @@ import com.doyledit.sotto.session.SessionState
 import com.doyledit.sotto.session.SessionStateRepository
 import com.doyledit.sotto.transport.LinkStatus
 import com.doyledit.sotto.transport.LinkStatusSource
-import com.doyledit.sotto.transport.LocalSocketConnector
 import com.doyledit.sotto.transport.MacPeerStore
 import com.doyledit.sotto.transport.SidecarHost
 import com.doyledit.sotto.transport.StubLinkStatusSource
@@ -272,26 +271,25 @@ class ConversationViewModel(
          * A [ViewModelProvider.Factory] that streams chat over the real iroh transport:
          * the tunneling client dials the Mac through the in-process sidecar. Projects and
          * link status stay stubbed until their transport-backed clients land.
+         *
+         * Before pairing there is no Mac to dial (dial trust comes only from pairing,
+         * docs/specs/transport.md sections 4 and 5), so a turn fails with a prompt to
+         * pair rather than dialing a hardcoded peer. The peer is read per turn, not
+         * captured here: this ViewModel lives on the navigation start destination and
+         * survives the trip to the pairing screen, so a pairing done mid-session takes
+         * effect on the next message rather than the next launch.
          */
         fun transportFactory(context: Context): ViewModelProvider.Factory =
             viewModelFactory {
                 initializer {
-                    val macPeer = MacPeerStore.effective(context)
+                    val store = MacPeerStore.forContext(context)
                     val socketPath = SidecarHost.socketPath(context)
                     ConversationViewModel(
-                        client =
-                            TunnelingChatCompletionsClient(
-                                connector = LocalSocketConnector(socketPath),
-                                macPeer = macPeer,
-                            ),
+                        client = PairingAwareChatCompletionsClient(socketPath, store::load),
                         projectsClient = StubProjectsClient,
                         linkStatusSource = StubLinkStatusSource,
                         sessionStore = InMemorySessionStateRepository(),
-                        chatsClient =
-                            TunnelingChatsClient(
-                                connector = LocalSocketConnector(socketPath),
-                                macPeer = macPeer,
-                            ),
+                        chatsClient = PairingAwareChatsClient(socketPath, store::load),
                     )
                 }
             }
