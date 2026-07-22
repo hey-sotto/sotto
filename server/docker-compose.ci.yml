@@ -35,6 +35,13 @@ services:
       start_period: 5s
 
   orchestrator:
+    # Publish nothing to the host. The Linux CI runner talks to the host Docker
+    # daemon and shares its network namespace, so a fixed published port is a
+    # host-wide lock: any other job (or a leftover container from a cancelled
+    # run) holding 8000/8880/8001 fails the bring-up with "port is already
+    # allocated". Nothing outside the stack needs to reach these services, so the
+    # golden path probes them from inside the compose network instead.
+    ports: !reset []
     environment:
       # The one production knob the golden path repoints: dial the stand-in model
       # engine instead of host-native Ollama (config-and-secrets.md section 4.1).
@@ -57,6 +64,8 @@ services:
   # full topology is healthy under up --wait. The real Kokoro image is test:hardware.
   tts:
     build: ../deploy/ci
+    # See the orchestrator service: no host ports in CI.
+    ports: !reset []
     environment:
       STANDIN_ROLE: tts
       STANDIN_PORT: 8880
@@ -76,6 +85,8 @@ services:
   # stand-in stands up the topology deterministically.
   stt:
     build: ../deploy/ci
+    # See the orchestrator service: no host ports in CI.
+    ports: !reset []
     environment:
       STANDIN_ROLE: stt
       STANDIN_PORT: 8001
