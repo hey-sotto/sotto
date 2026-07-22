@@ -320,20 +320,6 @@ private const val PCM16_FULL_SCALE = 32_768f
 private const val NOISE_FLOOR = 0.012f
 private const val LEVEL_GAIN = 7f
 
-/**
- * Verify every asset exists before handing paths to sherpa. sherpa aborts the whole
- * process natively (uncatchable) when a model file is missing, so this turns a missing
- * asset into an ordinary Kotlin exception the caller can catch and degrade from.
- */
-private fun requireAssets(
-    assets: AssetManager,
-    vararg paths: String,
-) {
-    for (path in paths) {
-        check(runCatching { assets.open(path).close() }.isSuccess) { "missing asset: $path" }
-    }
-}
-
 /** The large LibriSpeech + GigaSpeech English streaming zipformer (int8), read from assets. */
 private fun buildRecognizer(assets: AssetManager): OnlineRecognizer {
     val encoder = "$STT_DIR/encoder-epoch-99-avg-1.int8.onnx"

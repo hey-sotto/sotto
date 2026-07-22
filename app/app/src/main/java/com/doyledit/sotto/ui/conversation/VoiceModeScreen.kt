@@ -50,6 +50,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.doyledit.sotto.WakeWordService
 import com.doyledit.sotto.chat.ConversationIntent
 import com.doyledit.sotto.chat.ConversationViewModel
 import com.doyledit.sotto.chat.Role
@@ -266,7 +267,12 @@ fun VoiceModeScreen(
         ) {
             VoiceSettingsSheet(
                 preferences = preferences,
-                onChange = { prefsStore.update(it) },
+                onChange = { updated ->
+                    prefsStore.update(updated)
+                    // Apply the wake-word toggle from here, a foreground screen: a microphone
+                    // foreground service may only be started while the app is visible.
+                    if (updated.wakeWord) WakeWordService.start(context) else WakeWordService.stop(context)
+                },
                 // Play a random sample phrase in the tapped voice so the user can compare.
                 onPreviewVoice = { speakerId -> tts.speak(VOICE_SAMPLES.random(), speakerId, preferences.speed) },
             )

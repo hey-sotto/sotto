@@ -34,6 +34,10 @@ class MainActivity : ComponentActivity() {
         // start is allowed under the background-start restrictions (docs/specs/tools.md
         // section 3). A no-op until a Mac is paired, and idempotent once running.
         ToolLoopService.start(this)
+        // Same reasoning for the hotword loop: a microphone foreground service may only be
+        // started while the app is in the foreground. A no-op unless the user turned the wake
+        // word on and granted the microphone (issue #288), and idempotent once running.
+        WakeWordService.start(this)
         enableEdgeToEdge()
         setContent {
             SottoApp()

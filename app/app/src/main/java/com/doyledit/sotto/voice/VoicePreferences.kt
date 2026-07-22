@@ -41,11 +41,16 @@ val PACE_OPTIONS =
         PaceOption("Fast", 1.2f),
     )
 
-/** The user's voice-mode preferences: which voice speaks, how fast, and the input mode. */
+/**
+ * The user's voice-mode preferences: which voice speaks, how fast, the input mode, and
+ * whether the "Hey Sotto" wake word listens in the background. [wakeWord] is off by default:
+ * an always-open microphone is a deliberate choice, never one the app makes for the user.
+ */
 data class VoicePreferences(
     val speakerId: Int = VOICE_OPTIONS.first().speakerId,
     val speed: Float = 1.0f,
     val mode: VoiceInputMode = VoiceInputMode.HANDS_FREE,
+    val wakeWord: Boolean = false,
 )
 
 /**
@@ -67,6 +72,7 @@ class VoicePreferencesStore(
             .putInt(KEY_SPEAKER, preferences.speakerId)
             .putFloat(KEY_SPEED, preferences.speed)
             .putString(KEY_MODE, preferences.mode.name)
+            .putBoolean(KEY_WAKE_WORD, preferences.wakeWord)
             .apply()
     }
 
@@ -79,6 +85,7 @@ class VoicePreferencesStore(
             speakerId = prefs.getInt(KEY_SPEAKER, default.speakerId),
             speed = prefs.getFloat(KEY_SPEED, default.speed),
             mode = mode,
+            wakeWord = prefs.getBoolean(KEY_WAKE_WORD, default.wakeWord),
         )
     }
 
@@ -87,5 +94,6 @@ class VoicePreferencesStore(
         const val KEY_SPEAKER = "speaker_id"
         const val KEY_SPEED = "speed"
         const val KEY_MODE = "mode"
+        const val KEY_WAKE_WORD = "wake_word"
     }
 }
