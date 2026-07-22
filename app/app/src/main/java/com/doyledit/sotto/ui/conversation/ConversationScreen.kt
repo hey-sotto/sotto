@@ -99,8 +99,8 @@ fun ConversationScreen(
                 drawerState = drawerState,
                 drawerContent = {
                     ConversationDrawer(
-                        projects = state.projects,
-                        selectedProjectId = state.selectedProjectId,
+                        chats = state.chats,
+                        selectedChatId = state.selectedChatId,
                         actions = drawerActions(scope, drawerState, viewModel, onOpenTools, onOpenSettings),
                     )
                 },
@@ -113,7 +113,7 @@ fun ConversationScreen(
                                     Icon(Icons.Filled.Menu, contentDescription = "Open menu")
                                 }
                             },
-                            title = { Text(activeProjectTitle(state)) },
+                            title = { Text(activeChatTitle(state)) },
                             actions = { ModelBadge() },
                         )
                     },
@@ -189,8 +189,8 @@ private fun rememberVoiceSession(): VoiceSession {
     )
 }
 
-private fun activeProjectTitle(state: ConversationUiState): String =
-    state.projects.firstOrNull { it.id == state.selectedProjectId }?.name ?: "Recent"
+private fun activeChatTitle(state: ConversationUiState): String =
+    state.chats.firstOrNull { it.id == state.selectedChatId }?.title?.ifBlank { null } ?: "New chat"
 
 @Composable
 private fun ModelBadge() {

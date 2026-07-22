@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -25,25 +24,23 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import com.doyledit.sotto.projects.Project
+import com.doyledit.sotto.chat.Chat
 
 /**
  * The navigation drawer behind the ☰, laid out like the Claude app: the SOTTO wordmark,
  * a prominent New chat action, the core areas (tools and permissions), then the recent
- * conversations (the project buckets), with the Mac link status and settings pinned in a
- * footer. This is where projects live, per the design's chat-and-projects workspace.
+ * conversations (real chats owned by the Mac), with the Mac link status and settings
+ * pinned in a footer. Each recent row manages its own chat (open, rename, delete).
  */
 @Composable
 fun ConversationDrawer(
-    projects: List<Project>,
-    selectedProjectId: String?,
+    chats: List<Chat>,
+    selectedChatId: String?,
     actions: DrawerActions,
 ) {
     ModalDrawerSheet {
@@ -68,9 +65,9 @@ fun ConversationDrawer(
             )
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
             RecentsList(
-                projects = projects,
-                selectedProjectId = selectedProjectId,
-                onSelectProject = actions.onSelectProject,
+                chats = chats,
+                selectedChatId = selectedChatId,
+                actions = actions,
                 modifier = Modifier.weight(1f),
             )
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
@@ -88,12 +85,12 @@ private fun DrawerHeader() {
     )
 }
 
-/** The recent conversations (the project buckets), scrollable, with the default bucket first. */
+/** The recent conversations: the real chats owned by the Mac, most recent first. */
 @Composable
 private fun RecentsList(
-    projects: List<Project>,
-    selectedProjectId: String?,
-    onSelectProject: (String?) -> Unit,
+    chats: List<Chat>,
+    selectedChatId: String?,
+    actions: DrawerActions,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.verticalScroll(rememberScrollState())) {
@@ -103,42 +100,23 @@ private fun RecentsList(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 8.dp),
         )
-        RecentRow(label = "Recent", selected = selectedProjectId == null, onClick = { onSelectProject(null) })
-        for (project in projects) {
-            RecentRow(
-                label = project.name,
-                selected = selectedProjectId == project.id,
-                onClick = { onSelectProject(project.id) },
+        if (chats.isEmpty()) {
+            Text(
+                "No chats yet. Start one with New chat.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
         }
-    }
-}
-
-/** A compact recent-conversation row, tighter than a full NavigationDrawerItem. */
-@Composable
-private fun RecentRow(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(8.dp),
-        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge,
-            color =
-                if (selected) {
-                    MaterialTheme.colorScheme.onSecondaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-        )
+        for (chat in chats) {
+            ChatRow(
+                title = chat.title,
+                selected = chat.id == selectedChatId,
+                onSelect = { actions.onSelectChat(chat.id) },
+                onDelete = { actions.onDeleteChat(chat.id) },
+                onRename = { actions.onRenameChat(chat.id, it) },
+            )
+        }
     }
 }
 

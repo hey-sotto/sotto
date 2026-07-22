@@ -34,6 +34,8 @@ data class ConversationUiState(
     val selectedProjectId: String? = null,
     val histories: Map<String?, List<ChatMessage>> = emptyMap(),
     val linkStatus: LinkStatus = LinkStatus.Connecting,
+    val chats: List<Chat> = emptyList(),
+    val selectedChatId: String? = null,
 ) {
     /**
      * True when there is a non-blank draft, no turn is currently streaming, and the

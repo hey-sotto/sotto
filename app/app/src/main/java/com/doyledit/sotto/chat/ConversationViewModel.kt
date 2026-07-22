@@ -66,6 +66,7 @@ class ConversationViewModel(
     private val projectsClient: ProjectsClient,
     private val linkStatusSource: LinkStatusSource,
     private val sessionStore: SessionStateRepository,
+    private val chatsClient: ChatsClient = StubChatsClient,
 ) : ViewModel() {
     /**
      * Convenience constructor for callers that do not persist the session: it wires the
@@ -100,6 +101,16 @@ class ConversationViewModel(
      * last turn failed on the stream. A load failure leaves this null so retry reloads. */
     private var retryHistory: List<ChatMessage>? = null
 
+    /** The drawer's chat-management collaborator (list, create, delete, rename, select). */
+    private val chatManager =
+        ChatManager(
+            chatsClient = chatsClient,
+            state = _state,
+            scope = viewModelScope,
+            cancelStream = { streamJob?.cancel() },
+            onFailure = ::surfaceLoadFailure,
+        )
+
     init {
         viewModelScope.launch {
             linkStatusSource.status().collect { status ->
@@ -121,20 +132,10 @@ class ConversationViewModel(
             ConversationIntent.Retry -> retry()
             ConversationIntent.LoadWorkspace -> loadWorkspace()
             is ConversationIntent.SelectProject -> selectProject(intent.id)
-            ConversationIntent.NewChat -> {
-                // Start a fresh, empty conversation in the current bucket.
-                streamJob?.cancel()
-                retryHistory = null
-                _state.update {
-                    it.copy(
-                        messages = emptyList(),
-                        histories = it.histories + (it.selectedProjectId to emptyList()),
-                        input = "",
-                        error = null,
-                        isStreaming = false,
-                    )
-                }
-            }
+            is ConversationIntent.SelectChat -> chatManager.select(intent.id)
+            ConversationIntent.NewChat -> chatManager.create()
+            is ConversationIntent.DeleteChat -> chatManager.delete(intent.id)
+            is ConversationIntent.RenameChat -> chatManager.rename(intent.id, intent.title)
         }
     }
 
@@ -218,6 +219,7 @@ class ConversationViewModel(
                 }
                 .onFailure { surfaceLoadFailure(it) }
         }
+        chatManager.load()
     }
 
     private fun selectProject(projectId: String?) {
@@ -275,15 +277,21 @@ class ConversationViewModel(
             viewModelFactory {
                 initializer {
                     val macPeer = MacPeerStore.effective(context)
+                    val socketPath = SidecarHost.socketPath(context)
                     ConversationViewModel(
                         client =
                             TunnelingChatCompletionsClient(
-                                connector = LocalSocketConnector(SidecarHost.socketPath(context)),
+                                connector = LocalSocketConnector(socketPath),
                                 macPeer = macPeer,
                             ),
                         projectsClient = StubProjectsClient,
                         linkStatusSource = StubLinkStatusSource,
                         sessionStore = InMemorySessionStateRepository(),
+                        chatsClient =
+                            TunnelingChatsClient(
+                                connector = LocalSocketConnector(socketPath),
+                                macPeer = macPeer,
+                            ),
                     )
                 }
             }
