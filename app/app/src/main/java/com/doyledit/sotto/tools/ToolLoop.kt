@@ -5,9 +5,9 @@ package com.doyledit.sotto.tools
 
 import android.content.Context
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.doyledit.sotto.sync.SyncGraph
 import com.doyledit.sotto.tools.control.ControlStream
 import com.doyledit.sotto.tools.control.SidecarControlStreamClient
-import com.doyledit.sotto.tools.control.TunnelingToolPolicyClient
 import com.doyledit.sotto.tools.control.sidecarControlStreamOpener
 import com.doyledit.sotto.transport.LocalSocketConnector
 import com.doyledit.sotto.transport.MacPeerStore
@@ -35,8 +35,8 @@ import java.io.File
  * alarms, calendar read/write, notifications, the intent tools, clipboard, battery, media, and
  * flashlight), plus the Shizuku-backed `toggle_setting`; `app_control` and `set_location_mode`
  * remain the only unregistered tools and cleanly resolve `unavailable`. The policy mirror is
- * the DataStore-backed [ToolPolicyStore] (the Tools-screen toggles), whose edits are written
- * through to the Mac by [TunnelingToolPolicyClient] when a Mac is paired. The capability half is
+ * the DataStore-backed [ToolPolicyStore] (the Tools-screen toggles), whose edits are replicated
+ * to the Mac as `tool_toggle` rows through the [SyncGraph] outbox. The capability half is
  * the live [CapabilityProbe], so an enabled tool whose grant the phone actually holds is
  * callable end to end; `caps.report` is emitted on connect and re-emitted whenever a grant moves
  * ([notifyCapabilitiesChanged] and the Shizuku grant state).
@@ -92,20 +92,14 @@ class ToolLoop private constructor(context: Context) {
         }
 
     /**
-     * The write-through to the Mac authority (docs/specs/tools.md section 4.1). It resolves
-     * the paired Mac lazily per edit, so a toggle flipped before pairing simply stays local
-     * (the reconciling sync pushes it once a Mac is paired) instead of dialing a peer the
-     * user never trusted.
+     * The write-through to the Mac authority (docs/specs/tools.md section 4.1). The toggle
+     * becomes a replicated `tool_toggle` row in the sync outbox (sync.md section 7.4): a
+     * toggle flipped before pairing, or with the Mac asleep, simply waits dirty in the
+     * mirror until a session drains, instead of being shouted one way at a peer that may
+     * not be there.
      */
-    private val policyWriteThrough =
-        ToolPolicyWriteThrough { tool, enabled ->
-            MacPeerStore.forContext(appContext).load()?.let { macPeer ->
-                TunnelingToolPolicyClient(
-                    LocalSocketConnector(SidecarHost.socketPath(appContext)),
-                    macPeer,
-                ).write(tool, enabled)
-            }
-        }
+    private val policyWriteThrough: ToolPolicyWriteThrough =
+        SyncGraph.getInstance(appContext).toolPolicyWriteThrough
 
     /** The DataStore-backed Tools-screen policy mirror, shared with the Tools screen. */
     val policyStore: ToolPolicyStore =

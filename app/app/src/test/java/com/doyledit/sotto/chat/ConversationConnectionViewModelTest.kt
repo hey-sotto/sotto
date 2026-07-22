@@ -69,7 +69,7 @@ class ConversationConnectionViewModelTest {
     fun retryResendsTheLastUserTurnAfterAConnectionLoss() =
         runTest(dispatcher) {
             val client = ScriptedClient()
-            val viewModel = ConversationViewModel(client)
+            val viewModel = ConversationViewModel(client, StubProjectsClient)
 
             viewModel.onIntent(ConversationIntent.InputChanged("What's the weather?"))
             viewModel.onIntent(ConversationIntent.Send())
@@ -161,7 +161,7 @@ class ConversationConnectionViewModelTest {
     fun retryWithoutAFailureIsANoOp() =
         runTest(dispatcher) {
             val client = ScriptedClient()
-            val viewModel = ConversationViewModel(client)
+            val viewModel = ConversationViewModel(client, StubProjectsClient)
 
             viewModel.onIntent(ConversationIntent.Retry)
             runCurrent()

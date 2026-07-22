@@ -11,10 +11,10 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.doyledit.sotto.projects.ProjectsClient
-import com.doyledit.sotto.projects.StubProjectsClient
 import com.doyledit.sotto.session.InMemorySessionStateRepository
 import com.doyledit.sotto.session.SessionState
 import com.doyledit.sotto.session.SessionStateRepository
+import com.doyledit.sotto.sync.SyncGraph
 import com.doyledit.sotto.transport.LinkStatus
 import com.doyledit.sotto.transport.LinkStatusSource
 import com.doyledit.sotto.transport.MacPeerStore
@@ -83,13 +83,6 @@ class ConversationViewModel(
      */
     constructor(client: ChatCompletionsClient, projectsClient: ProjectsClient) :
         this(client, projectsClient, StubLinkStatusSource)
-
-    /**
-     * Convenience constructor for tests and callers that only exercise the streaming
-     * conversation: it wires the canned projects stub, which stays dormant until a
-     * [ConversationIntent.LoadWorkspace] is dispatched.
-     */
-    constructor(client: ChatCompletionsClient) : this(client, StubProjectsClient)
 
     private val _state = MutableStateFlow(restoredState(sessionStore.state.value))
     val state: StateFlow<ConversationUiState> = _state.asStateFlow()
@@ -249,28 +242,10 @@ class ConversationViewModel(
         private const val TIMING_TAG = "SottoTiming"
 
         /**
-         * Transitional [ViewModelProvider.Factory] that wires the in-memory stubs so the
-         * conversation screen runs before the sidecar-backed transport clients land. It
-         * replaces reflective no-arg instantiation of the ViewModel and is the seam a
-         * real DI graph will supply once those clients exist, keeping the stub choice
-         * out of the ViewModel's constructor surface.
-         */
-        fun stubFactory(): ViewModelProvider.Factory =
-            viewModelFactory {
-                initializer {
-                    ConversationViewModel(
-                        client = StubChatCompletionsClient,
-                        projectsClient = StubProjectsClient,
-                        linkStatusSource = StubLinkStatusSource,
-                        sessionStore = InMemorySessionStateRepository(),
-                    )
-                }
-            }
-
-        /**
          * A [ViewModelProvider.Factory] that streams chat over the real iroh transport:
-         * the tunneling client dials the Mac through the in-process sidecar. Projects and
-         * link status stay stubbed until their transport-backed clients land.
+         * the tunneling client dials the Mac through the in-process sidecar, and projects
+         * and history come from the offline-first sync mirror (docs/specs/sync.md section
+         * 1) rather than canned data. Link status stays stubbed until its source lands.
          *
          * Before pairing there is no Mac to dial (dial trust comes only from pairing,
          * docs/specs/transport.md sections 4 and 5), so a turn fails with a prompt to
@@ -286,7 +261,7 @@ class ConversationViewModel(
                     val socketPath = SidecarHost.socketPath(context)
                     ConversationViewModel(
                         client = PairingAwareChatCompletionsClient(socketPath, store::load),
-                        projectsClient = StubProjectsClient,
+                        projectsClient = SyncGraph.getInstance(context).projects,
                         linkStatusSource = StubLinkStatusSource,
                         sessionStore = InMemorySessionStateRepository(),
                         chatsClient = PairingAwareChatsClient(socketPath, store::load),

@@ -457,9 +457,15 @@ def put_tool_policy(body: ToolPolicySet) -> ToolPolicyOut:
     The phone owns the toggles in its DataStore mirror and writes each edit through
     to the Mac, which is the source of truth for enablement (tools.md section 4.1).
     This is the interim data-plane binding of that write-through, peer-authenticated
-    over the same link as the completion surface; the ``SyncEngine`` ``tool_toggle``
-    path (sync.md section 7.4) will later subsume it, reconciling against the same
-    ``tool_policy`` row by last-write-wins on ``updated_at``, so the two converge.
+    over the same link as the completion surface.
+
+    The Android client no longer calls it: its toggles are now ``tool_toggle`` change
+    records on the ``sotto/sync/1`` outbox (sync.md section 7.4). The route stays until
+    the Mac half of that path is reachable end to end (the sidecar acceptor for the sync
+    ALPN, and the projection of an applied ``tool_toggle`` onto this ``tool_policy``
+    row), because until then removing it would leave the mac-app and any script with no
+    way to set a toggle at all. Both paths reconcile against the same row by
+    last-write-wins on ``updated_at``, so they converge.
 
     Arguments:
         body: The validated toggle: tool name, scope, enablement, optional confirm
