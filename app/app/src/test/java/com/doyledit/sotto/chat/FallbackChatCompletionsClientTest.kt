@@ -156,6 +156,21 @@ class FallbackChatCompletionsClientTest {
         }
 
     @Test
+    fun aDeadStreamWithNoEdgeBundleIsLabelledUnreachable() =
+        runBlocking {
+            // The primary produced nothing at all and there is no local model to reroute to.
+            // The synthesized failure must carry the unreachable code, not a bare null: the
+            // conversation reads that code to decide the link is worth re-checking (#291).
+            val local = ScriptedLocal(ready = false)
+            val client = FallbackChatCompletionsClient(ScriptedPrimary(emptyList()), local)
+
+            val events = client.stream(turn).toList()
+
+            val failure = events.last() as StreamEvent.Failed
+            assertEquals(TunnelingChatCompletionsClient.MAC_UNREACHABLE, failure.code)
+        }
+
+    @Test
     fun keepsAServerErrorEnvelopeInsteadOfRerouting() =
         runBlocking {
             // A Mac that answered with an error was reachable. Rerouting would relabel its

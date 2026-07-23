@@ -48,7 +48,15 @@ class FallbackChatCompletionsClient(
                 // arrived after the terminal chunk (a stream cut between it and [DONE]).
                 outcome.settled -> outcome.failure?.let { emit(it) }
                 outcome.canReroute && local.isReady() -> emitAll(local.stream(messages, voice))
-                else -> emit(outcome.failure ?: StreamEvent.Failed(CONNECTION_LOST, null))
+                // No terminal event and nowhere to reroute to. The code matters: the
+                // conversation reads it to decide the link is worth re-checking (#291), and
+                // a stream that died with nothing at all is an unreachable Mac by
+                // docs/specs/api.md 9.2, the same verdict [PrimaryOutcome.canReroute] made.
+                else ->
+                    emit(
+                        outcome.failure
+                            ?: StreamEvent.Failed(CONNECTION_LOST, TunnelingChatCompletionsClient.MAC_UNREACHABLE),
+                    )
             }
         }
 

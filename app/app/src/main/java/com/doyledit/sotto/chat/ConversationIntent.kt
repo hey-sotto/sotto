@@ -18,6 +18,9 @@ sealed interface ConversationIntent {
     /** Retry the last turn (or load) after a failure, without retyping. */
     data object Retry : ConversationIntent
 
+    /** Re-check the link to the Mac now, rather than waiting out the reconnect backoff. */
+    data object Reconnect : ConversationIntent
+
     /** Load the project list and the selected bucket's history (fired on first show). */
     data object LoadWorkspace : ConversationIntent
 

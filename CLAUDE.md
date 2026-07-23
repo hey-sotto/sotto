@@ -83,6 +83,24 @@ the **phone edge** and in **packaging**:
   `"chat_id": null`. Sotto's own clients never send it. Still open: threading a `chat_id` through
   the completion turn so a sent message appends to the open chat rather than spawning a fresh
   single-turn chat per send (#227).
+- Link status: the chat plane's offline banner and send-gating are real (#291). The conversation
+  wires `ProbingLinkStatusSource` in place of `StubLinkStatusSource`: it answers "can this phone
+  reach the Mac right now" by dialing a tunnel and asking the orchestrator for `GET /health`
+  (`SidecarHealthProbe`), which is peer-exempt and proves sidecar plus dial plus orchestrator in
+  one call. It retries on an exponential backoff (2 s to 60 s) while offline, never polls while
+  online, and re-checks on demand: a turn the transport could not deliver, a turn the phone's edge
+  model answered instead, or the offline banner's "Try now" all call `LinkStatusSource.recheck()`.
+  A recheck that cuts a wait short does not advance the ladder (the skipped delay never elapsed,
+  so counting it would make an impatient user reconnect slower), each probe is bounded by a 15 s
+  deadline so a half-open link cannot wedge the status, and the loop runs on `Dispatchers.IO` since
+  it reads the pairing state off disk. An unpaired phone is never probed and stays `Connecting`, so
+  the composer keeps the "pair with your Mac" prompt instead of being gated. Note the phone probes
+  rather than subscribing because
+  the sidecar's dialer half of `peer.connected` / `peer.disconnected` is unbuilt (only the listener
+  emits `peer.connected`; `peer.disconnected` is emitted nowhere), and because those events are
+  per-connection while the chat data plane opens a tunnel per request, so subscribing would flap
+  the banner around every message. `docs/specs/transport.md` section 2.6 now records both the gap
+  and the peer-liveness semantics the dialer half should land with.
 - Sync (`sotto/sync/1`, epic #280): both halves now exist as libraries, but the wire between
   them does not. The Mac has the canonical peer (change log with LWW on `updated_at`, tombstones
   and cascade deletes, the 90-day GC horizon, `full_resync`, `SyncSession`/`SyncHub`, #284) and

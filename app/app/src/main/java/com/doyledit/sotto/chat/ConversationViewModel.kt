@@ -18,7 +18,9 @@ import com.doyledit.sotto.session.SessionStateRepository
 import com.doyledit.sotto.sync.SyncGraph
 import com.doyledit.sotto.transport.LinkStatus
 import com.doyledit.sotto.transport.LinkStatusSource
+import com.doyledit.sotto.transport.LocalSocketConnector
 import com.doyledit.sotto.transport.MacPeerStore
+import com.doyledit.sotto.transport.ProbingLinkStatusSource
 import com.doyledit.sotto.transport.SidecarHost
 import com.doyledit.sotto.transport.StubLinkStatusSource
 import kotlinx.coroutines.CancellationException
@@ -50,6 +52,12 @@ import kotlinx.coroutines.launch
  * [ConversationUiState.linkStatus] so the UI can show an offline indicator and block
  * sending until the link returns. A turn that failed on a dropped connection is retried
  * in place with [ConversationIntent.Retry], resending the last user message.
+ *
+ * The conversation also feeds the link source: a turn the transport could not deliver, and
+ * a turn the phone answered by itself, both ask it to re-check now
+ * ([LinkStatusSource.recheck]), and [ConversationIntent.Reconnect] does the same from the
+ * offline banner. That is what turns a Mac that went to sleep mid-session into a real
+ * offline banner instead of a bare error over a link the UI still calls online (#291).
  *
  * The device-local session (the last-open project and its unsent draft) is restored
  * from [SessionStateRepository] the moment the ViewModel is constructed, so a relaunch
@@ -119,7 +127,7 @@ class ConversationViewModel(
                 // Re-read edge readiness here rather than only at construction: the bundle
                 // can be installed while this ViewModel is alive, and a link change is
                 // exactly when the answer starts to matter. Workspace loads refresh it too,
-                // since today's link source reports a single status and then completes.
+                // since a steady link emits once and then stays quiet.
                 _state.update { reduceLinkStatus(it, status).copy(edgeFallbackReady = edgeReady()) }
             }
         }
@@ -136,6 +144,7 @@ class ConversationViewModel(
             is ConversationIntent.InputChanged -> _state.update { it.copy(input = intent.text) }
             is ConversationIntent.Send -> send(intent.voice)
             ConversationIntent.Retry -> retry()
+            ConversationIntent.Reconnect -> linkStatusSource.recheck()
             ConversationIntent.LoadWorkspace -> loadWorkspace()
             is ConversationIntent.SelectProject -> selectProject(intent.id)
             is ConversationIntent.SelectChat -> chatManager.select(intent.id)
@@ -203,7 +212,17 @@ class ConversationViewModel(
                         sawDone = true
                         Log.i(TIMING_TAG, "stream done @${(System.nanoTime() - startNs) / 1_000_000}ms")
                     }
-                    is StreamEvent.Failed -> retryHistory = history
+                    is StreamEvent.Failed -> {
+                        retryHistory = history
+                        // Only a transport failure says anything about the link. A refusal
+                        // the Mac itself sent proves the opposite: it answered.
+                        if (event.code == TunnelingChatCompletionsClient.MAC_UNREACHABLE) {
+                            linkStatusSource.recheck()
+                        }
+                    }
+                    // The phone only answers a turn the Mac produced nothing for, so this
+                    // is itself evidence the link moved since the last check.
+                    StreamEvent.ServedLocally -> linkStatusSource.recheck()
                     else -> Unit
                 }
                 _state.update { reduceStreamEvent(it, event) }
@@ -213,6 +232,10 @@ class ConversationViewModel(
 
     private fun failTurn(history: List<ChatMessage>) {
         retryHistory = history
+        // A turn that died on the transport is exactly when the link may have moved (the
+        // Mac slept, the network changed), so ask the source to re-check now instead of
+        // leaving a bare error over a link the UI still claims is online.
+        linkStatusSource.recheck()
         _state.update { reduceStreamEvent(it, StreamEvent.Failed(CONNECTION_LOST, null)) }
     }
 
@@ -262,7 +285,8 @@ class ConversationViewModel(
          * A [ViewModelProvider.Factory] that streams chat over the real iroh transport:
          * the tunneling client dials the Mac through the in-process sidecar, and projects
          * and history come from the offline-first sync mirror (docs/specs/sync.md section
-         * 1) rather than canned data. Link status stays stubbed until its source lands.
+         * 1) rather than canned data. Link status is the real [ProbingLinkStatusSource],
+         * which reaches the Mac's own health probe over that same tunnel (issue #291).
          *
          * Before pairing there is no Mac to dial (dial trust comes only from pairing,
          * docs/specs/transport.md sections 4 and 5), so a turn fails with a prompt to
@@ -280,7 +304,11 @@ class ConversationViewModel(
                     ConversationViewModel(
                         client = PairingAwareChatCompletionsClient(socketPath, edge, store::load),
                         projectsClient = SyncGraph.getInstance(context).projects,
-                        linkStatusSource = StubLinkStatusSource,
+                        linkStatusSource =
+                            ProbingLinkStatusSource(
+                                probe = SidecarHealthProbe(LocalSocketConnector(socketPath), store::load),
+                                paired = { store.load() != null },
+                            ),
                         sessionStore = InMemorySessionStateRepository(),
                         chatsClient = PairingAwareChatsClient(socketPath, store::load),
                         // A phone that has never paired has no Mac to fall back from; it is
