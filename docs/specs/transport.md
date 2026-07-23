@@ -193,6 +193,11 @@ Control methods, grouped by surface. Full payload shapes follow in later section
 - `event:"tunnel.accepted"` (listener) with `{node_id}`.
 - `event:"pairing.sas"` during pairing with the digits to display.
 
+**Implementation state of the peer events (read before building on them).** Today only the listener emits `peer.connected`, once per accepted connection, and `peer.disconnected` is emitted by neither role. A dialer therefore learns nothing about its own link from these events. Two consequences for clients:
+
+1. **A dialer must not derive link status from these events.** It has none to read. The Android client answers "can I reach the Mac right now" the direct way instead: it opens a tunnel and asks the orchestrator for `GET /health` (see api.md section 4), which is peer-exempt and proves the whole path, sidecar plus dial plus orchestrator. It probes on an exponential backoff while offline and not at all while online, re-checking when a turn fails.
+2. **These are peer events, not tunnel events.** When the dialer half lands it should report peer *liveness* (the first live connection to a peer connects it, the last one to close disconnects it), because the data plane opens a fresh tunnel per HTTP request; a per-connection event stream would flap a client's link indicator around every message. `tunnel.accepted` already covers the per-tunnel case.
+
 ### 2.7 node.info example
 
 ```json
@@ -554,7 +559,12 @@ The sidecar crate lives at `sidecar/` (`sotto-sidecar`). The first landing
   test service and reports every step of 9.1; `cargo test` runs it, and the `Sidecar
   (Rust)` CI job runs the script. Steps 1 to 5 and 8 are required green; step 7
   reports `xfail` rather than failing unless `--require-direct` is passed.
-- **Deferred:** macOS Keychain and Android Keystore key storage (3.2), which the
+- **Deferred:** the dialer half of the `peer.connected` / `peer.disconnected` events
+  (2.6). Only the listener emits `peer.connected`, once per accepted connection, and
+  `peer.disconnected` is emitted by neither role, so a dialer learns nothing about its
+  own link from them; the note in 2.6 records what a client does in the meantime and
+  the peer-liveness semantics the dialer half should land with. Also deferred: macOS
+  Keychain and Android Keystore key storage (3.2), which the
   cross-platform crate replaces with a `0600` key file for now; and step 6 (relay
   fallback), which the harness runs only when handed a relay URL (`--relay-url`,
   `SOTTO_IROH_RELAY_URL`) because it cannot start an `iroh-relay` itself. Standing one

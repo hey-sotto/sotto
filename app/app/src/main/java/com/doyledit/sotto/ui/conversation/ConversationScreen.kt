@@ -251,7 +251,7 @@ fun ConversationContent(
             )
         }
         if (state.linkStatus == LinkStatus.Offline) {
-            OfflineBanner()
+            OfflineBanner(onReconnect = { onIntent(ConversationIntent.Reconnect) })
         } else {
             state.error?.let { message ->
                 ErrorBanner(
