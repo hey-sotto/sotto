@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.doyledit.sotto.llm.MediaPipeOnDeviceLlm
 import com.doyledit.sotto.projects.ProjectsClient
 import com.doyledit.sotto.session.InMemorySessionStateRepository
 import com.doyledit.sotto.session.SessionState
@@ -55,10 +56,17 @@ import kotlinx.coroutines.launch
  * reopens where the user left off, and every draft edit or project switch is written
  * straight back so the next launch has it.
  *
+ * When the phone carries an installed edge model, an offline link no longer blocks a turn:
+ * [edgeReady] is folded into the state at construction, on every link change, and on every
+ * workspace load, and [client] reroutes the turn to the on-device model (issue #290).
+ * Readiness is re-read rather than snapshotted once, so a bundle installed while the app is
+ * alive is noticed the next time the screen loads or the link moves.
+ *
  * @property client the source of streamed completions.
  * @property projectsClient the source of projects and per-project history.
  * @property linkStatusSource the live status of the iroh link to the Mac.
  * @property sessionStore the device-local store of the last-open project and unsent draft.
+ * @property edgeReady whether the phone's own model can answer a turn without the Mac.
  */
 class ConversationViewModel(
     private val client: ChatCompletionsClient,
@@ -66,6 +74,7 @@ class ConversationViewModel(
     private val linkStatusSource: LinkStatusSource,
     private val sessionStore: SessionStateRepository,
     private val chatsClient: ChatsClient = StubChatsClient,
+    private val edgeReady: () -> Boolean = { false },
 ) : ViewModel() {
     /**
      * Convenience constructor for callers that do not persist the session: it wires the
@@ -104,9 +113,14 @@ class ConversationViewModel(
         )
 
     init {
+        _state.update { it.copy(edgeFallbackReady = edgeReady()) }
         viewModelScope.launch {
             linkStatusSource.status().collect { status ->
-                _state.update { reduceLinkStatus(it, status) }
+                // Re-read edge readiness here rather than only at construction: the bundle
+                // can be installed while this ViewModel is alive, and a link change is
+                // exactly when the answer starts to matter. Workspace loads refresh it too,
+                // since today's link source reports a single status and then completes.
+                _state.update { reduceLinkStatus(it, status).copy(edgeFallbackReady = edgeReady()) }
             }
         }
         viewModelScope.launch {
@@ -140,7 +154,8 @@ class ConversationViewModel(
     }
 
     private fun retry() {
-        if (_state.value.linkStatus == LinkStatus.Offline) return
+        val current = _state.value
+        if (current.linkStatus == LinkStatus.Offline && !current.edgeFallbackReady) return
         val history = retryHistory
         if (history != null) {
             startTurn(history)
@@ -202,7 +217,9 @@ class ConversationViewModel(
     }
 
     private fun loadWorkspace() {
-        _state.update { it.copy(error = null) }
+        // Entering the screen is the other moment edge readiness can have changed since the
+        // last check (the bundle was installed while the app was backgrounded).
+        _state.update { it.copy(error = null, edgeFallbackReady = edgeReady()) }
         viewModelScope.launch {
             runCatching { projectsClient.projects() }
                 .onSuccess { projects ->
@@ -259,12 +276,16 @@ class ConversationViewModel(
                 initializer {
                     val store = MacPeerStore.forContext(context)
                     val socketPath = SidecarHost.socketPath(context)
+                    val edge = OnDeviceChatCompletionsClient(MediaPipeOnDeviceLlm.forContext(context))
                     ConversationViewModel(
-                        client = PairingAwareChatCompletionsClient(socketPath, store::load),
+                        client = PairingAwareChatCompletionsClient(socketPath, edge, store::load),
                         projectsClient = SyncGraph.getInstance(context).projects,
                         linkStatusSource = StubLinkStatusSource,
                         sessionStore = InMemorySessionStateRepository(),
                         chatsClient = PairingAwareChatsClient(socketPath, store::load),
+                        // A phone that has never paired has no Mac to fall back from; it is
+                        // in setup, not off-network, so it keeps the pairing prompt.
+                        edgeReady = { store.load() != null && edge.isReady() },
                     )
                 }
             }

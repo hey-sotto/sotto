@@ -96,6 +96,14 @@ app's speech runtime, its spotter is open vocabulary (the phrase is a line of BP
 tokens, not a per-phrase trained model), and it keeps a second inference runtime out
 of the APK. The models are fetched by `scripts/fetch-sherpa-models.sh`, not committed.
 
+The off-network text fallback (issue #290) runs Gemma 4 E4B through MediaPipe's LLM
+Inference runtime (`com.google.mediapipe:tasks-genai`). Only the runtime ships in the
+APK: the multi-gigabyte `.task` bundle is installed into the app's private files dir at
+`files/models/<tag with ':' as '-'>.task` (see `llm/EdgeModel.kt`), today by sideloading
+with `adb push` plus `run-as`, and later by the in-app download flow in #226. A phone
+without the bundle behaves exactly as it did before the fallback existed: no fallback is
+offered and an offline link still blocks sending.
+
 The client is single-platform (pure Android, no Kotlin Multiplatform) and talks a
 loopback HTTP/1.1 proxy, so OkHttp is the leaner fit: it is the de facto Android
 HTTP standard, battle-tested for long-lived streaming, and lighter than a
