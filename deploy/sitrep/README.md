@@ -72,9 +72,11 @@ the Worker stays one level deep. Every other Worker on this zone (`codex`,
 ## Setup
 
 1. **GitHub token.** A fine-grained PAT on this repository with read access to
-   Contents, Issues, Pull requests, Metadata, and Administration (the last one is
-   only for the self-hosted runner list; without it the runner card degrades to
-   "unavailable" and the rest of the page still renders).
+   Contents, Issues, Pull requests, Metadata, Actions, and Administration. Actions
+   read powers the per-PR CI dots (the Checks API would be the natural source but
+   its permission is GitHub-App-only, unavailable to a PAT); Administration read is
+   only for the self-hosted runner list. Without either, that piece degrades (a
+   neutral CI dot / an "unavailable" runner card) and the rest of the page renders.
 
    ```bash
    cd deploy/sitrep

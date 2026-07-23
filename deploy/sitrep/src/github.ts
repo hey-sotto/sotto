@@ -126,7 +126,14 @@ interface RawPull {
   head: { sha: string }
 }
 
-/** Collapse a commit's check runs into one state that render.ts understands:
+interface WorkflowRun {
+  workflow_id: number
+  run_number: number
+  status: string
+  conclusion: string | null
+}
+
+/** Collapse the CI runs on a commit into one state that render.ts understands:
  *  any failure is red, otherwise anything still running is pending, else green. */
 function rollupState(runs: { status: string; conclusion: string | null }[]): string | null {
   if (runs.length === 0) return null
@@ -136,30 +143,46 @@ function rollupState(runs: { status: string; conclusion: string | null }[]): str
   return 'SUCCESS'
 }
 
+/** The CI state of a commit, from the Actions API. The Checks API would be the
+ *  natural source, but its "Checks" permission is GitHub-App-only and cannot be
+ *  granted to a fine-grained PAT, so the call 403s with no fix. Sotto's CI is
+ *  entirely GitHub Actions, so the workflow runs for the head SHA are the same
+ *  signal and need only "Actions" read, which a fine-grained token can hold.
+ *  A re-run adds another record per workflow, so keep the latest per workflow
+ *  before the rollup. Returns null (neutral dot) if the token lacks Actions read. */
+async function ciRollup(env: Env, sha: string): Promise<string | null> {
+  try {
+    const body = await rest<{ workflow_runs: WorkflowRun[] }>(
+      env,
+      `/repos/${env.GH_REPO}/actions/runs?head_sha=${sha}&per_page=100`,
+    )
+    const latest = new Map<number, WorkflowRun>()
+    for (const run of body.workflow_runs) {
+      const seen = latest.get(run.workflow_id)
+      if (!seen || run.run_number > seen.run_number) latest.set(run.workflow_id, run)
+    }
+    return rollupState([...latest.values()])
+  } catch {
+    return null
+  }
+}
+
 /** Open PRs with their CI rollup, and the most recently merged PRs. REST only:
  *  GitHub's GraphQL endpoint rejects fine-grained PATs with a 401, and a
- *  read-only dashboard token should be fine-grained. The CI rollup rides the
- *  Checks API, which needs the "Checks" read permission; without it the call
- *  403s and the PR simply shows a neutral dot rather than taking the page down. */
+ *  read-only dashboard token should be fine-grained. */
 async function collectPulls(env: Env): Promise<{ prs: PullRequest[]; merged: MergedPr[] }> {
   const open = await rest<RawPull[]>(
     env,
     `/repos/${env.GH_REPO}/pulls?state=open&per_page=30&sort=updated&direction=desc`,
   )
   const prs = await Promise.all(
-    open.map(async (pr): Promise<PullRequest> => {
-      let rollup: string | null = null
-      try {
-        const checks = await rest<{ check_runs: { status: string; conclusion: string | null }[] }>(
-          env,
-          `/repos/${env.GH_REPO}/commits/${pr.head.sha}/check-runs?per_page=100`,
-        )
-        rollup = rollupState(checks.check_runs)
-      } catch {
-        rollup = null
-      }
-      return { number: pr.number, title: pr.title, isDraft: pr.draft, reviewDecision: null, rollup }
-    }),
+    open.map(async (pr): Promise<PullRequest> => ({
+      number: pr.number,
+      title: pr.title,
+      isDraft: pr.draft,
+      reviewDecision: null,
+      rollup: await ciRollup(env, pr.head.sha),
+    })),
   )
 
   const closed = await rest<RawPull[]>(
