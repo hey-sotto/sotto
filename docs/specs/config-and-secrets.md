@@ -92,6 +92,9 @@ SOTTO_SIDECAR_SOCKET=./run/iroh.sock
 # Directory holding sidecar state. The key and trust files below default to
 # node.key and trust.json within it unless their explicit paths are set.
 SOTTO_SIDECAR_STATE_DIR=./run/sidecar
+# host:port the listener bridges accepted peer tunnels to (the orchestrator).
+# Must track SOTTO_ORCH_HOST/SOTTO_ORCH_PORT.
+SOTTO_SIDECAR_BACKEND=127.0.0.1:8000
 # The sidecar's iroh identity secret key file. SECRET. 0600. Never committed.
 # Defaults to <SOTTO_SIDECAR_STATE_DIR>/node.key; set to relocate it.
 SOTTO_IROH_SECRET_KEY_FILE=./secrets/iroh_secret.key
@@ -174,6 +177,7 @@ The orchestrator must treat an unset or unpullable tag as a startup error with a
 | --- | --- | --- | --- |
 | `SOTTO_SIDECAR_SOCKET` | sidecar | sidecar, orchestrator, mac-app | Path to the local IPC socket the sidecar listens on. On macOS and Linux this is a Unix domain socket. All local clients (orchestrator, mac-app, and on the phone the app's own sidecar copy) connect here. See Section 7. |
 | `SOTTO_SIDECAR_STATE_DIR` | sidecar | sidecar | Directory holding sidecar state. The secret key and trust store default to `node.key` and `trust.json` within it unless their own paths are set. |
+| `SOTTO_SIDECAR_BACKEND` | sidecar | sidecar | `host:port` the `listen` side bridges an accepted peer tunnel to, which is the orchestrator's loopback address. Default `127.0.0.1:8000`, matching `SOTTO_ORCH_HOST`/`SOTTO_ORCH_PORT`. Move the orchestrator's port and this must move with it, or trusted peer streams are forwarded to a closed port while every local health check still reads green. |
 | `SOTTO_IROH_SECRET_KEY_FILE` | sidecar | sidecar | Path to the file holding the sidecar's iroh identity secret key (Ed25519). SECRET. Defaults to `<SOTTO_SIDECAR_STATE_DIR>/node.key`. Created on first run if absent, written `0600`; the sidecar refuses to start if an existing key file is not owner-only. The public key derived from it is this peer's address. Never committed, never logged. See Section 5. |
 | `SOTTO_TRUST_STORE` | sidecar | sidecar | Path to the peer public-key allowlist, a JSON file the sidecar manages. Defaults to `<SOTTO_SIDECAR_STATE_DIR>/trust.json`. App-layer auth is peer identity: the sidecar accepts an inbound connection only if the dialing peer's public key is present and not revoked. See Section 6. |
 | `SOTTO_IROH_ALPN` | sidecar | sidecar | ALPN protocol string both peers must present to establish a connection. Default `sotto/data/1`. Increment the version suffix on any breaking change to the data-plane stream framing so mismatched builds fail to connect rather than misbehave. |

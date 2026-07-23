@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+import Foundation
+import OrchestratorClient
+@testable import SottoWorkspace
+import Supervisor
+
+// Test doubles for the Settings and onboarding surfaces. Internal, like the Chats,
+// Projects, Memory, and Models doubles, so any file in this target can use them.
+
+enum FakeSettingsError: Error {
+    case denied
+}
+
+/// An in-memory `SettingsStore`, so the whole surface runs with no user defaults.
+final class FakeSettingsStore: SettingsStore, @unchecked Sendable {
+    private var settings: SottoSettings
+    private var toolDefaults: [String: Bool]
+
+    private(set) var saved: SottoSettings?
+    private(set) var savedToolDefaults: [String: Bool]?
+
+    init(settings: SottoSettings = SottoSettings(), toolDefaults: [String: Bool] = [:]) {
+        self.settings = settings
+        self.toolDefaults = toolDefaults
+    }
+
+    func load() -> SottoSettings {
+        settings
+    }
+
+    func save(_ settings: SottoSettings) {
+        self.settings = settings
+        saved = settings
+    }
+
+    func loadToolDefaults() -> [String: Bool] {
+        toolDefaults
+    }
+
+    func saveToolDefaults(_ defaults: [String: Bool]) {
+        toolDefaults = defaults
+        savedToolDefaults = defaults
+    }
+}
+
+/// Records what a save asked the app and the supervisor to do.
+final class FakeSettingsApplier: SettingsApplier, @unchecked Sendable {
+    private(set) var configurations: [ServiceConfiguration] = []
+    private(set) var loginItemCalls: [Bool] = []
+    var loginItemFailure: Error?
+
+    func apply(_ configuration: ServiceConfiguration) async {
+        configurations.append(configuration)
+    }
+
+    func setLoginItem(enabled: Bool) async throws {
+        loginItemCalls.append(enabled)
+        if let loginItemFailure {
+            throw loginItemFailure
+        }
+    }
+}
+
+/// A scripted `ToolPolicyService`: the catalog read and the write-through with no
+/// orchestrator.
+final class FakeToolPolicyService: ToolPolicyService, @unchecked Sendable {
+    var catalog: [ToolCatalogEntry] = []
+    var catalogFailure: Error?
+    var writeFailure: Error?
+
+    private(set) var writes: [(tool: String, enabled: Bool)] = []
+
+    func catalog() async throws -> [ToolCatalogEntry] {
+        if let catalogFailure {
+            throw catalogFailure
+        }
+        return catalog
+    }
+
+    func setEnabled(_ enabled: Bool, tool: String) async throws {
+        if let writeFailure {
+            throw writeFailure
+        }
+        writes.append((tool: tool, enabled: enabled))
+    }
+}
+
+/// A scripted dependency probe: a whole first run with no Ollama and no bundle.
+final class FakeDependencyProbe: DependencyProbing, @unchecked Sendable {
+    /// What the next probe answers. Later probes see whatever the test left here.
+    var report: DependencyReport
+    private(set) var calls = 0
+
+    init(report: DependencyReport) {
+        self.report = report
+    }
+
+    func probe() async -> DependencyReport {
+        calls += 1
+        return report
+    }
+}
+
+/// An in-memory record of whether this Mac has been through onboarding.
+final class FakeOnboardingStore: OnboardingStateStore, @unchecked Sendable {
+    private(set) var completed: Bool
+
+    init(completed: Bool = false) {
+        self.completed = completed
+    }
+
+    func hasCompletedOnboarding() -> Bool {
+        completed
+    }
+
+    func setCompletedOnboarding(_ value: Bool) {
+        completed = value
+    }
+}
+
+/// Builds a catalog entry without a round trip.
+func makeToolEntry(_ name: String, risk: ToolRisk = .high) -> ToolCatalogEntry {
+    ToolCatalogEntry(
+        name: name,
+        displayName: name.replacingOccurrences(of: "_", with: " ").capitalized,
+        description: "The \(name) tool.",
+        risk: risk,
+        executor: "phone",
+        backedBy: "android.permission.SEND_SMS",
+        capability: name
+    )
+}

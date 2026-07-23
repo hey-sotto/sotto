@@ -10,6 +10,18 @@ import XCTest
 /// The shapes mirror `docs/specs/data-and-rest.md` sections 3 and 4 and the error
 /// envelope of `docs/specs/api.md` section 9.
 final class OrchestratorClientTests: XCTestCase {
+    func testLoopbackEndpointFollowsTheConfiguredPort() throws {
+        // The orchestrator's port is operator-editable in the mac-app, and the app's own
+        // clients talk to it on loopback. Hardcoding 8000 here would leave every surface
+        // (Chats, Projects, Memory, Models, the tool catalog) dialing a closed port the
+        // moment somebody moved it.
+        let moved = OrchestratorEndpoint.loopback(port: 8123)
+        XCTAssertEqual(try moved.url(path: "/v1/chats").absoluteString, "http://127.0.0.1:8123/v1/chats")
+
+        let standard = OrchestratorEndpoint.loopback(port: 8000)
+        XCTAssertEqual(standard.baseURL, OrchestratorConstants.defaultBaseURL)
+    }
+
     private func makeClient(_ transport: FakeHTTPTransport, peer: String = "d75ae0") -> OrchestratorClient {
         OrchestratorClient(
             endpoint: OrchestratorEndpoint(baseURL: URL(string: "http://127.0.0.1:8000")!),

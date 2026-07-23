@@ -51,6 +51,21 @@ public struct OrchestratorEndpoint: Sendable {
         self.baseURL = baseURL
     }
 
+    /// The orchestrator on loopback at a given port.
+    ///
+    /// The port is operator-editable in the mac-app (`SOTTO_ORCH_PORT`), so a client on
+    /// the same Mac has to be built from the configured value rather than the constant.
+    ///
+    /// - Parameter port: The port the orchestrator binds.
+    /// - Returns: The loopback endpoint, falling back to the default base URL if the
+    ///   port does not compose into a URL at all.
+    public static func loopback(port: Int) -> OrchestratorEndpoint {
+        guard let url = URL(string: "http://127.0.0.1:\(port)") else {
+            return OrchestratorEndpoint()
+        }
+        return OrchestratorEndpoint(baseURL: url)
+    }
+
     /// Builds an absolute URL for one API path.
     ///
     /// Path components are percent-encoded, so an id carrying a slash or a space

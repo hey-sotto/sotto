@@ -26,6 +26,8 @@ public struct WorkspaceWindow: View {
     private let memories: MemoriesModel?
     private let models: ModelsModel?
     private let logs: ServiceLogsModel?
+    private let settings: SettingsModel?
+    private let onboarding: OnboardingModel?
     private let onStart: (String) -> Void
     private let onStop: (String) -> Void
     private let onRestart: (String) -> Void
@@ -45,6 +47,8 @@ public struct WorkspaceWindow: View {
         memories: MemoriesModel? = nil,
         models: ModelsModel? = nil,
         logs: ServiceLogsModel? = nil,
+        settings: SettingsModel? = nil,
+        onboarding: OnboardingModel? = nil,
         onStart: @escaping (String) -> Void,
         onStop: @escaping (String) -> Void,
         onRestart: @escaping (String) -> Void,
@@ -59,6 +63,8 @@ public struct WorkspaceWindow: View {
         self.memories = memories
         self.models = models
         self.logs = logs
+        self.settings = settings
+        self.onboarding = onboarding
         self.onStart = onStart
         self.onStop = onStop
         self.onRestart = onRestart
@@ -68,6 +74,22 @@ public struct WorkspaceWindow: View {
     }
 
     public var body: some View {
+        // The first run is a sheet over the window rather than its own scene: it is
+        // about this Mac, and it ends on "start the services", which is right here. It
+        // is applied as a modifier so the presenter can observe the model; a window that
+        // only held it would not redraw when the walkthrough opened or closed.
+        if let onboarding, let settings {
+            workspace.modifier(OnboardingPresenter(
+                onboarding: onboarding,
+                settings: settings,
+                onPair: onPair
+            ))
+        } else {
+            workspace
+        }
+    }
+
+    private var workspace: some View {
         NavigationSplitView {
             WorkspaceSidebar(selection: $section, health: health)
                 .navigationSplitViewColumnWidth(min: 210, ideal: 230, max: 280)
@@ -100,6 +122,12 @@ public struct WorkspaceWindow: View {
             memories.map { MemoriesPane(model: $0) }
         case .models where models != nil:
             models.map { ModelsPane(model: $0) }
+        case .settings where settings != nil:
+            settings.map { model in
+                SettingsPane(model: model, onRunSetupAgain: onboarding.map { walkthrough in
+                    { Task { await walkthrough.reopen() } }
+                })
+            }
         default:
             placeholder(for: section)
         }
@@ -258,6 +286,34 @@ public struct WorkspaceWindow: View {
         default:
             ToolbarItem(placement: .primaryAction) { EmptyView() }
         }
+    }
+}
+
+/// Presents the first-run walkthrough over whatever it is applied to.
+///
+/// Its own modifier so it can observe the model: presentation is the model's state, and
+/// a window holding it as a plain value would not redraw when the walkthrough opens.
+/// Dismissing the sheet from the corner is a skip, which is what the model records.
+private struct OnboardingPresenter: ViewModifier {
+    @ObservedObject var onboarding: OnboardingModel
+    let settings: SettingsModel
+    let onPair: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: Binding(
+                get: { onboarding.isPresented },
+                set: { isPresented in
+                    if !isPresented {
+                        onboarding.skip()
+                    }
+                }
+            )) {
+                OnboardingView(onboarding: onboarding, settings: settings, onPair: onPair)
+            }
+            .task {
+                await onboarding.start()
+            }
     }
 }
 

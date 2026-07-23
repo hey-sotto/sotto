@@ -37,6 +37,7 @@ final class FakeServiceRunner: ServiceRunner, @unchecked Sendable {
     var throwOnLaunch = false
 
     private var processes: [ManagedService: FakeRunningService] = [:]
+    private var specs: [ManagedService: ServiceSpec] = [:]
 
     func launch(_ spec: ServiceSpec) throws -> RunningService {
         if throwOnLaunch {
@@ -44,6 +45,7 @@ final class FakeServiceRunner: ServiceRunner, @unchecked Sendable {
         }
         launchCount += 1
         launched.append(spec.service)
+        specs[spec.service] = spec
         let process = FakeRunningService()
         processes[spec.service] = process
         return process
@@ -51,6 +53,12 @@ final class FakeServiceRunner: ServiceRunner, @unchecked Sendable {
 
     func lastProcess(for service: ManagedService) -> FakeRunningService? {
         processes[service]
+    }
+
+    /// The spec the last launch of a service actually ran with, so a test can prove a
+    /// reconfiguration reached the process rather than only the supervisor's table.
+    func lastSpec(for service: ManagedService) -> ServiceSpec? {
+        specs[service]
     }
 }
 
