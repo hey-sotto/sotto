@@ -62,6 +62,11 @@ OLLAMA_HOST=http://host.docker.internal:11434
 DATABASE_URL=sqlite+aiosqlite:///./data/sotto.db
 # Postgres (container variant), example:
 # DATABASE_URL=postgresql+asyncpg://sotto:sotto@db:5432/sotto
+# Fail-closed startup (Section 8.1). Off by default so a first run creates the
+# store. Set truthy when the store lives on a separate volume that must be
+# mounted: an absent store location then aborts startup instead of creating an
+# empty store on the boot disk.
+# SOTTO_STORE_REQUIRE_EXISTING=1
 
 # --- Model tags per tier ---------------------------------------------------
 # Verified pullable Ollama tags (issue #91; see Decision Log #98).
@@ -135,6 +140,7 @@ Every variable, its owner, its consumers, and its contract. "Owner" is the proce
 | Variable | Owner | Consumers | Contract |
 | --- | --- | --- | --- |
 | `DATABASE_URL` | orchestrator | orchestrator, Alembic | SQLAlchemy-style URL selecting the `ChatStore` backend. SQLite default uses the async driver form `sqlite+aiosqlite:///<path>`; Postgres uses `postgresql+asyncpg://user:pass@host:port/db`. The scheme alone decides which `ChatStore` implementation and which migration path is active. See Section 8. Unprefixed by design; do not rename. |
+| `SOTTO_STORE_REQUIRE_EXISTING` | orchestrator | orchestrator | Fail-closed startup switch. Off by default so a zero-config first run creates the store. When truthy (`1`/`true`/`yes`/`on`), the orchestrator refuses to start if the configured SQLite store's location (its parent directory) is absent, rather than silently creating a fresh empty store on the boot disk. Set it when the store lives on a separate volume that must be mounted (for example a dedicated encrypted APFS volume). See Section 8.1. |
 
 ### 4.3 Model tags per tier
 
@@ -311,8 +317,29 @@ Contract both implementations must satisfy:
 - Both implement the same `ChatStore` abstract interface. A shared `ChatStore` contract test suite runs against both backends and must pass for each. Neither backend may add behavior the other lacks; the interface is the contract, the URL only chooses the engine.
 - The scheme prefix is authoritative. `sqlite` selects the SQLite implementation and its migration head; `postgresql` selects the Postgres implementation. An unrecognized scheme is a startup error.
 - Schema is managed by Alembic. Migrations live under `server/orchestrator/` and run before the service serves traffic (`alembic upgrade head`). Migrations must be written to apply cleanly on both engines, or be guarded per-dialect where the engines genuinely differ (for example the vector column type: `sqlite-vec` virtual table versus `pgvector` `vector` column).
-- The SQLite file path is created if missing, including parent directories. The default `./data/` directory is git-ignored data, never committed.
+- The SQLite file path is created if missing, including parent directories, unless fail-closed startup is armed (Section 8.1). The default `./data/` directory is git-ignored data, never committed.
 - When `DATABASE_URL` carries a Postgres password it is a secret (Section 5); supply it through the environment or a Compose secret, never a committed file.
+
+### 8.1 Fail-closed store startup
+
+The store is one SQLite file selected by `DATABASE_URL`. By default the orchestrator creates it (and its parent directory) on first run, which keeps a native install zero-config. That same create-if-missing behavior is a hazard once an operator relocates the store: if the store lives on a separate volume (for example a dedicated encrypted APFS volume, machine-hardening tracked outside this spec) and that volume is not mounted at startup, silently creating an empty store on the boot disk is data loss, loss of protection, and divergence from the phone mirror.
+
+`SOTTO_STORE_REQUIRE_EXISTING` is the config convention that distinguishes "first run, create it" from "store expected but missing, fail closed":
+
+- Unset or falsey (the default): first-run behavior. The store and its parent directory are created if absent.
+- Truthy (`1`, `true`, `yes`, `on`): the store is expected to already exist. Before any engine or migration runs, the orchestrator checks that the SQLite store file is present. If it is absent (the volume is not mounted), startup fails loudly with a clear message and a non-zero exit instead of creating an empty store.
+
+The check is on the store file, not just its parent directory, so it fails closed on both supported deployments. macOS removes the mount point on eject, so an unmounted volume leaves the parent directory gone. A Linux mount point (the `deploy/compose.linux-nvidia.yml` path) is instead a persistent directory that still exists, empty, when nothing is mounted on it; a parent-directory check would wave that empty mount point through and recreate the store on the boot disk, so the file itself must be the signal. The consequence is that a first run is not performed with the flag armed: initialize the store once with the flag off (the zero-config default), then arm it. Postgres and in-memory URLs have no local file to guard, so the preflight is a no-op for them.
+
+The guard lives in the migration runner, before the parent directory is created, so every store construction path (the chat, memory, audit, and sync stores each apply migrations) fails closed uniformly rather than the check sitting on one caller.
+
+Relocating SOTTO's data onto an operator-controlled (for example encrypted) volume is supported by making the paths configurable, not by SOTTO managing the volume:
+
+- The store path is `DATABASE_URL` (point the SQLite path at the mounted volume).
+- Sidecar state, including the identity secret key and trust store, is `SOTTO_SIDECAR_STATE_DIR` (and the explicit `SOTTO_IROH_SECRET_KEY_FILE` / `SOTTO_TRUST_STORE` overrides).
+- Model preferences are `SOTTO_MODEL_PREFS_FILE`; any other per-user state the mac-app owns follows the same rule: an absolute path under the chosen volume, set in the environment the mac-app hands the services.
+
+Creating, mounting, and locking the volume itself is operator machine-hardening, out of scope for SOTTO (epic #309).
 
 ## 9. App-side mapping (on-device preferences, not `.env`)
 

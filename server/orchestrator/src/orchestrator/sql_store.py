@@ -507,7 +507,7 @@ def _to_message(row: MessageRow) -> Message:
     )
 
 
-def build_store(db_url: str | None = None) -> ChatStore:
+def build_store(db_url: str | None = None, *, require_existing: bool | None = None) -> ChatStore:
     """Select and build the process-wide ChatStore from a database URL.
 
     The literal URL ``memory`` yields an :class:`InMemoryChatStore` for throwaway
@@ -519,9 +519,18 @@ def build_store(db_url: str | None = None) -> ChatStore:
     than surface as a late connection error. When ``db_url`` is None it is
     resolved from the environment (:func:`~orchestrator.db.resolve_database_url`).
 
+    :func:`~orchestrator.db.run_migrations` runs a store-availability preflight
+    (:func:`~orchestrator.db.preflight_store`) before it applies the schema. When
+    fail-closed startup is armed and the store file is absent, the build raises
+    rather than creating a fresh empty store on the boot disk (config-and-secrets.md
+    section 8.1, epic #309).
+
     Arguments:
         db_url: A SQLAlchemy URL, the literal ``memory``, or None to resolve from
             the environment.
+        require_existing: Whether an absent store location is a fatal error. None
+            resolves it from ``SOTTO_STORE_REQUIRE_EXISTING`` (off by default), so a
+            zero-config first run still creates the store.
 
     Returns:
         The selected, ready-to-use ChatStore.
@@ -529,6 +538,8 @@ def build_store(db_url: str | None = None) -> ChatStore:
     Raises:
         ValueError: If the URL scheme is neither ``sqlite`` nor ``postgresql``
             (nor the literal ``memory``).
+        StoreUnavailableError: If fail-closed startup is armed and the store's
+            location is absent (see :func:`~orchestrator.db.preflight_store`).
     """
     url = db_url if db_url is not None else resolve_database_url()
     if url == "memory":
@@ -540,5 +551,5 @@ def build_store(db_url: str | None = None) -> ChatStore:
             "'sqlite', 'postgresql', or the literal 'memory'"
         )
     sync_url = to_sync_url(url)
-    run_migrations(sync_url)
+    run_migrations(sync_url, require_existing=require_existing)
     return SqlChatStore(sync_url)
