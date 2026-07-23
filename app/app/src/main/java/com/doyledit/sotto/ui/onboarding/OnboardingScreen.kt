@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -55,6 +56,8 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.doyledit.sotto.tools.ShizukuGrantState
+import com.doyledit.sotto.ui.a11y.announces
+import com.doyledit.sotto.ui.a11y.sottoHeading
 
 /**
  * The static copy and button labels for one onboarding step.
@@ -169,8 +172,10 @@ private fun StepProgress(
     state: OnboardingUiState,
     onBack: () -> Unit,
 ) {
+    // A minimum, not a fixed height: at a large system font scale the step counter needs more
+    // than 56dp and a hard height clips it.
     Row(
-        modifier = Modifier.fillMaxWidth().height(56.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (state.position > 0) {
@@ -183,6 +188,9 @@ private fun StepProgress(
             "Step ${state.position + 1} of ${state.steps.size}",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            // Announced, because arriving at a new step is the one thing that changes here and
+            // the reader's focus is left on the button that advanced it.
+            modifier = Modifier.announces("Step ${state.position + 1} of ${state.steps.size}"),
         )
     }
 }
@@ -212,6 +220,7 @@ private fun StepBody(
         style = MaterialTheme.typography.headlineMedium,
         color = MaterialTheme.colorScheme.onSurface,
         textAlign = TextAlign.Center,
+        modifier = Modifier.sottoHeading(),
     )
     Spacer(Modifier.height(12.dp))
     Text(

@@ -34,16 +34,43 @@ public enum SottoFont {
 
     /// The `SOTTO` wordmark font (Fraunces Black, the heavy display logotype).
     public static func wordmark(size: CGFloat = 15) -> Font {
-        .custom(serif, size: size).weight(.black)
+        scaled(serif, size: size).weight(.black)
     }
 
     /// A Fraunces heading (window titles, the aggregate status line).
     public static func heading(size: CGFloat) -> Font {
-        .custom(serif, size: size).weight(.semibold)
+        scaled(serif, size: size).weight(.semibold)
     }
 
     /// Hanken Grotesk body text.
     public static func body(size: CGFloat = 13, weight: Font.Weight = .regular) -> Font {
-        .custom(sans, size: size).weight(weight)
+        scaled(sans, size: size).weight(weight)
+    }
+
+    /// The Dynamic Type ramp a point size belongs on.
+    ///
+    /// `Font.custom(_:size:)` scales every custom font relative to `.body`, so at a large text
+    /// setting a 22pt pane heading and a 10pt column label grow by the same multiplier and the
+    /// hierarchy the sizes were chosen to express flattens out. Naming the nearest system text
+    /// style instead puts each size on the ramp AppKit would have used for it.
+    ///
+    /// - Parameter size: The design's point size.
+    /// - Returns: The text style to scale relative to.
+    public static func textStyle(forSize size: CGFloat) -> Font.TextStyle {
+        switch size {
+        case 24...: .largeTitle
+        case 19 ..< 24: .title
+        case 16 ..< 19: .title2
+        case 15 ..< 16: .title3
+        case 13 ..< 15: .body
+        case 12 ..< 13: .callout
+        case 11 ..< 12: .subheadline
+        default: .caption
+        }
+    }
+
+    /// A bundled family at a point size, scaling on that size's own Dynamic Type ramp.
+    private static func scaled(_ family: String, size: CGFloat) -> Font {
+        .custom(family, size: size, relativeTo: textStyle(forSize: size))
     }
 }

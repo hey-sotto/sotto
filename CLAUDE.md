@@ -220,9 +220,24 @@ the **phone edge** and in **packaging**:
   post it was meant to follow and cancel a live alert. Alerts are `VISIBILITY_PRIVATE` with a
   title-only `publicVersion`, which is the redaction hook Android gives an app, not a guarantee:
   the platform default is to show private notifications in full on the lock screen, and only the
-  user's "hide sensitive content" setting changes that. Still open on #283: the accessibility
-  pass. The on-device feel of the permission, settings, and notification surfaces stays
-  `test:manual` (docs/specs/testing.md section 1).
+  user's "hide sensitive content" setting changes that. The on-device feel of the permission,
+  settings, and notification surfaces stays `test:manual` (docs/specs/testing.md section 1).
+- Accessibility: both apps have had the screen-reader, dynamic-type, and focus-order pass
+  (#302). On the phone, the vocabulary lives in `ui/a11y/SpokenText.kt` (pure, unit-tested:
+  the words TalkBack says are pinned there, not left to whatever the layout concatenates) and
+  the attachment points in `ui/a11y/Semantics.kt` (`readsAs`, `decorative`, `sottoHeading`,
+  `announces`, `traversalGroup`). Two Compose rules to keep in mind before adding a label: a
+  `contentDescription` set on a **non-merging** container with children is never spoken (the
+  node is not screen-reader-focusable), so an attribution has to go on a leaf or on a merged
+  node, which is why a markdown reply is grouped rather than described; and a **live region
+  whose description changes every frame** (a mic level, a progress percentage) traps a reader
+  on a node that re-announces forever, so fast-changing visuals are `decorative()` and the
+  status is announced once from the text beside them. On the Mac, `SottoFont` now scales each
+  point size on its own Dynamic Type ramp via `SottoFont.textStyle(forSize:)` (the ramp is
+  unit-tested; note macOS `.footnote` is 10pt and `.subheadline` is 11pt, so a fixed
+  `.system(size: 11)` converts to `.subheadline`), and `SottoDesign/Accessibility.swift` adds
+  `sottoHeading()` plus the named `SottoReadingOrder` used by the split view. Verifying the
+  result with a real TalkBack/VoiceOver pass on device stays `test:manual`.
 - Packaging: `package.sh` now stages the built iroh sidecar into the `.dmg` and defines
   the appliance's required fleet (orchestrator, sidecar, Ollama) versus the opt-in Mac
   speech services (Kokoro/whisper, not launched by default, absence not unhealthy) via

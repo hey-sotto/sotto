@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.doyledit.sotto.chat.Chat
+import com.doyledit.sotto.ui.a11y.readsAs
 
 /**
  * The navigation drawer behind the ☰, laid out like the Claude app: the SOTTO wordmark,
@@ -78,10 +79,14 @@ fun ConversationDrawer(
 
 @Composable
 private fun DrawerHeader() {
+    // The wordmark is styled all-caps; spoken it has to be the name, not six letters.
     Text(
         "SOTTO",
         style = MaterialTheme.typography.headlineSmall,
-        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp),
+        modifier =
+            Modifier
+                .padding(start = 16.dp, top = 12.dp, bottom = 12.dp)
+                .readsAs("Sotto", heading = true),
     )
 }
 
@@ -94,11 +99,16 @@ private fun RecentsList(
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.verticalScroll(rememberScrollState())) {
+        // Spoken as a word, not as an initialism: TalkBack reads an all-caps token letter by
+        // letter ("R E C E N T S"), which the visual smallcaps styling does not intend.
         Text(
             "RECENTS",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 8.dp),
+            modifier =
+                Modifier
+                    .padding(start = 16.dp, top = 4.dp, bottom = 8.dp)
+                    .readsAs("Recents", heading = true),
         )
         if (chats.isEmpty()) {
             Text(

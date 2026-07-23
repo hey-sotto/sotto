@@ -66,6 +66,9 @@ import com.doyledit.sotto.chat.ConversationUiState
 import com.doyledit.sotto.chat.ConversationViewModel
 import com.doyledit.sotto.chat.Role
 import com.doyledit.sotto.transport.LinkStatus
+import com.doyledit.sotto.ui.a11y.SpokenText
+import com.doyledit.sotto.ui.a11y.readsAs
+import com.doyledit.sotto.ui.a11y.traversalGroup
 import com.doyledit.sotto.voice.OnDeviceDictation
 import com.doyledit.sotto.voice.OnDeviceTts
 import kotlinx.coroutines.launch
@@ -203,6 +206,9 @@ private fun rememberVoiceSession(): VoiceSession {
     )
 }
 
+/** The quality tier the top-bar badge advertises. Placeholder until /v1/models lands (#226). */
+private const val MODEL_TIER = "26B"
+
 private fun activeChatTitle(state: ConversationUiState): String =
     state.chats.firstOrNull { it.id == state.selectedChatId }?.title?.ifBlank { null } ?: "New chat"
 
@@ -211,10 +217,11 @@ private fun ModelBadge() {
     Surface(
         color = MaterialTheme.colorScheme.secondaryContainer,
         shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.padding(end = 12.dp).wrapContentWidth(),
+        // "26B" alone is meaningless out loud; say what the number is.
+        modifier = Modifier.padding(end = 12.dp).wrapContentWidth().readsAs(SpokenText.modelBadge(MODEL_TIER)),
     ) {
         Text(
-            "26B",
+            MODEL_TIER,
             color = MaterialTheme.colorScheme.secondary,
             style = MaterialTheme.typography.labelLarge,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -321,7 +328,13 @@ private fun MessageBubble(
     if (isUser) {
         UserBubble(message.content, style, animateEntry)
     } else {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        // A reply keeps its own rendered semantics: a heading, a list item, and a code block
+        // each read better as themselves than flattened into one description of the markdown
+        // source. That rules out attributing the reply the way the user's bubble is attributed,
+        // since a contentDescription would have to replace what it describes. Grouping is what
+        // is left: the reply is read through before the reader moves on, and the attributed
+        // "You said" on the turn above it is what delimits one turn from the next.
+        Column(modifier = Modifier.fillMaxWidth().traversalGroup()) {
             if (message.servedOnDevice) OnDeviceLabel()
             MarkdownText(
                 text = message.content,
@@ -344,8 +357,10 @@ private fun UserBubble(
         if (animateEntry) appear.animateTo(1f, spring(dampingRatio = 0.6f, stiffness = 320f))
     }
     // Let the bubble grow to most of the width (long messages reach almost to the left),
-    // while short ones still hug their text.
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+    // while short ones still hug their text. The right alignment is the only cue that this is
+    // the user's turn, and alignment does not survive into a screen reader, so the whole bubble
+    // reads as one attributed phrase (the text is plain, so nothing is lost by flattening it).
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth().readsAs(SpokenText.userTurn(text))) {
         val maxBubble = maxWidth * 0.92f
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Surface(

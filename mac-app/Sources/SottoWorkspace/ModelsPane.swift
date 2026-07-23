@@ -158,6 +158,7 @@ public struct ModelsPane: View {
             Text("Download a model")
                 .font(SottoFont.heading(size: 16))
                 .foregroundStyle(SottoColor.mint)
+                .sottoHeading()
             Text("The backend tag to pull, for example gemma4:26b. It downloads to this Mac.")
                 .font(SottoFont.body(size: 11))
                 .foregroundStyle(SottoColor.slate)

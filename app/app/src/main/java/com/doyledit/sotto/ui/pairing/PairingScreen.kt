@@ -37,6 +37,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.doyledit.sotto.ToolLoopService
+import com.doyledit.sotto.ui.a11y.SpokenText
+import com.doyledit.sotto.ui.a11y.announces
+import com.doyledit.sotto.ui.a11y.readsAs
 
 /**
  * The pairing screen: scan the Mac's QR ticket with the camera (or paste it), then
@@ -118,7 +121,14 @@ private fun EnterTicket(
         )
     }
     state.error?.let {
-        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            it,
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodyMedium,
+            // A failed connect leaves the reader's focus on the button that just failed; the
+            // reason sits below it and would otherwise have to be hunted for.
+            modifier = Modifier.announces(it),
+        )
     }
     if (scanning) {
         OutlinedButton(onClick = { scanning = false }, modifier = Modifier.fillMaxWidth()) {
@@ -155,11 +165,15 @@ private fun Confirm(
         style = MaterialTheme.typography.titleMedium,
         textAlign = TextAlign.Center,
     )
+    // Read one character at a time, or a screen reader speaks "472916" as a single number and
+    // the user has nothing to compare against the digits on the Mac. Mirrors SASFormat there.
+    val sas = state.sas.orEmpty()
     Text(
-        state.sas.orEmpty(),
+        sas,
         style = MaterialTheme.typography.displayMedium,
         fontSize = 56.sp,
         letterSpacing = 8.sp,
+        modifier = Modifier.readsAs(SpokenText.spelledOut(sas)),
     )
     Button(onClick = { viewModel.confirm(matched = true) }, modifier = Modifier.fillMaxWidth()) {
         Text("Yes, they match")

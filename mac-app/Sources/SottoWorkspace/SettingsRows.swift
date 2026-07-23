@@ -142,6 +142,7 @@ extension SettingsPane {
                 Text(title)
                     .font(SottoFont.heading(size: 16))
                     .foregroundStyle(SottoColor.mint)
+                    .sottoHeading()
                 Text(blurb)
                     .font(SottoFont.body(size: 11))
                     .foregroundStyle(SottoColor.slate)

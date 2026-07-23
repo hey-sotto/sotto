@@ -46,6 +46,7 @@ struct MemoryDetailView: View {
             Text(MemoryDetailView.sourceLabel(memory.source))
                 .font(SottoFont.heading(size: 16))
                 .foregroundStyle(SottoColor.mint)
+                .sottoHeading()
             Spacer()
             Button(memory.pinned ? "Unpin" : "Pin") {
                 Task { await model.setPinned(!memory.pinned) }
@@ -167,6 +168,7 @@ struct MemoryDetailView: View {
         Text(text)
             .font(SottoFont.heading(size: 13))
             .foregroundStyle(SottoColor.amber)
+            .sottoHeading()
     }
 
     private func errorBanner(_ message: String) -> some View {

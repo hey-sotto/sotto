@@ -28,6 +28,7 @@
                 Text("Pair a device")
                     .font(SottoFont.heading(size: 21))
                     .foregroundStyle(SottoColor.mint)
+                    .sottoHeading()
                 PairingQRCode(ticket: ticket)
                 Text("Scan this with the Sotto app. A six-digit code will appear.")
                     .font(SottoFont.body(size: 13))
@@ -43,6 +44,12 @@
         let sas: String
         let onConfirm: () -> Void
         let onReject: () -> Void
+        /// The digit size, following the user's text-size setting.
+        ///
+        /// The digits are the security decision of the whole ceremony. A fixed
+        /// `.system(size:)` has no Dynamic Type ramp, unlike the bundled families, and this is
+        /// exactly the wrong place to opt out of one.
+        @ScaledMetric(relativeTo: .largeTitle) private var digitSize: CGFloat = 44
 
         var body: some View {
             VStack(spacing: 16) {
@@ -50,11 +57,12 @@
                     .font(SottoFont.heading(size: 18))
                     .foregroundStyle(SottoColor.mint)
                     .multilineTextAlignment(.center)
+                    .sottoHeading()
                 Text(SASFormat.grouped(sas))
                     // Deliberately the system monospaced font, not SottoFont: a security
                     // code needs fixed-width glyphs so every digit lines up for an
                     // unambiguous read against the phone's display.
-                    .font(.system(size: 44, weight: .bold, design: .monospaced))
+                    .font(.system(size: digitSize, weight: .bold, design: .monospaced))
                     .tracking(8)
                     .foregroundStyle(SottoColor.amber)
                     .accessibilityLabel(SASFormat.spelledOut(sas))
@@ -92,7 +100,7 @@
                     // Deliberately the system monospaced font, not SottoFont: this shows a
                     // node id, so fixed-width glyphs keep it aligned and readable
                     // per-character rather than reflowing with proportional kerning.
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(.subheadline, design: .monospaced))
                     .foregroundStyle(SottoColor.slate)
                     .multilineTextAlignment(.center)
                     .textSelection(.enabled)

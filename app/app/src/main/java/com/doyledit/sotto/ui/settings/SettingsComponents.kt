@@ -18,6 +18,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.doyledit.sotto.ui.a11y.readsAs
+import com.doyledit.sotto.ui.a11y.sottoHeading
 
 // The small building blocks the settings sections are assembled from: a titled card, a row of
 // single-choice chips, a label, a label-and-value pair, and the destructive-action dialog.
@@ -28,7 +30,9 @@ internal fun SectionCard(
     title: String,
     content: @Composable () -> Unit,
 ) {
-    Text(title, style = MaterialTheme.typography.titleMedium)
+    // A heading, so TalkBack's heading navigation can jump between sections instead of walking
+    // every chip and switch on a long settings screen.
+    Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.sottoHeading())
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -65,6 +69,8 @@ internal fun Label(text: String) {
         text.uppercase(),
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
+        // The caps are styling; spoken, an all-caps token is read letter by letter.
+        modifier = Modifier.readsAs(text),
     )
 }
 
@@ -74,13 +80,22 @@ internal fun LabeledValue(
     label: String,
     value: String,
 ) {
-    Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-    Text(
-        value,
-        style = MaterialTheme.typography.bodyMedium,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-    )
+    // Name and value are one fact, and the value is often an address or an ID that means
+    // nothing announced on its own, so they are read together.
+    // The nested Column keeps the section card's own 8dp rhythm between the two lines; without
+    // it the pair would close up while every other row in the card stayed spaced.
+    Column(
+        modifier = Modifier.readsAs("$label, $value"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 /**

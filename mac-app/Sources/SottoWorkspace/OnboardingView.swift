@@ -54,6 +54,7 @@ public struct OnboardingView: View {
             Text(onboarding.step.title)
                 .font(SottoFont.heading(size: 22))
                 .foregroundStyle(SottoColor.mint)
+                .sottoHeading()
             Text(onboarding.step.blurb)
                 .font(SottoFont.body(size: 12))
                 .foregroundStyle(SottoColor.slate)

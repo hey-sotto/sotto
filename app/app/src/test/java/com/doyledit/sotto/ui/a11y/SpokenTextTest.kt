@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.ui.a11y
+
+import com.doyledit.sotto.transport.LinkStatus
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+/**
+ * The words TalkBack actually says. These are the whole screen for a user who cannot see it,
+ * so each phrasing is pinned rather than left to whatever the visual layout happens to
+ * concatenate: an unattributed transcript, a bare "26B", or a code read as a number are all
+ * silent failures on a sighted review.
+ */
+class SpokenTextTest {
+    @Test
+    fun aUserTurnIsAttributedToTheUser() {
+        assertEquals("You said: remind me at six", SpokenText.userTurn("remind me at six"))
+    }
+
+    @Test
+    fun theThinkingPlaceholderSpeaksOneStablePhrase() {
+        // The visible word is picked at random per turn for whimsy; the spoken one must not be,
+        // or the same state reads as a different thing every turn.
+        assertEquals("Sotto is thinking", SpokenText.THINKING)
+    }
+
+    @Test
+    fun everyLinkStateHasItsOwnPhrase() {
+        assertEquals("Connected to your Mac", SpokenText.linkStatus(LinkStatus.Online))
+        assertEquals("Connecting to your Mac", SpokenText.linkStatus(LinkStatus.Connecting))
+        assertEquals("Offline, reconnecting to your Mac", SpokenText.linkStatus(LinkStatus.Offline))
+    }
+
+    @Test
+    fun theDictationTranscriptAnnouncesTheWordsSoFar() {
+        assertEquals("Listening", SpokenText.transcript(partialText = "", error = null))
+        assertEquals("Heard: set a timer", SpokenText.transcript(partialText = "set a timer", error = null))
+    }
+
+    @Test
+    fun aDictationErrorReplacesTheTranscript() {
+        assertEquals(
+            "Dictation failed: no microphone",
+            SpokenText.transcript(partialText = "set a timer", error = "no microphone"),
+        )
+    }
+
+    @Test
+    fun aSensitiveToolIsNamedAsSensitive() {
+        assertEquals("Send SMS, sensitive", SpokenText.tool("Send SMS", sensitive = true))
+        assertEquals("Set a timer", SpokenText.tool("Set a timer", sensitive = false))
+    }
+
+    @Test
+    fun theModelBadgeSaysWhatTheNumberIs() {
+        assertEquals("Model, 26B", SpokenText.modelBadge("26B"))
+    }
+
+    @Test
+    fun aPairingCodeIsSpelledOutDigitByDigit() {
+        // Matching the Mac's SASFormat.spelledOut: "472916" must be heard as six digits to
+        // compare against the Mac, not as "four hundred seventy-two thousand...".
+        assertEquals("4 7 2 9 1 6", SpokenText.spelledOut("472916"))
+        assertEquals("4 7 2 9 1 6", SpokenText.spelledOut("472 916"))
+        assertEquals("", SpokenText.spelledOut(""))
+    }
+}

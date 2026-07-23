@@ -157,6 +157,7 @@ public struct ProjectsPane: View {
             Text(title)
                 .font(SottoFont.heading(size: 16))
                 .foregroundStyle(SottoColor.mint)
+                .sottoHeading()
             TextField("Name", text: $nameDraft)
                 .textFieldStyle(.roundedBorder)
                 .font(SottoFont.body(size: 13))

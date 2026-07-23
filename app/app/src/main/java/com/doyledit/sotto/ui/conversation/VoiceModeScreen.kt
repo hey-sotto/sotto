@@ -54,6 +54,9 @@ import com.doyledit.sotto.WakeWordService
 import com.doyledit.sotto.chat.ConversationIntent
 import com.doyledit.sotto.chat.ConversationViewModel
 import com.doyledit.sotto.chat.Role
+import com.doyledit.sotto.ui.a11y.SpokenText
+import com.doyledit.sotto.ui.a11y.announces
+import com.doyledit.sotto.ui.a11y.decorative
 import com.doyledit.sotto.voice.BargeInDetector
 import com.doyledit.sotto.voice.OnDeviceDictation
 import com.doyledit.sotto.voice.OnDeviceTts
@@ -291,14 +294,23 @@ private fun VoiceModeContent(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                VoiceOrb(phase = ui.phase, level = ui.level)
+                // The orb restates the phase and the mic level that the caption below already
+                // speaks; as a reader stop it would only be a second copy of the same fact.
+                VoiceOrb(phase = ui.phase, level = ui.level, modifier = Modifier.decorative())
             }
+            // The caption is the whole state machine made visible (listening, thinking,
+            // speaking, muted, and the words heard so far). Nothing else on this screen says
+            // where the turn is, so it is announced on every change rather than waited for.
             Text(
                 text = caption(ui),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(bottom = 40.dp),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 40.dp)
+                        .announces(spokenCaption(ui), assertive = true),
             )
             VoiceModeControls(ui = ui, actions = actions)
         }
@@ -380,6 +392,7 @@ private fun HoldToTalkButton(
 private fun VoiceOrb(
     phase: VoicePhase,
     level: Float,
+    modifier: Modifier = Modifier,
 ) {
     val transition = rememberInfiniteTransition(label = "orb")
     val pulse by transition.animateFloat(
@@ -401,7 +414,7 @@ private fun VoiceOrb(
     val scale by animateFloatAsState(targetValue = target, label = "orbScale")
     Box(
         modifier =
-            Modifier
+            modifier
                 .size(ORB_SIZE.dp)
                 .scale(scale)
                 .clip(CircleShape)
@@ -436,6 +449,22 @@ private fun caption(ui: VoiceModeUi): String =
         ui.phase == VoicePhase.Listening -> ui.partial.ifBlank { "Start talking" }
         ui.phase == VoicePhase.Thinking -> "Thinking…"
         else -> "Speaking…"
+    }
+
+/**
+ * What the caption says out loud, which is not always what it shows.
+ *
+ * The visible copy leans on the orb and on trailing ellipses for tone; spoken, each phase has to
+ * name itself, and a growing partial has to be marked as the words heard rather than an
+ * instruction.
+ */
+private fun spokenCaption(ui: VoiceModeUi): String =
+    when {
+        ui.mode == VoiceInputMode.HANDS_FREE && ui.muted -> "Microphone muted"
+        ui.phase == VoicePhase.Idle -> "Hold to talk"
+        ui.phase == VoicePhase.Listening -> SpokenText.transcript(ui.partial, error = null)
+        ui.phase == VoicePhase.Thinking -> SpokenText.THINKING
+        else -> "Sotto is speaking"
     }
 
 private const val VOICE_TAG = "SottoVoice"

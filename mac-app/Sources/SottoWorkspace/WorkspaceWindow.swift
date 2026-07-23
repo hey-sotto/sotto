@@ -93,8 +93,10 @@ public struct WorkspaceWindow: View {
         NavigationSplitView {
             WorkspaceSidebar(selection: $section, health: health)
                 .navigationSplitViewColumnWidth(min: 210, ideal: 230, max: 280)
+                .sottoReadingOrder(.navigation)
         } detail: {
             mainArea
+                .sottoReadingOrder(.detail)
                 .navigationTitle(section.title)
                 .toolbar { toolbar }
                 .toolbarBackground(SottoColor.surface0, for: .windowToolbar)
@@ -145,9 +147,14 @@ public struct WorkspaceWindow: View {
             }
             .frame(width: 300)
             .background(SottoColor.surface0)
+            // Which service is selected, then the service itself. VoiceOver would otherwise
+            // read the two columns in layout order, which is the same thing by luck here and
+            // not by statement.
+            .sottoReadingOrder(.list)
             Divider().overlay(SottoColor.slateDim.opacity(0.4))
             servicesDetail
                 .frame(maxWidth: .infinity)
+                .sottoReadingOrder(.detail)
         }
         .background(SottoColor.surface0)
         // The viewer follows the selection rather than owning it: the services list is

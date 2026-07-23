@@ -41,6 +41,7 @@ struct ModelDetailView: View {
             Text(installed.name)
                 .font(SottoFont.heading(size: 20))
                 .foregroundStyle(SottoColor.mint)
+                .sottoHeading()
             Spacer()
             Text(ModelListRow.residencyLabel(model.resident(installed.name)))
                 .font(SottoFont.body(size: 11))
@@ -117,6 +118,7 @@ struct ModelDetailView: View {
         Text(text)
             .font(SottoFont.heading(size: 13))
             .foregroundStyle(SottoColor.amber)
+            .sottoHeading()
     }
 
     private func errorBanner(_ message: String) -> some View {

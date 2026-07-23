@@ -57,8 +57,11 @@ public struct ServicesOverview: View {
                     .monospacedDigit()
                     .foregroundStyle(SottoColor.slate)
             }
+            // The trait goes on the combined element, not on the title inside it: combining
+            // replaces the children's semantics, so a header trait on the child is dropped.
             .accessibilityElement(children: .combine)
             .accessibilityLabel("\(summary.title). \(summary.detail)")
+            .sottoHeading()
             VStack(spacing: 0) {
                 columnHeadings
                 ForEach(services) { service in
@@ -139,6 +142,7 @@ public struct ServicesOverview: View {
                 Text("What needs to run?")
                     .font(SottoFont.heading(size: 22))
                     .foregroundStyle(SottoColor.mint)
+                    .sottoHeading()
                 Text("You do not need everything on at once. Turn on only what you plan to use.")
                     .font(SottoFont.body(size: 13))
                     .foregroundStyle(SottoColor.slate)

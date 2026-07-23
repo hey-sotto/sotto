@@ -138,6 +138,7 @@ public struct ChatsPane: View {
             Text("Rename chat")
                 .font(SottoFont.heading(size: 16))
                 .foregroundStyle(SottoColor.mint)
+                .sottoHeading()
             TextField("Title", text: $renameText)
                 .textFieldStyle(.roundedBorder)
                 .font(SottoFont.body(size: 13))
