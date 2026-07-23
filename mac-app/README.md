@@ -14,8 +14,9 @@ voice features grow inside it; the full appliance experience is roadmap Phase 5.
 A single SwiftPM package (`SottoMacApp`) with one app executable, three libraries, a
 packaging helper executable, and their test targets:
 
-- `SottoMenuBar` (executable): the SwiftUI `MenuBarExtra` app shell. No dock icon, no
-  main window; it renders a placeholder status menu over the supervised services.
+- `SottoMenuBar` (executable): the SwiftUI app shell. A regular Dock app with the
+  three-column workspace window plus a `MenuBarExtra` companion over the supervised
+  services.
 - `TransportClient` (library): a placeholder control client for the iroh sidecar's
   local socket. It carries the socket path and protocol constants from
   [`../docs/specs/transport.md`](../docs/specs/transport.md); the socket I/O lands
@@ -26,13 +27,14 @@ packaging helper executable, and their test targets:
   control-socket `status`), and each running process is sampled for CPU, resident
   memory, and uptime through `proc_pid_rusage`, alongside the restart count the
   supervisor already tracked.
-- `Packaging` (library): the app-bundle manifest. `SottoIdentity` single-sources the
-  bundle identity (bundle id, names, menu-bar-agent flag, macOS floor) that the
-  distributable `.app` carries, and `BundleManifest` renders it to an `Info.plist`, so
-  the identity, the copied binary name, and `CFBundleExecutable` cannot drift.
-- `sotto-package` (executable): a build-time CLI that renders the `Info.plist` and
-  reports the bundle and executable names for the packaging script. It is not shipped
-  inside the app.
+- `Packaging` (library): the app-bundle manifest and the app icon. `SottoIdentity`
+  single-sources the bundle identity (bundle id, names, icon name, menu-bar-agent flag,
+  macOS floor) that the distributable `.app` carries, and `BundleManifest` renders it to
+  an `Info.plist`, so the identity, the copied binary name, and `CFBundleExecutable`
+  cannot drift. `AppIcon.swift` draws the icon (see "App icon" below).
+- `sotto-package` (executable): a build-time CLI that renders the `Info.plist` and the
+  `.iconset`, and reports the bundle, executable, and icon names for the packaging
+  script. It is not shipped inside the app.
 
 ## Build settings
 
@@ -65,11 +67,29 @@ make package
 ```
 
 The script builds `--configuration release`, assembles `Sotto.app/Contents` around the
-`SottoMenuBar` binary with an `Info.plist` rendered from the `Packaging` library, stages
-the native service helpers the supervisor launches into `Contents/MacOS`, signs the
-staged helpers bottom-up and then the bundle (so a nested helper does not invalidate the
-signature), and wraps it in a `UDZO` `.dmg`. The version comes from the top-level
-[`../VERSION`](../VERSION).
+`SottoMenuBar` binary with an `Info.plist` rendered from the `Packaging` library, renders
+the app icon into `Contents/Resources/Sotto.icns`, stages the native service helpers the
+supervisor launches into `Contents/MacOS`, signs the staged helpers bottom-up and then the
+bundle (so a nested helper does not invalidate the signature), and wraps it in a `UDZO`
+`.dmg`. The version comes from the top-level [`../VERSION`](../VERSION).
+
+### App icon
+
+The icon is generated from source, not committed as binary exports. `AppIcon.swift` in
+the `Packaging` library defines the artwork as fractions of the canvas: the five-bar Sotto
+waveform mark (the same signature the menu-bar `WaveformGlyph` draws, frozen at rest) in
+amber on a near-black rounded tile, matching the palette in
+[`../CLAUDE.md`](../CLAUDE.md). `package.sh` renders it to every macOS slot:
+
+```bash
+swift run sotto-package iconset --output dist/Sotto.iconset
+iconutil --convert icns dist/Sotto.iconset --output Sotto.icns
+```
+
+One definition covers 16pt through 512pt at 1x and 2x, so no slot can drift from the
+others, and a palette change is a one-line edit rather than ten re-exported PNGs.
+`CFBundleIconFile` names the resulting `Sotto` resource. There is no asset catalog: a
+SwiftPM build has no `actool` step, so an `.icns` is the portable form here.
 
 ### Bundled native service helpers
 
