@@ -4,6 +4,7 @@
 package com.doyledit.sotto.transport
 
 import android.content.Context
+import com.doyledit.sotto.settings.AppPreferencesStore
 import kotlinx.serialization.json.Json
 import java.io.File
 
@@ -22,11 +23,21 @@ class MacPeerStore(
             ignoreUnknownKeys = true
             prettyPrint = false
         },
+    private val relayOverride: () -> String? = { null },
 ) {
-    /** The paired Mac, or null if this phone has not paired yet. */
+    /**
+     * The paired Mac, or null if this phone has not paired yet.
+     *
+     * The relay the settings screen pins wins over the one the Mac advertised in its ticket
+     * (docs/specs/config-and-secrets.md section 9: the two sides should agree on the relay).
+     * Applying it here means every dial path picks it up, since they all read the peer through
+     * this store. It is only a hint either way: the NodeId is what authorizes the connection.
+     */
     fun load(): MacPeer? {
         if (!file.exists()) return null
-        return runCatching { json.decodeFromString(MacPeer.serializer(), file.readText()) }.getOrNull()
+        val peer = runCatching { json.decodeFromString(MacPeer.serializer(), file.readText()) }.getOrNull()
+        val override = relayOverride()
+        return if (override == null) peer else peer?.copy(relayUrl = override)
     }
 
     /** Persist the paired Mac, replacing any earlier pairing. */
@@ -35,9 +46,18 @@ class MacPeerStore(
     }
 
     companion object {
-        private const val FILE_NAME = "mac-peer.json"
+        /** The pairing file under the app's files dir, deleted by the settings unpair. */
+        const val FILE_NAME: String = "mac-peer.json"
 
-        /** The store rooted at the app's private files dir. */
-        fun forContext(context: Context): MacPeerStore = MacPeerStore(File(context.filesDir, FILE_NAME))
+        /** The store rooted at the app's private files dir, honoring the settings relay override. */
+        fun forContext(context: Context): MacPeerStore {
+            // The override lambda outlives the call, and callers pass an Activity: hold the
+            // application context so a store kept by a ViewModel cannot leak a rotated Activity.
+            val app = context.applicationContext
+            return MacPeerStore(
+                file = File(app.filesDir, FILE_NAME),
+                relayOverride = { AppPreferencesStore.forContext(app).state.value.relayUrl },
+            )
+        }
     }
 }

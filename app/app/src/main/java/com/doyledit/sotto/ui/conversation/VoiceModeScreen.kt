@@ -108,7 +108,7 @@ fun VoiceModeScreen(
     onExit: () -> Unit,
 ) {
     val context = LocalContext.current
-    val prefsStore = remember { VoicePreferencesStore(context.applicationContext) }
+    val prefsStore = remember { VoicePreferencesStore.forContext(context) }
     val dictationState by dictation.state.collectAsStateWithLifecycle()
     val chatState by viewModel.state.collectAsStateWithLifecycle()
     val speaking by tts.isSpeaking.collectAsStateWithLifecycle()

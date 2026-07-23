@@ -41,6 +41,28 @@ fun VoiceSettingsSheet(
 ) {
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
         Text("Voice settings", style = MaterialTheme.typography.titleLarge)
+        VoicePreferencesForm(preferences, onChange, onPreviewVoice)
+    }
+}
+
+/**
+ * The voice controls themselves, without the sheet's chrome. Shared by the in-conversation
+ * sheet and the voice-defaults section of settings, so both edit one set of preferences rather
+ * than offering two views of the same thing.
+ *
+ * Arguments:
+ *     preferences: The voice preferences to render.
+ *     onChange: Called with the edited preferences; the caller persists them.
+ *     onPreviewVoice: Speaks a sample in the chosen voice. Defaults to doing nothing, for a
+ *         caller with no speech pipeline running (settings, outside a voice turn).
+ */
+@Composable
+fun VoicePreferencesForm(
+    preferences: VoicePreferences,
+    onChange: (VoicePreferences) -> Unit,
+    onPreviewVoice: (Int) -> Unit = {},
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         SectionLabel("Voice")
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),

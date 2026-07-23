@@ -61,6 +61,41 @@ class MacPeerStoreTest {
     }
 
     @Test
+    fun theSettingsRelayOverrideReplacesTheOneTheTicketAdvertised() {
+        // The relay a user pins in settings (issue #299) has to reach every dial path, and they
+        // all read the peer through this store (docs/specs/config-and-secrets.md section 9).
+        val file = File(temporaryFolder.root, "mac-peer.json")
+        val peer =
+            MacPeer(
+                nodeId = "a".repeat(NODE_ID_HEX_CHARS),
+                relayUrl = "https://ticket-relay.example/",
+                directAddresses = listOf("10.0.0.5:60900"),
+            )
+        MacPeerStore(file).save(peer)
+
+        val overridden = MacPeerStore(file, relayOverride = { "https://pinned-relay.example/" }).load()
+
+        assertEquals("https://pinned-relay.example/", overridden?.relayUrl)
+        assertEquals("the override is a hint, not a new credential", peer.nodeId, overridden?.nodeId)
+        assertEquals(peer.directAddresses, overridden?.directAddresses)
+    }
+
+    @Test
+    fun noOverrideKeepsTheRelayFromTheTicket() {
+        val (store, _) = storeAt()
+        store.save(MacPeer(nodeId = "a".repeat(NODE_ID_HEX_CHARS), relayUrl = "https://ticket-relay.example/"))
+
+        assertEquals("https://ticket-relay.example/", store.load()?.relayUrl)
+    }
+
+    @Test
+    fun anOverrideDoesNotInventAPeerBeforePairing() {
+        val file = File(temporaryFolder.root, "mac-peer.json")
+
+        assertNull(MacPeerStore(file, relayOverride = { "https://pinned-relay.example/" }).load())
+    }
+
+    @Test
     fun reportsNoPeerWhenTheRecordIsUnreadable() {
         val (store, file) = storeAt()
         file.writeText("{ not json")

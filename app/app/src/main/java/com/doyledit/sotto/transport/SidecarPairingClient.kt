@@ -5,12 +5,9 @@ package com.doyledit.sotto.transport
 
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
@@ -62,32 +59,12 @@ class SidecarPairingClient(
         call("pair.confirm", buildJsonObject { put("match", matched) })
     }
 
+    private val rpc = SidecarRpc(connector, json, ioDispatcher)
+
     private suspend fun call(
         method: String,
         params: JsonObject,
-    ): JsonObject =
-        withContext(ioDispatcher) {
-            connector.open().use { connection ->
-                val request =
-                    buildJsonObject {
-                        put("id", "1")
-                        put("method", method)
-                        put("params", params)
-                    }
-                connection.output.write((json.encodeToString(JsonObject.serializer(), request) + "\n").toByteArray())
-                connection.output.flush()
-                val line =
-                    connection.input.bufferedReader().readLine()
-                        ?: throw PairingException("sidecar closed the connection during $method")
-                val response = json.parseToJsonElement(line).jsonObject
-                val ok = response["ok"]?.jsonPrimitive?.booleanOrNull ?: false
-                if (!ok) {
-                    val message = response["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
-                    throw PairingException(message ?: "$method failed")
-                }
-                response["result"]?.jsonObject ?: JsonObject(emptyMap())
-            }
-        }
+    ): JsonObject = rpc.call(method, params, ::PairingException)
 }
 
 /** A pairing attempt the sidecar rejected. */

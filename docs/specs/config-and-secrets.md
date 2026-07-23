@@ -31,7 +31,7 @@ Rules that both sides of every boundary must honor:
 - Every variable name uses the `SOTTO_` prefix except the two ecosystem-standard names the Compose files already use unprefixed: `OLLAMA_HOST` and `DATABASE_URL`. Do not rename those two; renaming breaks alignment with the existing compose files.
 - Defaults are chosen so that a native macOS run with no `.env` at all still boots in a safe local-only posture (loopback binds, SQLite store, sidecar over a local socket).
 
-The Kotlin app does not read `.env`. Its equivalent settings live in Android DataStore, set during first-run setup. Section 9 maps each relevant server variable to its app-side DataStore counterpart so the two sides stay coherent.
+The Kotlin app does not read `.env`. Its equivalent settings live in on-device preference storage, set during first-run setup and on the settings screen. Section 9 maps each relevant server variable to its app-side counterpart so the two sides stay coherent.
 
 ## 3. The canonical `.env.example`
 
@@ -310,21 +310,23 @@ Contract both implementations must satisfy:
 - The SQLite file path is created if missing, including parent directories. The default `./data/` directory is git-ignored data, never committed.
 - When `DATABASE_URL` carries a Postgres password it is a secret (Section 5); supply it through the environment or a Compose secret, never a committed file.
 
-## 9. App-side mapping (DataStore, not `.env`)
+## 9. App-side mapping (on-device preferences, not `.env`)
 
-The Kotlin app is configured at first-run setup and stores its settings in DataStore. For the two sides to interoperate, these app settings correspond to server variables:
+The Kotlin app is configured at first-run setup and on its settings screen. For the two sides to interoperate, these app settings correspond to server variables:
 
-| App setting (DataStore) | Server counterpart | Notes |
+| App setting | Server counterpart | Notes |
 | --- | --- | --- |
 | Mac peer public key (pinned) | the public key derived from `SOTTO_IROH_SECRET_KEY_FILE` | The app dials this key. The operator reads it from the mac-app. |
 | App peer public key (shown to operator) | an entry in `SOTTO_TRUST_STORE` | The operator adds it to the Mac's trust store. |
 | ALPN | `SOTTO_IROH_ALPN` | Must match exactly or no connection forms. Default `sotto/data/1`. |
-| Relay URL | `SOTTO_IROH_RELAY_URL` | App and Mac should agree on the relay (or both use defaults). |
+| Relay URL (settings, optional) | `SOTTO_IROH_RELAY_URL` | App and Mac should agree on the relay (or both use defaults). The app applies it as a dial hint on the Mac's `NodeAddr`, replacing the relay the pairing ticket advertised; it does not reconfigure the phone's own endpoint relays. |
 | Default model tier | `SOTTO_MODEL_FAST` / `SOTTO_MODEL_QUALITY` | The app picks a tier per chat; the server resolves the tier name to a tag. |
 | Voice | `SOTTO_TTS_VOICE` | App may override the server default per request. |
 | On-device fallback model | `SOTTO_MODEL_EDGE` | Lives entirely on the phone; not a server concern. UNVERIFIED tag. |
 
 The app never reads `.env` and never holds the Mac's secret key. It holds only public keys and its own iroh identity.
+
+Storage mechanism: the tool-enablement mirror uses Preferences DataStore, and the settings whose value must be read synchronously while the first frame composes (the theme, the message text size, the voice defaults, the onboarding-complete flag, the relay override) use `SharedPreferences`. Both are private to the app; the choice is about read timing, not about what is stored. Earlier drafts of this section said DataStore for everything, which the app never matched.
 
 ## 10. Alignment with the compose files
 

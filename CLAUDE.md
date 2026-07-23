@@ -180,10 +180,28 @@ the **phone edge** and in **packaging**:
   the app (system settings, the Shizuku app) survive process death. Note `MainActivity` no longer
   requests `POST_NOTIFICATIONS` at all: the flow is now the only place it is asked for, since
   Android denies permanently after two dismissals and a bare re-ask would spend the user's
-  remaining chance on a prompt they already answered. Still open on
-  #283: the Mac-side first-run flow, the full settings surfaces on both apps (phone: theme,
-  defaults, about, data reset, relay), proactive/action/error notifications, and the
-  accessibility pass. The on-device feel of the permission screens stays `test:manual`
+  remaining chance on a prompt they already answered. The phone's full settings surface has
+  landed too (#299): `SettingsScreen` is now the paired Mac plus appearance (theme, message
+  text size), voice defaults, the relay override, About, and the two destructive actions,
+  driven by a `SettingsViewModel` whose stores are all behind seams and unit-tested. Three
+  things there are worth knowing. **Theme is how deep the black goes, not light versus dark**
+  (near-black `#0B0D10` or true black for OLED): the app stays dark-only by design, and the
+  amber / teal / coral palette is identical in both. **Text size and the transcript pinch are
+  one persisted value** (`AppPreferencesStore` owns the old `chat_prefs/text_scale` key), and
+  the voice section reuses the in-conversation `VoicePreferencesForm`, so no surface shows a
+  second copy of a setting. **Unpair revokes, it does not delete `trust.json`**: it calls the
+  sidecar's `trust.revoke` (transport.md 5.3) so the revocation persists and any live
+  connection is torn down, because the sidecar holds that file in memory and rewrites it whole
+  on the next pairing, which would otherwise resurrect the old Mac. Erase additionally empties
+  the live tool-policy and sync stores through their own APIs (deleting a DataStore file
+  underneath a process singleton leaves every enabled tool callable) and clears every
+  preference file; it deliberately spares `sidecar/node.key` and the multi-gigabyte model
+  bundle. App preferences that must be read while the first frame composes sit on
+  `SharedPreferences` behind the `PreferenceBackend` seam, which is what makes them testable
+  off-device; config-and-secrets.md section 9 was corrected to say so (it claimed DataStore for
+  everything, which the app never matched). Still open on #283: the Mac-side first-run flow and
+  full Mac settings, proactive/action/error notifications, and the accessibility pass. The
+  on-device feel of the permission and settings screens stays `test:manual`
   (docs/specs/testing.md section 1).
 - Packaging: `package.sh` now stages the built iroh sidecar into the `.dmg` and defines
   the appliance's required fleet (orchestrator, sidecar, Ollama) versus the opt-in Mac

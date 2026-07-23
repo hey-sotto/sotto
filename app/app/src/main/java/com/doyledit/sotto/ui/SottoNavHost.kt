@@ -72,6 +72,13 @@ fun SottoNavHost(
             SettingsScreen(
                 onBack = { navController.popBackStack() },
                 onPair = { navController.navigate(Route.Pairing.path) },
+                // An erase returns the app to a fresh install, including the onboarding flag, so
+                // the user lands back on the welcome with nothing behind it on the back stack.
+                onErased = {
+                    navController.navigate(Route.Onboarding.path) {
+                        popUpTo(0) { inclusive = true }
+                    }
+                },
             )
         }
         composable(Route.Pairing.path) {

@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.ui.settings
+
+import android.content.Context
+import android.content.pm.PackageInfo
+import android.os.Build
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.doyledit.sotto.settings.AppPreferencesStore
+import com.doyledit.sotto.settings.LocalDataEraser
+import com.doyledit.sotto.settings.RelayOverrideResult
+import com.doyledit.sotto.settings.TextSizeOption
+import com.doyledit.sotto.settings.ThemeMode
+import com.doyledit.sotto.settings.parseRelayOverride
+import com.doyledit.sotto.transport.MacPeer
+import com.doyledit.sotto.transport.MacPeerStore
+import com.doyledit.sotto.voice.VoicePreferences
+import com.doyledit.sotto.voice.VoicePreferencesStore
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
+import java.io.File
+
+/**
+ * Drives the settings screen (issue #299): the paired Mac, appearance, voice defaults, the relay
+ * override, About, and the two destructive actions.
+ *
+ * Preferences have no save button. Every choice is written through to its store the moment it is
+ * made, and the stores are the process-wide ones the rest of the app reads, so a text size chosen
+ * here is the transcript's size and a voice chosen here is the voice sheet's voice.
+ *
+ * The relay is the exception: a URL is only stored once it parses, so a half-typed address never
+ * becomes the relay the link tries to use.
+ *
+ * Unpairing and erasing are not undoable, so each is a two-step [ask] then [confirm]; nothing
+ * happens until the user confirms the specific action they asked for.
+ *
+ * Arguments:
+ *     preferences: The app-wide preference store (theme, text scale, relay override).
+ *     voice: The voice defaults, shared with the in-conversation voice sheet.
+ *     eraser: The unpair and erase actions, as file and preference deletes.
+ *     pairedPeer: Reads the paired Mac; re-read on every resume, since pairing happens elsewhere.
+ *     about: The installed build's identity.
+ */
+class SettingsViewModel(
+    private val preferences: AppPreferencesStore,
+    private val voice: VoicePreferencesStore,
+    private val eraser: LocalDataEraser,
+    private val pairedPeer: () -> MacPeer?,
+    about: AboutInfo,
+) : ViewModel() {
+    private val _state =
+        MutableStateFlow(
+            SettingsUiState(
+                preferences = preferences.state.value,
+                voice = voice.state.value,
+                relayInput = preferences.state.value.relayUrl.orEmpty(),
+                about = about,
+            ).withPeer(pairedPeer()),
+        )
+
+    /** The screen's single source of truth. */
+    val state: StateFlow<SettingsUiState> = _state.asStateFlow()
+
+    private val _effects = Channel<SettingsEffect>(Channel.BUFFERED)
+
+    /** The one-shot effects the screen acts on. */
+    val effects: Flow<SettingsEffect> = _effects.receiveAsFlow()
+
+    init {
+        // The stores are shared, so a pinch in the transcript or a change in the voice sheet has
+        // to land here too rather than leaving a stale chip selected.
+        viewModelScope.launch {
+            preferences.state.collect { current -> _state.value = _state.value.copy(preferences = current) }
+        }
+        viewModelScope.launch {
+            voice.state.collect { current -> _state.value = _state.value.copy(voice = current) }
+        }
+    }
+
+    /** Re-read the paired Mac. Called on resume, since pairing happens on another screen. */
+    fun refresh() {
+        _state.value = _state.value.withPeer(pairedPeer())
+    }
+
+    /** Choose how dark the canvas is. */
+    fun setTheme(theme: ThemeMode) {
+        preferences.setTheme(theme)
+    }
+
+    /** Choose the default message text size. */
+    fun setTextSize(size: TextSizeOption) {
+        preferences.setTextScale(size.scale)
+    }
+
+    /**
+     * Change a voice default (voice, pace, input mode, wake word).
+     *
+     * The wake word is not just a stored flag: it decides whether a foreground service holds the
+     * microphone open. Persisting it without acting would leave the mic listening after the user
+     * switched it off, so the change is reported as an effect for the screen to apply.
+     */
+    fun setVoice(voicePreferences: VoicePreferences) {
+        val wakeWordWas = voice.state.value.wakeWord
+        voice.update(voicePreferences)
+        if (voicePreferences.wakeWord != wakeWordWas) {
+            _effects.trySend(SettingsEffect.WakeWordChanged(voicePreferences.wakeWord))
+        }
+    }
+
+    /** Record the relay field as typed, clearing the last save result. */
+    fun onRelayInputChange(input: String) {
+        _state.value = _state.value.copy(relayInput = input, relayInvalid = false, relaySaved = false)
+    }
+
+    /** Validate and store the relay override; a malformed URL leaves the stored one alone. */
+    fun saveRelay() {
+        when (val result = parseRelayOverride(_state.value.relayInput)) {
+            is RelayOverrideResult.Valid -> {
+                preferences.setRelayUrl(result.relayUrl)
+                _state.value = _state.value.copy(relayInvalid = false, relaySaved = true)
+            }
+
+            RelayOverrideResult.Invalid -> _state.value = _state.value.copy(relayInvalid = true, relaySaved = false)
+        }
+    }
+
+    /** Ask before running a destructive action; nothing happens until [confirm]. */
+    fun ask(action: DestructiveAction) {
+        _state.value = _state.value.copy(confirming = action)
+    }
+
+    /** Back out of a destructive action, changing nothing. */
+    fun dismiss() {
+        _state.value = _state.value.copy(confirming = null)
+    }
+
+    /**
+     * Run the destructive action the user was asked about, if any.
+     *
+     * The dialog closes first: revoking trust talks to the sidecar, so the work suspends, and
+     * leaving the dialog up until it returns would invite a second confirming tap.
+     */
+    fun confirm() {
+        val action = _state.value.confirming ?: return
+        _state.value = _state.value.copy(confirming = null)
+        viewModelScope.launch { run(action) }
+    }
+
+    private suspend fun run(action: DestructiveAction) {
+        val wakeWordWas = voice.state.value.wakeWord
+        when (action) {
+            DestructiveAction.UNPAIR -> eraser.unpair()
+            DestructiveAction.ERASE -> eraser.eraseEverything()
+        }
+        if (action == DestructiveAction.ERASE) {
+            // The preference stores are process singletons holding their values in memory; the
+            // files they read are now gone, so they have to be told before the state is rebuilt.
+            preferences.reload()
+            voice.reload()
+        }
+        _state.value =
+            _state.value
+                .let { if (action == DestructiveAction.ERASE) it.copy(relayInput = "") else it }
+                .copy(relayInvalid = false, relaySaved = false)
+                .withPeer(pairedPeer())
+        if (action != DestructiveAction.ERASE) return
+        // The erase cleared the wake-word preference, so the service holding the microphone has
+        // to be stopped as well; nothing else would.
+        if (wakeWordWas) _effects.trySend(SettingsEffect.WakeWordChanged(false))
+        _effects.trySend(SettingsEffect.Erased)
+    }
+
+    companion object {
+        /** Build the screen's state holder over this app's real stores. */
+        fun factory(context: Context): ViewModelProvider.Factory {
+            val app = context.applicationContext
+            return viewModelFactory {
+                initializer {
+                    SettingsViewModel(
+                        preferences = AppPreferencesStore.forContext(app),
+                        voice = VoicePreferencesStore.forContext(app),
+                        eraser = LocalDataEraser.forContext(app),
+                        // The raw pairing record, not MacPeerStore.forContext: that one already
+                        // substitutes the relay override, and this screen has to show the relay
+                        // the Mac itself advertised so clearing the override means something.
+                        pairedPeer = { MacPeerStore(File(app.filesDir, MacPeerStore.FILE_NAME)).load() },
+                        about = installedAboutInfo(app),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The installed build's identity, read off the package manager rather than a compiled-in
+ * constant, so About always reports the build it actually is.
+ *
+ * Arguments:
+ *     context: Any context; only the package name and manager are used.
+ */
+fun installedAboutInfo(context: Context): AboutInfo {
+    val info: PackageInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+    val code =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+    return AboutInfo(
+        versionName = info.versionName.orEmpty(),
+        versionCode = code,
+        packageName = context.packageName,
+    )
+}
+
+// The Mac is read, never held: pairing and unpairing both happen outside this state, so every
+// place that shows it derives from one freshly loaded peer.
+private fun SettingsUiState.withPeer(peer: MacPeer?): SettingsUiState =
+    copy(
+        paired = peer != null,
+        macNodeId = peer?.nodeId,
+        macAddresses = peer?.directAddresses ?: emptyList(),
+        macRelayUrl = peer?.relayUrl,
+    )

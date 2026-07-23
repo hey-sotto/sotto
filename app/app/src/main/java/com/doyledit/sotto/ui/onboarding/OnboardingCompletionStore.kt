@@ -25,8 +25,10 @@ class OnboardingCompletionStore(context: Context) : OnboardingCompletion {
         prefs.edit().putBoolean(KEY_COMPLETE, true).apply()
     }
 
-    private companion object {
-        const val FILE = "onboarding"
-        const val KEY_COMPLETE = "complete"
+    companion object {
+        /** The preference file this flag lives in, cleared by the settings data reset. */
+        const val FILE: String = "onboarding"
+
+        private const val KEY_COMPLETE = "complete"
     }
 }
