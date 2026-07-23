@@ -116,7 +116,23 @@ class ToolPolicyStore(
             ?.let { failure -> if (failure is CancellationException) throw failure }
     }
 
-    private companion object {
-        val ENABLED_TOOLS = stringSetPreferencesKey("enabled_tools")
+    /**
+     * Disable every tool, the settings data reset's half of the erase.
+     *
+     * It goes through the DataStore rather than deleting the file, because this store is a
+     * process singleton whose [cached] veto is fed from a flow: a file deleted underneath it
+     * would leave every previously enabled tool callable until the process died, which is the
+     * opposite of what erasing asks for. The edit is not written through to the Mac: erasing is
+     * a local action on this phone, and the Mac's own policy is the operator's to change.
+     */
+    suspend fun clearAll() {
+        dataStore.edit { prefs -> prefs[ENABLED_TOOLS] = emptySet() }
+    }
+
+    companion object {
+        /** The DataStore file under the app's files dir, cleared by the settings data reset. */
+        const val FILE_NAME: String = "tool_policy.preferences_pb"
+
+        private val ENABLED_TOOLS = stringSetPreferencesKey("enabled_tools")
     }
 }

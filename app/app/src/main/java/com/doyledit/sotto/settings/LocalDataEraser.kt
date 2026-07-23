@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.settings
+
+import android.content.Context
+import com.doyledit.sotto.sync.SyncGraph
+import com.doyledit.sotto.tools.ToolLoop
+import com.doyledit.sotto.tools.ToolPolicyStore
+import com.doyledit.sotto.transport.LocalSocketConnector
+import com.doyledit.sotto.transport.MacPeerStore
+import com.doyledit.sotto.transport.SidecarHost
+import com.doyledit.sotto.transport.SidecarTrustClient
+import com.doyledit.sotto.ui.onboarding.OnboardingCompletionStore
+import com.doyledit.sotto.voice.VoicePreferencesStore
+import kotlinx.coroutines.CancellationException
+import java.io.File
+
+/** Revokes a peer's trust on the local sidecar; unit tests supply a recording fake. */
+fun interface TrustRevoker {
+    /**
+     * Revoke [nodeId], tearing down any live connection it holds.
+     *
+     * Arguments:
+     *     nodeId: The peer's NodeId, lowercase hex.
+     */
+    suspend fun revoke(nodeId: String)
+}
+
+/**
+ * A process-lifetime store that has to be emptied through its own API, because it holds its
+ * data in memory and would not notice its backing file being deleted.
+ */
+fun interface ClearableStore {
+    /** Empty the store. */
+    suspend fun clear()
+}
+
+/**
+ * The settings screen's two destructive actions (issue #299).
+ *
+ * [unpair] forgets the Mac: it revokes the peer on the sidecar, which both persists the
+ * revocation and tears down any live connection (docs/specs/transport.md section 5.3), then
+ * deletes the pinned peer every dial path reads. `trust.json` is deliberately not deleted: the
+ * sidecar owns that file, holds it in memory, and rewrites it whole on the next pairing, so a
+ * delete behind its back would silently restore the old peer. Nothing else goes, so a user who
+ * just wants to re-pair keeps their tool toggles and preferences.
+ *
+ * [eraseEverything] additionally empties the live tool-policy and sync stores, drops their
+ * files, and clears every preference file, returning the app to its fresh-install state
+ * (including first-run onboarding).
+ *
+ * Two things are deliberately never touched. `node.key` is this phone's own iroh identity, not
+ * the pairing's, and rotating it under a live sidecar would pull the endpoint out from under the
+ * running process. The on-device model bundle is a multi-gigabyte download; silently throwing it
+ * away is not what "erase my data" asks for.
+ *
+ * Arguments:
+ *     filesDir: The app's private files directory.
+ *     preferences: Every preference file the app writes, cleared by [eraseEverything].
+ *     revoker: Revokes the paired Mac on the sidecar.
+ *     liveStores: The in-memory stores [eraseEverything] must empty through their own API.
+ */
+class LocalDataEraser(
+    private val filesDir: File,
+    private val preferences: List<PreferenceBackend>,
+    private val revoker: TrustRevoker = TrustRevoker {},
+    private val liveStores: List<ClearableStore> = emptyList(),
+) {
+    /** Forget the paired Mac, leaving every other local store intact. */
+    suspend fun unpair() {
+        val peerFile = File(filesDir, MacPeerStore.FILE_NAME)
+        // The peer file is the only record of which NodeId to revoke, so read it first. A
+        // sidecar that is down or has already forgotten the peer must not strand the user on a
+        // pairing they asked to drop, so the local half runs either way.
+        MacPeerStore(peerFile).load()?.nodeId?.let { nodeId ->
+            runCatching { revoker.revoke(nodeId) }
+                .exceptionOrNull()
+                ?.let { failure -> if (failure is CancellationException) throw failure }
+        }
+        peerFile.delete()
+    }
+
+    /** Forget the Mac and clear every local store this app owns. */
+    suspend fun eraseEverything() {
+        unpair()
+        // Emptied through their own API before their files go, since each is a process
+        // singleton that would otherwise keep serving what it already read.
+        liveStores.forEach { it.clear() }
+        ERASABLE_FILES.forEach { File(filesDir, it).delete() }
+        preferences.forEach(PreferenceBackend::clear)
+    }
+
+    companion object {
+        private val ERASABLE_FILES = listOf(ToolPolicyStore.FILE_NAME)
+
+        /** The eraser over this app's real stores. */
+        fun forContext(context: Context): LocalDataEraser {
+            val app = context.applicationContext
+            val trust = SidecarTrustClient(LocalSocketConnector(SidecarHost.socketPath(app)))
+            val syncMirror = SyncGraph.getInstance(app).mirror
+            return LocalDataEraser(
+                filesDir = app.filesDir,
+                preferences =
+                    listOf(
+                        AppPreferencesStore.FILE,
+                        AppPreferencesStore.CHAT_FILE,
+                        VoicePreferencesStore.FILE,
+                        OnboardingCompletionStore.FILE,
+                    ).map { PreferenceBackend.forFile(app, it) },
+                revoker = { nodeId -> trust.revoke(nodeId) },
+                liveStores =
+                    listOf(
+                        ClearableStore { ToolLoop.getInstance(app).policyStore.clearAll() },
+                        // The mirrored chats and projects the Mac sent this session live only in
+                        // memory (docs/specs/sync.md section 1), so an erase has to empty them or
+                        // the conversation would repaint them after the user was sent to onboarding.
+                        ClearableStore { syncMirror.replaceAll(emptyList(), 0, null) },
+                    ),
+            )
+        }
+    }
+}

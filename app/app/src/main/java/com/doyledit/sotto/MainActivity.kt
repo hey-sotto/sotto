@@ -9,7 +9,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.doyledit.sotto.settings.AppPreferencesStore
 import com.doyledit.sotto.ui.SottoNavHost
 import com.doyledit.sotto.ui.theme.SottoTheme
 
@@ -44,7 +48,10 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun SottoApp() {
-    SottoTheme {
+    // The theme is read from the settings store rather than passed in, so a change on the
+    // settings screen repaints the whole app immediately instead of on the next launch.
+    val preferences by AppPreferencesStore.forContext(LocalContext.current).state.collectAsStateWithLifecycle()
+    SottoTheme(theme = preferences.theme) {
         SottoNavHost(modifier = Modifier.fillMaxSize())
     }
 }

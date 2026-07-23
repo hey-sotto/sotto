@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.ui.settings
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+// The small building blocks the settings sections are assembled from: a titled card, a row of
+// single-choice chips, a label, a label-and-value pair, and the destructive-action dialog.
+
+/** A titled card holding one settings section. */
+@Composable
+internal fun SectionCard(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    Text(title, style = MaterialTheme.typography.titleMedium)
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            content()
+        }
+    }
+}
+
+/** A row of single-choice chips over an enum's entries. */
+@Composable
+internal fun <T> ChipRow(
+    options: List<T>,
+    selected: T,
+    label: (T) -> String,
+    onSelect: (T) -> Unit,
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (option in options) {
+            FilterChip(
+                selected = option == selected,
+                onClick = { onSelect(option) },
+                label = { Text(label(option)) },
+            )
+        }
+    }
+}
+
+/** A small caps label above a control. */
+@Composable
+internal fun Label(text: String) {
+    Text(
+        text.uppercase(),
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+/** A read-only field: its name in amber over its value. */
+@Composable
+internal fun LabeledValue(
+    label: String,
+    value: String,
+) {
+    Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+    Text(
+        value,
+        style = MaterialTheme.typography.bodyMedium,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/**
+ * The confirmation for a destructive action. Neither unpairing nor erasing can be undone, so
+ * each says exactly what it takes and what it leaves behind before it runs.
+ *
+ * Arguments:
+ *     action: The action awaiting confirmation, or null to show nothing.
+ *     onConfirm: Run the action.
+ *     onDismiss: Back out, changing nothing.
+ */
+@Composable
+internal fun ConfirmDialog(
+    action: DestructiveAction?,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (action == null) return
+    val (title, body) =
+        when (action) {
+            DestructiveAction.UNPAIR ->
+                "Unpair this Mac?" to
+                    "Sotto will stop dialing it and answer on device only until you pair again. " +
+                    "Your toggles and preferences are kept."
+
+            DestructiveAction.ERASE ->
+                "Erase local data?" to
+                    "This forgets the Mac, your tool toggles, and every preference on this phone. " +
+                    "It cannot be undone."
+        }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(body) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(
+                    if (action == DestructiveAction.UNPAIR) "Unpair" else "Erase",
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}

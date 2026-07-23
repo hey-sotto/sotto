@@ -105,7 +105,7 @@ class ToolLoop private constructor(context: Context) {
     val policyStore: ToolPolicyStore =
         ToolPolicyStore(
             PreferenceDataStoreFactory.create(scope = scope) {
-                File(appContext.filesDir, "tool_policy.preferences_pb")
+                File(appContext.filesDir, ToolPolicyStore.FILE_NAME)
             },
             scope,
             policyWriteThrough,

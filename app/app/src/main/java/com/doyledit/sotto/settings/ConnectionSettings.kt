@@ -70,6 +70,39 @@ sealed interface ConnectionSettingsResult {
     data class Invalid(val errors: Set<SettingsError>) : ConnectionSettingsResult
 }
 
+/**
+ * The outcome of validating a relay URL on its own, for the settings screen's relay field
+ * (issue #299). The relay is the one transport knob a user may reasonably change after pairing,
+ * so it validates without needing the rest of a [ConnectionSettings].
+ */
+sealed interface RelayOverrideResult {
+    /**
+     * The input was accepted.
+     *
+     * @property relayUrl the normalized relay, or null when the field was left blank, meaning
+     *     fall back to the relay the paired Mac advertised.
+     */
+    data class Valid(val relayUrl: String?) : RelayOverrideResult
+
+    /** The input was not an http or https URL. */
+    data object Invalid : RelayOverrideResult
+}
+
+/**
+ * Validates a relay URL entered on its own, trimming it and collapsing blank to "no override".
+ *
+ * @param raw the relay URL as typed.
+ * @return the normalized relay, or [RelayOverrideResult.Invalid].
+ */
+fun parseRelayOverride(raw: String): RelayOverrideResult {
+    val trimmed = raw.trim()
+    return when {
+        trimmed.isEmpty() -> RelayOverrideResult.Valid(null)
+        isHttpUrl(trimmed) -> RelayOverrideResult.Valid(trimmed)
+        else -> RelayOverrideResult.Invalid
+    }
+}
+
 private val NODE_ID_PATTERN = Regex("^[0-9a-f]{64}$")
 
 /**
