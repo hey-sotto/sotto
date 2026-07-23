@@ -18,8 +18,10 @@ import httpx
 import pytest
 
 from orchestrator.main import app
+from orchestrator.memory import InMemoryMemoryStore, Memory, MemoryScope, MemoryStore
 from orchestrator.sql_store import build_store
 from orchestrator.store import ChatStore, Message
+from orchestrator.tools import TOOL_REGISTRY
 
 
 @pytest.fixture
@@ -56,6 +58,21 @@ def isolated_store(
         fresh = build_store(f"sqlite+pysqlite:///{db}")
     monkeypatch.setattr("orchestrator.main.store", fresh)
     monkeypatch.setattr("orchestrator.main._default_project_id", None)
+    yield fresh
+
+
+@pytest.fixture(autouse=True)
+def isolated_memory_store(monkeypatch: pytest.MonkeyPatch) -> Iterator[MemoryStore]:
+    """Swap the process memory store for a fresh, isolated one per test.
+
+    The project delete cascades into it (data-and-rest.md section 4.12), so these
+    tests must not see whatever the process-wide store happens to hold.
+
+    Returns:
+        The fresh memory store backing the app for this test.
+    """
+    fresh: MemoryStore = InMemoryMemoryStore()
+    monkeypatch.setattr("orchestrator.main.memory_store", fresh)
     yield fresh
 
 
@@ -256,6 +273,226 @@ async def test_list_projects_bad_limit_is_400(client: httpx.AsyncClient, limit: 
 
     assert response.status_code == 400
     assert _error(response.json())["code"] == "invalid_limit"
+
+
+async def test_update_project_renames_it(client: httpx.AsyncClient) -> None:
+    """PATCH writes the named field and echoes the whole updated project (4.11)."""
+    created = (
+        await client.post("/v1/projects", json={"name": "Planning", "instructions": "Be concise."})
+    ).json()
+
+    response = await client.patch(f"/v1/projects/{created['id']}", json={"name": "Planning Work"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["name"] == "Planning Work"
+    assert body["instructions"] == "Be concise."
+    assert body["created_at"] == created["created_at"]
+
+
+async def test_update_project_omitted_field_is_unchanged(client: httpx.AsyncClient) -> None:
+    """An omitted key leaves the stored value alone (4.11)."""
+    created = (
+        await client.post("/v1/projects", json={"name": "P", "tool_overrides": {"send_sms": True}})
+    ).json()
+
+    response = await client.patch(f"/v1/projects/{created['id']}", json={"name": "Q"})
+
+    assert response.json()["tool_overrides"] == {"send_sms": True}
+
+
+async def test_update_project_explicit_null_clears_instructions(
+    client: httpx.AsyncClient,
+) -> None:
+    """An explicit null clears instructions, which omitting the key would not (4.11)."""
+    created = (
+        await client.post("/v1/projects", json={"name": "P", "instructions": "Be concise."})
+    ).json()
+
+    response = await client.patch(f"/v1/projects/{created['id']}", json={"instructions": None})
+
+    assert response.status_code == 200
+    assert response.json()["instructions"] is None
+
+
+async def test_update_project_replaces_tool_overrides(client: httpx.AsyncClient) -> None:
+    """tool_overrides is replaced wholesale, so a key can be removed (4.11)."""
+    created = (
+        await client.post(
+            "/v1/projects",
+            json={"name": "P", "tool_overrides": {"send_sms": True, "place_call": True}},
+        )
+    ).json()
+
+    response = await client.patch(
+        f"/v1/projects/{created['id']}", json={"tool_overrides": {"place_call": False}}
+    )
+
+    assert response.json()["tool_overrides"] == {"place_call": False}
+
+
+async def test_update_project_null_tool_overrides_clears_them(client: httpx.AsyncClient) -> None:
+    """An explicit null resets the override map, which omitting the key would not (4.11)."""
+    created = (
+        await client.post("/v1/projects", json={"name": "P", "tool_overrides": {"send_sms": True}})
+    ).json()
+
+    response = await client.patch(f"/v1/projects/{created['id']}", json={"tool_overrides": None})
+
+    assert response.status_code == 200
+    assert response.json()["tool_overrides"] == {}
+
+
+async def test_update_project_null_memory_overrides_clears_them(client: httpx.AsyncClient) -> None:
+    """An explicit null returns the project to inheriting every memory knob (4.11)."""
+    created = (
+        await client.post(
+            "/v1/projects", json={"name": "P", "memory_overrides": {"enabled": True, "top_k": 3}}
+        )
+    ).json()
+
+    response = await client.patch(f"/v1/projects/{created['id']}", json={"memory_overrides": None})
+
+    assert response.status_code == 200
+    assert response.json()["memory_overrides"] == {}
+
+
+async def test_update_project_trims_name(client: httpx.AsyncClient) -> None:
+    """The new name is trimmed before validation, as on create (4.11)."""
+    created = (await client.post("/v1/projects", json={"name": "P"})).json()
+
+    response = await client.patch(f"/v1/projects/{created['id']}", json={"name": "  Spaced  "})
+
+    assert response.json()["name"] == "Spaced"
+
+
+async def test_update_project_empty_body_is_a_no_op(client: httpx.AsyncClient) -> None:
+    """An empty patch is valid and changes nothing (4.11)."""
+    created = (
+        await client.post("/v1/projects", json={"name": "P", "instructions": "Keep me."})
+    ).json()
+
+    response = await client.patch(f"/v1/projects/{created['id']}", json={})
+
+    assert response.status_code == 200
+    assert response.json() == created
+
+
+async def test_update_project_blank_name_is_422(client: httpx.AsyncClient) -> None:
+    """A name that trims to empty is rejected, as on create (4.11)."""
+    created = (await client.post("/v1/projects", json={"name": "P"})).json()
+
+    response = await client.patch(f"/v1/projects/{created['id']}", json={"name": "   "})
+
+    assert response.status_code == 422
+
+
+async def test_update_project_null_name_is_422(client: httpx.AsyncClient) -> None:
+    """A name is never nullable: clearing it is not a state a project can be in (4.11)."""
+    created = (await client.post("/v1/projects", json={"name": "P"})).json()
+
+    response = await client.patch(f"/v1/projects/{created['id']}", json={"name": None})
+
+    assert response.status_code == 422
+
+
+async def test_update_project_extra_field_is_422(client: httpx.AsyncClient) -> None:
+    """An unknown body field is rejected rather than silently dropped (4.11)."""
+    created = (await client.post("/v1/projects", json={"name": "P"})).json()
+
+    response = await client.patch(f"/v1/projects/{created['id']}", json={"colour": "amber"})
+
+    assert response.status_code == 422
+
+
+async def test_update_project_invalid_memory_override_is_422(client: httpx.AsyncClient) -> None:
+    """An out-of-range memory knob is rejected on patch as it is on create (4.11)."""
+    created = (await client.post("/v1/projects", json={"name": "P"})).json()
+
+    response = await client.patch(
+        f"/v1/projects/{created['id']}", json={"memory_overrides": {"min_similarity": 2.0}}
+    )
+
+    assert response.status_code == 422
+    assert _error(response.json())["code"] == "min_similarity_out_of_range"
+
+
+async def test_update_unknown_project_is_404(client: httpx.AsyncClient) -> None:
+    """Patching a missing project returns 404 in the error envelope (4.11)."""
+    response = await client.patch("/v1/projects/does-not-exist", json={"name": "x"})
+
+    assert response.status_code == 404
+    assert _error(response.json())["param"] == "project_id"
+
+
+async def test_delete_project_removes_it(client: httpx.AsyncClient) -> None:
+    """DELETE answers 204 and the project is gone afterwards (4.12)."""
+    created = (await client.post("/v1/projects", json={"name": "Temp"})).json()
+
+    response = await client.delete(f"/v1/projects/{created['id']}")
+
+    assert response.status_code == 204
+    assert response.content == b""
+    assert (await client.get(f"/v1/projects/{created['id']}")).status_code == 404
+
+
+async def test_delete_project_cascades_to_its_chats(client: httpx.AsyncClient) -> None:
+    """The project's chats go with it, matching the sync cascade (4.12, sync.md 9.1)."""
+    project = (await client.post("/v1/projects", json={"name": "Temp"})).json()
+    chat = (
+        await client.post("/v1/chats", json={"project_id": project["id"], "title": "Launch"})
+    ).json()
+    loose = (await client.post("/v1/chats", json={"title": "Keep"})).json()
+
+    await client.delete(f"/v1/projects/{project['id']}")
+
+    assert (await client.get(f"/v1/chats/{chat['id']}")).status_code == 404
+    listed = (await client.get("/v1/chats")).json()
+    assert [c["id"] for c in listed["items"]] == [loose["id"]]
+
+
+async def test_delete_project_cascades_to_its_memories(
+    client: httpx.AsyncClient,
+    isolated_memory_store: MemoryStore,
+) -> None:
+    """Project-scoped memories go with the project, so recall cannot surface them (4.12).
+
+    The memory store is a separate store, so this cascade is composed at the route;
+    the guarantee is the same one sync.md section 9.1 makes for a replicated delete.
+    """
+    project = (await client.post("/v1/projects", json={"name": "Temp"})).json()
+    other = (await client.post("/v1/projects", json={"name": "Keep"})).json()
+    scoped = isolated_memory_store.add_memory(
+        Memory(content="in the doomed project", scope=MemoryScope.PROJECT, project_id=project["id"])
+    )
+    kept = isolated_memory_store.add_memory(
+        Memory(content="in another project", scope=MemoryScope.PROJECT, project_id=other["id"])
+    )
+    global_memory = isolated_memory_store.add_memory(
+        Memory(content="everywhere", scope=MemoryScope.GLOBAL)
+    )
+
+    await client.delete(f"/v1/projects/{project['id']}")
+
+    assert isolated_memory_store.get_memory(scoped.id) is None
+    assert isolated_memory_store.get_memory(kept.id) is not None
+    assert isolated_memory_store.get_memory(global_memory.id) is not None
+
+
+async def test_delete_unknown_project_is_404(client: httpx.AsyncClient) -> None:
+    """Deleting a missing project returns 404 in the error envelope (4.12)."""
+    response = await client.delete("/v1/projects/does-not-exist")
+
+    assert response.status_code == 404
+    assert _error(response.json())["param"] == "project_id"
+
+
+async def test_delete_project_twice_is_404(client: httpx.AsyncClient) -> None:
+    """Delete is idempotent in effect only: the second call 404s (4.12)."""
+    created = (await client.post("/v1/projects", json={"name": "Temp"})).json()
+
+    assert (await client.delete(f"/v1/projects/{created['id']}")).status_code == 204
+    assert (await client.delete(f"/v1/projects/{created['id']}")).status_code == 404
 
 
 # --- Chats -----------------------------------------------------------------
@@ -502,6 +739,32 @@ async def test_list_messages_pagination(
     assert [m["content"] for m in page2["items"]] == ["m2", "m3"]
 
 
+# --- Tool catalog ----------------------------------------------------------
+
+
+async def test_tool_catalog_lists_the_registry(client: httpx.AsyncClient) -> None:
+    """GET /v1/tools answers the whole registry (tools.md section 4.5)."""
+    response = await client.get("/v1/tools")
+
+    assert response.status_code == 200
+    names = [t["name"] for t in response.json()["tools"]]
+    assert names == [d.name for d in TOOL_REGISTRY]
+
+
+async def test_tool_catalog_entry_shape(client: httpx.AsyncClient) -> None:
+    """Each entry carries what an override editor needs, and no JSON Schema."""
+    tools = (await client.get("/v1/tools")).json()["tools"]
+
+    entry = next(t for t in tools if t["name"] == "send_sms")
+    assert entry["display_name"] == "Send SMS"
+    assert entry["risk"] == "high"
+    assert entry["executor"] == "phone"
+    assert entry["capability"] is not None
+    assert entry["description"]
+    # The callable JSON Schema is for the model, not for a settings pane.
+    assert "parameters" not in entry
+
+
 # --- OpenAPI ---------------------------------------------------------------
 
 
@@ -513,6 +776,8 @@ async def test_openapi_reflects_new_routes(client: httpx.AsyncClient) -> None:
     assert "/v1/projects" in paths
     assert "post" in paths["/v1/projects"] and "get" in paths["/v1/projects"]
     assert "/v1/projects/{project_id}" in paths
+    assert set(paths["/v1/projects/{project_id}"]) >= {"get", "patch", "delete"}
+    assert "/v1/tools" in paths
     assert "/v1/chats" in paths
     assert "/v1/chats/{chat_id}" in paths
     assert "/v1/chats/{chat_id}/messages" in paths

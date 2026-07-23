@@ -116,6 +116,65 @@ class SqlChatStore(ChatStore):
             rows = session.execute(stmt.limit(limit + 1)).scalars().all()
         return _page([_to_project(r) for r in rows], limit)
 
+    def update_project(
+        self,
+        project_id: ProjectId,
+        name: str | _Unset = UNSET,
+        instructions: str | None | _Unset = UNSET,
+        tool_overrides: dict[str, bool] | _Unset = UNSET,
+        memory_overrides: MemoryOverrides | _Unset = UNSET,
+    ) -> Project:
+        """Update a project's mutable fields. See ChatStore.update_project."""
+        with self._session_factory.begin() as session:
+            row = session.get(ProjectRow, project_id)
+            if row is None:
+                raise KeyError(f"unknown project: {project_id}")
+            if not isinstance(name, _Unset):
+                row.name = name
+            if not isinstance(instructions, _Unset):
+                row.instructions = instructions
+            if not isinstance(tool_overrides, _Unset):
+                row.tool_overrides = dict(tool_overrides)
+            if not isinstance(memory_overrides, _Unset):
+                row.memory_overrides = memory_overrides.to_dict()
+            return _to_project(row)
+
+    def delete_project(self, project_id: ProjectId) -> None:
+        """Delete a project and everything scoped to it. See ChatStore.delete_project.
+
+        The whole cascade runs as Python-driven statements rather than a database
+        ``ON DELETE`` rule, matching :meth:`delete_chat`, so the behavior is
+        identical on SQLite (which does not enforce foreign keys by default) and
+        Postgres. It also runs in one transaction, in child-before-parent order, so
+        a Postgres foreign key is never left dangling mid-delete and a failure
+        rolls the whole cascade back rather than half-deleting a project.
+        """
+        with self._session_factory.begin() as session:
+            row = session.get(ProjectRow, project_id)
+            if row is None:
+                raise KeyError(f"unknown project: {project_id}")
+            chat_ids = (
+                session.execute(select(ChatRow.id).where(ChatRow.project_id == project_id))
+                .scalars()
+                .all()
+            )
+            if chat_ids:
+                session.execute(delete(MessageRow).where(MessageRow.chat_id.in_(chat_ids)))
+                session.execute(
+                    delete(ToolPolicyRow).where(
+                        ToolPolicyRow.scope == "chat",
+                        ToolPolicyRow.scope_id.in_(chat_ids),
+                    )
+                )
+                session.execute(delete(ChatRow).where(ChatRow.id.in_(chat_ids)))
+            session.execute(
+                delete(ToolPolicyRow).where(
+                    ToolPolicyRow.scope == "project",
+                    ToolPolicyRow.scope_id == project_id,
+                )
+            )
+            session.delete(row)
+
     # --- Chats -------------------------------------------------------------
 
     def create_chat(

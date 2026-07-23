@@ -371,21 +371,9 @@ public final class ChatsModel: ObservableObject {
 
     /// Renders one failure as a single readable line.
     ///
-    /// The orchestrator's envelope carries the message worth showing
-    /// (`docs/specs/api.md` section 9); anything else falls back to the error's own
-    /// description rather than inventing wording for it.
+    /// Delegates to the shared workspace wording so a transport failure reads the same
+    /// here as it does in every other pane.
     static func describe(_ error: Error) -> String {
-        switch error {
-        case let OrchestratorError.api(_, message, _, _, _):
-            message
-        case let OrchestratorError.transport(detail):
-            "Could not reach the brain: \(detail)"
-        case let OrchestratorError.malformedResponse(detail):
-            "The brain answered in an unexpected shape: \(detail)"
-        case OrchestratorError.truncatedStream:
-            "The reply stopped before it finished."
-        default:
-            String(describing: error)
-        }
+        describeWorkspaceError(error)
     }
 }

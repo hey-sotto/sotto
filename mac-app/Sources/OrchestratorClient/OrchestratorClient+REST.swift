@@ -42,6 +42,46 @@ public extension OrchestratorClient {
         try await get(path: apiPath("/projects/\(escapePathComponent(id))"))
     }
 
+    /// Updates a project's mutable fields (data-and-rest.md section 4.11).
+    ///
+    /// - Parameters:
+    ///   - id: The project to update.
+    ///   - edit: Which fields to change. Anything left at its default is not sent, and
+    ///     so is left alone server-side.
+    func updateProject(id: String, edit: ProjectEdit) async throws -> Project {
+        try await send(
+            method: "PATCH",
+            path: apiPath("/projects/\(escapePathComponent(id))"),
+            body: ProjectUpdateBody(edit: edit)
+        )
+    }
+
+    /// Deletes a project (data-and-rest.md section 4.12).
+    ///
+    /// The project's chats are **not** deleted with it: they survive as project-less
+    /// chats, keeping their messages. Deleting a conversation is `deleteChat`.
+    func deleteProject(id: String) async throws {
+        let request = try await makeRequest(
+            method: "DELETE",
+            path: apiPath("/projects/\(escapePathComponent(id))")
+        )
+        let response = try await transport.send(request)
+        guard (200 ..< 300).contains(response.status) else {
+            throw OrchestratorError.fromResponse(status: response.status, body: response.body)
+        }
+    }
+
+    // MARK: - Tools
+
+    /// Lists every registered tool (`docs/specs/tools.md` section 4.5).
+    ///
+    /// The catalog is what a per-scope override editor renders rows from. It carries no
+    /// enablement: that is per scope and read or written separately.
+    func listTools() async throws -> [ToolCatalogEntry] {
+        let response: ToolCatalogResponse = try await get(path: apiPath("/tools"))
+        return response.tools
+    }
+
     // MARK: - Chats
 
     /// Lists chats, most recent first, optionally scoped (data-and-rest.md 4.5).

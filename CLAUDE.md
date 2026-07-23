@@ -195,10 +195,36 @@ the **phone edge** and in **packaging**:
   event and sends both on the next turn, which is what keeps the Mac out of the orphan-chat
   bug (#248) and out of a `404 chat_not_found` for any chat outside the default project
   (api.md 7.3). The turn is guarded by a token checked per event, so a Stop or a chat switch
-  cannot let a buffered delta write into the conversation now on screen. Still open:
-  Projects/Memory/Models/Devices remain placeholders (#281's siblings), the pane has no
-  project filter or model picker, and it polls nothing: a chat created on the phone appears
-  only on the next list refresh (a turn, or reopening the section).
+  cannot let a buffered delta write into the conversation now on screen. The **Projects pane
+  is now real too** (#292): a `ProjectsService` seam and `ProjectsModel` behind `ProjectsPane`
+  give project create/rename/delete, the project instructions editor, the project's chat list,
+  and the per-project tool overrides. Closing that needed three new orchestrator routes, so
+  they landed with it: `PATCH /v1/projects/{id}` (data-and-rest.md 4.11), `DELETE
+  /v1/projects/{id}` (4.12), and `GET /v1/tools`, the read-only registry catalog the override
+  editor renders rows from (tools.md 4.5). Three things are worth carrying forward:
+  - **`PATCH` keys on presence, not nullness.** An omitted key leaves the stored value alone,
+    a present one replaces it, and a present `null` clears it. The handler reads
+    `model_fields_set`; the Swift side carries the same three states in `ProjectEdit` /
+    `FieldEdit` and hand-encodes the body, because a synthesized `Encodable` cannot tell
+    "omit" from "send null". `tool_overrides` is a **replacement, not a merge**, which is the
+    only way a client can remove an override at all.
+  - **`DELETE` cascades.** It removes the project's chats, their messages, the chat- and
+    project-scoped `tool_policy` rows, and the project-scoped memories. An earlier draft
+    detached the chats instead; that lost to sync.md 9.1, which already ratifies the cascade
+    for a replicated `project` delete, and two paths for one user action must converge. The
+    memory half is composed at the route, not in `ChatStore`, since memories are their own
+    store.
+  - **The override editor's third state says "Default", not "Inherit".** tools.md 4.2 defines
+    enablement as narrowest-scope-first over `tool_policy`, but the live loop calls
+    `resolve_tools(project.tool_overrides)`, which reads `.get(name, False)`, so an absent
+    override is **off** today. The UI says off rather than promising a layering that is not on
+    the hot path. When `resolve_tool_enablement` reaches the loop, the wording changes, not the
+    three states. Note also that this pane writes `project.tool_overrides` while the phone's
+    Tools screen writes `tool_policy` rows: two tables, one concept, and only the first one is
+    read by a turn. Unifying them is open work, not something #292 settled.
+  Still open: Memory/Models/Devices remain placeholders (#281's siblings), the Chats pane has
+  no project filter or model picker, and neither pane polls: a chat or project created on the
+  phone appears only on the next list refresh (a turn, or reopening the section).
 - Transport (phone edge): the two pre-1.0 shortcuts are gone (#247). The hardcoded
   `DevMacPeer` bring-up peer is deleted, `SidecarHost` seeds no `dev-seed` trust entry (the
   sidecar treats an absent `trust.json` as empty and only the SAS ceremony writes trust), and
@@ -242,7 +268,7 @@ and keep this paragraph current (see "Keep this file current" below).
 Two trusted devices, one link.
 
 - **Phone (`app/`)**: the always-available voice client and the hands. Native Kotlin + Jetpack Compose. Claims the Android assistant role, captures audio, plays audio, runs tool calls as device actions (native APIs and the Shizuku bridge). A thin, smart client.
-- **Mac (`server/` + `mac-app/`)**: a stateful inference server on the home LAN. Runs the models (Gemma 4 via Ollama/MLX, Parakeet STT, Kokoro TTS) and owns the canonical chat/project/memory store. The `mac-app/` SwiftUI app is a regular Dock app with a three-column workspace window (Chats, Projects, Memory, Services, Devices, Settings) plus a menu-bar companion that supervises the native services. Chats and Services are live surfaces; the rest are still placeholders. The workspace reaches the orchestrator over loopback through `OrchestratorClient`, never through iroh (that hop carries the phone). It carries the amber-on-near-black Sotto identity (the shared `SottoDesign` layer: tokens, Fraunces + Hanken fonts, the waveform/level-meter components), and pairs the phone over the local sidecar via the QR + SAS ceremony.
+- **Mac (`server/` + `mac-app/`)**: a stateful inference server on the home LAN. Runs the models (Gemma 4 via Ollama/MLX, Parakeet STT, Kokoro TTS) and owns the canonical chat/project/memory store. The `mac-app/` SwiftUI app is a regular Dock app with a three-column workspace window (Chats, Projects, Memory, Services, Devices, Settings) plus a menu-bar companion that supervises the native services. Chats, Projects, and Services are live surfaces; the rest are still placeholders. The workspace reaches the orchestrator over loopback through `OrchestratorClient`, never through iroh (that hop carries the phone). It carries the amber-on-near-black Sotto identity (the shared `SottoDesign` layer: tokens, Fraunces + Hanken fonts, the waveform/level-meter components), and pairs the phone over the local sidecar via the QR + SAS ceremony.
 - **Orchestrator (`server/orchestrator/`)**: the Python FastAPI brain and the contract everything else is built around. The HTTP layer stays thin: routes in `main.py`/`rest.py`, streaming in `sse.py`, the agent loop in `agent.py`, the model-client boundary in `model/`, persistence behind `store.py` and `sql_store.py` (SQLite default, Postgres variant) with Alembic `migrations/`, config in `config.py`, tool registry in `tools.py`, error envelope in `errors.py`.
 
 The voice assistant and the text chatbot are the same conversation engine with
