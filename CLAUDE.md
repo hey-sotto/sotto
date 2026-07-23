@@ -199,10 +199,10 @@ the **phone edge** and in **packaging**:
   bundle. App preferences that must be read while the first frame composes sit on
   `SharedPreferences` behind the `PreferenceBackend` seam, which is what makes them testable
   off-device; config-and-secrets.md section 9 was corrected to say so (it claimed DataStore for
-  everything, which the app never matched). Still open on #283: the Mac-side first-run flow and
-  full Mac settings, proactive/action/error notifications, and the accessibility pass. The
-  on-device feel of the permission and settings screens stays `test:manual`
-  (docs/specs/testing.md section 1).
+  everything, which the app never matched). The **Mac half of #283 is now closed too (#300)**:
+  see the mac-app bullet. Still open on #283: proactive/action/error notifications and the
+  accessibility pass. The on-device feel of the permission and settings screens stays
+  `test:manual` (docs/specs/testing.md section 1).
 - Packaging: `package.sh` now stages the built iroh sidecar into the `.dmg` and defines
   the appliance's required fleet (orchestrator, sidecar, Ollama) versus the opt-in Mac
   speech services (Kokoro/whisper, not launched by default, absence not unhealthy) via
@@ -313,6 +313,32 @@ the **phone edge** and in **packaging**:
     operator action) is deliberately not `Supervisor.restartCount` (the consecutive-failure
     budget, reset by every healthy tick): a service crashing hourly would show `none` forever
     if the two were the same counter.
+  - **First run and full Settings are live (#300).** Settings is no longer two toggles in a
+    Cmd-, window: `SettingsPane` (rendered both in the workspace's Settings section and by the
+    Cmd-, scene, one model, so the two cannot drift) carries startup, ports, model tags, tools,
+    and the relay. Only knobs with a published contract in config-and-secrets.md section 4 are
+    editable, because a field no service reads is a switch that silently does nothing: the
+    orchestrator port, the Ollama port, the iroh bind port and relay URL, and the fast/quality
+    tags. **Empty means unset**, not "set to empty": an empty tag or relay leaves the variable
+    out of the spec entirely, so a deployment that configures the real `-mlx` tags keeps them.
+    The values reach the fleet through `ServiceConfiguration` and `ServiceSpec.defaults(
+    configuration:)` plus a new `Supervisor.reconfigure(specs:)`, so a save lands at the next
+    start of each service rather than at the next app launch. Two traps found in review and
+    fixed: the sidecar's `SOTTO_SIDECAR_BACKEND` has to track the orchestrator port or trusted
+    peer streams are bridged to a closed port while every local health check still reads green
+    (that variable was missing from config-and-secrets.md and was added there), and the app's
+    own `OrchestratorClient`s have to be built from the configured port rather than the
+    hardcoded loopback constant. Tool toggles are the odd one out: they write through to
+    `PUT /v1/tools/policy` immediately (the canonical store is what the dispatcher reads) and
+    what the Mac shows is a **local echo of what it last wrote**, because that route has no
+    read side yet; a toggle the phone flipped is not reflected here until the sync `tool_toggle`
+    path (sync.md 7.4) retires the interim route. First run is a sheet over the workspace
+    (`OnboardingModel` + `OnboardingView`, five steps) whose dependency check resolves helpers
+    with `ExecutableLocator`, the same trusted-directory rule the runner launches by, so a green
+    check means the runner can actually launch that file. An unreachable model engine is
+    reported `unknown`, not "no models", and only a definitely-missing dependency blocks
+    Continue (with an explicit "Continue anyway"); skipping counts as done and Settings can
+    reopen the walkthrough.
   Still open: Devices remains a placeholder (#295), the Chats pane has
   no project filter or model picker, and no pane polls: a chat, project, memory, or model
   changed elsewhere appears only on the next list refresh (a turn, or reopening the section).
@@ -359,7 +385,7 @@ and keep this paragraph current (see "Keep this file current" below).
 Two trusted devices, one link.
 
 - **Phone (`app/`)**: the always-available voice client and the hands. Native Kotlin + Jetpack Compose. Claims the Android assistant role, captures audio, plays audio, runs tool calls as device actions (native APIs and the Shizuku bridge). A thin, smart client.
-- **Mac (`server/` + `mac-app/`)**: a stateful inference server on the home LAN. Runs the models (Gemma 4 via Ollama/MLX, Parakeet STT, Kokoro TTS) and owns the canonical chat/project/memory store. The `mac-app/` SwiftUI app is a regular Dock app with a three-column workspace window (Chats, Projects, Memory, Models, Services, Devices, Settings) plus a menu-bar companion that supervises the native services. Chats, Projects, Memory, Models, and Services are live surfaces; the rest are still placeholders. The Services detail is a real log viewer: `ProcessServiceRunner` pipes each child's stdout and stderr into a shared `ServiceLogStore` (a bounded per-service ring, written through to `~/Library/Logs/SOTTO/<service>.log` with one rotation generation), and the pane follows the tail with save-as and clear. Supervision is readiness-based, not liveness-based: every service carries a real check (an HTTP endpoint, or the sidecar's control-socket `status`), and each running child is sampled for CPU, resident memory, and uptime, which the Services dashboard renders alongside the restart count. The workspace reaches the orchestrator over loopback through `OrchestratorClient`, never through iroh (that hop carries the phone). It carries the amber-on-near-black Sotto identity (the shared `SottoDesign` layer: tokens, Fraunces + Hanken fonts, the waveform/level-meter components), and pairs the phone over the local sidecar via the QR + SAS ceremony.
+- **Mac (`server/` + `mac-app/`)**: a stateful inference server on the home LAN. Runs the models (Gemma 4 via Ollama/MLX, Parakeet STT, Kokoro TTS) and owns the canonical chat/project/memory store. The `mac-app/` SwiftUI app is a regular Dock app with a three-column workspace window (Chats, Projects, Memory, Models, Services, Devices, Settings) plus a menu-bar companion that supervises the native services. Chats, Projects, Memory, Models, Services, and Settings are live surfaces (Settings covers startup, ports, model tags, tools, and the relay, and a first-run walkthrough checks this Mac's dependencies); Devices is still a placeholder. The Services detail is a real log viewer: `ProcessServiceRunner` pipes each child's stdout and stderr into a shared `ServiceLogStore` (a bounded per-service ring, written through to `~/Library/Logs/SOTTO/<service>.log` with one rotation generation), and the pane follows the tail with save-as and clear. Supervision is readiness-based, not liveness-based: every service carries a real check (an HTTP endpoint, or the sidecar's control-socket `status`), and each running child is sampled for CPU, resident memory, and uptime, which the Services dashboard renders alongside the restart count. The workspace reaches the orchestrator over loopback through `OrchestratorClient`, never through iroh (that hop carries the phone). It carries the amber-on-near-black Sotto identity (the shared `SottoDesign` layer: tokens, Fraunces + Hanken fonts, the waveform/level-meter components), and pairs the phone over the local sidecar via the QR + SAS ceremony.
 - **Orchestrator (`server/orchestrator/`)**: the Python FastAPI brain and the contract everything else is built around. The HTTP layer stays thin: routes in `main.py`/`rest.py`, streaming in `sse.py`, the agent loop in `agent.py`, the model-client boundary in `model/`, persistence behind `store.py` and `sql_store.py` (SQLite default, Postgres variant) with Alembic `migrations/`, config in `config.py`, tool registry in `tools.py`, error envelope in `errors.py`.
 
 The voice assistant and the text chatbot are the same conversation engine with

@@ -291,6 +291,63 @@ struct ToolCatalogResponse: Decodable {
     let tools: [ToolCatalogEntry]
 }
 
+/// A per-scope confirmation override (tools.md section 5).
+///
+/// Absent (nil at the call site) inherits the tool's risk tier default, which is what
+/// a settings surface should send unless the operator deliberately overrode it.
+public enum ToolConfirmation: String, Sendable, Equatable {
+    /// Confirm every use, whatever the tier says.
+    case always
+    /// Never confirm, whatever the tier says.
+    case never
+}
+
+/// The stored `tool_policy` row a write-through returns (tools.md section 4.2).
+public struct ToolPolicyRecord: Sendable, Decodable, Equatable {
+    /// The tool's registry name.
+    public let toolName: String
+    /// The stored scope: `global`, `project`, or `chat`.
+    public let scope: String
+    /// The project or chat id, or nil for the global scope.
+    public let scopeID: String?
+    /// Whether this scope enables the tool.
+    public let enabled: Bool
+    /// The confirmation override, or nil when the risk tier decides.
+    public let confirm: String?
+    /// The stored last-write-wins timestamp, in Unix seconds.
+    public let updatedAt: Double
+
+    private enum CodingKeys: String, CodingKey {
+        case toolName = "tool_name"
+        case scope
+        case scopeID = "scope_id"
+        case enabled
+        case confirm
+        case updatedAt = "updated_at"
+    }
+}
+
+/// The `PUT /v1/tools/policy` body (tools.md section 4.1).
+///
+/// Global scope only, which is all the mac-app writes: a per-project override travels
+/// on the project itself (`PATCH /v1/projects/{id}`), not through this route. The
+/// optionals are omitted rather than sent as null, which is how the route reads
+/// "inherit the tier default" and "stamp the timestamp at receipt"; the body forbids
+/// unknown keys, so nothing else may be added here.
+struct ToolPolicyBody: Encodable {
+    let toolName: String
+    let enabled: Bool
+    let confirm: String?
+    let scope = "global"
+
+    private enum CodingKeys: String, CodingKey {
+        case toolName = "tool_name"
+        case enabled
+        case confirm
+        case scope
+    }
+}
+
 /// The `PATCH /v1/projects/{project_id}` body (data-and-rest.md section 4.11).
 ///
 /// Hand-encoded rather than derived: the contract needs an omitted key and an explicit

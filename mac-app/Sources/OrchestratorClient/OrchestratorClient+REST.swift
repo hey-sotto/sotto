@@ -82,6 +82,35 @@ public extension OrchestratorClient {
         return response.tools
     }
 
+    /// Writes a tool's global default through to the canonical policy store
+    /// (`docs/specs/tools.md` section 4.1, `PUT /v1/tools/policy`).
+    ///
+    /// The interim data-plane binding of the write-through, the same one the phone's
+    /// Tools screen used before its edits became `tool_toggle` sync records. It stays
+    /// the mac-app's only way to set enablement: there is no read side, so what the Mac
+    /// shows is what the Mac last wrote.
+    ///
+    /// The timestamp is not sent. The route stamps it at receipt, and since this writer
+    /// and the store are the same machine, a locally skewed clock would otherwise make
+    /// every later phone edit lose the last-write-wins comparison.
+    ///
+    /// - Parameters:
+    ///   - tool: The tool's registry name.
+    ///   - enabled: Whether the global scope enables it.
+    ///   - confirm: A confirmation override, or nil to inherit the risk tier's default.
+    /// - Returns: The stored row (the winning one, when a stale edit is rejected).
+    func setToolPolicy(
+        tool: String,
+        enabled: Bool,
+        confirm: ToolConfirmation? = nil
+    ) async throws -> ToolPolicyRecord {
+        try await send(
+            method: "PUT",
+            path: apiPath("/tools/policy"),
+            body: ToolPolicyBody(toolName: tool, enabled: enabled, confirm: confirm?.rawValue)
+        )
+    }
+
     // MARK: - Chats
 
     /// Lists chats, most recent first, optionally scoped (data-and-rest.md 4.5).

@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+import Foundation
+
+/// One thing the appliance needs before it can answer a single turn.
+public enum DependencyID: String, Sendable, CaseIterable, Identifiable {
+    /// The model engine, which the supervisor launches and the brain dials.
+    case ollama
+    /// The bundled orchestrator binary.
+    case orchestrator
+    /// The bundled transport sidecar binary.
+    case sidecar
+    /// At least one model pulled, so a turn has something to run on.
+    case model
+
+    public var id: String {
+        rawValue
+    }
+
+    /// The row label.
+    public var title: String {
+        switch self {
+        case .ollama: "Model engine (Ollama)"
+        case .orchestrator: "Orchestrator"
+        case .sidecar: "Transport (sidecar)"
+        case .model: "A downloaded model"
+        }
+    }
+
+    /// One line on what it is for.
+    public var blurb: String {
+        switch self {
+        case .ollama: "Runs the model on this Mac's GPU."
+        case .orchestrator: "The brain: the agent loop, tools, and memory."
+        case .sidecar: "The encrypted link your phone dials."
+        case .model: "The weights every answer is generated from."
+        }
+    }
+
+    /// What to do when it is missing, in one sentence.
+    public var remedy: String {
+        switch self {
+        case .ollama:
+            "Install Ollama from ollama.com, or with `brew install ollama`."
+        case .orchestrator, .sidecar:
+            "Reinstall Sotto: this helper ships inside the app bundle."
+        case .model:
+            "Download a model from the Models section, for example gemma4:26b."
+        }
+    }
+
+    /// The SF Symbol for the row.
+    public var systemImage: String {
+        switch self {
+        case .ollama: "cpu"
+        case .orchestrator: "brain"
+        case .sidecar: "point.3.connected.trianglepath.dotted"
+        case .model: "shippingbox"
+        }
+    }
+}
+
+/// How one dependency looks right now.
+public enum DependencyStatus: String, Sendable, Equatable {
+    /// Found, and usable.
+    case satisfied
+    /// Definitely not there.
+    case missing
+    /// Could not be determined, for example a model list that needs a running engine.
+    case unknown
+}
+
+/// The result of checking one dependency.
+public struct DependencyCheck: Sendable, Equatable, Identifiable {
+    /// Which dependency this is.
+    public let id: DependencyID
+    /// What the probe found.
+    public let status: DependencyStatus
+    /// Where it was found, or why the answer is what it is.
+    public let detail: String
+
+    /// Creates a check result.
+    public init(id: DependencyID, status: DependencyStatus, detail: String) {
+        self.id = id
+        self.status = status
+        self.detail = detail
+    }
+
+    /// The row label.
+    public var title: String {
+        id.title
+    }
+
+    /// What to do about it when it is missing.
+    public var remedy: String {
+        id.remedy
+    }
+}
+
+/// Everything the first run found, in a fixed order.
+public struct DependencyReport: Sendable, Equatable {
+    /// One result per dependency, in `DependencyID.allCases` order.
+    public let checks: [DependencyCheck]
+
+    /// Creates a report.
+    public init(checks: [DependencyCheck]) {
+        self.checks = checks
+    }
+
+    /// The result for one dependency, or nil when it was not checked.
+    ///
+    /// - Parameter id: The dependency to look up.
+    public func check(_ id: DependencyID) -> DependencyCheck? {
+        checks.first { $0.id == id }
+    }
+
+    /// The dependencies known to be absent, which is what onboarding stops on.
+    ///
+    /// An `unknown` is deliberately not blocking: it usually means a service is simply
+    /// not running yet, and refusing to move on would strand the operator on a check
+    /// that only turns green after the fleet starts.
+    public var blocking: [DependencyCheck] {
+        checks.filter { $0.status == .missing }
+    }
+
+    /// Whether every dependency is satisfied.
+    public var isSatisfied: Bool {
+        checks.allSatisfy { $0.status == .satisfied }
+    }
+}

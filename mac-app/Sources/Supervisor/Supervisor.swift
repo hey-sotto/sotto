@@ -17,9 +17,9 @@ import Foundation
 /// real time to pass.
 public actor Supervisor {
     /// The services this supervisor manages, in menu order.
-    public let services: [ManagedService]
+    public private(set) var services: [ManagedService]
 
-    private let specs: [ManagedService: ServiceSpec]
+    private var specs: [ManagedService: ServiceSpec]
     private let runner: ServiceRunner
     private let probe: HealthProbe
     private let sampler: ProcessSampler
@@ -122,6 +122,26 @@ public actor Supervisor {
             uptime: now().timeIntervalSince(record.startedAt),
             restarts: surfacedRestarts[service] ?? 0
         )
+    }
+
+    /// Replaces the launch specs, leaving running processes alone.
+    ///
+    /// Settings are edited while the fleet is up, so a changed port or model tag has to
+    /// reach the next launch of that service rather than waiting for the next app
+    /// launch. Nothing is restarted from here: killing a healthy service the moment an
+    /// unrelated field changed would be a surprising thing for a settings form to do.
+    ///
+    /// A service whose *readiness address* moved is a different story. It keeps running
+    /// on its old port, fails its next monitor probe (which now checks the new one), and
+    /// is restarted by `checkHealth` within its restart budget, coming back on the new
+    /// port. That is the intended way a port change lands; a service whose spec changed
+    /// in some way readiness cannot see (a model tag) simply picks it up at its next
+    /// start.
+    ///
+    /// - Parameter specs: The new specs, in menu order.
+    public func reconfigure(specs: [ServiceSpec]) {
+        services = specs.map(\.service)
+        self.specs = Dictionary(specs.map { ($0.service, $0) }) { first, _ in first }
     }
 
     /// Starts a service and waits for it to become ready.

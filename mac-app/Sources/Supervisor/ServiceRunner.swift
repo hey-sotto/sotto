@@ -151,22 +151,15 @@ public struct ProcessServiceRunner: ServiceRunner {
     static func resolveExecutable(
         _ executable: String, trustedDirectories: [URL]
     ) throws -> URL {
+        // An absolute path is taken verbatim, including one that does not exist: the
+        // launch itself is what reports that, with the real error from the OS.
         if executable.hasPrefix("/") {
             return URL(fileURLWithPath: executable)
         }
-        let fileManager = FileManager.default
-        for directory in trustedDirectories {
-            let candidate = directory.appendingPathComponent(executable)
-            var isDirectory: ObjCBool = false
-            guard fileManager.fileExists(atPath: candidate.path, isDirectory: &isDirectory),
-                  !isDirectory.boolValue,
-                  fileManager.isExecutableFile(atPath: candidate.path)
-            else {
-                continue
-            }
-            return candidate
+        guard let resolved = ExecutableLocator(trustedDirectories: trustedDirectories).locate(executable) else {
+            throw ServiceRunnerError.executableNotFound(executable)
         }
-        throw ServiceRunnerError.executableNotFound(executable)
+        return resolved
     }
 
     /// The default trusted resolution directories, app bundle first.

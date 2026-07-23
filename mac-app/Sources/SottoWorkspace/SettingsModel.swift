@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+import Combine
+import Foundation
+import OrchestratorClient
+import Supervisor
+
+/// What the Settings surface is doing right now.
+public enum SettingsPhase: Sendable, Equatable {
+    /// Nothing in flight.
+    case idle
+    /// A save is running.
+    case saving
+    /// The last save succeeded and nothing has been edited since.
+    case saved
+}
+
+/// The view model behind Settings: a draft the controls edit, the saved values it is
+/// compared against, and the effects a save has on the running appliance.
+///
+/// **Nothing is optimistic.** A save validates first and writes only then, so a port
+/// the app cannot bind never reaches a launch spec, and a tool toggle is shown as on
+/// only after the canonical store accepted it. The alternative (write locally, roll
+/// back on the error) shows a capability the phone does not actually have.
+///
+/// The draft is public and mutable because the controls bind straight to it; everything
+/// that has to stay consistent (the two linked launch toggles, tool enablement) goes
+/// through a method instead.
+@MainActor
+public final class SettingsModel: ObservableObject {
+    /// The values the controls edit.
+    @Published public var draft: SottoSettings
+    /// What was last persisted, which is what "dirty" is measured against.
+    @Published public private(set) var saved: SottoSettings
+    /// The tool registry, in declaration order. Empty without an orchestrator seam.
+    @Published public private(set) var tools: [ToolCatalogEntry] = []
+    /// What the surface is doing.
+    @Published public private(set) var phase: SettingsPhase = .idle
+    /// The last failure, in words safe to show, or nil.
+    @Published public private(set) var errorMessage: String?
+
+    private let store: SettingsStore
+    private let applier: SettingsApplier
+    private let toolPolicy: ToolPolicyService?
+    /// The global enablement this Mac last wrote, by tool name.
+    @Published private var toolDefaults: [String: Bool]
+
+    /// Creates the model over its seams.
+    ///
+    /// - Parameters:
+    ///   - store: Where the values persist.
+    ///   - applier: What a save does to the fleet and the login item.
+    ///   - tools: The orchestrator seam behind the Tools group, or nil to leave the
+    ///     group out (a preview, or a Mac whose brain has never been reached).
+    public init(store: SettingsStore, applier: SettingsApplier, tools: ToolPolicyService? = nil) {
+        self.store = store
+        self.applier = applier
+        toolPolicy = tools
+        let loaded = store.load()
+        draft = loaded
+        saved = loaded
+        toolDefaults = store.loadToolDefaults()
+    }
+
+    /// Whether the draft differs from what is persisted.
+    public var isDirty: Bool {
+        draft.sanitized() != saved
+    }
+
+    /// Everything wrong with the draft, in field order.
+    public var issues: [SettingsIssue] {
+        draft.issues
+    }
+
+    /// The issue on one field, or nil when the field is fine.
+    ///
+    /// - Parameter field: The field to look up.
+    public func issue(for field: SettingsField) -> SettingsIssue? {
+        draft.issue(for: field)
+    }
+
+    // MARK: - Editing
+
+    /// Sets "start at login", keeping the window preference that depends on it honest.
+    public func setStartAtLogin(_ enabled: Bool) {
+        draft.setStartAtLogin(enabled)
+        markEdited()
+    }
+
+    /// Sets "open the window at launch", turning on the login item it depends on.
+    public func setOpenWindowAtLaunch(_ enabled: Bool) {
+        draft.setOpenWindowAtLaunch(enabled)
+        markEdited()
+    }
+
+    /// Drops the draft back to what is persisted.
+    public func revert() {
+        draft = saved
+        errorMessage = nil
+        phase = .idle
+    }
+
+    // MARK: - Saving
+
+    /// Validates, persists, and applies the draft.
+    ///
+    /// A refused save changes nothing at all: no file written, no service reconfigured.
+    public func save() async {
+        let clean = draft.sanitized()
+        guard clean.isValid else {
+            errorMessage = clean.issues.first?.message
+            phase = .idle
+            return
+        }
+
+        let previous = saved
+        phase = .saving
+        store.save(clean)
+        draft = clean
+        saved = clean
+        errorMessage = nil
+
+        await applyEffects(of: clean, replacing: previous)
+        phase = .saved
+    }
+
+    /// Persists only the two launch toggles, leaving the rest of the draft pending.
+    ///
+    /// The first-run walkthrough sets these, and it runs over a window whose Settings
+    /// pane may have a half-typed port in it; committing the whole draft from there
+    /// would save an edit nobody pressed Save on.
+    public func saveLaunchPreferences() async {
+        var clean = saved
+        clean.startAtLogin = draft.startAtLogin
+        clean.openWindowAtLaunch = draft.openWindowAtLaunch
+        guard clean != saved else {
+            return
+        }
+        let previous = saved
+        store.save(clean)
+        saved = clean
+        await applyEffects(of: clean, replacing: previous)
+    }
+
+    /// Applies what a save changed outside the settings file.
+    ///
+    /// A login-item failure is the one partial outcome, and it is reported rather than
+    /// rolled back, since it says nothing about the ports the operator just changed.
+    private func applyEffects(of clean: SottoSettings, replacing previous: SottoSettings) async {
+        if clean.startAtLogin != previous.startAtLogin {
+            do {
+                try await applier.setLoginItem(enabled: clean.startAtLogin)
+            } catch {
+                errorMessage = "Could not update the login item: \(error.localizedDescription)"
+            }
+        }
+        // Reconfiguring restarts nothing, but it does rewrite every spec, so it is worth
+        // skipping when the operator only changed a launch preference.
+        if clean.serviceConfiguration != previous.serviceConfiguration {
+            await applier.apply(clean.serviceConfiguration)
+        }
+    }
+
+    // MARK: - Tools
+
+    /// Whether a tool is enabled globally, as far as this Mac knows.
+    ///
+    /// - Parameter name: The tool's registry name.
+    public func isToolEnabled(_ name: String) -> Bool {
+        // Off unless this Mac wrote it on: every tool is off by default (tools.md 4.1).
+        toolDefaults[name] ?? false
+    }
+
+    /// Reads the tool registry.
+    ///
+    /// Safe to call again (the pane's `task` runs it on appear). Without an orchestrator
+    /// seam it is a no-op, which is what leaves the group out of the pane.
+    public func loadTools() async {
+        guard let toolPolicy else {
+            return
+        }
+        do {
+            tools = try await toolPolicy.catalog()
+        } catch {
+            errorMessage = describeWorkspaceError(error)
+        }
+    }
+
+    /// Writes one tool's global default through, then shows it.
+    ///
+    /// - Parameters:
+    ///   - name: The tool's registry name.
+    ///   - enabled: Whether the global scope enables it.
+    public func setTool(_ name: String, enabled: Bool) async {
+        guard let toolPolicy else {
+            return
+        }
+        do {
+            try await toolPolicy.setEnabled(enabled, tool: name)
+            toolDefaults[name] = enabled
+            store.saveToolDefaults(toolDefaults)
+            errorMessage = nil
+        } catch {
+            errorMessage = describeWorkspaceError(error)
+        }
+    }
+
+    /// Clears the "saved" confirmation once the operator edits again.
+    private func markEdited() {
+        if phase == .saved {
+            phase = .idle
+        }
+    }
+}

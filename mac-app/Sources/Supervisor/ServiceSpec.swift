@@ -90,23 +90,37 @@ public extension ServiceSpec {
     /// - Parameter service: The service to build a default spec for.
     /// - Returns: A ready-to-launch `ServiceSpec`.
     static func `default`(for service: ManagedService) -> ServiceSpec {
+        `default`(for: service, configuration: .defaults)
+    }
+
+    /// The spec for a service under an operator-edited configuration.
+    ///
+    /// Same posture as `default(for:)`, with the ports, model tags, and relay the
+    /// mac-app's Settings surface owns folded in. Building with
+    /// `ServiceConfiguration.defaults` is identical to the unconfigured spec.
+    ///
+    /// - Parameters:
+    ///   - service: The service to build a spec for.
+    ///   - configuration: The operator-edited knobs.
+    /// - Returns: A ready-to-launch `ServiceSpec`.
+    static func `default`(for service: ManagedService, configuration: ServiceConfiguration) -> ServiceSpec {
         switch service {
-        case .ollama: ollama
+        case .ollama: ollama(configuration)
         case .parakeet: parakeet
         case .kokoro: kokoro
-        case .orchestrator: orchestrator
-        case .sidecar: sidecar
+        case .orchestrator: orchestrator(configuration)
+        case .sidecar: sidecar(configuration)
         }
     }
 
     /// The model engine on Metal, ready once it answers `GET /api/version`.
-    private static var ollama: ServiceSpec {
+    private static func ollama(_ configuration: ServiceConfiguration) -> ServiceSpec {
         ServiceSpec(
             service: .ollama,
             executable: "ollama",
             arguments: ["serve"],
-            environment: ["OLLAMA_HOST": "127.0.0.1:11434"],
-            readiness: .http(URL(string: "http://127.0.0.1:11434/api/version")!),
+            environment: ["OLLAMA_HOST": configuration.ollamaAuthority],
+            readiness: .http(URL(string: "http://\(configuration.ollamaAuthority)/api/version")!),
             readinessTimeout: 30
         )
     }
@@ -132,20 +146,31 @@ public extension ServiceSpec {
     }
 
     /// The orchestrator, ready once it answers the peer-exempt `GET /health`.
-    private static var orchestrator: ServiceSpec {
-        ServiceSpec(
+    ///
+    /// The model tags are exported only when the operator set them: an empty tag means
+    /// "leave it alone", and exporting a blank `SOTTO_MODEL_FAST` would fail startup on
+    /// a deployment that configures the real tags itself.
+    private static func orchestrator(_ configuration: ServiceConfiguration) -> ServiceSpec {
+        var environment = [
+            "SOTTO_ORCH_HOST": "127.0.0.1",
+            "SOTTO_ORCH_PORT": String(configuration.orchestratorPort),
+            "OLLAMA_HOST": "http://\(configuration.ollamaAuthority)",
+            "SOTTO_TTS_HOST": "http://127.0.0.1:8880",
+            // The orchestrator reaches the sidecar over the same local control
+            // socket the sidecar listens on (config-and-secrets.md section 4.6).
+            "SOTTO_SIDECAR_SOCKET": SidecarConstants.defaultSocketPath,
+        ]
+        if !configuration.fastModel.isEmpty {
+            environment["SOTTO_MODEL_FAST"] = configuration.fastModel
+        }
+        if !configuration.qualityModel.isEmpty {
+            environment["SOTTO_MODEL_QUALITY"] = configuration.qualityModel
+        }
+        return ServiceSpec(
             service: .orchestrator,
             executable: "sotto-orchestrator",
-            environment: [
-                "SOTTO_ORCH_HOST": "127.0.0.1",
-                "SOTTO_ORCH_PORT": "8000",
-                "OLLAMA_HOST": "http://127.0.0.1:11434",
-                "SOTTO_TTS_HOST": "http://127.0.0.1:8880",
-                // The orchestrator reaches the sidecar over the same local control
-                // socket the sidecar listens on (config-and-secrets.md section 4.6).
-                "SOTTO_SIDECAR_SOCKET": SidecarConstants.defaultSocketPath,
-            ],
-            readiness: .http(URL(string: "http://127.0.0.1:8000/health")!),
+            environment: environment,
+            readiness: .http(URL(string: "http://127.0.0.1:\(configuration.orchestratorPort)/health")!),
             readinessTimeout: 120
         )
     }
@@ -156,15 +181,30 @@ public extension ServiceSpec {
     /// (no CLI defaults), so both are supplied here or the process would exit immediately.
     /// The socket is the canonical path the mac-app dials (SidecarConstants), and the
     /// state dir is a sibling directory; the sidecar creates both parents on first run.
-    private static var sidecar: ServiceSpec {
-        ServiceSpec(
+    ///
+    /// The relay and the bind port are exported only when the operator set them: an
+    /// empty relay is the default community relays and port 0 is ephemeral, which is
+    /// exactly what the sidecar does with the variables absent.
+    private static func sidecar(_ configuration: ServiceConfiguration) -> ServiceSpec {
+        var environment = [
+            "SOTTO_SIDECAR_SOCKET": SidecarConstants.defaultSocketPath,
+            "SOTTO_SIDECAR_STATE_DIR": sidecarStateDirectory,
+            // Where an accepted peer tunnel is bridged to. It has to track the
+            // orchestrator's port: a stale backend forwards the phone's traffic to a
+            // closed port while every local health check still reads green.
+            "SOTTO_SIDECAR_BACKEND": configuration.orchestratorAuthority,
+        ]
+        if !configuration.relayURL.isEmpty {
+            environment["SOTTO_IROH_RELAY_URL"] = configuration.relayURL
+        }
+        if configuration.irohBindPort != 0 {
+            environment["SOTTO_IROH_BIND_PORT"] = String(configuration.irohBindPort)
+        }
+        return ServiceSpec(
             service: .sidecar,
             executable: "sotto-sidecar",
             arguments: ["listen"],
-            environment: [
-                "SOTTO_SIDECAR_SOCKET": SidecarConstants.defaultSocketPath,
-                "SOTTO_SIDECAR_STATE_DIR": sidecarStateDirectory,
-            ],
+            environment: environment,
             readiness: .control(socketPath: SidecarConstants.defaultSocketPath),
             readinessTimeout: 30
         )
@@ -189,7 +229,15 @@ public extension ServiceSpec {
     /// services are opt-in (`optionalDefaults`) and their absence is never an unhealthy
     /// state: they are simply not in this fleet.
     static var defaults: [ServiceSpec] {
-        ManagedService.requiredServices.map { ServiceSpec.default(for: $0) }
+        defaults(configuration: .defaults)
+    }
+
+    /// The default fleet under an operator-edited configuration, in menu order.
+    ///
+    /// - Parameter configuration: The operator-edited ports, model tags, and relay.
+    /// - Returns: One spec per required service.
+    static func defaults(configuration: ServiceConfiguration) -> [ServiceSpec] {
+        ManagedService.requiredServices.map { ServiceSpec.default(for: $0, configuration: configuration) }
     }
 
     /// Specs for the opt-in Mac speech services (Parakeet, Kokoro), in menu order.

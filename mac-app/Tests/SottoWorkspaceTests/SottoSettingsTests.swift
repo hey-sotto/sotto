@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+import Foundation
+@testable import SottoWorkspace
+import Supervisor
+import Testing
+
+@Suite("Settings values")
+struct SottoSettingsTests {
+    // MARK: - Defaults
+
+    @Test("the defaults are the native posture, and they validate")
+    func defaultsAreTheNativePosture() {
+        let settings = SottoSettings()
+
+        #expect(settings.orchestratorPort == 8000)
+        #expect(settings.ollamaPort == 11434)
+        #expect(settings.irohBindPort == 0)
+        #expect(settings.relayURL.isEmpty)
+        #expect(settings.fastModel.isEmpty)
+        #expect(settings.qualityModel.isEmpty)
+        #expect(settings.openWindowAtLaunch)
+        #expect(!settings.startAtLogin)
+        #expect(settings.issues.isEmpty)
+        #expect(settings.isValid)
+    }
+
+    @Test("the defaults map onto the fleet's own default configuration")
+    func defaultsMapOntoTheDefaultConfiguration() {
+        // Opening Settings and saving nothing must not change how a service launches.
+        #expect(SottoSettings().serviceConfiguration == ServiceConfiguration.defaults)
+    }
+
+    @Test("the configurable fields reach the launch specs")
+    func editsReachTheConfiguration() {
+        var settings = SottoSettings()
+        settings.orchestratorPort = 8123
+        settings.ollamaPort = 11500
+        settings.irohBindPort = 41641
+        settings.relayURL = "https://relay.example.com"
+        settings.fastModel = "gemma4:26b"
+        settings.qualityModel = "gemma4:31b-it-qat"
+
+        let configuration = settings.serviceConfiguration
+
+        #expect(configuration.orchestratorPort == 8123)
+        #expect(configuration.ollamaPort == 11500)
+        #expect(configuration.irohBindPort == 41641)
+        #expect(configuration.relayURL == "https://relay.example.com")
+        #expect(configuration.fastModel == "gemma4:26b")
+        #expect(configuration.qualityModel == "gemma4:31b-it-qat")
+    }
+
+    // MARK: - Validation
+
+    @Test("a port outside the user-bindable range is rejected", arguments: [0, 80, 1023, 65536, -1])
+    func portsMustBeUserBindable(_ port: Int) {
+        var settings = SottoSettings()
+        settings.orchestratorPort = port
+
+        // Under 1024 needs root, which the app does not have, so a service would fail
+        // to bind with a permission error rather than a message the operator can read.
+        #expect(settings.issues.map(\.field) == [.orchestratorPort])
+        #expect(!settings.isValid)
+    }
+
+    @Test("the sidecar's bind port also accepts 0, which means ephemeral")
+    func bindPortAcceptsEphemeral() {
+        var settings = SottoSettings()
+        settings.irohBindPort = 0
+        #expect(settings.issues.isEmpty)
+
+        settings.irohBindPort = 41641
+        #expect(settings.issues.isEmpty)
+
+        settings.irohBindPort = 80
+        #expect(settings.issues.map(\.field) == [.irohBindPort])
+    }
+
+    @Test("two services cannot be pointed at the same port")
+    func portsMustNotCollide() {
+        var settings = SottoSettings()
+        settings.ollamaPort = settings.orchestratorPort
+
+        let issues = settings.issues
+        #expect(issues.contains { $0.field == .ollamaPort })
+        #expect(!settings.isValid)
+    }
+
+    @Test("a port already spoken for by a fixed service is rejected", arguments: [8001, 8880])
+    func portsCannotCollideWithTheSpeechServices(_ port: Int) {
+        var settings = SottoSettings()
+        settings.orchestratorPort = port
+
+        // Parakeet and Kokoro bind fixed ports (config-and-secrets.md section 11) and
+        // the orchestrator dials 8880 for TTS, so handing either away silently breaks
+        // whichever one loses the race to bind.
+        #expect(settings.issues.map(\.field) == [.orchestratorPort])
+    }
+
+    @Test("a relay must be an absolute http or https URL, or empty")
+    func relayURLIsValidated() {
+        var settings = SottoSettings()
+
+        settings.relayURL = "relay.example.com"
+        #expect(settings.issues.map(\.field) == [.relayURL])
+
+        settings.relayURL = "wss://relay.example.com"
+        #expect(settings.issues.map(\.field) == [.relayURL])
+
+        settings.relayURL = "https://relay.example.com"
+        #expect(settings.issues.isEmpty)
+
+        // Empty is the documented "use the default community relays", not an error.
+        settings.relayURL = ""
+        #expect(settings.issues.isEmpty)
+    }
+
+    @Test("a model tag with whitespace inside it is rejected")
+    func modelTagsAreValidated() {
+        var settings = SottoSettings()
+        settings.fastModel = "gemma4 26b"
+
+        #expect(settings.issues.map(\.field) == [.fastModel])
+
+        settings.fastModel = "gemma4:26b"
+        #expect(settings.issues.isEmpty)
+    }
+
+    @Test("every issue names the field it belongs to and says what is wrong")
+    func issuesCarryAReadableMessage() {
+        var settings = SottoSettings()
+        settings.orchestratorPort = 42
+        settings.relayURL = "nope"
+
+        let issues = settings.issues
+        #expect(Set(issues.map(\.field)) == [.orchestratorPort, .relayURL])
+        #expect(issues.allSatisfy { !$0.message.isEmpty })
+        #expect(settings.issue(for: .orchestratorPort) != nil)
+        #expect(settings.issue(for: .ollamaPort) == nil)
+    }
+
+    // MARK: - Sanitizing
+
+    @Test("saving trims the surrounding whitespace a text field collects")
+    func sanitizeTrimsText() {
+        var settings = SottoSettings()
+        settings.relayURL = "  https://relay.example.com  "
+        settings.fastModel = " gemma4:26b\n"
+        settings.qualityModel = "   "
+
+        let clean = settings.sanitized()
+
+        #expect(clean.relayURL == "https://relay.example.com")
+        #expect(clean.fastModel == "gemma4:26b")
+        // Whitespace only is how a field reads when the operator cleared it.
+        #expect(clean.qualityModel.isEmpty)
+    }
+
+    // MARK: - Linked launch toggles
+
+    @Test("opening the window at launch requires launching at login")
+    func launchTogglesStayConsistent() {
+        var settings = SottoSettings(startAtLogin: false, openWindowAtLaunch: false)
+
+        settings.setOpenWindowAtLaunch(true)
+        #expect(settings.startAtLogin)
+        #expect(settings.openWindowAtLaunch)
+
+        // Turning login off cannot leave "open the window at launch" on, since there is
+        // no launch to open it at.
+        settings.setStartAtLogin(false)
+        #expect(!settings.openWindowAtLaunch)
+    }
+}
