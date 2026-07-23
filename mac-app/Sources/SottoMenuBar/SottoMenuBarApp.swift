@@ -10,6 +10,7 @@ import SottoWorkspace
 import Supervisor
 import SwiftUI
 import TransportClient
+import Updater
 
 /// The window id for the pairing window opened from the panel or the workspace.
 private let pairingWindowID = "pairing"
@@ -37,6 +38,12 @@ struct SottoMenuBarApp: App {
         store: SottoMenuBarApp.settingsStore,
         applier: AppSettingsApplier(supervisor: SottoMenuBarApp.supervisor),
         tools: SottoMenuBarApp.makeToolPolicyService()
+    )
+    @StateObject private var updates = UpdatesModel(
+        service: LiveUpdater.makeService(),
+        preferences: UserDefaultsUpdaterPreferences(),
+        currentVersion: SottoMenuBarApp.appVersion,
+        quit: { NSApplication.shared.terminate(nil) }
     )
     @StateObject private var onboarding = OnboardingModel(
         probe: NativeDependencyProbe.live(
@@ -90,6 +97,7 @@ struct SottoMenuBarApp: App {
                 models: models,
                 logs: logs,
                 settings: settings,
+                updates: updates,
                 onboarding: onboarding
             )
         }
@@ -98,7 +106,11 @@ struct SottoMenuBarApp: App {
         MenuBarExtra {
             PanelContent(model: model, pairing: pairing)
         } label: {
+            // The update loop hangs off the menu-bar item rather than the window: the
+            // workspace can be closed for days while Sotto keeps supervising services,
+            // and the daily check has to outlive it.
             WaveformGlyph(health: model.health, barCount: 5, tint: .primary)
+                .task { await updates.runAutomaticChecks() }
         }
         .menuBarExtraStyle(.window)
 
@@ -110,7 +122,7 @@ struct SottoMenuBarApp: App {
         Settings {
             // The same surface the workspace's Settings section shows, so Cmd-, and the
             // sidebar are one screen rather than two that drift.
-            SettingsPane(model: settings)
+            SettingsPane(model: settings, updates: updates)
                 .frame(width: 640, height: 560)
         }
     }
@@ -238,6 +250,7 @@ struct WorkspaceContent: View {
     @ObservedObject var models: ModelsModel
     @ObservedObject var logs: ServiceLogsModel
     @ObservedObject var settings: SettingsModel
+    @ObservedObject var updates: UpdatesModel
     @ObservedObject var onboarding: OnboardingModel
     @Environment(\.openWindow) private var openWindow
 
@@ -258,6 +271,7 @@ struct WorkspaceContent: View {
             models: models,
             logs: logs,
             settings: settings,
+            updates: updates,
             onboarding: onboarding,
             onStart: { id in run(id) { await model.start($0) } },
             onStop: { id in run(id) { await model.stop($0) } },

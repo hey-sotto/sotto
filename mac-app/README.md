@@ -32,9 +32,13 @@ packaging helper executable, and their test targets:
   macOS floor) that the distributable `.app` carries, and `BundleManifest` renders it to
   an `Info.plist`, so the identity, the copied binary name, and `CFBundleExecutable`
   cannot drift. `AppIcon.swift` draws the icon (see "App icon" below).
-- `sotto-package` (executable): a build-time CLI that renders the `Info.plist` and the
-  `.iconset`, and reports the bundle, executable, and icon names for the packaging
-  script. It is not shipped inside the app.
+- `Updater` (library): the signed self-update mechanism. Reads a Sparkle-shaped appcast,
+  picks the newest release this Mac can run, verifies the download's Ed25519 signature
+  against the key stamped into the bundle, and swaps the app in place. See "Updates"
+  below.
+- `sotto-package` (executable): a build-time CLI that renders the `Info.plist`, the
+  `.iconset`, and a release appcast, signs a release, and reports the bundle, executable,
+  and icon names for the packaging script. It is not shipped inside the app.
 
 ## Build settings
 
@@ -106,6 +110,64 @@ resolves from `/opt/homebrew/bin`, `/usr/local/bin`, or an install path an insta
 provisions). The required fleet is the orchestrator, the sidecar, and Ollama. The Mac
 speech services (Kokoro, whisper) are optional (on-device STT/TTS is canonical), are not
 launched by default, and their absence is not an unhealthy state.
+
+## Updates
+
+Sotto updates itself, and only from releases the maintainer signed. There is no Sparkle
+dependency: the mechanism is the `Updater` library, roughly 500 lines with the whole
+path (feed, selection, verification, install) under unit test. Sparkle's *feed format*
+and Ed25519 signing scheme are kept, so an existing Sparkle appcast works unchanged, but
+the framework and its XPC services are not vendored into a SwiftPM-only bundle that has
+no Xcode project to embed them with.
+
+How it behaves:
+
+- A build only checks for updates when it was packaged with both a feed URL and the
+  matching public key (see below). A local `make package` bundle has neither, so it never
+  checks, and the Settings pane says so.
+- With a feed configured, Sotto reads it once a day (one HTTPS GET of a static file,
+  carrying nothing about the user or the Mac) and shows what it found in Settings ->
+  Updates. The user can turn that off; "Check now" is always there.
+- Nothing downloads or installs without a click. A download is rejected unless its size
+  matches the feed and its Ed25519 signature verifies against the key in the running
+  bundle, so a compromised download host cannot hand the app a binary the maintainer did
+  not sign.
+- Installing mounts the image read-only, checks that the bundle inside carries Sotto's
+  own identifier and an internally valid code signature (`codesign --verify` accepts an
+  ad-hoc signature, so this catches a corrupt or half-copied bundle rather than an
+  impostor; the Ed25519 signature is what makes the release trustworthy), copies it to a
+  staging directory and re-checks it there after the quit, then hands
+  a detached helper the swap: it waits for Sotto to quit, moves the live app aside (never
+  deletes it first), copies the new one in, rolls back if the copy fails, and relaunches.
+
+### Publishing a release
+
+The signing key is the trust anchor. Generate it once, keep the private half offline
+(never in this repository, never in CI), and stamp only the public half into builds:
+
+```bash
+swift run sotto-package keygen            # prints "private: ..." and "public: ..."
+
+# Package with the feed and the public key.
+SOTTO_UPDATE_FEED_URL="https://example.com/appcast.xml" \
+SOTTO_UPDATE_PUBLIC_KEY="<the public key>" ./scripts/package.sh
+
+# Sign the .dmg and render the feed entry.
+swift run sotto-package sign --key ~/.sotto/update-key --file dist/Sotto-0.15.0.dmg
+swift run sotto-package appcast --version 0.15.0 \
+  --url https://example.com/Sotto-0.15.0.dmg \
+  --length "$(stat -f%z dist/Sotto-0.15.0.dmg)" \
+  --signature "<the signature>" --summary "What changed." > appcast.xml
+```
+
+Upload the `.dmg` and the appcast to the host in `SOTTO_UPDATE_FEED_URL`. Both the feed
+that is written and the feed that is read go through the same `Appcast` type, so a
+published feed cannot drift into a shape the app rejects.
+
+Not covered by CI: the swap itself replaces a running app bundle and relaunches it, which
+needs a real signed install to exercise (`test:manual`). The unit gate asserts the exact
+command sequence, the ordering (verify before copy, unmount after copy), and the helper
+script's rollback, but not the reboot-in-place on hardware.
 
 ### Signing and notarization (manual, credentialed)
 
