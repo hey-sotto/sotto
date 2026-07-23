@@ -34,6 +34,7 @@ struct SottoMenuBarApp: App {
     @StateObject private var pairing = PairingModel(connect: SottoMenuBarApp.makePairingDriver)
     @StateObject private var chats = ChatsModel(service: SottoMenuBarApp.makeChatsService())
     @StateObject private var projects = ProjectsModel(service: SottoMenuBarApp.makeProjectsService())
+    @StateObject private var memories = MemoriesModel(service: SottoMenuBarApp.makeMemoriesService())
 
     init() {
         SottoFont.registerBundledFonts()
@@ -41,7 +42,13 @@ struct SottoMenuBarApp: App {
 
     var body: some Scene {
         Window("Sotto", id: workspaceWindowID) {
-            WorkspaceContent(model: model, pairing: pairing, chats: chats, projects: projects)
+            WorkspaceContent(
+                model: model,
+                pairing: pairing,
+                chats: chats,
+                projects: projects,
+                memories: memories
+            )
         }
         .defaultSize(width: 1000, height: 680)
 
@@ -88,6 +95,17 @@ struct SottoMenuBarApp: App {
     /// two independent surfaces through one actor's serialization.
     private static func makeProjectsService() -> ProjectsService {
         OrchestratorProjectsService(
+            client: OrchestratorClient(peer: SidecarPeerIdentity(clientVersion: appVersion))
+        )
+    }
+
+    /// Builds the live Memory data-plane seam.
+    ///
+    /// Its own client for the same reason Projects has one: each is a small actor over
+    /// the same loopback endpoint and the same peer provider, and sharing would only
+    /// couple independent surfaces through one actor's serialization.
+    private static func makeMemoriesService() -> MemoriesService {
+        OrchestratorMemoriesService(
             client: OrchestratorClient(peer: SidecarPeerIdentity(clientVersion: appVersion))
         )
     }
@@ -180,6 +198,7 @@ struct WorkspaceContent: View {
     @ObservedObject var pairing: PairingModel
     @ObservedObject var chats: ChatsModel
     @ObservedObject var projects: ProjectsModel
+    @ObservedObject var memories: MemoriesModel
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -190,6 +209,7 @@ struct WorkspaceContent: View {
             },
             chats: chats,
             projects: projects,
+            memories: memories,
             onStart: { id in run(id) { await model.start($0) } },
             onStop: { id in run(id) { await model.stop($0) } },
             onRestart: { id in run(id) { await model.restart($0) } },
