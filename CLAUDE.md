@@ -245,6 +245,13 @@ the **phone edge** and in **packaging**:
   orchestrator is only staged when `SOTTO_ORCHESTRATOR_BIN` points at a self-contained
   build (no PyInstaller build in the script yet), Ollama is resolved from its install
   path rather than vendored, and the clean-Mac smoke of a built `.dmg` is a human check.
+  The bundle now carries an app icon (#303): `Packaging/AppIcon.swift` defines the Sotto
+  waveform mark (amber on the near-black rounded tile) as canvas fractions, `sotto-package
+  iconset` renders every macOS slot from that one definition, and `package.sh` runs
+  `iconutil` to produce `Contents/Resources/Sotto.icns` behind `CFBundleIconFile`. The icon
+  is generated from reviewable source rather than committed as binary exports, and there is
+  no asset catalog (a SwiftPM build has no `actool` step). The Android launcher icon still
+  carries the pre-rebrand deep-teal identity and is not yet in sync with this.
 - mac-app (brain surfaces): the workspace window now has a data-plane client to build on
   (#286). `mac-app/Sources/OrchestratorClient` speaks the orchestrator's two contracts: the
   projects/chats/messages REST surface (data-and-rest.md 4, including the `project_id=none`

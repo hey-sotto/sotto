@@ -47,6 +47,40 @@ final class PackagingTests: XCTestCase {
         XCTAssertEqual(dict["LSUIElement"] as? Bool, false)
     }
 
+    func testManifestPointsAtTheBundledIconResource() throws {
+        let manifest = BundleManifest.sotto(version: "1.0.0")
+        XCTAssertEqual(manifest.iconName, SottoIdentity.iconName)
+        let data = Data(manifest.infoPlist().utf8)
+        let dict = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        )
+        // CFBundleIconFile names the resource without its extension; package.sh writes
+        // Contents/Resources/Sotto.icns, so the two must agree.
+        XCTAssertEqual(dict["CFBundleIconFile"] as? String, "Sotto")
+        XCTAssertEqual(SottoIdentity.iconFileName, "Sotto.icns")
+        XCTAssertEqual(SottoIdentity.iconSetName, "Sotto.iconset")
+    }
+
+    func testAnIconlessManifestOmitsTheIconKey() throws {
+        let manifest = BundleManifest(
+            bundleName: "Bare",
+            displayName: "Bare",
+            bundleIdentifier: "com.example.bare",
+            executableName: "Bare",
+            shortVersion: "1.0",
+            bundleVersion: "1.0",
+            minimumSystemVersion: "14.0",
+            isMenuBarAgent: false
+        )
+        let data = Data(manifest.infoPlist().utf8)
+        let dict = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        )
+        // An empty CFBundleIconFile makes Finder show a broken generic icon, so the key
+        // is omitted entirely when there is no icon rather than emitted blank.
+        XCTAssertNil(dict["CFBundleIconFile"])
+    }
+
     func testVersionFlowsIntoBothVersionKeys() throws {
         let manifest = BundleManifest.sotto(version: "3.14.15")
         let data = Data(manifest.infoPlist().utf8)

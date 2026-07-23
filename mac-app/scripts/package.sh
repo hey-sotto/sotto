@@ -7,11 +7,15 @@
 #
 # Builds the SwiftPM package in release configuration, assembles
 # mac-app/dist/Sotto.app around the SottoMenuBar binary with an Info.plist rendered by
-# the sotto-package helper, stages the native service helpers the supervisor launches
-# into Contents/MacOS, ad-hoc signs it so it launches locally, and wraps it in a
-# compressed mac-app/dist/Sotto-<version>.dmg. The bundle and executable names come
-# from the Packaging library (via sotto-package), so nothing here duplicates the
-# bundle identity.
+# the sotto-package helper, renders the app icon, stages the native service helpers the
+# supervisor launches into Contents/MacOS, ad-hoc signs it so it launches locally, and
+# wraps it in a compressed mac-app/dist/Sotto-<version>.dmg. The bundle and executable
+# names come from the Packaging library (via sotto-package), so nothing here duplicates
+# the bundle identity.
+#
+# The app icon is generated, not committed: sotto-package renders the Sotto waveform
+# mark (Packaging/AppIcon.swift) into a .iconset of every macOS slot and iconutil turns
+# that into Contents/Resources/Sotto.icns, which CFBundleIconFile names.
 #
 # Bundled service helpers. The supervisor resolves each service executable inside the
 # bundle first (Contents/MacOS), then the standard package-manager and system
@@ -85,6 +89,13 @@ mkdir -p "$contents_dir/MacOS" "$contents_dir/Resources"
 cp "$release_bin" "$contents_dir/MacOS/$executable"
 "$packager" info-plist --version "$version" >"$contents_dir/Info.plist"
 plutil -lint "$contents_dir/Info.plist" >/dev/null
+
+echo "==> Rendering the app icon"
+iconset_dir="$dist_dir/$("$packager" iconset-name)" # e.g. dist/Sotto.iconset
+rm -rf "$iconset_dir"
+"$packager" iconset --output "$iconset_dir"
+iconutil --convert icns "$iconset_dir" --output "$contents_dir/Resources/$("$packager" icon-file)"
+rm -rf "$iconset_dir"
 
 # Stage the native service helpers the supervisor launches by name, so a distributed
 # .app resolves them inside the bundle instead of failing with executableNotFound. Each

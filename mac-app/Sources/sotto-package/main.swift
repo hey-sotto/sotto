@@ -12,6 +12,9 @@ import Packaging
 //   sotto-package info-plist --version <x.y.z>   prints Info.plist to stdout
 //   sotto-package app-name                        prints the .app directory name
 //   sotto-package executable-name                 prints the Contents/MacOS/ binary name
+//   sotto-package icon-file                       prints the Contents/Resources icon name
+//   sotto-package iconset-name                    prints the .iconset staging directory name
+//   sotto-package iconset --output <dir>          renders the .iconset for iconutil
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("sotto-package: \(message)\n".utf8))
@@ -37,6 +40,22 @@ case "app-name":
     print(SottoIdentity.appBundleName)
 case "executable-name":
     print(SottoIdentity.executableName)
+case "icon-file":
+    print(SottoIdentity.iconFileName)
+case "iconset-name":
+    print(SottoIdentity.iconSetName)
+case "iconset":
+    guard let output = value(of: "--output", in: arguments), !output.isEmpty else {
+        fail("--output is required")
+    }
+    do {
+        try AppIconSet.write(to: URL(fileURLWithPath: output))
+    } catch {
+        fail("could not write the iconset to \(output): \(error)")
+    }
 default:
-    fail("usage: sotto-package <info-plist --version <x.y.z> | app-name | executable-name>")
+    fail(
+        "usage: sotto-package <info-plist --version <x.y.z> | app-name | executable-name"
+            + " | icon-file | iconset-name | iconset --output <dir>>"
+    )
 }

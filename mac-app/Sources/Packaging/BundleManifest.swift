@@ -19,6 +19,10 @@ public struct BundleManifest: Sendable, Equatable {
     /// The executable file inside `Contents/MacOS/` (CFBundleExecutable). It must match
     /// the SwiftPM product name copied into the bundle.
     public let executableName: String
+    /// The icon resource in `Contents/Resources`, named without its `.icns` extension
+    /// (CFBundleIconFile). `nil` omits the key, which is what a bundle with no icon
+    /// wants: an empty CFBundleIconFile makes Finder show a broken generic icon.
+    public let iconName: String?
     /// The marketing version shown to users (CFBundleShortVersionString), sourced from
     /// the top-level `VERSION` file.
     public let shortVersion: String
@@ -38,6 +42,8 @@ public struct BundleManifest: Sendable, Equatable {
     ///     displayName: The user-facing name (CFBundleDisplayName).
     ///     bundleIdentifier: The reverse-DNS identifier (CFBundleIdentifier).
     ///     executableName: The executable inside `Contents/MacOS/`.
+    ///     iconName: The `Contents/Resources` icon resource without its `.icns`
+    ///         extension (CFBundleIconFile), or nil to omit the key.
     ///     shortVersion: The marketing version (CFBundleShortVersionString).
     ///     bundleVersion: The build version (CFBundleVersion).
     ///     minimumSystemVersion: The minimum macOS (LSMinimumSystemVersion).
@@ -48,6 +54,7 @@ public struct BundleManifest: Sendable, Equatable {
         displayName: String,
         bundleIdentifier: String,
         executableName: String,
+        iconName: String? = nil,
         shortVersion: String,
         bundleVersion: String,
         minimumSystemVersion: String,
@@ -57,6 +64,7 @@ public struct BundleManifest: Sendable, Equatable {
         self.displayName = displayName
         self.bundleIdentifier = bundleIdentifier
         self.executableName = executableName
+        self.iconName = iconName
         self.shortVersion = shortVersion
         self.bundleVersion = bundleVersion
         self.minimumSystemVersion = minimumSystemVersion
@@ -76,7 +84,7 @@ public struct BundleManifest: Sendable, Equatable {
     ///
     /// Returns: The `Info.plist` contents, terminated by a trailing newline.
     public func infoPlist() -> String {
-        let entries: [(key: String, value: String)] = [
+        var entries: [(key: String, value: String)] = [
             ("CFBundleDevelopmentRegion", stringElement("en")),
             ("CFBundleDisplayName", stringElement(displayName)),
             ("CFBundleExecutable", stringElement(executableName)),
@@ -90,6 +98,12 @@ public struct BundleManifest: Sendable, Equatable {
             ("LSUIElement", boolElement(isMenuBarAgent)),
             ("NSHighResolutionCapable", boolElement(true)),
         ]
+        if let iconName {
+            // Keys stay in a fixed alphabetical order, so the icon lands between
+            // CFBundleExecutable and CFBundleIdentifier.
+            let index = entries.firstIndex { $0.key == "CFBundleIdentifier" } ?? entries.endIndex
+            entries.insert(("CFBundleIconFile", stringElement(iconName)), at: index)
+        }
 
         var lines = [
             #"<?xml version="1.0" encoding="UTF-8"?>"#,
@@ -139,6 +153,18 @@ public enum SottoIdentity {
     public static let bundleIdentifier = "com.doyled-it.sotto.macapp"
     /// The executable inside `Contents/MacOS/`; matches the SwiftPM product name.
     public static let executableName = "SottoMenuBar"
+    /// The icon resource's base name (CFBundleIconFile takes it without an extension).
+    public static let iconName = "Sotto"
+    /// The icon resource written to `Contents/Resources`, for example `Sotto.icns`.
+    public static var iconFileName: String {
+        "\(iconName).icns"
+    }
+
+    /// The staging directory `iconutil` converts, for example `Sotto.iconset`.
+    public static var iconSetName: String {
+        "\(iconName).iconset"
+    }
+
     /// The minimum macOS, matching `platforms: [.macOS(.v14)]` in `Package.swift`.
     public static let minimumSystemVersion = "14.0"
     /// The assembled bundle directory name, for example `Sotto.app`.
@@ -151,9 +177,9 @@ public extension BundleManifest {
     /// The manifest for SOTTO's menu-bar supervisor.
     ///
     /// Identity comes from `SottoIdentity`: bundle identifier
-    /// `com.doyled-it.sotto.macapp`, the `SottoMenuBar` executable, and a macOS 14
-    /// floor. SOTTO is a regular Dock app that also shows a menu-bar item, so it is not
-    /// a dock-less agent. Only the version varies per build.
+    /// `com.doyled-it.sotto.macapp`, the `SottoMenuBar` executable, the `Sotto.icns`
+    /// app icon, and a macOS 14 floor. SOTTO is a regular Dock app that also shows a
+    /// menu-bar item, so it is not a dock-less agent. Only the version varies per build.
     ///
     /// Arguments:
     ///     version: The marketing and build version, from the top-level `VERSION` file.
@@ -165,6 +191,7 @@ public extension BundleManifest {
             displayName: SottoIdentity.displayName,
             bundleIdentifier: SottoIdentity.bundleIdentifier,
             executableName: SottoIdentity.executableName,
+            iconName: SottoIdentity.iconName,
             shortVersion: version,
             bundleVersion: version,
             minimumSystemVersion: SottoIdentity.minimumSystemVersion,
