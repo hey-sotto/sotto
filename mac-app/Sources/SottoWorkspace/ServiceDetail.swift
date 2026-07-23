@@ -50,6 +50,7 @@ public struct ServiceDetail: View {
                     Text(service.name)
                         .font(SottoFont.heading(size: 22))
                         .foregroundStyle(SottoColor.mint)
+                        .sottoHeading()
                 }
                 Text(service.state.label)
                     .font(SottoFont.body(size: 13, weight: .medium))

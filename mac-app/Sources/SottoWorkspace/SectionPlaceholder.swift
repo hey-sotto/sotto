@@ -41,6 +41,7 @@ public struct SectionPlaceholder: View {
             Text(title)
                 .font(SottoFont.heading(size: 24))
                 .foregroundStyle(SottoColor.mint)
+                .sottoHeading()
             Text(blurb)
                 .font(SottoFont.body(size: 13))
                 .foregroundStyle(SottoColor.slate)

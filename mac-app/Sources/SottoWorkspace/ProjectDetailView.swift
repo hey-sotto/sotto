@@ -47,6 +47,7 @@ struct ProjectDetailView: View {
             Text(project.name)
                 .font(SottoFont.heading(size: 20))
                 .foregroundStyle(SottoColor.mint)
+                .sottoHeading()
             Spacer()
             Button("Rename") { onRename(project) }
                 .buttonStyle(.plain)
@@ -143,6 +144,7 @@ struct ProjectDetailView: View {
         Text(text)
             .font(SottoFont.heading(size: 13))
             .foregroundStyle(SottoColor.amber)
+            .sottoHeading()
     }
 
     private func errorBanner(_ message: String) -> some View {

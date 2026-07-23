@@ -177,6 +177,7 @@ public struct MemoriesPane: View {
             Text("Remember something")
                 .font(SottoFont.heading(size: 16))
                 .foregroundStyle(SottoColor.mint)
+                .sottoHeading()
             Text("One durable fact, in plain prose. Sotto may recall it in any later chat the scope allows.")
                 .font(SottoFont.body(size: 11))
                 .foregroundStyle(SottoColor.slate)

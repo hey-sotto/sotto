@@ -85,7 +85,10 @@ struct ServiceLogView: View {
                 .textSelection(.enabled)
             Spacer(minLength: 0)
         }
-        .font(.system(size: 11, design: .monospaced))
+        // A text style rather than a fixed 11pt: `.system(size:)` has no Dynamic Type ramp, and
+        // a log a user cannot enlarge is the one place that hurts most. Subheadline is the
+        // 11pt rung on macOS (footnote is 10pt), so this keeps the size it had.
+        .font(.system(.subheadline, design: .monospaced))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(line.stream.rawValue): \(line.text)")
     }
