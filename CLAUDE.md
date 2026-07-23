@@ -63,8 +63,17 @@ the **phone edge** and in **packaging**:
   at all, records are metadata-only (argument values null) unless `SOTTO_AUDIT_DEBUG` opts into PII
   content (an announced state, logged at startup and on `GET /v1/audit/status`), a background sweeper
   expires past-window rows, and the owner drives `GET /v1/audit/export` + `POST /v1/audit/clear` (the
-  append-only trail has no per-record delete). Still open in the sibling parts of #240: `app_control`
-  and `set_location_mode` (both Shizuku) have no executor yet (a call cleanly resolves `unavailable`).
+  append-only trail has no per-record delete). `knowledge_search` was the one Mac-side tool with no
+  in-process executor (no document store, and the design defers attachments/RAG past 1.0), so it is
+  now declared with `available=False` and withheld from every surface: `DECLARED_TOOLS` keeps it for
+  spec parity while the live `TOOL_REGISTRY` is the available subset, so it reaches neither exposure
+  tier, is absent from `GET /v1/tools`, and the policy write-through route rejects it as
+  `unknown_tool` (tools.md 6.3; building the retriever is a one-flag re-enablement) (#305). The flag
+  is deliberately Mac-only: a phone tool with no device executor is the phone's own report to make
+  (tools.md 4.3), not a static flag on the Mac. Still open in the sibling parts of #240: `app_control`
+  and `set_location_mode` (both Shizuku) have no executor yet, and the `CapabilityProbe` still reports
+  their capabilities as granted, so an enabled one is callable and resolves `unavailable` at dispatch
+  instead of sitting in the OFF catalog.
 - Chat: the orchestrator now owns the full chat-management API. Alongside the existing
   `GET`/`POST /v1/chats`, `PATCH /v1/chats/{id}` renames a chat and `DELETE /v1/chats/{id}`
   removes it, cascading to its messages and its chat-scoped `tool_policy` rows (the cascade is

@@ -118,6 +118,16 @@ async def test_write_through_rejects_unknown_tool(client: httpx.AsyncClient) -> 
     assert _error(resp.json())["code"] == "unknown_tool"
 
 
+async def test_write_through_rejects_an_unbuilt_tool(client: httpx.AsyncClient) -> None:
+    """knowledge_search is declared but unbuilt, so it takes no policy (6.3)."""
+    resp = await client.put(
+        "/v1/tools/policy",
+        json={"tool_name": "knowledge_search", "enabled": True},
+    )
+    assert resp.status_code == 422
+    assert _error(resp.json())["code"] == "unknown_tool"
+
+
 async def test_write_through_rejects_global_scope_with_scope_id(
     client: httpx.AsyncClient,
 ) -> None:

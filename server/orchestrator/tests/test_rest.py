@@ -751,6 +751,14 @@ async def test_tool_catalog_lists_the_registry(client: httpx.AsyncClient) -> Non
     assert names == [d.name for d in TOOL_REGISTRY]
 
 
+async def test_tool_catalog_omits_unbuilt_tools(client: httpx.AsyncClient) -> None:
+    """A tool with no executor on this build gets no toggle (tools.md 6.3)."""
+    names = [t["name"] for t in (await client.get("/v1/tools")).json()["tools"]]
+
+    assert "web_search" in names
+    assert "knowledge_search" not in names
+
+
 async def test_tool_catalog_entry_shape(client: httpx.AsyncClient) -> None:
     """Each entry carries what an override editor needs, and no JSON Schema."""
     tools = (await client.get("/v1/tools")).json()["tools"]

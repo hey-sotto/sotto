@@ -12,6 +12,14 @@ vocabularies differ on purpose: the descriptor speaks ``mac``/``phone`` and
 ``low``/``medium``/``high``; the derived spec speaks ``server``/``client`` and
 ``low``/``med``/``high``. :func:`to_spec` is the one place that maps between them.
 
+The v1 table (section 6) is declared once in :data:`DECLARED_TOOLS`; the live
+:data:`TOOL_REGISTRY` is its ``available`` subset. A tool the spec declares but
+this build cannot execute (no executor exists yet) is declared with
+``available=False`` and withheld from every surface: the catalog route, policy
+validation, and both exposure tiers (section 6.3). The point is that a tool the
+model can see is a tool the model could get an answer from, so an unbuilt tool is
+never named to it and never offered as a toggle the user could turn on.
+
 Two-tier exposure (section 2) is resolved per turn. A tool is callable only when
 it is both policy-enabled and its capability is available on the phone
 (``callable = policy_enabled AND capability_available``); everything else is
@@ -97,6 +105,11 @@ class ToolDescriptor:
             ``executor == "phone"`` and null for ``executor == "mac"``.
         parameters: A closed JSON Schema object (``type: object`` with
             ``additionalProperties: false``).
+        available: Whether this build can actually execute the tool. A tool the
+            spec declares but nothing implements yet is declared with False, which
+            withholds it from the live registry and therefore from every exposure
+            surface (tools.md section 6.3), so the model is never told about a
+            tool that could only ever answer ``unavailable``.
     """
 
     name: str
@@ -107,6 +120,7 @@ class ToolDescriptor:
     backed_by: str
     capability: str | None
     parameters: dict[str, Any]
+    available: bool = True
 
     def __post_init__(self) -> None:
         """Validate the descriptor against the section 1.1 field contract."""
@@ -140,10 +154,12 @@ def _params(properties: dict[str, Any], required: list[str] | None = None) -> di
     return schema
 
 
-# The v1 toolset (tools.md section 6). Every tool is off by default; a scope must
-# opt it in. The sample schemas from section 6.1 are reproduced verbatim; the
-# rest are the full schemas the spec delegates to the registry.
-TOOL_REGISTRY: list[ToolDescriptor] = [
+# The v1 toolset as declared by tools.md section 6, including the tools this build
+# cannot execute yet (``available=False``, section 6.3). Every tool is off by
+# default; a scope must opt it in. The sample schemas from section 6.1 are
+# reproduced verbatim; the rest are the full schemas the spec delegates to the
+# registry. Use :data:`TOOL_REGISTRY`, not this list, for anything user-facing.
+DECLARED_TOOLS: list[ToolDescriptor] = [
     ToolDescriptor(
         name="send_sms",
         display_name="Send SMS",
@@ -455,6 +471,10 @@ TOOL_REGISTRY: list[ToolDescriptor] = [
             ["query"],
         ),
     ),
+    # Declared by the spec but unbuilt: the document store and RAG index it would
+    # search do not exist yet (the design defers attachments and RAG past 1.0), so
+    # there is no in-process executor for it. Withheld from every exposure surface
+    # until one lands; flipping ``available`` to True is the whole re-enablement.
     ToolDescriptor(
         name="knowledge_search",
         display_name="Search your documents",
@@ -476,8 +496,15 @@ TOOL_REGISTRY: list[ToolDescriptor] = [
             },
             ["query"],
         ),
+        available=False,
     ),
 ]
+
+# The live registry: the declared tools this build can actually execute. Every
+# user-facing and model-facing surface reads this one (the catalog route, policy
+# validation, and both exposure tiers), so a declared-but-unbuilt tool is never
+# offered as a toggle and never named to the model (tools.md section 6.3).
+TOOL_REGISTRY: list[ToolDescriptor] = [d for d in DECLARED_TOOLS if d.available]
 
 
 def to_openai_function(descriptor: ToolDescriptor) -> dict[str, Any]:
@@ -652,7 +679,9 @@ def resolve_exposure(
             absent from the mapping is off by default (section 4.2).
         granted: The capability keys the phone currently holds (``caps.report``).
         shizuku: Whether the phone's Shizuku bridge is authorized.
-        registry: The candidate descriptors; defaults to ``TOOL_REGISTRY``.
+        registry: The candidate descriptors; defaults to ``TOOL_REGISTRY``. A
+            descriptor with ``available=False`` is skipped whatever list is passed
+            (section 6.3), so an unbuilt tool reaches neither tier.
 
     Returns:
         The :class:`ToolExposure` for the turn.
@@ -662,6 +691,8 @@ def resolve_exposure(
     catalog: list[ToolDescriptor] = []
     permission_needed: set[str] = set()
     for descriptor in tools:
+        if not descriptor.available:
+            continue
         policy_enabled = overrides.get(descriptor.name, False)
         if policy_enabled and _capability_available(descriptor, granted, shizuku):
             callable_tools.append(descriptor)
@@ -696,16 +727,20 @@ def resolve_tools(
     Arguments:
         overrides: The owning project's ``tool_overrides`` (tool name to bool),
             or an empty mapping for a project-less or non-overriding turn.
-        registry: The candidate descriptors; defaults to ``TOOL_REGISTRY``.
+        registry: The candidate descriptors; defaults to ``TOOL_REGISTRY``. A
+            descriptor with ``available=False`` is skipped whatever list is passed
+            (section 6.3).
 
     Returns:
         A pair ``(enabled, disabled)`` of runtime ``ToolSpec``s that partition
-        the registry, each sorted by name.
+        the available registry, each sorted by name.
     """
     tools = TOOL_REGISTRY if registry is None else registry
     enabled: list[ToolSpec] = []
     disabled: list[ToolSpec] = []
     for descriptor in tools:
+        if not descriptor.available:
+            continue
         is_on = overrides.get(descriptor.name, False)
         target = enabled if is_on else disabled
         target.append(to_spec(descriptor, enabled=is_on))
