@@ -187,6 +187,42 @@ class ToolLoopControllerTest {
         }
 
     @Test
+    fun reportsAnOpenedStreamToTheDialListener() =
+        runTest {
+            val results = mutableListOf<Boolean>()
+            val controller =
+                ToolLoopController(
+                    ControlStreamOpener { FakeControlStream() },
+                    handlerFactory(okExecutor),
+                    1_000,
+                    onDialResult = { results.add(it) },
+                )
+            val job = launch { controller.run() }
+            runCurrent()
+
+            assertEquals(listOf(true), results)
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun reportsEachFailedDialToTheDialListener() =
+        runTest {
+            // The link-loss alert rides this: a run of failures is what it waits for (#301).
+            val results = mutableListOf<Boolean>()
+            val opener = ControlStreamOpener { throw ControlStreamException("no reachable Mac") }
+            val controller =
+                ToolLoopController(opener, handlerFactory(okExecutor), 100, 10_000, onDialResult = { results.add(it) })
+            val job = launch { controller.run() }
+
+            advanceTimeBy(1_000)
+            runCurrent()
+            job.cancelAndJoin()
+
+            assertTrue("several failed dials were reported", results.size >= 4)
+            assertTrue("all of them failed", results.none { it })
+        }
+
+    @Test
     fun backsOffOnConsecutiveOpenFailures() =
         runTest {
             val scheduler = testScheduler

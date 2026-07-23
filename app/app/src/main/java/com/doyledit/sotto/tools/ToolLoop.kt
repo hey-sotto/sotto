@@ -5,6 +5,8 @@ package com.doyledit.sotto.tools
 
 import android.content.Context
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.doyledit.sotto.notify.Alerts
+import com.doyledit.sotto.notify.LinkLossWatcher
 import com.doyledit.sotto.sync.SyncGraph
 import com.doyledit.sotto.tools.control.ControlStream
 import com.doyledit.sotto.tools.control.SidecarControlStreamClient
@@ -51,8 +53,13 @@ class ToolLoop private constructor(context: Context) {
     private val grantManager = ShizukuGrantManager(RealShizukuBridge.getInstance(), scope)
     private val gate = ElevatedActionGate(InMemoryElevatedActionAuditLog())
 
+    // The tool loop is the phone's background half, so it is exactly where a notification is
+    // the only way to reach the user: a confirmation card nobody can see, an action that
+    // failed, a link that has been down for a while (issue #301).
+    private val alerts = Alerts.getInstance(appContext)
+
     /** The confirmation prompter shared with the on-screen confirmation card. */
-    val confirmation: ToolConfirmationController = ToolConfirmationController()
+    val confirmation: ToolConfirmationController = ToolConfirmationController(alerts)
 
     /**
      * The on-device executor registry. Every non-Shizuku phone tool is wired to its native
@@ -85,6 +92,10 @@ class ToolLoop private constructor(context: Context) {
                 put("toggle_setting", ShizukuElevatedExecutor())
             },
         )
+
+    // An action the user asked for and did not get is worth a notification, since the Mac's
+    // wording of the failure is buried in a reply they may not be listening to (issue #301).
+    private val alertingExecutors = AlertingToolExecutor(executors, alerts)
 
     private val elevated =
         ElevatedActionAuthorizer { tool, invocationId ->
@@ -142,14 +153,19 @@ class ToolLoop private constructor(context: Context) {
             MacPeerStore.forContext(appContext).load()?.nodeId
         }
 
+    // This loop is the only part of the phone that watches the link continuously while the app
+    // is backgrounded, so its dial results are what the link-loss alert is built from.
+    private val linkLoss = LinkLossWatcher(alerts)
+
     /** Drives the control stream to the Mac; run in the foreground service's scope. */
-    val controller: ToolLoopController = ToolLoopController(opener, ::buildHandler)
+    val controller: ToolLoopController =
+        ToolLoopController(opener, ::buildHandler, onDialResult = linkLoss::onDialResult)
 
     private fun buildHandler(stream: ControlStream): ToolInvocationHandler =
         ToolInvocationHandler(
             stream = stream,
             availability = availability,
-            executor = executors,
+            executor = alertingExecutors,
             prompter = confirmation,
             elevated = elevated,
         )

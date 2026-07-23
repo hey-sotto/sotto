@@ -25,8 +25,8 @@ import com.doyledit.sotto.ui.theme.SottoTheme
  * `POST_NOTIFICATIONS` is deliberately not requested here. The first-run flow primes and asks
  * for it (issue #298), and Android permanently denies a permission after two dismissals, so a
  * bare re-ask on a later launch would spend the user's remaining chance on a cold dialog they
- * have already answered. A user who declined it keeps the choice; the ongoing link notification
- * is the only thing it governs, and the tool loop runs either way.
+ * have already answered. A user who declined it keeps the choice: the ongoing link notification
+ * and every alert in `notify/` (issue #301) simply stay silent, and the app runs either way.
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {

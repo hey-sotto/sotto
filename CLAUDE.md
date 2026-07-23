@@ -200,8 +200,28 @@ the **phone edge** and in **packaging**:
   `SharedPreferences` behind the `PreferenceBackend` seam, which is what makes them testable
   off-device; config-and-secrets.md section 9 was corrected to say so (it claimed DataStore for
   everything, which the app never matched). The **Mac half of #283 is now closed too (#300)**:
-  see the mac-app bullet. Still open on #283: proactive/action/error notifications and the
-  accessibility pass. The on-device feel of the permission and settings screens stays
+  see the mac-app bullet. Notifications have landed as well (#301): a `notify/` package with
+  three channels (proactive replies, device actions, problems), an `AlertCenter` policy layer,
+  and an `AndroidNotifier`. Four rules define the behavior and are the thing to keep in mind
+  before adding a fifth alert source: **nothing posts while the app is on screen** (every alert
+  has an on-screen equivalent, and coming to the foreground clears the tray); **a standing alert
+  suppressed in the foreground is deferred, not dropped**, and posts when the app leaves the
+  screen, because its condition is still true (`SottoAlert.standing` marks those two, the waiting
+  confirmation and the lost link, and each has a source that resolves it; a transient alert is
+  forgotten instead); **one row per `AlertSlot`** (re-raising an alert that is already showing is
+  a no-op, so a reconnect ladder cannot buzz the phone repeatedly); and **a source resolves its
+  own alert** when it stops being true. Sources are decorators over existing seams rather than
+  branches inside the ViewModel or the tool handler: `AlertingChatCompletionsClient` (turn
+  failed, reply landed) and `AlertingToolExecutor` (an action that ran and failed), plus
+  `ToolConfirmationController` (a confirmation waiting behind the 120 s budget) and
+  `ToolLoopController`'s dial results through `LinkLossWatcher` (five consecutive failed dials,
+  about half a minute on the reconnect ladder, before the link counts as lost). The center holds
+  its lock across the `Notifier` call on purpose: posting outside it let a resolve overtake the
+  post it was meant to follow and cancel a live alert. Alerts are `VISIBILITY_PRIVATE` with a
+  title-only `publicVersion`, which is the redaction hook Android gives an app, not a guarantee:
+  the platform default is to show private notifications in full on the lock screen, and only the
+  user's "hide sensitive content" setting changes that. Still open on #283: the accessibility
+  pass. The on-device feel of the permission, settings, and notification surfaces stays
   `test:manual` (docs/specs/testing.md section 1).
 - Packaging: `package.sh` now stages the built iroh sidecar into the `.dmg` and defines
   the appliance's required fleet (orchestrator, sidecar, Ollama) versus the opt-in Mac

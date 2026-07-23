@@ -4,4 +4,10 @@
     <string name="tool_loop_channel_name">Assistant link</string>
     <string name="wake_word_notification_text">Listening for “Hey Sotto”</string>
     <string name="wake_word_channel_name">Wake word</string>
+    <string name="alert_channel_proactive_name">Replies</string>
+    <string name="alert_channel_proactive_description">Sotto answered while you were elsewhere.</string>
+    <string name="alert_channel_actions_name">Device actions</string>
+    <string name="alert_channel_actions_description">An action is waiting on your OK, or did not run.</string>
+    <string name="alert_channel_errors_name">Problems</string>
+    <string name="alert_channel_errors_description">A turn that could not finish, or a lost link to your Mac.</string>
 </resources>

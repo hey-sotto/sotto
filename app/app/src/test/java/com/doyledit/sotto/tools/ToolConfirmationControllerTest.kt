@@ -3,6 +3,10 @@
 
 package com.doyledit.sotto.tools
 
+import com.doyledit.sotto.notify.AlertCenter
+import com.doyledit.sotto.notify.AlertSlot
+import com.doyledit.sotto.notify.RecordingNotifier
+import com.doyledit.sotto.notify.SottoAlert
 import com.doyledit.sotto.tools.control.Decision
 import com.doyledit.sotto.tools.control.Risk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -87,6 +91,56 @@ class ToolConfirmationControllerTest {
             pending.cancel()
             runCurrent()
             assertNull(controller.state.value.pending)
+        }
+
+    @Test
+    fun aPendingConfirmationAlertsTheUser() =
+        runTest {
+            // The card is invisible while the app is backgrounded, and the phone's 120 s budget
+            // is already running, so a waiting confirmation has to reach the tray (#301).
+            val notifier = RecordingNotifier()
+            val controller = ToolConfirmationController(AlertCenter(notifier))
+            val pending = async { controller.confirm(request("call_1")) }
+            runCurrent()
+
+            assertEquals(SottoAlert.ActionNeeded("send_sms", "Run send_sms?"), notifier.posted.single())
+
+            controller.onIntent(ToolConfirmationIntent.Approve("call_1"))
+            pending.await()
+
+            assertEquals(listOf(AlertSlot.ACTION_NEEDED), notifier.cleared)
+        }
+
+    @Test
+    fun aCancelledConfirmationClearsItsAlert() =
+        runTest {
+            val notifier = RecordingNotifier()
+            val controller = ToolConfirmationController(AlertCenter(notifier))
+            val pending = launch { controller.confirm(request("call_1")) }
+            runCurrent()
+
+            pending.cancel()
+            runCurrent()
+
+            assertEquals(listOf(AlertSlot.ACTION_NEEDED), notifier.cleared)
+        }
+
+    @Test
+    fun theQueuedConfirmationBecomesTheAlertWhenTheHeadIsDecided() =
+        runTest {
+            val notifier = RecordingNotifier()
+            val controller = ToolConfirmationController(AlertCenter(notifier))
+            val first = async { controller.confirm(request("call_1")) }
+            val second = async { controller.confirm(request("call_2", tool = "place_call")) }
+            runCurrent()
+
+            controller.onIntent(ToolConfirmationIntent.Approve("call_1"))
+            first.await()
+            runCurrent()
+
+            assertEquals(SottoAlert.ActionNeeded("place_call", "Run place_call?"), notifier.posted.last())
+            controller.onIntent(ToolConfirmationIntent.Deny("call_2"))
+            second.await()
         }
 
     @Test
