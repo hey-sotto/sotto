@@ -222,9 +222,20 @@ the **phone edge** and in **packaging**:
     three states. Note also that this pane writes `project.tool_overrides` while the phone's
     Tools screen writes `tool_policy` rows: two tables, one concept, and only the first one is
     read by a turn. Unifying them is open work, not something #292 settled.
-  Still open: Memory/Models/Devices remain placeholders (#281's siblings), the Chats pane has
-  no project filter or model picker, and neither pane polls: a chat or project created on the
-  phone appears only on the next list refresh (a turn, or reopening the section).
+  - **Memory is live (#293).** The Memory pane runs on `/v1/memories` (memory.md section 7):
+    a scope-filtered listing, an editor that re-embeds server-side on save, a pin toggle, an
+    add sheet, and a confirmed hard forget. Two shapes there are deliberate. Scope moves as a
+    single `MemoryScopeAssignment` (`global` or `project(id)`), never as two independent
+    fields, because `scope` and `project_id` are coupled (memory.md 1.1) and the store reads a
+    lone `project_id: null` as "unchanged", so a two-step move could strand a row in an invalid
+    pairing. And "unsaved" is measured against the last text seeded from the store, not against
+    the current row: a row edited from the phone would otherwise make an untouched draft look
+    typed-in, and Save would arm itself with stale text that overwrites the newer edit. The
+    pane also surfaces a memory whose project is gone (the 4.12 cascade is not atomic across
+    the two stores), which memory.md names this surface as the place to forget.
+  Still open: Models/Devices remain placeholders (#281's siblings), the Chats pane has
+  no project filter or model picker, and no pane polls: a chat, project, or memory created on
+  the phone appears only on the next list refresh (a turn, or reopening the section).
 - Transport (phone edge): the two pre-1.0 shortcuts are gone (#247). The hardcoded
   `DevMacPeer` bring-up peer is deleted, `SidecarHost` seeds no `dev-seed` trust entry (the
   sidecar treats an absent `trust.json` as empty and only the SAS ceremony writes trust), and
@@ -268,7 +279,7 @@ and keep this paragraph current (see "Keep this file current" below).
 Two trusted devices, one link.
 
 - **Phone (`app/`)**: the always-available voice client and the hands. Native Kotlin + Jetpack Compose. Claims the Android assistant role, captures audio, plays audio, runs tool calls as device actions (native APIs and the Shizuku bridge). A thin, smart client.
-- **Mac (`server/` + `mac-app/`)**: a stateful inference server on the home LAN. Runs the models (Gemma 4 via Ollama/MLX, Parakeet STT, Kokoro TTS) and owns the canonical chat/project/memory store. The `mac-app/` SwiftUI app is a regular Dock app with a three-column workspace window (Chats, Projects, Memory, Services, Devices, Settings) plus a menu-bar companion that supervises the native services. Chats, Projects, and Services are live surfaces; the rest are still placeholders. The workspace reaches the orchestrator over loopback through `OrchestratorClient`, never through iroh (that hop carries the phone). It carries the amber-on-near-black Sotto identity (the shared `SottoDesign` layer: tokens, Fraunces + Hanken fonts, the waveform/level-meter components), and pairs the phone over the local sidecar via the QR + SAS ceremony.
+- **Mac (`server/` + `mac-app/`)**: a stateful inference server on the home LAN. Runs the models (Gemma 4 via Ollama/MLX, Parakeet STT, Kokoro TTS) and owns the canonical chat/project/memory store. The `mac-app/` SwiftUI app is a regular Dock app with a three-column workspace window (Chats, Projects, Memory, Services, Devices, Settings) plus a menu-bar companion that supervises the native services. Chats, Projects, Memory, and Services are live surfaces; the rest are still placeholders. The workspace reaches the orchestrator over loopback through `OrchestratorClient`, never through iroh (that hop carries the phone). It carries the amber-on-near-black Sotto identity (the shared `SottoDesign` layer: tokens, Fraunces + Hanken fonts, the waveform/level-meter components), and pairs the phone over the local sidecar via the QR + SAS ceremony.
 - **Orchestrator (`server/orchestrator/`)**: the Python FastAPI brain and the contract everything else is built around. The HTTP layer stays thin: routes in `main.py`/`rest.py`, streaming in `sse.py`, the agent loop in `agent.py`, the model-client boundary in `model/`, persistence behind `store.py` and `sql_store.py` (SQLite default, Postgres variant) with Alembic `migrations/`, config in `config.py`, tool registry in `tools.py`, error envelope in `errors.py`.
 
 The voice assistant and the text chatbot are the same conversation engine with
