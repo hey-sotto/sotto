@@ -13,6 +13,9 @@ public protocol RunningService: AnyObject, Sendable {
     /// Whether the underlying process is still alive.
     var isRunning: Bool { get }
 
+    /// The child's pid, which is what the process sampler reads telemetry by.
+    var processIdentifier: Int32 { get }
+
     /// Requests termination of the process.
     func terminate()
 }
@@ -50,6 +53,10 @@ final class ProcessRunningService: RunningService, @unchecked Sendable {
 
     var isRunning: Bool {
         process.isRunning
+    }
+
+    var processIdentifier: Int32 {
+        process.processIdentifier
     }
 
     func terminate() {

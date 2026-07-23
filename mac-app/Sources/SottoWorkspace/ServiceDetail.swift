@@ -45,7 +45,7 @@ public struct ServiceDetail: View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .bottom, spacing: 12) {
-                    LevelMeter(state: service.state, barCount: 6)
+                    LevelMeter(state: service.state, barCount: 6, cpuPercent: service.telemetry?.cpuPercent)
                         .frame(width: 40, height: 26)
                     Text(service.name)
                         .font(SottoFont.heading(size: 22))
@@ -64,6 +64,7 @@ public struct ServiceDetail: View {
             }
             .buttonStyle(.bordered)
             .tint(SottoColor.amber)
+            ServiceTelemetryStrip(telemetry: service.telemetry)
             Text(ServiceGuide.summary(forID: service.id))
                 .font(SottoFont.body(size: 13))
                 .foregroundStyle(SottoColor.mint)

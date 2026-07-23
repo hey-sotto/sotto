@@ -20,8 +20,12 @@ packaging helper executable, and their test targets:
   local socket. It carries the socket path and protocol constants from
   [`../docs/specs/transport.md`](../docs/specs/transport.md); the socket I/O lands
   with the sidecar wiring.
-- `Supervisor` (library): a placeholder manager for the Mac's native services
-  (Ollama, Parakeet, Kokoro, the orchestrator, the sidecar).
+- `Supervisor` (library): the process manager for the Mac's native services (Ollama,
+  Parakeet, Kokoro, the orchestrator, the sidecar). Each service carries a real
+  readiness check rather than bare liveness (an HTTP endpoint, or the sidecar's
+  control-socket `status`), and each running process is sampled for CPU, resident
+  memory, and uptime through `proc_pid_rusage`, alongside the restart count the
+  supervisor already tracked.
 - `Packaging` (library): the app-bundle manifest. `SottoIdentity` single-sources the
   bundle identity (bundle id, names, menu-bar-agent flag, macOS floor) that the
   distributable `.app` carries, and `BundleManifest` renders it to an `Info.plist`, so

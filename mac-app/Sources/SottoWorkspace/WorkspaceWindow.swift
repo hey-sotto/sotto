@@ -157,7 +157,7 @@ public struct WorkspaceWindow: View {
                 onRestart: { onRestart(selected.id) }
             )
         } else {
-            ServicesOverview()
+            ServicesOverview(health: health, services: services)
         }
     }
 

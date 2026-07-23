@@ -73,18 +73,25 @@ public struct LogStreamAppearance: Equatable, Sendable {
 
 /// How one service's level meter reads.
 ///
-/// Meters animate from `ServiceState`, not from real process telemetry: running is a
-/// calm idle motion, starting a synchronized pulse, stopped and failed are static.
+/// Color and motion come from `ServiceState`: running is a calm idle motion, starting a
+/// synchronized pulse, stopped and failed are static. Amplitude comes from real CPU when
+/// there is a reading, so a busy service and a wedged one no longer look identical; with
+/// no reading the meter falls back to its state-derived motion.
 public struct MeterAppearance: Equatable, Sendable {
     /// The bar color.
     public let color: Color
     /// Whether the bars move.
     public let isAnimated: Bool
+    /// The measured load as 0...1 (one core saturated is 1), or nil when unmeasured.
+    public let load: Double?
 
-    /// Derives the meter appearance for a service state.
+    /// Derives the meter appearance for a service state and, optionally, its CPU use.
     ///
-    /// - Parameter state: The service's lifecycle state.
-    public init(for state: ServiceState) {
+    /// - Parameters:
+    ///   - state: The service's lifecycle state.
+    ///   - cpuPercent: Recent CPU use as a percentage of one core, or nil if unmeasured.
+    ///     Values above 100 (multi-core) pin the meter rather than overflowing it.
+    public init(for state: ServiceState, cpuPercent: Double? = nil) {
         switch state {
         case .running:
             color = SottoColor.teal
@@ -99,5 +106,6 @@ public struct MeterAppearance: Equatable, Sendable {
             color = SottoColor.peach
             isAnimated = false
         }
+        load = cpuPercent.map { min(1, max(0, $0 / 100)) }
     }
 }

@@ -246,6 +246,36 @@ the **phone edge** and in **packaging**:
     partial model behind. Note the client tolerates a bare `{"error": ...}` progress line with
     no `status`, which is how Ollama reports a mid-stream failure and what the orchestrator
     forwards verbatim.
+  - **Health and telemetry are real (#297).** Two gaps closed together, because one was
+    hiding the other. First, readiness: `ServiceSpec.healthURL` became `ReadinessCheck`
+    (`.liveness` / `.http(URL)` / `.control(socketPath:)`), and every service in the fleet now
+    carries a real check instead of only Ollama. The orchestrator probes `GET /health`, which
+    is peer-exempt (api.md 3, 4) so a loopback probe with no `X-Sotto-Peer` header is served,
+    and deliberately **not** `/health/ready`: that one calls the model backend, so a down
+    Ollama would read as an unhealthy orchestrator and the supervisor would restart the wrong
+    service in a loop. Parakeet and Kokoro probe their documented `GET /health` (8001, 8880).
+    The sidecar has no HTTP surface at all, so its check is the control-socket `status` call
+    (transport.md 2.6) via a new `SidecarSession.status()`, and it passes only on
+    `bound: true`: a sidecar whose iroh endpoint never bound is alive and carries nothing,
+    which is exactly what liveness missed. Second, telemetry: `Supervisor` samples each child
+    through `proc_pid_rusage` (`ProcessSampler`, injected) and publishes `ServiceTelemetry`
+    (CPU percent of one core, resident bytes, uptime, restart count) plus a `FleetTelemetry`
+    total. The Services section's no-selection detail is now the dashboard (fleet summary line
+    plus a per-service table) and the selected-service detail carries the same four readings.
+    Four conventions worth keeping. An unmeasured value renders as `--`, never `0`, because a
+    stopped service and an idle one are different facts. CPU is **not** clamped at 100, so the
+    model engine on several cores reads the way `top` reports it. `ri_user_time` /
+    `ri_system_time` are **mach absolute time units, not nanoseconds**: on Apple Silicon one
+    unit is 125/3 ns, so reading them as nanoseconds reports CPU about 42x too low (a saturated
+    engine renders as a few percent), and `LibprocSamplerTests` measures a known burn to keep
+    that from coming back. And the readiness window is per-spec (`ServiceSpec.readinessTimeout`:
+    orchestrator 120 s, speech 180 s, Ollama and sidecar 30 s) rather than one number for the
+    fleet, because the orchestrator loads the active model inside its lifespan before it serves
+    a byte; a five-second window would have the supervisor kill a healthy service mid-load.
+    Note also that `ServiceTelemetry.restarts` (what the dashboard shows, reset only by an
+    operator action) is deliberately not `Supervisor.restartCount` (the consecutive-failure
+    budget, reset by every healthy tick): a service crashing hourly would show `none` forever
+    if the two were the same counter.
   Still open: Devices remains a placeholder (#295), the Chats pane has
   no project filter or model picker, and no pane polls: a chat, project, memory, or model
   changed elsewhere appears only on the next list refresh (a turn, or reopening the section).
@@ -292,7 +322,7 @@ and keep this paragraph current (see "Keep this file current" below).
 Two trusted devices, one link.
 
 - **Phone (`app/`)**: the always-available voice client and the hands. Native Kotlin + Jetpack Compose. Claims the Android assistant role, captures audio, plays audio, runs tool calls as device actions (native APIs and the Shizuku bridge). A thin, smart client.
-- **Mac (`server/` + `mac-app/`)**: a stateful inference server on the home LAN. Runs the models (Gemma 4 via Ollama/MLX, Parakeet STT, Kokoro TTS) and owns the canonical chat/project/memory store. The `mac-app/` SwiftUI app is a regular Dock app with a three-column workspace window (Chats, Projects, Memory, Models, Services, Devices, Settings) plus a menu-bar companion that supervises the native services. Chats, Projects, Memory, Models, and Services are live surfaces; the rest are still placeholders. The Services detail is a real log viewer: `ProcessServiceRunner` pipes each child's stdout and stderr into a shared `ServiceLogStore` (a bounded per-service ring, written through to `~/Library/Logs/SOTTO/<service>.log` with one rotation generation), and the pane follows the tail with save-as and clear. The workspace reaches the orchestrator over loopback through `OrchestratorClient`, never through iroh (that hop carries the phone). It carries the amber-on-near-black Sotto identity (the shared `SottoDesign` layer: tokens, Fraunces + Hanken fonts, the waveform/level-meter components), and pairs the phone over the local sidecar via the QR + SAS ceremony.
+- **Mac (`server/` + `mac-app/`)**: a stateful inference server on the home LAN. Runs the models (Gemma 4 via Ollama/MLX, Parakeet STT, Kokoro TTS) and owns the canonical chat/project/memory store. The `mac-app/` SwiftUI app is a regular Dock app with a three-column workspace window (Chats, Projects, Memory, Models, Services, Devices, Settings) plus a menu-bar companion that supervises the native services. Chats, Projects, Memory, Models, and Services are live surfaces; the rest are still placeholders. The Services detail is a real log viewer: `ProcessServiceRunner` pipes each child's stdout and stderr into a shared `ServiceLogStore` (a bounded per-service ring, written through to `~/Library/Logs/SOTTO/<service>.log` with one rotation generation), and the pane follows the tail with save-as and clear. Supervision is readiness-based, not liveness-based: every service carries a real check (an HTTP endpoint, or the sidecar's control-socket `status`), and each running child is sampled for CPU, resident memory, and uptime, which the Services dashboard renders alongside the restart count. The workspace reaches the orchestrator over loopback through `OrchestratorClient`, never through iroh (that hop carries the phone). It carries the amber-on-near-black Sotto identity (the shared `SottoDesign` layer: tokens, Fraunces + Hanken fonts, the waveform/level-meter components), and pairs the phone over the local sidecar via the QR + SAS ceremony.
 - **Orchestrator (`server/orchestrator/`)**: the Python FastAPI brain and the contract everything else is built around. The HTTP layer stays thin: routes in `main.py`/`rest.py`, streaming in `sse.py`, the agent loop in `agent.py`, the model-client boundary in `model/`, persistence behind `store.py` and `sql_store.py` (SQLite default, Postgres variant) with Alembic `migrations/`, config in `config.py`, tool registry in `tools.py`, error envelope in `errors.py`.
 
 The voice assistant and the text chatbot are the same conversation engine with

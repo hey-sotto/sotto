@@ -18,7 +18,7 @@ public struct ServiceListRow: View {
 
     public var body: some View {
         HStack(spacing: 10) {
-            LevelMeter(state: service.state)
+            LevelMeter(state: service.state, cpuPercent: service.telemetry?.cpuPercent)
             Text(service.name)
                 .font(SottoFont.body(size: 13))
                 .foregroundStyle(SottoColor.mint)
