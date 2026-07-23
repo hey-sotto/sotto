@@ -9,15 +9,15 @@ import SwiftUI
 ///
 /// Presentation only for the supervisor half: the health and services arrive as values
 /// and every action is an injected closure the executable wires to `SupervisorModel`, so
-/// this previews with no supervisor. Services, Chats, Projects, Memory, and Models are
-/// the real sections (a list plus a detail each); the remaining two are branded
-/// placeholders centered in the main area until their own sub-projects land.
+/// this previews with no supervisor. Services, Chats, Projects, Memory, Models, and
+/// Devices are the real sections (a list plus a detail each); Settings is still a
+/// branded placeholder centered in the main area until its own sub-project lands.
 ///
-/// Chats, Projects, Memory, and Models arrive as optional models rather than as closures: they
-/// are stateful surfaces (a list, a transcript or an editor, one write at a time) and
-/// flattening that into a closure wall would only move the state somewhere less honest.
-/// Passing nil keeps the branded placeholder, which is what a preview with no
-/// orchestrator wants.
+/// Chats, Projects, Memory, Models, and Devices arrive as optional models rather than as
+/// closures: they are stateful surfaces (a list, a transcript or an editor, one write at
+/// a time) and flattening that into a closure wall would only move the state somewhere
+/// less honest. Passing nil keeps the branded placeholder, which is what a preview with
+/// no orchestrator and no sidecar wants.
 public struct WorkspaceWindow: View {
     private let health: SupervisorHealth
     private let services: [PanelService]
@@ -29,6 +29,7 @@ public struct WorkspaceWindow: View {
     private let settings: SettingsModel?
     private let updates: UpdatesModel?
     private let onboarding: OnboardingModel?
+    private let devices: DevicesModel?
     private let onStart: (String) -> Void
     private let onStop: (String) -> Void
     private let onRestart: (String) -> Void
@@ -51,6 +52,7 @@ public struct WorkspaceWindow: View {
         settings: SettingsModel? = nil,
         updates: UpdatesModel? = nil,
         onboarding: OnboardingModel? = nil,
+        devices: DevicesModel? = nil,
         onStart: @escaping (String) -> Void,
         onStop: @escaping (String) -> Void,
         onRestart: @escaping (String) -> Void,
@@ -68,6 +70,7 @@ public struct WorkspaceWindow: View {
         self.settings = settings
         self.updates = updates
         self.onboarding = onboarding
+        self.devices = devices
         self.onStart = onStart
         self.onStop = onStop
         self.onRestart = onRestart
@@ -137,6 +140,8 @@ public struct WorkspaceWindow: View {
                     }
                 )
             }
+        case .devices where devices != nil:
+            devices.map { DevicesPane(model: $0, onPair: onPair) }
         default:
             SectionPlaceholder.forSection(section, onPair: onPair)
         }
@@ -250,6 +255,13 @@ public struct WorkspaceWindow: View {
                 }
             }
         case .devices:
+            if let devices {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Refresh", systemImage: "arrow.clockwise") {
+                        Task { await devices.load() }
+                    }
+                }
+            }
             ToolbarItem(placement: .primaryAction) {
                 Button("Pair a device", systemImage: "plus", action: onPair)
             }

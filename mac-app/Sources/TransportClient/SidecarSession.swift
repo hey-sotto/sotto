@@ -230,7 +230,10 @@ public actor SidecarSession {
 
     /// Sends a request and returns the decoded `result`, correlating by `id` and
     /// buffering any events seen while waiting.
-    private func call<Result: Decodable>(
+    ///
+    /// Internal rather than private so the trust-administration calls can live in
+    /// their own file (`TrustAdmin.swift`) instead of growing this one.
+    func call<Result: Decodable>(
         method: String,
         params: [String: JSONValue]
     ) async throws -> Result {
