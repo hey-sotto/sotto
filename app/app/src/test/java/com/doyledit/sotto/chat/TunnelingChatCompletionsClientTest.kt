@@ -151,7 +151,26 @@ class TunnelingChatCompletionsClientTest {
                 TunnelingChatCompletionsClient(connector, MacPeer(MAC))
                     .stream(listOf(ChatMessage(Role.User, "hi"))).toList()
 
-            assertTrue(events.last() is StreamEvent.Failed)
+            val failed = events.last() as StreamEvent.Failed
+            assertEquals(
+                "a Mac that answered with a status is not unreachable",
+                TunnelingChatCompletionsClient.MAC_HTTP_ERROR,
+                failed.code,
+            )
+        }
+
+    @Test
+    fun reportsAMissingResponseAsAnUnreachableMac() =
+        runBlocking {
+            // The tunnel opened but nothing answered on the far side: the orchestrator is
+            // stopped. That is the case the on-device fallback exists for.
+            val connector = FakeConnector(server(HELLO_OK + "\n" + TUNNEL_OK + "\n", ""))
+            val events =
+                TunnelingChatCompletionsClient(connector, MacPeer(MAC))
+                    .stream(listOf(ChatMessage(Role.User, "hi"))).toList()
+
+            val failed = events.last() as StreamEvent.Failed
+            assertEquals(TunnelingChatCompletionsClient.MAC_UNREACHABLE, failed.code)
         }
 
     @Test

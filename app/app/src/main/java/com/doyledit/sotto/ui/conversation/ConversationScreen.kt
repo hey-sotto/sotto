@@ -321,10 +321,13 @@ private fun MessageBubble(
     if (isUser) {
         UserBubble(message.content, style, animateEntry)
     } else {
-        MarkdownText(
-            text = message.content,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (message.servedOnDevice) OnDeviceLabel()
+            MarkdownText(
+                text = message.content,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            )
+        }
     }
 }
 

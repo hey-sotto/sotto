@@ -38,14 +38,16 @@ object UnpairedChatCompletionsClient : ChatCompletionsClient {
  * would keep failing turns after a successful pairing until the process restarts.
  *
  * @property socketPath the in-process sidecar's control socket path.
+ * @property edge the on-device fallback, or null on a build without one.
  * @property macPeer reads the currently paired Mac, or null when unpaired.
  */
 class PairingAwareChatCompletionsClient(
     private val socketPath: String,
+    private val edge: LocalCompletions? = null,
     private val macPeer: () -> MacPeer?,
 ) : ChatCompletionsClient {
     /** The client this turn streams through, for the pairing state right now. */
-    fun delegate(): ChatCompletionsClient = completionsClientFor(macPeer(), socketPath)
+    fun delegate(): ChatCompletionsClient = completionsClientFor(macPeer(), socketPath, edge)
 
     override fun stream(
         messages: List<ChatMessage>,
@@ -85,16 +87,24 @@ class PairingAwareChatsClient(
  * Select the completions client for one pairing state: the real tunneling client once a
  * Mac is paired, the unpaired failure client before that.
  *
+ * Once paired, the tunneling client is wrapped in [FallbackChatCompletionsClient] so a turn
+ * the Mac cannot answer falls through to the phone's own model (issue #290). Before
+ * pairing there is nothing to fall back *from*: that phone is mid-setup, not off-network,
+ * so it keeps the pairing prompt rather than quietly answering from a small local model.
+ *
  * @param macPeer the paired Mac, or null when this phone has not paired.
  * @param socketPath the in-process sidecar's control socket path.
+ * @param edge the on-device fallback, or null when the build has none.
  * @return the client the conversation should stream through.
  */
 fun completionsClientFor(
     macPeer: MacPeer?,
     socketPath: String,
+    edge: LocalCompletions? = null,
 ): ChatCompletionsClient =
-    macPeer?.let {
-        TunnelingChatCompletionsClient(connector = LocalSocketConnector(socketPath), macPeer = it)
+    macPeer?.let { peer ->
+        val tunneling = TunnelingChatCompletionsClient(connector = LocalSocketConnector(socketPath), macPeer = peer)
+        edge?.let { FallbackChatCompletionsClient(tunneling, it) } ?: tunneling
     } ?: UnpairedChatCompletionsClient
 
 /**

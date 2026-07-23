@@ -132,9 +132,21 @@ the **phone edge** and in **packaging**:
   on the epic (#282): the app does not claim `ROLE_ASSISTANT`, so a wake fired while the app is
   backgrounded usually cannot foreground it (it latches until `ConversationScreen` is next
   composed, and is dropped after 30 s so nothing arms the mic long after the user spoke), there
-  is no assist-gesture / long-press-home invocation, and there is no on-device `gemma4:e4b`
-  fallback for a turn with the link down. Spotting accuracy against real rooms and the battery
-  cost of always-listening are on-device (`test:hardware`) checks.
+  is no assist-gesture / long-press-home invocation. Spotting accuracy against real rooms and
+  the battery cost of always-listening are on-device (`test:hardware`) checks.
+- Off-network text: the on-device `gemma4:e4b` fallback is wired (#290). A paired phone whose
+  Mac turn produces no content (dial failure, dropped stream, transport throw) reroutes that
+  turn to Gemma 4 E4B on the phone through MediaPipe LLM Inference
+  (`com.google.mediapipe:tasks-genai`, behind the one-method `OnDeviceLlm` seam), with the
+  Gemma turn template and context trimming rendered on the phone (`GemmaPrompt`, since the
+  orchestrator MUST NOT serve the `edge` tier). A turn that already streamed content is never
+  rerouted (that would splice two models' answers), the transcript labels a locally answered
+  turn, and an offline link no longer blocks the composer when the bundle is installed. An
+  unpaired phone still gets the pairing prompt: it is mid-setup, not off-network. Still open:
+  the multi-gigabyte `.task` bundle is sideloaded into `files/models/` (`EdgeModel`) because
+  there is no in-app download yet (#226), and the fallback has no tool or memory access, so a
+  local reply is model knowledge only. Answer quality and load latency on a real phone are
+  `test:hardware` checks.
 - Packaging: `package.sh` now stages the built iroh sidecar into the `.dmg` and defines
   the appliance's required fleet (orchestrator, sidecar, Ollama) versus the opt-in Mac
   speech services (Kokoro/whisper, not launched by default, absence not unhealthy) via

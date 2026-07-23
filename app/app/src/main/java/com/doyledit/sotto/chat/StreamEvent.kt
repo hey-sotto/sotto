@@ -10,10 +10,17 @@ package com.doyledit.sotto.chat
  * [RoleStarted], each content chunk a [Delta], the terminal chunk a [Completed], the
  * `[DONE]` sentinel a [Done], and a mid-stream error envelope a [Failed]. The
  * usage-only chunk carries no user-visible information and is decoded to `null`.
+ *
+ * [ServedLocally] is the one variant with no wire counterpart: it is synthesized by the
+ * on-device fallback client, never decoded by [ChatStreamParser], so a turn the phone
+ * answered by itself cannot be mistaken for one the Mac answered.
  */
 sealed interface StreamEvent {
     /** The role-first chunk: generation has begun, no content yet. */
     data object RoleStarted : StreamEvent
+
+    /** This turn is being answered by the phone's on-device model, not by the Mac. */
+    data object ServedLocally : StreamEvent
 
     /** A content fragment to append, in order, to the in-flight assistant message. */
     data class Delta(val content: String) : StreamEvent

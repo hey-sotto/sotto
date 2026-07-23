@@ -104,6 +104,11 @@ dependencies {
     // sherpa-onnx on-device speech (STT + punctuation + Kokoro TTS), staged into app/libs by
     // scripts/fetch-sherpa-models.sh and resolved via the flatDir repo in settings.gradle.kts.
     implementation(":sherpa-onnx-1.13.3@aar")
+    // MediaPipe LLM Inference runs the Gemma 4 E4B edge model on the phone, so a turn is
+    // still answered when the link to the Mac is down (docs/specs/agent-loop.md section 5).
+    // The multi-gigabyte bundle is NOT packed here: it is installed into the app's files
+    // dir (see EdgeModel), so this dependency only adds the runtime and its arm64 natives.
+    implementation(libs.mediapipe.tasks.genai)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.turbine)
