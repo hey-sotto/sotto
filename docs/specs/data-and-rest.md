@@ -156,6 +156,8 @@ Summary:
 | `POST` | `/v1/projects` | Create a project. |
 | `GET` | `/v1/projects` | List projects. |
 | `GET` | `/v1/projects/{project_id}` | Get one project. |
+| `PATCH` | `/v1/projects/{project_id}` | Update a project's mutable fields. |
+| `DELETE` | `/v1/projects/{project_id}` | Delete a project, detaching its chats. |
 | `POST` | `/v1/chats` | Create a chat (optionally in a project). |
 | `GET` | `/v1/chats` | List chats, optionally filtered by `project_id`. |
 | `GET` | `/v1/chats/{chat_id}` | Get one chat's metadata. |
@@ -278,6 +280,8 @@ Renames a chat. Only the `title` is mutable; `id`, `project_id`, and `created_at
 
 - `title` optional, 0..200 chars after trim. A null (or omitted) `title` clears the chat's title. Unknown body fields are rejected with `422` (`extra="forbid"`).
 
+**This endpoint keys on nullness, not presence, and 4.11 does not.** A chat has exactly one mutable field, so `PATCH /v1/chats/{id}` with an empty body `{}` is a *clear*, not a no-op. The project endpoint has four, so it had to distinguish "leave alone" from "clear" and reads presence instead (4.11). Do not generalize one rule to the other: a client that sends `{}` here expecting the project endpoint's no-op will wipe the title. The divergence is deliberate and stays until there is a reason to break the chat endpoint's existing behavior.
+
 Response `200 OK`, the updated Chat object (Section 3.2), or `404` if no such chat (detail `unknown chat: <id>`).
 
 ### 4.9 DELETE /v1/chats/{chat_id}
@@ -286,7 +290,7 @@ Deletes a chat, its messages, and any chat-scoped tool policies. Idempotent only
 
 Response `204 No Content` with an empty body, or `404` if no such chat (detail `unknown chat: <id>`).
 
-Deleting a project-less or a project-owned chat behaves identically; the chat's owning project (if any) is untouched. There is no `DELETE /v1/projects/{project_id}` in this revision; project deletion is a separate concern and out of scope here.
+Deleting a project-less or a project-owned chat behaves identically; the chat's owning project (if any) is untouched. (An earlier revision said there was no `DELETE /v1/projects/{project_id}` and deferred project deletion. Section 4.12 now defines it, cascading the other way: the mac-app Projects surface needs project rename and delete, and leaving them out meant a project could be created but never corrected or removed.)
 
 ### 4.10 Errors
 
@@ -313,6 +317,55 @@ A `422` validation error carries the same envelope, with the first offending bod
 ```
 
 Clients read `error.type` and `error.code` to branch; the structured per-field array of FastAPI's default validation body is not returned.
+
+Sections 4.11 and 4.12 were added after 4.10 and keep their trailing numbers rather than being inserted after 4.3, so every existing reference to 4.4 through 4.10 stays valid. The error table above applies to them like every other endpoint in this section.
+
+### 4.11 PATCH /v1/projects/{project_id}
+
+Updates a project's mutable fields. `id` and `created_at` are immutable. Body (every key optional):
+
+```json
+{
+  "name": "Planning Work",
+  "instructions": "Be concise. Default to checklists.",
+  "tool_overrides": { "send_sms": true },
+  "memory_overrides": { "enabled": true, "top_k": 3 }
+}
+```
+
+**Only the keys present in the body change.** Presence, not nullness, is what the server reads, so the three states are distinct:
+
+- key absent: the stored value is left alone.
+- key present with a value: the stored value is replaced.
+- key present and `null`: `instructions` is cleared; `tool_overrides` resets to `{}`; `memory_overrides` resets to inherit every deployment knob. `name` is the exception: a project always has a name, so an explicit `null` name is a `422`, not a clear.
+
+`tool_overrides` and `memory_overrides` are **replacements, not merges**: a client that wants to drop one override sends the whole remaining map. Merge semantics would leave no way to remove a key.
+
+- `name`, when present, is 1..200 chars after trim, as on create.
+- Unknown body fields are rejected with `422` (`extra="forbid"`).
+- An empty body (`{}`) is valid and is a no-op that returns the project unchanged. Note that the same body against `PATCH /v1/chats/{id}` is **not** a no-op: that endpoint keys on nullness and clears the title (Section 4.8). The two rules differ on purpose; neither generalizes to the other.
+
+Response `200 OK`, the updated Project object (Section 3.1), or `404` if no such project (detail `unknown project: <id>`). An out-of-range or wrong-typed `memory_overrides` knob is a `422` carrying that knob's stable code (memory.md section 5), exactly as on create.
+
+### 4.12 DELETE /v1/projects/{project_id}
+
+Deletes a project. Idempotent only in effect: a second delete of the same id is a `404`.
+
+**The delete cascades.** Removing a project also removes:
+
+- every chat whose `project_id` is this project, and every message in those chats (the same removal `DELETE /v1/chats/{chat_id}` performs, Section 4.9);
+- the chat-scoped `tool_policy` rows of those chats, and the project-scoped `tool_policy` rows of the project itself;
+- the project-scoped memories of the project (memory.md section 1.2), so project recall cannot surface a memory whose project is gone.
+
+This is not a free choice: `sync.md` section 9.1 already ratifies exactly this cascade for a replicated `project` delete, and the sync store implements it. A REST delete that detached chats instead would mean the same user action produced two different results depending on which path carried it, and the mirror would diverge from the Mac. So the two paths agree by construction. A client that wants to keep a conversation moves it out of the project first.
+
+(An earlier draft of this section detached the chats, on the reasoning that a container's deletion should not destroy conversations. That reasoning loses to the convergence requirement above; the warning in the client UI is where the destructiveness is made plain instead.)
+
+Response `204 No Content` with an empty body, or `404` if no such project (detail `unknown project: <id>`).
+
+The memory cascade is composed at the HTTP layer rather than inside `ChatStore`: memories live in their own store (memory.md section 6), and the chat store has no handle on it. The store contract in Section 5 therefore covers the chats, messages, and tool policies, and the route adds the memory sweep.
+
+Because the two stores share no transaction, the cascade is **not atomic across them**. The chat-store half is (one transaction, child before parent, all or nothing); the memory sweep that follows it is not. A fault partway through the sweep answers `500` with the project and its chats already gone and some of its memories surviving. Those survivors are unreachable through project-scoped recall, since the project they name no longer resolves, and the Memory management surface (memory.md section 7) is where they are forgotten. Retrying the delete answers `404`, not a resumed sweep. This is a known limitation of the current two-store layering, not a guarantee.
 
 ## 5. The `ChatStore` contract
 
@@ -342,6 +395,24 @@ class ChatStore(ABC):
     def list_projects(
         self, limit: int = 50, cursor: str | None = None
     ) -> Page[Project]: ...
+
+    def update_project(
+        self,
+        project_id: ProjectId,
+        name: str | _Unset = UNSET,
+        instructions: str | None | _Unset = UNSET,
+        tool_overrides: dict[str, bool] | _Unset = UNSET,
+        memory_overrides: MemoryOverrides | _Unset = UNSET,
+    ) -> Project: ...
+    # Every field defaults to UNSET (leave unchanged), so an explicit None can
+    # clear `instructions` without being confused with omitting it.
+    # Raises KeyError if the project does not exist.
+
+    def delete_project(self, project_id: ProjectId) -> None: ...
+    # Deletes the project, cascading to its chats (and their messages and
+    # chat-scoped tool policies) and to its project-scoped tool policies, per
+    # sync.md 9.1. The memory cascade is composed at the route (Section 4.12),
+    # since memories are a separate store. Raises KeyError if it does not exist.
 
     # Chats
     def create_chat(
@@ -406,7 +477,7 @@ Every backend must satisfy all of the following. These map one-to-one onto the c
 2. **Timestamps.** `created_at` is set on create to the current Unix time and never changes afterward. Within a single chat, messages appended in order have non-decreasing `created_at`; ordering ties break by `id`.
 3. **Get semantics.** `get_project` / `get_chat` return the stored object for a known id and `None` for an unknown id. They never raise.
 4. **Create-then-get round trip.** An object returned by a `create_*` call is byte-for-byte equal (field by field) to the object later returned by the matching `get_*` and to the entry that appears in the matching `list_*`.
-5. **Foreign keys.** `create_chat(project_id=p)` with unknown `p` raises `KeyError("unknown project: p")`. `append_message`, `list_messages`, `delete_chat`, and `rename_chat` on an unknown chat raise `KeyError("unknown chat: c")`.
+5. **Foreign keys.** `create_chat(project_id=p)` with unknown `p` raises `KeyError("unknown project: p")`, as do `update_project(p, ...)` and `delete_project(p)`. `append_message`, `list_messages`, `delete_chat`, and `rename_chat` on an unknown chat raise `KeyError("unknown chat: c")`.
 6. **List ordering.** `list_projects` and `list_chats` return most-recent-first (`created_at` desc, `id` desc). `list_messages` returns chronological (`created_at` asc, `id` asc).
 7. **List filtering.** `list_chats(UNSET)` returns all chats; `list_chats(None)` returns only project-less chats; `list_chats(p)` returns only chats whose `project_id == p`.
 8. **Pagination.** With N items and `limit=k`, the first call returns the first `k` items and a non-null `next_cursor` when `N > k`; following the cursor returns the next `k`; the final page returns `next_cursor = null`. Concatenating pages reproduces the full ordered list with no duplicates and no gaps. An item created after paging began may appear or not; the contract only guarantees no duplicates and no gaps among items present before paging began.
@@ -414,6 +485,8 @@ Every backend must satisfy all of the following. These map one-to-one onto the c
 10. **Append linkage.** A message appended to a chat appears in that chat's `list_messages` and nowhere else; its `chat_id` matches.
 11. **Delete removal.** After `delete_chat(c)`, `get_chat(c)` returns `None`, `c` no longer appears in `list_chats`, `list_messages(c)` raises `KeyError`, and any chat-scoped tool policies for `c` are gone. Deleting one chat leaves every other chat and its messages untouched. On a durable backend the removal survives a reopen.
 12. **Rename update.** After `rename_chat(c, t)`, `get_chat(c).title == t` (with `t` possibly `None`); no other field changes. On a durable backend the new title survives a reopen.
+13. **Project update.** `update_project(p, ...)` writes exactly the fields passed and leaves every UNSET field, plus `id` and `created_at`, unchanged. `instructions=None` clears the instructions. `tool_overrides` and `memory_overrides` are replaced wholesale, never merged. On a durable backend the update survives a reopen.
+14. **Project delete cascade.** After `delete_project(p)`, `get_project(p)` returns `None` and `p` no longer appears in `list_projects`. Every chat that named `p` is gone from `list_chats`, `get_chat` returns `None` for it, and `list_messages` on it raises `KeyError`; the project-scoped tool policies for `p` and the chat-scoped policies of its chats are gone. Every other project, chat, and message is untouched. On a durable backend the whole cascade survives a reopen.
 
 ### 5.4 The shared contract test
 

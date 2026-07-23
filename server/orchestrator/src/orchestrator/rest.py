@@ -30,6 +30,9 @@ from orchestrator.schemas import (
     Page,
     ProjectCreate,
     ProjectOut,
+    ProjectUpdate,
+    ToolCatalog,
+    ToolCatalogEntry,
     ToolPolicyOut,
     ToolPolicySet,
 )
@@ -45,7 +48,7 @@ from orchestrator.store import (
 from orchestrator.store import (
     Page as StorePage,
 )
-from orchestrator.tools import is_registered_tool
+from orchestrator.tools import TOOL_REGISTRY, is_registered_tool
 
 router = APIRouter(prefix="/v1", tags=["projects", "chats", "messages"])
 
@@ -291,6 +294,100 @@ def get_project(project_id: str) -> ProjectOut:
     return _project_out(project)
 
 
+@router.patch("/projects/{project_id}")
+def update_project(project_id: str, body: ProjectUpdate) -> ProjectOut:
+    """Update a project's mutable fields (data-and-rest.md section 4.11).
+
+    Only the keys present in the body are forwarded to the store, read from
+    ``model_fields_set`` rather than from a None default, so ``{"instructions":
+    null}`` clears the instructions while an omitted key leaves them untouched.
+
+    Arguments:
+        project_id: The project id from the path.
+        body: The validated partial update.
+
+    Returns:
+        The updated project.
+
+    Raises:
+        APIError: 404 when no such project exists, 422 when ``memory_overrides``
+            carries an unknown-typed or out-of-range knob (memory.md section 5).
+    """
+    present = body.model_fields_set
+    changes: dict[str, object] = {}
+    if "name" in present and body.name is not None:
+        changes["name"] = body.name
+    if "instructions" in present:
+        changes["instructions"] = body.instructions
+    if "tool_overrides" in present:
+        changes["tool_overrides"] = body.tool_overrides or {}
+    if "memory_overrides" in present:
+        changes["memory_overrides"] = _memory_overrides(body.memory_overrides)
+    try:
+        project = get_store().update_project(project_id, **changes)  # type: ignore[arg-type]
+    except KeyError as exc:
+        raise _not_found(exc, param="project_id") from exc
+    return _project_out(project)
+
+
+@router.delete("/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_project(project_id: str) -> Response:
+    """Delete a project and everything scoped to it (data-and-rest.md section 4.12).
+
+    The chats, their messages, and the tool policies cascade inside the store. The
+    project-scoped memories cascade here instead, because they live in their own
+    store (memory.md section 6) that ``ChatStore`` has no handle on. Both halves are
+    the cascade sync.md section 9.1 already ratifies for a replicated ``project``
+    delete, so a delete made here and one replicated through the SyncEngine converge.
+
+    The memory sweep runs after the store delete, so a 404 for an unknown project
+    costs nothing and a failed store delete never orphans the project's memories.
+    The two stores have no shared transaction, so the reverse window stays open: a
+    memory-store fault partway through the sweep answers 500 with the project and its
+    chats already gone and some of its memories left behind. That is the lesser of the
+    two failures (the survivors are unreachable through project recall, since the
+    project they name no longer resolves) and it is self-healing: repeating the delete
+    404s, so the Memory surface is where such a leftover is cleaned up. Closing it
+    properly needs a cross-store unit of work, which is out of scope here.
+
+    Arguments:
+        project_id: The project id from the path.
+
+    Returns:
+        An empty 204 response.
+
+    Raises:
+        APIError: 404 when no such project exists.
+    """
+    try:
+        get_store().delete_project(project_id)
+    except KeyError as exc:
+        raise _not_found(exc, param="project_id") from exc
+    _forget_project_memories(project_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _forget_project_memories(project_id: str) -> None:
+    """Delete the memories scoped to a project that has just been deleted.
+
+    Resolved lazily from :mod:`orchestrator.main`, like the chat store, so this
+    module does not import the app at load time and a test that swaps
+    ``orchestrator.main.memory_store`` is honored on the next request.
+
+    Arguments:
+        project_id: The project whose scoped memories should go.
+    """
+    from orchestrator import main
+
+    store = main.memory_store
+    # Filtered by project alone, not also by scope: scope and project_id are coupled
+    # (memory.md section 1.2, enforced by validate_scope_coupling), so a non-null
+    # project_id already implies project scope, and a global memory carries none and
+    # cannot match. Passing both would only add a redundant predicate.
+    for memory in store.list_memories(project_id=project_id):
+        store.delete_memory(memory.id)
+
+
 # --- Chats -----------------------------------------------------------------
 
 
@@ -523,3 +620,35 @@ def put_tool_policy(body: ToolPolicySet) -> ToolPolicyOut:
         updated_at=body.updated_at,
     )
     return _tool_policy_out(policy)
+
+
+# --- Tool catalog ----------------------------------------------------------
+
+
+@router.get("/tools")
+def list_tools() -> ToolCatalog:
+    """List every registered tool (tools.md section 4.5).
+
+    The registry is the single source of truth for what a tool is, so a settings
+    surface that renders per-scope toggles (the mac-app's per-project overrides,
+    say) reads the list from here rather than shipping its own copy to drift.
+    Enablement is not part of the answer: it is per scope and resolved separately
+    (section 4.2).
+
+    Returns:
+        The whole registry in declaration order, without the callable JSON Schema.
+    """
+    return ToolCatalog(
+        tools=[
+            ToolCatalogEntry(
+                name=descriptor.name,
+                display_name=descriptor.display_name,
+                description=descriptor.description,
+                risk=descriptor.risk,
+                executor=descriptor.executor,
+                backed_by=descriptor.backed_by,
+                capability=descriptor.capability,
+            )
+            for descriptor in TOOL_REGISTRY
+        ]
+    )

@@ -33,6 +33,7 @@ struct SottoMenuBarApp: App {
     @StateObject private var model = SupervisorModel()
     @StateObject private var pairing = PairingModel(connect: SottoMenuBarApp.makePairingDriver)
     @StateObject private var chats = ChatsModel(service: SottoMenuBarApp.makeChatsService())
+    @StateObject private var projects = ProjectsModel(service: SottoMenuBarApp.makeProjectsService())
 
     init() {
         SottoFont.registerBundledFonts()
@@ -40,7 +41,7 @@ struct SottoMenuBarApp: App {
 
     var body: some Scene {
         Window("Sotto", id: workspaceWindowID) {
-            WorkspaceContent(model: model, pairing: pairing, chats: chats)
+            WorkspaceContent(model: model, pairing: pairing, chats: chats, projects: projects)
         }
         .defaultSize(width: 1000, height: 680)
 
@@ -76,6 +77,17 @@ struct SottoMenuBarApp: App {
     /// touches the network at launch: the first request is what resolves the identity.
     private static func makeChatsService() -> ChatsService {
         OrchestratorChatsService(
+            client: OrchestratorClient(peer: SidecarPeerIdentity(clientVersion: appVersion))
+        )
+    }
+
+    /// Builds the live Projects data-plane seam.
+    ///
+    /// A second client instance rather than a shared one: each is a small actor over the
+    /// same loopback endpoint and the same peer provider, and sharing would only couple
+    /// two independent surfaces through one actor's serialization.
+    private static func makeProjectsService() -> ProjectsService {
+        OrchestratorProjectsService(
             client: OrchestratorClient(peer: SidecarPeerIdentity(clientVersion: appVersion))
         )
     }
@@ -167,6 +179,7 @@ struct WorkspaceContent: View {
     @ObservedObject var model: SupervisorModel
     @ObservedObject var pairing: PairingModel
     @ObservedObject var chats: ChatsModel
+    @ObservedObject var projects: ProjectsModel
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -176,6 +189,7 @@ struct WorkspaceContent: View {
                 PanelService(id: service.rawValue, name: service.displayName, state: model.state(of: service))
             },
             chats: chats,
+            projects: projects,
             onStart: { id in run(id) { await model.start($0) } },
             onStop: { id in run(id) { await model.stop($0) } },
             onRestart: { id in run(id) { await model.restart($0) } },

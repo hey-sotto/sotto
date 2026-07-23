@@ -319,6 +319,57 @@ class ChatStore(ABC):
             A page of projects ordered by created_at then id, both descending.
         """
 
+    @abstractmethod
+    def update_project(
+        self,
+        project_id: ProjectId,
+        name: str | _Unset = UNSET,
+        instructions: str | None | _Unset = UNSET,
+        tool_overrides: dict[str, bool] | _Unset = UNSET,
+        memory_overrides: MemoryOverrides | _Unset = UNSET,
+    ) -> Project:
+        """Update a project's mutable fields, leaving the unnamed ones alone.
+
+        Every field defaults to UNSET (leave unchanged) rather than to None, so a
+        caller can clear ``instructions`` with an explicit None without that being
+        indistinguishable from omitting it. ``id`` and ``created_at`` are immutable.
+
+        Arguments:
+            project_id: Identifier of the project to update.
+            name: New name, or UNSET to leave it unchanged.
+            instructions: New instructions, None to clear them, or UNSET to leave
+                them unchanged.
+            tool_overrides: The replacement override map (not a merge), or UNSET.
+            memory_overrides: The replacement memory controls, or UNSET.
+
+        Returns:
+            The updated project.
+
+        Raises:
+            KeyError: If the project does not exist.
+        """
+
+    @abstractmethod
+    def delete_project(self, project_id: ProjectId) -> None:
+        """Delete a project, cascading to everything scoped to it.
+
+        Removes the project, every chat in it (and those chats' messages and
+        chat-scoped tool policies), and the project-scoped tool policies. This is
+        the cascade ``sync.md`` section 9.1 already ratifies for a replicated
+        ``project`` delete, so the REST path and the sync path converge on the same
+        result instead of diverging by which one carried the delete.
+
+        Project-scoped *memories* are cascaded one layer up, at the route: they
+        live in their own store (memory.md section 6) that this contract has no
+        handle on.
+
+        Arguments:
+            project_id: Identifier of the project to delete.
+
+        Raises:
+            KeyError: If the project does not exist.
+        """
+
     # --- Chats -------------------------------------------------------------
 
     @abstractmethod
@@ -594,6 +645,40 @@ class InMemoryChatStore(ChatStore):
             reverse=True,
         )
         return _paginate(rows, lambda p: (p.created_at, p.id), limit, cursor, descending=True)
+
+    def update_project(
+        self,
+        project_id: ProjectId,
+        name: str | _Unset = UNSET,
+        instructions: str | None | _Unset = UNSET,
+        tool_overrides: dict[str, bool] | _Unset = UNSET,
+        memory_overrides: MemoryOverrides | _Unset = UNSET,
+    ) -> Project:
+        """Update a project's mutable fields. See ChatStore.update_project."""
+        project = self._projects.get(project_id)
+        if project is None:
+            raise KeyError(f"unknown project: {project_id}")
+        if not isinstance(name, _Unset):
+            project.name = name
+        if not isinstance(instructions, _Unset):
+            project.instructions = instructions
+        if not isinstance(tool_overrides, _Unset):
+            project.tool_overrides = dict(tool_overrides)
+        if not isinstance(memory_overrides, _Unset):
+            project.memory_overrides = memory_overrides
+        return project
+
+    def delete_project(self, project_id: ProjectId) -> None:
+        """Delete a project and everything scoped to it. See ChatStore.delete_project."""
+        if project_id not in self._projects:
+            raise KeyError(f"unknown project: {project_id}")
+        del self._projects[project_id]
+        # Reuse delete_chat so the per-chat cascade (messages, chat-scoped policies)
+        # is defined once and cannot drift from the single-chat path.
+        for chat_id in [c.id for c in self._chats.values() if c.project_id == project_id]:
+            self.delete_chat(chat_id)
+        for key in [k for k in self._tool_policies if k[1] == "project" and k[2] == project_id]:
+            del self._tool_policies[key]
 
     def create_chat(
         self,

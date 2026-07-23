@@ -240,6 +240,147 @@ def test_rename_unknown_chat_raises(store: ChatStore) -> None:
         store.rename_chat("ghost", "x")
 
 
+def test_update_project_changes_only_named_fields(store: ChatStore) -> None:
+    """Behavior 13: a partial update writes the named fields and leaves the rest."""
+    project = store.create_project(
+        "Planning", instructions="Be concise.", tool_overrides={"send_sms": True}
+    )
+
+    updated = store.update_project(project.id, name="Planning Work")
+
+    assert updated.name == "Planning Work"
+    assert updated.instructions == "Be concise."
+    assert updated.tool_overrides == {"send_sms": True}
+    assert updated.created_at == project.created_at
+    assert store.get_project(project.id) == updated
+
+
+def test_update_project_replaces_tool_overrides_wholesale(store: ChatStore) -> None:
+    """Behavior 13: tool_overrides is a replacement, not a merge, so a key can be dropped."""
+    project = store.create_project("P", tool_overrides={"send_sms": True, "place_call": True})
+
+    updated = store.update_project(project.id, tool_overrides={"place_call": False})
+
+    assert updated.tool_overrides == {"place_call": False}
+
+
+def test_update_project_can_clear_instructions(store: ChatStore) -> None:
+    """Behavior 13: an explicit None clears the instructions (it is not "unchanged")."""
+    project = store.create_project("P", instructions="Be concise.")
+
+    updated = store.update_project(project.id, instructions=None)
+
+    assert updated.instructions is None
+    reread = store.get_project(project.id)
+    assert reread is not None
+    assert reread.instructions is None
+
+
+def test_update_project_memory_overrides(store: ChatStore) -> None:
+    """Behavior 13: the per-project memory knobs are updatable like any other field."""
+    project = store.create_project("P")
+
+    updated = store.update_project(
+        project.id, memory_overrides=MemoryOverrides(enabled=True, top_k=3)
+    )
+
+    assert updated.memory_overrides == MemoryOverrides(enabled=True, top_k=3)
+
+
+def test_update_unknown_project_raises(store: ChatStore) -> None:
+    """Behavior 5: updating a missing project raises KeyError with the spec text."""
+    with pytest.raises(KeyError, match="unknown project: ghost"):
+        store.update_project("ghost", name="x")
+
+
+def test_delete_project_removes_it(store: ChatStore) -> None:
+    """Behavior 14: a deleted project is gone from get and from the listing."""
+    project = store.create_project("Temp")
+
+    store.delete_project(project.id)
+
+    assert store.get_project(project.id) is None
+    assert project.id not in {p.id for p in store.list_projects().items}
+
+
+def test_delete_project_cascades_to_its_chats_and_messages(store: ChatStore) -> None:
+    """Behavior 14: the project's chats and their messages go with it.
+
+    The cascade, not a detach: sync.md section 9.1 already tombstones the chats and
+    messages of a replicated project delete, so the REST path has to agree or the
+    same user action would produce two different results.
+    """
+    project = store.create_project("Temp")
+    chat = store.create_chat(project_id=project.id, title="Launch")
+    store.append_message(chat.id, Message(role="user", content="hi"))
+
+    store.delete_project(project.id)
+
+    assert store.get_chat(chat.id) is None
+    assert chat.id not in {c.id for c in store.list_chats().items}
+    with pytest.raises(KeyError, match=f"unknown chat: {chat.id}"):
+        store.list_messages(chat.id)
+
+
+def test_delete_project_leaves_other_projects_and_chats(store: ChatStore) -> None:
+    """Behavior 14: deleting one project disturbs no other project or chat."""
+    keep = store.create_project("Keep")
+    keep_chat = store.create_chat(project_id=keep.id)
+    store.append_message(keep_chat.id, Message(role="user", content="stay"))
+    loose = store.create_chat(title="loose")
+    drop = store.create_project("Drop")
+    store.create_chat(project_id=drop.id)
+
+    store.delete_project(drop.id)
+
+    assert store.get_project(keep.id) == keep
+    reread = store.get_chat(keep_chat.id)
+    assert reread is not None
+    assert reread.project_id == keep.id
+    assert [m.content for m in store.list_messages(keep_chat.id).items] == ["stay"]
+    assert store.get_chat(loose.id) is not None
+
+
+def test_delete_project_removes_the_tool_policies_it_owned(store: ChatStore) -> None:
+    """Behavior 14: the project's own and its chats' tool policies go too (no orphans)."""
+    project = store.create_project("Temp")
+    chat = store.create_chat(project_id=project.id)
+    store.set_tool_policy(tool_name="send_sms", scope="project", scope_id=project.id, enabled=True)
+    store.set_tool_policy(tool_name="send_sms", scope="chat", scope_id=chat.id, enabled=True)
+
+    store.delete_project(project.id)
+
+    assert store.get_tool_policy("send_sms", "project", project.id) is None
+    assert store.get_tool_policy("send_sms", "chat", chat.id) is None
+
+
+def test_delete_unknown_project_raises(store: ChatStore) -> None:
+    """Behavior 5: deleting a missing project raises KeyError with the spec text."""
+    with pytest.raises(KeyError, match="unknown project: ghost"):
+        store.delete_project("ghost")
+
+
+def test_project_mutation_durability(factory: _Factory) -> None:
+    """A durable backend keeps an update and does not resurrect a deleted project."""
+    if not factory.durable:
+        pytest.skip("backend does not persist across reopen")
+
+    store = factory.open()
+    kept = store.create_project("old")
+    store.update_project(kept.id, name="new", instructions="Be brief.")
+    dropped = store.create_project("temp")
+    cascaded = store.create_chat(project_id=dropped.id)
+    store.append_message(cascaded.id, Message(role="user", content="hi"))
+    store.delete_project(dropped.id)
+
+    reopened = factory.open()
+    reread = reopened.get_project(kept.id)
+    assert reread is not None
+    assert (reread.name, reread.instructions) == ("new", "Be brief.")
+    assert reopened.get_project(dropped.id) is None
+    assert reopened.get_chat(cascaded.id) is None
+
+
 def test_delete_chat_durability(factory: _Factory) -> None:
     """A durable backend does not resurrect a deleted chat after a reopen."""
     if not factory.durable:

@@ -578,6 +578,42 @@ pull a rejected write's winning value back), so full two-way convergence against
 the same table and `updated_at` reconciliation arrives only with the bidirectional
 `SyncEngine` path, which then subsumes and retires this route.
 
+### 4.5 Catalog read
+
+```
+GET /v1/tools
+```
+
+Answers the whole registry (section 6), in declaration order, so a settings
+surface that renders per-scope toggles reads what a tool *is* from the one source
+of truth instead of shipping its own copy to drift. The mac-app's per-project
+override editor is the first caller.
+
+```json
+{
+  "tools": [
+    {
+      "name": "send_sms",
+      "display_name": "Send SMS",
+      "description": "Send a text message to a phone number or known contact.",
+      "risk": "high",
+      "executor": "phone",
+      "backed_by": "android.permission.SEND_SMS",
+      "capability": "sms"
+    }
+  ]
+}
+```
+
+Each entry is the descriptor's section 1.1 fields **minus `parameters`**: the
+callable JSON Schema exists so the model can invoke the tool, and a toggle list
+has no use for it. Enablement is deliberately not part of the answer, because
+there is no single answer: it is resolved per scope (section 4.2), and a caller
+that needs it reads or writes the policy for the scope it cares about.
+
+The route is read-only and carries no per-deployment state, so it is safe on the
+same peer-authenticated data plane as the rest of the surface.
+
 ---
 
 ## 5. Risk-tier enum and confirmation policy
