@@ -166,6 +166,25 @@ the **phone edge** and in **packaging**:
   there is no in-app download yet (#226), and the fallback has no tool or memory access, so a
   local reply is model knowledge only. Answer quality and load latency on a real phone are
   `test:hardware` checks.
+- Onboarding: the phone half of epic #283 has landed (#298). A fresh install now starts in
+  `ui/onboarding/` rather than on a bare conversation: a welcome, priming for the microphone,
+  `POST_NOTIFICATIONS` (dropped below Android 13, where it does not exist), the
+  notification-listener special access, and the optional Shizuku bridge, then guided pairing
+  into the existing `PairingScreen`. Priming explains before the system dialog fires, and every
+  grant step is skippable, matching the default-deny posture (a fresh install talks and answers,
+  nothing more). `OnboardingViewModel` is a plain JVM state machine with every OS read behind
+  `OnboardingGrantProbe` / `ShizukuGrantRequest` / `OnboardingCompletion`, so the flow is fully
+  unit-tested; `OnboardingProbes.kt` holds the device wiring. Completion is one SharedPreferences
+  boolean (`OnboardingCompletionStore`), read synchronously because it picks the `SottoNavHost`
+  start destination, and the step reached rides a `SavedStateHandle` so the two steps that leave
+  the app (system settings, the Shizuku app) survive process death. Note `MainActivity` no longer
+  requests `POST_NOTIFICATIONS` at all: the flow is now the only place it is asked for, since
+  Android denies permanently after two dismissals and a bare re-ask would spend the user's
+  remaining chance on a prompt they already answered. Still open on
+  #283: the Mac-side first-run flow, the full settings surfaces on both apps (phone: theme,
+  defaults, about, data reset, relay), proactive/action/error notifications, and the
+  accessibility pass. The on-device feel of the permission screens stays `test:manual`
+  (docs/specs/testing.md section 1).
 - Packaging: `package.sh` now stages the built iroh sidecar into the `.dmg` and defines
   the appliance's required fleet (orchestrator, sidecar, Ollama) versus the opt-in Mac
   speech services (Kokoro/whisper, not launched by default, absence not unhealthy) via

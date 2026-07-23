@@ -5,6 +5,7 @@ package com.doyledit.sotto.ui
 
 /** The app's navigation destinations. */
 enum class Route(val path: String) {
+    Onboarding("onboarding"),
     Conversation("conversation"),
     Tools("tools"),
     Settings("settings"),
