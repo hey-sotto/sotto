@@ -14,9 +14,11 @@ enum FakeRunnerError: Error {
 final class FakeRunningService: RunningService, @unchecked Sendable {
     private(set) var isRunning: Bool
     private(set) var terminateCount = 0
+    let processIdentifier: Int32
 
-    init(isRunning: Bool = true) {
+    init(isRunning: Bool = true, processIdentifier: Int32 = 4242) {
         self.isRunning = isRunning
+        self.processIdentifier = processIdentifier
     }
 
     func terminate() {
@@ -55,15 +57,78 @@ final class FakeServiceRunner: ServiceRunner, @unchecked Sendable {
 final class StubHealthProbe: HealthProbe, @unchecked Sendable {
     var healthy: Bool
     private(set) var calls = 0
+    private(set) var checks: [ReadinessCheck] = []
 
     init(healthy: Bool = true) {
         self.healthy = healthy
     }
 
-    func isHealthy(_ url: URL) async -> Bool {
-        _ = url
+    func isHealthy(_ check: ReadinessCheck) async -> Bool {
         calls += 1
+        checks.append(check)
         return healthy
+    }
+}
+
+/// A sidecar status reader that answers from a fixed value and records what it was asked.
+final class FakeSidecarStatusReader: SidecarStatusReading, @unchecked Sendable {
+    private let bound: Bool
+    private(set) var paths: [String] = []
+
+    var calls: Int {
+        paths.count
+    }
+
+    init(bound: Bool) {
+        self.bound = bound
+    }
+
+    func isBound(socketPath: String) async -> Bool {
+        paths.append(socketPath)
+        return bound
+    }
+}
+
+/// A process sampler that answers every pid from one mutable pair of values, or with
+/// nil (the "cannot read this process" case) when none is set.
+final class FakeProcessSampler: ProcessSampler, @unchecked Sendable {
+    var cpuSeconds: TimeInterval?
+    var residentBytes: UInt64?
+    private(set) var sampledPIDs: [Int32] = []
+
+    init(cpuSeconds: TimeInterval? = nil, residentBytes: UInt64? = nil) {
+        self.cpuSeconds = cpuSeconds
+        self.residentBytes = residentBytes
+    }
+
+    func sample(pid: Int32) -> ProcessSample? {
+        sampledPIDs.append(pid)
+        guard let cpuSeconds, let residentBytes else {
+            return nil
+        }
+        return ProcessSample(cpuSeconds: cpuSeconds, residentBytes: residentBytes)
+    }
+}
+
+/// A hand-wound clock, so uptime and CPU rates are asserted without waiting.
+final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Date
+
+    init(now: Date) {
+        current = now
+    }
+
+    func instant() -> Date {
+        lock.lock()
+        defer { lock.unlock() }
+        return current
+    }
+
+    func advance(by interval: TimeInterval) {
+        lock.lock()
+        defer { lock.unlock() }
+        current = current.addingTimeInterval(interval)
     }
 }
 
@@ -76,8 +141,8 @@ actor ParkingHealthProbe: HealthProbe {
     private var parked: [CheckedContinuation<Bool, Never>] = []
     private var calls = 0
 
-    func isHealthy(_ url: URL) async -> Bool {
-        _ = url
+    func isHealthy(_ check: ReadinessCheck) async -> Bool {
+        _ = check
         calls += 1
         return await withCheckedContinuation { continuation in
             parked.append(continuation)
@@ -104,8 +169,8 @@ final class SequencedHealthProbe: HealthProbe, @unchecked Sendable {
         self.results = results
     }
 
-    func isHealthy(_ url: URL) async -> Bool {
-        _ = url
+    func isHealthy(_ check: ReadinessCheck) async -> Bool {
+        _ = check
         defer { index += 1 }
         if index < results.count {
             return results[index]

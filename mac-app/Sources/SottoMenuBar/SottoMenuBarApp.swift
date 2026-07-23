@@ -232,7 +232,12 @@ struct WorkspaceContent: View {
         WorkspaceWindow(
             health: model.health,
             services: model.services.map { service in
-                PanelService(id: service.rawValue, name: service.displayName, state: model.state(of: service))
+                PanelService(
+                    id: service.rawValue,
+                    name: service.displayName,
+                    state: model.state(of: service),
+                    telemetry: model.telemetry(of: service)
+                )
             },
             chats: chats,
             projects: projects,
@@ -314,7 +319,12 @@ struct PanelContent: View {
         PanelView(
             health: model.health,
             services: model.services.map { service in
-                PanelService(id: service.rawValue, name: service.displayName, state: model.state(of: service))
+                PanelService(
+                    id: service.rawValue,
+                    name: service.displayName,
+                    state: model.state(of: service),
+                    telemetry: model.telemetry(of: service)
+                )
             },
             onOpenWorkspace: {
                 openWindow(id: workspaceWindowID)

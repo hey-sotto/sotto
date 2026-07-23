@@ -4,11 +4,15 @@
 import Supervisor
 import SwiftUI
 
-/// One service as the panel needs to render it: a stable identity, a name, and a state.
+/// One service as the panel needs to render it: a stable identity, a name, a state, and
+/// what it is currently costing.
 public struct PanelService: Identifiable, Equatable {
     public let id: String
     public let name: String
     public let state: ServiceState
+    /// The live process readings, or nil where none have been taken (a preview, or a
+    /// surface with no supervisor behind it).
+    public let telemetry: ServiceTelemetry?
 
     /// Creates a panel row model.
     ///
@@ -16,10 +20,12 @@ public struct PanelService: Identifiable, Equatable {
     ///   - id: A stable identity (the service's raw value).
     ///   - name: The display name.
     ///   - state: The lifecycle state.
-    public init(id: String, name: String, state: ServiceState) {
+    ///   - telemetry: The live process readings. Defaults to none.
+    public init(id: String, name: String, state: ServiceState, telemetry: ServiceTelemetry? = nil) {
         self.id = id
         self.name = name
         self.state = state
+        self.telemetry = telemetry
     }
 }
 
