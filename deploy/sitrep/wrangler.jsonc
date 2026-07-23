@@ -15,8 +15,8 @@
     // The Cloudflare Access team domain and application audience tag. Until BOTH
     // are set the Worker serves 403 to everyone: this page renders a private
     // repo's entire backlog, so it fails closed rather than open.
-    "ACCESS_TEAM": "",
-    "ACCESS_AUD": ""
+    "ACCESS_TEAM": "<access-team>",
+    "ACCESS_AUD": "<access-audience-tag>"
   }
 
   // Secret, set with `wrangler secret put GH_TOKEN`: a GitHub token with read

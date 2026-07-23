@@ -143,7 +143,7 @@ function pullRequests(data: Sitrep): string {
       (pr) =>
         `<div class="pr"><span class="st ${status(pr)}"></span><span class="id">#${pr.number}</span>` +
         `<span class="ti">${esc(pr.title)}</span>` +
-        `<span class="rv">${pr.isDraft ? 'draft' : esc((pr.reviewDecision ?? 'no review').toLowerCase().replace(/_/g, ' '))}</span></div>`,
+        `<span class="rv">${pr.isDraft ? 'draft' : esc((pr.reviewDecision ?? '').toLowerCase().replace(/_/g, ' '))}</span></div>`,
     )
     .join('')
 }
