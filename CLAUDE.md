@@ -124,8 +124,9 @@ the **phone edge** and in **packaging**:
   `pin` via `keep_alive: -1`, streaming `pull`), and `models_rest.py` exposes `GET /v1/models`
   (the Sotto `{models, active, loaded}` shape), `POST /v1/models/active` (pin-then-persist), and
   `POST /v1/models/pull` (ndjson progress). The active model persists in a small JSON prefs file
-  (`SOTTO_MODEL_PREFS_FILE`) read per turn and re-pinned on startup. Still open: the app side
-  (Kotlin model chip + picker + download UI with a completion notification).
+  (`SOTTO_MODEL_PREFS_FILE`) read per turn and re-pinned on startup. The Mac companion side is
+  done too (#294, see the mac-app bullet). Still open: the phone side (#226), a Kotlin model
+  chip + picker + download UI with a completion notification.
 - Voice: on-device STT/TTS on the phone is the canonical architecture (sherpa-onnx); the
   Mac fused `/v1/voice/turn` path is an optional, unused server fallback (spec ratified in
   #242). The live loop now streams TTS and supports barge-in (#241): a `StreamingSpeechSegmenter`
@@ -233,9 +234,21 @@ the **phone edge** and in **packaging**:
     typed-in, and Save would arm itself with stale text that overwrites the newer edit. The
     pane also surfaces a memory whose project is gone (the 4.12 cascade is not atomic across
     the two stores), which memory.md names this surface as the place to forget.
-  Still open: Models/Devices remain placeholders (#281's siblings), the Chats pane has
-  no project filter or model picker, and no pane polls: a chat, project, or memory created on
-  the phone appears only on the next list refresh (a turn, or reopening the section).
+  - **Models is live (#294).** The Models pane runs on the model-management surface of
+    api.md 6.1: `GET /v1/models` for the installed set, the active pin, and what is resident;
+    `POST /v1/models/active` to pick one model every turn runs on (or to hand the choice back
+    to tier routing with an explicit `{"model": null}`); and `POST /v1/models/pull`, whose
+    newline-delimited progress drives a download row with a live bar. Three shapes are
+    deliberate. Nothing is optimistic: the server pins before it persists, so a rejected tag
+    never became active there and must not look active here. Residency is re-read after a
+    switch rather than inferred, since the pin is what loads the model. And a pull is only
+    finished on the backend's terminal `success` line: a stream that simply stops left a
+    partial model behind. Note the client tolerates a bare `{"error": ...}` progress line with
+    no `status`, which is how Ollama reports a mid-stream failure and what the orchestrator
+    forwards verbatim.
+  Still open: Devices remains a placeholder (#295), the Chats pane has
+  no project filter or model picker, and no pane polls: a chat, project, memory, or model
+  changed elsewhere appears only on the next list refresh (a turn, or reopening the section).
 - Transport (phone edge): the two pre-1.0 shortcuts are gone (#247). The hardcoded
   `DevMacPeer` bring-up peer is deleted, `SidecarHost` seeds no `dev-seed` trust entry (the
   sidecar treats an absent `trust.json` as empty and only the SAS ceremony writes trust), and
@@ -279,7 +292,7 @@ and keep this paragraph current (see "Keep this file current" below).
 Two trusted devices, one link.
 
 - **Phone (`app/`)**: the always-available voice client and the hands. Native Kotlin + Jetpack Compose. Claims the Android assistant role, captures audio, plays audio, runs tool calls as device actions (native APIs and the Shizuku bridge). A thin, smart client.
-- **Mac (`server/` + `mac-app/`)**: a stateful inference server on the home LAN. Runs the models (Gemma 4 via Ollama/MLX, Parakeet STT, Kokoro TTS) and owns the canonical chat/project/memory store. The `mac-app/` SwiftUI app is a regular Dock app with a three-column workspace window (Chats, Projects, Memory, Services, Devices, Settings) plus a menu-bar companion that supervises the native services. Chats, Projects, Memory, and Services are live surfaces; the rest are still placeholders. The workspace reaches the orchestrator over loopback through `OrchestratorClient`, never through iroh (that hop carries the phone). It carries the amber-on-near-black Sotto identity (the shared `SottoDesign` layer: tokens, Fraunces + Hanken fonts, the waveform/level-meter components), and pairs the phone over the local sidecar via the QR + SAS ceremony.
+- **Mac (`server/` + `mac-app/`)**: a stateful inference server on the home LAN. Runs the models (Gemma 4 via Ollama/MLX, Parakeet STT, Kokoro TTS) and owns the canonical chat/project/memory store. The `mac-app/` SwiftUI app is a regular Dock app with a three-column workspace window (Chats, Projects, Memory, Models, Services, Devices, Settings) plus a menu-bar companion that supervises the native services. Chats, Projects, Memory, Models, and Services are live surfaces; the rest are still placeholders. The workspace reaches the orchestrator over loopback through `OrchestratorClient`, never through iroh (that hop carries the phone). It carries the amber-on-near-black Sotto identity (the shared `SottoDesign` layer: tokens, Fraunces + Hanken fonts, the waveform/level-meter components), and pairs the phone over the local sidecar via the QR + SAS ceremony.
 - **Orchestrator (`server/orchestrator/`)**: the Python FastAPI brain and the contract everything else is built around. The HTTP layer stays thin: routes in `main.py`/`rest.py`, streaming in `sse.py`, the agent loop in `agent.py`, the model-client boundary in `model/`, persistence behind `store.py` and `sql_store.py` (SQLite default, Postgres variant) with Alembic `migrations/`, config in `config.py`, tool registry in `tools.py`, error envelope in `errors.py`.
 
 The voice assistant and the text chatbot are the same conversation engine with
