@@ -25,6 +25,7 @@ public struct WorkspaceWindow: View {
     private let projects: ProjectsModel?
     private let memories: MemoriesModel?
     private let models: ModelsModel?
+    private let logs: ServiceLogsModel?
     private let onStart: (String) -> Void
     private let onStop: (String) -> Void
     private let onRestart: (String) -> Void
@@ -43,6 +44,7 @@ public struct WorkspaceWindow: View {
         projects: ProjectsModel? = nil,
         memories: MemoriesModel? = nil,
         models: ModelsModel? = nil,
+        logs: ServiceLogsModel? = nil,
         onStart: @escaping (String) -> Void,
         onStop: @escaping (String) -> Void,
         onRestart: @escaping (String) -> Void,
@@ -56,6 +58,7 @@ public struct WorkspaceWindow: View {
         self.projects = projects
         self.memories = memories
         self.models = models
+        self.logs = logs
         self.onStart = onStart
         self.onStop = onStop
         self.onRestart = onRestart
@@ -119,6 +122,10 @@ public struct WorkspaceWindow: View {
                 .frame(maxWidth: .infinity)
         }
         .background(SottoColor.surface0)
+        // The viewer follows the selection rather than owning it: the services list is
+        // the only thing that decides which service is on screen.
+        .onAppear { logs?.show(serviceID: selectedServiceID) }
+        .onChange(of: selectedServiceID) { _, id in logs?.show(serviceID: id) }
     }
 
     private func serviceRow(_ service: PanelService) -> some View {
@@ -144,6 +151,7 @@ public struct WorkspaceWindow: View {
         if let selected = services.first(where: { $0.id == selectedServiceID }) {
             ServiceDetail(
                 service: selected,
+                logs: logs,
                 onStart: { onStart(selected.id) },
                 onStop: { onStop(selected.id) },
                 onRestart: { onRestart(selected.id) }
