@@ -627,16 +627,18 @@ def put_tool_policy(body: ToolPolicySet) -> ToolPolicyOut:
 
 @router.get("/tools")
 def list_tools() -> ToolCatalog:
-    """List every registered tool (tools.md section 4.5).
+    """List every tool this build can run (tools.md section 4.5).
 
     The registry is the single source of truth for what a tool is, so a settings
     surface that renders per-scope toggles (the mac-app's per-project overrides,
     say) reads the list from here rather than shipping its own copy to drift.
     Enablement is not part of the answer: it is per scope and resolved separately
-    (section 4.2).
+    (section 4.2). A declared but unbuilt tool (``available=False``) is not in the
+    live registry and so is omitted, keeping a toggle off the screen for something
+    that could only answer ``unavailable`` (section 6.3).
 
     Returns:
-        The whole registry in declaration order, without the callable JSON Schema.
+        The live registry in declaration order, without the callable JSON Schema.
     """
     return ToolCatalog(
         tools=[

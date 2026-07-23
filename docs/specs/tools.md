@@ -113,6 +113,7 @@ Field contract:
 | `backed_by` | string | yes | The concrete OS permission, Shizuku capability, or `server` for Mac-side tools. Documentation and audit only. |
 | `capability` | string | yes for `executor: phone` | Stable capability key the phone reports as granted or not granted (section 4.3). `null` for Mac-side tools. |
 | `parameters` | JSON Schema (draft 2020-12 subset) | yes | The argument schema. Must be `type: object` with `additionalProperties: false`. Empty params are `{"type":"object","properties":{},"additionalProperties":false}`. |
+| `available` | bool | no, defaults `true` | Whether the orchestrator build can actually execute the tool. `false` marks a Mac-side tool this spec declares but nothing implements yet; it is withheld from every surface (section 6.3). Deployment state, never sent to the model. |
 
 Descriptor JSON for v1 lives in the orchestrator and is the single registry.
 The phone does not define its own tool schemas. It receives the active set from
@@ -544,6 +545,13 @@ Shizuku-backed tools). The Mac caches this per peer and recomputes the two-tier
 split on the next turn. A tool that is policy-enabled but not in `granted`
 falls to tier two with the `(permission needed)` annotation.
 
+A capability is reported only when the installed app can both hold the permission
+and act on it: a key whose tools have no device-side executor in this build must
+not be reported as granted, since this report is the phone's half of the same
+promise the Mac keeps with `available` (section 6.3). Reporting it anyway makes
+the tool callable and then answers `unavailable`, which is exactly what the
+two-tier split exists to avoid.
+
 Each `caps.report` the Mac receives is also appended to the `permission_grants`
 audit trail (section 7.2), so the sequence of granted-capability states is
 auditable over time. The recording is best-effort: an audit-write fault is logged
@@ -587,7 +595,9 @@ GET /v1/tools
 Answers the whole registry (section 6), in declaration order, so a settings
 surface that renders per-scope toggles reads what a tool *is* from the one source
 of truth instead of shipping its own copy to drift. The mac-app's per-project
-override editor is the first caller.
+override editor is the first caller. Tools declared `available: false` are
+omitted (section 6.3): the answer is what this build can run, so a caller never
+renders a toggle that could not do anything.
 
 ```json
 {
@@ -682,7 +692,7 @@ the orchestrator registry.
 | `app_control` | Control an app (force stop, launch) | high | phone | Shizuku | `shizuku` |
 | `set_location_mode` | Change location mode | high | phone | Shizuku or `ACCESS_FINE_LOCATION` | `location` |
 | `web_search` | Search the web | low | mac | server | null |
-| `knowledge_search` | Search your documents | low | mac | server (RAG on the Mac) | null |
+| `knowledge_search` | Search your documents | low | mac | server (RAG on the Mac, not yet available: section 6.3) | null |
 
 ### 6.1 Sample parameter schemas
 
@@ -741,12 +751,47 @@ the orchestrator registry.
 - Shizuku-backed tools (`toggle_setting`, `app_control`, and `set_location_mode`
   when it uses Shizuku) are all `high` and gated behind both the policy toggle
   and the `shizuku: true` flag in `caps.report`.
-- Mac-side tools (`web_search`, `knowledge_search`) never round-trip to the
-  phone. The orchestrator executes them inline, so there is no `tool.invoke` on
-  the control stream for them; their result goes straight back into the model
-  loop.
+- Mac-side tools (`web_search`, and `knowledge_search` once it is built) never
+  round-trip to the phone. The orchestrator executes them inline, so there is no
+  `tool.invoke` on the control stream for them; their result goes straight back
+  into the model loop.
 - The design keeps UI-driving accessibility automation out of scope (GrapheneOS
   guidance). No accessibility-service tool exists in v1.
+
+### 6.3 Declared but not yet available
+
+The table above is the v1 declaration. An orchestrator build with no in-process
+executor for a Mac-side tool marks that descriptor `available: false` and
+**withholds it from every surface**:
+
+- it is not in the callable tier and not in the OFF catalog, so the model is
+  never told the tool exists (section 2);
+- it is not in the `GET /v1/tools` catalog, so no settings surface renders a
+  toggle for it (section 4.5);
+- the policy write-through route rejects it as `unknown_tool` (section 4.4), so
+  that path cannot create a `tool_policy` row pointing at it.
+
+The reason is the two-tier contract itself: tier two exists to tell the model
+about tools the user *could* turn on. A tool nothing implements can only ever
+answer `unavailable`, so showing it teaches the model to promise something that
+never arrives and invites the user to flip a switch that does nothing. Declaring
+it (rather than deleting it) keeps this document and the registry in step, and
+building the executor is a one-flag re-enablement.
+
+The flag is deliberately scoped to `executor: mac`, because it is a property of
+the build that runs the tool and the orchestrator only knows its own. A phone
+tool with no device-side executor is the same false promise, but it is per device
+and per app version, so the phone answers it: `caps.report` must not report a
+capability the installed app cannot actually act on (section 4.3), and a call
+that slips through still resolves to a terminal `unavailable` (section 3.6)
+rather than failing the turn. A stale registry flag on the Mac cannot express
+that, so it must not try.
+
+Currently `available: false`:
+
+| tool | why | unblocked by |
+| --- | --- | --- |
+| `knowledge_search` | No document store or RAG index exists to search; the design defers attachments and RAG past 1.0. | Building the document store plus the retriever behind it. |
 
 ---
 

@@ -21,15 +21,17 @@ import re
 import pytest
 
 from orchestrator.tools import (
+    DECLARED_TOOLS,
     TOOL_REGISTRY,
     ToolDescriptor,
+    is_registered_tool,
     requires_confirmation,
     resolve_exposure,
     resolve_tools,
     to_openai_function,
 )
 
-# The v1 toolset, tools.md section 6. The registry must be exactly this set.
+# The v1 toolset, tools.md section 6. The declaration must be exactly this set.
 V1_TOOL_NAMES = {
     "send_sms",
     "read_notifications",
@@ -53,26 +55,77 @@ V1_TOOL_NAMES = {
     "knowledge_search",
 }
 
+# Declared in the v1 table but with no executor on this build (tools.md 6.3), so
+# the live registry withholds them until they are built.
+UNBUILT_TOOL_NAMES = {"knowledge_search"}
+
+# What the live registry carries, and therefore what every exposure surface sees.
+AVAILABLE_TOOL_NAMES = V1_TOOL_NAMES - UNBUILT_TOOL_NAMES
+
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 
 def _by_name(name: str) -> ToolDescriptor:
-    """Return the registry descriptor with this name."""
-    return next(d for d in TOOL_REGISTRY if d.name == name)
+    """Return the declared descriptor with this name."""
+    return next(d for d in DECLARED_TOOLS if d.name == name)
 
 
 # --- The registry is the v1 toolset (section 6) ------------------------------
 
 
-def test_registry_is_exactly_the_v1_toolset() -> None:
-    """The seeded registry equals the v1 toolset, no more and no less."""
-    assert {d.name for d in TOOL_REGISTRY} == V1_TOOL_NAMES
+def test_declared_tools_are_exactly_the_v1_toolset() -> None:
+    """The declaration equals the v1 toolset, no more and no less."""
+    assert {d.name for d in DECLARED_TOOLS} == V1_TOOL_NAMES
+
+
+def test_registry_is_the_available_subset_of_the_declaration() -> None:
+    """The live registry drops every tool this build cannot execute (6.3)."""
+    assert {d.name for d in TOOL_REGISTRY} == AVAILABLE_TOOL_NAMES
+    assert all(d.available for d in TOOL_REGISTRY)
 
 
 def test_registry_names_are_unique() -> None:
     """Every tool name is a stable, unique machine id."""
-    names = [d.name for d in TOOL_REGISTRY]
+    names = [d.name for d in DECLARED_TOOLS]
     assert len(names) == len(set(names))
+
+
+# --- Declared but unbuilt tools are withheld (section 6.3) -------------------
+
+
+def test_knowledge_search_is_declared_but_not_available() -> None:
+    """knowledge_search stays in the declaration, flagged as not yet built."""
+    knowledge = _by_name("knowledge_search")
+    assert knowledge.available is False
+    assert knowledge not in TOOL_REGISTRY
+
+
+def test_unbuilt_tool_is_not_a_policy_target() -> None:
+    """A toggle cannot be persisted for a tool that cannot run (4.2, 6.3)."""
+    assert is_registered_tool("web_search") is True
+    for name in UNBUILT_TOOL_NAMES:
+        assert is_registered_tool(name) is False
+
+
+def test_unbuilt_tool_reaches_neither_exposure_tier() -> None:
+    """Even policy-enabled, an unbuilt tool is neither callable nor cataloged."""
+    exposure = resolve_exposure({"knowledge_search": True}, granted=set(), registry=DECLARED_TOOLS)
+    assert "knowledge_search" not in {d.name for d in exposure.callable}
+    assert "knowledge_search" not in {d.name for d in exposure.catalog}
+    assert "knowledge_search" not in exposure.permission_needed
+
+
+def test_unbuilt_tool_is_absent_from_the_catalog_prompt() -> None:
+    """The model never sees an unbuilt tool it could ask the user to enable."""
+    block = resolve_exposure({}, granted=set(), registry=DECLARED_TOOLS).catalog_prompt()
+    assert "Search your documents" not in block
+
+
+def test_resolve_tools_drops_unbuilt_tools_from_both_tiers() -> None:
+    """The policy-only split withholds unbuilt tools from any registry given."""
+    enabled, disabled = resolve_tools({"knowledge_search": True}, registry=DECLARED_TOOLS)
+    names = {s.name for s in enabled} | {s.name for s in disabled}
+    assert names == AVAILABLE_TOOL_NAMES
 
 
 # --- Descriptor field contract (section 1.1) ---------------------------------
@@ -80,7 +133,7 @@ def test_registry_names_are_unique() -> None:
 
 def test_every_descriptor_obeys_the_field_contract() -> None:
     """Names match the id regex and parameters are a closed object schema."""
-    for d in TOOL_REGISTRY:
+    for d in DECLARED_TOOLS:
         assert _NAME_RE.match(d.name), d.name
         assert d.display_name
         assert d.description and len(d.description) <= 140
@@ -92,7 +145,7 @@ def test_every_descriptor_obeys_the_field_contract() -> None:
 
 def test_phone_tools_carry_a_capability_and_mac_tools_do_not() -> None:
     """capability is required for executor phone, and null for executor mac."""
-    for d in TOOL_REGISTRY:
+    for d in DECLARED_TOOLS:
         if d.executor == "phone":
             assert d.capability, d.name
         else:
@@ -194,7 +247,7 @@ def test_no_overrides_leaves_every_tool_in_the_catalog() -> None:
     """Off by default: with no overrides nothing is callable (section 4.2)."""
     enabled, disabled = resolve_tools({})
     assert enabled == []
-    assert {s.name for s in disabled} == V1_TOOL_NAMES
+    assert {s.name for s in disabled} == AVAILABLE_TOOL_NAMES
 
 
 def test_project_override_promotes_an_off_tool_to_callable() -> None:
@@ -221,7 +274,7 @@ def test_resolution_partitions_the_registry_and_sorts() -> None:
     """Every tool lands in exactly one tier, each sorted by name (section 2.3)."""
     enabled, disabled = resolve_tools({"send_sms": True})
     names = {s.name for s in enabled} | {s.name for s in disabled}
-    assert names == V1_TOOL_NAMES
+    assert names == AVAILABLE_TOOL_NAMES
     assert {s.name for s in enabled}.isdisjoint({s.name for s in disabled})
     assert [s.name for s in enabled] == sorted(s.name for s in enabled)
     assert [s.name for s in disabled] == sorted(s.name for s in disabled)
@@ -279,7 +332,7 @@ def test_exposure_partitions_the_registry_and_sorts() -> None:
     """Every tool appears in exactly one tier, both sorted by name."""
     exposure = resolve_exposure({"send_sms": True}, granted={"sms"})
     names = {d.name for d in exposure.callable} | {d.name for d in exposure.catalog}
-    assert names == V1_TOOL_NAMES
+    assert names == AVAILABLE_TOOL_NAMES
     assert {d.name for d in exposure.callable}.isdisjoint({d.name for d in exposure.catalog})
     assert [d.name for d in exposure.callable] == sorted(d.name for d in exposure.callable)
     assert [d.name for d in exposure.catalog] == sorted(d.name for d in exposure.catalog)
