@@ -36,11 +36,19 @@
 # to a Developer ID Application identity; then notarize and staple by hand as described
 # in ../README.md.
 #
+# Self-update: the built app checks for releases only when this script is given both a
+# feed URL and the matching Ed25519 public key. Neither is committed, and a build made
+# without them has no updater at all (the Settings pane says so), which is the right
+# answer for a local build and for a fork that publishes its own releases.
+#
 # Usage:
 #   ./scripts/package.sh
 #
 # Environment:
-#   SOTTO_CODESIGN_IDENTITY  Developer ID to sign with (default: ad-hoc "-").
+#   SOTTO_CODESIGN_IDENTITY   Developer ID to sign with (default: ad-hoc "-").
+#   SOTTO_UPDATE_FEED_URL     HTTPS appcast URL stamped into Info.plist (optional).
+#   SOTTO_UPDATE_PUBLIC_KEY   base64 Ed25519 public key releases are signed with
+#                             (optional, required together with the feed URL).
 #   SOTTO_ORCHESTRATOR_BIN   Path to a prebuilt, self-contained orchestrator binary to
 #                            stage as sotto-orchestrator (default: unset, not staged).
 set -euo pipefail
@@ -56,6 +64,13 @@ fi
 
 dist_dir="dist"
 identity="${SOTTO_CODESIGN_IDENTITY:--}"
+update_feed="${SOTTO_UPDATE_FEED_URL:-}"
+update_key="${SOTTO_UPDATE_PUBLIC_KEY:-}"
+
+if [[ -n "$update_feed" && -z "$update_key" ]] || [[ -z "$update_feed" && -n "$update_key" ]]; then
+    echo "package.sh: set SOTTO_UPDATE_FEED_URL and SOTTO_UPDATE_PUBLIC_KEY together" >&2
+    exit 1
+fi
 
 echo "==> Building release binaries (v$version)"
 swift build --configuration release
@@ -87,7 +102,14 @@ echo "==> Assembling $app_dir"
 rm -rf "$app_dir"
 mkdir -p "$contents_dir/MacOS" "$contents_dir/Resources"
 cp "$release_bin" "$contents_dir/MacOS/$executable"
-"$packager" info-plist --version "$version" >"$contents_dir/Info.plist"
+plist_args=(info-plist --version "$version")
+if [[ -n "$update_feed" ]]; then
+    echo "==> Stamping the update feed: $update_feed"
+    plist_args+=(--update-feed "$update_feed" --update-key "$update_key")
+else
+    echo "==> No update feed configured; this build will not check for updates"
+fi
+"$packager" "${plist_args[@]}" >"$contents_dir/Info.plist"
 plutil -lint "$contents_dir/Info.plist" >/dev/null
 
 echo "==> Rendering the app icon"

@@ -9,23 +9,30 @@ import SwiftUI
 /// The Settings section of the workspace: everything about how this Mac runs the
 /// appliance, in one scrolling column.
 ///
-/// Five groups, in the order they matter to somebody who just installed this: how Sotto
+/// Six groups, in the order they matter to somebody who just installed this: how Sotto
 /// starts, where the services listen, which model answers, which tools the phone may
-/// run, and how the link falls back. Ports, models, and the relay are saved together
+/// run, how the link falls back, and how a newer Sotto arrives. Ports, models, and the relay are saved together
 /// (they only reach a service when it next starts); a tool toggle is written through on
 /// the spot, because the canonical store is what the dispatcher reads.
 public struct SettingsPane: View {
     @ObservedObject var model: SettingsModel
+    let updates: UpdatesModel?
     let onRunSetupAgain: (() -> Void)?
 
     /// Creates the pane.
     ///
     /// - Parameters:
     ///   - model: The settings model.
+    ///   - updates: The updates model, or nil to leave the group out (a preview).
     ///   - onRunSetupAgain: Reopens the first-run walkthrough, or nil to leave the
     ///     button out (a preview, or a host with no onboarding).
-    public init(model: SettingsModel, onRunSetupAgain: (() -> Void)? = nil) {
+    public init(
+        model: SettingsModel,
+        updates: UpdatesModel? = nil,
+        onRunSetupAgain: (() -> Void)? = nil
+    ) {
         self.model = model
+        self.updates = updates
         self.onRunSetupAgain = onRunSetupAgain
     }
 
@@ -38,6 +45,7 @@ public struct SettingsPane: View {
                     modelsGroup
                     toolsGroup
                     relayGroup
+                    updatesGroup
                 }
                 .padding(24)
                 .frame(maxWidth: 640, alignment: .leading)
@@ -114,6 +122,14 @@ public struct SettingsPane: View {
                 ForEach(model.tools) { tool in
                     toolRow(tool)
                 }
+            }
+        }
+    }
+
+    @ViewBuilder private var updatesGroup: some View {
+        if let updates {
+            group("Updates", "How this Mac gets a newer Sotto. Nothing installs itself.") {
+                UpdatesSection(model: updates)
             }
         }
     }

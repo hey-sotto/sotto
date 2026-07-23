@@ -27,6 +27,7 @@ public struct WorkspaceWindow: View {
     private let models: ModelsModel?
     private let logs: ServiceLogsModel?
     private let settings: SettingsModel?
+    private let updates: UpdatesModel?
     private let onboarding: OnboardingModel?
     private let onStart: (String) -> Void
     private let onStop: (String) -> Void
@@ -48,6 +49,7 @@ public struct WorkspaceWindow: View {
         models: ModelsModel? = nil,
         logs: ServiceLogsModel? = nil,
         settings: SettingsModel? = nil,
+        updates: UpdatesModel? = nil,
         onboarding: OnboardingModel? = nil,
         onStart: @escaping (String) -> Void,
         onStop: @escaping (String) -> Void,
@@ -64,6 +66,7 @@ public struct WorkspaceWindow: View {
         self.models = models
         self.logs = logs
         self.settings = settings
+        self.updates = updates
         self.onboarding = onboarding
         self.onStart = onStart
         self.onStop = onStop
@@ -126,12 +129,16 @@ public struct WorkspaceWindow: View {
             models.map { ModelsPane(model: $0) }
         case .settings where settings != nil:
             settings.map { model in
-                SettingsPane(model: model, onRunSetupAgain: onboarding.map { walkthrough in
-                    { Task { await walkthrough.reopen() } }
-                })
+                SettingsPane(
+                    model: model,
+                    updates: updates,
+                    onRunSetupAgain: onboarding.map { walkthrough in
+                        { Task { await walkthrough.reopen() } }
+                    }
+                )
             }
         default:
-            placeholder(for: section)
+            SectionPlaceholder.forSection(section, onPair: onPair)
         }
     }
 
@@ -193,50 +200,6 @@ public struct WorkspaceWindow: View {
             )
         } else {
             ServicesOverview(health: health, services: services)
-        }
-    }
-
-    @ViewBuilder private func placeholder(for item: SidebarItem) -> some View {
-        switch item {
-        case .chats:
-            SectionPlaceholder(
-                systemImage: item.systemImage,
-                title: item.title,
-                blurb: "Your conversations with Sotto will live here."
-            )
-        case .projects:
-            SectionPlaceholder(
-                systemImage: item.systemImage,
-                title: item.title,
-                blurb: "Group related chats and context into projects."
-            )
-        case .memory:
-            SectionPlaceholder(
-                systemImage: item.systemImage,
-                title: item.title,
-                blurb: "What Sotto remembers across conversations."
-            )
-        case .models:
-            SectionPlaceholder(
-                systemImage: item.systemImage,
-                title: item.title,
-                blurb: "Which model the brain runs, and what else is installed."
-            )
-        case .devices:
-            SectionPlaceholder(
-                systemImage: item.systemImage,
-                title: item.title,
-                blurb: "Pair your phone to talk to this Mac.",
-                action: (title: "Pair a device", run: onPair)
-            )
-        case .settings:
-            SectionPlaceholder(
-                systemImage: item.systemImage,
-                title: item.title,
-                blurb: "Ports, tools, and permissions."
-            )
-        case .services:
-            EmptyView()
         }
     }
 
