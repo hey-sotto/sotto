@@ -30,12 +30,22 @@ private let startAtLoginKey = "startAtLogin"
 @main
 struct SottoMenuBarApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var model = SupervisorModel()
+    @StateObject private var model = SupervisorModel(supervisor: Supervisor(
+        runner: ProcessServiceRunner(logSink: SottoMenuBarApp.logStore)
+    ))
+    @StateObject private var logs = ServiceLogsModel(source: SottoMenuBarApp.logStore)
     @StateObject private var pairing = PairingModel(connect: SottoMenuBarApp.makePairingDriver)
     @StateObject private var chats = ChatsModel(service: SottoMenuBarApp.makeChatsService())
     @StateObject private var projects = ProjectsModel(service: SottoMenuBarApp.makeProjectsService())
     @StateObject private var memories = MemoriesModel(service: SottoMenuBarApp.makeMemoriesService())
     @StateObject private var models = ModelsModel(service: SottoMenuBarApp.makeModelsService())
+
+    /// The one log store the whole app shares.
+    ///
+    /// The supervisor's process runner writes into it and the workspace's viewer reads
+    /// out of it, so it has to be a single instance created before either. Persisted to
+    /// `~/Library/Logs/SOTTO`, where an operator (and Console.app) already looks.
+    private static let logStore = ServiceLogStore(writer: RotatingFileLogWriter())
 
     init() {
         SottoFont.registerBundledFonts()
@@ -49,7 +59,8 @@ struct SottoMenuBarApp: App {
                 chats: chats,
                 projects: projects,
                 memories: memories,
-                models: models
+                models: models,
+                logs: logs
             )
         }
         .defaultSize(width: 1000, height: 680)
@@ -214,6 +225,7 @@ struct WorkspaceContent: View {
     @ObservedObject var projects: ProjectsModel
     @ObservedObject var memories: MemoriesModel
     @ObservedObject var models: ModelsModel
+    @ObservedObject var logs: ServiceLogsModel
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -226,6 +238,7 @@ struct WorkspaceContent: View {
             projects: projects,
             memories: memories,
             models: models,
+            logs: logs,
             onStart: { id in run(id) { await model.start($0) } },
             onStop: { id in run(id) { await model.stop($0) } },
             onRestart: { id in run(id) { await model.restart($0) } },

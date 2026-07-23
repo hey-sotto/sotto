@@ -43,4 +43,12 @@ struct PresentationTests {
         #expect(MeterAppearance(for: .failed).color == SottoColor.peach)
         #expect(MeterAppearance(for: .failed).isAnimated == false)
     }
+
+    @Test("stderr reads as trouble and stdout stays calm")
+    func logStreamAppearance() {
+        #expect(LogStreamAppearance(for: .stdout).color == SottoColor.mint)
+        #expect(LogStreamAppearance(for: .stdout).isNotable == false)
+        #expect(LogStreamAppearance(for: .stderr).color == SottoColor.peach)
+        #expect(LogStreamAppearance(for: .stderr).isNotable == true)
+    }
 }

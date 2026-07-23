@@ -37,9 +37,15 @@ public protocol ServiceRunner: Sendable {
 /// is sound here.
 final class ProcessRunningService: RunningService, @unchecked Sendable {
     private let process: Process
+    /// The log tap, held here because the pipes' read handlers reference it weakly. The
+    /// handle is what outlives `launch`, so it is what has to own the tap; without this
+    /// the tap would deallocate the moment `launch` returned and nothing would ever be
+    /// captured.
+    private let tap: ProcessLogTap?
 
-    init(process: Process) {
+    init(process: Process, tap: ProcessLogTap? = nil) {
         self.process = process
+        self.tap = tap
     }
 
     var isRunning: Bool {
@@ -75,14 +81,22 @@ public enum ServiceRunnerError: Error, Equatable {
 /// environment and gets its SOTTO-specific values.
 public struct ProcessServiceRunner: ServiceRunner {
     private let trustedDirectories: [URL]
+    private let logSink: ServiceLogSink?
 
     /// Creates a process runner.
     ///
-    /// - Parameter trustedDirectories: The directories, in priority order, searched
-    ///   to resolve a bare executable name to an absolute path. Defaults to the app
-    ///   bundle followed by the standard system and package-manager locations.
-    public init(trustedDirectories: [URL] = ProcessServiceRunner.defaultTrustedDirectories) {
+    /// - Parameters:
+    ///   - trustedDirectories: The directories, in priority order, searched to resolve a
+    ///     bare executable name to an absolute path. Defaults to the app bundle followed
+    ///     by the standard system and package-manager locations.
+    ///   - logSink: Where to send the child's stdout and stderr, or nil to leave both
+    ///     inherited (the child writes to the supervisor's own console). Defaults to nil.
+    public init(
+        trustedDirectories: [URL] = ProcessServiceRunner.defaultTrustedDirectories,
+        logSink: ServiceLogSink? = nil
+    ) {
         self.trustedDirectories = trustedDirectories
+        self.logSink = logSink
     }
 
     public func launch(_ spec: ServiceSpec) throws -> RunningService {
@@ -102,8 +116,18 @@ public struct ProcessServiceRunner: ServiceRunner {
         }
         process.environment = environment
 
-        try process.run()
-        return ProcessRunningService(process: process)
+        let tap = logSink.map { ProcessLogTap(service: spec.service, sink: $0) }
+        tap?.attach(to: process)
+
+        do {
+            try process.run()
+        } catch {
+            // The pipes exist but nothing will ever write to them; drop the handlers so
+            // they cannot keep the tap (and its file descriptors) alive forever.
+            tap?.detach()
+            throw error
+        }
+        return ProcessRunningService(process: process, tap: tap)
     }
 
     /// Resolves an executable to an absolute URL without consulting `PATH`.
