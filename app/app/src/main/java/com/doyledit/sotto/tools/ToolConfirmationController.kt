@@ -3,6 +3,9 @@
 
 package com.doyledit.sotto.tools
 
+import com.doyledit.sotto.notify.AlertSink
+import com.doyledit.sotto.notify.AlertSlot
+import com.doyledit.sotto.notify.SottoAlert
 import com.doyledit.sotto.tools.control.Decision
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
@@ -54,8 +57,19 @@ sealed interface ToolConfirmationEffect {
  * shared with the service. One immutable [ToolConfirmationUiState] is exposed as a [StateFlow];
  * one-shot effects travel on a separate [effects] channel, matching the app's
  * unidirectional-state convention (CLAUDE.md).
+ *
+ * The card alone is not enough when the app is backgrounded: nobody sees it, and the phone's
+ * 120 s budget is already running. So the head of the queue is mirrored to [alerts] as a
+ * [SottoAlert.ActionNeeded] notification (issue #301), which the alert center suppresses while
+ * the app is on screen and clears the moment the confirmation resolves, is cancelled, or is
+ * replaced by the next queued card.
+ *
+ * Arguments:
+ *     alerts: Where the waiting-confirmation alert goes; defaults to a sink that drops it.
  */
-class ToolConfirmationController : ConfirmationPrompter {
+class ToolConfirmationController(
+    private val alerts: AlertSink = AlertSink.None,
+) : ConfirmationPrompter {
     private val lock = Any()
     private val queue = LinkedHashMap<String, Pending>()
 
@@ -71,17 +85,21 @@ class ToolConfirmationController : ConfirmationPrompter {
 
     override suspend fun confirm(request: ConfirmationRequest): Decision {
         val deferred = CompletableDeferred<Decision>()
-        synchronized(lock) {
-            queue[request.invocationId] = Pending(request, deferred)
-            publishHead()
-        }
+        val head =
+            synchronized(lock) {
+                queue[request.invocationId] = Pending(request, deferred)
+                publishHead()
+            }
+        alertHead(head)
         return try {
             deferred.await()
         } finally {
-            synchronized(lock) {
-                queue.remove(request.invocationId)
-                publishHead()
-            }
+            val next =
+                synchronized(lock) {
+                    queue.remove(request.invocationId)
+                    publishHead()
+                }
+            alertHead(next)
         }
     }
 
@@ -99,8 +117,23 @@ class ToolConfirmationController : ConfirmationPrompter {
         }
     }
 
-    private fun publishHead() {
-        _state.value = ToolConfirmationUiState(pending = queue.values.firstOrNull()?.request)
+    /**
+     * Publish the oldest queued request as the visible card and return it, so the caller can
+     * mirror it to the tray outside the lock rather than calling out while holding it.
+     */
+    private fun publishHead(): ConfirmationRequest? {
+        val head = queue.values.firstOrNull()?.request
+        _state.value = ToolConfirmationUiState(pending = head)
+        return head
+    }
+
+    /** Mirror the visible card to the tray: the head as an alert, or nothing showing. */
+    private fun alertHead(head: ConfirmationRequest?) {
+        if (head == null) {
+            alerts.resolve(AlertSlot.ACTION_NEEDED)
+        } else {
+            alerts.raise(SottoAlert.ActionNeeded(head.tool, head.prompt))
+        }
     }
 
     private data class Pending(

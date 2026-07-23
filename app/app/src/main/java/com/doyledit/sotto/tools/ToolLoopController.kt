@@ -28,12 +28,17 @@ import kotlinx.coroutines.isActive
  *     handlerFactory: Builds the per-connection handler bound to the just-opened stream.
  *     baseReconnectDelayMillis: The pause before re-dialing after a connection that opened.
  *     maxReconnectDelayMillis: The ceiling the failed-dial backoff doubles up to.
+ *     onDialResult: Told whether each dial opened a stream. This loop is the only part of the
+ *         phone that watches the link continuously while the app is backgrounded, so it is
+ *         what the link-loss alert is driven from (issue #301); it defaults to a no-op so a
+ *         caller that does not care about the link stays unchanged.
  */
 class ToolLoopController(
     private val opener: ControlStreamOpener,
     private val handlerFactory: (ControlStream) -> ToolInvocationHandler,
     private val baseReconnectDelayMillis: Long = DEFAULT_BASE_RECONNECT_DELAY_MILLIS,
     private val maxReconnectDelayMillis: Long = DEFAULT_MAX_RECONNECT_DELAY_MILLIS,
+    private val onDialResult: (Boolean) -> Unit = {},
 ) {
     /**
      * Run the connect-pump-reconnect loop until the calling scope is cancelled. Suspends for
@@ -63,14 +68,20 @@ class ToolLoopController(
      * caller backs off). A transport fault while pumping still counts as opened. The stream
      * close is itself guarded, since a real socket close can throw and must not abort the
      * reconnect loop. A fatal throw propagates out (after the stream is closed) to end [run].
+     *
+     * [onDialResult] is told the moment the dial resolves rather than when this returns, since
+     * a healthy connection stays here for as long as it lives and a link watcher needs to hear
+     * that it came up, not only that it later ended.
      */
     private suspend fun connectOnce(): Boolean {
         val stream =
             runCatching { opener.open() }.getOrElse { failure ->
                 rethrowIfFatal(failure)
                 // The dial failed (unpaired, or the sidecar is down); the caller backs off.
+                onDialResult(false)
                 return false
             }
+        onDialResult(true)
         try {
             runCatching { handlerFactory(stream).run() }.exceptionOrNull()?.let(::rethrowIfFatal)
         } finally {

@@ -315,10 +315,12 @@ private val STEP_COPY: Map<OnboardingStep, StepCopy> =
                 title = "Notifications",
                 body =
                     "Sotto posts one quiet ongoing notification while the link to your Mac is " +
-                        "up, so you can always see when it is connected.",
+                        "up, so you can always see when it is connected. It also tells you when " +
+                        "a reply lands, when an action needs your OK, and when something went " +
+                        "wrong, all only while you are elsewhere.",
                 primary = "Allow notifications",
                 secondary = "Not now",
-                declined = "Not granted. Sotto will run without the ongoing link notification.",
+                declined = "Not granted. Sotto will run silently, with nothing in your shade.",
             ),
         OnboardingStep.NotificationListener to
             StepCopy(

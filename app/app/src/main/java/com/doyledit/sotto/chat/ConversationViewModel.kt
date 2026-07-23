@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.doyledit.sotto.llm.MediaPipeOnDeviceLlm
+import com.doyledit.sotto.notify.Alerts
 import com.doyledit.sotto.projects.ProjectsClient
 import com.doyledit.sotto.session.InMemorySessionStateRepository
 import com.doyledit.sotto.session.SessionState
@@ -277,7 +278,6 @@ class ConversationViewModel(
     }
 
     companion object {
-        private const val CONNECTION_LOST = "The connection dropped before the reply finished."
         private const val LOAD_FAILED = "Could not reach your Mac to load projects."
         private const val TIMING_TAG = "SottoTiming"
 
@@ -302,7 +302,13 @@ class ConversationViewModel(
                     val socketPath = SidecarHost.socketPath(context)
                     val edge = OnDeviceChatCompletionsClient(MediaPipeOnDeviceLlm.forContext(context))
                     ConversationViewModel(
-                        client = PairingAwareChatCompletionsClient(socketPath, edge, store::load),
+                        // Wrapped so a turn that failed, or a reply that landed while the app
+                        // was away, reaches the user as a notification (issue #301).
+                        client =
+                            AlertingChatCompletionsClient(
+                                PairingAwareChatCompletionsClient(socketPath, edge, store::load),
+                                Alerts.getInstance(context),
+                            ),
                         projectsClient = SyncGraph.getInstance(context).projects,
                         linkStatusSource =
                             ProbingLinkStatusSource(
