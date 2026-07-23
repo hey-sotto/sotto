@@ -9,11 +9,11 @@ import SwiftUI
 ///
 /// Presentation only for the supervisor half: the health and services arrive as values
 /// and every action is an injected closure the executable wires to `SupervisorModel`, so
-/// this previews with no supervisor. Services, Chats, Projects, and Memory are the real
-/// sections (a list plus a detail each); the remaining two are branded placeholders
-/// centered in the main area until their own sub-projects land.
+/// this previews with no supervisor. Services, Chats, Projects, Memory, and Models are
+/// the real sections (a list plus a detail each); the remaining two are branded
+/// placeholders centered in the main area until their own sub-projects land.
 ///
-/// Chats, Projects, and Memory arrive as optional models rather than as closures: they
+/// Chats, Projects, Memory, and Models arrive as optional models rather than as closures: they
 /// are stateful surfaces (a list, a transcript or an editor, one write at a time) and
 /// flattening that into a closure wall would only move the state somewhere less honest.
 /// Passing nil keeps the branded placeholder, which is what a preview with no
@@ -24,6 +24,7 @@ public struct WorkspaceWindow: View {
     private let chats: ChatsModel?
     private let projects: ProjectsModel?
     private let memories: MemoriesModel?
+    private let models: ModelsModel?
     private let onStart: (String) -> Void
     private let onStop: (String) -> Void
     private let onRestart: (String) -> Void
@@ -41,6 +42,7 @@ public struct WorkspaceWindow: View {
         chats: ChatsModel? = nil,
         projects: ProjectsModel? = nil,
         memories: MemoriesModel? = nil,
+        models: ModelsModel? = nil,
         onStart: @escaping (String) -> Void,
         onStop: @escaping (String) -> Void,
         onRestart: @escaping (String) -> Void,
@@ -53,6 +55,7 @@ public struct WorkspaceWindow: View {
         self.chats = chats
         self.projects = projects
         self.memories = memories
+        self.models = models
         self.onStart = onStart
         self.onStop = onStop
         self.onRestart = onRestart
@@ -92,6 +95,8 @@ public struct WorkspaceWindow: View {
             projects.map { ProjectsPane(model: $0) }
         case .memory where memories != nil:
             memories.map { MemoriesPane(model: $0) }
+        case .models where models != nil:
+            models.map { ModelsPane(model: $0) }
         default:
             placeholder(for: section)
         }
@@ -168,6 +173,12 @@ public struct WorkspaceWindow: View {
                 title: item.title,
                 blurb: "What Sotto remembers across conversations."
             )
+        case .models:
+            SectionPlaceholder(
+                systemImage: item.systemImage,
+                title: item.title,
+                blurb: "Which model the brain runs, and what else is installed."
+            )
         case .devices:
             SectionPlaceholder(
                 systemImage: item.systemImage,
@@ -179,7 +190,7 @@ public struct WorkspaceWindow: View {
             SectionPlaceholder(
                 systemImage: item.systemImage,
                 title: item.title,
-                blurb: "Models, ports, tools, and permissions."
+                blurb: "Ports, tools, and permissions."
             )
         case .services:
             EmptyView()
@@ -221,6 +232,14 @@ public struct WorkspaceWindow: View {
                 ToolbarItem(placement: .primaryAction) {
                     Button("Refresh", systemImage: "arrow.clockwise") {
                         Task { await memories.load() }
+                    }
+                }
+            }
+        case .models:
+            if let models {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Refresh", systemImage: "arrow.clockwise") {
+                        Task { await models.load() }
                     }
                 }
             }

@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+import Foundation
+import OrchestratorClient
+import SottoDesign
+@testable import SottoWorkspace
+import Testing
+
+@Suite("Model presentation")
+struct ModelPresentationTests {
+    @Test("a size is rounded to the unit a human reads model weights in")
+    func sizeLabels() {
+        #expect(ModelListRow.sizeLabel(999) == "999 B")
+        #expect(ModelListRow.sizeLabel(1500) == "1.5 KB")
+        #expect(ModelListRow.sizeLabel(17_200_000_000) == "17.2 GB")
+    }
+
+    @Test("a size the backend did not report is absent, not zero")
+    func missingSizeHasNoLabel() {
+        // Ollama omits the field for some entries, and "0 B" would read as a broken
+        // model rather than as an unreported one.
+        #expect(ModelListRow.sizeLabel(nil) == nil)
+        #expect(ModelListRow.sizeLabel(0) == nil)
+    }
+
+    @Test("residency is stated as the latency fact it is")
+    func residencyLabels() {
+        #expect(ModelListRow.residencyLabel(makeResidentModel("gemma4:26b")) == "Loaded, 16.0 GB in memory")
+        #expect(ModelListRow.residencyLabel(ResidentModel(name: "gemma4:26b")) == "Loaded")
+        #expect(ModelListRow.residencyLabel(nil) == "Not loaded")
+    }
+
+    @Test("an install timestamp is parsed from every shape the backend sends")
+    func installTimestampParsing() throws {
+        // Ollama stamps nanosecond precision with a numeric offset; the orchestrator
+        // forwards it verbatim, so both that and a plain Z form have to parse.
+        let plain = try #require(ModelDetailView.installDate("2026-04-02T10:00:00Z"))
+        let precise = try #require(ModelDetailView.installDate("2026-04-02T10:00:00.123456789-04:00"))
+
+        #expect(plain.timeIntervalSince1970 == 1_775_124_000)
+        // To the second: the sub-second digits are noise on a "when was this installed"
+        // line, so whether the parse keeps or drops them is not worth pinning.
+        #expect(Int(precise.timeIntervalSince1970) == 1_775_138_400)
+    }
+
+    @Test("an absent or unreadable timestamp is nothing to show, not a crash")
+    func unparseableInstallTimestamp() {
+        #expect(ModelDetailView.installDate(nil) == nil)
+        #expect(ModelDetailView.installDate("whenever") == nil)
+    }
+
+    @Test("a percentage is only claimed when the backend actually measured one")
+    func percentLabels() {
+        #expect(ModelDownloadRow.percentLabel(0.25) == "25%")
+        #expect(ModelDownloadRow.percentLabel(1) == "100%")
+        #expect(ModelDownloadRow.percentLabel(nil) == nil)
+    }
+
+    @Test("the active model is tinted amber and a merely resident one teal")
+    func stateTints() {
+        #expect(ModelListRow.stateTint(isActive: true, isResident: true) == SottoColor.amber)
+        #expect(ModelListRow.stateTint(isActive: false, isResident: true) == SottoColor.teal)
+        #expect(ModelListRow.stateTint(isActive: false, isResident: false) == SottoColor.slateDim)
+    }
+
+    @Test("the bar is indeterminate exactly while the backend is measuring nothing")
+    func downloadBarValue() {
+        var download = ModelDownload(tag: "gemma4:26b")
+
+        // Running with no byte counts: nothing to draw a percentage from, so the bar
+        // says "working" rather than sitting at a zero the backend never reported.
+        #expect(ModelDownloadRow.barValue(download) == nil)
+        download.apply(ModelPullProgress(status: "pulling 8eeb", total: 1000, completed: 250))
+        #expect(ModelDownloadRow.barValue(download) == 0.25)
+        download.state = .finished
+        #expect(ModelDownloadRow.barValue(download) == 1)
+        download.state = .cancelled
+        #expect(ModelDownloadRow.barValue(download) == 0.25)
+    }
+}

@@ -35,6 +35,7 @@ struct SottoMenuBarApp: App {
     @StateObject private var chats = ChatsModel(service: SottoMenuBarApp.makeChatsService())
     @StateObject private var projects = ProjectsModel(service: SottoMenuBarApp.makeProjectsService())
     @StateObject private var memories = MemoriesModel(service: SottoMenuBarApp.makeMemoriesService())
+    @StateObject private var models = ModelsModel(service: SottoMenuBarApp.makeModelsService())
 
     init() {
         SottoFont.registerBundledFonts()
@@ -47,7 +48,8 @@ struct SottoMenuBarApp: App {
                 pairing: pairing,
                 chats: chats,
                 projects: projects,
-                memories: memories
+                memories: memories,
+                models: models
             )
         }
         .defaultSize(width: 1000, height: 680)
@@ -106,6 +108,18 @@ struct SottoMenuBarApp: App {
     /// couple independent surfaces through one actor's serialization.
     private static func makeMemoriesService() -> MemoriesService {
         OrchestratorMemoriesService(
+            client: OrchestratorClient(peer: SidecarPeerIdentity(clientVersion: appVersion))
+        )
+    }
+
+    /// Builds the live Models management seam.
+    ///
+    /// Its own client for the same reason Memory has one: each is a small actor over
+    /// the same loopback endpoint and the same peer provider, and sharing would only
+    /// couple independent surfaces through one actor's serialization. It matters more
+    /// here than elsewhere: a model download holds one request open for minutes.
+    private static func makeModelsService() -> ModelsService {
+        OrchestratorModelsService(
             client: OrchestratorClient(peer: SidecarPeerIdentity(clientVersion: appVersion))
         )
     }
@@ -199,6 +213,7 @@ struct WorkspaceContent: View {
     @ObservedObject var chats: ChatsModel
     @ObservedObject var projects: ProjectsModel
     @ObservedObject var memories: MemoriesModel
+    @ObservedObject var models: ModelsModel
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -210,6 +225,7 @@ struct WorkspaceContent: View {
             chats: chats,
             projects: projects,
             memories: memories,
+            models: models,
             onStart: { id in run(id) { await model.start($0) } },
             onStop: { id in run(id) { await model.stop($0) } },
             onRestart: { id in run(id) { await model.restart($0) } },

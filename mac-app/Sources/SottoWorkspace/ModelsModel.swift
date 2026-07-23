@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+import Combine
+import Foundation
+import OrchestratorClient
+
+/// The view model behind the Models pane: which models the mini has, which single one
+/// every turn runs on, which are warm in memory, and the download that adds another.
+///
+/// It owns exactly the state the pane renders and talks to the orchestrator only
+/// through `ModelsService`, so the whole surface (including a complete download) is
+/// driven by a scripted double in the unit gate.
+///
+/// **Nothing here is optimistic.** Picking a model pins it resident server-side before
+/// the choice is persisted (`docs/specs/api.md` section 6.1), so a tag the backend
+/// rejects never became active there. Writing it into `active` locally and rolling back
+/// on the error would show a model the next turn does not use.
+///
+/// **Residency is read, never inferred.** A successful pin means the model is loaded,
+/// but the byte counts and the rest of the resident set only the catalog knows, so a
+/// switch is followed by a fresh read rather than by a local edit of `loaded`.
+@MainActor
+public final class ModelsModel: ObservableObject {
+    /// Installed models, sorted by tag.
+    @Published public private(set) var installed: [InstalledModel] = []
+    /// The pinned active tag, or nil when the fast/quality tier routing is on.
+    @Published public private(set) var active: String?
+    /// The models currently resident on the mini.
+    @Published public private(set) var loaded: [ResidentModel] = []
+    /// The open model, or nil when none is open.
+    @Published public private(set) var selection: String?
+    /// What the surface is doing.
+    @Published public private(set) var phase: ModelsPhase = .idle
+    /// The last failure, in words safe to show, or nil.
+    @Published public private(set) var errorMessage: String?
+    /// The download in progress, or the one that just ended, or nil.
+    @Published public private(set) var download: ModelDownload?
+
+    private let service: ModelsService
+    /// Guards against a slow catalog read landing after a newer one.
+    private var catalogToken = 0
+    /// The running download, so it can be cancelled and awaited.
+    private(set) var downloadTask: Task<Void, Never>?
+
+    /// Creates the model over its management seam.
+    public init(service: ModelsService) {
+        self.service = service
+    }
+
+    /// Whether the brain is routing per tier rather than running one pinned model.
+    public var isRouting: Bool {
+        active == nil
+    }
+
+    /// The open model, or nil.
+    public var selectedModel: InstalledModel? {
+        installed.first { $0.name == selection }
+    }
+
+    /// The resident entry for a tag, or nil when the model is not loaded.
+    public func resident(_ name: String) -> ResidentModel? {
+        loaded.first { $0.name == name }
+    }
+
+    /// Whether a model is warm in memory, which is what a turn's first token waits on.
+    public func isResident(_ name: String) -> Bool {
+        resident(name) != nil
+    }
+
+    // MARK: - Loading
+
+    /// Reads the catalog.
+    ///
+    /// Safe to call again (the pane's `task` runs it on appear): it keeps the open
+    /// model rather than jumping back to the first, and only closes it when the mini
+    /// no longer has it (removed elsewhere, or never finished downloading).
+    public func load() async {
+        let owned = phase == .idle
+        if owned {
+            phase = .loading
+        }
+        await refreshCatalog()
+        if owned, phase == .loading {
+            phase = .idle
+        }
+    }
+
+    /// Opens a model, or closes the open one with nil.
+    public func select(_ name: String?) {
+        errorMessage = nil
+        selection = name
+    }
+
+    // MARK: - Picking the active model
+
+    /// Pins one model as the single model every turn runs on.
+    ///
+    /// - Parameter name: The backend tag to pin.
+    public func use(_ name: String) async {
+        guard name != active else {
+            return
+        }
+        await setActive(name)
+    }
+
+    /// Hands the choice back to the fast/quality tier routing (api.md section 6.1).
+    public func useTierRouting() async {
+        guard active != nil else {
+            return
+        }
+        await setActive(nil)
+    }
+
+    /// Sends one active-model change and re-reads what it did.
+    private func setActive(_ name: String?) async {
+        errorMessage = nil
+        phase = .switching
+        defer { phase = .idle }
+        do {
+            active = try await service.setActive(name)
+        } catch {
+            report(error)
+            return
+        }
+        // The pin loaded the model resident, so the residency the pane shows is stale
+        // the moment the switch lands.
+        await refreshCatalog()
+    }
+
+    // MARK: - Downloading
+
+    /// Starts downloading a model, if nothing is downloading already.
+    ///
+    /// One at a time on purpose: two concurrent multi-gigabyte pulls would compete for
+    /// the same disk and the same one-row progress display, and neither would finish
+    /// sooner for it.
+    ///
+    /// - Parameter tag: The backend tag to download.
+    public func startDownload(_ tag: String) {
+        let resolved = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !resolved.isEmpty, downloadTask == nil else {
+            return
+        }
+        errorMessage = nil
+        download = ModelDownload(tag: resolved)
+        downloadTask = Task { [weak self] in
+            await self?.runDownload(resolved)
+            self?.downloadTask = nil
+        }
+    }
+
+    /// Stops the running download.
+    ///
+    /// Abandoning the stream tears the HTTP read down, which stops the transfer on the
+    /// orchestrator side rather than leaving it running with nobody watching.
+    public func cancelDownload() {
+        guard download?.isRunning == true else {
+            return
+        }
+        downloadTask?.cancel()
+    }
+
+    /// Clears a download row that has ended. A running one stays.
+    public func dismissDownload() {
+        guard download?.isRunning == false else {
+            return
+        }
+        download = nil
+    }
+
+    /// Drains one download's progress and settles how it ended.
+    private func runDownload(_ tag: String) async {
+        do {
+            for try await progress in service.pull(tag) {
+                download?.apply(progress)
+                if progress.isFailure {
+                    finishDownload(.failed, message: progress.error ?? "The download failed.")
+                    return
+                }
+                if progress.isComplete {
+                    finishDownload(.finished)
+                    // The model is on disk now, so the picker has to show it without
+                    // the human going looking for a refresh button.
+                    await refreshCatalog()
+                    return
+                }
+            }
+        } catch is CancellationError {
+            finishDownload(.cancelled)
+            return
+        } catch {
+            finishDownload(.failed, message: describeWorkspaceError(error))
+            return
+        }
+        // The stream ended with no terminal line. A cancel is the benign version of
+        // that (the read was torn down deliberately); anything else left a partial
+        // model behind, and calling it finished would point at a row that is not there.
+        if Task.isCancelled {
+            finishDownload(.cancelled)
+        } else {
+            finishDownload(.failed, message: "The download of \(tag) stopped before it finished.")
+        }
+    }
+
+    /// Settles a download's end state, and reports it when it is worth reporting.
+    ///
+    /// A cancel carries no message: the human stopped it, and an error banner for
+    /// their own action reads as a fault.
+    private func finishDownload(_ state: ModelDownload.State, message: String? = nil) {
+        download?.state = state
+        if let message {
+            errorMessage = message
+        }
+    }
+
+    // MARK: - Plumbing
+
+    /// Re-reads the catalog, dropping a late answer, and re-points the selection.
+    ///
+    /// The selection is reconciled here rather than by each caller because every path
+    /// that re-reads can change what is installed: a load, a switch, and above all a
+    /// finished download, which is how the first model on a fresh mini arrives.
+    ///
+    /// - Returns: Whether this call's read is the one that landed.
+    @discardableResult private func refreshCatalog() async -> Bool {
+        catalogToken += 1
+        let token = catalogToken
+        do {
+            let catalog = try await service.catalog()
+            // A newer read owns the surface now, and its rows must not be overwritten
+            // by this late answer.
+            guard token == catalogToken else {
+                return false
+            }
+            installed = catalog.models.sorted { $0.name < $1.name }
+            active = catalog.active
+            loaded = catalog.loaded
+            reconcileSelection()
+            return true
+        } catch {
+            guard token == catalogToken else {
+                return false
+            }
+            report(error)
+            return false
+        }
+    }
+
+    /// Points the surface at something sensible after the catalog changed under it.
+    ///
+    /// A selection the new catalog no longer carries falls back to the active model,
+    /// then to the first row. Landing on the active one is the useful default: it is
+    /// the model every turn is actually running on.
+    private func reconcileSelection() {
+        if let selection, installed.contains(where: { $0.name == selection }) {
+            return
+        }
+        if let active, installed.contains(where: { $0.name == active }) {
+            selection = active
+            return
+        }
+        selection = installed.first?.name
+    }
+
+    /// Records a failure in words the pane can show.
+    private func report(_ error: Error) {
+        errorMessage = describeWorkspaceError(error)
+    }
+}

@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+import Foundation
+import OrchestratorClient
+@testable import SottoWorkspace
+
+// Test doubles for the Models surface. Internal, like the Chats, Projects, and Memory
+// doubles, so any file in this target can use them.
+
+/// A scripted `ModelsService`: the whole model-management surface with no orchestrator
+/// and no Ollama.
+///
+/// `@unchecked Sendable` with no lock, like the other workspace doubles: every call
+/// comes from `ModelsModel`, which is main-actor isolated, and the tests that push pull
+/// progress are main-actor too, so the accesses are serialized.
+final class FakeModelsService: ModelsService, @unchecked Sendable {
+    /// What the next `catalog()` answers. Later reads see whatever the test left here.
+    var catalog = ModelCatalog()
+    /// Fails the next `catalog()` call.
+    var catalogFailure: Error?
+    /// Fails the next `setActive` call.
+    var activeFailure: Error?
+    /// Progress lines the pull emits before it parks or finishes.
+    var pullScript: [ModelPullProgress] = []
+    /// Fails the pull stream instead of running the script.
+    var pullFailure: Error?
+    /// When true the pull stays open after the script, so a test can emit more lines
+    /// (or prove a second download is refused) while one is still running.
+    var parksPull = false
+    /// When true `catalog()` parks until `releaseCatalog()` is called, so a test can
+    /// land a newer read while an older one is still in flight.
+    var parksCatalog = false
+
+    private(set) var catalogCalls = 0
+    private(set) var activeRequests: [String?] = []
+    private(set) var pulled: [String] = []
+    private(set) var pullTerminated = false
+
+    private var pullContinuation: AsyncThrowingStream<ModelPullProgress, Error>.Continuation?
+    // The gate is sticky, like the Memories double's: a release that arrives before the
+    // call has parked is remembered rather than lost. A caller suspends on the way into
+    // an `async` seam, so "the task has started" does not mean "the fake has parked",
+    // and a plain continuation handoff deadlocks whenever the release wins that race.
+    private var catalogGate: CheckedContinuation<Void, Never>?
+    private var catalogReleased = false
+
+    func catalog() async throws -> ModelCatalog {
+        catalogCalls += 1
+        // Captured on the way in, so a parked read answers with the catalog as it was
+        // when it started rather than with whatever a later test line left behind.
+        let answer = catalog
+        if parksCatalog, !catalogReleased {
+            await withCheckedContinuation { catalogGate = $0 }
+        }
+        if let catalogFailure {
+            throw catalogFailure
+        }
+        return answer
+    }
+
+    /// Lets a parked (or about to park) `catalog()` call finish.
+    func releaseCatalog() {
+        catalogReleased = true
+        catalogGate?.resume()
+        catalogGate = nil
+    }
+
+    func setActive(_ model: String?) async throws -> String? {
+        activeRequests.append(model)
+        if let activeFailure {
+            throw activeFailure
+        }
+        return model
+    }
+
+    func pull(_ model: String) -> AsyncThrowingStream<ModelPullProgress, Error> {
+        pulled.append(model)
+        if let pullFailure {
+            return AsyncThrowingStream { $0.finish(throwing: pullFailure) }
+        }
+        let script = pullScript
+        let parks = parksPull
+        return AsyncThrowingStream { continuation in
+            pullContinuation = continuation
+            continuation.onTermination = { [weak self] _ in
+                self?.pullTerminated = true
+            }
+            for progress in script {
+                continuation.yield(progress)
+            }
+            if !parks {
+                continuation.finish()
+            }
+        }
+    }
+
+    /// Pushes one more progress line into a parked pull.
+    func emit(_ progress: ModelPullProgress) {
+        pullContinuation?.yield(progress)
+    }
+
+    /// Ends a parked pull cleanly, as a stream that simply stopped.
+    func finishPull() {
+        pullContinuation?.finish()
+    }
+}
+
+/// A failure a fake can be scripted with, distinct from `OrchestratorError` so a test
+/// can tell "the seam failed" from "the contract failed".
+enum FakeModelsFailure: Error, Equatable {
+    case boom
+}
+
+/// Builds an installed-model value for a test or a preview.
+func makeInstalledModel(
+    _ name: String,
+    size: Int64? = 17_200_000_000,
+    modifiedAt: String? = "2026-04-02T10:00:00Z"
+) -> InstalledModel {
+    InstalledModel(name: name, size: size, modifiedAt: modifiedAt)
+}
+
+/// Builds a resident-model value for a test or a preview.
+func makeResidentModel(
+    _ name: String,
+    sizeVRAM: Int64? = 16_000_000_000,
+    expiresAt: String? = "2099-01-01T00:00:00Z"
+) -> ResidentModel {
+    ResidentModel(name: name, sizeVRAM: sizeVRAM, expiresAt: expiresAt)
+}
+
+/// Yields the main actor until `condition` holds, or gives up after a bounded number
+/// of turns.
+///
+/// A single `Task.yield()` is not enough to observe a download task consuming one
+/// progress line: how many scheduling turns that takes is not part of the contract,
+/// and pinning it to one makes the test flaky rather than strict. The bound keeps a
+/// genuinely stuck expectation failing fast instead of hanging the gate.
+@MainActor
+func settle(until condition: () -> Bool) async {
+    for _ in 0 ..< 200 {
+        if condition() {
+            return
+        }
+        await Task.yield()
+    }
+}
