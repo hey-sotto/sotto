@@ -441,6 +441,23 @@ the **phone edge** and in **packaging**:
   (relay fallback) still needs a self-hosted `iroh-relay` the harness cannot start, so it
   runs only when handed `--relay-url` and is skipped otherwise; standing one up, plus the
   two-host run that makes step 7 required, rides with the cellular field test (#14, #93).
+- Data at rest (epic #309): the orchestrator half of the client-side-encrypted store landed
+  (#311). `crypto.py` holds a 32-byte AES-256-GCM session key in RAM only (never written to
+  disk, dropped on `lock()`) and seals values into a versioned `sotto:enc:v1:` envelope with a
+  fresh random nonce per call; `encrypted_types.py` adds `EncryptedText`/`EncryptedJSON`
+  SQLAlchemy column types applied to the sensitive columns (`messages.content`,
+  `tool_invocations.arguments`, `projects.instructions`, `permission_grants.granted`, and
+  `memory.content`), so the store holds only ciphertext at rest when encryption is on. Off by
+  default (`SOTTO_STORE_ENCRYPTION`), backward compatible (plaintext, native JSON, identical
+  DDL so Alembic autogenerate stays diff-free), and the encrypted types decrypt only
+  envelope-marked values so a legacy plaintext row still reads. Whole-file (SQLCipher) was
+  rejected: it needs a native SQLite build SOTTO does not ship and does not cover Postgres.
+  Recall is forced off under encryption (`crypto.assert_recall_safe` fails startup loud) because
+  the `memory_vec` embeddings are plaintext-derived and would leak meaning. Still open on #311
+  and its siblings: the canonical key delivery from the paired phone over the transport
+  (`crypto.unlock` is the receiver; `SOTTO_STORE_KEY` is only the local/dev bring-up path), the
+  panic/lock control and sync-epoch bump (#312), the mac-app Lock/Panic surface (#313), spec
+  reconciliation (#314), and the `sync_records.fields` mirror is still plaintext at rest.
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).
