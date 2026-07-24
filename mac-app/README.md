@@ -230,6 +230,46 @@ in. Copy the `.dmg` to another Mac (or a fresh user account), open it, drag the 
 Applications, and launch it. It should open with no Gatekeeper warning. To confirm the
 staple offline, pull the network first: a stapled build launches without contacting Apple.
 
+#### Automated releases (CI)
+
+Once the manual build works, you never have to export those variables or run the script by
+hand again. `.github/workflows/release.yml` runs the same `package.sh` on a version tag (the
+one `version-bump.yml` pushes when a `version:*` PR merges to `main`), builds the signed,
+notarized `.dmg`, and attaches it to a GitHub Release. `workflow_dispatch` rebuilds an
+existing tag on demand.
+
+The signing key never enters GitHub. The job runs only on the self-hosted macOS runner that
+carries the signing material, selected by a `sotto-release` runner label, and reads that
+material from the runner itself: the Developer ID identity from the login keychain and the
+notary key from a file on disk. The four `SOTTO_*` values are not secret once the `.p8` stays
+local, so they live in `~/.config/sotto/release.env` on that runner, never in repository
+secrets:
+
+```bash
+# On the release runner, once:
+mkdir -p ~/.config/sotto
+cat > ~/.config/sotto/release.env <<'EOF'
+SOTTO_CODESIGN_IDENTITY=Developer ID Application: Your Name (TEAMID)
+SOTTO_NOTARY_KEY=/Users/you/Library/Application Support/SOTTO/AuthKey_<KEYID>.p8
+SOTTO_NOTARY_KEY_ID=<KEYID>
+SOTTO_NOTARY_ISSUER=<ISSUER-UUID>
+EOF
+chmod 600 ~/.config/sotto/release.env
+```
+
+Two runner requirements, both satisfied when the runner is a LaunchAgent in your logged-in
+session (not a headless LaunchDaemon):
+
+- The login keychain must be unlocked so `codesign` can use the Developer ID private key
+  non-interactively. If a release job hangs or fails at the signing step, authorize the key
+  for the tool once: `security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k
+  <login-password> ~/Library/Keychains/login.keychain-db`.
+- Xcode (for `codesign`, `notarytool`, `stapler`), Swift, and cargo must be installed on the
+  runner. The macOS CI runner already has them.
+
+To move releases to a different Mac later, put the cert and `.p8` on it, create its
+`release.env`, and move the `sotto-release` label to that runner.
+
 ## Why a native supervisor, not just Docker
 
 Docker on macOS cannot access the Apple GPU (a Hypervisor.framework limitation), so
