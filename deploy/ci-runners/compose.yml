@@ -26,7 +26,11 @@
 
 services:
   linux-runner:
-    image: myoung34/github-runner:latest
+    # Pinned to a noble (24.04) base, not :latest. :latest resolves to an Ubuntu
+    # 20.04 (focal) image, where actions/setup-python cannot provision Python 3.13
+    # on arm64 (docs.yml needs it), so a focal runner fails any setup-python job it
+    # is routed to. 24.04 has 3.13 in the setup-python manifest for arm64 and x86_64.
+    image: myoung34/github-runner:ubuntu-noble
     container_name: ${RUNNER_NAME:-sotto-ci-laptop}
     # See the header: the Postgres service-container tests depend on this.
     network_mode: host
