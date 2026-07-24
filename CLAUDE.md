@@ -480,9 +480,15 @@ the **phone edge** and in **packaging**:
   sweepers skip while locked so a vanished store file never triggers a dirty crash or a
   fresh-empty-DB recreate. The orchestrator does NOT shell out to `diskutil` (machine-hardening
   is out of scope for the epic, tracked in the homelab project); an external panic script unmounts
-  the volume after calling the lock. Still open on #311 and its siblings: the canonical key
-  delivery from the paired phone over the transport (`crypto.unlock` is the receiver;
-  `SOTTO_STORE_KEY` is only the local/dev bring-up path), the mac-app Lock/Panic surface (#313),
+  the volume after calling the lock. The mac-app Lock/Panic surface landed too (#313): a
+  `LockController` (in `Supervisor`) drives `POST /v1/lock` / `/v1/unlock` and reads
+  `/health/ready` through an `HTTPLockControl` (loopback, the configured orchestrator port);
+  the menu-bar panel gains a coral "Lock now" action, a locked banner with a re-unlock key
+  field, and a visible locked/unlocked indicator, plus a system-wide panic chord
+  (Control-Option-Command-L via a Carbon `GlobalHotKey`) that fires the lock even when Sotto
+  is not frontmost. Still open on #311 and its siblings: the canonical key delivery from the
+  paired phone over the transport (`crypto.unlock` is the receiver; `SOTTO_STORE_KEY` is only
+  the local/dev bring-up path; the mac-app re-unlock field takes the key by hand for now),
   spec reconciliation (#314), and the `sync_records.fields` mirror is still plaintext at rest.
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
