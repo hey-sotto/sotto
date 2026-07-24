@@ -18,7 +18,7 @@ container defined in [`compose.yml`](compose.yml).
 ```bash
 cp deploy/ci-runners/runner.env.example deploy/ci-runners/runner.env
 # edit runner.env: set ACCESS_TOKEN to a repo-scoped PAT
-docker compose --env-file deploy/ci-runners/runner.env -f deploy/ci-runners/compose.yml up -d
+docker compose --env-file deploy/ci-runners/runner.env -f deploy/ci-runners/compose.yml up -d --build
 docker compose -f deploy/ci-runners/compose.yml down   # to stop
 docker logs -f sotto-ci-laptop                          # to watch
 ```
