@@ -103,6 +103,28 @@ class ApplyResult:
 class SyncStore(ABC):
     """The canonical change log the phone replicates from (sync.md section 12)."""
 
+    def close(self) -> None:  # noqa: B027 - an intentional optional no-op hook, not abstract
+        """Release the store's backing resources (issue #312).
+
+        A no-op by default (the in-memory store holds nothing to release); the
+        SQL-backed store overrides this to dispose its engine so a panic lock can
+        release the database file for the encrypted volume to unmount.
+        """
+
+    @abstractmethod
+    def bump_epoch(self) -> str:
+        """Regenerate the store epoch, forcing every phone to full-resync.
+
+        The epoch is minted once when the store is created (sync.md section 8) and
+        regenerated on any event that can rewind ``seq``: a reset, a restore from
+        backup, or a panic lock/restore (issue #312). On the next ``hello`` the
+        phone sees an epoch it never synced against and sets ``full_resync = true``,
+        the safety net against replaying stale ``seq`` values for different content.
+
+        Returns:
+            The new epoch (a fresh UUIDv7).
+        """
+
     @abstractmethod
     def apply_change(self, change: Change) -> ApplyResult:
         """Apply one change under the LWW rule, assigning the next ``seq`` on a win.
@@ -231,6 +253,11 @@ class InMemorySyncStore(SyncStore):
         """Return the store epoch. See SyncStore.epoch."""
         return self._epoch
 
+    def bump_epoch(self) -> str:
+        """Regenerate the store epoch. See SyncStore.bump_epoch."""
+        self._epoch = new_uuid7()
+        return self._epoch
+
     def gc_watermark(self) -> int:
         """Return the collected-tombstone watermark. See SyncStore.gc_watermark."""
         return self._gc_watermark
@@ -357,6 +384,17 @@ class SqlSyncStore(SyncStore):
         """Return the store epoch. See SyncStore.epoch."""
         with self._session_factory() as session:
             return self._meta(session).epoch
+
+    def bump_epoch(self) -> str:
+        """Regenerate the store epoch. See SyncStore.bump_epoch."""
+        new_epoch = new_uuid7()
+        with self._session_factory.begin() as session:
+            self._meta(session, for_update=True).epoch = new_epoch
+        return new_epoch
+
+    def close(self) -> None:
+        """Dispose the engine, releasing the database connections (issue #312)."""
+        self._engine.dispose()
 
     def gc_watermark(self) -> int:
         """Return the collected-tombstone watermark. See SyncStore.gc_watermark."""

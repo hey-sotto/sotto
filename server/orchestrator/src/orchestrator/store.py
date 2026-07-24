@@ -273,6 +273,15 @@ def decode_cursor(cursor: str) -> tuple[float, str]:
 class ChatStore(ABC):
     """Abstract interface for chat and project persistence."""
 
+    def close(self) -> None:  # noqa: B027 - an intentional optional no-op hook, not abstract
+        """Release the store's backing resources (issue #312).
+
+        A no-op by default so an in-memory store needs no teardown. A SQL-backed
+        store overrides this to dispose its engine and release the open database
+        connections, which is what lets a panic lock close the store and unmount
+        the encrypted volume it lives on without a dirty crash.
+        """
+
     # --- Projects ----------------------------------------------------------
 
     @abstractmethod

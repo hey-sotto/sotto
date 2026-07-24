@@ -370,6 +370,14 @@ class MemoryStore(ABC):
     index the store fills.
     """
 
+    def close(self) -> None:  # noqa: B027 - an intentional optional no-op hook, not abstract
+        """Release the store's backing resources (issue #312).
+
+        A no-op by default (the in-memory double holds nothing to release); the
+        SQL-backed store overrides this to dispose its engine so a panic lock can
+        release the database file for the encrypted volume to unmount.
+        """
+
     @abstractmethod
     def add_memory(self, memory: Memory) -> Memory:
         """Validate scope/project coupling and content, then persist the row.

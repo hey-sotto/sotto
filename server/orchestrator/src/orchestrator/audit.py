@@ -146,6 +146,14 @@ class AuditExport:
 class AuditLog(ABC):
     """Abstract interface for the append-only tool and permission audit trail."""
 
+    def close(self) -> None:  # noqa: B027 - an intentional optional no-op hook, not abstract
+        """Release the log's backing resources (issue #312).
+
+        A no-op by default; the SQL-backed log overrides this to dispose its
+        engine so a panic lock can release the database file for the encrypted
+        volume to unmount. A wrapping log delegates to the log it wraps.
+        """
+
     @abstractmethod
     def record_invocation(self, record: ToolInvocation) -> ToolInvocation:
         """Append a tool-invocation record.
@@ -335,6 +343,10 @@ class MetadataScrubbingAuditLog(AuditLog):
         """Wrap ``base``, scrubbing argument values unless ``debug`` is set."""
         self._base = base
         self._debug = debug
+
+    def close(self) -> None:
+        """Delegate the resource release to the wrapped log (issue #312)."""
+        self._base.close()
 
     def record_invocation(self, record: ToolInvocation) -> ToolInvocation:
         """Scrub argument values unless debug is on, then delegate the append."""
