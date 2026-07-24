@@ -249,13 +249,19 @@ Acquisition is a human task. As with the Gemma 4 tiers and Parakeet, the exact p
 
 Re-embedding: when `embedding_model` of a stored row differs from the currently configured model id, that row's vector is stale. A background backfill re-embeds stale rows; retrieval still works in the meantime because the threshold tolerates mixed-quality vectors, but a model change SHOULD trigger a full re-embed sweep before relying on cross-model results.
 
+### 4.1 Embeddings are plaintext-derived: recall is off under at-rest encryption
+
+The `embedding` vector is a function of the memory's plaintext `content`. Semantically similar text produces nearby vectors (that is the whole point), so the vector index **leaks the meaning** of the memories even when the source rows are stored as ciphertext. When the orchestrator runs the client-side-encrypted store (`docs/specs/config-and-secrets.md` section 8.2, threat-model.md section 4), the `content` column is sealed at rest but the `memory_vec` index alongside it is not, so leaving recall on would undo the at-rest protection through the index.
+
+Therefore memory recall stays **off** while at-rest encryption is on. This is a hard constraint, not a preference: running with `SOTTO_STORE_ENCRYPTION` on and `memory.enabled` (`SOTTO_MEMORY_ENABLED`) on is a **fail-loud startup error**, not a silent downgrade. It costs nothing in the default posture, because memory is off by default (section 5) and encryption is off by default, so the safe combination is also the zero-config one. Lifting this constraint requires encrypting the vector index itself (or a searchable-encryption scheme over it), which is future work; until then the two features are mutually exclusive.
+
 ## 5. Tunable config
 
 One config block, read at startup, overridable per project where noted. Defaults are the contract baseline; both impls MUST honor the same keys and defaults.
 
 | Key | Default | Per-project override | Meaning |
 | --- | --- | --- | --- |
-| `memory.enabled` | `false` | yes | Master switch. Phase 6 ships off by default; a chat opts in. |
+| `memory.enabled` | `false` | yes | Master switch. Phase 6 ships off by default; a chat opts in. Mutually exclusive with at-rest store encryption: on with `SOTTO_STORE_ENCRYPTION` is a fail-loud startup error (section 4.1). |
 | `memory.top_k` | `6` | yes | Max memories retrieved per turn before the token budget cut. |
 | `memory.min_similarity` | `0.60` | yes | Normalized cosine similarity floor in `[0,1]`. Candidates below this are dropped even if within top-k. |
 | `memory.token_budget` | `512` | yes | Max tokens of injected memory text per turn. Rows are added in similarity order until the budget is hit; a row that would overflow is skipped, not truncated. |

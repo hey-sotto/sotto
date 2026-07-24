@@ -95,6 +95,8 @@ For a given `id`, the winning change is chosen by comparing the incoming change 
 
 LWW is **whole record**, not per field. The winning change replaces the losing record's fields entirely. There is no field-level merge. This keeps the rule trivial to implement identically on three platforms.
 
+Because the rule keys on `updated_at` and `updated_by`, never on field *content*, sync is **opaque to whether the sensitive fields are stored as plaintext or ciphertext**. When the Mac runs the client-side-encrypted store (`docs/specs/config-and-secrets.md` section 8.2), the encrypt/decrypt happens at the store's column boundary, below sync: a `push`/`batch` value is compared and ordered by its timestamps exactly the same, and no sync path reads inside a field. So the encrypted store needs no sync change, and this is the contract that makes that true. The phone mirror keeps its own plaintext copy; the ciphertext is a Mac-at-rest property, not a wire property.
+
 A change that loses (its `updated_at`/`updated_by` is not greater than what is stored) is **dropped**: it is not applied and it does **not** get a new `seq`. The receiver tells the sender it was stale and includes the winning record so the sender can reconcile (Section 5.4).
 
 ## 5. Message types
@@ -339,6 +341,8 @@ A child can arrive before its parent (out-of-order push, or a parent that lost L
 The Mac stores an `epoch`, a UUIDv7 generated when the canonical store is first created and regenerated whenever the store is reset or restored from a backup (any event that can rewind `seq`). The phone records the epoch it synced against.
 
 On `hello`, if the phone's `epoch` differs from the Mac's current epoch, the Mac sets `full_resync = true`. This is the safety net against a Mac DB restore silently reusing `seq` values the phone has already seen for different content. After a full resync the phone stores the new epoch.
+
+A **panic lock also bumps the epoch**. When the orchestrator locks (drops its in-RAM store key, `docs/specs/config-and-secrets.md` section 8.2, threat-model.md section 4), it regenerates the epoch while the store is still reachable, before closing the engines. A lock, and any restore or unlock that follows it, is exactly the class of event that can leave the phone's mirror ahead of or divergent from a store the Mac can no longer vouch for `seq`-for-`seq`, so treating it like a restore is the safe rule: the phone sees an epoch it never synced against on its next `hello` and does a `full_resync`. This is a coarse but correct response; the phone's mirror stays plaintext (it holds its own copy), so a full resync simply re-pulls from the now-unlocked Mac.
 
 ## 9. Deletion propagation (tombstones)
 

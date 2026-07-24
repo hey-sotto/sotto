@@ -141,6 +141,8 @@ Every variable, its owner, its consumers, and its contract. "Owner" is the proce
 | --- | --- | --- | --- |
 | `DATABASE_URL` | orchestrator | orchestrator, Alembic | SQLAlchemy-style URL selecting the `ChatStore` backend. SQLite default uses the async driver form `sqlite+aiosqlite:///<path>`; Postgres uses `postgresql+asyncpg://user:pass@host:port/db`. The scheme alone decides which `ChatStore` implementation and which migration path is active. See Section 8. Unprefixed by design; do not rename. |
 | `SOTTO_STORE_REQUIRE_EXISTING` | orchestrator | orchestrator | Fail-closed startup switch. Off by default so a zero-config first run creates the store. When truthy (`1`/`true`/`yes`/`on`), the orchestrator refuses to start if the configured SQLite store's location (its parent directory) is absent, rather than silently creating a fresh empty store on the boot disk. Set it when the store lives on a separate volume that must be mounted (for example a dedicated encrypted APFS volume). See Section 8.1. |
+| `SOTTO_STORE_ENCRYPTION` | orchestrator | orchestrator | At-rest store encryption switch. Off by default (a plaintext store, zero-config). When truthy (`1`/`true`/`yes`/`on`), the sensitive store columns (message content, tool-call arguments, project instructions, permission grants, memory content) are sealed with AES-256-GCM before they touch disk. Encryption on with no key held is a valid, fail-closed **locked** state: the orchestrator serves nothing until the session key arrives. It is a startup error to run with encryption on and memory recall enabled (`SOTTO_MEMORY_ENABLED`), because the vector index is plaintext-derived. See Section 8.2. |
+| `SOTTO_STORE_KEY` | orchestrator | orchestrator | Optional base64 of the 32 raw bytes of the AES-256 session key, the **local/dev bring-up path** so a developer can unlock the encrypted store without the phone in the loop. SECRET (Section 5): `.env` only, never committed, never logged. The canonical key source is the paired phone supplying it per session over the transport (`POST /v1/unlock`); leave this empty in any real deployment so the key never rests on the Mac's disk. See Section 8.2. |
 
 ### 4.3 Model tags per tier
 
@@ -217,6 +219,8 @@ What is secret in Sotto:
 - The mac-app distribution-signing material, used only when building a signed, notarized `.dmg` (`mac-app/scripts/package.sh`, runbook in `mac-app/README.md`). None of it is Sotto runtime config; it is the maintainer's Apple credentials, secret by the same rule and never committed:
   - The Developer ID Application certificate and its private key. These live in the login keychain of the Mac that runs the build; `SOTTO_CODESIGN_IDENTITY` names which identity to use, and the name itself is not secret, but the private key it resolves to is.
   - The App Store Connect API key for notarization: the `.p8` key file (`SOTTO_NOTARY_KEY` points at its path), plus the Key ID (`SOTTO_NOTARY_KEY_ID`) and Issuer ID (`SOTTO_NOTARY_ISSUER`). Apple issues the `.p8` once and never re-downloads it, so it is kept outside the repo (for example under `~/Library/Application Support/SOTTO/` or a password manager). The Key ID and Issuer ID are low-sensitivity identifiers but travel with the key, so treat the set as one secret. All three are set together or not at all: with none set, `package.sh` signs without notarizing; a real Developer ID build that is not notarized is blocked by Gatekeeper off the build Mac.
+
+A third category, between the two, is **sensitive data that is not a committed secret**: the canonical store file (`DATABASE_URL`) and the `SOTTO_STORE_KEY` bring-up override. The store file holds the user's chats, projects, memory, tool-audit trail, and permission grants; when `SOTTO_STORE_ENCRYPTION` is off (the default) those are plaintext, and even when it is on the file is not something to hand around. It carries no key material, so it is not a Section 5 committed secret (it is git-ignored data, not `.env`), but it must be protected by owner-only file permissions and, where the operator chooses, a mounted encrypted volume (Section 8.1) and SOTTO's own at-rest encryption (Section 8.2). `SOTTO_STORE_KEY`, when set, is the AES session key in the clear and is a full secret by the rule above: `.env` only, never committed, never logged.
 
 What is NOT secret and is therefore safe to commit or display:
 
@@ -344,6 +348,20 @@ Relocating SOTTO's data onto an operator-controlled (for example encrypted) volu
 
 Creating, mounting, and locking the volume itself is operator machine-hardening, out of scope for SOTTO (epic #309).
 
+### 8.2 At-rest store encryption and the panic lock
+
+Relocating the store onto an encrypted volume (Section 8.1) hardens the whole machine but is the operator's job, not SOTTO's. Independently of it, SOTTO client-side-encrypts its own store so the Mac holds only ciphertext for the sensitive columns, and the decryption key never rests on the Mac's disk. This defends the store's confidentiality even against root on a powered-off or locked box (threat-model.md section 4), which volume encryption alone does not once the volume is mounted.
+
+Three knobs and one control plane govern it:
+
+- `SOTTO_STORE_ENCRYPTION` (Section 4.2) turns field-level encryption on. When on, the sensitive columns are sealed with AES-256-GCM: each value carries a fresh 96-bit nonce and an authentication tag, stored as `sotto:enc:v1:` followed by the base64 of the nonce, ciphertext, and tag concatenated. GCM authenticates, so a wrong key or a tampered envelope fails loud rather than returning garbage. Off is the default and leaves an existing plaintext store untouched (identical DDL, no migration).
+- The **key source**. The canonical source is the paired phone, which supplies the 32-byte session key per session over the authenticated transport; the orchestrator holds it in RAM only, never writes it to disk, and never logs it. `SOTTO_STORE_KEY` (Section 4.2) is the optional local/dev override for bringing the store up without the phone, and is a secret by the Section 5 rule. Encryption on with no key held is the valid, fail-closed **locked** state.
+- The **panic trigger** is a control plane, not an env var: `POST /v1/lock` marks the orchestrator locked, then (in this order) bumps the sync epoch while the store is still reachable (sync.md section 8), drops the in-RAM key, and closes the store engines, all without a restart; `POST /v1/unlock` supplies the session key again. While locked, only the lock control plane and the health probes (`/health`, `/health/ready`, which report the locked state) stay reachable; every other request is refused `503 orchestrator_locked`. The control plane is owned by the local supervisor (the mac-app, or an OS-level panic script that can call the same route). An OS-level panic script and a dead-man cable are operator machine-hardening (epic #309), out of scope here; they trigger this lock rather than replace it.
+
+Recall stays off under encryption: the `memory_vec` embeddings are derived from plaintext and leak meaning even though the source rows are ciphertext, so running with `SOTTO_STORE_ENCRYPTION` on and `SOTTO_MEMORY_ENABLED` on is a startup error until the vector index itself is encrypted (memory.md section 4, threat-model.md section 4). Memory is off by default, so the safe posture is also the zero-config one.
+
+The store **file itself is now sensitive**, not merely local. When encryption is on it holds ciphertext the phone-held key opens, which is the strongest posture. When encryption is off (the default) the same file holds plaintext chats, projects, memory, the tool-audit trail, and permission grants, so treat the store path as sensitive data to be protected by file permissions and, where the operator wants it, a mounted encrypted volume (Section 8.1). It is still not a committed secret in the Section 5 sense (no key material lives in it), but it is not safe to hand around either.
+
 ## 9. App-side mapping (on-device preferences, not `.env`)
 
 The Kotlin app is configured at first-run setup and on its settings screen. For the two sides to interoperate, these app settings correspond to server variables:
@@ -387,7 +405,8 @@ Notes on the finalized state:
 
 A native macOS run with no `.env` present must boot in this posture:
 
-- Datastore: SQLite at `./data/sotto.db`.
+- Datastore: SQLite at `./data/sotto.db`, plaintext (`SOTTO_STORE_ENCRYPTION` off), create-if-missing (`SOTTO_STORE_REQUIRE_EXISTING` off).
+- Memory recall: off (`SOTTO_MEMORY_ENABLED` off), which is also the only posture compatible with at-rest encryption (Section 8.2).
 - Orchestrator bind: `127.0.0.1:8000`, no public surface.
 - Speech: TTS at `http://127.0.0.1:8880`, STT at the native Parakeet endpoint.
 - Sidecar: Unix socket at the runtime path, ephemeral QUIC port, default n0 relays, identity key created `0600` on first run.
