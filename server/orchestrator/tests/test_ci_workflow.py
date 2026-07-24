@@ -128,3 +128,37 @@ def test_mac_app_job_runs_the_swift_gate(workflow: dict[str, Any]) -> None:
     assert "swift test" in script
     # The issue asks for a build, not just the gate.
     assert "swift build" in script
+
+
+# --- Relay: wait on the container's own health, not a host-port probe. ---------
+
+
+def test_relay_job_waits_for_container_health(workflow: dict[str, Any]) -> None:
+    """The relay gate waits for the container to report healthy, not a host probe.
+
+    Probing ``curl localhost:3340/healthz`` from the runner was fragile under the
+    self-hosted runner's host-networking plus Docker-out-of-Docker topology
+    (issue #274). The relay now self-reports health via a compose healthcheck
+    (loopback probe inside the container), and CI blocks on that health status
+    with ``docker compose up --wait``, which is immune to the runner's IPv6/DNAT
+    quirks. The old host-port ``curl`` probe must be gone.
+    """
+    relay = _jobs(workflow)["relay"]
+    assert "ubuntu" in _runs_on(relay)
+    script = _run_script(relay)
+    assert "docker compose" in script
+    assert "--wait" in script, "CI must block on the container health, not poll a host port"
+    assert "relay" in script
+    # The flaky host-port probe must not come back.
+    assert "curl" not in script
+
+
+def test_ci_gate_requires_the_relay_job(workflow: dict[str, Any]) -> None:
+    """The aggregate ``CI gate`` again depends on the relay job (issue #274).
+
+    The relay was temporarily dropped from ``gate.needs`` in #272 while its
+    ``/healthz`` probe was broken. With the probe fixed, the gate must require it
+    once more so a relay regression blocks the merge instead of silently rotting.
+    """
+    gate = _jobs(workflow)["gate"]
+    assert "relay" in gate["needs"], "the CI gate must require the relay job"

@@ -215,9 +215,9 @@ jobs:
     if: ${{ needs.changes.outputs.relay == 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
     # Brings up only the self-hostable relay from the Linux/NVIDIA compose stack
-    # and asserts its HTTP probe answers 200 (issue #15). The relay runs in --dev
-    # mode (plain HTTP on 3340) so this needs no TLS and no GPU. POSTGRES_PASSWORD
-    # is set only to satisfy the compose file's interpolation for the other,
+    # and asserts it becomes healthy (issue #15). The relay runs in --dev mode
+    # (plain HTTP on 3340) so this needs no TLS and no GPU. POSTGRES_PASSWORD is
+    # set only to satisfy the compose file's interpolation for the other,
     # unstarted services; the relay itself does not use it.
     env:
       POSTGRES_PASSWORD: ci-not-used
@@ -225,22 +225,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Start the relay
-        run: docker compose -f "$COMPOSE_FILE" up -d relay
-
-      - name: Probe the relay health endpoint
+      # The relay self-reports health via a compose healthcheck that probes
+      # /healthz over container loopback (see the relay service in the compose
+      # file). `up --wait` blocks until the container is healthy and exits nonzero
+      # if it never is, so this gate no longer depends on the runner reaching a
+      # published host port. That host-port probe (`curl localhost:3340`) was
+      # fragile under the self-hosted runner's host-networking plus
+      # Docker-out-of-Docker topology and made this gate fail even while the relay
+      # was healthy (issue #274). `--wait-timeout` is a backstop so a container
+      # that never settles cannot pin the self-hosted runner until the job's
+      # global timeout. Dump logs on failure for diagnosis.
+      - name: Start the relay and wait for it to become healthy
         run: |
-          for i in $(seq 1 30); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:3340/healthz || true)
-            if [ "$code" = "200" ]; then
-              echo "relay healthy after ${i} attempt(s)"
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "relay did not return HTTP 200 within the timeout"
-          docker compose -f "$COMPOSE_FILE" logs relay
-          exit 1
+          docker compose -f "$COMPOSE_FILE" up -d --wait --wait-timeout 120 relay || {
+            echo "relay did not become healthy within the healthcheck window"
+            docker compose -f "$COMPOSE_FILE" logs relay
+            exit 1
+          }
+          echo "relay reported healthy"
 
       - name: Tear down
         if: always()
@@ -365,11 +367,12 @@ jobs:
   # one required check "CI gate" enforces exactly the gates a given change ran.
   gate:
     name: CI gate
-    # `relay` is intentionally omitted: the iroh-relay container gate is a
-    # pre-existing failure (its --dev health endpoint never answers), tracked in
-    # #274. It still runs and reports on sidecar/deploy/ci.yml PRs, just does not
-    # block the aggregate. Re-add it here once #274 is fixed.
-    needs: [changes, orchestrator, sidecar, integration, app, mac-app, docs]
+    # `relay` is included: the iroh-relay container gate now waits on the
+    # container's own healthcheck (loopback probe) rather than a fragile host-port
+    # probe, so it is reliable again and required (issue #274). Like the other
+    # component gates it is path-filtered, so a change that does not touch
+    # sidecar/deploy/ci.yml skips it, which counts as a pass here.
+    needs: [changes, orchestrator, sidecar, integration, relay, app, mac-app, docs]
     if: always()
     runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
     steps:
