@@ -22,6 +22,21 @@ fun reduceChatsLoaded(
 ): ConversationUiState = state.copy(chats = chats)
 
 /**
+ * Records a newly created chat into the recents (most recent first) without touching the
+ * selection or the visible transcript. Used when the create round-trip resolves after the
+ * user has already navigated to a different chat, so the fresh chat still appears in the
+ * drawer but does not steal focus.
+ *
+ * @param state the current state.
+ * @param chat the chat the Mac just created.
+ * @return the next state.
+ */
+fun reduceChatRecorded(
+    state: ConversationUiState,
+    chat: Chat,
+): ConversationUiState = state.copy(chats = listOf(chat) + state.chats.filterNot { it.id == chat.id })
+
+/**
  * Records a newly created chat: it becomes the first (most recent) recent and the open
  * chat, with an empty transcript ready for the first turn.
  *
@@ -33,8 +48,7 @@ fun reduceChatCreated(
     state: ConversationUiState,
     chat: Chat,
 ): ConversationUiState =
-    state.copy(
-        chats = listOf(chat) + state.chats.filterNot { it.id == chat.id },
+    reduceChatRecorded(state, chat).copy(
         selectedChatId = chat.id,
         messages = emptyList(),
     )
