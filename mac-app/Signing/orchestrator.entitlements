@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: AGPL-3.0-or-later
+  Copyright (C) 2026 SOTTO contributors
+
+  Hardened-runtime entitlements for the bundled orchestrator helper only.
+
+  The orchestrator is a self-contained Python build (PyInstaller, staged when
+  SOTTO_ORCHESTRATOR_BIN is set). An embedded CPython allocates writable-then-
+  executable memory and loads its own extension modules, which the hardened
+  runtime forbids by default, so a Developer-ID-signed, notarized build of it
+  needs these three exceptions or it crashes on launch under Gatekeeper.
+
+  These apply to the helper executable, NOT to the Sotto app or the Rust sidecar:
+  the Swift app spawns the helper as a separate process and needs no exception,
+  and a native Rust binary has none of these requirements. Keeping the grant on
+  the one binary that needs it is the point of a per-executable entitlements file.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+</dict>
+</plist>

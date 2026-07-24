@@ -214,6 +214,9 @@ What is secret in Sotto:
 - The iroh identity secret key, the Ed25519 private key at `SOTTO_IROH_SECRET_KEY_FILE`. This is the only true cryptographic secret on the server. It is the device's identity; anyone holding it can impersonate the peer.
 - The Postgres password embedded in `DATABASE_URL` when the container variant is used.
 - `SOTTO_OLLAMA_API_KEY` only when a user opts into it (it is empty by default). It is an optional outbound credential, handled like any secret: `.env` only, never committed, never logged.
+- The mac-app distribution-signing material, used only when building a signed, notarized `.dmg` (`mac-app/scripts/package.sh`, runbook in `mac-app/README.md`). None of it is Sotto runtime config; it is the maintainer's Apple credentials, secret by the same rule and never committed:
+  - The Developer ID Application certificate and its private key. These live in the login keychain of the Mac that runs the build; `SOTTO_CODESIGN_IDENTITY` names which identity to use, and the name itself is not secret, but the private key it resolves to is.
+  - The App Store Connect API key for notarization: the `.p8` key file (`SOTTO_NOTARY_KEY` points at its path), plus the Key ID (`SOTTO_NOTARY_KEY_ID`) and Issuer ID (`SOTTO_NOTARY_ISSUER`). Apple issues the `.p8` once and never re-downloads it, so it is kept outside the repo (for example under `~/Library/Application Support/SOTTO/` or a password manager). The Key ID and Issuer ID are low-sensitivity identifiers but travel with the key, so treat the set as one secret. All three are set together or not at all: with none set, `package.sh` signs without notarizing; a real Developer ID build that is not notarized is blocked by Gatekeeper off the build Mac.
 
 What is NOT secret and is therefore safe to commit or display:
 
