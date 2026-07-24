@@ -70,6 +70,16 @@ cp "$release_bin" "$contents_dir/MacOS/$executable"
 "$packager" info-plist --version "$version" >"$contents_dir/Info.plist"
 plutil -lint "$contents_dir/Info.plist" >/dev/null
 
+# The app icon (Dock + Finder). CFBundleIconFile in the rendered plist names AppIcon, so
+# the .icns must land at Contents/Resources/AppIcon.icns. It is a committed build asset
+# regenerated from brand/sotto-icon.svg by brand/build-icons.sh.
+icon_src="Resources/AppIcon.icns"
+if [[ -f "$icon_src" ]]; then
+    cp "$icon_src" "$contents_dir/Resources/AppIcon.icns"
+else
+    echo "package.sh: WARNING: $icon_src missing; bundle will use the generic icon" >&2
+fi
+
 if [[ "$identity" == "-" ]]; then
     echo "==> Ad-hoc signing (set SOTTO_CODESIGN_IDENTITY to sign for distribution)"
     codesign --force --sign - "$app_dir"
