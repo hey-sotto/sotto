@@ -169,6 +169,34 @@ actor ParkingHealthProbe: HealthProbe {
     }
 }
 
+/// A fake orchestrator lock control plane: records the calls and lets a test choose the
+/// outcome, so `LockController` runs with no network.
+final class FakeLockControl: LockControl, @unchecked Sendable {
+    private(set) var lockCalls = 0
+    private(set) var unlockedKeys: [String?] = []
+    var lockError: Error?
+    var unlockError: Error?
+    var readiness: LockState = .unknown
+
+    func lock() async throws {
+        lockCalls += 1
+        if let lockError {
+            throw lockError
+        }
+    }
+
+    func unlock(key: String?) async throws {
+        unlockedKeys.append(key)
+        if let unlockError {
+            throw unlockError
+        }
+    }
+
+    func readiness() async -> LockState {
+        readiness
+    }
+}
+
 final class SequencedHealthProbe: HealthProbe, @unchecked Sendable {
     private let results: [Bool]
     private var index = 0

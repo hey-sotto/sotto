@@ -51,6 +51,7 @@ struct SottoMenuBarApp: App {
         ),
         store: UserDefaultsOnboardingStore()
     )
+    @StateObject private var lock: LockController
 
     /// The one log store the whole app shares.
     ///
@@ -84,6 +85,12 @@ struct SottoMenuBarApp: App {
 
     init() {
         SottoFont.registerBundledFonts()
+        // One lock controller, shared with the AppDelegate so the launch-time panic hotkey
+        // and the menu-bar panel drive the same instance (and the panel reflects a hotkey
+        // lock). Built here rather than as a property default so the delegate can capture it.
+        let controller = LockController(control: HTTPLockControl(baseURL: Self.endpoint.baseURL))
+        _lock = StateObject(wrappedValue: controller)
+        AppDelegate.lockController = controller
     }
 
     var body: some Scene {
@@ -104,7 +111,7 @@ struct SottoMenuBarApp: App {
         .defaultSize(width: 1000, height: 680)
 
         MenuBarExtra {
-            PanelContent(model: model, pairing: pairing)
+            PanelContent(model: model, pairing: pairing, lock: lock)
         } label: {
             // The update loop hangs off the menu-bar item rather than the window: the
             // workspace can be closed for days while Sotto keeps supervising services,
@@ -193,21 +200,6 @@ struct SottoMenuBarApp: App {
     /// The app's marketing version for the `hello` handshake, from the bundle.
     private static var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0-dev"
-    }
-}
-
-/// Makes the app a regular Dock app and keeps it alive when the last window closes (the
-/// menu-bar item persists, and the app is still supervising services).
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    func applicationDidFinishLaunching(_: Notification) {
-        NSApp.setActivationPolicy(.regular)
-        // Closing the workspace window when "open at launch" is off is handled from the
-        // window's own content (WindowConfigurator), which acts on the real window rather
-        // than guessing it by title (the title is the section name, not a fixed string).
-    }
-
-    func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool {
-        false
     }
 }
 
@@ -342,6 +334,7 @@ private extension NSColor {
 struct PanelContent: View {
     @ObservedObject var model: SupervisorModel
     @ObservedObject var pairing: PairingModel
+    @ObservedObject var lock: LockController
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -355,6 +348,9 @@ struct PanelContent: View {
                     telemetry: model.telemetry(of: service)
                 )
             },
+            isLocked: lock.state == .locked,
+            isBusy: lock.isBusy,
+            lockError: lock.lastError,
             onOpenWorkspace: {
                 openWindow(id: workspaceWindowID)
                 NSApp.activate(ignoringOtherApps: true)
@@ -368,8 +364,13 @@ struct PanelContent: View {
                 openWindow(id: pairingWindowID)
                 pairing.begin()
             },
+            onLock: { Task { await lock.lock() } },
+            onUnlock: { key in Task { await lock.unlock(key: key) } },
             onQuit: { NSApplication.shared.terminate(nil) }
         )
+        // Re-read the lock state each time the panel opens, so a lock triggered by the
+        // global hotkey or an OS panic script shows here without waiting for an action.
+        .task { await lock.refresh() }
     }
 
     private func run(_ id: String, _ action: @escaping (ManagedService) async -> Void) {
