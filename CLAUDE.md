@@ -261,6 +261,16 @@ the **phone edge** and in **packaging**:
   is generated from reviewable source rather than committed as binary exports, and there is
   no asset catalog (a SwiftPM build has no `actool` step). The Android launcher icon still
   carries the pre-rebrand deep-teal identity and is not yet in sync with this.
+  Distribution signing and notarization are wired (#94): `package.sh` signs with the
+  hardened runtime (`SOTTO_CODESIGN_IDENTITY`) and, when the three `SOTTO_NOTARY_*` App
+  Store Connect API credentials are present, notarizes and staples both the app and the
+  `.dmg` and re-verifies with `codesign`/`spctl`. The bundled Python orchestrator gets its
+  own `mac-app/Signing/orchestrator.entitlements` (JIT / unsigned-executable-memory /
+  library-validation exceptions an embedded CPython needs); everything else is the plain
+  hardened runtime. All signing material stays out of the repo (config-and-secrets.md §5),
+  and the `mac-app/README.md` runbook covers the one-time Apple-account setup. The
+  irreducibly-human parts of #94 remain the maintainer's: enrolling, creating the
+  Developer ID cert and the notary key, and the clean-Mac Gatekeeper verify.
   The app can now update itself (#304): the `Updater` library reads a Sparkle-shaped
   appcast, picks the newest release this Mac can run, verifies the download's Ed25519
   signature against the key stamped into the bundle, and swaps the app via a detached

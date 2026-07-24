@@ -169,21 +169,66 @@ needs a real signed install to exercise (`test:manual`). The unit gate asserts t
 command sequence, the ordering (verify before copy, unmount after copy), and the helper
 script's rollback, but not the reboot-in-place on hardware.
 
-### Signing and notarization (manual, credentialed)
+### Signing and notarization (credentialed)
 
 Ad-hoc signing is enough to run the app on the machine that built it, but Gatekeeper
 blocks an ad-hoc bundle downloaded from elsewhere. Distributing to other Macs needs a
-Developer ID signature and Apple notarization, which require an Apple Developer account
-and secrets, so the automated build does not perform them. To release a signed build:
+Developer ID signature and Apple notarization. `package.sh` performs both when it has the
+credentials: it signs with the hardened runtime, submits to Apple, staples the ticket to
+the app and the `.dmg`, and re-verifies with `codesign` and `spctl`. The credentials are
+the maintainer's Apple account material and never live in the repo (config-and-secrets.md
+section 5).
+
+#### One-time Apple-account setup
+
+Do these once, then reuse the results for every release.
+
+1. **Developer ID Application certificate.** With an Apple Developer Program membership,
+   create a *Developer ID Application* certificate (developer.apple.com → Certificates, or
+   Xcode → Settings → Accounts → Manage Certificates → + → Developer ID Application) and
+   let it install into the login keychain of the Mac that runs the build. Confirm it is
+   there and note its exact name:
+
+   ```bash
+   security find-identity -v -p codesigning
+   # -> "Developer ID Application: Your Name (TEAMID)"
+   ```
+
+   The parenthesized `TEAMID` is your Team ID; record it (acceptance criterion for #94).
+
+2. **App Store Connect API key for notarization.** In App Store Connect → Users and Access
+   → Integrations → App Store Connect API, create a key with the **Developer** role and
+   download the `AuthKey_<KEYID>.p8` **once** (Apple never re-serves it). Store it outside
+   the repo, for example `~/Library/Application Support/SOTTO/AuthKey_<KEYID>.p8` with
+   `chmod 600`. Note the **Key ID** (on the key row) and the **Issuer ID** (top of the API
+   keys page).
+
+#### Building a signed, notarized release
 
 ```bash
-# 1. Sign with a Developer ID Application identity (hardened runtime).
-SOTTO_CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./scripts/package.sh
+export SOTTO_CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
+export SOTTO_NOTARY_KEY="$HOME/Library/Application Support/SOTTO/AuthKey_<KEYID>.p8"
+export SOTTO_NOTARY_KEY_ID="<KEYID>"
+export SOTTO_NOTARY_ISSUER="<ISSUER-UUID>"
 
-# 2. Notarize the .dmg with your stored credentials, then staple the ticket.
-xcrun notarytool submit dist/Sotto-<version>.dmg --keychain-profile sotto-notary --wait
-xcrun stapler staple dist/Sotto-<version>.dmg
+./scripts/package.sh
 ```
+
+The script signs (the bundled Python orchestrator gets `Signing/orchestrator.entitlements`;
+everything else the plain hardened runtime), notarizes and staples the app, builds the
+`.dmg`, then notarizes and staples that too. Notarization uploads to Apple and waits, so it
+takes a minute or two. On success the final `spctl --assess` lines report `accepted`.
+
+Set `SOTTO_CODESIGN_IDENTITY` alone (without the `SOTTO_NOTARY_*` trio) to sign without
+notarizing, useful for a local check; that build still will not pass Gatekeeper on another
+Mac. Set none of them for the default ad-hoc build.
+
+#### Verifying on a clean Mac
+
+The real test (acceptance criterion for #94) is a machine that never opted this developer
+in. Copy the `.dmg` to another Mac (or a fresh user account), open it, drag the app to
+Applications, and launch it. It should open with no Gatekeeper warning. To confirm the
+staple offline, pull the network first: a stapled build launches without contacting Apple.
 
 ## Why a native supervisor, not just Docker
 
