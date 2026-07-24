@@ -56,6 +56,10 @@ class SqlAuditLog(AuditLog):
         self._engine = make_engine(to_sync_url(db_url))
         self._session_factory = sessionmaker(bind=self._engine)
 
+    def close(self) -> None:
+        """Dispose the engine, releasing the database connections (issue #312)."""
+        self._engine.dispose()
+
     def record_invocation(self, record: ToolInvocation) -> ToolInvocation:
         """Append a tool-invocation record. See AuditLog.record_invocation."""
         if not record.id:

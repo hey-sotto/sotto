@@ -223,6 +223,12 @@ Known risks that remain even with every control in place.
   agent loop (`docs/specs/agent-loop.md`).
 - **Key handling** is the user's responsibility. There is no hosted recovery, by
   design, so losing a secret key means re-pairing.
+- **In-flight plaintext survives a panic.** The panic lock (drop the in-RAM key,
+  close the store engines, refuse new turns) stops all *new* reads and writes, but a
+  turn already in progress has already decrypted its context into RAM and cannot be
+  scrubbed. Closing an engine does not interrupt a query already running on it
+  either. The lock is the floor against future reads after seizure, not a guarantee
+  that no plaintext survives the instant of panic.
 
 ## 8. Governing specs
 

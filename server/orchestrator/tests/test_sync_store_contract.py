@@ -388,6 +388,37 @@ def test_epoch_is_a_stable_uuid_across_reopen(store: SyncStore, factory: _Factor
         assert factory.open().epoch() == epoch
 
 
+def test_bump_epoch_regenerates_a_fresh_uuid(store: SyncStore, factory: _Factory) -> None:
+    """Section 8 / issue #312: bump_epoch mints a new epoch and persists it."""
+    before = store.epoch()
+    after = store.bump_epoch()
+
+    assert after != before
+    assert len(after) == 36
+    # The store reports the new epoch, and a durable backend keeps it across reopen,
+    # so the phone forces full_resync against the regenerated epoch.
+    assert store.epoch() == after
+    if factory.durable:
+        assert factory.open().epoch() == after
+
+
+def test_bump_epoch_preserves_the_change_log(store: SyncStore) -> None:
+    """Bumping the epoch does not rewind the log: only the epoch changes."""
+    store.apply_change(_project())
+    store.apply_change(_chat())
+
+    store.bump_epoch()
+
+    assert store.head() == 2
+    assert [c.id for c in store.changes_since(0)] == [PROJECT_ID, CHAT_ID]
+
+
+def test_close_releases_the_store_without_error(store: SyncStore) -> None:
+    """Issue #312: close() releases the backing resources and never raises."""
+    store.apply_change(_project())
+    store.close()  # a disposed engine (or the in-memory no-op) must not raise
+
+
 def test_state_survives_reopen(store: SyncStore, factory: _Factory) -> None:
     """A durable backend keeps its log, head, and epoch across a reopen."""
     if not factory.durable:

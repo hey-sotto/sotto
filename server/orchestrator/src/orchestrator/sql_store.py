@@ -71,6 +71,10 @@ class SqlChatStore(ChatStore):
         self._engine = make_engine(to_sync_url(db_url))
         self._session_factory = sessionmaker(bind=self._engine)
 
+    def close(self) -> None:
+        """Dispose the engine, releasing the database connections (issue #312)."""
+        self._engine.dispose()
+
     # --- Projects ----------------------------------------------------------
 
     def create_project(

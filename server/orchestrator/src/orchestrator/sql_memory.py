@@ -108,6 +108,10 @@ class SqlMemoryStore(MemoryStore):
         self._embedder = embedder
         self._index = index
 
+    def close(self) -> None:
+        """Dispose the engine, releasing the database connections (issue #312)."""
+        self._engine.dispose()
+
     def add_memory(self, memory: Memory) -> Memory:
         """Validate and persist a memory. See MemoryStore.add_memory."""
         validate_scope_coupling(memory.scope, memory.project_id)

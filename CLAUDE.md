@@ -470,11 +470,20 @@ the **phone edge** and in **packaging**:
   envelope-marked values so a legacy plaintext row still reads. Whole-file (SQLCipher) was
   rejected: it needs a native SQLite build SOTTO does not ship and does not cover Postgres.
   Recall is forced off under encryption (`crypto.assert_recall_safe` fails startup loud) because
-  the `memory_vec` embeddings are plaintext-derived and would leak meaning. Still open on #311
-  and its siblings: the canonical key delivery from the paired phone over the transport
-  (`crypto.unlock` is the receiver; `SOTTO_STORE_KEY` is only the local/dev bring-up path), the
-  panic/lock control and sync-epoch bump (#312), the mac-app Lock/Panic surface (#313), spec
-  reconciliation (#314), and the `sync_records.fields` mirror is still plaintext at rest.
+  the `memory_vec` embeddings are plaintext-derived and would leak meaning. The panic/lock
+  mechanism landed too (#312): `panic.py` is a re-entrant lock that regenerates the sync `epoch`
+  (forcing the phone to `full_resync`, sync.md 8), drops the in-RAM key, and closes the four
+  durable engines (chat, memory, audit, sync, each now `close()`-able via `engine.dispose()`) so
+  the encrypted volume can unmount; `POST /v1/lock` / `POST /v1/unlock` are the supervisor-owned
+  control plane (peer-header-exempt, loopback), a middleware 503s every non-control path while
+  locked (`orchestrator_locked`), `/health/ready` reports the lock, and the retention/audit
+  sweepers skip while locked so a vanished store file never triggers a dirty crash or a
+  fresh-empty-DB recreate. The orchestrator does NOT shell out to `diskutil` (machine-hardening
+  is out of scope for the epic, tracked in the homelab project); an external panic script unmounts
+  the volume after calling the lock. Still open on #311 and its siblings: the canonical key
+  delivery from the paired phone over the transport (`crypto.unlock` is the receiver;
+  `SOTTO_STORE_KEY` is only the local/dev bring-up path), the mac-app Lock/Panic surface (#313),
+  spec reconciliation (#314), and the `sync_records.fields` mirror is still plaintext at rest.
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).
