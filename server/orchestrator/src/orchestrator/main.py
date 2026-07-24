@@ -50,6 +50,7 @@ from fastapi import Depends, FastAPI, Header, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from orchestrator import crypto
 from orchestrator.__about__ import __version__
 from orchestrator.agent import run_agent_turn, run_agent_turn_buffered
 from orchestrator.audio import router as audio_router
@@ -360,6 +361,13 @@ app.include_router(voice_router)
 # resolves the process model client and prefs lazily, so a test swap is honored.
 app.include_router(models_router)
 
+# Client-side store encryption (issue #311). Read the on/off switch and, on the
+# local bring-up path, an optional base64 key from the environment before the store
+# is opened, so the encrypted column types encrypt from the first write. The
+# canonical key source is the paired phone over the transport, which calls
+# crypto.unlock; encryption on with no key yet is a valid, fail-closed locked state.
+crypto.configure_from_env()
+
 # The process-wide store, selected from DATABASE_URL: a migrated SQLite file by
 # default (native posture), Postgres in the container variant, or the in-memory
 # store for throwaway runs (DATABASE_URL=memory). build_store applies the Alembic
@@ -398,6 +406,10 @@ def _build_memory_stack() -> tuple[MemoryStore, MemoryRetriever | None]:
         The process memory store, and the retriever or None when recall is off.
     """
     config = load_memory_retrieval_config()
+    # Fail loud rather than silently weaken the posture: recall reads the
+    # plaintext-derived memory_vec index, so it must stay off under store encryption
+    # until the vector index is encrypted too (issue #311).
+    crypto.assert_recall_safe(config.enabled)
     if not config.enabled:
         return build_memory_store(), None
     embedder = OllamaEmbedder.from_config(load_embedding_config())
