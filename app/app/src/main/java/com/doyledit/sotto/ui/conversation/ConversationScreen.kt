@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -66,6 +65,7 @@ import com.doyledit.sotto.chat.ConversationUiState
 import com.doyledit.sotto.chat.ConversationViewModel
 import com.doyledit.sotto.chat.Role
 import com.doyledit.sotto.transport.LinkStatus
+import com.doyledit.sotto.ui.models.ModelPickerBadge
 import com.doyledit.sotto.voice.OnDeviceDictation
 import com.doyledit.sotto.voice.OnDeviceTts
 import kotlinx.coroutines.launch
@@ -92,6 +92,8 @@ fun ConversationScreen(
     val session = rememberVoiceSession()
     val voice = rememberVoiceControls(viewModel, session.dictation, active = session.active)
     val enterVoiceMode = rememberMicPermissionGate(session.start)
+    WakeWordHandoff(session.dictation, voiceModeActive = !session.active, onWake = enterVoiceMode)
+    AssistHandoff(voiceModeActive = !session.active, onVoiceAssist = enterVoiceMode)
     val zoom = rememberChatTextZoom()
     CompositionLocalProvider(LocalChatTextScale provides zoom.scale) {
         Box(modifier = modifier.fillMaxSize()) {
@@ -99,22 +101,17 @@ fun ConversationScreen(
                 drawerState = drawerState,
                 drawerContent = {
                     ConversationDrawer(
-                        projects = state.projects,
-                        selectedProjectId = state.selectedProjectId,
+                        chats = state.chats,
+                        selectedChatId = state.selectedChatId,
                         actions = drawerActions(scope, drawerState, viewModel, onOpenTools, onOpenSettings),
                     )
                 },
             ) {
                 Scaffold(
                     topBar = {
-                        TopAppBar(
-                            navigationIcon = {
-                                IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                                    Icon(Icons.Filled.Menu, contentDescription = "Open menu")
-                                }
-                            },
-                            title = { Text(activeProjectTitle(state)) },
-                            actions = { ModelBadge() },
+                        ConversationTopBar(
+                            title = activeChatTitle(state),
+                            onOpenDrawer = { scope.launch { drawerState.open() } },
                         )
                     },
                 ) { innerPadding ->
@@ -145,6 +142,24 @@ fun ConversationScreen(
             }
         }
     }
+}
+
+/** The workspace top bar: the drawer handle, the active chat's title, and the model badge. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ConversationTopBar(
+    title: String,
+    onOpenDrawer: () -> Unit,
+) {
+    TopAppBar(
+        navigationIcon = {
+            IconButton(onClick = onOpenDrawer) {
+                Icon(Icons.Filled.Menu, contentDescription = "Open menu")
+            }
+        },
+        title = { Text(title) },
+        actions = { ModelPickerBadge() },
+    )
 }
 
 /** The shared on-device voice engines and voice-mode state (see [rememberVoiceSession]). */
@@ -189,24 +204,8 @@ private fun rememberVoiceSession(): VoiceSession {
     )
 }
 
-private fun activeProjectTitle(state: ConversationUiState): String =
-    state.projects.firstOrNull { it.id == state.selectedProjectId }?.name ?: "Recent"
-
-@Composable
-private fun ModelBadge() {
-    Surface(
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.padding(end = 12.dp).wrapContentWidth(),
-    ) {
-        Text(
-            "26B",
-            color = MaterialTheme.colorScheme.secondary,
-            style = MaterialTheme.typography.labelLarge,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-        )
-    }
-}
+private fun activeChatTitle(state: ConversationUiState): String =
+    state.chats.firstOrNull { it.id == state.selectedChatId }?.title?.ifBlank { null } ?: "New chat"
 
 @Composable
 fun ConversationContent(
@@ -237,7 +236,7 @@ fun ConversationContent(
             )
         }
         if (state.linkStatus == LinkStatus.Offline) {
-            OfflineBanner()
+            OfflineBanner(onReconnect = { onIntent(ConversationIntent.Reconnect) })
         } else {
             state.error?.let { message ->
                 ErrorBanner(
@@ -307,10 +306,13 @@ private fun MessageBubble(
     if (isUser) {
         UserBubble(message.content, style, animateEntry)
     } else {
-        MarkdownText(
-            text = message.content,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (message.servedOnDevice) OnDeviceLabel()
+            MarkdownText(
+                text = message.content,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            )
+        }
     }
 }
 

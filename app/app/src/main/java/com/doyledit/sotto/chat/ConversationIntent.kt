@@ -18,12 +18,24 @@ sealed interface ConversationIntent {
     /** Retry the last turn (or load) after a failure, without retyping. */
     data object Retry : ConversationIntent
 
+    /** Re-check the link to the Mac now, rather than waiting out the reconnect backoff. */
+    data object Reconnect : ConversationIntent
+
     /** Load the project list and the selected bucket's history (fired on first show). */
     data object LoadWorkspace : ConversationIntent
 
     /** Select a project by id, or the project-less "Recent" bucket with `null`. */
     data class SelectProject(val id: String?) : ConversationIntent
 
-    /** Start a fresh, empty conversation in the current bucket. */
+    /** Open an existing chat by id, loading its transcript from the Mac. */
+    data class SelectChat(val id: String) : ConversationIntent
+
+    /** Create a real, empty chat on the Mac and open it. */
     data object NewChat : ConversationIntent
+
+    /** Delete a chat on the Mac and drop it from the recents. */
+    data class DeleteChat(val id: String) : ConversationIntent
+
+    /** Rename a chat on the Mac; a blank title clears it. */
+    data class RenameChat(val id: String, val title: String) : ConversationIntent
 }

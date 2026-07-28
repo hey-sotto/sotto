@@ -57,11 +57,32 @@ class PairingViewModel(
         _state.update { it.copy(ticket = ticket, error = null) }
     }
 
+    /**
+     * Accept a ticket read off the Mac's QR code (transport spec 4.1) and start the
+     * handshake with it. A scan is a completed entry, so it carries straight into
+     * [connect] rather than waiting for a tap on text the user never typed. A repeat
+     * scan while a handshake is already running is ignored, since the Mac's offer is
+     * single-use (spec 4.4).
+     */
+    fun onTicketScanned(ticket: String) {
+        if (_state.value.phase != PairingPhase.EnterTicket) return
+        onTicketChanged(ticket)
+        connect()
+    }
+
     /** Accept the entered ticket: dial the Mac and surface the SAS to confirm. */
     fun connect() {
         val ticket = _state.value.ticket.trim()
         if (ticket.isEmpty() || _state.value.phase == PairingPhase.Connecting) return
-        pendingPeer = runCatching { PairingTicket.decode(ticket) }.getOrNull()
+        // A ticket that does not decode carries no MacPeer to persist, and pairing is the
+        // only source of one (transport spec 5), so it is refused here rather than after
+        // the handshake has already committed trust on both sides.
+        val peer = runCatching { PairingTicket.decode(ticket) }.getOrNull()
+        if (peer == null) {
+            _state.update { it.copy(error = "That code is not a Sotto pairing code.") }
+            return
+        }
+        pendingPeer = peer
         _state.update { it.copy(phase = PairingPhase.Connecting, error = null) }
         viewModelScope.launch {
             runCatching { pairingClient.accept(ticket) }

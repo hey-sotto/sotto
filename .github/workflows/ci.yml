@@ -59,6 +59,7 @@ jobs:
             rust:
               - *common
               - 'sidecar/**'
+              - 'scripts/sidecar-smoke.sh'
             android:
               - *common
               - 'app/**'
@@ -156,6 +157,14 @@ jobs:
 
       - name: Tests (cargo test)
         run: cargo test
+
+      # The packaged connectivity gate (transport spec section 9): real listener,
+      # dialer, and intruder sidecar processes on one host against a loopback test
+      # service. Steps 1 to 5 and 8 are required green; step 6 needs a relay and
+      # skips here, step 7 is xfail-allowed where the sandbox cannot hole-punch.
+      - name: Connectivity smoke gate
+        working-directory: ${{ github.workspace }}
+        run: scripts/sidecar-smoke.sh
 
   integration:
     name: Data-plane integration (Rust + Python)

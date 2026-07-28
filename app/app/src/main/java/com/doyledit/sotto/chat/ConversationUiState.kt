@@ -24,6 +24,10 @@ import com.doyledit.sotto.transport.LinkStatus
  * [linkStatus] mirrors the iroh link to the Mac. Sending is blocked only once the link
  * is confirmed [LinkStatus.Offline]; a still-[LinkStatus.Connecting] link is treated
  * optimistically so the first turn is not gated on the sidecar's first event.
+ *
+ * [edgeFallbackReady] is true when the phone's own model can answer a turn. Offline gating
+ * exists because a turn the Mac cannot answer is a dead turn, so once the phone can answer
+ * it itself the composer stays live.
  */
 data class ConversationUiState(
     val messages: List<ChatMessage> = emptyList(),
@@ -34,13 +38,17 @@ data class ConversationUiState(
     val selectedProjectId: String? = null,
     val histories: Map<String?, List<ChatMessage>> = emptyMap(),
     val linkStatus: LinkStatus = LinkStatus.Connecting,
+    val chats: List<Chat> = emptyList(),
+    val selectedChatId: String? = null,
+    val edgeFallbackReady: Boolean = false,
 ) {
     /**
-     * True when there is a non-blank draft, no turn is currently streaming, and the
-     * link to the Mac is not known to be down.
+     * True when there is a non-blank draft, no turn is currently streaming, and the turn
+     * can reach a model: either the link to the Mac is not known to be down, or the
+     * on-device fallback is installed and can answer without it.
      */
     val canSend: Boolean
-        get() = input.isNotBlank() && !isStreaming && linkStatus != LinkStatus.Offline
+        get() = input.isNotBlank() && !isStreaming && (linkStatus != LinkStatus.Offline || edgeFallbackReady)
 
     /** True once the bucket named by [projectId] has a cached transcript. */
     fun hasHistoryFor(projectId: String?): Boolean = histories.containsKey(projectId)
@@ -78,6 +86,7 @@ fun reduceStreamEvent(
 ): ConversationUiState =
     when (event) {
         StreamEvent.RoleStarted -> state
+        StreamEvent.ServedLocally -> state.markStreamingTurnLocal()
         is StreamEvent.Delta -> state.appendToStreamingTurn(event.content)
         is StreamEvent.Completed -> state.finalizeStreamingTurn()
         is StreamEvent.Failed -> state.finalizeStreamingTurn().copy(error = event.message)
@@ -145,6 +154,12 @@ fun reduceHistoryLoaded(
     } else {
         state.copy(histories = cached)
     }
+}
+
+private fun ConversationUiState.markStreamingTurnLocal(): ConversationUiState {
+    val last = messages.lastOrNull()
+    if (last == null || !last.isStreaming) return this
+    return copy(messages = messages.dropLast(1) + last.copy(servedOnDevice = true))
 }
 
 private fun ConversationUiState.appendToStreamingTurn(fragment: String): ConversationUiState {

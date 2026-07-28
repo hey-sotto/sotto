@@ -18,9 +18,10 @@ import kotlinx.coroutines.launch
 /**
  * Written through to the Mac when a Tools-screen toggle flips (docs/specs/tools.md
  * section 4.1). The Mac canonical `tool_policy` store is the source of truth; the phone
- * DataStore is a write-through cache, so every local edit is pushed to the Mac. The
- * transport binding is [com.doyledit.sotto.tools.control.TunnelingToolPolicyClient];
- * tests supply a fake, and [NONE] is the no-op used before a Mac is paired.
+ * DataStore is a write-through cache, so every local edit is replicated to the Mac. The
+ * binding is [com.doyledit.sotto.sync.SyncToolPolicyWriteThrough], which records the edit
+ * as a `tool_toggle` change in the sync outbox (docs/specs/sync.md section 7.4); tests
+ * supply a fake, and [NONE] is the no-op for a build with no sync graph.
  */
 fun interface ToolPolicyWriteThrough {
     /**

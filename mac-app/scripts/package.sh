@@ -7,10 +7,24 @@
 #
 # Builds the SwiftPM package in release configuration, assembles
 # mac-app/dist/Sotto.app around the SottoMenuBar binary with an Info.plist rendered by
-# the sotto-package helper, ad-hoc signs it so it launches locally, and wraps it in a
+# the sotto-package helper, stages the native service helpers the supervisor launches
+# into Contents/MacOS, ad-hoc signs it so it launches locally, and wraps it in a
 # compressed mac-app/dist/Sotto-<version>.dmg. The bundle and executable names come
 # from the Packaging library (via sotto-package), so nothing here duplicates the
 # bundle identity.
+#
+# Bundled service helpers. The supervisor resolves each service executable inside the
+# bundle first (Contents/MacOS), then the standard package-manager and system
+# locations, never PATH (see ProcessServiceRunner). This script stages the helpers it
+# can build reproducibly:
+#   - the Rust iroh sidecar (sotto-sidecar), built from ../../sidecar with cargo.
+#   - the orchestrator (sotto-orchestrator), copied from SOTTO_ORCHESTRATOR_BIN when
+#     set (a self-contained build produced separately, for example with PyInstaller).
+# Ollama is not vendored: it is a large, separately-pinned third party binary the
+# runner resolves from its standard install location (/opt/homebrew/bin, /usr/local/bin)
+# or from an install path an installer provisions. The Mac speech services (Kokoro,
+# whisper) are optional (on-device STT/TTS is canonical, #242) and are not staged here;
+# their absence is not an unhealthy state.
 #
 # Distribution signing and notarization are a separate, credentialed step that this
 # script does not run (they need an Apple Developer ID and secrets, and notarization
@@ -23,6 +37,8 @@
 #
 # Environment:
 #   SOTTO_CODESIGN_IDENTITY  Developer ID to sign with (default: ad-hoc "-").
+#   SOTTO_ORCHESTRATOR_BIN   Path to a prebuilt, self-contained orchestrator binary to
+#                            stage as sotto-orchestrator (default: unset, not staged).
 set -euo pipefail
 
 mac_app_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -70,9 +86,39 @@ cp "$release_bin" "$contents_dir/MacOS/$executable"
 "$packager" info-plist --version "$version" >"$contents_dir/Info.plist"
 plutil -lint "$contents_dir/Info.plist" >/dev/null
 
+# Stage the native service helpers the supervisor launches by name, so a distributed
+# .app resolves them inside the bundle instead of failing with executableNotFound. Each
+# staged helper is recorded so it can be signed bottom-up below.
+staged_helpers=()
+
+echo "==> Building and staging the iroh sidecar (sotto-sidecar)"
+sidecar_dir="$mac_app_dir/../sidecar"
+cargo build --release --manifest-path "$sidecar_dir/Cargo.toml"
+sidecar_bin="$sidecar_dir/target/release/sotto-sidecar"
+if [[ ! -x "$sidecar_bin" ]]; then
+    echo "package.sh: missing sidecar build artifact $sidecar_bin" >&2
+    exit 1
+fi
+cp "$sidecar_bin" "$contents_dir/MacOS/sotto-sidecar"
+staged_helpers+=("$contents_dir/MacOS/sotto-sidecar")
+
+orchestrator_bin="${SOTTO_ORCHESTRATOR_BIN:-}"
+if [[ -n "$orchestrator_bin" ]]; then
+    if [[ ! -x "$orchestrator_bin" ]]; then
+        echo "package.sh: SOTTO_ORCHESTRATOR_BIN is not an executable file: $orchestrator_bin" >&2
+        exit 1
+    fi
+    echo "==> Staging the orchestrator (sotto-orchestrator) from $orchestrator_bin"
+    cp "$orchestrator_bin" "$contents_dir/MacOS/sotto-orchestrator"
+    staged_helpers+=("$contents_dir/MacOS/sotto-orchestrator")
+else
+    echo "==> Skipping orchestrator staging (set SOTTO_ORCHESTRATOR_BIN to bundle it)"
+    echo "    The supervisor will resolve sotto-orchestrator from an install path instead."
+fi
+
 # The app icon (Dock + Finder). CFBundleIconFile in the rendered plist names AppIcon, so
 # the .icns must land at Contents/Resources/AppIcon.icns. It is a committed build asset
-# regenerated from brand/sotto-icon.svg by brand/build-icons.sh.
+# regenerated from brand/sotto-icon.svg by brand/build-icons.sh (the commissioned logo).
 icon_src="Resources/AppIcon.icns"
 if [[ -f "$icon_src" ]]; then
     cp "$icon_src" "$contents_dir/Resources/AppIcon.icns"
@@ -80,13 +126,21 @@ else
     echo "package.sh: WARNING: $icon_src missing; bundle will use the generic icon" >&2
 fi
 
+# Sign bottom-up: the nested helpers first, then the outer bundle. codesign does not
+# recurse into non-main executables in Contents/MacOS, so an unsigned staged helper
+# would leave the bundle failing --deep verification and Apple notarization.
+codesign_args=(--force)
 if [[ "$identity" == "-" ]]; then
     echo "==> Ad-hoc signing (set SOTTO_CODESIGN_IDENTITY to sign for distribution)"
-    codesign --force --sign - "$app_dir"
+    codesign_args+=(--sign -)
 else
     echo "==> Signing with Developer ID: $identity"
-    codesign --force --options runtime --timestamp --sign "$identity" "$app_dir"
+    codesign_args+=(--options runtime --timestamp --sign "$identity")
 fi
+for helper in "${staged_helpers[@]}"; do
+    codesign "${codesign_args[@]}" "$helper"
+done
+codesign "${codesign_args[@]}" "$app_dir"
 
 echo "==> Building $dmg_path"
 rm -f "$dmg_path"

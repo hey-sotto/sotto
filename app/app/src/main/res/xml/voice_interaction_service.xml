@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The assistant descriptor (issue #289). Android reads this off SottoVoiceInteractionService
+  before it will let the app hold ROLE_ASSISTANT: it needs the session service that handles an
+  invocation and a recognition service in this package (see SottoRecognitionService, which is
+  present for this contract only).
+
+  supportsAssist enables the assist gesture. Launching from the keyguard stays off: the reply
+  path reaches the paired Mac and the phone's own tools, so an assist should stand behind the
+  lock screen rather than in front of it.
+-->
+<voice-interaction-service
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sessionService="com.doyledit.sotto.assist.SottoVoiceInteractionSessionService"
+    android:recognitionService="com.doyledit.sotto.assist.SottoRecognitionService"
+    android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="false" />

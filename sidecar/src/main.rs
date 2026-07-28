@@ -10,6 +10,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -21,6 +22,7 @@ use sotto_sidecar::control;
 use sotto_sidecar::identity::load_or_create_secret_key;
 use sotto_sidecar::launch::{apply_relay_override, LaunchInputs};
 use sotto_sidecar::node::{Role, Sidecar};
+use sotto_sidecar::smoke::{self, SmokeOptions};
 use sotto_sidecar::trust::TrustStore;
 
 /// The SOTTO iroh transport sidecar.
@@ -37,6 +39,43 @@ enum Command {
     Listen(RunArgs),
     /// Dial a trusted peer by NodeId (client node).
     Dial(RunArgs),
+    /// Run the packaged connectivity smoke gate (transport spec section 9).
+    Smoke(SmokeArgs),
+}
+
+/// Arguments for the connectivity smoke gate.
+///
+/// The harness drives this same binary: it spawns listener, dialer, and intruder
+/// processes, bridges the listener to a loopback test service, and asserts the
+/// eight steps of transport spec 9.1. Steps 1 to 5 and 8 are required; step 6
+/// runs only with `--relay-url`, and step 7 is `xfail-allowed` without
+/// `--require-direct` (transport spec 9.2).
+#[derive(Debug, clap::Args)]
+struct SmokeArgs {
+    /// The `sotto-sidecar` binary to drive; defaults to this executable.
+    #[arg(long)]
+    binary: Option<PathBuf>,
+    /// Directory for the harness's node state; a temp directory by default.
+    #[arg(long)]
+    work_dir: Option<PathBuf>,
+    /// Self-hosted relay URL enabling step 6 (relay fallback).
+    #[arg(long, env = "SOTTO_IROH_RELAY_URL")]
+    relay_url: Option<String>,
+    /// Fail rather than xfail when step 7 observes no direct path.
+    #[arg(long)]
+    require_direct: bool,
+    /// Require step 6's tunnel to actually be relayed (`direct = false`).
+    #[arg(long)]
+    require_relay_path: bool,
+    /// Keep the work directory after the run for post-mortem inspection.
+    #[arg(long)]
+    keep_work_dir: bool,
+    /// Per-step deadline in seconds.
+    #[arg(long, default_value_t = 60)]
+    step_timeout_s: u64,
+    /// Emit the machine-readable JSON report instead of the human summary.
+    #[arg(long)]
+    json: bool,
 }
 
 /// Shared arguments for both roles.
@@ -94,6 +133,7 @@ async fn main() -> Result<()> {
     let (role, args) = match cli.command {
         Command::Listen(args) => (Role::Listen, args),
         Command::Dial(args) => (Role::Dial, args),
+        Command::Smoke(args) => return run_smoke(args).await,
     };
 
     let mut config = match args.config.as_deref().filter(|p| !p.as_os_str().is_empty()) {
@@ -141,4 +181,35 @@ async fn main() -> Result<()> {
     }
 
     control::serve(args.socket, sidecar).await
+}
+
+/// Run the connectivity smoke gate, print its report, and exit non-zero if red.
+///
+/// The report is always printed, pass or fail, so a red CI run names the step
+/// that broke rather than just the exit code.
+async fn run_smoke(args: SmokeArgs) -> Result<()> {
+    let binary = match args.binary {
+        Some(path) => path,
+        None => std::env::current_exe().context("locating this executable")?,
+    };
+    let report = smoke::run(SmokeOptions {
+        binary,
+        work_dir: args.work_dir,
+        relay_url: args.relay_url.filter(|u| !u.trim().is_empty()),
+        require_direct: args.require_direct,
+        require_relay_path: args.require_relay_path,
+        keep_work_dir: args.keep_work_dir,
+        step_timeout: Duration::from_secs(args.step_timeout_s),
+    })
+    .await?;
+
+    if args.json {
+        println!("{}", report.to_json());
+    } else {
+        print!("{}", report.render());
+    }
+    if !report.ok() {
+        std::process::exit(1);
+    }
+    Ok(())
 }

@@ -448,3 +448,27 @@ Migrations for the new tables and the `seq`/`epoch`/tombstone columns are manage
 - Per the checkpoint workflow, each issue implementing a slice of this contract PRs into the milestone/phase integration branch and auto-merges on a green gate, with one final PR per milestone to `main`.
 - Model tags referenced elsewhere in the design (the Gemma 4 tiers, Parakeet) are not yet verified as real pullable tags. They are irrelevant to this contract, and acquiring or verifying them is a human task, not an assumption this protocol depends on.
 
+
+## 14. Implementation status
+
+The Mac canonical peer landed with issue #284 as three orchestrator modules plus one Alembic migration:
+
+- `server/orchestrator/src/orchestrator/sync.py`: the wire. Length-prefixed framing (2.1), the change record and its per-entity field schemas (4, 7), the id encodings (3), and the LWW comparison (4.1).
+- `server/orchestrator/src/orchestrator/sync_store.py`: the canonical change log. `apply_change`, `changes_since`, `head`, `epoch`, plus the tombstone GC horizon and its watermark (9.2), over an in-memory backend and a SQLAlchemy backend that serves SQLite and Postgres from one migration (`sync_records`, `sync_meta`). One shared contract suite runs every obligation in section 12 against all three.
+- `server/orchestrator/src/orchestrator/sync_engine.py`: the session. `SyncSession` serves one peer stream (`hello`/`hello_ack` with the `full_resync` decision, `pull`/`batch`, `push`/`push_ack`, `ping`/`pong`, `error`), and `SyncHub` fans a change the Mac accepts out to every open session (6.3).
+
+Three implementation notes that this contract permits but does not spell out:
+
+1. **The change log is compacted.** One row per entity id holds that entity's latest change and the `seq` it was assigned; a second write to the same id takes a new `seq` and replaces the row rather than appending a version. A `pull` therefore returns each entity at most once. That is equivalent for a mirror, because LWW is whole-record (4.1) and an intermediate version has no standing once a newer one exists. Two consequences the implementation has to respect: `head` is the monotonic counter and can sit above every surviving row once a tombstone that held the newest `seq` is collected, so `has_more` is answered from the log rather than from `head`; and a batch that is lost in flight is not recovered by the next one, since the missed change's row now sits below the cursor that later batch carries, so a session that fails a live send stops streaming and lets the phone re-drain from its durable cursor.
+2. **Ids are validated by encoding, not by UUID version.** Section 3 requires UUIDv7. The implementation enforces the canonical 36-character hyphenated form and the `tool:{scope}:{tool_id}` toggle encoding, but not the version nibble, because the Mac's pre-existing chat and project rows were minted as UUIDv4 and a version check would reject the canonical store's own history. New ids the orchestrator mints for this plane are UUIDv7.
+3. **The GC watermark is what triggers a horizon resync.** Section 9.2 phrases the check as "cursor below the lowest surviving seq"; a compacted log has live rows at low seqs, so the store instead records the highest `seq` whose tombstone it has collected and resyncs a phone whose cursor is below that. Same intent, exactly: a phone that could have missed a collected delete cannot resume incrementally.
+
+One rule this contract implies but does not state, and the implementation enforces:
+
+- **A child that arrives after its parent's tombstone is cascaded immediately.** Section 7.6 says the Mac accepts and stores a child whose parent is missing or already a tombstone, and section 12 says LWW must be deterministic across insert order. Both hold together only if the stored child is then tombstoned by the same cascade the parent's delete would have applied had the child arrived first, unless the child's own `updated_at` beats the parent's delete, in which case it legitimately outlives it. Without that, `{project delete, then chat upsert}` would leave a live chat under a deleted project while `{chat upsert, then project delete}` would not.
+
+Not yet implemented, and tracked separately:
+
+- **The transport attachment.** The sidecar speaks `sotto/data/1`, `sotto/pair/1`, and `sotto/ctrl/1`; `sotto/sync/1` accept and attach plumbing is not in the Rust crate yet, so no production caller feeds `SyncSession` a stream. The engine takes a `SyncStreamLike` port (the same shape the tool-control plane uses), so attaching it is a wiring change on both sides. It lands with the phone half, issue #285.
+- **The phone mirror** (Room, cursor, dirty tracking, dead-letter) and **retiring the interim `PUT /v1/tools/policy` route** (7.4): issue #285.
+- **Write-through from the existing `ChatStore` surfaces.** REST and agent-loop writes do not yet emit change records into the log, so the log carries only what a peer pushes or a caller publishes through `SyncHub`. Wiring the Mac's own writes is part of #285's scope.

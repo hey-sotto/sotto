@@ -9,7 +9,7 @@ handlers depend only on the :class:`~orchestrator.store.ChatStore` contract; the
 never touch SQL or the in-memory dicts directly.
 
 Errors use the api.md OpenAI envelope, not the ``{"detail": ...}`` shape sketched
-in data-and-rest.md section 4.8: the app installs a global handler
+in data-and-rest.md section 4.10: the app installs a global handler
 (:func:`orchestrator.errors.install_error_handlers`) that rewraps every error into
 ``{"error": {...}}``, so that single system-wide envelope is what these endpoints
 return too. The status codes match the contract: 404 for an unknown project or
@@ -18,13 +18,14 @@ chat, 400 for a bad cursor or limit, 422 for a body that fails schema validation
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Response, status
 
 from orchestrator.errors import APIError
 from orchestrator.memory_policy import MemoryOverrideError, MemoryOverrides
 from orchestrator.schemas import (
     ChatCreate,
     ChatOut,
+    ChatUpdate,
     MessageOut,
     Page,
     ProjectCreate,
@@ -69,7 +70,7 @@ def get_store() -> ChatStore:
 
 
 def _validate_limit(limit: int) -> None:
-    """Reject an out-of-range page limit with 400 (data-and-rest.md 4.8).
+    """Reject an out-of-range page limit with 400 (data-and-rest.md 4.10).
 
     Arguments:
         limit: The requested page size.
@@ -376,6 +377,47 @@ def get_chat(chat_id: str) -> ChatOut:
     return _chat_out(chat)
 
 
+@router.patch("/chats/{chat_id}")
+def rename_chat(chat_id: str, body: ChatUpdate) -> ChatOut:
+    """Rename a chat, setting or clearing its title (data-and-rest.md section 4.8).
+
+    Arguments:
+        chat_id: The chat id from the path.
+        body: The validated update payload; only ``title`` is mutable.
+
+    Returns:
+        The updated chat metadata.
+
+    Raises:
+        APIError: 404 when no such chat exists.
+    """
+    try:
+        chat = get_store().rename_chat(chat_id, body.title)
+    except KeyError as exc:
+        raise _not_found(exc, param="chat_id") from exc
+    return _chat_out(chat)
+
+
+@router.delete("/chats/{chat_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_chat(chat_id: str) -> Response:
+    """Delete a chat and its messages (data-and-rest.md section 4.9).
+
+    Arguments:
+        chat_id: The chat id from the path.
+
+    Returns:
+        An empty 204 response.
+
+    Raises:
+        APIError: 404 when no such chat exists.
+    """
+    try:
+        get_store().delete_chat(chat_id)
+    except KeyError as exc:
+        raise _not_found(exc, param="chat_id") from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.get("/chats/{chat_id}/messages")
 def list_messages(
     chat_id: str,
@@ -415,9 +457,15 @@ def put_tool_policy(body: ToolPolicySet) -> ToolPolicyOut:
     The phone owns the toggles in its DataStore mirror and writes each edit through
     to the Mac, which is the source of truth for enablement (tools.md section 4.1).
     This is the interim data-plane binding of that write-through, peer-authenticated
-    over the same link as the completion surface; the ``SyncEngine`` ``tool_toggle``
-    path (sync.md section 7.4) will later subsume it, reconciling against the same
-    ``tool_policy`` row by last-write-wins on ``updated_at``, so the two converge.
+    over the same link as the completion surface.
+
+    The Android client no longer calls it: its toggles are now ``tool_toggle`` change
+    records on the ``sotto/sync/1`` outbox (sync.md section 7.4). The route stays until
+    the Mac half of that path is reachable end to end (the sidecar acceptor for the sync
+    ALPN, and the projection of an applied ``tool_toggle`` onto this ``tool_policy``
+    row), because until then removing it would leave the mac-app and any script with no
+    way to set a toggle at all. Both paths reconcile against the same row by
+    last-write-wins on ``updated_at``, so they converge.
 
     Arguments:
         body: The validated toggle: tool name, scope, enablement, optional confirm

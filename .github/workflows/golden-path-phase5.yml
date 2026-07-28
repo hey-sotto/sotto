@@ -63,17 +63,30 @@ jobs:
         run: |
           # Liveness never touches the model backend; readiness calls it, so a
           # 200 here proves the orchestrator reached the stand-in model engine.
-          curl -fsS http://127.0.0.1:8000/health
-          echo
-          curl -fsS http://127.0.0.1:8000/health/ready
-          echo
+          # Probed from inside the compose network (the CI stack publishes no host
+          # ports, see server/docker-compose.ci.yml) using the image's own Python.
+          $COMPOSE exec -T orchestrator python - <<'PY'
+          import urllib.request
+
+          for path in ("/health", "/health/ready"):
+              with urllib.request.urlopen("http://127.0.0.1:8000" + path) as response:
+                  body = response.read().decode()
+              assert response.status == 200, (path, response.status, body)
+              print(path, response.status, body)
+          PY
 
       - name: Speech services report healthy
         run: |
-          curl -fsS http://127.0.0.1:8880/health
-          echo
-          curl -fsS http://127.0.0.1:8001/health
-          echo
+          # Sibling containers, so dial them by service name from the orchestrator.
+          $COMPOSE exec -T orchestrator python - <<'PY'
+          import urllib.request
+
+          for url in ("http://tts:8880/health", "http://stt:8001/health"):
+              with urllib.request.urlopen(url) as response:
+                  body = response.read().decode()
+              assert response.status == 200, (url, response.status, body)
+              print(url, response.status, body)
+          PY
 
       - name: Database reports ready
         run: $COMPOSE exec -T db pg_isready -U sotto -d sotto
@@ -83,11 +96,24 @@ jobs:
           # A real turn through the real orchestrator against the stand-in model.
           # The client alias resolves to the fast tier (api.md section 6); the
           # stand-in streams a fixed reply the orchestrator aggregates into JSON.
-          body=$(curl -fsS http://127.0.0.1:8000/v1/chat/completions \
-            -H 'content-type: application/json' \
-            -d '{"model": "sotto-fast", "messages": [{"role": "user", "content": "ping"}]}')
-          echo "$body"
-          echo "$body" | python3 -c "import sys, json; d = json.load(sys.stdin); assert d['object'] == 'chat.completion', d; assert d['choices'][0]['message']['content'], d; print('golden path: text turn ok')"
+          $COMPOSE exec -T orchestrator python - <<'PY'
+          import json
+          import urllib.request
+
+          request = urllib.request.Request(
+              "http://127.0.0.1:8000/v1/chat/completions",
+              data=json.dumps(
+                  {"model": "sotto-fast", "messages": [{"role": "user", "content": "ping"}]}
+              ).encode(),
+              headers={"content-type": "application/json"},
+          )
+          with urllib.request.urlopen(request) as response:
+              completion = json.load(response)
+          print(json.dumps(completion))
+          assert completion["object"] == "chat.completion", completion
+          assert completion["choices"][0]["message"]["content"], completion
+          print("golden path: text turn ok")
+          PY
 
       - name: Dump logs on failure
         if: failure()

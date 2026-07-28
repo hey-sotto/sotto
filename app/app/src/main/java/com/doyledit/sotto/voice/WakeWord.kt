@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.voice
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+
+/**
+ * The process-scoped hotword graph (issue #288): one [WakeWordListener] over the microphone and
+ * the sherpa keyword spotter, plus the [WakeWordEvents] latch the UI consumes.
+ *
+ * A singleton because two callers share it: the foreground
+ * [com.doyledit.sotto.WakeWordService] runs the listener, and the conversation screen pauses it
+ * whenever the app itself needs the microphone (voice mode or composer dictation) and consumes
+ * the wake it fired. Building the spotter is deferred to the listener's first run, so touching
+ * this from the UI costs nothing.
+ *
+ * Arguments:
+ *     context: Any context; the application context is retained.
+ */
+class WakeWord private constructor(context: Context) {
+    private val appContext = context.applicationContext
+
+    /** The pending wake a composition acts on (see [WakeWordEvents]). */
+    val events: WakeWordEvents = WakeWordEvents()
+
+    /** The hotword loop. Run by the foreground service; paused by whoever takes the mic. */
+    val listener: WakeWordListener =
+        WakeWordListener(
+            source = MicrophoneFrameSource(),
+            engineFactory = { SherpaWakeWordEngine(appContext.assets) },
+        )
+
+    companion object {
+        @Volatile
+        private var instance: WakeWord? = null
+
+        /** The process-wide hotword graph, built on first use. */
+        fun getInstance(context: Context): WakeWord =
+            instance ?: synchronized(this) {
+                instance ?: WakeWord(context).also { instance = it }
+            }
+
+        /**
+         * Whether the always-listening loop may run: the user turned the wake word on and the
+         * microphone permission is actually granted. Both halves are required, so a revoked
+         * permission silently stops the loop rather than holding a microphone notification that
+         * can never hear anything.
+         *
+         * Arguments:
+         *     context: The context whose permissions are checked.
+         */
+        fun isArmed(context: Context): Boolean {
+            if (!VoicePreferencesStore(context.applicationContext).state.value.wakeWord) return false
+            return context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+    }
+}

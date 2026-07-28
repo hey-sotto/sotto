@@ -370,6 +370,32 @@ class ChatStore(ABC):
             A page of chats ordered by created_at then id, both descending.
         """
 
+    @abstractmethod
+    def delete_chat(self, chat_id: ChatId) -> None:
+        """Delete a chat, its messages, and its chat-scoped tool policies.
+
+        Arguments:
+            chat_id: Identifier of the chat to delete.
+
+        Raises:
+            KeyError: If the chat does not exist.
+        """
+
+    @abstractmethod
+    def rename_chat(self, chat_id: ChatId, title: str | None) -> Chat:
+        """Set a chat's title (or clear it with None), returning the stored chat.
+
+        Arguments:
+            chat_id: Identifier of the chat to rename.
+            title: The new title, or None to clear it.
+
+        Returns:
+            The updated chat.
+
+        Raises:
+            KeyError: If the chat does not exist.
+        """
+
     # --- Messages ----------------------------------------------------------
 
     @abstractmethod
@@ -597,6 +623,23 @@ class InMemoryChatStore(ChatStore):
             chats = [c for c in chats if c.project_id == project_id]
         rows = sorted(chats, key=lambda c: (c.created_at, c.id), reverse=True)
         return _paginate(rows, lambda c: (c.created_at, c.id), limit, cursor, descending=True)
+
+    def delete_chat(self, chat_id: ChatId) -> None:
+        """Delete a chat and everything scoped to it. See ChatStore.delete_chat."""
+        if chat_id not in self._chats:
+            raise KeyError(f"unknown chat: {chat_id}")
+        # The chat owns its messages inline, so dropping it removes them too.
+        del self._chats[chat_id]
+        for key in [k for k in self._tool_policies if k[1] == "chat" and k[2] == chat_id]:
+            del self._tool_policies[key]
+
+    def rename_chat(self, chat_id: ChatId, title: str | None) -> Chat:
+        """Set a chat's title. See ChatStore.rename_chat."""
+        chat = self._chats.get(chat_id)
+        if chat is None:
+            raise KeyError(f"unknown chat: {chat_id}")
+        chat.title = title
+        return chat
 
     def append_message(self, chat_id: ChatId, message: Message) -> Message:
         """Append a message to a chat. See ChatStore.append_message."""

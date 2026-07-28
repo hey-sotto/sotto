@@ -54,12 +54,15 @@ from orchestrator.__about__ import __version__
 from orchestrator.agent import run_agent_turn, run_agent_turn_buffered
 from orchestrator.audio import router as audio_router
 from orchestrator.audio_contract import PEER_HEADER
-from orchestrator.audit import AuditLog
+from orchestrator.audit import AuditLog, MetadataScrubbingAuditLog
+from orchestrator.audit_rest import router as audit_router
 from orchestrator.config import (
+    load_audit_config,
     load_capture_enabled,
     load_embedding_config,
     load_memory_retrieval_config,
     load_model_config,
+    load_model_prefs_path,
     load_router_config,
     load_server_config,
     load_tools_config,
@@ -77,9 +80,11 @@ from orchestrator.memory_capture import (
 from orchestrator.memory_policy import MemoryOverrides, resolve_memory_retrieval_config
 from orchestrator.memory_rest import router as memory_router
 from orchestrator.memory_retrieval import MemoryRetriever
-from orchestrator.model.backends.ollama import OllamaModelClient
+from orchestrator.model.backends.ollama import ModelBackendError, OllamaModelClient
 from orchestrator.model.router import ModelRouter, UnknownModelAliasError
 from orchestrator.model.types import ModelClient, ModelMessage, TurnContext
+from orchestrator.model_prefs import ModelPrefs
+from orchestrator.models_rest import router as models_router
 from orchestrator.rest import router as rest_router
 from orchestrator.schemas import (
     ChatCompletionChoice,
@@ -107,6 +112,14 @@ logger = logging.getLogger(__name__)
 # contract defaults (memory.md sections 3, 5) stand until a deployment tunes them.
 _RETENTION_CONFIG = RetentionConfig()
 _SECONDS_PER_HOUR = 3600.0
+
+# Bounds on the audit retention sweep cadence (tools.md section 7.4). The sweep
+# runs at most hourly and at least every window, with a one-minute floor, so a
+# short window (``30m``) is enforced near its edge while a long one (``14d``) does
+# not spin. An expired row therefore lingers at most one interval, acceptable for a
+# duration-based privacy control.
+_AUDIT_SWEEP_MAX_INTERVAL_SECONDS = 3600.0
+_AUDIT_SWEEP_MIN_INTERVAL_SECONDS = 60.0
 
 # Upper bound on the post-turn capture extraction. The artifact rides before the
 # stream's [DONE] sentinel (memory.md section 7), so a hung extraction would hold
@@ -140,26 +153,115 @@ async def _retention_sweep_loop(interval_seconds: float) -> None:
             logger.warning("memory retention sweep failed, will retry next cycle", exc_info=True)
 
 
-@contextlib.asynccontextmanager
-async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Start and stop the background memory retention sweeper (memory.md section 3).
+async def _pin_active_model_on_startup() -> None:
+    """Re-pin the persisted active model resident on startup (issue #226).
 
-    Without this hook the retention model never runs in the service: the store
-    grows without bound, tombstones never hard-purge, and the per-scope cap is
-    never enforced. The sweeper is started for the process lifetime and cancelled
-    cleanly on shutdown.
+    Picking a single active model pins it loaded to kill cold-load latency; that
+    residency does not survive an orchestrator restart, so the persisted choice is
+    re-pinned here. Best-effort: with no active model this is a no-op (so a
+    GPU-free test run touches no backend), and a failure to reach the backend is
+    logged and swallowed rather than blocking startup. The routing override itself
+    is applied per turn in ``request_router``, so persistence holds even if the
+    warm-up pin fails.
+    """
+    active = model_prefs.get_active()
+    if active is None:
+        return
+    pin = getattr(_model_client, "pin", None)
+    if pin is None:
+        return
+    try:
+        await pin(active)
+    except ModelBackendError:
+        logger.warning("could not re-pin active model '%s' on startup", active, exc_info=True)
+
+
+def _audit_sweep_interval(window_seconds: float) -> float:
+    """Resolve the audit sweep cadence for a retention window (tools.md 7.4).
+
+    Clamped so the sweep runs at most hourly and at least every window, with a
+    one-minute floor: a short window is enforced near its edge without a long one
+    causing a busy loop.
 
     Arguments:
-        _app: The FastAPI application (unused; the sweeper reads the module store).
+        window_seconds: The retention window in seconds.
+
+    Returns:
+        The seconds to wait between sweeps.
     """
+    return max(
+        _AUDIT_SWEEP_MIN_INTERVAL_SECONDS,
+        min(window_seconds, _AUDIT_SWEEP_MAX_INTERVAL_SECONDS),
+    )
+
+
+async def _audit_sweep_loop(interval_seconds: float, window_seconds: float) -> None:
+    """Enforce the audit retention window on a fixed cadence (tools.md 7.4).
+
+    Mirrors :func:`_retention_sweep_loop`: a periodic, thread-offloaded,
+    failure-tolerant loop that prunes every audit record older than the window so
+    an unattended box does not accumulate expired rows. It reads the module-level
+    ``_audit_log`` each pass, so a log swapped in at runtime is honored, and a prune
+    failure is logged and the loop continues; a cancel (shutdown) propagates out.
+    The loop is started only when retention is a finite window, so ``off`` and
+    ``indefinite`` never sweep.
+
+    Arguments:
+        interval_seconds: Seconds between sweeps.
+        window_seconds: The retention window; records older than it are pruned.
+    """
+    while True:
+        await asyncio.sleep(interval_seconds)
+        log = _audit_log
+        if log is None:
+            continue
+        try:
+            await run_in_threadpool(log.prune, time.time() - window_seconds)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # a prune failure must not kill the periodic task
+            logger.warning("audit retention sweep failed, will retry next cycle", exc_info=True)
+
+
+@contextlib.asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Warm the model pin and run the background sweepers (memory.md 3, tools.md 7.4).
+
+    On startup the persisted active model is re-pinned resident (issue #226).
+    Without this hook the memory retention model never runs in the service either:
+    the store grows without bound, tombstones never hard-purge, and the per-scope
+    cap is never enforced. When a finite audit retention window is configured, a
+    second sweeper enforces it so expired audit rows do not accumulate. Both
+    sweepers are started for the process lifetime and cancelled cleanly on shutdown.
+
+    Audit debug mode is an active, announced state, not a silent flag (tools.md
+    7.4): when it is actually recording argument content, a warning is logged at
+    startup so the owner sees that the trail is knowingly keeping PII.
+
+    Arguments:
+        _app: The FastAPI application (unused; the sweepers read the module state).
+    """
+    await _pin_active_model_on_startup()
+    if _recording_argument_content():
+        logger.warning(
+            "audit debug mode is ON: the audit trail is recording tool argument "
+            "content (potential PII). Unset SOTTO_AUDIT_DEBUG to record metadata only."
+        )
     interval = _RETENTION_CONFIG.sweep_interval_hours * _SECONDS_PER_HOUR
-    sweeper = asyncio.create_task(_retention_sweep_loop(interval))
+    sweepers = [asyncio.create_task(_retention_sweep_loop(interval))]
+    if _audit_config.retention.sweeps and _audit_config.retention.window_seconds is not None:
+        window = _audit_config.retention.window_seconds
+        sweepers.append(
+            asyncio.create_task(_audit_sweep_loop(_audit_sweep_interval(window), window))
+        )
     try:
         yield
     finally:
-        sweeper.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await sweeper
+        for sweeper in sweepers:
+            sweeper.cancel()
+        for sweeper in sweepers:
+            with contextlib.suppress(asyncio.CancelledError):
+                await sweeper
 
 
 app = FastAPI(
@@ -236,6 +338,11 @@ app.include_router(rest_router)
 # tests and is independent of whether request-time recall is enabled.
 app.include_router(memory_router)
 
+# The audit retention and privacy surface (tools.md section 7.4): the owner reads
+# the posture, exports the trail, and clears it. Like the routers above it resolves
+# the process audit log lazily, so it tracks the log swapped in by tests.
+app.include_router(audit_router)
+
 # The OpenAI-compatible audio surface (audio.md section 5): speech-to-text
 # transcription over the streaming Opus uplink or a multipart body. Kept in its
 # own module so the HTTP layer stays thin and recognition lives behind the
@@ -248,6 +355,11 @@ app.include_router(audio_router)
 # audio downlink GET) live behind their own module to keep the HTTP layer thin.
 app.include_router(voice_router)
 
+# The model-management surface (issue #226): pick and pin a single active model
+# over the tier routing, list installed/loaded models, and download new ones. It
+# resolves the process model client and prefs lazily, so a test swap is honored.
+app.include_router(models_router)
+
 # The process-wide store, selected from DATABASE_URL: a migrated SQLite file by
 # default (native posture), Postgres in the container variant, or the in-memory
 # store for throwaway runs (DATABASE_URL=memory). build_store applies the Alembic
@@ -258,6 +370,12 @@ store = build_store()
 # override get_model_client with a deterministic in-process fake.
 model_config = load_model_config()
 _model_client: ModelClient = OllamaModelClient(model_config.base_url, api_key=model_config.api_key)
+
+# The persisted single active-model preference (issue #226). Picking a model pins
+# it resident and overrides the fast/quality routing; the choice is written here so
+# it survives a restart. request_router() reads it each turn, so the transient
+# per-request router honors the pinned model; the lifespan re-pins it on startup.
+model_prefs = ModelPrefs(load_model_prefs_path())
 
 
 def _build_memory_stack() -> tuple[MemoryStore, MemoryRetriever | None]:
@@ -355,13 +473,54 @@ def _build_tool_dispatcher(audit: AuditLog | None = None) -> SidecarToolDispatch
     return SidecarToolDispatcher(server_tools=server_tools, channel=channel)
 
 
+# Audit retention and privacy posture (tools.md section 7.4), resolved once at
+# import. Off by default: the trail keeps nothing and, when a window is set,
+# records metadata only unless debug mode opts into argument content.
+_audit_config = load_audit_config()
+
+
+def _build_audit_log() -> AuditLog | None:
+    """Build the process audit log honoring the tools switch and retention posture.
+
+    Returns None (so the write path skips the append entirely) when tool dispatch
+    is off or when ``SOTTO_AUDIT_RETENTION`` is ``off`` (tools.md section 7.4).
+    Otherwise the durable backend is wrapped in a
+    :class:`~orchestrator.audit.MetadataScrubbingAuditLog` that drops argument
+    values to null unless audit debug mode is on, so the privacy split is enforced
+    at the one write point.
+
+    Returns:
+        The wrapped audit log, or None when nothing should be recorded.
+    """
+    if not load_tools_config().enabled or not _audit_config.retention.records:
+        return None
+    return MetadataScrubbingAuditLog(build_audit_log(), debug=_audit_config.debug)
+
+
 # The process-wide audit log and tool dispatcher. Both are gated on tool dispatch
 # being enabled (off by default), so the endpoints pass no dispatcher and the loop
-# stays a single model step. The audit log is built first and threaded into the
-# dispatcher's control channel, so every dispatched call is recorded (tools.md
-# section 3.7) and every phone caps.report snapshot is too (section 7.2).
-_audit_log: AuditLog | None = build_audit_log() if load_tools_config().enabled else None
+# stays a single model step. The audit log is additionally gated on retention being
+# on (off by default, tools.md 7.4), built first and threaded into the dispatcher's
+# control channel, so every dispatched call is recorded (tools.md section 3.7) and
+# every phone caps.report snapshot is too (section 7.2).
+_audit_log: AuditLog | None = _build_audit_log()
 _tool_dispatcher = _build_tool_dispatcher(_audit_log)
+
+
+def _recording_argument_content() -> bool:
+    """Whether the live trail is actually persisting argument content (PII).
+
+    The active state the app and startup log announce (tools.md section 7.4). It is
+    stricter than the config intent :attr:`AuditConfig.recording_argument_content`:
+    argument values are kept only when a trail is actually built, so debug mode over
+    a disabled-tools or ``off``-retention deployment (no ``_audit_log``) records
+    nothing and must not raise a PII warning.
+
+    Returns:
+        True only when a log exists and debug mode is recording into it.
+    """
+    return _audit_log is not None and _audit_config.recording_argument_content
+
 
 # Name of the implicit project a stock client with no SOTTO routing falls back to.
 DEFAULT_PROJECT_NAME = "default"
@@ -396,24 +555,28 @@ def _resolve_routing(
     *,
     project_header: str | None,
     chat_header: str | None,
-) -> tuple[Project, str]:
+) -> tuple[Project, str | None]:
     """Resolve the project and chat a turn belongs to (api.md section 7).
 
     A header wins over the matching body field; a header/body disagreement is an
     ``id_conflict``. An absent project falls back to the configured default
-    project; an absent chat creates a new one via ``ChatStore.create_chat``. An
-    unknown project or an unknown chat under the resolved project is a 404.
+    project; an absent chat creates a new one via ``ChatStore.create_chat``, unless
+    the request opted out of persistence with ``store: false`` (api.md 7.5), in
+    which case no chat is created and the resolved chat is None. An unknown project
+    or an unknown chat under the resolved project is a 404 either way: a bad id is a
+    client bug whether or not the turn will be recorded.
 
     Arguments:
         request: The parsed request body, carrying optional ``project_id`` /
-            ``chat_id`` fallbacks.
+            ``chat_id`` fallbacks and the ``store`` opt-out.
         project_header: The ``X-Sotto-Project-Id`` header value, or None.
         chat_header: The ``X-Sotto-Chat-Id`` header value, or None.
 
     Returns:
-        The resolved ``(project, chat_id)`` pair. The project object is returned
-        (not just its id) so the caller can thread its instructions and tool
-        overrides into the turn without a second store lookup.
+        The resolved ``(project, chat_id)`` pair, where ``chat_id`` is None for a
+        stateless turn that resolved no chat. The project object is returned (not
+        just its id) so the caller can thread its instructions and tool overrides
+        into the turn without a second store lookup.
 
     Raises:
         APIError: 400 ``id_conflict`` on a header/body disagreement, 404
@@ -422,7 +585,44 @@ def _resolve_routing(
     """
     project_id = _pick_id(project_header, request.project_id, field="project_id")
     chat_id = _pick_id(chat_header, request.chat_id, field="chat_id")
+
+    # A store:false turn is not recorded, so it must not mint a chat it will never
+    # write to (api.md 7.5). A chat the client did name is still resolved (and so
+    # still 404s when unknown), because a bad id is a client bug either way. Only an
+    # explicit false opts out: absent and null both mean unset, hence stateful.
+    if request.store is False and chat_id is None:
+        return _resolve_project(project_id), None
     return resolve_project_chat(project_id, chat_id)
+
+
+def _resolve_project(project_id: str | None) -> Project:
+    """Resolve the project a turn belongs to (api.md section 7.3, rules 3 and 4).
+
+    An absent id falls back to the configured default project so a stock client
+    with no Sotto awareness still works; an unknown id is a 404 rather than a
+    silent fallback, so a typo does not quietly answer from the wrong project.
+
+    Arguments:
+        project_id: The canonical project id, or None to use the default project.
+
+    Returns:
+        The resolved project.
+
+    Raises:
+        APIError: 404 ``project_not_found`` for an unknown project.
+    """
+    if project_id is None:
+        return _default_project()
+    resolved = store.get_project(project_id)
+    if resolved is None:
+        raise APIError(
+            status_code=404,
+            message=f"project '{project_id}' does not exist",
+            type_="not_found",
+            param="project_id",
+            code="project_not_found",
+        )
+    return resolved
 
 
 def resolve_project_chat(project_id: str | None, chat_id: str | None) -> tuple[Project, str]:
@@ -433,6 +633,10 @@ def resolve_project_chat(project_id: str | None, chat_id: str | None) -> tuple[P
     An absent project falls back to the configured default; an absent chat creates a
     new one via ``ChatStore.create_chat``. An unknown project, or an unknown chat
     under the resolved project, is a 404.
+
+    A chat always comes back, created if needed. The one caller that must not create
+    one (the ``store: false`` completion) short-circuits in ``_resolve_routing``
+    before reaching here.
 
     Arguments:
         project_id: The resolved project id, or None to use the default project.
@@ -447,19 +651,7 @@ def resolve_project_chat(project_id: str | None, chat_id: str | None) -> tuple[P
         APIError: 404 ``project_not_found`` for an unknown project, or 404
             ``chat_not_found`` for an unknown chat under the resolved project.
     """
-    if project_id is None:
-        project = _default_project()
-    else:
-        resolved = store.get_project(project_id)
-        if resolved is None:
-            raise APIError(
-                status_code=404,
-                message=f"project '{project_id}' does not exist",
-                type_="not_found",
-                param="project_id",
-                code="project_not_found",
-            )
-        project = resolved
+    project = _resolve_project(project_id)
 
     if chat_id is None:
         chat_id = store.create_chat(project.id).id
@@ -557,12 +749,17 @@ def request_router() -> ModelRouter:
                 tier.upper(),
             )
             tags[tier] = model_config.model
-    return ModelRouter(
+    router = ModelRouter(
         tags,
         token_budget=config.token_budget,
         hard_task_min_chars=config.hard_task_min_chars,
         hard_task_keywords=config.hard_task_keywords,
     )
+    # Apply the persisted single active-model override (issue #226): when a model
+    # is pinned, every tier resolves to it, so the transient per-request router
+    # honors the user's pick. choose() still runs, so the echoed alias stays honest.
+    router.set_active(model_prefs.get_active())
+    return router
 
 
 def get_model_client() -> ModelClient:
@@ -630,7 +827,7 @@ async def health_ready(
     )
 
 
-def _persist_user_message(chat_id: str, history: list[ModelMessage]) -> None:
+def _persist_user_message(chat_id: str | None, history: list[ModelMessage]) -> None:
     """Persist the incoming user turn to the resolved chat before generation.
 
     Appends the latest user message in the request to the chat resolved for this
@@ -641,15 +838,18 @@ def _persist_user_message(chat_id: str, history: list[ModelMessage]) -> None:
     nothing to record.
 
     Arguments:
-        chat_id: The resolved chat the turn belongs to.
+        chat_id: The resolved chat the turn belongs to, or None for a stateless
+            ``store: false`` turn, which records nothing (api.md 7.5).
         history: The chronological turn history, ending in the incoming user turn.
     """
+    if chat_id is None:
+        return
     latest_user = next((m for m in reversed(history) if m.role == "user" and m.content), None)
     if latest_user is not None:
         store.append_message(chat_id, Message(role="user", content=latest_user.content or ""))
 
 
-def _persist_assistant_message(chat_id: str, text: str) -> None:
+def _persist_assistant_message(chat_id: str | None, text: str) -> None:
     """Persist a completed assistant reply to the resolved chat.
 
     Appends the assistant message to the chat resolved for this turn (api.md
@@ -657,9 +857,12 @@ def _persist_assistant_message(chat_id: str, text: str) -> None:
     section 8.3 persistence note).
 
     Arguments:
-        chat_id: The resolved chat the reply belongs to.
+        chat_id: The resolved chat the reply belongs to, or None for a stateless
+            ``store: false`` turn, which records nothing (api.md 7.5).
         text: The full assistant reply text.
     """
+    if chat_id is None:
+        return
     store.append_message(chat_id, Message(role="assistant", content=text))
 
 
@@ -814,7 +1017,7 @@ async def chat_completions(
     # A client whose reply is spoken (the app's on-device voice mode) sets X-Sotto-Voice
     # so the turn uses the plain, brief spoken persona instead of the Markdown one.
     ctx = TurnContext(
-        chat_id="",
+        chat_id=None,
         project_id=None,
         history=history,
         enabled_tools=[],
@@ -841,6 +1044,9 @@ async def chat_completions(
     )
     project_id = project.id
     ctx.project_id = project_id
+    # None for a stateless turn: an audited tool invocation is then recorded as
+    # chatless (tools.md section 7.1) rather than attributed to a chat id of "",
+    # which no chat-scoped query and no chatless filter would ever match.
     ctx.chat_id = chat_id
 
     # Thread the owning project's settings into the turn so two projects never
@@ -867,8 +1073,11 @@ async def chat_completions(
 
     # Persist the incoming user turn before generation so a barge-in still records
     # what the user said (data-and-rest.md section 6). Symmetric across both
-    # response forms, like the assistant write below.
-    _persist_user_message(chat_id, history)
+    # response forms, like the assistant write below. A store:false turn records
+    # nothing even when it named an existing chat (api.md 7.5), so the write target
+    # is None there while the echoed chat_id above still reports what resolved.
+    record_chat_id = None if request.store is False else chat_id
+    _persist_user_message(record_chat_id, history)
 
     if request.stream:
         events = run_agent_turn(
@@ -881,22 +1090,25 @@ async def chat_completions(
             created=int(time.time()),
             model=alias.alias,
             include_usage=include_usage,
-            on_complete=lambda text, _reason, _usage: _persist_assistant_message(chat_id, text),
+            on_complete=lambda text, _reason, _usage: _persist_assistant_message(
+                record_chat_id, text
+            ),
             on_capture=lambda text: _capture_proposals(
                 ctx, text, project.memory_overrides, client=client, router=router
             ),
         )
-        return StreamingResponse(
-            body,
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",
-                "X-Sotto-Project-Id": project_id,
-                "X-Sotto-Chat-Id": chat_id,
-            },
-        )
+        headers = {
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+            "X-Sotto-Project-Id": project_id,
+        }
+        # A stateless turn resolved no chat, so there is no id to echo. Omitting the
+        # header beats sending an empty one: a client that reads it back must not
+        # mistake "" for a real chat and pin its cache to it (api.md 7.5).
+        if chat_id is not None:
+            headers["X-Sotto-Chat-Id"] = chat_id
+        return StreamingResponse(body, media_type="text/event-stream", headers=headers)
 
     turn = await run_agent_turn_buffered(
         ctx, client=client, router=router, dispatcher=_tool_dispatcher, audit=_audit_log
@@ -917,13 +1129,14 @@ async def chat_completions(
     # Persist symmetrically with the streamed path (api.md section 7): a completed
     # turn is saved under its resolved chat regardless of response form, so a
     # client that reuses the returned chat_id finds the reply in its history.
-    _persist_assistant_message(chat_id, reply)
+    _persist_assistant_message(record_chat_id, reply)
 
     prompt_tokens = sum(len((m.content or "").split()) for m in history)
     completion_tokens = len(reply.split())
 
     response.headers["X-Sotto-Project-Id"] = project_id
-    response.headers["X-Sotto-Chat-Id"] = chat_id
+    if chat_id is not None:
+        response.headers["X-Sotto-Chat-Id"] = chat_id
     return ChatCompletionResponse(
         model=alias.alias,
         system_fingerprint=alias.tag,

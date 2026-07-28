@@ -98,12 +98,25 @@ def test_job_asserts_every_service_health(workflow: dict[str, Any]) -> None:
     script = _run_script(job)
     # Orchestrator liveness and readiness (readiness calls the model backend).
     assert "/health/ready" in script
-    assert "8000/health" in script
-    # The two speech services answer their health endpoints on their dialed ports.
-    assert "8880/health" in script
-    assert "8001/health" in script
+    assert "127.0.0.1:8000" in script
+    # The two speech services answer their health endpoints on their dialed ports,
+    # reached by service name because the CI stack publishes nothing to the host.
+    assert "http://tts:8880/health" in script
+    assert "http://stt:8001/health" in script
     # The Postgres store reports ready.
     assert "pg_isready" in script
+
+
+def test_job_probes_from_inside_the_compose_network(workflow: dict[str, Any]) -> None:
+    # A published host port is a host-wide lock on the shared self-hosted runner
+    # (it drives the host Docker daemon and shares its network namespace), so a
+    # concurrent job or a container left by a cancelled run fails the bring-up
+    # with "port is already allocated". The gate must claim no host resource:
+    # every probe runs inside the stack, never against 127.0.0.1 on the runner.
+    job = _job(workflow)
+    script = _run_script(job)
+    assert "exec -T orchestrator" in script, "probes run inside the compose network"
+    assert "curl" not in script, "a runner-side curl implies a published host port"
 
 
 def test_job_runs_one_end_to_end_text_turn(workflow: dict[str, Any]) -> None:
@@ -133,10 +146,32 @@ def test_job_tears_down_cleanly_and_asserts_no_leftovers(workflow: dict[str, Any
 # --- The CI compose override: deterministic stand-ins, real orchestrator. ------
 
 
+class _ComposeLoader(yaml.SafeLoader):
+    """SafeLoader that understands Compose's list-merge tags.
+
+    Compose merges list fields across files by appending, so an override cannot
+    unpublish a base file's ports with a plain empty list; it needs the `!reset`
+    tag. PyYAML has no constructor for that tag and refuses the document, so the
+    tags are resolved here to the value they carry.
+    """
+
+
+def _construct_merge_tag(loader: yaml.SafeLoader, node: yaml.Node) -> Any:
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node)
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node)
+    return loader.construct_scalar(node)
+
+
+for _tag in ("!reset", "!override"):
+    _ComposeLoader.add_constructor(_tag, _construct_merge_tag)
+
+
 @pytest.fixture(scope="module")
 def override() -> dict[str, Any]:
     assert CI_OVERRIDE.is_file(), "the CI compose override must exist"
-    return yaml.safe_load(CI_OVERRIDE.read_text())
+    return yaml.load(CI_OVERRIDE.read_text(), Loader=_ComposeLoader)
 
 
 def _healthcheck_text(service: dict[str, Any]) -> str:
@@ -176,6 +211,20 @@ def test_override_stands_in_the_speech_services(override: dict[str, Any]) -> Non
         assert "deploy/ci" in context, f"{name} must use the deterministic stand-in"
         assert service["environment"]["STANDIN_ROLE"] == name
         assert _healthcheck_text(service), f"{name} needs a healthcheck for up --wait"
+
+
+def test_override_publishes_no_host_ports(override: dict[str, Any]) -> None:
+    # The counterpart to test_job_probes_from_inside_the_compose_network: the base
+    # stack publishes 8000, 8880, and 8001, and the override must clear every one
+    # of them so two golden-path runs can never collide on the runner's ports.
+    base = yaml.load(BASE_COMPOSE.read_text(), Loader=_ComposeLoader)
+    published = [name for name, svc in base["services"].items() if svc.get("ports")]
+    assert published, "the base stack is expected to publish ports"
+    for name in published:
+        service = override["services"].get(name, {})
+        assert service.get("ports") == [], (
+            f"{name} must clear its base ports in CI (ports: !reset [])"
+        )
 
 
 def test_override_does_not_leak_a_committed_secret(override: dict[str, Any]) -> None:

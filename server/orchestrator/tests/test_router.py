@@ -236,3 +236,55 @@ def test_create_router_raises_on_unset_tag(monkeypatch: pytest.MonkeyPatch) -> N
     with pytest.raises(MissingModelTagError) as excinfo:
         create_router()
     assert "SOTTO_MODEL_FAST" in str(excinfo.value)
+
+
+# --- single active-model override (issue #226) -------------------------------
+
+
+def test_set_active_overrides_every_tier() -> None:
+    """A pinned active model wins for every tier over the per-tier tags."""
+    router = _router()
+    router.set_active("pinned:model")
+    assert router.resolve("fast") == "pinned:model"
+    assert router.resolve("quality") == "pinned:model"
+    assert router.active == "pinned:model"
+
+
+def test_set_active_none_restores_tier_routing() -> None:
+    """Clearing the active model restores normal per-tier resolution."""
+    router = _router()
+    router.set_active("pinned:model")
+    router.set_active(None)
+    assert router.active is None
+    assert router.resolve("fast") == "tag-fast"
+    assert router.resolve("quality") == "tag-quality"
+
+
+def test_set_active_empty_string_clears_override() -> None:
+    """An empty string is treated as clearing the override, never a real tag."""
+    router = _router()
+    router.set_active("pinned:model")
+    router.set_active("")
+    assert router.active is None
+    assert router.resolve("fast") == "tag-fast"
+
+
+def test_active_overrides_even_an_unset_tier_tag() -> None:
+    """With an active model set, resolve never consults the (possibly unset) tags."""
+    tags = {"fast": "tag-fast", "quality": "tag-quality"}
+    router = ModelRouter(tags)
+    router.set_active("pinned:model")
+    # A tier that would normally resolve fine still returns the active model.
+    assert router.resolve("quality") == "pinned:model"
+
+
+def test_choose_still_runs_under_an_active_model() -> None:
+    """choose is independent of the tag override, so the echoed alias stays honest."""
+    router = _router()
+    router.set_active("pinned:model")
+    ctx = _ctx(history=[ModelMessage(role="user", content="hi")])
+    # A short benign turn still routes to fast; the served tag is the active model.
+    assert router.choose(ctx) == "fast"
+    resolution = router.resolve_alias("sotto-auto", ctx)
+    assert resolution.alias == "sotto-fast"
+    assert resolution.tag == "pinned:model"

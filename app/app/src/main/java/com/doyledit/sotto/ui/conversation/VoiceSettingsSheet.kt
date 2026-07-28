@@ -11,11 +11,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -78,6 +80,13 @@ fun VoiceSettingsSheet(
             selected = preferences.mode == VoiceInputMode.PUSH_TO_TALK,
             onClick = { onChange(preferences.copy(mode = VoiceInputMode.PUSH_TO_TALK)) },
         )
+        SectionLabel("Wake word")
+        SwitchRow(
+            title = "“Hey Sotto”",
+            subtitle = "Listens on-device in the background. The mic stays open, and Android shows the mic indicator.",
+            checked = preferences.wakeWord,
+            onCheckedChange = { onChange(preferences.copy(wakeWord = it)) },
+        )
     }
 }
 
@@ -89,6 +98,34 @@ private fun SectionLabel(text: String) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
     )
+}
+
+/** A settings row toggled by a switch, for a setting that is on or off rather than chosen. */
+@Composable
+private fun SwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .toggleable(value = checked, onValueChange = onCheckedChange)
+                .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = checked, onCheckedChange = null, modifier = Modifier.padding(start = 12.dp))
+    }
 }
 
 @Composable

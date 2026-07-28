@@ -28,7 +28,7 @@ use crate::config::{Config, RelayMode};
 use crate::error::{Code, ControlError};
 use crate::identity::{node_id_hex, parse_node_id_hex};
 use crate::pair::{
-    self, gate, sas_digits, signal, Ticket, DEFAULT_WINDOW_S, NONCE_LEN, PAIR_METHOD,
+    self, ack, gate, sas_digits, signal, Ticket, DEFAULT_WINDOW_S, NONCE_LEN, PAIR_METHOD,
 };
 use crate::protocol::{event_line, NodeAddrWire, NodeInfoResult, StatusResult};
 use crate::trust::TrustStore;
@@ -1490,9 +1490,17 @@ fn map_conn_error(e: ConnectionError) -> ControlError {
 /// Run the symmetric confirm exchange over an established pairing connection.
 ///
 /// Each side sends its human's decision, reads the peer's, and commits the peer
-/// to its trust store only if both decisions are `CONFIRM`. Neither side closes
-/// the connection until it has seen the peer finish, so a decision is never
-/// truncated (transport spec 4.2).
+/// to its trust store only if both decisions are `CONFIRM` (transport spec 4.2).
+///
+/// The exchange then runs a second, one-byte ack round before either end closes.
+/// That is not ceremony: closing a QUIC connection discards stream data the peer
+/// received but has not yet read, so a side that closed the moment it held the
+/// peer's decision could destroy its own decision in flight and leave trust
+/// committed on one side only, with the two stores disagreeing about whether the
+/// devices are paired. A side sends its ack only after it has read the peer's
+/// decision, so waiting for the peer's ack before closing proves the peer already
+/// has ours. Losing the ack itself is harmless (both decisions have crossed by
+/// then), which is why that read is bounded rather than required.
 #[allow(clippy::too_many_arguments)]
 async fn run_confirm(
     trust: &Arc<Mutex<TrustStore>>,
@@ -1515,13 +1523,18 @@ async fn run_confirm(
         conn.close(VarInt::from_u32(0), b"pairing aborted");
         return PairOutcome::Mismatch;
     }
-    let _ = send.finish();
 
     let mut peer_byte = [0u8; 1];
     let peer_ok = recv.read_exact(&mut peer_byte).await.is_ok() && peer_byte[0] == signal::CONFIRM;
-    // Wait for the peer to finish its side before closing, so it has had a chance
-    // to read our decision.
-    let _ = tokio::time::timeout(PAIR_DRAIN, recv.read_to_end(16)).await;
+
+    // Acknowledge the peer's decision, then wait for its acknowledgement of ours
+    // before letting the connection close (see this function's doc comment). The
+    // send half is only finished here, after the ack, so the whole exchange is one
+    // ordered stream.
+    let _ = send.write_all(&[ack::RECEIVED]).await;
+    let _ = send.finish();
+    let mut peer_ack = [0u8; 1];
+    let _ = tokio::time::timeout(PAIR_DRAIN, recv.read_exact(&mut peer_ack)).await;
 
     let outcome = if decided && peer_ok {
         match trust

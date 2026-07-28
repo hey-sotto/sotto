@@ -215,7 +215,7 @@ Response `200 OK`, a `Page` of Project objects.
 
 ### 4.3 GET /v1/projects/{project_id}
 
-Response `200 OK` with the Project object, or `404` if no such project (Section 4.8).
+Response `200 OK` with the Project object, or `404` if no such project (Section 4.10).
 
 ### 4.4 POST /v1/chats
 
@@ -268,7 +268,27 @@ Response `200 OK`, a `Page` of Message objects.
 }
 ```
 
-### 4.8 Errors
+### 4.8 PATCH /v1/chats/{chat_id}
+
+Renames a chat. Only the `title` is mutable; `id`, `project_id`, and `created_at` are immutable once the chat exists. Body:
+
+```json
+{ "title": "Launch checklist" }
+```
+
+- `title` optional, 0..200 chars after trim. A null (or omitted) `title` clears the chat's title. Unknown body fields are rejected with `422` (`extra="forbid"`).
+
+Response `200 OK`, the updated Chat object (Section 3.2), or `404` if no such chat (detail `unknown chat: <id>`).
+
+### 4.9 DELETE /v1/chats/{chat_id}
+
+Deletes a chat, its messages, and any chat-scoped tool policies. Idempotent only in effect: a second delete of the same id is a `404`, since the chat no longer exists.
+
+Response `204 No Content` with an empty body, or `404` if no such chat (detail `unknown chat: <id>`).
+
+Deleting a project-less or a project-owned chat behaves identically; the chat's owning project (if any) is untouched. There is no `DELETE /v1/projects/{project_id}` in this revision; project deletion is a separate concern and out of scope here.
+
+### 4.10 Errors
 
 The API uses standard HTTP status codes and the **single OpenAI-style error envelope** from `api.md` section 9, the same one the rest of the service returns:
 
@@ -341,6 +361,14 @@ class ChatStore(ABC):
     ) -> Page[Chat]: ...
     # UNSET -> all chats. None -> only project-less chats. A value -> that project.
 
+    def delete_chat(self, chat_id: ChatId) -> None: ...
+    # Deletes the chat, its messages, and its chat-scoped tool policies.
+    # Raises KeyError if the chat does not exist.
+
+    def rename_chat(self, chat_id: ChatId, title: str | None) -> Chat: ...
+    # Sets the chat title (None clears it), returns the stored chat.
+    # Raises KeyError if the chat does not exist.
+
     # Messages
     def append_message(self, chat_id: ChatId, message: Message) -> Message: ...
     # Assigns id and created_at if not set, persists, returns the stored Message.
@@ -366,7 +394,9 @@ The current `store.py` must change as follows. These are the only behavioral cha
 - `create_project` gains the `instructions` and `tool_overrides` parameters.
 - `create_chat` makes `project_id` optional and nullable; raises `KeyError` only when a non-null `project_id` is unknown.
 - `append_message` returns the stored `Message` (with assigned `id` and `created_at`) instead of the `Chat`. This is a return-type change from the baseline; the only current caller is the completions stub, which is updated in the same PR.
-- New methods: `list_projects`, `list_chats`, `list_messages`.
+- New methods: `list_projects`, `list_chats`, `list_messages`, `delete_chat`, `rename_chat`.
+- `delete_chat` removes the chat, cascades to its messages, and removes its chat-scoped `tool_policy` rows. The cascade is Python-driven in the SQL backend (not a database `ON DELETE`), so it is identical on SQLite (which does not enforce the foreign key by default) and Postgres. It raises `KeyError("unknown chat: c")` for an unknown id.
+- `rename_chat` mutates only the `title` (`None` clears it) and returns the stored `Chat`; it raises `KeyError("unknown chat: c")` for an unknown id.
 
 ### 5.3 Behavioral guarantees (the contract)
 
@@ -376,12 +406,14 @@ Every backend must satisfy all of the following. These map one-to-one onto the c
 2. **Timestamps.** `created_at` is set on create to the current Unix time and never changes afterward. Within a single chat, messages appended in order have non-decreasing `created_at`; ordering ties break by `id`.
 3. **Get semantics.** `get_project` / `get_chat` return the stored object for a known id and `None` for an unknown id. They never raise.
 4. **Create-then-get round trip.** An object returned by a `create_*` call is byte-for-byte equal (field by field) to the object later returned by the matching `get_*` and to the entry that appears in the matching `list_*`.
-5. **Foreign keys.** `create_chat(project_id=p)` with unknown `p` raises `KeyError("unknown project: p")`. `append_message` and `list_messages` on an unknown chat raise `KeyError("unknown chat: c")`.
+5. **Foreign keys.** `create_chat(project_id=p)` with unknown `p` raises `KeyError("unknown project: p")`. `append_message`, `list_messages`, `delete_chat`, and `rename_chat` on an unknown chat raise `KeyError("unknown chat: c")`.
 6. **List ordering.** `list_projects` and `list_chats` return most-recent-first (`created_at` desc, `id` desc). `list_messages` returns chronological (`created_at` asc, `id` asc).
 7. **List filtering.** `list_chats(UNSET)` returns all chats; `list_chats(None)` returns only project-less chats; `list_chats(p)` returns only chats whose `project_id == p`.
 8. **Pagination.** With N items and `limit=k`, the first call returns the first `k` items and a non-null `next_cursor` when `N > k`; following the cursor returns the next `k`; the final page returns `next_cursor = null`. Concatenating pages reproduces the full ordered list with no duplicates and no gaps. An item created after paging began may appear or not; the contract only guarantees no duplicates and no gaps among items present before paging began.
 9. **Empty results.** Listing an empty store, or an empty chat, returns `{ items: [], next_cursor: null }`, never an error.
 10. **Append linkage.** A message appended to a chat appears in that chat's `list_messages` and nowhere else; its `chat_id` matches.
+11. **Delete removal.** After `delete_chat(c)`, `get_chat(c)` returns `None`, `c` no longer appears in `list_chats`, `list_messages(c)` raises `KeyError`, and any chat-scoped tool policies for `c` are gone. Deleting one chat leaves every other chat and its messages untouched. On a durable backend the removal survives a reopen.
+12. **Rename update.** After `rename_chat(c, t)`, `get_chat(c).title == t` (with `t` possibly `None`); no other field changes. On a durable backend the new title survives a reopen.
 
 ### 5.4 The shared contract test
 
@@ -419,8 +451,10 @@ The completions endpoint is the only writer of messages in this revision. The st
   2. runs the agent loop,
   3. `append_message(chat_id, Message(role="assistant", content=...))` for the reply (after the stream completes, with the full assembled content),
   4. and may append `role="tool"` messages for tool calls and results.
-- When no `chat_id` is present, the completion is stateless and nothing is persisted, preserving the current stub behavior and OpenAI compatibility.
+- When no `chat_id` is present, the turn is **still recorded**: the orchestrator creates a chat via `create_chat(project_id)` and writes the same two messages into it, then echoes the new id so the client can adopt it. This is `api.md` section 7.3 rule 3, and it is what makes "start talking, keep the conversation" work without the client having to create a chat first. An earlier revision of this section claimed the no-`chat_id` case was stateless; that was wrong and contradicted `api.md`.
+- The one truly stateless path is the explicit `store: false` opt-out (`api.md` section 7.5): no chat is created and no message is written, not even against a supplied `chat_id`. It exists so a one-shot caller (a probe, a script, a stock OpenAI SDK client) does not leave a chat behind on every call.
 - The user message is persisted before generation so that an interrupted turn (barge-in) still records what the user said. The assistant message is persisted once, with final content, when generation finishes.
+- A client that lets the server create the chat MUST persist the echoed id and send it on the next turn, or every turn starts a fresh single-turn chat and the recents list fills with orphans. The Android client's binding of that id is tracked separately in issue #227.
 
 This means the messages returned by `GET /v1/chats/{chat_id}/messages` are the durable record assembled by completions, and the phone's offline Room cache (design doc section 10) reconciles against exactly this list.
 

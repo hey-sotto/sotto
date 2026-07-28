@@ -62,7 +62,7 @@ class TunnelingChatCompletionsClient(
 
                 sendControl(output, tunnelOpenRequest())
                 if (!isOk(reader.readLine())) {
-                    emit(StreamEvent.Failed("the tunnel to the Mac could not be opened", null))
+                    emit(StreamEvent.Failed("the tunnel to the Mac could not be opened", MAC_UNREACHABLE))
                     return@use
                 }
 
@@ -71,17 +71,23 @@ class TunnelingChatCompletionsClient(
                 streamHttpResponse(reader)
             }
         }
-            .catch { cause -> emit(StreamEvent.Failed(cause.message ?: "transport error", null)) }
+            .catch { cause -> emit(StreamEvent.Failed(cause.message ?: "transport error", MAC_UNREACHABLE)) }
             .flowOn(ioDispatcher)
 
     private suspend fun FlowCollector<StreamEvent>.streamHttpResponse(reader: BufferedReader) {
         val code = readHttpStatus(reader)
-        if (code == null || code !in HTTP_OK_MIN..HTTP_OK_MAX) {
-            emit(StreamEvent.Failed("the server returned HTTP ${code ?: "no status"}", null))
+        if (code == null) {
+            // No status line at all: the tunnel opened but nothing on the far side answered
+            // (the orchestrator is stopped), which is an unreachable Mac, not a Mac error.
+            emit(StreamEvent.Failed("the Mac sent no HTTP response", MAC_UNREACHABLE))
+            return
+        }
+        if (code !in HTTP_OK_MIN..HTTP_OK_MAX) {
+            emit(StreamEvent.Failed("the server returned HTTP $code", MAC_HTTP_ERROR))
             return
         }
         if (!emitSseEvents(reader)) {
-            emit(StreamEvent.Failed("the stream ended before completion", null))
+            emit(StreamEvent.Failed("the stream ended before completion", MAC_UNREACHABLE))
         }
     }
 
@@ -183,14 +189,25 @@ class TunnelingChatCompletionsClient(
             content = content,
         )
 
-    private companion object {
-        const val DEFAULT_MODEL = "sotto-fast"
-        const val CLIENT_VERSION = "0.3.1"
-        const val DATA_ALPN = "sotto/data/1"
-        const val PROTOCOL_VERSION = 1
-        const val HTTP_OK_MIN = 200
-        const val HTTP_OK_MAX = 299
-        val DEFAULT_JSON =
+    companion object {
+        /**
+         * The failure code for a Mac that never answered: the dial failed, the transport
+         * threw, or the stream died before it completed. It is the only failure the
+         * on-device fallback reroutes on (see [FallbackChatCompletionsClient]), because
+         * every other code means a reachable Mac reported something.
+         */
+        const val MAC_UNREACHABLE = "mac_unreachable"
+
+        /** The failure code for a Mac that answered with a non-2xx HTTP status. */
+        const val MAC_HTTP_ERROR = "mac_http_error"
+
+        private const val DEFAULT_MODEL = "sotto-fast"
+        private const val CLIENT_VERSION = "0.3.1"
+        private const val DATA_ALPN = "sotto/data/1"
+        private const val PROTOCOL_VERSION = 1
+        private const val HTTP_OK_MIN = 200
+        private const val HTTP_OK_MAX = 299
+        private val DEFAULT_JSON =
             Json {
                 ignoreUnknownKeys = true
                 encodeDefaults = true

@@ -10,15 +10,21 @@ import com.doyledit.sotto.chat.ConversationViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-/** The drawer's navigation callbacks, each closing the drawer as a side effect. */
+/** The drawer's navigation and chat-management callbacks. */
 data class DrawerActions(
-    val onSelectProject: (String?) -> Unit,
+    val onSelectChat: (String) -> Unit,
     val onNewChat: () -> Unit,
+    val onDeleteChat: (String) -> Unit,
+    val onRenameChat: (String, String) -> Unit,
     val onOpenTools: () -> Unit,
     val onOpenSettings: () -> Unit,
 )
 
-/** Wires the drawer's actions to close it, then select a project or open another screen. */
+/**
+ * Wires the drawer's actions to the ViewModel. Opening a chat or starting a new one
+ * closes the drawer as a side effect; delete and rename leave it open so the user can
+ * keep managing the list.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 fun drawerActions(
     scope: CoroutineScope,
@@ -28,14 +34,16 @@ fun drawerActions(
     onOpenSettings: () -> Unit,
 ): DrawerActions =
     DrawerActions(
-        onSelectProject = {
+        onSelectChat = {
             scope.launch { drawerState.close() }
-            viewModel.onIntent(ConversationIntent.SelectProject(it))
+            viewModel.onIntent(ConversationIntent.SelectChat(it))
         },
         onNewChat = {
             scope.launch { drawerState.close() }
             viewModel.onIntent(ConversationIntent.NewChat)
         },
+        onDeleteChat = { viewModel.onIntent(ConversationIntent.DeleteChat(it)) },
+        onRenameChat = { id, title -> viewModel.onIntent(ConversationIntent.RenameChat(id, title)) },
         onOpenTools = {
             scope.launch { drawerState.close() }
             onOpenTools()

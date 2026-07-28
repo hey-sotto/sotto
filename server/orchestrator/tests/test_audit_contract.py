@@ -24,6 +24,7 @@ from dataclasses import dataclass
 import pytest
 
 from orchestrator.audit import (
+    AuditExport,
     AuditLog,
     InMemoryAuditLog,
     PermissionGrant,
@@ -246,6 +247,76 @@ def test_bad_cursor_raises_value_error(log: AuditLog) -> None:
     """A cursor that does not decode raises ValueError."""
     with pytest.raises(ValueError, match="invalid cursor"):
         log.list_invocations(cursor="not-a-real-cursor")
+
+
+def test_metadata_only_null_arguments_round_trip(log: AuditLog) -> None:
+    """A metadata-only record (arguments None) reads back as null, not an object.
+
+    tools.md 7.4 keeps the default posture distinguishable from a debug record
+    that happened to carry an empty argument object, so None must survive the
+    round trip rather than collapsing to ``{}``.
+    """
+    stored = log.record_invocation(_invocation(arguments=None))
+    assert stored.arguments is None
+    got = log.list_invocations().items[0]
+    assert got.arguments is None
+
+
+def test_prune_expires_records_before_cutoff(log: AuditLog) -> None:
+    """Prune drops every record older than the cutoff, across both kinds."""
+    old_call = _invocation(created_at=10.0, invocation_id="old")
+    new_call = _invocation(created_at=100.0, invocation_id="new")
+    log.record_invocation(old_call)
+    kept_call = log.record_invocation(new_call)
+    log.record_grant(PermissionGrant(granted=["sms"], created_at=10.0))
+    kept_grant = log.record_grant(PermissionGrant(granted=["alarms"], created_at=100.0))
+
+    removed = log.prune(before=50.0)
+
+    assert removed == 2
+    assert [r.id for r in log.list_invocations().items] == [kept_call.id]
+    assert [g.id for g in log.list_grants().items] == [kept_grant.id]
+
+
+def test_prune_is_inclusive_of_the_cutoff_edge(log: AuditLog) -> None:
+    """A record exactly at the cutoff is kept; only strictly-older rows expire."""
+    log.record_invocation(_invocation(created_at=50.0, invocation_id="edge"))
+    assert log.prune(before=50.0) == 0
+    assert len(log.list_invocations().items) == 1
+
+
+def test_clear_empties_the_whole_trail(log: AuditLog) -> None:
+    """Clear is all-or-nothing over both record kinds and reports the count."""
+    log.record_invocation(_invocation(invocation_id="a"))
+    log.record_invocation(_invocation(invocation_id="b"))
+    log.record_grant(PermissionGrant(granted=["sms"]))
+
+    removed = log.clear()
+
+    assert removed == 3
+    assert log.list_invocations().items == []
+    assert log.list_grants().items == []
+
+
+def test_export_dumps_both_kinds_newest_first(log: AuditLog) -> None:
+    """Export returns every invocation and grant, each newest first."""
+    older = log.record_invocation(_invocation(created_at=1.0, invocation_id="older"))
+    newer = log.record_invocation(_invocation(created_at=2.0, invocation_id="newer"))
+    grant_older = log.record_grant(PermissionGrant(granted=["sms"], created_at=1.0))
+    grant_newer = log.record_grant(PermissionGrant(granted=["alarms"], created_at=2.0))
+
+    dump = log.export()
+
+    assert isinstance(dump, AuditExport)
+    assert [r.id for r in dump.invocations] == [newer.id, older.id]
+    assert [g.id for g in dump.grants] == [grant_newer.id, grant_older.id]
+
+
+def test_export_of_empty_trail(log: AuditLog) -> None:
+    """Exporting an empty trail yields empty lists, never an error."""
+    dump = log.export()
+    assert dump.invocations == []
+    assert dump.grants == []
 
 
 def test_durability(factory: _Factory) -> None:

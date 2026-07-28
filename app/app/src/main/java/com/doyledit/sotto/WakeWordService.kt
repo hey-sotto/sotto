@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.util.Log
+import com.doyledit.sotto.voice.WakeWord
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+/**
+ * The always-listening hotword foreground service (issue #288, part of the voice-invocation
+ * epic #282). It runs the process-scoped [com.doyledit.sotto.voice.WakeWordListener] in a
+ * service-owned scope so "Hey Sotto" opens a voice turn hands-free, alongside (not instead of)
+ * the existing push-to-talk and the voice-mode button.
+ *
+ * It runs only when the user turned the wake word on and the microphone permission is granted
+ * (see [start]), and it declares the `microphone` foreground-service type, so the system shows
+ * the microphone indicator the entire time it listens. That visibility is the point: an
+ * always-open microphone is opt-in and never silent about being open. Audio never leaves the
+ * spotter, which holds only its own short rolling window; nothing is recorded or sent.
+ *
+ * On a detection the service signals the [com.doyledit.sotto.voice.WakeWordEvents] latch and
+ * brings [MainActivity] to the front, which enters voice mode. Starting an activity from the
+ * background is restricted on Android 10+, so that leg lands when the app holds the assistant
+ * role (issue #289, which the user grants from settings) or is already visible; the latch covers
+ * the rest, so a wake fired without the role is honored the moment the app is next on screen,
+ * and the ongoing notification is tappable as the manual route.
+ *
+ * Lifecycle: the listener runs in [scope]; [onDestroy] cancels it, which releases the
+ * microphone and the model. If the listener reports an error (no model, or capture denied) the
+ * service stops itself rather than holding a microphone notification that can hear nothing.
+ */
+class WakeWordService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        if (!startForegroundNotified()) {
+            stopSelf()
+            return
+        }
+        val wakeWord = WakeWord.getInstance(this)
+        scope.launch {
+            wakeWord.listener.detections.collect {
+                wakeWord.events.signal()
+                openVoiceMode()
+            }
+        }
+        // run() returns only when the loop gives up (no model, or capture denied). Holding a
+        // microphone notification past that would claim to be listening when nothing is.
+        scope.launch {
+            wakeWord.listener.run()
+            Log.w(TAG, "wake word stopped: ${wakeWord.listener.state.value.error}")
+            stopSelf()
+        }
+    }
+
+    // START_NOT_STICKY, unlike the tool link's START_STICKY: a microphone foreground service is
+    // while-in-use, so a system-initiated restart with no visible activity would be refused at
+    // startForeground and take the process with it. MainActivity restarts it from the foreground.
+    override fun onStartCommand(
+        intent: Intent?,
+        flags: Int,
+        startId: Int,
+    ): Int = START_NOT_STICKY
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    /**
+     * Bring the conversation to the front so the pending wake becomes a voice turn. Since
+     * Android 10 a background activity start is silently refused (not thrown) unless the app is
+     * exempt, which the assistant role would make it; until then this lands only when the app
+     * is already visible, and the latched wake covers the rest.
+     */
+    private fun openVoiceMode() {
+        startActivity(voiceModeIntent(this))
+    }
+
+    /**
+     * Post the ongoing notification and enter the foreground as a microphone service. Returns
+     * false if the platform refuses (a microphone foreground service may only start while the
+     * app has while-in-use access), so the caller can stop instead of crashing the process.
+     */
+    @Suppress("TooGenericExceptionCaught")
+    private fun startForegroundNotified(): Boolean =
+        try {
+            startForegroundListening()
+            true
+        } catch (error: Exception) {
+            Log.w(TAG, "microphone foreground service refused", error)
+            false
+        }
+
+    private fun startForegroundListening() {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_ID,
+                getString(R.string.wake_word_channel_name),
+                NotificationManager.IMPORTANCE_LOW,
+            ),
+        )
+        val notification: Notification =
+            Notification.Builder(this, CHANNEL_ID)
+                .setContentTitle(getString(R.string.app_name))
+                .setContentText(getString(R.string.wake_word_notification_text))
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentIntent(
+                    PendingIntent.getActivity(
+                        this,
+                        0,
+                        voiceModeIntent(this),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    ),
+                )
+                .setOngoing(true)
+                .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    companion object {
+        private const val TAG = "SottoWakeWord"
+        private const val CHANNEL_ID = "sotto_wake_word"
+        private const val NOTIFICATION_ID = 1002
+
+        private fun voiceModeIntent(context: Context): Intent =
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+
+        /**
+         * Start the hotword service, but only when the wake word is on and the microphone
+         * permission is granted (see [WakeWord.isArmed]). Called from a foreground context (the
+         * activity on launch, or the voice-settings toggle) so the microphone
+         * foreground-service start is allowed under the while-in-use restrictions. Idempotent
+         * when already running.
+         *
+         * Arguments:
+         *     context: The context to start the service from.
+         */
+        fun start(context: Context) {
+            if (!WakeWord.isArmed(context)) return
+            context.startForegroundService(Intent(context, WakeWordService::class.java))
+        }
+
+        /**
+         * Stop the hotword service and release the microphone. Called when the user turns the
+         * wake word off.
+         *
+         * Arguments:
+         *     context: The context to stop the service from.
+         */
+        fun stop(context: Context) {
+            context.stopService(Intent(context, WakeWordService::class.java))
+        }
+    }
+}

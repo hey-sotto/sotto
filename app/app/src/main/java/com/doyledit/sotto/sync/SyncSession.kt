@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.sync
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import java.util.concurrent.ConcurrentHashMap
+
+/** A sync session that ended on a protocol fault; the engine reconnects from it. */
+class SyncProtocolException(message: String) : Exception(message)
+
+/**
+ * One `sotto/sync/1` session with the Mac, from `hello` to the end of the stream
+ * (docs/specs/sync.md section 10).
+ *
+ * The shape is the spec's, in order: greet with the durable cursor and epoch, drain `pull`
+ * pages until one comes back with `has_more = false`, then push everything the mirror holds
+ * dirty and stay attached, applying live `batch` messages and pushing as the user writes.
+ * A `full_resync` reply buffers the whole replacement pull and swaps it in only once it has
+ * drained (section 5.2), so an interrupted resync leaves the old mirror rather than an empty
+ * one.
+ *
+ * The session never assigns a `seq` and never invents an id; it is a pure reconciler over
+ * [SyncMirror]. It also stamps this phone's `device_id` onto every outgoing record, because
+ * a local write is authored before the sidecar is asked for the endpoint id (section 4).
+ *
+ * Arguments:
+ *     stream: The open message stream, which also carries this phone's endpoint id.
+ *     mirror: The local mirror to reconcile.
+ *     outbox: The local write path whose signals wake the pusher.
+ *     pullLimit: The advisory page size asked for on each `pull` (section 5.3).
+ *     pingIntervalMillis: How often an idle stream is pinged (section 5.7 recommends 20 s).
+ *     now: The millisecond clock stamped into `ping`.
+ */
+class SyncSession(
+    private val stream: SyncStream,
+    private val mirror: SyncMirror,
+    private val outbox: SyncOutbox,
+    private val pullLimit: Int = DEFAULT_PULL_LIMIT,
+    private val pingIntervalMillis: Long = DEFAULT_PING_INTERVAL_MILLIS,
+    private val now: () -> Long = System::currentTimeMillis,
+) {
+    private val drained = CompletableDeferred<Unit>()
+
+    // Written by the pusher and read by the reader, so it is shared across two coroutines.
+    private val inFlight = ConcurrentHashMap<String, SyncChange>()
+    private val resyncBuffer = mutableListOf<SyncChange>()
+    private var resyncing = false
+    private var epoch: String? = null
+
+    @Volatile
+    private var unansweredPings = 0
+
+    /**
+     * Run the session until the peer closes the stream or a protocol fault ends it.
+     * Suspends for the life of one connection; the caller owns the stream and closes it.
+     */
+    suspend fun run() =
+        coroutineScope {
+            handshake()
+            val pusher = launch { pushLoop() }
+            val pinger = launch { pingLoop() }
+            try {
+                readLoop()
+            } finally {
+                pusher.cancel()
+                pinger.cancel()
+            }
+        }
+
+    /** Greet the Mac and start the drain (sections 5.1, 5.2 and 10 steps 2 to 4). */
+    private suspend fun handshake() {
+        val cursor = mirror.cursor()
+        val known = mirror.epoch()
+        stream.send(
+            buildJsonObject {
+                put("type", HELLO)
+                put("protocol_version", SYNC_PROTOCOL_VERSION)
+                put("device_id", stream.deviceId)
+                put("cursor", cursor)
+                put("epoch", known)
+            },
+        )
+        val ack = stream.receive() ?: throw SyncProtocolException("the Mac closed before hello_ack")
+        if (ack["type"]?.jsonPrimitive?.content != HELLO_ACK) {
+            throw SyncProtocolException("the Mac answered hello with ${ack["type"]}")
+        }
+        val version = ack["protocol_version"]?.jsonPrimitive?.longOrNull ?: SYNC_PROTOCOL_VERSION.toLong()
+        if (version > SYNC_PROTOCOL_VERSION) {
+            // Only the integer in the ALPN can make a breaking wire change (section 2), so a
+            // Mac claiming a higher version is speaking a dialect this build cannot read.
+            // Say so before dropping the stream rather than misparsing its batches (5.8).
+            fail("protocol_version", "this phone speaks protocol_version $SYNC_PROTOCOL_VERSION")
+        }
+        epoch = ack["epoch"]?.jsonPrimitive?.contentOrNull
+        resyncing = ack["full_resync"]?.jsonPrimitive?.booleanOrNull == true
+        if (!resyncing) mirror.rememberEpoch(epoch)
+        stream.send(pull(since = if (resyncing) 0L else cursor))
+    }
+
+    /** Dispatch inbound messages until the stream ends cleanly (section 5). */
+    private suspend fun readLoop() {
+        while (true) {
+            val message = stream.receive() ?: return
+            when (message["type"]?.jsonPrimitive?.content) {
+                BATCH -> onBatch(message)
+                PUSH_ACK -> onPushAck(message)
+                PING -> stream.send(pong(message["t"]?.jsonPrimitive?.longOrNull))
+                PONG -> unansweredPings = 0
+                ERROR -> throw SyncProtocolException(message["code"]?.jsonPrimitive?.content ?: "unspecified")
+                // An additive message type from a newer Mac must not tear the link down.
+                else -> continue
+            }
+        }
+    }
+
+    /** Apply one `batch`, then either pull the next page or start pushing (section 5.4). */
+    private suspend fun onBatch(message: JsonObject) {
+        val changes =
+            message["changes"]?.jsonArray.orEmpty().mapNotNull { SyncChange.fromWire(it.jsonObject) }
+        val nextCursor = message["next_cursor"]?.jsonPrimitive?.longOrNull ?: mirror.cursor()
+        val hasMore = message["has_more"]?.jsonPrimitive?.booleanOrNull == true
+
+        if (resyncing) {
+            resyncBuffer += changes
+            if (hasMore) return stream.send(pull(since = nextCursor))
+            mirror.replaceAll(resyncBuffer.toList(), nextCursor, epoch)
+            resyncBuffer.clear()
+            resyncing = false
+        } else {
+            mirror.applyBatch(changes, nextCursor)
+            if (hasMore) return stream.send(pull(since = nextCursor))
+        }
+        // The drain is done, which releases the pusher; later live batches just re-complete.
+        drained.complete(Unit)
+    }
+
+    /** Resolve one `push_ack`: clear, overwrite, or dead-letter per result (section 5.6). */
+    private suspend fun onPushAck(message: JsonObject) {
+        message["results"]?.jsonArray.orEmpty().map { it.jsonObject }.forEach { result ->
+            val id = result["id"]?.jsonPrimitive?.content ?: return@forEach
+            val pushed = inFlight.remove(id) ?: return@forEach
+            when (result["status"]?.jsonPrimitive?.content) {
+                "applied" -> result["seq"]?.jsonPrimitive?.longOrNull?.let { mirror.markApplied(pushed, it) }
+                "stale" ->
+                    result["winner"]?.jsonObject?.let(SyncChange::fromWire)?.let { mirror.overwrite(it) }
+                "rejected" ->
+                    mirror.deadLetter(id, result["reason"]?.jsonPrimitive?.content ?: "rejected by the Mac")
+                else -> Unit
+            }
+        }
+    }
+
+    /** Push dirty records once the drain finishes, then on every local write (step 5). */
+    private suspend fun pushLoop() {
+        drained.await()
+        while (true) {
+            outbox.drainSignals()
+            val pending = mirror.pending()
+            if (pending.isNotEmpty()) {
+                // Stamp this phone's endpoint id: a local write is authored before the
+                // sidecar is asked who we are, and the Mac requires a non-empty writer.
+                val stamped = pending.map { it.copy(updatedBy = it.updatedBy.ifBlank { stream.deviceId }) }
+                stamped.forEach { inFlight[it.id] = it }
+                stream.send(
+                    buildJsonObject {
+                        put("type", PUSH)
+                        putJsonArray("changes") { stamped.forEach { add(it.toWire()) } }
+                    },
+                )
+            }
+            outbox.awaitWrite()
+        }
+    }
+
+    /**
+     * Keep an idle stream alive, and notice a dead one: two consecutive unanswered pings
+     * mean the link is gone even though the socket has not reported it (section 5.7).
+     */
+    private suspend fun pingLoop() {
+        while (true) {
+            delay(pingIntervalMillis)
+            if (unansweredPings >= MISSED_PONG_LIMIT) {
+                // Close before throwing. The reader is parked in a blocking socket read that
+                // coroutine cancellation cannot interrupt, so without this the session would
+                // hang on a link that is already gone, which is the one case the keepalive
+                // exists to catch. Closing the stream makes that read fail and unwind.
+                runCatching { stream.close() }
+                throw SyncProtocolException("the Mac missed $MISSED_PONG_LIMIT pongs")
+            }
+            stream.send(
+                buildJsonObject {
+                    put("type", PING)
+                    put("t", now())
+                },
+            )
+            unansweredPings += 1
+        }
+    }
+
+    private fun pull(since: Long): JsonObject =
+        buildJsonObject {
+            put("type", PULL)
+            put("since", since)
+            put("limit", pullLimit)
+        }
+
+    private fun pong(t: Long?): JsonObject =
+        buildJsonObject {
+            put("type", PONG)
+            put("t", t)
+        }
+
+    /** Tell the peer why the session is ending (section 5.8), then end it. */
+    private suspend fun fail(
+        code: String,
+        detail: String,
+    ): Nothing {
+        runCatching {
+            stream.send(
+                buildJsonObject {
+                    put("type", ERROR)
+                    put("code", code)
+                    put("message", detail)
+                },
+            )
+        }
+        throw SyncProtocolException(detail)
+    }
+
+    companion object {
+        /** The advisory page size for a `pull`; the Mac caps it at 1000 (section 5.3). */
+        const val DEFAULT_PULL_LIMIT: Int = 500
+
+        /** The idle keepalive interval the spec recommends: 20 s (section 5.7). */
+        const val DEFAULT_PING_INTERVAL_MILLIS: Long = 20_000L
+
+        private const val MISSED_PONG_LIMIT = 2
+        private const val HELLO = "hello"
+        private const val HELLO_ACK = "hello_ack"
+        private const val PULL = "pull"
+        private const val BATCH = "batch"
+        private const val PUSH = "push"
+        private const val PUSH_ACK = "push_ack"
+        private const val PING = "ping"
+        private const val PONG = "pong"
+        private const val ERROR = "error"
+    }
+}

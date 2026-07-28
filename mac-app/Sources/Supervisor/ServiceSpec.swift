@@ -2,6 +2,7 @@
 // Copyright (C) 2026 SOTTO contributors
 
 import Foundation
+import TransportClient
 
 /// How a single native service is launched and checked for readiness.
 ///
@@ -94,19 +95,62 @@ public extension ServiceSpec {
                     "SOTTO_ORCH_PORT": "8000",
                     "OLLAMA_HOST": "http://127.0.0.1:11434",
                     "SOTTO_TTS_HOST": "http://127.0.0.1:8880",
+                    // The orchestrator reaches the sidecar over the same local control
+                    // socket the sidecar listens on (config-and-secrets.md section 4.6).
+                    "SOTTO_SIDECAR_SOCKET": SidecarConstants.defaultSocketPath,
                 ]
             )
         case .sidecar:
+            // The `listen` subcommand requires SOTTO_SIDECAR_SOCKET and
+            // SOTTO_SIDECAR_STATE_DIR (no CLI defaults), so both are supplied here or the
+            // process would exit immediately. The socket is the canonical path the
+            // mac-app dials (SidecarConstants), and the state dir is a sibling directory;
+            // the sidecar creates both parents on first run.
             ServiceSpec(
                 service: .sidecar,
                 executable: "sotto-sidecar",
-                arguments: ["listen"]
+                arguments: ["listen"],
+                environment: [
+                    "SOTTO_SIDECAR_SOCKET": SidecarConstants.defaultSocketPath,
+                    "SOTTO_SIDECAR_STATE_DIR": sidecarStateDirectory,
+                ]
             )
         }
     }
 
-    /// Default specs for every managed service, in menu order.
+    /// The sidecar's state directory: `~/Library/Application Support/SOTTO/sidecar`.
+    ///
+    /// A sibling of the control socket. The sidecar's secret key and trust store default
+    /// to `node.key` and `trust.json` within it, and the sidecar creates the directory on
+    /// first run.
+    private static var sidecarStateDirectory: String {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/SOTTO/sidecar", isDirectory: true)
+            .path
+    }
+
+    /// The default fleet the supervisor manages: the required services only, in menu
+    /// order.
+    ///
+    /// A distributed appliance launches the orchestrator, the transport sidecar, and
+    /// Ollama and nothing else. On-device STT/TTS is canonical (#242), so the Mac speech
+    /// services are opt-in (`optionalDefaults`) and their absence is never an unhealthy
+    /// state: they are simply not in this fleet.
     static var defaults: [ServiceSpec] {
+        ManagedService.requiredServices.map { ServiceSpec.default(for: $0) }
+    }
+
+    /// Specs for the opt-in Mac speech services (Parakeet, Kokoro), in menu order.
+    ///
+    /// These back only the optional, unused Mac fused `/v1/voice/turn` fallback. An
+    /// operator can add them to a supervisor to run them, but they are never in the
+    /// default fleet.
+    static var optionalDefaults: [ServiceSpec] {
+        ManagedService.optionalServices.map { ServiceSpec.default(for: $0) }
+    }
+
+    /// Default specs for every managed service (required plus optional), in menu order.
+    static var all: [ServiceSpec] {
         ManagedService.allCases.map { ServiceSpec.default(for: $0) }
     }
 }

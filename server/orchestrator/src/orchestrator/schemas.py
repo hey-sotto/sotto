@@ -61,6 +61,10 @@ class ChatCompletionRequest(BaseModel):
         stop: Up to four stop sequences, a single string or a list, or None.
         project_id: SOTTO routing extension: the owning project (api.md section 7).
         chat_id: SOTTO routing extension: the target chat (api.md section 7).
+        store: When false the turn is not recorded: no chat is created and no
+            messages are persisted (api.md section 7.5). None (absent, or an
+            explicit null, which OpenAI types as legal) means unset, which is the
+            stateful behavior every Sotto client wants.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -75,6 +79,7 @@ class ChatCompletionRequest(BaseModel):
     stop: str | list[str] | None = None
     project_id: str | None = None
     chat_id: str | None = None
+    store: bool | None = None
 
 
 class ChatCompletionChoice(BaseModel):
@@ -117,7 +122,8 @@ class ChatCompletionResponse(BaseModel):
         usage: Token accounting for the completion.
         system_fingerprint: Optional raw backend tag behind the resolved alias.
         project_id: SOTTO routing extension: the resolved owning project (api.md 7).
-        chat_id: SOTTO routing extension: the resolved target chat (api.md 7).
+        chat_id: SOTTO routing extension: the resolved target chat (api.md 7), or
+            None for a ``store: false`` turn that resolved no chat (api.md 7.5).
     """
 
     id: str = Field(default_factory=lambda: f"chatcmpl-{uuid.uuid4().hex}")
@@ -128,7 +134,7 @@ class ChatCompletionResponse(BaseModel):
     usage: Usage = Field(default_factory=Usage)
     system_fingerprint: str | None = None
     project_id: str
-    chat_id: str
+    chat_id: str | None
 
 
 # --- Projects / chats / messages REST surface (data-and-rest.md sections 3-4) ---
@@ -195,6 +201,28 @@ class ChatCreate(BaseModel):
         return _trim(value)
 
 
+class ChatUpdate(BaseModel):
+    """Request body for PATCH /v1/chats/{chat_id} (data-and-rest.md section 4.8).
+
+    Renames a chat. Only the title is mutable; ``project_id`` and ``created_at``
+    are immutable once the chat exists.
+
+    Arguments:
+        title: The new title, 0..200 chars after trim. A null (or omitted) title
+            clears the chat's title.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(default=None, max_length=200)
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def _strip(cls, value: str | None) -> str | None:
+        """Trim surrounding whitespace before length validation."""
+        return _trim(value)
+
+
 class ToolPolicySet(BaseModel):
     """Request body for PUT /v1/tools/policy, the phone's policy write-through.
 
@@ -246,6 +274,108 @@ class ToolPolicyOut(BaseModel):
     enabled: bool
     confirm: str | None
     updated_at: float
+
+
+class AuditStatusOut(BaseModel):
+    """Response body for GET /v1/audit/status (tools.md section 7.4).
+
+    Surfaces the deployment's retention and privacy posture so the app can show
+    it, in particular the active argument-content-recording (PII) state that debug
+    mode is not allowed to keep silent.
+
+    Arguments:
+        retention: The retention mode, one of ``off``, ``window``, or
+            ``indefinite``.
+        window_seconds: The retention window in seconds when ``retention`` is
+            ``window``, else null.
+        debug: Whether audit debug mode is configured on.
+        recording_argument_content: Whether argument values (potential PII) are
+            actually being persisted right now (debug on over a recording trail).
+    """
+
+    retention: Literal["off", "window", "indefinite"]
+    window_seconds: float | None
+    debug: bool
+    recording_argument_content: bool
+
+
+class AuditInvocationOut(BaseModel):
+    """One exported tool-invocation record (tools.md section 7.1).
+
+    Arguments:
+        id: Record id.
+        chat_id: Owning chat, or null.
+        turn_id: Owning agent turn, or null.
+        invocation_id: The model ``tool_calls[].id``, or null.
+        tool_name: Registry name of the invoked tool.
+        risk: Resolved risk tier, or ``unknown``.
+        executor: ``phone``, ``mac``, or ``unknown``.
+        arguments: Validated argument values, or null in the metadata-only posture.
+        requires_confirmation: Whether the call required confirmation.
+        decision: ``approved``/``denied``, or null when none was required.
+        status: Terminal result status.
+        error_code: Error code on a non-ok status, or null.
+        peer_id: Verified iroh peer, or null.
+        created_at: Unix seconds when recorded.
+    """
+
+    id: str
+    chat_id: str | None
+    turn_id: str | None
+    invocation_id: str | None
+    tool_name: str
+    risk: str
+    executor: str
+    arguments: dict[str, object] | None
+    requires_confirmation: bool
+    decision: str | None
+    status: str
+    error_code: str | None
+    peer_id: str | None
+    created_at: float
+
+
+class AuditGrantOut(BaseModel):
+    """One exported permission-grant snapshot (tools.md section 7.2).
+
+    Arguments:
+        id: Record id.
+        peer_id: Reporting iroh peer, or null.
+        granted: Capability keys reported as granted at that moment.
+        shizuku: Whether the Shizuku bridge was authorized at report time.
+        created_at: Unix seconds when recorded.
+    """
+
+    id: str
+    peer_id: str | None
+    granted: list[str]
+    shizuku: bool
+    created_at: float
+
+
+class AuditExportOut(BaseModel):
+    """Response body for GET /v1/audit/export (tools.md section 7.4).
+
+    A complete local dump of both record kinds, each newest first, so the owner can
+    keep a copy before clearing the trail.
+
+    Arguments:
+        invocations: Every tool-invocation record.
+        grants: Every permission-grant snapshot.
+    """
+
+    invocations: list[AuditInvocationOut]
+    grants: list[AuditGrantOut]
+
+
+class AuditClearOut(BaseModel):
+    """Response body for POST /v1/audit/clear (tools.md section 7.4).
+
+    Arguments:
+        cleared: The total number of records deleted by the all-or-nothing clear.
+    """
+
+    cleared: int
 
 
 class ProjectOut(BaseModel):
@@ -408,6 +538,84 @@ class MemoryList(BaseModel):
     """
 
     data: list[MemoryOut]
+
+
+class ModelInfo(BaseModel):
+    """One installed model on the mini (issue #226, ``GET /v1/models``).
+
+    Arguments:
+        name: The backend tag, for example ``gemma4:26b``.
+        size: On-disk size in bytes, or null when the backend omits it.
+        modified_at: Last-modified timestamp string from the backend, or null.
+    """
+
+    name: str
+    size: int | None = None
+    modified_at: str | None = None
+
+
+class LoadedModel(BaseModel):
+    """One resident model on the mini (issue #226, the ``loaded`` list).
+
+    Arguments:
+        name: The backend tag currently loaded in memory.
+        size_vram: Bytes resident, or null when the backend omits it.
+        expires_at: When the model unloads (Ollama's ``UNTIL``); a pinned model
+            reports a far-future value, or null when the backend omits it.
+    """
+
+    name: str
+    size_vram: int | None = None
+    expires_at: str | None = None
+
+
+class ModelsList(BaseModel):
+    """Response body for ``GET /v1/models`` (issue #226).
+
+    The Sotto model-management shape, distinct from OpenAI's ``{"object": "list",
+    "data": [...]}``: it carries which models are installed, which single model is
+    active (pinned over tier routing), and which are resident.
+
+    Arguments:
+        models: Every installed model.
+        active: The pinned active-model tag, or null when tier routing is on.
+        loaded: The currently resident models.
+    """
+
+    models: list[ModelInfo]
+    active: str | None
+    loaded: list[LoadedModel]
+
+
+class ActiveModelRequest(BaseModel):
+    """Request body for ``POST /v1/models/active`` (issue #226).
+
+    Arguments:
+        model: The backend tag to pin as the single active model, or null to
+            restore the fast/quality tier routing.
+    """
+
+    model: str | None = None
+
+
+class ActiveModelResponse(BaseModel):
+    """Response body for ``POST /v1/models/active`` (issue #226).
+
+    Arguments:
+        active: The active-model tag now in effect, or null when routing is on.
+    """
+
+    active: str | None
+
+
+class ModelPullRequest(BaseModel):
+    """Request body for ``POST /v1/models/pull`` (issue #226).
+
+    Arguments:
+        model: The backend tag to download.
+    """
+
+    model: str = Field(min_length=1)
 
 
 class Page[ItemT](BaseModel):

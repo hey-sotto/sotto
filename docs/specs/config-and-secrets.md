@@ -143,6 +143,7 @@ Every variable, its owner, its consumers, and its contract. "Owner" is the proce
 | `SOTTO_MODEL_QUALITY_MLX` | benchmark | `scripts/benchmark_tiers.py` | Optional MLX build of the quality tier, same role as `SOTTO_MODEL_FAST_MLX`. Empty unless set. |
 | `SOTTO_EMBED_MODEL` | orchestrator | orchestrator | Embedding model tag used to vectorize files and memories for RAG. UNVERIFIED tag (out of #91 scope; the design recommends EmbeddingGemma 300M, see memory.md). |
 | `SOTTO_MODEL_EDGE` | app | app | The on-device fallback model (Gemma 4 E4B) that runs on the phone with zero network. Lives in the app, not the server. Listed in `.env.example` as a commented cross-reference only. VERIFIED pullable (#91): `gemma4:e4b`. |
+| `SOTTO_MODEL_PREFS_FILE` | orchestrator | orchestrator | Path to the JSON file persisting the single active-model pick (#226), so the choice survives a restart. Defaults to `./data/model_prefs.json`, alongside the SQLite database. Not a secret; a missing file means no model is pinned (tier routing is on). |
 
 The orchestrator must treat an unset or unpullable tag as a startup error with a clear message ("model tag X is not available; pull it or set SOTTO_MODEL_FAST"), never a silent fallback to a different model. Backend (llama.cpp/GGUF vs MLX) is not a tier property: Ollama picks it from the tag's format, so which backend each tier ships is a measured choice (see `docs/benchmarks/model-tiers.md`), expressed by which tag the `SOTTO_MODEL_*` variable points at.
 
@@ -184,6 +185,15 @@ The orchestrator must treat an unset or unpullable tag as a startup error with a
 | Variable | Owner | Consumers | Contract |
 | --- | --- | --- | --- |
 | `SOTTO_LOG_LEVEL` | shared | orchestrator, sidecar | Log verbosity, one of `trace`, `debug`, `info`, `warn`, `error`. Default `info`. The orchestrator maps this onto the Python logging levels (`trace` collapses to `debug`); the Rust sidecar maps it onto `tracing` / `RUST_LOG`. Secrets and raw audio must never be logged at any level. |
+
+### 4.8 Tool audit retention and privacy
+
+| Variable | Owner | Consumers | Contract |
+| --- | --- | --- | --- |
+| `SOTTO_AUDIT_RETENTION` | orchestrator | orchestrator | The audit trail's lifetime (tools.md section 7.4). `off` (default) records nothing: the dispatch loop and caps handler skip the append entirely, the privacy-maximal stance. A duration (`30m`, `24h`, `14d`, a positive integer with a minute/hour/day unit) keeps records younger than the window and runs a background sweeper to expire the rest. `indefinite` keeps a complete history and never sweeps. A malformed value fails startup rather than silently defaulting to off. |
+| `SOTTO_AUDIT_DEBUG` | orchestrator | orchestrator, mac-app, app | Audit debug mode (tools.md section 7.4). Off by default: an invocation record keeps metadata only, with the argument *values* dropped to null (for a messaging tool, the number and the message body). On, it records the full validated arguments (potential PII). It is an active state, not a silent flag: while it is on and a window is recording, the orchestrator logs a warning at startup and `GET /v1/audit/status` reports `recording_argument_content: true`, so the app can surface that the trail is knowingly keeping PII. |
+
+The owner drives the trail over the peer-authenticated data plane: `GET /v1/audit/status` (posture), `GET /v1/audit/export` (a local dump of both record kinds before clearing), and `POST /v1/audit/clear` (an all-or-nothing clear). There is no per-record delete: the trail is append-only and only these whole-trail lifetime controls exist (tools.md section 7.4).
 
 ## 5. Where secrets live, and what counts as one
 

@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,16 +39,34 @@ internal fun ErrorBanner(
     }
 }
 
-/** A banner shown while the link to the Mac is down. */
+/**
+ * A banner shown while the link to the Mac is down.
+ *
+ * The link source re-probes on its own backoff for as long as this is showing, so the
+ * spinner is the honest live indicator that a reconnect is in flight rather than
+ * decoration. [onReconnect] short-circuits that backoff for a user who knows the Mac
+ * just came back and does not want to wait out the wait.
+ */
 @Composable
-internal fun OfflineBanner() {
+internal fun OfflineBanner(onReconnect: () -> Unit) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Text(
-            text = "Offline. Waiting for the link to your Mac.",
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            CircularProgressIndicator(
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = "Offline. Reconnecting to your Mac.",
+                modifier = Modifier.weight(1f).padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
+            )
+            TextButton(onClick = onReconnect) { Text(text = "Try now") }
+        }
     }
 }

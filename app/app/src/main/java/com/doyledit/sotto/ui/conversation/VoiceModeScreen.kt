@@ -50,11 +50,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.doyledit.sotto.WakeWordService
 import com.doyledit.sotto.chat.ConversationIntent
 import com.doyledit.sotto.chat.ConversationViewModel
 import com.doyledit.sotto.chat.Role
+import com.doyledit.sotto.voice.BargeInDetector
 import com.doyledit.sotto.voice.OnDeviceDictation
 import com.doyledit.sotto.voice.OnDeviceTts
+import com.doyledit.sotto.voice.StreamingSpeechSegmenter
 import com.doyledit.sotto.voice.VoiceInputMode
 import com.doyledit.sotto.voice.VoicePreferencesStore
 
@@ -85,9 +88,15 @@ private data class VoiceModeActions(
  * normal chat turn, then speaks the reply with the chosen Kokoro voice and listens again,
  * all without touching the network for speech.
  *
+ * The reply is spoken sentence by sentence as it streams in ([StreamingSpeechSegmenter]
+ * feeding [OnDeviceTts.startStreaming]), so the first words are audible while the model is
+ * still generating rather than after the whole reply lands.
+ *
  * Two modes (from the settings gear): hands-free finalizes on a pause and loops; push-to-
- * talk listens only while a button is held. The mic is off while speaking (half-duplex) so
- * the reply is not heard back. Voice and text share the same [ConversationViewModel].
+ * talk listens only while a button is held. The mic stays live while a reply plays so the
+ * user can barge in: a confident speech onset ([BargeInDetector]) cuts off TTS and starts a
+ * new turn (hands-free automatically, push-to-talk by holding the button). Voice and text
+ * share the same [ConversationViewModel].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Suppress("LongMethod", "CyclomaticComplexMethod")
@@ -107,6 +116,16 @@ fun VoiceModeScreen(
     var phase by remember { mutableStateOf(VoicePhase.Idle) }
     var muted by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    // A reply is being handed to TTS this turn (guards against re-speaking a finished reply).
+    var ttsTurnActive by remember { mutableStateOf(false) }
+    // The message count when the current turn was sent. The collected chat state lags the
+    // send by a frame, so this tells the feed effect to ignore the previous, already-spoken
+    // reply until the new turn's messages are actually visible.
+    var turnBaselineMessages by remember { mutableStateOf(0) }
+    // A streaming TTS session is currently open.
+    var streamingTts by remember { mutableStateOf(false) }
+    val segmenter = remember { StreamingSpeechSegmenter() }
+    val bargeIn = remember { BargeInDetector() }
     val handsFree = preferences.mode == VoiceInputMode.HANDS_FREE
     val restPhase = if (handsFree) VoicePhase.Listening else VoicePhase.Idle
 
@@ -114,15 +133,21 @@ fun VoiceModeScreen(
     LaunchedEffect(preferences.mode) {
         tts.stop()
         dictation.cancel()
+        streamingTts = false
+        ttsTurnActive = false
         phase = restPhase
     }
 
-    // Hands-free listening is on whenever it is our turn, not muted, and settings are closed.
+    // Keep the mic live whenever it is the user's turn to speak: while listening, and also
+    // while a reply plays so a barge-in can interrupt it. Off when muted or in settings. The
+    // guard keeps an in-progress capture running across a Speaking -> Listening barge-in.
     LaunchedEffect(handsFree, phase, muted, showSettings) {
         if (!handsFree) return@LaunchedEffect
-        if (phase == VoicePhase.Listening && !muted && !showSettings) {
-            dictation.start(handsFree = true)
-        } else if (phase == VoicePhase.Listening) {
+        val shouldListen =
+            !muted && !showSettings && (phase == VoicePhase.Listening || phase == VoicePhase.Speaking)
+        if (shouldListen) {
+            if (!dictationState.isListening) dictation.start(handsFree = true)
+        } else if (phase == VoicePhase.Listening || phase == VoicePhase.Speaking) {
             dictation.cancel()
         }
     }
@@ -133,28 +158,72 @@ fun VoiceModeScreen(
         if (phase == VoicePhase.Listening && !text.isNullOrBlank()) {
             Log.i(VOICE_TAG, "utterance -> send (${text.length} chars)")
             phase = VoicePhase.Thinking
+            segmenter.reset()
+            turnBaselineMessages = chatState.messages.size
+            ttsTurnActive = true
             viewModel.onIntent(ConversationIntent.InputChanged(text))
             viewModel.onIntent(ConversationIntent.Send(voice = true))
         }
     }
 
-    // The reply finished streaming: speak it, or fall back to rest if it was empty or failed.
-    LaunchedEffect(chatState.isStreaming, phase) {
-        if (phase == VoicePhase.Thinking && !chatState.isStreaming) {
-            val reply = chatState.messages.lastOrNull { it.role == Role.Assistant }?.content
-            if (chatState.error == null && !reply.isNullOrBlank()) {
-                Log.i(VOICE_TAG, "reply done -> speaking (${reply.length} chars)")
-                phase = VoicePhase.Speaking
-                tts.speak(reply, preferences.speakerId, preferences.speed)
-            } else {
-                phase = restPhase
-            }
+    // Speak the reply sentence by sentence as it streams in, so the first words are audible
+    // while the model is still generating (the design's core latency trick).
+    val assistantReply = chatState.messages.lastOrNull { it.role == Role.Assistant }?.content
+    LaunchedEffect(ttsTurnActive, chatState.messages.size, assistantReply, chatState.isStreaming, chatState.error) {
+        if (!ttsTurnActive) return@LaunchedEffect
+        // Wait until the new turn's messages are visible: the collected state lags the send,
+        // so on the first frame it still shows the previous, already-spoken reply.
+        if (chatState.messages.size <= turnBaselineMessages) return@LaunchedEffect
+        if (chatState.error != null) {
+            if (streamingTts) tts.stop()
+            streamingTts = false
+            ttsTurnActive = false
+            phase = restPhase
+            return@LaunchedEffect
+        }
+        val reply = assistantReply ?: return@LaunchedEffect
+        if (!streamingTts) {
+            tts.startStreaming(preferences.speakerId, preferences.speed)
+            streamingTts = true
+        }
+        val complete = !chatState.isStreaming
+        val fresh = if (complete) segmenter.flush(reply) else segmenter.accept(reply)
+        fresh.forEach { tts.submit(it) }
+        if (fresh.isNotEmpty() && phase == VoicePhase.Thinking) phase = VoicePhase.Speaking
+        if (complete) {
+            Log.i(VOICE_TAG, "reply complete -> draining TTS (${reply.length} chars)")
+            tts.endStreaming()
+            streamingTts = false
+            ttsTurnActive = false
+            // Nothing was ever spoken (a blank reply never left Thinking): rest, no Speaking blip.
+            if (phase == VoicePhase.Thinking) phase = restPhase
         }
     }
 
-    // Speech finished: back to rest (which resumes listening in hands-free).
+    // Barge-in: while a reply plays, the mic is live; a confident speech onset cuts off TTS
+    // and hands the turn back to the user (the live capture keeps running into Listening).
+    // Gated on a live capture so the previous utterance's leftover partial cannot fire it the
+    // instant Speaking begins (that stale text lands with isListening already false).
+    LaunchedEffect(phase, dictationState.isListening, dictationState.partialText) {
+        val userSpoke = dictationState.isListening && bargeIn.isOnset(dictationState.partialText)
+        if (phase == VoicePhase.Speaking && handsFree && userSpoke) {
+            Log.i(VOICE_TAG, "barge-in: user spoke over the reply")
+            tts.stop()
+            streamingTts = false
+            ttsTurnActive = false
+            phase = VoicePhase.Listening
+        }
+    }
+
+    // Speech finished: back to rest (which resumes listening in hands-free). The mic is left
+    // running: in hands-free it was live for barge-in and now flows straight into the listen,
+    // so it must not be cancelled here (cancelling then immediately restarting races the
+    // capture teardown and wedges the loop deaf after one reply).
     LaunchedEffect(speaking, phase) {
-        if (phase == VoicePhase.Speaking && !speaking) phase = restPhase
+        if (phase == VoicePhase.Speaking && !speaking) {
+            streamingTts = false
+            phase = restPhase
+        }
     }
 
     // The engines are owned by the screen behind this overlay and reused, so leaving voice
@@ -174,7 +243,13 @@ fun VoiceModeScreen(
                 onOpenSettings = { showSettings = true },
                 onExit = onExit,
                 onHoldStart = {
-                    if (!handsFree && phase == VoicePhase.Idle) {
+                    // Holding to talk also barges in on a playing reply.
+                    if (!handsFree && (phase == VoicePhase.Idle || phase == VoicePhase.Speaking)) {
+                        if (phase == VoicePhase.Speaking) {
+                            tts.stop()
+                            streamingTts = false
+                            ttsTurnActive = false
+                        }
                         phase = VoicePhase.Listening
                         dictation.start(handsFree = false)
                     }
@@ -192,7 +267,12 @@ fun VoiceModeScreen(
         ) {
             VoiceSettingsSheet(
                 preferences = preferences,
-                onChange = { prefsStore.update(it) },
+                onChange = { updated ->
+                    prefsStore.update(updated)
+                    // Apply the wake-word toggle from here, a foreground screen: a microphone
+                    // foreground service may only be started while the app is visible.
+                    if (updated.wakeWord) WakeWordService.start(context) else WakeWordService.stop(context)
+                },
                 // Play a random sample phrase in the tapped voice so the user can compare.
                 onPreviewVoice = { speakerId -> tts.speak(VOICE_SAMPLES.random(), speakerId, preferences.speed) },
             )

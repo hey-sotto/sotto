@@ -16,9 +16,14 @@ enum class Role { User, Assistant }
  * [isStreaming] is true while an assistant turn is still receiving `delta.content`
  * chunks; the UI uses it to show a live cursor and to keep the send action disabled.
  * A finished or user-authored message is never streaming.
+ *
+ * [servedOnDevice] marks an assistant turn the phone's own model answered because the Mac
+ * was unreachable. It is surfaced in the transcript rather than kept internal: a smaller
+ * model's answer must never read as the Mac's.
  */
 data class ChatMessage(
     val role: Role,
     val content: String,
     val isStreaming: Boolean = false,
+    val servedOnDevice: Boolean = false,
 )
