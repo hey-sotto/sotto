@@ -116,6 +116,16 @@ else
     echo "    The supervisor will resolve sotto-orchestrator from an install path instead."
 fi
 
+# The app icon (Dock + Finder). CFBundleIconFile in the rendered plist names AppIcon, so
+# the .icns must land at Contents/Resources/AppIcon.icns. It is a committed build asset
+# regenerated from brand/sotto-icon.svg by brand/build-icons.sh (the commissioned logo).
+icon_src="Resources/AppIcon.icns"
+if [[ -f "$icon_src" ]]; then
+    cp "$icon_src" "$contents_dir/Resources/AppIcon.icns"
+else
+    echo "package.sh: WARNING: $icon_src missing; bundle will use the generic icon" >&2
+fi
+
 # Sign bottom-up: the nested helpers first, then the outer bundle. codesign does not
 # recurse into non-main executables in Contents/MacOS, so an unsigned staged helper
 # would leave the bundle failing --deep verification and Apple notarization.
