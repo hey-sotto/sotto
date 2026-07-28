@@ -483,8 +483,8 @@ impl Sidecar {
         // connection is registered while still holding the trust lock, so a
         // concurrent `trust.revoke` cannot slip between the check and the
         // registration and leave a revoked connection bridged (transport 5.3).
-        let live_guard = {
-            let trust = self.trust.lock().await;
+        let (live_guard, stamped) = {
+            let mut trust = self.trust.lock().await;
             if trust.is_revoked(&remote_hex) {
                 debug!(peer = %remote_hex, "rejecting revoked peer");
                 conn.close(VarInt::from_u32(CLOSE_PEER_REVOKED), b"peer_revoked");
@@ -498,8 +498,13 @@ impl Sidecar {
                 );
                 return Ok(());
             }
-            self.register_live(&remote_hex, conn.clone())
+            let dirty = trust.mark_seen(&remote_hex);
+            let guard = self.register_live(&remote_hex, conn.clone());
+            (guard, dirty)
         };
+        if stamped {
+            persist_last_seen(&self.trust);
+        }
 
         // Signal acceptance on a dedicated uni stream so the dialer's `tunnel.open`
         // can tell "allowed" from a rejection close without waiting on the opaque
@@ -770,8 +775,8 @@ impl Sidecar {
         // Allowlist enforcement, holding the trust lock across registration so a
         // concurrent `trust.revoke` cannot slip a revoked peer past the check and
         // leave a control stream bridged (transport spec 5.2, 5.3).
-        let live_guard = {
-            let trust = self.trust.lock().await;
+        let (live_guard, stamped) = {
+            let mut trust = self.trust.lock().await;
             if trust.is_revoked(&remote_hex) {
                 debug!(peer = %remote_hex, "rejecting revoked peer on control plane");
                 conn.close(VarInt::from_u32(CLOSE_PEER_REVOKED), b"peer_revoked");
@@ -785,8 +790,13 @@ impl Sidecar {
                 );
                 return Ok(());
             }
-            self.register_live(&remote_hex, conn.clone())
+            let dirty = trust.mark_seen(&remote_hex);
+            let guard = self.register_live(&remote_hex, conn.clone());
+            (guard, dirty)
         };
+        if stamped {
+            persist_last_seen(&self.trust);
+        }
 
         // Signal acceptance on a uni stream, mirroring the data plane, so the
         // dialer's `open_control_stream` resolves before the first tool frame and
@@ -1456,6 +1466,26 @@ async fn wait_for_accept(conn: &Connection) -> Result<(), ControlError> {
         },
         reason = conn.closed() => Err(map_conn_error(reason)),
     }
+}
+
+/// Persist a just-stamped last-seen time off the accept path, best effort.
+///
+/// Spawned rather than awaited: the stamp is already in the in-memory store (which
+/// is what `trust.list` reads), so the write only has to survive a restart, and
+/// `flush` is two fsyncs that must not run inside the handshake or hold the trust
+/// lock while another peer is waiting to be admitted.
+///
+/// The connection has already passed the allowlist, so this is bookkeeping for the
+/// Devices pane (transport spec 5.5), not part of the authentication decision. A
+/// failed write is logged and dropped: refusing an admitted peer because a display
+/// timestamp could not be persisted would turn a full disk into an outage.
+fn persist_last_seen(trust: &Arc<Mutex<TrustStore>>) {
+    let trust = Arc::clone(trust);
+    tokio::spawn(async move {
+        if let Err(e) = trust.lock().await.flush() {
+            debug!(error = %e, "could not persist last-seen");
+        }
+    });
 }
 
 /// Whether the connection's currently selected path is direct (an IP path)

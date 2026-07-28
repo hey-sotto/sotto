@@ -180,6 +180,7 @@ Control methods, grouped by surface. Full payload shapes follow in later section
 - `pair.confirm` commits trust after the human confirms the SAS matched.
 - `pair.cancel` aborts an in-flight pairing.
 - `trust.list` lists trusted peers.
+- `trust.rename` relabels a trusted peer by NodeId (5.5).
 - `trust.revoke` revokes a peer by NodeId.
 
 **Data plane**
@@ -330,7 +331,8 @@ Format, versioned, sorted by `node_id` for stable diffs:
       "added_at": 1782931200,
       "added_via": "pair-sas-v1",
       "revoked": false,
-      "revoked_at": null
+      "revoked_at": null,
+      "last_seen": 1782934800
     }
   ]
 }
@@ -339,6 +341,7 @@ Format, versioned, sorted by `node_id` for stable diffs:
 - On the **Mac (listener)** this file **is the allowlist**. A peer is admitted only if its `node_id` is present and `revoked` is false. This is the app-layer auth: there are no tokens, the NodeId is the credential.
 - On the **phone (dialer)** the same file records which Mac(s) it trusts to dial.
 - `role` records the peer's role at pairing time. `added_via` records the pairing method for forward compatibility (a future method bumps the tag).
+- `last_seen` is Unix seconds of the peer's last **admitted** connection, or absent/null if it has never connected. It is written after the allowlist check passes, never before, so it records admissions and not rejected dial attempts. A file written before the field existed parses with `last_seen` absent.
 - Writes are atomic (write temp, fsync, rename). The file is mode `0600`.
 
 ### 5.2 Enforcement point
@@ -358,6 +361,25 @@ Revocation is one-directional and local: revoking on the Mac stops the phone fro
 ### 5.4 Re-pairing and key rotation
 
 Rotating a node's secret key (deliberate, rare) produces a new `NodeId` and invalidates all existing trust entries that referenced the old one. The flow is: rotate, then run pairing again. There is no automatic key continuity; this is intentional so a stolen device cannot silently re-establish itself.
+
+### 5.5 Labels and last-seen (device management)
+
+The trust store is what a device-management UI reads (the mac-app's Devices pane). Two operations exist beyond listing and revoking, and both are cosmetic by design: neither can grant access, so neither is a security decision.
+
+`trust.rename {node_id, label}`:
+
+1. Applies only to a **trusted (non-revoked)** peer. A revoked entry is kept for the audit trail, and relabelling it would rewrite that record rather than name a device the user still has, so it answers `not_paired`.
+2. The label is trimmed of surrounding whitespace and must be 1 to 120 characters after trimming; anything else is `bad_params`. The bound is not a security control, it keeps a human-chosen string from growing a file that every inbound connection reads.
+3. Returns `{node_id, label}` with the stored (trimmed) label. The write is atomic like every other trust-store write (5.1).
+
+`last_seen`:
+
+1. Is stamped by the **listener** on every inbound connection that passes the allowlist check, on both `sotto/data/1` and `sotto/ctrl/1`, immediately after admission and before the connection is bridged.
+2. Is coalesced: a peer whose stored `last_seen` is between 0 and 60 seconds old is not rewritten. A client that reconnects in a tight loop would otherwise fsync the trust file per attempt, and a device list up to a minute behind reads the same to a human. A stamp *ahead* of the clock (an NTP step, a restored backup) is replaced rather than coalesced against, so a clock that jumped cannot freeze `last_seen` at a future value.
+3. Is stamped in memory on the accept path and persisted **off** it. The in-memory store is what `trust.list` reads, so the write only has to survive a restart; running two fsyncs inside the handshake, under the lock that gates admission, would stall every concurrent accept on the latency-critical voice path.
+4. Is best effort. A failed write is logged and dropped; the connection is already admitted, and refusing a trusted peer because a display timestamp could not be persisted would turn a full disk into an outage.
+
+There is no `last_seen` for outbound dials on the dialer side: the phone knows perfectly well when it last talked to its Mac, and the pane that needs this lives on the Mac.
 
 ## 6. Relay policy, connectivity postures, and the no-public-endpoint default
 
@@ -491,6 +513,19 @@ S: {"id":"9","ok":true,"result":{"revoked_node_id":"a91c...7f","torn_down":1}}
 
 `torn_down` reports how many live connections from that peer were dropped as part of the call.
 
+### 8.5 Device management (mac-app Devices pane)
+
+```text
+C: {"id":"10","method":"trust.list","params":{}}
+S: {"id":"10","ok":true,"result":{"peers":[
+     {"node_id":"a91c...7f","label":"Pixel 8 (work)","role":"dialer","added_at":1782931200,
+      "added_via":"pair-sas-v1","revoked":false,"revoked_at":null,"last_seen":1782934800}]}}
+C: {"id":"11","method":"trust.rename","params":{"node_id":"a91c...7f","label":"Work phone"}}
+S: {"id":"11","ok":true,"result":{"node_id":"a91c...7f","label":"Work phone"}}
+```
+
+`trust.list` returns trusted peers only; revoked entries stay in the file for the audit trail and are not listed (5.3). `last_seen` is absent or null for a peer that has never connected (5.5).
+
 ## 9. Connectivity smoke test
 
 The Phase 0 exit criterion ("phone and Mac dialing each other by public key over a direct encrypted link, with relay fallback, reaching a test service from anywhere"). The smoke test is the executable form of that criterion and is the gate for the transport milestone.
@@ -543,12 +578,14 @@ The sidecar crate lives at `sidecar/` (`sotto-sidecar`). The first landing
 
 - **Done:** node identity with file-backed key persistence (3.1, 3.2 on Linux and in
   containers); the `listen` / `dial` process model (2.1); the NDJSON control socket
-  with framing, `hello`, `node.info`, `status`, `trust.list`, `trust.revoke`, and the
+  with framing, `hello`, `node.info`, `status`, `trust.list`, `trust.rename`,
+  `trust.revoke`, and the
   `tunnel.open` raw-passthrough upgrade (2.2 to 2.6); the trust-store allowlist and
   accept-time enforcement that drops unknown and revoked peers before any data flows
   (5.1, 5.2); immediate teardown of live connections on `trust.revoke`, which closes
   every live connection from the revoked peer and reports the real `torn_down` count
-  (5.3); relay configuration (`default` / `custom` / `disabled`) including a
+  (5.3); peer relabelling and the admitted-connection `last_seen` stamp the mac-app's
+  Devices pane reads (5.5); relay configuration (`default` / `custom` / `disabled`) including a
   self-hostable relay URL (6.2); and the loopback round-trip plus negative-allowlist
   integration tests that run in CI with the relay disabled and no external network
   (9.1 steps 1, 3, 4).

@@ -52,6 +52,7 @@ struct SottoMenuBarApp: App {
         store: UserDefaultsOnboardingStore()
     )
     @StateObject private var lock: LockController
+    @StateObject private var devices = DevicesModel(service: SottoMenuBarApp.makeDevicesService())
 
     /// The one log store the whole app shares.
     ///
@@ -105,7 +106,8 @@ struct SottoMenuBarApp: App {
                 logs: logs,
                 settings: settings,
                 updates: updates,
-                onboarding: onboarding
+                onboarding: onboarding,
+                devices: devices
             )
         }
         .defaultSize(width: 1000, height: 680)
@@ -197,6 +199,22 @@ struct SottoMenuBarApp: App {
         )
     }
 
+    /// Builds the live Devices trust-store seam.
+    ///
+    /// Unlike the other four, this one is control plane rather than data plane: the
+    /// trust store lives in the sidecar, not in the orchestrator, so it rides the same
+    /// local socket pairing does rather than an HTTP client.
+    private static func makeDevicesService() -> DevicesService {
+        SidecarDevicesService(connect: SottoMenuBarApp.makeTrustDriver)
+    }
+
+    /// Opens the control socket, greets the sidecar, and returns a live trust driver.
+    @Sendable private static func makeTrustDriver() async throws -> TrustDriver {
+        let session = try await SidecarClient().connect()
+        _ = try await session.hello(client: "mac-app", clientVersion: appVersion)
+        return session
+    }
+
     /// The app's marketing version for the `hello` handshake, from the bundle.
     private static var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0-dev"
@@ -244,6 +262,7 @@ struct WorkspaceContent: View {
     @ObservedObject var settings: SettingsModel
     @ObservedObject var updates: UpdatesModel
     @ObservedObject var onboarding: OnboardingModel
+    @ObservedObject var devices: DevicesModel
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -265,6 +284,7 @@ struct WorkspaceContent: View {
             settings: settings,
             updates: updates,
             onboarding: onboarding,
+            devices: devices,
             onStart: { id in run(id) { await model.start($0) } },
             onStop: { id in run(id) { await model.stop($0) } },
             onRestart: { id in run(id) { await model.restart($0) } },

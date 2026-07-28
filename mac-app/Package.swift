@@ -66,7 +66,7 @@ let package = Package(
         ),
         .target(
             name: "SottoWorkspace",
-            dependencies: ["SottoDesign", "Supervisor", "OrchestratorClient", "Updater"]
+            dependencies: ["SottoDesign", "Supervisor", "OrchestratorClient", "Updater", "TransportClient"]
         ),
         .executableTarget(
             name: "sotto-package",
@@ -102,7 +102,7 @@ let package = Package(
         ),
         .testTarget(
             name: "SottoWorkspaceTests",
-            dependencies: ["SottoWorkspace", "OrchestratorClient", "Updater"]
+            dependencies: ["SottoWorkspace", "OrchestratorClient", "Updater", "TransportClient"]
         ),
     ]
 )

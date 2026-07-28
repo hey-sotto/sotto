@@ -95,6 +95,21 @@ struct RevokeParams {
     node_id: String,
 }
 
+/// Params for `trust.rename`.
+#[derive(Debug, Deserialize)]
+struct RenameParams {
+    node_id: String,
+    label: String,
+}
+
+/// The longest label `trust.rename` accepts, in characters (transport spec 5.5).
+///
+/// The label is human-chosen and lands in a JSON file every inbound connection
+/// reads, so the edit path keeps it to something a device list can render. This is
+/// a usability bound, not a security control: the pairing path writes its own label
+/// unbounded, and neither label grants anything.
+const MAX_LABEL_CHARS: usize = 120;
+
 /// Params for `pair.offer` (listener side).
 #[derive(Debug, Default, Deserialize)]
 struct PairOfferParams {
@@ -341,6 +356,40 @@ async fn dispatch(req: &Request, sidecar: &Arc<Sidecar>) -> String {
             };
             ok_line(&req.id, json!({ "peers": peers }))
         }
+        "trust.rename" => match serde_json::from_value::<RenameParams>(req.params.clone()) {
+            Ok(params) => {
+                let label = params.label.trim();
+                if label.is_empty() || label.chars().count() > MAX_LABEL_CHARS {
+                    err_line(
+                        &req.id,
+                        &ControlError::new(
+                            Code::BadParams,
+                            format!("label must be 1 to {MAX_LABEL_CHARS} characters"),
+                        ),
+                    )
+                } else {
+                    let renamed = {
+                        let mut store = sidecar_trust(sidecar).await;
+                        store.rename(&params.node_id, label)
+                    };
+                    match renamed {
+                        Ok(true) => {
+                            ok_line(&req.id, json!({"node_id": params.node_id, "label": label}))
+                        }
+                        Ok(false) => {
+                            err_line(&req.id, &ControlError::new(Code::NotPaired, "no such peer"))
+                        }
+                        Err(e) => {
+                            err_line(&req.id, &ControlError::new(Code::Internal, e.to_string()))
+                        }
+                    }
+                }
+            }
+            Err(e) => err_line(
+                &req.id,
+                &ControlError::new(Code::BadParams, format!("trust.rename: {e}")),
+            ),
+        },
         "trust.revoke" => match serde_json::from_value::<RevokeParams>(req.params.clone()) {
             Ok(params) => match sidecar.revoke_peer(&params.node_id).await {
                 Ok((true, torn_down)) => ok_line(

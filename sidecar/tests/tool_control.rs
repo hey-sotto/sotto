@@ -197,6 +197,18 @@ async fn control_stream_relays_typed_frames_both_directions() {
         .unwrap()
         .expect("cancel frame");
     assert_eq!(decode(&frame).unwrap(), cancel);
+
+    // The app-control plane stamps last-seen too (transport spec 5.5). It matters
+    // here more than on the data plane: the tool loop keeps this stream attached for
+    // hours, so on a quiet day it is the only thing that connects, and a phone that
+    // is plainly in use must not read as "never connected".
+    let trusted = listener_trust.lock().await;
+    let peer = trusted.list()[0];
+    assert_eq!(peer.node_id, dialer.node_id());
+    assert!(
+        peer.last_seen.is_some(),
+        "an admitted control connection must record last_seen"
+    );
 }
 
 #[tokio::test]

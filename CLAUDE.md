@@ -424,6 +424,24 @@ the **phone edge** and in **packaging**:
   Still open: Devices remains a placeholder (#295), the Chats pane has
   no project filter or model picker, and no pane polls: a chat, project, memory, or model
   changed elsewhere appears only on the next list refresh (a turn, or reopening the section).
+  - **Devices is live (#295).** The Devices pane manages paired peers over the sidecar
+    trust store: - **Devices is live (#295).** The Devices pane is the one workspace surface that is
+    control plane, not data plane: the trust store lives in the sidecar, so it rides the same
+    local NDJSON socket pairing does (`SidecarDevicesService` over `TrustDriver`), not
+    `OrchestratorClient`. It reads `trust.list`, relabels with the new `trust.rename`, and
+    unpairs with `trust.revoke`, showing the `torn_down` count when a revocation cut a live
+    connection off. Two sidecar additions back it (transport.md 5.5): `trust.rename` (trusted
+    peers only, label trimmed and capped at 120 characters, a revoked entry answers
+    `not_paired` so its audit record is not rewritten), and a `last_seen` stamp written on
+    every admitted inbound connection on both `sotto/data/1` and `sotto/ctrl/1`, coalesced to
+    one write a minute. The stamp lands in memory on the accept path (which is what
+    `trust.list` reads) and the fsync happens off it, so admission never waits on the disk,
+    and a failed write is logged rather than refusing an already-admitted peer. The
+    pane is not optimistic either: a rename or revoke re-reads the listing rather than editing
+    the row locally, because on the Mac that file *is* the allowlist.
+    Still open: the Chats pane has no project filter or model picker, and no pane polls: a chat,
+    project, memory, model, or device changed elsewhere appears only on the next list refresh
+    (a turn, or reopening the section).
 - Transport (phone edge): the two pre-1.0 shortcuts are gone (#247). The hardcoded
   `DevMacPeer` bring-up peer is deleted, `SidecarHost` seeds no `dev-seed` trust entry (the
   sidecar treats an absent `trust.json` as empty and only the SAS ceremony writes trust), and
@@ -499,7 +517,7 @@ and keep this paragraph current (see "Keep this file current" below).
 Two trusted devices, one link.
 
 - **Phone (`app/`)**: the always-available voice client and the hands. Native Kotlin + Jetpack Compose. Claims the Android assistant role, captures audio, plays audio, runs tool calls as device actions (native APIs and the Shizuku bridge). A thin, smart client.
-- **Mac (`server/` + `mac-app/`)**: a stateful inference server on the home LAN. Runs the models (Gemma 4 via Ollama/MLX, Parakeet STT, Kokoro TTS) and owns the canonical chat/project/memory store. The `mac-app/` SwiftUI app is a regular Dock app with a three-column workspace window (Chats, Projects, Memory, Models, Services, Devices, Settings) plus a menu-bar companion that supervises the native services. Chats, Projects, Memory, Models, Services, and Settings are live surfaces (Settings covers startup, ports, model tags, tools, and the relay, and a first-run walkthrough checks this Mac's dependencies); Devices is still a placeholder. The Services detail is a real log viewer: `ProcessServiceRunner` pipes each child's stdout and stderr into a shared `ServiceLogStore` (a bounded per-service ring, written through to `~/Library/Logs/SOTTO/<service>.log` with one rotation generation), and the pane follows the tail with save-as and clear. Supervision is readiness-based, not liveness-based: every service carries a real check (an HTTP endpoint, or the sidecar's control-socket `status`), and each running child is sampled for CPU, resident memory, and uptime, which the Services dashboard renders alongside the restart count. The workspace reaches the orchestrator over loopback through `OrchestratorClient`, never through iroh (that hop carries the phone). It carries the amber-on-near-black Sotto identity (the shared `SottoDesign` layer: tokens, Fraunces + Hanken fonts, the waveform/level-meter components), and pairs the phone over the local sidecar via the QR + SAS ceremony.
+- **Mac (`server/` + `mac-app/`)**: a stateful inference server on the home LAN. Runs the models (Gemma 4 via Ollama/MLX, Parakeet STT, Kokoro TTS) and owns the canonical chat/project/memory store. The `mac-app/` SwiftUI app is a regular Dock app with a three-column workspace window (Chats, Projects, Memory, Models, Services, Devices, Settings) plus a menu-bar companion that supervises the native services. Chats, Projects, Memory, Models, Services, Settings, and Devices are all live surfaces (Settings covers startup, ports, model tags, tools, and the relay, and a first-run walkthrough checks this Mac's dependencies; Devices manages paired peers over the sidecar trust store, #295). The Services detail is a real log viewer: `ProcessServiceRunner` pipes each child's stdout and stderr into a shared `ServiceLogStore` (a bounded per-service ring, written through to `~/Library/Logs/SOTTO/<service>.log` with one rotation generation), and the pane follows the tail with save-as and clear. Supervision is readiness-based, not liveness-based: every service carries a real check (an HTTP endpoint, or the sidecar's control-socket `status`), and each running child is sampled for CPU, resident memory, and uptime, which the Services dashboard renders alongside the restart count. The workspace reaches the orchestrator over loopback through `OrchestratorClient`, never through iroh (that hop carries the phone). It carries the amber-on-near-black Sotto identity (the shared `SottoDesign` layer: tokens, Fraunces + Hanken fonts, the waveform/level-meter components), and pairs the phone over the local sidecar via the QR + SAS ceremony.
 - **Orchestrator (`server/orchestrator/`)**: the Python FastAPI brain and the contract everything else is built around. The HTTP layer stays thin: routes in `main.py`/`rest.py`, streaming in `sse.py`, the agent loop in `agent.py`, the model-client boundary in `model/`, persistence behind `store.py` and `sql_store.py` (SQLite default, Postgres variant) with Alembic `migrations/`, config in `config.py`, tool registry in `tools.py`, error envelope in `errors.py`.
 
 The voice assistant and the text chatbot are the same conversation engine with
