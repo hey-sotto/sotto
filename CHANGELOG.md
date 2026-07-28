@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.17.0] - 2026-07-28
+
+### Changed
+
+- Phase 8: Companion depth and polish: promote to main (#364) (@doyled-it)
+
 ## [0.16.0] - 2026-07-27
 
 ### Changed
