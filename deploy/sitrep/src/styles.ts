@@ -11,12 +11,9 @@ export const styles = `
 body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:14px;line-height:1.45;-webkit-font-smoothing:antialiased}
 .wrap{max-width:1180px;margin:0 auto;padding:24px 22px 60px}
 header{display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding-bottom:18px;border-bottom:1px solid var(--line);margin-bottom:22px}
-.wv{display:flex;gap:3px;align-items:center;height:30px}
-.wv span{width:8px;background:var(--amber);border-radius:4px;height:40%;animation:wv 1.1s ease-in-out infinite alternate}
-@keyframes wv{from{height:22%}to{height:92%}}
+.logo{width:40px;height:38px;flex:0 0 auto;display:block}
 @keyframes pulse{from{opacity:.62}to{opacity:1}}
 .mark{font-family:var(--serif);font-weight:900;letter-spacing:.14em;font-size:22px}
-.mark .dot{color:var(--amber)}
 .sub{font-family:var(--serif);font-weight:600;color:var(--amber);letter-spacing:.28em;font-size:12px;text-transform:uppercase}
 .meta{margin-left:auto;text-align:right;color:var(--mute);font-size:12px}
 .meta b{color:var(--ink);font-weight:600}

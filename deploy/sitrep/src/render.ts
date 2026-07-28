@@ -7,6 +7,12 @@
 import { styles } from './styles'
 import { isEpic, labelNames, milestoneOf, type Breakdown, type Issue, type Sitrep } from './github'
 
+// The Sotto logo, from brand/sotto-mark.svg (the mark) and brand/sotto-icon.svg (the
+// squircle app icon). Inlined and self-contained so the page needs no extra request:
+// `mark` is the header lockup glyph, `favicon` the base64 tab icon.
+const mark = `<svg class="logo" viewBox="442 199 396 372" aria-hidden="true"><path fill="#E8DDCA" d="M777.28,490.12c31.3-30.68,48.46-70.21,48.46-111.99c0-91.65-83.32-166.21-185.74-166.21 c-102.42,0-185.74,74.56-185.74,166.21c0,91.65,83.32,166.21,185.74,166.21c22.27,0,43.99-3.48,64.65-10.34l65.22,23.27 c1.52,0.54,3.1,0.81,4.66,0.81c3.32,0,6.59-1.19,9.16-3.44c3.79-3.31,5.49-8.43,4.45-13.35L777.28,490.12z M757.78,478.22 l-4.66,4.25l10.43,49.14l-58.81-20.99l-3.69,1.31c-9.33,3.31-18.92,5.82-28.71,7.55c0.24-6.41,0.76-17.22,1.73-26.12 c1.49-13.6-1.49-25.4-7.86-28.35c-6.38-2.95-13.31,4.3-13.31,4.3s0.24-18.97-7.65-22.48c-7.89-3.51-15.94,6.54-15.94,6.54 c1.2-9.33-0.72-16.74-9.48-19.77c-8.77-3.03-17.85,14.27-17.85,14.27s0.32-62.97,0-77.47c-0.32-14.51-14.98-11-17.69-7.65 c-2.71,3.35-7.49,88.95-8.13,98.52c-0.06,0.96-0.32,2.04-0.73,3.22c-6.61,19.1-33.23,20.27-42.25,2.18 c-4.3-8.62-5.25-15.74-5.25-19.91c0-8.05,3.91-7.81,15.14-8.61c11.24-0.8,16.18-3.51,19.61-10.84s-1.91-15.14-0.4-23.27 c1.51-8.13,9.01-11,8.69-14.67c-0.21-2.47-6.16-4.6-10.01-5.73c-0.98-0.29-1.06-1.64-0.12-2.04c2.1-0.88,5.19-2.32,9.09-4.51 c6.5-3.65,3.59-11.24,0.64-16.42c-2.95-5.18-2.87-9.09-2.87-9.09c1.12-7.01,20.72-4.78,22.96-21.68 c2.23-16.9-29.75-46.84-29.33-60.9c0.52-17.49,18.59-24.89,21.13-25.84c17.92-5.95,37.32-9.21,57.57-9.21 c90.26,0,163.69,64.67,163.69,144.17C803.69,415.66,787.39,451.2,757.78,478.22z"/><circle cx="641.12" cy="374.97" r="16.34" fill="#FFB454"/><circle cx="690.29" cy="374.97" r="16.34" fill="#FFB454"/><circle cx="739.45" cy="374.97" r="16.34" fill="#FFB454"/></svg>`
+const favicon = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIGZpbGw9Im5vbmUiPgo8dGl0bGU+U290dG88L3RpdGxlPgo8cmVjdCB3aWR0aD0iMTAyNCIgaGVpZ2h0PSIxMDI0IiByeD0iMjI5IiByeT0iMjI5IiBmaWxsPSIjMEIwRDEwIi8+CjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKC04OTcuMzc2IC0zMzUuMjc3KSBzY2FsZSgyLjIwMjE1KSI+CjxnPgoJPHBhdGggZmlsbD0iI0U4RERDQSIgZD0iTTc3Ny4yOCw0OTAuMTJjMzEuMy0zMC42OCw0OC40Ni03MC4yMSw0OC40Ni0xMTEuOTljMC05MS42NS04My4zMi0xNjYuMjEtMTg1Ljc0LTE2Ni4yMQoJCWMtMTAyLjQyLDAtMTg1Ljc0LDc0LjU2LTE4NS43NCwxNjYuMjFjMCw5MS42NSw4My4zMiwxNjYuMjEsMTg1Ljc0LDE2Ni4yMWMyMi4yNywwLDQzLjk5LTMuNDgsNjQuNjUtMTAuMzRsNjUuMjIsMjMuMjcKCQljMS41MiwwLjU0LDMuMSwwLjgxLDQuNjYsMC44MWMzLjMyLDAsNi41OS0xLjE5LDkuMTYtMy40NGMzLjc5LTMuMzEsNS40OS04LjQzLDQuNDUtMTMuMzVMNzc3LjI4LDQ5MC4xMnogTTc1Ny43OCw0NzguMjIKCQlsLTQuNjYsNC4yNWwxMC40Myw0OS4xNGwtNTguODEtMjAuOTlsLTMuNjksMS4zMWMtOS4zMywzLjMxLTE4LjkyLDUuODItMjguNzEsNy41NWMwLjI0LTYuNDEsMC43Ni0xNy4yMiwxLjczLTI2LjEyCgkJYzEuNDktMTMuNi0xLjQ5LTI1LjQtNy44Ni0yOC4zNWMtNi4zOC0yLjk1LTEzLjMxLDQuMy0xMy4zMSw0LjNzMC4yNC0xOC45Ny03LjY1LTIyLjQ4Yy03Ljg5LTMuNTEtMTUuOTQsNi41NC0xNS45NCw2LjU0CgkJYzEuMi05LjMzLTAuNzItMTYuNzQtOS40OC0xOS43N2MtOC43Ny0zLjAzLTE3Ljg1LDE0LjI3LTE3Ljg1LDE0LjI3czAuMzItNjIuOTcsMC03Ny40N2MtMC4zMi0xNC41MS0xNC45OC0xMS0xNy42OS03LjY1CgkJYy0yLjcxLDMuMzUtNy40OSw4OC45NS04LjEzLDk4LjUyYy0wLjA2LDAuOTYtMC4zMiwyLjA0LTAuNzMsMy4yMmMtNi42MSwxOS4xLTMzLjIzLDIwLjI3LTQyLjI1LDIuMTgKCQljLTQuMy04LjYyLTUuMjUtMTUuNzQtNS4yNS0xOS45MWMwLTguMDUsMy45MS03LjgxLDE1LjE0LTguNjFjMTEuMjQtMC44LDE2LjE4LTMuNTEsMTkuNjEtMTAuODRzLTEuOTEtMTUuMTQtMC40LTIzLjI3CgkJYzEuNTEtOC4xMyw5LjAxLTExLDguNjktMTQuNjdjLTAuMjEtMi40Ny02LjE2LTQuNi0xMC4wMS01LjczYy0wLjk4LTAuMjktMS4wNi0xLjY0LTAuMTItMi4wNGMyLjEtMC44OCw1LjE5LTIuMzIsOS4wOS00LjUxCgkJYzYuNS0zLjY1LDMuNTktMTEuMjQsMC42NC0xNi40MmMtMi45NS01LjE4LTIuODctOS4wOS0yLjg3LTkuMDljMS4xMi03LjAxLDIwLjcyLTQuNzgsMjIuOTYtMjEuNjgKCQljMi4yMy0xNi45LTI5Ljc1LTQ2Ljg0LTI5LjMzLTYwLjljMC41Mi0xNy40OSwxOC41OS0yNC44OSwyMS4xMy0yNS44NGMxNy45Mi01Ljk1LDM3LjMyLTkuMjEsNTcuNTctOS4yMQoJCWM5MC4yNiwwLDE2My42OSw2NC42NywxNjMuNjksMTQ0LjE3QzgwMy42OSw0MTUuNjYsNzg3LjM5LDQ1MS4yLDc1Ny43OCw0NzguMjJ6Ii8+Cgk8Zz4KCQk8Y2lyY2xlIGZpbGw9IiNGRkI0NTQiIGN4PSI2NDEuMTIiIGN5PSIzNzQuOTciIHI9IjE2LjM0Ii8+Cgk8L2c+Cgk8Zz4KCQk8Y2lyY2xlIGZpbGw9IiNGRkI0NTQiIGN4PSI2OTAuMjkiIGN5PSIzNzQuOTciIHI9IjE2LjM0Ii8+Cgk8L2c+Cgk8Zz4KCQk8Y2lyY2xlIGZpbGw9IiNGRkI0NTQiIGN4PSI3MzkuNDUiIGN5PSIzNzQuOTciIHI9IjE2LjM0Ii8+Cgk8L2c+CjwvZz4KCjwvZz4KPC9zdmc+Cg=='
+
 const esc = (value: string): string =>
   value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
@@ -172,17 +178,15 @@ export function renderSitrep(data: Sitrep, viewer: string): string {
           return `<span class="rn"><span class="led ${cls}"></span>${esc(r.name)}</span>`
         })
         .join('')
-  const wave = [-0.9, -0.1, -0.7, -0.3, -0.5, -0.2, -0.8, -0.4, -0.6]
-    .map((delay) => `<span style="animation-delay:${delay}s"></span>`)
-    .join('')
 
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Sotto SITREP</title>
+<link rel="icon" href="${favicon}">
 <meta name="robots" content="noindex,nofollow">
 <style>${styles}</style></head><body><div class="wrap">
 <header>
-  <div class="wv">${wave}</div>
-  <div><div class="mark">SOTTO<span class="dot">.</span></div><div class="sub">Situation Report</div></div>
+  ${mark}
+  <div><div class="mark">SOTTO</div><div class="sub">Situation Report</div></div>
   <div class="meta">v<b>${esc(data.version)}</b> &nbsp;&middot;&nbsp; generated <b>${data.generated.replace('T', ' ').slice(0, 19)} UTC</b><br><span>engine last landed ${lastLanded}</span></div>
 </header>
 
@@ -212,9 +216,10 @@ export function renderDenied(reason: string, configured: boolean): string {
     ? 'Sign in through Cloudflare Access and try again.'
     : 'Set ACCESS_TEAM and ACCESS_AUD on this Worker, and put a Cloudflare Access application in front of it. Until then it serves nobody: this page renders a private repository.'
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sotto SITREP</title>
+<link rel="icon" href="${favicon}">
 <meta name="robots" content="noindex,nofollow">
 <style>${styles}</style></head><body><div class="wrap">
-<header><div><div class="mark">SOTTO<span class="dot">.</span></div><div class="sub">Situation Report</div></div></header>
+<header>${mark}<div><div class="mark">SOTTO</div><div class="sub">Situation Report</div></div></header>
 <h2>Not authorized</h2>
 <div class="card"><div class="k">Reason</div><div style="margin-top:6px">${esc(reason)}</div>
 <div style="margin-top:14px;color:var(--mute);font-size:12px">${esc(help)}</div></div>
