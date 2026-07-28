@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.storekey
+
+import com.doyledit.sotto.transport.MacPeer
+import com.doyledit.sotto.transport.SidecarConnector
+import com.doyledit.sotto.transport.SidecarDataPlane
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.BufferedReader
+
+/** What the orchestrator reports about its ability to serve a turn right now. */
+enum class Readiness {
+    /** `GET /health/ready` returned 200: the Mac is up and holds its key. */
+    Ready,
+
+    /** The Mac answered `503 orchestrator_locked`: it needs the session key delivered. */
+    Locked,
+
+    /** The Mac could not be reached, or is up but not locked-and-not-ready (model down). */
+    Unavailable,
+}
+
+/** Delivers the store key to the orchestrator's peer unlock path over the iroh tunnel. */
+interface StoreUnlockClient {
+    /** Probe `GET /health/ready` and classify the answer. */
+    suspend fun readiness(): Readiness
+
+    /**
+     * `POST /v1/unlock` with the base64 session key. Returns true on a 200. This bumps the
+     * Mac's sync epoch (panic.py), so callers deliver only after [readiness] reports
+     * [Readiness.Locked].
+     */
+    suspend fun unlock(keyB64: String): Boolean
+}
+
+/**
+ * The production [StoreUnlockClient]: it dials the paired Mac over the same iroh passthrough
+ * the chat, models, and tool-policy clients use (via [SidecarDataPlane]) and speaks the two
+ * endpoints of the unlock path. The peer is re-read per call, the same reason
+ * `SidecarHealthProbe` does: this client outlives the trip to the pairing screen.
+ *
+ * @property connector opens one duplex connection to the local sidecar per call.
+ * @property ioDispatcher the dispatcher the blocking socket work runs on.
+ * @property json the codec for the control frames and the request body.
+ * @property macPeer reads the currently paired Mac, or null when this phone is unpaired.
+ */
+class TunnelingStoreUnlockClient(
+    private val connector: SidecarConnector,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val json: Json = SidecarDataPlane.DEFAULT_JSON,
+    private val macPeer: () -> MacPeer?,
+) : StoreUnlockClient {
+    override suspend fun readiness(): Readiness =
+        withContext(ioDispatcher) {
+            val peer = macPeer() ?: return@withContext Readiness.Unavailable
+            runCatching { probeReadiness(peer) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrDefault(Readiness.Unavailable)
+        }
+
+    override suspend fun unlock(keyB64: String): Boolean =
+        withContext(ioDispatcher) {
+            val peer = macPeer() ?: return@withContext false
+            val body = json.encodeToString(UnlockBody.serializer(), UnlockBody(keyB64))
+            runCatching { postUnlock(peer, body) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrDefault(false)
+        }
+
+    private suspend fun probeReadiness(peer: MacPeer): Readiness {
+        connector.open().use { connection ->
+            val reader = connection.input.bufferedReader()
+            val output = connection.output
+            SidecarDataPlane(peer, json).handshake(reader, output)
+            output.write(SidecarDataPlane.get(HEALTH_READY).toByteArray())
+            output.flush()
+
+            val code = readStatus(reader) ?: return Readiness.Unavailable
+            val rest = reader.readText()
+            return when {
+                code in HTTP_OK_MIN..HTTP_OK_MAX -> Readiness.Ready
+                code == HTTP_LOCKED && rest.contains(LOCKED_CODE) -> Readiness.Locked
+                else -> Readiness.Unavailable
+            }
+        }
+    }
+
+    private suspend fun postUnlock(
+        peer: MacPeer,
+        body: String,
+    ): Boolean {
+        connector.open().use { connection ->
+            val reader = connection.input.bufferedReader()
+            val output = connection.output
+            SidecarDataPlane(peer, json).handshake(reader, output)
+            output.write(SidecarDataPlane.post(UNLOCK_PATH, body).toByteArray())
+            output.flush()
+            val code = readStatus(reader) ?: return false
+            return code in HTTP_OK_MIN..HTTP_OK_MAX
+        }
+    }
+
+    /** Read the status line, drain the headers, and return the status code (or null). */
+    private fun readStatus(reader: BufferedReader): Int? {
+        val code = reader.readLine()?.split(" ")?.getOrNull(1)?.toIntOrNull()
+        do {
+            val header = reader.readLine()
+        } while (!header.isNullOrEmpty())
+        return code
+    }
+
+    private companion object {
+        const val HEALTH_READY = "/health/ready"
+        const val UNLOCK_PATH = "/v1/unlock"
+        const val LOCKED_CODE = "orchestrator_locked"
+        const val HTTP_OK_MIN = 200
+        const val HTTP_OK_MAX = 299
+        const val HTTP_LOCKED = 503
+    }
+}
+
+@Serializable
+private data class UnlockBody(val key: String)
