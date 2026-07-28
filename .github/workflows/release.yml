@@ -55,19 +55,55 @@ jobs:
             echo "and SOTTO_NOTARY_ISSUER (see mac-app/README.md)." >&2
             exit 1
           fi
-          # Forward only the four expected keys into the job environment.
+          # Forward only the expected keys into the job environment.
           while IFS='=' read -r key value; do
             case "$key" in
-              SOTTO_CODESIGN_IDENTITY|SOTTO_NOTARY_KEY|SOTTO_NOTARY_KEY_ID|SOTTO_NOTARY_ISSUER)
+              SOTTO_CODESIGN_IDENTITY|SOTTO_NOTARY_KEY|SOTTO_NOTARY_KEY_ID|SOTTO_NOTARY_ISSUER|SOTTO_SIGN_P12|SOTTO_SIGN_P12_PASSWORD)
                 printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV" ;;
             esac
           done < "$env_file"
           echo "Loaded signing config for identity: ${SOTTO_CODESIGN_IDENTITY:-<unset>}"
 
+      - name: Prepare a dedicated signing keychain
+        # The login keychain is not reliably usable by codesign in a headless CI
+        # session (errSecInternalComponent), so sign from a throwaway keychain this
+        # job fully controls. Populated from the Developer ID .p12 the runner holds
+        # locally (SOTTO_SIGN_P12); the login keychain is never touched. Skipped when
+        # no .p12 is configured, so an ad-hoc build path is unaffected.
+        if: env.SOTTO_SIGN_P12 != ''
+        run: |
+          set -euo pipefail
+          if [[ ! -f "$SOTTO_SIGN_P12" ]]; then
+            echo "::error::SOTTO_SIGN_P12 does not point at a file: $SOTTO_SIGN_P12" >&2
+            exit 1
+          fi
+          kc="$RUNNER_TEMP/sotto-signing.keychain-db"
+          pass="$(openssl rand -hex 24)"
+          echo "SIGN_KEYCHAIN=$kc" >> "$GITHUB_ENV"
+          security create-keychain -p "$pass" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$pass" "$kc"
+          security import "$SOTTO_SIGN_P12" -k "$kc" -P "$SOTTO_SIGN_P12_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          # Let codesign use the imported key without an interactive prompt.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$kc" >/dev/null
+          # Search the signing keychain first (so the identity resolves), keep login too.
+          security list-keychains -d user -s "$kc" "$HOME/Library/Keychains/login.keychain-db"
+          security default-keychain -s "$kc"
+          echo "signing keychain ready"
+
       - name: Build, sign, notarize, and staple
         run: |
           cd mac-app
           ./scripts/package.sh
+
+      - name: Remove the signing keychain
+        if: always() && env.SIGN_KEYCHAIN != ''
+        run: |
+          security default-keychain -s "$HOME/Library/Keychains/login.keychain-db" || true
+          security list-keychains -d user -s "$HOME/Library/Keychains/login.keychain-db" || true
+          security delete-keychain "$SIGN_KEYCHAIN" || true
+          echo "signing keychain removed"
 
       - name: Resolve the built artifact
         id: artifact
