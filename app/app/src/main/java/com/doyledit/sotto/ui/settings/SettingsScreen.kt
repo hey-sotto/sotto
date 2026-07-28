@@ -86,6 +86,7 @@ fun SettingsScreen(
                 Icon(Icons.Filled.Link, contentDescription = null)
                 Text(if (paired) "  Re-pair" else "  Pair a device")
             }
+            AssistantRoleCard(modifier = Modifier.fillMaxWidth())
         }
     }
 }

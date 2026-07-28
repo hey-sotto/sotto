@@ -10,6 +10,7 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.util.Log
+import com.doyledit.sotto.assist.AssistantRoleController
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
@@ -48,9 +49,15 @@ import kotlin.coroutines.coroutineContext
  * Kokoro phonemizes through espeak-ng, whose data must live on the real filesystem, so
  * the bundled `espeak-ng-data` is unpacked from assets to the app's files dir once. The
  * ~330 MB model is read straight from assets. [close] releases everything.
+ *
+ * Arguments:
+ *     appContext: The application context; assets, audio, and the files dir come from it.
+ *     holdsAssistantRole: Whether Sotto is the phone's assistant, which decides how spoken
+ *         replies are routed (issue #289). Read once, on the first reply, off the main thread.
  */
 class OnDeviceTts(
     private val appContext: Context,
+    private val holdsAssistantRole: () -> Boolean = { AssistantRoleController.forContext(appContext).holdsRole },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -63,20 +70,24 @@ class OnDeviceTts(
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
-    // Spoken-reply audio. USAGE_MEDIA (not USAGE_ASSISTANT): the system mutes assistant-
-    // usage audio unless the app is the registered active assistant, so replies were
-    // silently muted at the mixer. Media routes to the active output and is always audible.
-    private val speechAttributes =
+    // Spoken-reply audio, routed as assistant speech only while Sotto actually holds the
+    // assistant role and as media otherwise, since the system mutes assistant-usage audio for an
+    // app that is not the registered assistant (see [speechAudioUsage]). Resolved lazily, on the
+    // first spoken reply rather than at construction: reading the role is a binder call, and the
+    // engine is built on the tap that enters voice mode, on the main thread.
+    private val speechAttributes by lazy {
         AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setUsage(speechAudioUsage(holdsAssistantRole()))
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
+    }
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private val focusRequest =
+    private val focusRequest by lazy {
         AudioFocusRequest
             .Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
             .setAudioAttributes(speechAttributes)
             .build()
+    }
 
     init {
         // Build the voice once, eagerly, off the main thread: unpacking espeak data and

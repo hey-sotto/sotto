@@ -93,6 +93,7 @@ fun ConversationScreen(
     val voice = rememberVoiceControls(viewModel, session.dictation, active = session.active)
     val enterVoiceMode = rememberMicPermissionGate(session.start)
     WakeWordHandoff(session.dictation, voiceModeActive = !session.active, onWake = enterVoiceMode)
+    AssistHandoff(voiceModeActive = !session.active, onVoiceAssist = enterVoiceMode)
     val zoom = rememberChatTextZoom()
     CompositionLocalProvider(LocalChatTextScale provides zoom.scale) {
         Box(modifier = modifier.fillMaxSize()) {
