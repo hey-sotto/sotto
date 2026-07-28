@@ -127,6 +127,32 @@ def test_relay_service_publishes_a_port_and_persists_state() -> None:
     assert mounted_named, "the relay's state mount must be a declared named volume"
 
 
+def test_relay_service_healthchecks_over_container_loopback() -> None:
+    """The relay self-probes ``/healthz`` from inside the container over loopback.
+
+    A host-port probe of the relay was fragile under the CI runner's
+    host-networking plus Docker-out-of-Docker topology (issue #274): the runner
+    shares the host network namespace and reaches the relay only through a
+    published port, so IPv6 ``localhost`` resolution and IPv4 DNAT quirks made
+    ``curl localhost:3340/healthz`` from the runner time out even though the
+    relay was healthy. A compose healthcheck runs inside the relay container
+    against ``127.0.0.1``, immune to all of that, and CI waits for the container
+    to report healthy instead. The upstream image is busybox-based (it ships
+    ``wget``, not ``curl``), so the check must use a tool the image actually has.
+    """
+    relay = _relay_service()
+    healthcheck = relay.get("healthcheck")
+    assert healthcheck, "the relay service must define a healthcheck"
+
+    test = healthcheck["test"]
+    joined = " ".join(test) if isinstance(test, list) else str(test)
+    # Probes the health endpoint over container loopback, never a host address.
+    assert "/healthz" in joined, "the healthcheck must probe the /healthz endpoint"
+    assert "127.0.0.1" in joined, "the healthcheck must run over container loopback"
+    # busybox `wget` ships in the image; `curl` does not.
+    assert "wget" in joined, "the healthcheck must use wget (the image has no curl)"
+
+
 # --- AC3: the three relay modes are documented and internally consistent -------
 
 

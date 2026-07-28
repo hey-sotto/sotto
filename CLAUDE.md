@@ -581,6 +581,12 @@ the path-filtered Rust, Android, Swift, relay, integration, and docs gates) and 
 each one either succeeded or was skipped as not-applicable, so a single required status enforces
 exactly the gates a change actually triggered. Auto-merge on a `main` PR waits on it. `ci-gpu.yml`
 is a supplementary, hardware-backed signal that runs on the self-hosted mini when it is online.
+The `relay` gate brings up the iroh-relay container and blocks on its readiness with
+`docker compose up --wait`, which waits on the container's own `/healthz` healthcheck (a busybox
+`wget` loopback probe inside the container). Do not revert it to a host-side `curl localhost:3340`
+probe: on the self-hosted runner (host networking plus Docker-out-of-Docker) that path flaked on
+IPv6/DNAT quirks even while the relay was healthy. That flake had temporarily dropped `relay` from
+the aggregate's `needs` (in #272); #274 fixed the probe and re-added it.
 
 ## Conventions
 
