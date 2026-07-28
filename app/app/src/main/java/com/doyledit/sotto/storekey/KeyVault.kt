@@ -52,13 +52,26 @@ class WrappedFileKeyVault(
 
     private fun readExisting(): ByteArray? {
         if (!file.exists()) return null
-        return runCatching { wrapper.unwrap(file.readBytes()) }.getOrNull()
+        val key =
+            runCatching { wrapper.unwrap(file.readBytes()) }
+                .getOrElse { cause ->
+                    throw IllegalStateException(
+                        "the store key file exists but could not be opened; refusing to " +
+                            "overwrite it with a new key (the Mac's data was sealed with the old one)",
+                        cause,
+                    )
+                }
+        check(key.size == KEY_LEN) { "the store key file did not decrypt to a $KEY_LEN-byte key" }
+        return key
     }
 
     private fun generateAndPersist(): ByteArray {
         val key = ByteArray(KEY_LEN).also(random::nextBytes)
-        file.parentFile?.mkdirs()
-        file.writeBytes(wrapper.wrap(key))
+        val dir = file.parentFile
+        dir?.mkdirs()
+        val temp = File.createTempFile("store-key", ".tmp", dir)
+        temp.writeBytes(wrapper.wrap(key))
+        check(temp.renameTo(file)) { "could not move the new store key into place" }
         return key
     }
 
@@ -80,8 +93,15 @@ object AndroidStoreKeyVault {
     private const val KEYSTORE = "AndroidKeyStore"
     private const val BLOB_FILE = "store-key.enc"
 
-    fun forContext(context: Context): KeyVault {
-        val file = File(context.applicationContext.filesDir, BLOB_FILE)
+    @Volatile private var instance: KeyVault? = null
+
+    fun forContext(context: Context): KeyVault =
+        instance ?: synchronized(this) {
+            instance ?: build(context.applicationContext).also { instance = it }
+        }
+
+    private fun build(app: Context): KeyVault {
+        val file = File(app.filesDir, BLOB_FILE)
         val wrapper =
             runCatching { AesGcmKeyWrapper(loadOrCreateKek()) as KeyWrapper }
                 .getOrElse {

@@ -6,6 +6,7 @@ package com.doyledit.sotto.storekey
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -63,5 +64,32 @@ class WrappedFileKeyVaultTest {
 
             val onDisk = file.readBytes()
             assertTrue("wrapped blob differs from the raw key", !onDisk.contentEquals(key))
+        }
+
+    @Test
+    fun anUnreadableExistingFileFailsLoudRatherThanRegenerating() =
+        runBlocking {
+            val file = tmp.newFile("store-key.enc")
+            file.writeBytes(byteArrayOf(1, 2, 3, 4, 5)) // not a valid wrapped blob
+            val vault = WrappedFileKeyVault(file, wrapper())
+
+            assertThrows(IllegalStateException::class.java) {
+                runBlocking { vault.loadOrCreateStoreKey() }
+            }
+            // and it did not overwrite the file with a new key
+            assertArrayEquals(byteArrayOf(1, 2, 3, 4, 5), file.readBytes())
+        }
+
+    @Test
+    fun aKeyThatDoesNotDecryptTo32BytesFailsLoud() =
+        runBlocking {
+            val file = tmp.newFile("store-key.enc")
+            val shared = wrapper()
+            file.writeBytes(shared.wrap(ByteArray(8))) // decrypts fine, but wrong length
+            val vault = WrappedFileKeyVault(file, shared)
+            assertThrows(IllegalStateException::class.java) {
+                runBlocking { vault.loadOrCreateStoreKey() }
+            }
+            Unit
         }
 }
