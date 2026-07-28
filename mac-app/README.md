@@ -253,19 +253,27 @@ SOTTO_CODESIGN_IDENTITY=Developer ID Application: Your Name (TEAMID)
 SOTTO_NOTARY_KEY=/Users/you/Library/Application Support/SOTTO/AuthKey_<KEYID>.p8
 SOTTO_NOTARY_KEY_ID=<KEYID>
 SOTTO_NOTARY_ISSUER=<ISSUER-UUID>
+# The Developer ID cert + private key as a .p12, and its export password. The job
+# signs from a throwaway keychain built from this, because the login keychain is not
+# reliably usable by codesign in a headless CI session (errSecInternalComponent).
+SOTTO_SIGN_P12=/Users/you/Library/Application Support/SOTTO/DeveloperID.p12
+SOTTO_SIGN_P12_PASSWORD=<the .p12 export password>
 EOF
 chmod 600 ~/.config/sotto/release.env
 ```
 
-Two runner requirements, both satisfied when the runner is a LaunchAgent in your logged-in
-session (not a headless LaunchDaemon):
+Export the `.p12` once from **Keychain Access**: find the *Developer ID Application*
+certificate, expand it to include its private key, select both, right-click -> Export, save
+as a `.p12`, and set an export password (that password is `SOTTO_SIGN_P12_PASSWORD`). Keep
+the `.p12` off the repo, alongside the `.p8`.
 
-- The login keychain must be unlocked so `codesign` can use the Developer ID private key
-  non-interactively. If a release job hangs or fails at the signing step, authorize the key
-  for the tool once: `security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k
-  <login-password> ~/Library/Keychains/login.keychain-db`.
+Runner requirements:
+
 - Xcode (for `codesign`, `notarytool`, `stapler`), Swift, and cargo must be installed on the
   runner. The macOS CI runner already has them.
+- `openssl` (system default) for the ephemeral keychain password. No login-keychain unlock is
+  needed anymore: the job creates, unlocks, uses, and deletes its own signing keychain, so the
+  interactive `security set-key-partition-list` workaround is no longer required.
 
 To move releases to a different Mac later, put the cert and `.p8` on it, create its
 `release.env`, and move the `sotto-release` label to that runner.

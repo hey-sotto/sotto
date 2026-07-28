@@ -297,9 +297,13 @@ the **phone edge** and in **packaging**:
   tagging (via `gh workflow run`, with `actions: write` and the `RELEASE_TOKEN` PAT), and it
   keeps a `workflow_dispatch` for a manual rebuild of any tag. Signing stays private, the job
   runs only on the self-hosted macOS runner labeled `sotto-release` (the one holding the
-  Developer ID identity in its login keychain and the notary `.p8` on disk) and reads the four
-  `SOTTO_*` values from `~/.config/sotto/release.env` on that runner, so no signing key or
-  notary key is ever a GitHub secret. Do not move the signing material into repository secrets.
+  Developer ID identity and the notary `.p8` on disk) and reads the `SOTTO_*` values from
+  `~/.config/sotto/release.env` on that runner, so no signing key or notary key is ever a
+  GitHub secret. Do not move the signing material into repository secrets. The job signs from a
+  throwaway keychain it builds from a local Developer ID `.p12` (`SOTTO_SIGN_P12` in
+  `release.env`) and deletes after, because the login keychain is not reliably usable by
+  `codesign` in a headless CI session (`errSecInternalComponent`); it never touches the login
+  keychain.
   The app can now update itself (#304): the `Updater` library reads a Sparkle-shaped
   appcast, picks the newest release this Mac can run, verifies the download's Ed25519
   signature against the key stamped into the bundle, and swaps the app via a detached
