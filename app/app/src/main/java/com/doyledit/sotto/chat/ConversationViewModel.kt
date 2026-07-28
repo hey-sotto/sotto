@@ -16,6 +16,9 @@ import com.doyledit.sotto.projects.ProjectsClient
 import com.doyledit.sotto.session.InMemorySessionStateRepository
 import com.doyledit.sotto.session.SessionState
 import com.doyledit.sotto.session.SessionStateRepository
+import com.doyledit.sotto.storekey.AndroidStoreKeyVault
+import com.doyledit.sotto.storekey.StoreKeyDeliverer
+import com.doyledit.sotto.storekey.TunnelingStoreUnlockClient
 import com.doyledit.sotto.sync.SyncGraph
 import com.doyledit.sotto.transport.LinkStatus
 import com.doyledit.sotto.transport.LinkStatusSource
@@ -310,12 +313,25 @@ class ConversationViewModel(
                     val store = MacPeerStore.forContext(context)
                     val socketPath = SidecarHost.socketPath(context)
                     val edge = OnDeviceChatCompletionsClient(MediaPipeOnDeviceLlm.forContext(context))
+                    val deliverer =
+                        StoreKeyDeliverer(
+                            vault = AndroidStoreKeyVault.forContext(context),
+                            client =
+                                TunnelingStoreUnlockClient(
+                                    connector = LocalSocketConnector(socketPath),
+                                    macPeer = store::load,
+                                ),
+                        )
                     ConversationViewModel(
                         // Wrapped so a turn that failed, or a reply that landed while the app
-                        // was away, reaches the user as a notification (issue #301).
+                        // was away, reaches the user as a notification (issue #301). Inside that,
+                        // the unlocking decorator delivers the store key to a Mac that locked
+                        // mid-session and retries the turn (issue #363).
                         client =
                             AlertingChatCompletionsClient(
-                                PairingAwareChatCompletionsClient(socketPath, edge, store::load),
+                                UnlockingChatCompletionsClient(
+                                    PairingAwareChatCompletionsClient(socketPath, edge, store::load),
+                                ) { deliverer.ensureUnlocked() },
                                 Alerts.getInstance(context),
                             ),
                         projectsClient = SyncGraph.getInstance(context).projects,
@@ -329,6 +345,9 @@ class ConversationViewModel(
                         // A phone that has never paired has no Mac to fall back from; it is
                         // in setup, not off-network, so it keeps the pairing prompt.
                         edgeReady = { store.load() != null && edge.isReady() },
+                        // Deliver the key the moment the link comes up, so a Mac that booted
+                        // locked is unlocked before the first turn (issue #363).
+                        onLinkOnline = { deliverer.ensureUnlocked() },
                     )
                 }
             }
