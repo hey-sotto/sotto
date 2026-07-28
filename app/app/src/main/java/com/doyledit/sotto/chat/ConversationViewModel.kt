@@ -84,6 +84,7 @@ class ConversationViewModel(
     private val sessionStore: SessionStateRepository,
     private val chatsClient: ChatsClient = StubChatsClient,
     private val edgeReady: () -> Boolean = { false },
+    private val onLinkOnline: suspend () -> Unit = {},
 ) : ViewModel() {
     /**
      * Convenience constructor for callers that do not persist the session: it wires the
@@ -124,12 +125,20 @@ class ConversationViewModel(
     init {
         _state.update { it.copy(edgeFallbackReady = edgeReady()) }
         viewModelScope.launch {
+            var previous: LinkStatus? = null
             linkStatusSource.status().collect { status ->
                 // Re-read edge readiness here rather than only at construction: the bundle
                 // can be installed while this ViewModel is alive, and a link change is
                 // exactly when the answer starts to matter. Workspace loads refresh it too,
                 // since a steady link emits once and then stays quiet.
                 _state.update { reduceLinkStatus(it, status).copy(edgeFallbackReady = edgeReady()) }
+                // On the transition into Online, give the store-key deliverer a chance to
+                // unlock a Mac that came up locked (issue #363). It is a no-op unless the Mac
+                // actually reports locked, so it never bumps the sync epoch needlessly.
+                if (status == LinkStatus.Online && previous != LinkStatus.Online) {
+                    onLinkOnline()
+                }
+                previous = status
             }
         }
         viewModelScope.launch {
