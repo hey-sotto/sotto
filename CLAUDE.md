@@ -290,13 +290,16 @@ the **phone edge** and in **packaging**:
   and the `mac-app/README.md` runbook covers the one-time Apple-account setup. The
   irreducibly-human parts of #94 remain the maintainer's: enrolling, creating the
   Developer ID cert and the notary key, and the clean-Mac Gatekeeper verify.
-  Releases are automated by `.github/workflows/release.yml`: on the `v*` tag that
-  `version-bump.yml` pushes, it runs `package.sh` and attaches the signed, notarized `.dmg`
-  to a GitHub Release. Signing stays private, the job runs only on the self-hosted macOS
-  runner labeled `sotto-release` (the one holding the Developer ID identity in its login
-  keychain and the notary `.p8` on disk) and reads the four `SOTTO_*` values from
-  `~/.config/sotto/release.env` on that runner, so no signing key or notary key is ever a
-  GitHub secret. Do not move the signing material into repository secrets.
+  Releases are automated by `.github/workflows/release.yml`: it runs `package.sh` and
+  attaches the signed, notarized `.dmg` to a GitHub Release. It fires two ways, because the
+  bump commit carries `[skip ci]` which GitHub also applies to the tag-push event, so the
+  `v*` tag alone never triggers it: `version-bump.yml` **dispatches it explicitly** after
+  tagging (via `gh workflow run`, with `actions: write` and the `RELEASE_TOKEN` PAT), and it
+  keeps a `workflow_dispatch` for a manual rebuild of any tag. Signing stays private, the job
+  runs only on the self-hosted macOS runner labeled `sotto-release` (the one holding the
+  Developer ID identity in its login keychain and the notary `.p8` on disk) and reads the four
+  `SOTTO_*` values from `~/.config/sotto/release.env` on that runner, so no signing key or
+  notary key is ever a GitHub secret. Do not move the signing material into repository secrets.
   The app can now update itself (#304): the `Updater` library reads a Sparkle-shaped
   appcast, picks the newest release this Mac can run, verifies the download's Ed25519
   signature against the key stamped into the bundle, and swaps the app via a detached
