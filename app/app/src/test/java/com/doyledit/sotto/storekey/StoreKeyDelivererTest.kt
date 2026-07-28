@@ -4,10 +4,13 @@
 package com.doyledit.sotto.storekey
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Base64
 
@@ -109,5 +112,30 @@ class StoreKeyDelivererTest {
                 }
             val outcome = StoreKeyDeliverer(FakeVault(), slow, timeoutMillis = 15_000).ensureUnlocked()
             assertEquals(Outcome.NotLocked, outcome)
+        }
+
+    @Test
+    fun concurrentCallsUnlockOnlyOnce() =
+        runTest {
+            val client =
+                object : StoreUnlockClient {
+                    var unlocks = 0
+                    private var unlocked = false
+
+                    override suspend fun readiness() = if (unlocked) Readiness.Ready else Readiness.Locked
+
+                    override suspend fun unlock(keyB64: String): Boolean {
+                        unlocks++
+                        unlocked = true
+                        return true
+                    }
+                }
+            val deliverer = StoreKeyDeliverer(FakeVault(), client)
+
+            val outcomes = awaitAll(async { deliverer.ensureUnlocked() }, async { deliverer.ensureUnlocked() })
+
+            assertEquals("the mutex serializes, so the epoch is bumped once, not twice", 1, client.unlocks)
+            assertTrue("one caller delivered", outcomes.contains(Outcome.Delivered))
+            assertTrue("the other saw it already unlocked", outcomes.contains(Outcome.AlreadyUnlocked))
         }
 }

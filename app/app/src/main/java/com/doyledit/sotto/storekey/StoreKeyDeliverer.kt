@@ -4,6 +4,8 @@
 package com.doyledit.sotto.storekey
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Base64
 
@@ -51,6 +53,11 @@ enum class Outcome {
  * deliver path, and the turn decorator awaits this inline, which would wedge a turn. On
  * timeout the store simply stays locked ([Outcome.NotLocked]).
  *
+ * Concurrent calls are serialized by a mutex, so the on-connect trigger and a turn's
+ * decorator cannot both observe [Readiness.Locked] and each POST `/v1/unlock`, which would
+ * bump the epoch twice. The second caller through the mutex re-probes and sees the Mac
+ * already unlocked ([Outcome.AlreadyUnlocked]) rather than delivering again.
+ *
  * Arguments:
  *     vault: The durable holder of the 32-byte store key.
  *     client: Speaks readiness and unlock to the Mac over the transport.
@@ -61,12 +68,16 @@ class StoreKeyDeliverer(
     private val client: StoreUnlockClient,
     private val timeoutMillis: Long = DEFAULT_TIMEOUT_MS,
 ) {
+    private val mutex = Mutex()
+
     suspend fun ensureUnlocked(): Outcome =
         withTimeoutOrNull(timeoutMillis) {
-            when (client.readiness()) {
-                Readiness.Ready -> Outcome.AlreadyUnlocked
-                Readiness.Unavailable -> Outcome.NotLocked
-                Readiness.Locked -> deliver()
+            mutex.withLock {
+                when (client.readiness()) {
+                    Readiness.Ready -> Outcome.AlreadyUnlocked
+                    Readiness.Unavailable -> Outcome.NotLocked
+                    Readiness.Locked -> deliver()
+                }
             }
         } ?: Outcome.NotLocked
 

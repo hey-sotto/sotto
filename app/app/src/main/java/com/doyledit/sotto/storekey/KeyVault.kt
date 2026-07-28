@@ -67,8 +67,11 @@ class WrappedFileKeyVault(
 
     private fun generateAndPersist(): ByteArray {
         val key = ByteArray(KEY_LEN).also(random::nextBytes)
-        val dir = file.parentFile
-        dir?.mkdirs()
+        // The temp file must live in the SAME directory as the target so the rename is an
+        // atomic same-filesystem move. A null parent would put the temp in the system temp
+        // dir and the cross-filesystem rename could fail, so the invariant is explicit here.
+        val dir = requireNotNull(file.parentFile) { "the store key file must have a parent directory" }
+        dir.mkdirs()
         val temp = File.createTempFile("store-key", ".tmp", dir)
         temp.writeBytes(wrapper.wrap(key))
         check(temp.renameTo(file)) { "could not move the new store key into place" }
@@ -88,10 +91,17 @@ class WrappedFileKeyVault(
  * for the iroh identity key (threat-model.md).
  */
 object AndroidStoreKeyVault {
+    /**
+     * The wrapped store-key blob under the app's private files dir. Public so the settings
+     * "erase everything" path can delete it (issue #363): the vault caches no key in memory,
+     * so a file delete is enough and the next call regenerates, which is also the recovery
+     * path if the Keystore state ever changes and an existing blob can no longer be unwrapped.
+     */
+    const val BLOB_FILE = "store-key.enc"
+
     private const val TAG = "StoreKeyVault"
     private const val KEK_ALIAS = "sotto_store_key_kek"
     private const val KEYSTORE = "AndroidKeyStore"
-    private const val BLOB_FILE = "store-key.enc"
 
     @Volatile private var instance: KeyVault? = null
 
