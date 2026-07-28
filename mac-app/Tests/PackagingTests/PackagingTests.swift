@@ -45,20 +45,41 @@ final class PackagingTests: XCTestCase {
         XCTAssertEqual(dict["LSMinimumSystemVersion"] as? String, "14.0")
         // LSUIElement is a real boolean, false, since SOTTO is a regular Dock app.
         XCTAssertEqual(dict["LSUIElement"] as? Bool, false)
+        // The Dock/Finder icon is named so package.sh's AppIcon.icns is picked up.
+        XCTAssertEqual(dict["CFBundleIconFile"] as? String, "AppIcon")
     }
 
-    func testManifestPointsAtTheBundledIconResource() throws {
-        let manifest = BundleManifest.sotto(version: "1.0.0")
-        XCTAssertEqual(manifest.iconName, SottoIdentity.iconName)
+    func testIconFileOmittedWhenManifestHasNone() throws {
+        // A manifest without an iconFile emits no CFBundleIconFile key, leaving the
+        // generic bundle icon rather than a dangling reference.
+        let manifest = BundleManifest(
+            bundleName: "NoIcon",
+            displayName: "No Icon",
+            bundleIdentifier: "com.example.noicon",
+            executableName: "Exec",
+            shortVersion: "1.0",
+            bundleVersion: "1.0",
+            minimumSystemVersion: "14.0",
+            isMenuBarAgent: false
+        )
         let data = Data(manifest.infoPlist().utf8)
         let dict = try XCTUnwrap(
             PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
         )
-        // CFBundleIconFile names the resource without its extension; package.sh writes
-        // Contents/Resources/Sotto.icns, so the two must agree.
-        XCTAssertEqual(dict["CFBundleIconFile"] as? String, "Sotto")
-        XCTAssertEqual(SottoIdentity.iconFileName, "Sotto.icns")
-        XCTAssertEqual(SottoIdentity.iconSetName, "Sotto.iconset")
+        XCTAssertNil(dict["CFBundleIconFile"])
+    }
+
+    func testManifestPointsAtTheBundledIconResource() throws {
+        let manifest = BundleManifest.sotto(version: "1.0.0")
+        XCTAssertEqual(manifest.iconFile, SottoIdentity.iconFile)
+        let data = Data(manifest.infoPlist().utf8)
+        let dict = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        )
+        // CFBundleIconFile names the committed brand resource without its extension;
+        // package.sh copies Resources/AppIcon.icns, so the two must agree.
+        XCTAssertEqual(dict["CFBundleIconFile"] as? String, "AppIcon")
+        XCTAssertEqual(SottoIdentity.iconFile, "AppIcon")
     }
 
     func testAnIconlessManifestOmitsTheIconKey() throws {

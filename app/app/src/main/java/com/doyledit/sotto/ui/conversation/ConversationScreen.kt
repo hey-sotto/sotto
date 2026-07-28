@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -69,6 +68,7 @@ import com.doyledit.sotto.transport.LinkStatus
 import com.doyledit.sotto.ui.a11y.SpokenText
 import com.doyledit.sotto.ui.a11y.readsAs
 import com.doyledit.sotto.ui.a11y.traversalGroup
+import com.doyledit.sotto.ui.models.ModelPickerBadge
 import com.doyledit.sotto.voice.OnDeviceDictation
 import com.doyledit.sotto.voice.OnDeviceTts
 import kotlinx.coroutines.launch
@@ -96,6 +96,7 @@ fun ConversationScreen(
     val voice = rememberVoiceControls(viewModel, session.dictation, active = session.active)
     val enterVoiceMode = rememberMicPermissionGate(session.start)
     WakeWordHandoff(session.dictation, voiceModeActive = !session.active, onWake = enterVoiceMode)
+    AssistHandoff(voiceModeActive = !session.active, onVoiceAssist = enterVoiceMode)
     val zoom = rememberChatTextZoom()
     CompositionLocalProvider(LocalChatTextScale provides zoom.scale) {
         Box(modifier = modifier.fillMaxSize()) {
@@ -160,7 +161,7 @@ private fun ConversationTopBar(
             }
         },
         title = { Text(title) },
-        actions = { ModelBadge() },
+        actions = { ModelPickerBadge() },
     )
 }
 
@@ -206,28 +207,8 @@ private fun rememberVoiceSession(): VoiceSession {
     )
 }
 
-/** The quality tier the top-bar badge advertises. Placeholder until /v1/models lands (#226). */
-private const val MODEL_TIER = "26B"
-
 private fun activeChatTitle(state: ConversationUiState): String =
     state.chats.firstOrNull { it.id == state.selectedChatId }?.title?.ifBlank { null } ?: "New chat"
-
-@Composable
-private fun ModelBadge() {
-    Surface(
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        shape = RoundedCornerShape(12.dp),
-        // "26B" alone is meaningless out loud; say what the number is.
-        modifier = Modifier.padding(end = 12.dp).wrapContentWidth().readsAs(SpokenText.modelBadge(MODEL_TIER)),
-    ) {
-        Text(
-            MODEL_TIER,
-            color = MaterialTheme.colorScheme.secondary,
-            style = MaterialTheme.typography.labelLarge,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-        )
-    }
-}
 
 @Composable
 fun ConversationContent(

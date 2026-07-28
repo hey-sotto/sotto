@@ -10,4 +10,7 @@
     <string name="alert_channel_actions_description">An action is waiting on your OK, or did not run.</string>
     <string name="alert_channel_errors_name">Problems</string>
     <string name="alert_channel_errors_description">A turn that could not finish, or a lost link to your Mac.</string>
+    <string name="model_download_channel_name">Model downloads</string>
+    <string name="model_download_complete_title">Model ready</string>
+    <string name="model_download_complete_text">%s finished downloading</string>
 </resources>

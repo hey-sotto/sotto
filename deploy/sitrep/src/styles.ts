@@ -1,5 +1,11 @@
-/* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* Copyright (C) 2026 SOTTO contributors */
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+// The dashboard stylesheet, lifted verbatim from the local generator in
+// .claude/sitrep/sitrep.sh. Kept as a TS string rather than a .css import so no
+// bundler loader rule is needed for it to inline into the page.
+
+export const styles = `
 :root{--bg:#0B0D10;--s1:#11151B;--s2:#161C25;--s3:#1D2531;--line:#2A323D;--amber:#FFB454;--amberdim:#FFD9A0;--teal:#5FD3C4;--coral:#FF8C6B;--violet:#9B8CFF;--ink:#E9E5D9;--mute:#97A0AB;--serif:'Fraunces',Georgia,serif;--sans:'Hanken Grotesk',-apple-system,system-ui,sans-serif}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:14px;line-height:1.45;-webkit-font-smoothing:antialiased}
@@ -86,3 +92,4 @@ h2{font-family:var(--serif);font-weight:600;font-size:15px;color:var(--amberdim)
 details{margin-top:10px}summary{color:var(--mute);font-size:12px;cursor:pointer}
 pre{background:var(--s2);border:1px solid var(--line);border-radius:9px;padding:11px;overflow:auto;font-size:11.5px;color:var(--amberdim)}
 .foot{margin-top:34px;color:var(--mute);font-size:11px;text-align:center}
+`

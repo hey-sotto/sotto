@@ -118,16 +118,84 @@ async function allIssues(env: Env): Promise<Issue[]> {
   return out
 }
 
-async function graphql<T>(env: Env, query: string): Promise<T> {
-  const response = await fetch(`${API}/graphql`, {
-    method: 'POST',
-    headers: { ...headers(env), 'content-type': 'application/json' },
-    body: JSON.stringify({ query }),
-  })
-  if (!response.ok) throw new Error(`GitHub GraphQL: HTTP ${response.status}`)
-  const body = (await response.json()) as { data?: T; errors?: { message: string }[] }
-  if (body.errors?.length) throw new Error(`GitHub GraphQL: ${body.errors[0].message}`)
-  return body.data as T
+interface RawPull {
+  number: number
+  title: string
+  draft: boolean
+  merged_at: string | null
+  head: { sha: string }
+}
+
+interface WorkflowRun {
+  workflow_id: number
+  run_number: number
+  status: string
+  conclusion: string | null
+}
+
+/** Collapse the CI runs on a commit into one state that render.ts understands:
+ *  any failure is red, otherwise anything still running is pending, else green. */
+function rollupState(runs: { status: string; conclusion: string | null }[]): string | null {
+  if (runs.length === 0) return null
+  const failed = ['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure']
+  if (runs.some((r) => failed.includes(r.conclusion ?? ''))) return 'FAILURE'
+  if (runs.some((r) => r.status !== 'completed')) return 'PENDING'
+  return 'SUCCESS'
+}
+
+/** The CI state of a commit, from the Actions API. The Checks API would be the
+ *  natural source, but its "Checks" permission is GitHub-App-only and cannot be
+ *  granted to a fine-grained PAT, so the call 403s with no fix. Sotto's CI is
+ *  entirely GitHub Actions, so the workflow runs for the head SHA are the same
+ *  signal and need only "Actions" read, which a fine-grained token can hold.
+ *  A re-run adds another record per workflow, so keep the latest per workflow
+ *  before the rollup. Returns null (neutral dot) if the token lacks Actions read. */
+async function ciRollup(env: Env, sha: string): Promise<string | null> {
+  try {
+    const body = await rest<{ workflow_runs: WorkflowRun[] }>(
+      env,
+      `/repos/${env.GH_REPO}/actions/runs?head_sha=${sha}&per_page=100`,
+    )
+    const latest = new Map<number, WorkflowRun>()
+    for (const run of body.workflow_runs) {
+      const seen = latest.get(run.workflow_id)
+      if (!seen || run.run_number > seen.run_number) latest.set(run.workflow_id, run)
+    }
+    return rollupState([...latest.values()])
+  } catch {
+    return null
+  }
+}
+
+/** Open PRs with their CI rollup, and the most recently merged PRs. REST only:
+ *  GitHub's GraphQL endpoint rejects fine-grained PATs with a 401, and a
+ *  read-only dashboard token should be fine-grained. */
+async function collectPulls(env: Env): Promise<{ prs: PullRequest[]; merged: MergedPr[] }> {
+  const open = await rest<RawPull[]>(
+    env,
+    `/repos/${env.GH_REPO}/pulls?state=open&per_page=30&sort=updated&direction=desc`,
+  )
+  const prs = await Promise.all(
+    open.map(async (pr): Promise<PullRequest> => ({
+      number: pr.number,
+      title: pr.title,
+      isDraft: pr.draft,
+      reviewDecision: null,
+      rollup: await ciRollup(env, pr.head.sha),
+    })),
+  )
+
+  const closed = await rest<RawPull[]>(
+    env,
+    `/repos/${env.GH_REPO}/pulls?state=closed&per_page=20&sort=updated&direction=desc`,
+  )
+  const merged = closed
+    .filter((pr) => pr.merged_at)
+    .sort((a, b) => Date.parse(b.merged_at as string) - Date.parse(a.merged_at as string))
+    .slice(0, 8)
+    .map((pr) => ({ number: pr.number, title: pr.title, mergedAt: pr.merged_at as string }))
+
+  return { prs, merged }
 }
 
 async function contents(env: Env, path: string): Promise<string> {
@@ -203,28 +271,7 @@ export async function collect(env: Env): Promise<Sitrep> {
     allIssues(env),
     contents(env, 'VERSION').catch(() => '?'),
     contents(env, 'automation/STATE.json').catch(() => '{}'),
-    graphql<{
-      repository: {
-        pullRequests: {
-          nodes: {
-            number: number
-            title: string
-            isDraft: boolean
-            reviewDecision: string | null
-            commits: { nodes: { commit: { statusCheckRollup: { state: string } | null } }[] }
-          }[]
-        }
-        merged: { nodes: { number: number; title: string; mergedAt: string }[] }
-      }
-    }>(
-      env,
-      `{ repository(owner: "${env.GH_REPO.split('/')[0]}", name: "${env.GH_REPO.split('/')[1]}") {
-          pullRequests(states: OPEN, first: 30, orderBy: {field: UPDATED_AT, direction: DESC}) {
-            nodes { number title isDraft reviewDecision
-              commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } }
-          merged: pullRequests(states: MERGED, first: 8, orderBy: {field: UPDATED_AT, direction: DESC}) {
-            nodes { number title mergedAt } } } }`,
-    ),
+    collectPulls(env),
   ])
 
   // The runner list needs administration:read. A token without it should degrade
@@ -254,14 +301,8 @@ export async function collect(env: Env): Promise<Sitrep> {
     epics: issues.filter((it) => it.state.toUpperCase() === 'OPEN' && isEpic(it)),
     runners,
     runnersError,
-    prs: prData.repository.pullRequests.nodes.map((pr) => ({
-      number: pr.number,
-      title: pr.title,
-      isDraft: pr.isDraft,
-      reviewDecision: pr.reviewDecision,
-      rollup: pr.commits.nodes[0]?.commit.statusCheckRollup?.state ?? null,
-    })),
-    merged: prData.repository.merged.nodes,
+    prs: prData.prs,
+    merged: prData.merged,
     generated: new Date().toISOString(),
   }
 }

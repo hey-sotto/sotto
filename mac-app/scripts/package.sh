@@ -13,9 +13,9 @@
 # names come from the Packaging library (via sotto-package), so nothing here duplicates
 # the bundle identity.
 #
-# The app icon is generated, not committed: sotto-package renders the Sotto waveform
-# mark (Packaging/AppIcon.swift) into a .iconset of every macOS slot and iconutil turns
-# that into Contents/Resources/Sotto.icns, which CFBundleIconFile names.
+# The app icon is the committed brand asset Resources/AppIcon.icns (the commissioned logo,
+# regenerated from brand/sotto-icon.svg by brand/build-icons.sh), copied into
+# Contents/Resources/AppIcon.icns, which CFBundleIconFile names.
 #
 # Bundled service helpers. The supervisor resolves each service executable inside the
 # bundle first (Contents/MacOS), then the standard package-manager and system
@@ -117,13 +117,6 @@ fi
 "$packager" "${plist_args[@]}" >"$contents_dir/Info.plist"
 plutil -lint "$contents_dir/Info.plist" >/dev/null
 
-echo "==> Rendering the app icon"
-iconset_dir="$dist_dir/$("$packager" iconset-name)" # e.g. dist/Sotto.iconset
-rm -rf "$iconset_dir"
-"$packager" iconset --output "$iconset_dir"
-iconutil --convert icns "$iconset_dir" --output "$contents_dir/Resources/$("$packager" icon-file)"
-rm -rf "$iconset_dir"
-
 # Stage the native service helpers the supervisor launches by name, so a distributed
 # .app resolves them inside the bundle instead of failing with executableNotFound. Each
 # staged helper is recorded so it can be signed bottom-up below.
@@ -152,6 +145,16 @@ if [[ -n "$orchestrator_bin" ]]; then
 else
     echo "==> Skipping orchestrator staging (set SOTTO_ORCHESTRATOR_BIN to bundle it)"
     echo "    The supervisor will resolve sotto-orchestrator from an install path instead."
+fi
+
+# The app icon (Dock + Finder). CFBundleIconFile in the rendered plist names AppIcon, so
+# the .icns must land at Contents/Resources/AppIcon.icns. It is a committed build asset
+# regenerated from brand/sotto-icon.svg by brand/build-icons.sh (the commissioned logo).
+icon_src="Resources/AppIcon.icns"
+if [[ -f "$icon_src" ]]; then
+    cp "$icon_src" "$contents_dir/Resources/AppIcon.icns"
+else
+    echo "package.sh: WARNING: $icon_src missing; bundle will use the generic icon" >&2
 fi
 
 # Sign bottom-up: the nested helpers first, then the outer bundle. codesign does not

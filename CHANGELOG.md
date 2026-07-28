@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.16.0] - 2026-07-27
+
+### Changed
+
+- Phase 7: End-to-end app (daily driver): promote to main (#361) (@doyled-it)
+
 ## [0.15.0] - 2026-07-10
 
 ### Changed

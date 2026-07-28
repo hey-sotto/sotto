@@ -35,10 +35,10 @@ import kotlinx.coroutines.launch
  *
  * On a detection the service signals the [com.doyledit.sotto.voice.WakeWordEvents] latch and
  * brings [MainActivity] to the front, which enters voice mode. Starting an activity from the
- * background is restricted on Android 10+, so that leg only lands when the app holds the
- * assistant role (the sibling half of #282, not yet claimed) or is already visible; the latch
- * covers the rest, so the wake is honored the moment the app is next on screen, and the ongoing
- * notification is tappable as the manual route.
+ * background is restricted on Android 10+, so that leg lands when the app holds the assistant
+ * role (issue #289, which the user grants from settings) or is already visible; the latch covers
+ * the rest, so a wake fired without the role is honored the moment the app is next on screen,
+ * and the ongoing notification is tappable as the manual route.
  *
  * Lifecycle: the listener runs in [scope]; [onDestroy] cancels it, which releases the
  * microphone and the model. If the listener reports an error (no model, or capture denied) the

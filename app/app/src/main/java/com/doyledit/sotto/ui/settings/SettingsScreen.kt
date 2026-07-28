@@ -105,6 +105,7 @@ fun SettingsScreen(
             SectionCard("Voice defaults") {
                 VoicePreferencesForm(preferences = state.voice, onChange = viewModel::setVoice)
             }
+            AssistantRoleCard(modifier = Modifier.fillMaxWidth())
             RelaySection(state, viewModel::onRelayInputChange, viewModel::saveRelay)
             AboutSection(state)
             DataSection(viewModel::ask)

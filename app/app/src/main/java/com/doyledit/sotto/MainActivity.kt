@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -13,6 +14,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.doyledit.sotto.assist.AssistIntents
+import com.doyledit.sotto.assist.AssistInvocations
 import com.doyledit.sotto.settings.AppPreferencesStore
 import com.doyledit.sotto.ui.SottoNavHost
 import com.doyledit.sotto.ui.theme.SottoTheme
@@ -21,6 +24,11 @@ import com.doyledit.sotto.ui.theme.SottoTheme
  * The single entry-point activity. Hosts the navigation graph: a fresh install opens the
  * first-run flow, and every launch after that opens the conversation, with tools, settings,
  * and pairing reachable from there.
+ *
+ * It is also where an assist gesture lands (issue #289), whether the system routed it through
+ * [com.doyledit.sotto.assist.SottoVoiceInteractionSession] or straight to the activity's
+ * `ACTION_ASSIST` filter. Either way the invocation is latched once here, so the conversation
+ * screen opens the same way however the user summoned it.
  *
  * `POST_NOTIFICATIONS` is deliberately not requested here. The first-run flow primes and asks
  * for it (issue #298), and Android permanently denies a permission after two dismissals, so a
@@ -39,10 +47,34 @@ class MainActivity : ComponentActivity() {
         // started while the app is in the foreground. A no-op unless the user turned the wake
         // word on and granted the microphone (issue #288), and idempotent once running.
         WakeWordService.start(this)
+        latchAssistInvocation(intent)
         enableEdgeToEdge()
         setContent {
             SottoApp()
         }
+    }
+
+    // A gesture on an already-running Sotto arrives here (the activity is singleTop), so the
+    // second "Hey, assistant" is honored rather than swallowed by the live instance.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        latchAssistInvocation(intent)
+    }
+
+    /**
+     * Turn an incoming assist intent into a pending [AssistInvocations] entry for the
+     * conversation screen, then strip the action off the activity's intent so a relaunch that
+     * reuses it (a configuration change) does not read as a second gesture. The system keeps its
+     * own copy of the launch intent, which this cannot touch, so a task resumed from recents
+     * after a process death still replays the assist; the latch's freshness window is what drops
+     * that one rather than arming the microphone long after the user spoke.
+     */
+    private fun latchAssistInvocation(intent: Intent?) {
+        val keyboard = intent?.getBooleanExtra(Intent.EXTRA_ASSIST_INPUT_HINT_KEYBOARD, false) == true
+        val mode = AssistIntents.modeFor(intent?.action, keyboard) ?: return
+        AssistInvocations.shared.signal(mode)
+        intent?.action = null
     }
 }
 

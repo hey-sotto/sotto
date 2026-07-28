@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.models
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.IOException
+
+/**
+ * Unit tests for [ModelPickerViewModel]: loading folds the catalog into state, selecting a
+ * model switches the active pin optimistically then confirms it, and a download streams
+ * progress, fires the completion notifier once, and refreshes the catalog. Failures surface
+ * as [ModelPickerUiState.error] without crashing the scope. These are the `test:ci`
+ * assertions for the app half of issue #226.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class ModelPickerViewModelTest {
+    private val dispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(dispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    private class FakeClient : ModelsClient {
+        var catalog =
+            ModelCatalog(
+                models = listOf(InstalledModel("gemma4:26b"), InstalledModel("gemma4:31b")),
+                active = "gemma4:26b",
+                loaded = listOf(LoadedModel("gemma4:26b")),
+            )
+        var catalogError: Throwable? = null
+        var setActiveError: Throwable? = null
+        var lastSetActive: String? = "unset"
+        var pull: Flow<PullProgress> = flowOf(PullProgress("success"))
+        var pullCount = 0
+
+        override suspend fun catalog(): ModelCatalog = catalogError?.let { throw it } ?: catalog
+
+        override suspend fun setActive(model: String?): String? {
+            setActiveError?.let { throw it }
+            lastSetActive = model
+            return model
+        }
+
+        override fun pull(model: String): Flow<PullProgress> {
+            pullCount++
+            return pull
+        }
+    }
+
+    private class RecordingNotifier : ModelDownloadNotifier {
+        val completed = mutableListOf<String>()
+
+        override fun downloadComplete(model: String) {
+            completed += model
+        }
+    }
+
+    @Test
+    fun loadFoldsTheCatalogIntoState() =
+        runTest(dispatcher) {
+            val vm = ModelPickerViewModel(FakeClient())
+
+            vm.onIntent(ModelPickerIntent.Load)
+            advanceUntilIdle()
+
+            val state = vm.state.value
+            assertEquals(listOf("gemma4:26b", "gemma4:31b"), state.installed.map(InstalledModel::name))
+            assertEquals("gemma4:26b", state.activeModel)
+            assertTrue(state.isLoaded("gemma4:26b"))
+            assertFalse(state.isLoading)
+            assertNull(state.error)
+        }
+
+    @Test
+    fun selectActiveSwitchesOptimisticallyAndConfirms() =
+        runTest(dispatcher) {
+            val client = FakeClient()
+            val vm = ModelPickerViewModel(client)
+
+            vm.onIntent(ModelPickerIntent.SelectActive("gemma4:31b"))
+            assertEquals("gemma4:31b", vm.state.value.activeModel) // optimistic, before the call resolves
+            advanceUntilIdle()
+
+            assertEquals("gemma4:31b", client.lastSetActive)
+            assertEquals("gemma4:31b", vm.state.value.activeModel)
+        }
+
+    @Test
+    fun selectAutoRestoresTierRouting() =
+        runTest(dispatcher) {
+            val client = FakeClient()
+            val vm = ModelPickerViewModel(client)
+
+            vm.onIntent(ModelPickerIntent.SelectActive(null))
+            advanceUntilIdle()
+
+            assertNull(client.lastSetActive)
+            assertNull(vm.state.value.activeModel)
+        }
+
+    @Test
+    fun downloadStreamsProgressNotifiesOnceAndRefreshes() =
+        runTest(dispatcher) {
+            val client = FakeClient()
+            client.pull =
+                flowOf(
+                    PullProgress("downloading", total = 100, completed = 60),
+                    PullProgress("success", total = 100, completed = 100),
+                )
+            val notifier = RecordingNotifier()
+            val vm = ModelPickerViewModel(client, notifier)
+
+            vm.onIntent(ModelPickerIntent.Download("gemma4:31b"))
+            advanceUntilIdle()
+
+            assertEquals(listOf("gemma4:31b"), notifier.completed)
+            assertNull("the download row clears when the pull completes", vm.state.value.download)
+            // The catalog is refreshed after a completed pull.
+            assertEquals("gemma4:26b", vm.state.value.activeModel)
+        }
+
+    @Test
+    fun downloadFailureSurfacesAnErrorAndDoesNotNotify() =
+        runTest(dispatcher) {
+            val client = FakeClient()
+            client.pull = flow { throw IOException("link dropped") }
+            val notifier = RecordingNotifier()
+            val vm = ModelPickerViewModel(client, notifier)
+
+            vm.onIntent(ModelPickerIntent.Download("gemma4:31b"))
+            advanceUntilIdle()
+
+            assertTrue(notifier.completed.isEmpty())
+            assertNull(vm.state.value.download)
+            assertEquals("The download did not finish.", vm.state.value.error)
+        }
+
+    @Test
+    fun downloadErrorLineSurfacesAnErrorAndDoesNotNotify() =
+        runTest(dispatcher) {
+            val client = FakeClient()
+            client.pull = flowOf(PullProgress("pulling"), PullProgress("error"))
+            val notifier = RecordingNotifier()
+            val vm = ModelPickerViewModel(client, notifier)
+
+            vm.onIntent(ModelPickerIntent.Download("gemma4:31b"))
+            advanceUntilIdle()
+
+            assertTrue(notifier.completed.isEmpty())
+            assertEquals("The download did not finish.", vm.state.value.error)
+        }
+
+    @Test
+    fun downloadThatEndsWithoutASuccessLineFailsAndDoesNotNotify() =
+        runTest(dispatcher) {
+            // A dropped tunnel ends the ndjson stream at end-of-input with no terminal line
+            // and no exception. api.md 6.1 guarantees a `success` or `error` line, so a
+            // stream carrying neither is an aborted pull, never a completed one.
+            val client = FakeClient()
+            client.pull = flowOf(PullProgress("downloading", total = 100, completed = 40))
+            val notifier = RecordingNotifier()
+            val vm = ModelPickerViewModel(client, notifier)
+
+            vm.onIntent(ModelPickerIntent.Download("gemma4:31b"))
+            advanceUntilIdle()
+
+            assertTrue("a truncated pull never notifies", notifier.completed.isEmpty())
+            assertEquals("The download did not finish.", vm.state.value.error)
+            assertNull(vm.state.value.download)
+        }
+
+    @Test
+    fun aSecondDownloadIsIgnoredWhileOneIsRunning() =
+        runTest(dispatcher) {
+            val client = FakeClient()
+            val notifier = RecordingNotifier()
+            val vm = ModelPickerViewModel(client, notifier)
+
+            // Both intents land before the first collection is dispatched, so the guard is
+            // the only thing stopping a double-tap from pulling twice and notifying twice.
+            vm.onIntent(ModelPickerIntent.Download("gemma4:31b"))
+            vm.onIntent(ModelPickerIntent.Download("gemma4:31b"))
+            advanceUntilIdle()
+
+            assertEquals("only one pull is started", 1, client.pullCount)
+            assertEquals(listOf("gemma4:31b"), notifier.completed)
+        }
+
+    @Test
+    fun switchFailureKeepsItsErrorThroughTheResync() =
+        runTest(dispatcher) {
+            val client = FakeClient().apply { setActiveError = IOException("no such model") }
+            val vm = ModelPickerViewModel(client)
+
+            vm.onIntent(ModelPickerIntent.SelectActive("gemma4:70b"))
+            advanceUntilIdle()
+
+            // The resync restores the Mac's real active model, and the reason the switch
+            // failed survives it rather than being cleared by the reload.
+            assertEquals("gemma4:26b", vm.state.value.activeModel)
+            assertEquals("no such model", vm.state.value.error)
+        }
+
+    @Test
+    fun loadFailureSurfacesAnError() =
+        runTest(dispatcher) {
+            val client = FakeClient().apply { catalogError = IOException("offline") }
+            val vm = ModelPickerViewModel(client)
+
+            vm.onIntent(ModelPickerIntent.Load)
+            advanceUntilIdle()
+
+            assertFalse(vm.state.value.isLoading)
+            assertEquals("offline", vm.state.value.error)
+        }
+}
