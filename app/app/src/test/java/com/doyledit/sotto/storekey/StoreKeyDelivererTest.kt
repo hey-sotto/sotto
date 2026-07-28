@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.storekey
+
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import java.util.Base64
+
+class StoreKeyDelivererTest {
+    private class FakeVault(
+        private val key: ByteArray = ByteArray(32) { 9 },
+        private val fail: Boolean = false,
+    ) : KeyVault {
+        var creations = 0
+
+        override suspend fun loadOrCreateStoreKey(): ByteArray {
+            creations++
+            if (fail) error("store key file is unreadable")
+            return key
+        }
+    }
+
+    private class FakeUnlockClient(
+        private val readiness: Readiness,
+        private val unlockOk: Boolean = true,
+    ) : StoreUnlockClient {
+        var deliveredKey: String? = null
+
+        override suspend fun readiness() = readiness
+
+        override suspend fun unlock(keyB64: String): Boolean {
+            deliveredKey = keyB64
+            return unlockOk
+        }
+    }
+
+    @Test
+    fun lockedMacDeliversTheBase64Key() =
+        runBlocking {
+            val vault = FakeVault()
+            val client = FakeUnlockClient(Readiness.Locked)
+
+            val outcome = StoreKeyDeliverer(vault, client).ensureUnlocked()
+
+            assertEquals(Outcome.Delivered, outcome)
+            assertEquals(Base64.getEncoder().encodeToString(ByteArray(32) { 9 }), client.deliveredKey)
+        }
+
+    @Test
+    fun readyMacIsANoOpAndNeverTouchesTheKey() =
+        runBlocking {
+            val vault = FakeVault()
+            val client = FakeUnlockClient(Readiness.Ready)
+
+            val outcome = StoreKeyDeliverer(vault, client).ensureUnlocked()
+
+            assertEquals(Outcome.AlreadyUnlocked, outcome)
+            assertEquals("the key is never read when not locked", 0, vault.creations)
+            assertEquals(null, client.deliveredKey)
+        }
+
+    @Test
+    fun unavailableMacIsANoOp() =
+        runBlocking {
+            val vault = FakeVault()
+            val client = FakeUnlockClient(Readiness.Unavailable)
+
+            val outcome = StoreKeyDeliverer(vault, client).ensureUnlocked()
+
+            assertEquals(Outcome.NotLocked, outcome)
+            assertEquals(0, vault.creations)
+        }
+
+    @Test
+    fun aFailedUnlockPostIsReportedFailed() =
+        runBlocking {
+            val outcome =
+                StoreKeyDeliverer(FakeVault(), FakeUnlockClient(Readiness.Locked, unlockOk = false)).ensureUnlocked()
+
+            assertEquals(Outcome.Failed, outcome)
+        }
+
+    @Test
+    fun aVaultThatCannotProvideTheKeyIsReportedFailedNotThrown() =
+        runBlocking {
+            val outcome =
+                StoreKeyDeliverer(FakeVault(fail = true), FakeUnlockClient(Readiness.Locked)).ensureUnlocked()
+
+            assertEquals(Outcome.Failed, outcome)
+        }
+}
