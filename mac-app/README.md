@@ -14,21 +14,31 @@ voice features grow inside it; the full appliance experience is roadmap Phase 5.
 A single SwiftPM package (`SottoMacApp`) with one app executable, three libraries, a
 packaging helper executable, and their test targets:
 
-- `SottoMenuBar` (executable): the SwiftUI `MenuBarExtra` app shell. No dock icon, no
-  main window; it renders a placeholder status menu over the supervised services.
+- `SottoMenuBar` (executable): the SwiftUI app shell. A regular Dock app with the
+  three-column workspace window plus a `MenuBarExtra` companion over the supervised
+  services.
 - `TransportClient` (library): a placeholder control client for the iroh sidecar's
   local socket. It carries the socket path and protocol constants from
   [`../docs/specs/transport.md`](../docs/specs/transport.md); the socket I/O lands
   with the sidecar wiring.
-- `Supervisor` (library): a placeholder manager for the Mac's native services
-  (Ollama, Parakeet, Kokoro, the orchestrator, the sidecar).
-- `Packaging` (library): the app-bundle manifest. `SottoIdentity` single-sources the
-  bundle identity (bundle id, names, menu-bar-agent flag, macOS floor) that the
-  distributable `.app` carries, and `BundleManifest` renders it to an `Info.plist`, so
-  the identity, the copied binary name, and `CFBundleExecutable` cannot drift.
-- `sotto-package` (executable): a build-time CLI that renders the `Info.plist` and
-  reports the bundle and executable names for the packaging script. It is not shipped
-  inside the app.
+- `Supervisor` (library): the process manager for the Mac's native services (Ollama,
+  Parakeet, Kokoro, the orchestrator, the sidecar). Each service carries a real
+  readiness check rather than bare liveness (an HTTP endpoint, or the sidecar's
+  control-socket `status`), and each running process is sampled for CPU, resident
+  memory, and uptime through `proc_pid_rusage`, alongside the restart count the
+  supervisor already tracked.
+- `Packaging` (library): the app-bundle manifest and the app icon. `SottoIdentity`
+  single-sources the bundle identity (bundle id, names, icon name, menu-bar-agent flag,
+  macOS floor) that the distributable `.app` carries, and `BundleManifest` renders it to
+  an `Info.plist`, so the identity, the copied binary name, and `CFBundleExecutable`
+  cannot drift. `AppIcon.swift` draws the icon (see "App icon" below).
+- `Updater` (library): the signed self-update mechanism. Reads a Sparkle-shaped appcast,
+  picks the newest release this Mac can run, verifies the download's Ed25519 signature
+  against the key stamped into the bundle, and swaps the app in place. See "Updates"
+  below.
+- `sotto-package` (executable): a build-time CLI that renders the `Info.plist`, the
+  `.iconset`, and a release appcast, signs a release, and reports the bundle, executable,
+  and icon names for the packaging script. It is not shipped inside the app.
 
 ## Build settings
 
@@ -61,11 +71,29 @@ make package
 ```
 
 The script builds `--configuration release`, assembles `Sotto.app/Contents` around the
-`SottoMenuBar` binary with an `Info.plist` rendered from the `Packaging` library, stages
-the native service helpers the supervisor launches into `Contents/MacOS`, signs the
-staged helpers bottom-up and then the bundle (so a nested helper does not invalidate the
-signature), and wraps it in a `UDZO` `.dmg`. The version comes from the top-level
-[`../VERSION`](../VERSION).
+`SottoMenuBar` binary with an `Info.plist` rendered from the `Packaging` library, renders
+the app icon into `Contents/Resources/Sotto.icns`, stages the native service helpers the
+supervisor launches into `Contents/MacOS`, signs the staged helpers bottom-up and then the
+bundle (so a nested helper does not invalidate the signature), and wraps it in a `UDZO`
+`.dmg`. The version comes from the top-level [`../VERSION`](../VERSION).
+
+### App icon
+
+The icon is generated from source, not committed as binary exports. `AppIcon.swift` in
+the `Packaging` library defines the artwork as fractions of the canvas: the five-bar Sotto
+waveform mark (the same signature the menu-bar `WaveformGlyph` draws, frozen at rest) in
+amber on a near-black rounded tile, matching the palette in
+[`../CLAUDE.md`](../CLAUDE.md). `package.sh` renders it to every macOS slot:
+
+```bash
+swift run sotto-package iconset --output dist/Sotto.iconset
+iconutil --convert icns dist/Sotto.iconset --output Sotto.icns
+```
+
+One definition covers 16pt through 512pt at 1x and 2x, so no slot can drift from the
+others, and a palette change is a one-line edit rather than ten re-exported PNGs.
+`CFBundleIconFile` names the resulting `Sotto` resource. There is no asset catalog: a
+SwiftPM build has no `actool` step, so an `.icns` is the portable form here.
 
 ### Bundled native service helpers
 
@@ -83,21 +111,164 @@ provisions). The required fleet is the orchestrator, the sidecar, and Ollama. Th
 speech services (Kokoro, whisper) are optional (on-device STT/TTS is canonical), are not
 launched by default, and their absence is not an unhealthy state.
 
-### Signing and notarization (manual, credentialed)
+## Updates
+
+Sotto updates itself, and only from releases the maintainer signed. There is no Sparkle
+dependency: the mechanism is the `Updater` library, roughly 500 lines with the whole
+path (feed, selection, verification, install) under unit test. Sparkle's *feed format*
+and Ed25519 signing scheme are kept, so an existing Sparkle appcast works unchanged, but
+the framework and its XPC services are not vendored into a SwiftPM-only bundle that has
+no Xcode project to embed them with.
+
+How it behaves:
+
+- A build only checks for updates when it was packaged with both a feed URL and the
+  matching public key (see below). A local `make package` bundle has neither, so it never
+  checks, and the Settings pane says so.
+- With a feed configured, Sotto reads it once a day (one HTTPS GET of a static file,
+  carrying nothing about the user or the Mac) and shows what it found in Settings ->
+  Updates. The user can turn that off; "Check now" is always there.
+- Nothing downloads or installs without a click. A download is rejected unless its size
+  matches the feed and its Ed25519 signature verifies against the key in the running
+  bundle, so a compromised download host cannot hand the app a binary the maintainer did
+  not sign.
+- Installing mounts the image read-only, checks that the bundle inside carries Sotto's
+  own identifier and an internally valid code signature (`codesign --verify` accepts an
+  ad-hoc signature, so this catches a corrupt or half-copied bundle rather than an
+  impostor; the Ed25519 signature is what makes the release trustworthy), copies it to a
+  staging directory and re-checks it there after the quit, then hands
+  a detached helper the swap: it waits for Sotto to quit, moves the live app aside (never
+  deletes it first), copies the new one in, rolls back if the copy fails, and relaunches.
+
+### Publishing a release
+
+The signing key is the trust anchor. Generate it once, keep the private half offline
+(never in this repository, never in CI), and stamp only the public half into builds:
+
+```bash
+swift run sotto-package keygen            # prints "private: ..." and "public: ..."
+
+# Package with the feed and the public key.
+SOTTO_UPDATE_FEED_URL="https://example.com/appcast.xml" \
+SOTTO_UPDATE_PUBLIC_KEY="<the public key>" ./scripts/package.sh
+
+# Sign the .dmg and render the feed entry.
+swift run sotto-package sign --key ~/.sotto/update-key --file dist/Sotto-0.15.0.dmg
+swift run sotto-package appcast --version 0.15.0 \
+  --url https://example.com/Sotto-0.15.0.dmg \
+  --length "$(stat -f%z dist/Sotto-0.15.0.dmg)" \
+  --signature "<the signature>" --summary "What changed." > appcast.xml
+```
+
+Upload the `.dmg` and the appcast to the host in `SOTTO_UPDATE_FEED_URL`. Both the feed
+that is written and the feed that is read go through the same `Appcast` type, so a
+published feed cannot drift into a shape the app rejects.
+
+Not covered by CI: the swap itself replaces a running app bundle and relaunches it, which
+needs a real signed install to exercise (`test:manual`). The unit gate asserts the exact
+command sequence, the ordering (verify before copy, unmount after copy), and the helper
+script's rollback, but not the reboot-in-place on hardware.
+
+### Signing and notarization (credentialed)
 
 Ad-hoc signing is enough to run the app on the machine that built it, but Gatekeeper
 blocks an ad-hoc bundle downloaded from elsewhere. Distributing to other Macs needs a
-Developer ID signature and Apple notarization, which require an Apple Developer account
-and secrets, so the automated build does not perform them. To release a signed build:
+Developer ID signature and Apple notarization. `package.sh` performs both when it has the
+credentials: it signs with the hardened runtime, submits to Apple, staples the ticket to
+the app and the `.dmg`, and re-verifies with `codesign` and `spctl`. The credentials are
+the maintainer's Apple account material and never live in the repo (config-and-secrets.md
+section 5).
+
+#### One-time Apple-account setup
+
+Do these once, then reuse the results for every release.
+
+1. **Developer ID Application certificate.** With an Apple Developer Program membership,
+   create a *Developer ID Application* certificate (developer.apple.com → Certificates, or
+   Xcode → Settings → Accounts → Manage Certificates → + → Developer ID Application) and
+   let it install into the login keychain of the Mac that runs the build. Confirm it is
+   there and note its exact name:
+
+   ```bash
+   security find-identity -v -p codesigning
+   # -> "Developer ID Application: Your Name (TEAMID)"
+   ```
+
+   The parenthesized `TEAMID` is your Team ID; record it (acceptance criterion for #94).
+
+2. **App Store Connect API key for notarization.** In App Store Connect → Users and Access
+   → Integrations → App Store Connect API, create a key with the **Developer** role and
+   download the `AuthKey_<KEYID>.p8` **once** (Apple never re-serves it). Store it outside
+   the repo, for example `~/Library/Application Support/SOTTO/AuthKey_<KEYID>.p8` with
+   `chmod 600`. Note the **Key ID** (on the key row) and the **Issuer ID** (top of the API
+   keys page).
+
+#### Building a signed, notarized release
 
 ```bash
-# 1. Sign with a Developer ID Application identity (hardened runtime).
-SOTTO_CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./scripts/package.sh
+export SOTTO_CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
+export SOTTO_NOTARY_KEY="$HOME/Library/Application Support/SOTTO/AuthKey_<KEYID>.p8"
+export SOTTO_NOTARY_KEY_ID="<KEYID>"
+export SOTTO_NOTARY_ISSUER="<ISSUER-UUID>"
 
-# 2. Notarize the .dmg with your stored credentials, then staple the ticket.
-xcrun notarytool submit dist/Sotto-<version>.dmg --keychain-profile sotto-notary --wait
-xcrun stapler staple dist/Sotto-<version>.dmg
+./scripts/package.sh
 ```
+
+The script signs (the bundled Python orchestrator gets `Signing/orchestrator.entitlements`;
+everything else the plain hardened runtime), notarizes and staples the app, builds the
+`.dmg`, then notarizes and staples that too. Notarization uploads to Apple and waits, so it
+takes a minute or two. On success the final `spctl --assess` lines report `accepted`.
+
+Set `SOTTO_CODESIGN_IDENTITY` alone (without the `SOTTO_NOTARY_*` trio) to sign without
+notarizing, useful for a local check; that build still will not pass Gatekeeper on another
+Mac. Set none of them for the default ad-hoc build.
+
+#### Verifying on a clean Mac
+
+The real test (acceptance criterion for #94) is a machine that never opted this developer
+in. Copy the `.dmg` to another Mac (or a fresh user account), open it, drag the app to
+Applications, and launch it. It should open with no Gatekeeper warning. To confirm the
+staple offline, pull the network first: a stapled build launches without contacting Apple.
+
+#### Automated releases (CI)
+
+Once the manual build works, you never have to export those variables or run the script by
+hand again. `.github/workflows/release.yml` runs the same `package.sh` on a version tag (the
+one `version-bump.yml` pushes when a `version:*` PR merges to `main`), builds the signed,
+notarized `.dmg`, and attaches it to a GitHub Release. `workflow_dispatch` rebuilds an
+existing tag on demand.
+
+The signing key never enters GitHub. The job runs only on the self-hosted macOS runner that
+carries the signing material, selected by a `sotto-release` runner label, and reads that
+material from the runner itself: the Developer ID identity from the login keychain and the
+notary key from a file on disk. The four `SOTTO_*` values are not secret once the `.p8` stays
+local, so they live in `~/.config/sotto/release.env` on that runner, never in repository
+secrets:
+
+```bash
+# On the release runner, once:
+mkdir -p ~/.config/sotto
+cat > ~/.config/sotto/release.env <<'EOF'
+SOTTO_CODESIGN_IDENTITY=Developer ID Application: Your Name (TEAMID)
+SOTTO_NOTARY_KEY=/Users/you/Library/Application Support/SOTTO/AuthKey_<KEYID>.p8
+SOTTO_NOTARY_KEY_ID=<KEYID>
+SOTTO_NOTARY_ISSUER=<ISSUER-UUID>
+EOF
+chmod 600 ~/.config/sotto/release.env
+```
+
+Two runner requirements, both satisfied when the runner is a LaunchAgent in your logged-in
+session (not a headless LaunchDaemon):
+
+- The login keychain must be unlocked so `codesign` can use the Developer ID private key
+  non-interactively. If a release job hangs or fails at the signing step, authorize the key
+  for the tool once: `security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k
+  <login-password> ~/Library/Keychains/login.keychain-db`.
+- Xcode (for `codesign`, `notarytool`, `stapler`), Swift, and cargo must be installed on the
+  runner. The macOS CI runner already has them.
+
+To move releases to a different Mac later, put the cert and `.p8` on it, create its
+`release.env`, and move the `sotto-release` label to that runner.
 
 ## Why a native supervisor, not just Docker
 

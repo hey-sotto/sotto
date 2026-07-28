@@ -71,6 +71,10 @@ class SqlChatStore(ChatStore):
         self._engine = make_engine(to_sync_url(db_url))
         self._session_factory = sessionmaker(bind=self._engine)
 
+    def close(self) -> None:
+        """Dispose the engine, releasing the database connections (issue #312)."""
+        self._engine.dispose()
+
     # --- Projects ----------------------------------------------------------
 
     def create_project(
@@ -115,6 +119,65 @@ class SqlChatStore(ChatStore):
         with self._session_factory() as session:
             rows = session.execute(stmt.limit(limit + 1)).scalars().all()
         return _page([_to_project(r) for r in rows], limit)
+
+    def update_project(
+        self,
+        project_id: ProjectId,
+        name: str | _Unset = UNSET,
+        instructions: str | None | _Unset = UNSET,
+        tool_overrides: dict[str, bool] | _Unset = UNSET,
+        memory_overrides: MemoryOverrides | _Unset = UNSET,
+    ) -> Project:
+        """Update a project's mutable fields. See ChatStore.update_project."""
+        with self._session_factory.begin() as session:
+            row = session.get(ProjectRow, project_id)
+            if row is None:
+                raise KeyError(f"unknown project: {project_id}")
+            if not isinstance(name, _Unset):
+                row.name = name
+            if not isinstance(instructions, _Unset):
+                row.instructions = instructions
+            if not isinstance(tool_overrides, _Unset):
+                row.tool_overrides = dict(tool_overrides)
+            if not isinstance(memory_overrides, _Unset):
+                row.memory_overrides = memory_overrides.to_dict()
+            return _to_project(row)
+
+    def delete_project(self, project_id: ProjectId) -> None:
+        """Delete a project and everything scoped to it. See ChatStore.delete_project.
+
+        The whole cascade runs as Python-driven statements rather than a database
+        ``ON DELETE`` rule, matching :meth:`delete_chat`, so the behavior is
+        identical on SQLite (which does not enforce foreign keys by default) and
+        Postgres. It also runs in one transaction, in child-before-parent order, so
+        a Postgres foreign key is never left dangling mid-delete and a failure
+        rolls the whole cascade back rather than half-deleting a project.
+        """
+        with self._session_factory.begin() as session:
+            row = session.get(ProjectRow, project_id)
+            if row is None:
+                raise KeyError(f"unknown project: {project_id}")
+            chat_ids = (
+                session.execute(select(ChatRow.id).where(ChatRow.project_id == project_id))
+                .scalars()
+                .all()
+            )
+            if chat_ids:
+                session.execute(delete(MessageRow).where(MessageRow.chat_id.in_(chat_ids)))
+                session.execute(
+                    delete(ToolPolicyRow).where(
+                        ToolPolicyRow.scope == "chat",
+                        ToolPolicyRow.scope_id.in_(chat_ids),
+                    )
+                )
+                session.execute(delete(ChatRow).where(ChatRow.id.in_(chat_ids)))
+            session.execute(
+                delete(ToolPolicyRow).where(
+                    ToolPolicyRow.scope == "project",
+                    ToolPolicyRow.scope_id == project_id,
+                )
+            )
+            session.delete(row)
 
     # --- Chats -------------------------------------------------------------
 
@@ -448,7 +511,7 @@ def _to_message(row: MessageRow) -> Message:
     )
 
 
-def build_store(db_url: str | None = None) -> ChatStore:
+def build_store(db_url: str | None = None, *, require_existing: bool | None = None) -> ChatStore:
     """Select and build the process-wide ChatStore from a database URL.
 
     The literal URL ``memory`` yields an :class:`InMemoryChatStore` for throwaway
@@ -460,9 +523,18 @@ def build_store(db_url: str | None = None) -> ChatStore:
     than surface as a late connection error. When ``db_url`` is None it is
     resolved from the environment (:func:`~orchestrator.db.resolve_database_url`).
 
+    :func:`~orchestrator.db.run_migrations` runs a store-availability preflight
+    (:func:`~orchestrator.db.preflight_store`) before it applies the schema. When
+    fail-closed startup is armed and the store file is absent, the build raises
+    rather than creating a fresh empty store on the boot disk (config-and-secrets.md
+    section 8.1, epic #309).
+
     Arguments:
         db_url: A SQLAlchemy URL, the literal ``memory``, or None to resolve from
             the environment.
+        require_existing: Whether an absent store location is a fatal error. None
+            resolves it from ``SOTTO_STORE_REQUIRE_EXISTING`` (off by default), so a
+            zero-config first run still creates the store.
 
     Returns:
         The selected, ready-to-use ChatStore.
@@ -470,6 +542,8 @@ def build_store(db_url: str | None = None) -> ChatStore:
     Raises:
         ValueError: If the URL scheme is neither ``sqlite`` nor ``postgresql``
             (nor the literal ``memory``).
+        StoreUnavailableError: If fail-closed startup is armed and the store's
+            location is absent (see :func:`~orchestrator.db.preflight_store`).
     """
     url = db_url if db_url is not None else resolve_database_url()
     if url == "memory":
@@ -481,5 +555,5 @@ def build_store(db_url: str | None = None) -> ChatStore:
             "'sqlite', 'postgresql', or the literal 'memory'"
         )
     sync_url = to_sync_url(url)
-    run_migrations(sync_url)
+    run_migrations(sync_url, require_existing=require_existing)
     return SqlChatStore(sync_url)

@@ -63,8 +63,17 @@ the **phone edge** and in **packaging**:
   at all, records are metadata-only (argument values null) unless `SOTTO_AUDIT_DEBUG` opts into PII
   content (an announced state, logged at startup and on `GET /v1/audit/status`), a background sweeper
   expires past-window rows, and the owner drives `GET /v1/audit/export` + `POST /v1/audit/clear` (the
-  append-only trail has no per-record delete). Still open in the sibling parts of #240: `app_control`
-  and `set_location_mode` (both Shizuku) have no executor yet (a call cleanly resolves `unavailable`).
+  append-only trail has no per-record delete). `knowledge_search` was the one Mac-side tool with no
+  in-process executor (no document store, and the design defers attachments/RAG past 1.0), so it is
+  now declared with `available=False` and withheld from every surface: `DECLARED_TOOLS` keeps it for
+  spec parity while the live `TOOL_REGISTRY` is the available subset, so it reaches neither exposure
+  tier, is absent from `GET /v1/tools`, and the policy write-through route rejects it as
+  `unknown_tool` (tools.md 6.3; building the retriever is a one-flag re-enablement) (#305). The flag
+  is deliberately Mac-only: a phone tool with no device executor is the phone's own report to make
+  (tools.md 4.3), not a static flag on the Mac. Still open in the sibling parts of #240: `app_control`
+  and `set_location_mode` (both Shizuku) have no executor yet, and the `CapabilityProbe` still reports
+  their capabilities as granted, so an enabled one is callable and resolves `unavailable` at dispatch
+  instead of sitting in the OFF catalog.
 - Chat: the orchestrator now owns the full chat-management API. Alongside the existing
   `GET`/`POST /v1/chats`, `PATCH /v1/chats/{id}` renames a chat and `DELETE /v1/chats/{id}`
   removes it, cascading to its messages and its chat-scoped `tool_policy` rows (the cascade is
@@ -124,18 +133,19 @@ the **phone edge** and in **packaging**:
   `pin` via `keep_alive: -1`, streaming `pull`), and `models_rest.py` exposes `GET /v1/models`
   (the Sotto `{models, active, loaded}` shape), `POST /v1/models/active` (pin-then-persist), and
   `POST /v1/models/pull` (ndjson progress). The active model persists in a small JSON prefs file
-  (`SOTTO_MODEL_PREFS_FILE`) read per turn and re-pinned on startup. The app side is now wired
-  too (#226): the top bar's static `26B` label became a live `ModelPickerBadge` showing the
-  active model (or "Auto"), tapping it opens a `ModalBottomSheet` listing the installed models
-  with their residency, and a tag can be pulled from the sheet with a progress row and a
-  completion notification (the `sotto_model_downloads` channel). `TunnelingModelsClient` drives
-  the three endpoints over the iroh passthrough. Still open: a pull is collected in the picker's
-  `viewModelScope`, so backgrounding the app far enough to kill the process cancels the collection
-  and no completion notification fires (the server-side pull keeps running, and nothing persists
-  the in-flight tag to re-attach on relaunch); a foreground service like `ToolLoopService` is the
-  fix. The ndjson reader also has no read timeout and no real de-chunker, so it relies on the peer
-  closing the connection to end a stream. The acceptance criteria needing a live mini (`ollama ps`
-  residency, the post-pin first-token latency) are `test:hardware` and unverified.
+  (`SOTTO_MODEL_PREFS_FILE`) read per turn and re-pinned on startup. The Mac companion side is
+  done too (#294, see the mac-app bullet). The app side is now wired too (#226): the top bar's
+  static `26B` label became a live `ModelPickerBadge` showing the active model (or "Auto"),
+  tapping it opens a `ModalBottomSheet` listing the installed models with their residency, and a
+  tag can be pulled from the sheet with a progress row and a completion notification (the
+  `sotto_model_downloads` channel). `TunnelingModelsClient` drives the three endpoints over the
+  iroh passthrough. Still open: a pull is collected in the picker's `viewModelScope`, so
+  backgrounding the app far enough to kill the process cancels the collection and no completion
+  notification fires (the server-side pull keeps running, and nothing persists the in-flight tag
+  to re-attach on relaunch); a foreground service like `ToolLoopService` is the fix. The ndjson
+  reader also has no read timeout and no real de-chunker, so it relies on the peer closing the
+  connection to end a stream. The acceptance criteria needing a live mini (`ollama ps` residency,
+  the post-pin first-token latency) are `test:hardware` and unverified.
 - Voice: on-device STT/TTS on the phone is the canonical architecture (sherpa-onnx); the
   Mac fused `/v1/voice/turn` path is an optional, unused server fallback (spec ratified in
   #242). The live loop now streams TTS and supports barge-in (#241): a `StreamingSpeechSegmenter`
@@ -183,6 +193,78 @@ the **phone edge** and in **packaging**:
   there is no in-app download yet (#226), and the fallback has no tool or memory access, so a
   local reply is model knowledge only. Answer quality and load latency on a real phone are
   `test:hardware` checks.
+- Onboarding: the phone half of epic #283 has landed (#298). A fresh install now starts in
+  `ui/onboarding/` rather than on a bare conversation: a welcome, priming for the microphone,
+  `POST_NOTIFICATIONS` (dropped below Android 13, where it does not exist), the
+  notification-listener special access, and the optional Shizuku bridge, then guided pairing
+  into the existing `PairingScreen`. Priming explains before the system dialog fires, and every
+  grant step is skippable, matching the default-deny posture (a fresh install talks and answers,
+  nothing more). `OnboardingViewModel` is a plain JVM state machine with every OS read behind
+  `OnboardingGrantProbe` / `ShizukuGrantRequest` / `OnboardingCompletion`, so the flow is fully
+  unit-tested; `OnboardingProbes.kt` holds the device wiring. Completion is one SharedPreferences
+  boolean (`OnboardingCompletionStore`), read synchronously because it picks the `SottoNavHost`
+  start destination, and the step reached rides a `SavedStateHandle` so the two steps that leave
+  the app (system settings, the Shizuku app) survive process death. Note `MainActivity` no longer
+  requests `POST_NOTIFICATIONS` at all: the flow is now the only place it is asked for, since
+  Android denies permanently after two dismissals and a bare re-ask would spend the user's
+  remaining chance on a prompt they already answered. The phone's full settings surface has
+  landed too (#299): `SettingsScreen` is now the paired Mac plus appearance (theme, message
+  text size), voice defaults, the relay override, About, and the two destructive actions,
+  driven by a `SettingsViewModel` whose stores are all behind seams and unit-tested. Three
+  things there are worth knowing. **Theme is how deep the black goes, not light versus dark**
+  (near-black `#0B0D10` or true black for OLED): the app stays dark-only by design, and the
+  amber / teal / coral palette is identical in both. **Text size and the transcript pinch are
+  one persisted value** (`AppPreferencesStore` owns the old `chat_prefs/text_scale` key), and
+  the voice section reuses the in-conversation `VoicePreferencesForm`, so no surface shows a
+  second copy of a setting. **Unpair revokes, it does not delete `trust.json`**: it calls the
+  sidecar's `trust.revoke` (transport.md 5.3) so the revocation persists and any live
+  connection is torn down, because the sidecar holds that file in memory and rewrites it whole
+  on the next pairing, which would otherwise resurrect the old Mac. Erase additionally empties
+  the live tool-policy and sync stores through their own APIs (deleting a DataStore file
+  underneath a process singleton leaves every enabled tool callable) and clears every
+  preference file; it deliberately spares `sidecar/node.key` and the multi-gigabyte model
+  bundle. App preferences that must be read while the first frame composes sit on
+  `SharedPreferences` behind the `PreferenceBackend` seam, which is what makes them testable
+  off-device; config-and-secrets.md section 9 was corrected to say so (it claimed DataStore for
+  everything, which the app never matched). The **Mac half of #283 is now closed too (#300)**:
+  see the mac-app bullet. Notifications have landed as well (#301): a `notify/` package with
+  three channels (proactive replies, device actions, problems), an `AlertCenter` policy layer,
+  and an `AndroidNotifier`. Four rules define the behavior and are the thing to keep in mind
+  before adding a fifth alert source: **nothing posts while the app is on screen** (every alert
+  has an on-screen equivalent, and coming to the foreground clears the tray); **a standing alert
+  suppressed in the foreground is deferred, not dropped**, and posts when the app leaves the
+  screen, because its condition is still true (`SottoAlert.standing` marks those two, the waiting
+  confirmation and the lost link, and each has a source that resolves it; a transient alert is
+  forgotten instead); **one row per `AlertSlot`** (re-raising an alert that is already showing is
+  a no-op, so a reconnect ladder cannot buzz the phone repeatedly); and **a source resolves its
+  own alert** when it stops being true. Sources are decorators over existing seams rather than
+  branches inside the ViewModel or the tool handler: `AlertingChatCompletionsClient` (turn
+  failed, reply landed) and `AlertingToolExecutor` (an action that ran and failed), plus
+  `ToolConfirmationController` (a confirmation waiting behind the 120 s budget) and
+  `ToolLoopController`'s dial results through `LinkLossWatcher` (five consecutive failed dials,
+  about half a minute on the reconnect ladder, before the link counts as lost). The center holds
+  its lock across the `Notifier` call on purpose: posting outside it let a resolve overtake the
+  post it was meant to follow and cancel a live alert. Alerts are `VISIBILITY_PRIVATE` with a
+  title-only `publicVersion`, which is the redaction hook Android gives an app, not a guarantee:
+  the platform default is to show private notifications in full on the lock screen, and only the
+  user's "hide sensitive content" setting changes that. The on-device feel of the permission,
+  settings, and notification surfaces stays `test:manual` (docs/specs/testing.md section 1).
+- Accessibility: both apps have had the screen-reader, dynamic-type, and focus-order pass
+  (#302). On the phone, the vocabulary lives in `ui/a11y/SpokenText.kt` (pure, unit-tested:
+  the words TalkBack says are pinned there, not left to whatever the layout concatenates) and
+  the attachment points in `ui/a11y/Semantics.kt` (`readsAs`, `decorative`, `sottoHeading`,
+  `announces`, `traversalGroup`). Two Compose rules to keep in mind before adding a label: a
+  `contentDescription` set on a **non-merging** container with children is never spoken (the
+  node is not screen-reader-focusable), so an attribution has to go on a leaf or on a merged
+  node, which is why a markdown reply is grouped rather than described; and a **live region
+  whose description changes every frame** (a mic level, a progress percentage) traps a reader
+  on a node that re-announces forever, so fast-changing visuals are `decorative()` and the
+  status is announced once from the text beside them. On the Mac, `SottoFont` now scales each
+  point size on its own Dynamic Type ramp via `SottoFont.textStyle(forSize:)` (the ramp is
+  unit-tested; note macOS `.footnote` is 10pt and `.subheadline` is 11pt, so a fixed
+  `.system(size: 11)` converts to `.subheadline`), and `SottoDesign/Accessibility.swift` adds
+  `sottoHeading()` plus the named `SottoReadingOrder` used by the split view. Verifying the
+  result with a real TalkBack/VoiceOver pass on device stays `test:manual`.
 - Packaging: `package.sh` now stages the built iroh sidecar into the `.dmg` and defines
   the appliance's required fleet (orchestrator, sidecar, Ollama) versus the opt-in Mac
   speech services (Kokoro/whisper, not launched by default, absence not unhealthy) via
@@ -190,6 +272,44 @@ the **phone edge** and in **packaging**:
   orchestrator is only staged when `SOTTO_ORCHESTRATOR_BIN` points at a self-contained
   build (no PyInstaller build in the script yet), Ollama is resolved from its install
   path rather than vendored, and the clean-Mac smoke of a built `.dmg` is a human check.
+  The bundle now carries an app icon (#303): `Packaging/AppIcon.swift` defines the Sotto
+  waveform mark (amber on the near-black rounded tile) as canvas fractions, `sotto-package
+  iconset` renders every macOS slot from that one definition, and `package.sh` runs
+  `iconutil` to produce `Contents/Resources/Sotto.icns` behind `CFBundleIconFile`. The icon
+  is generated from reviewable source rather than committed as binary exports, and there is
+  no asset catalog (a SwiftPM build has no `actool` step). The Android launcher icon still
+  carries the pre-rebrand deep-teal identity and is not yet in sync with this.
+  Distribution signing and notarization are wired (#94): `package.sh` signs with the
+  hardened runtime (`SOTTO_CODESIGN_IDENTITY`) and, when the three `SOTTO_NOTARY_*` App
+  Store Connect API credentials are present, notarizes and staples both the app and the
+  `.dmg` and re-verifies with `codesign`/`spctl`. The bundled Python orchestrator gets its
+  own `mac-app/Signing/orchestrator.entitlements` (JIT / unsigned-executable-memory /
+  library-validation exceptions an embedded CPython needs); everything else is the plain
+  hardened runtime. All signing material stays out of the repo (config-and-secrets.md §5),
+  and the `mac-app/README.md` runbook covers the one-time Apple-account setup. The
+  irreducibly-human parts of #94 remain the maintainer's: enrolling, creating the
+  Developer ID cert and the notary key, and the clean-Mac Gatekeeper verify.
+  Releases are automated by `.github/workflows/release.yml`: on the `v*` tag that
+  `version-bump.yml` pushes, it runs `package.sh` and attaches the signed, notarized `.dmg`
+  to a GitHub Release. Signing stays private, the job runs only on the self-hosted macOS
+  runner labeled `sotto-release` (the one holding the Developer ID identity in its login
+  keychain and the notary `.p8` on disk) and reads the four `SOTTO_*` values from
+  `~/.config/sotto/release.env` on that runner, so no signing key or notary key is ever a
+  GitHub secret. Do not move the signing material into repository secrets.
+  The app can now update itself (#304): the `Updater` library reads a Sparkle-shaped
+  appcast, picks the newest release this Mac can run, verifies the download's Ed25519
+  signature against the key stamped into the bundle, and swaps the app via a detached
+  helper that waits for the quit, moves the live bundle aside, and rolls back a failed
+  copy. Sparkle itself is deliberately not vendored (see the gotcha below). A build only
+  checks when `package.sh` was given both `SOTTO_UPDATE_FEED_URL` and
+  `SOTTO_UPDATE_PUBLIC_KEY`; a local `make package` bundle has no updater at all and the
+  Settings pane says so. `sotto-package keygen | sign | appcast` is the release-side flow
+  (the private key stays offline, never in this repo or CI). Still open on #304: the
+  in-place swap on real hardware is `test:manual` (CI asserts the command sequence,
+  ordering, and rollback script, not the relaunch), and no release is actually published
+  yet, so no feed URL exists to configure. `mac-app/dist/` is git-ignored (now named
+  explicitly in `.gitignore`) and a `PackagingTests` check fails the gate if any `.app`,
+  `.dmg`, or `dist/` artifact is ever tracked again.
 - mac-app (brain surfaces): the workspace window now has a data-plane client to build on
   (#286). `mac-app/Sources/OrchestratorClient` speaks the orchestrator's two contracts: the
   projects/chats/messages REST surface (data-and-rest.md 4, including the `project_id=none`
@@ -213,10 +333,133 @@ the **phone edge** and in **packaging**:
   event and sends both on the next turn, which is what keeps the Mac out of the orphan-chat
   bug (#248) and out of a `404 chat_not_found` for any chat outside the default project
   (api.md 7.3). The turn is guarded by a token checked per event, so a Stop or a chat switch
-  cannot let a buffered delta write into the conversation now on screen. Still open:
-  Projects/Memory/Models/Devices remain placeholders (#281's siblings), the pane has no
-  project filter or model picker, and it polls nothing: a chat created on the phone appears
-  only on the next list refresh (a turn, or reopening the section).
+  cannot let a buffered delta write into the conversation now on screen. The **Projects pane
+  is now real too** (#292): a `ProjectsService` seam and `ProjectsModel` behind `ProjectsPane`
+  give project create/rename/delete, the project instructions editor, the project's chat list,
+  and the per-project tool overrides. Closing that needed three new orchestrator routes, so
+  they landed with it: `PATCH /v1/projects/{id}` (data-and-rest.md 4.11), `DELETE
+  /v1/projects/{id}` (4.12), and `GET /v1/tools`, the read-only registry catalog the override
+  editor renders rows from (tools.md 4.5). Three things are worth carrying forward:
+  - **`PATCH` keys on presence, not nullness.** An omitted key leaves the stored value alone,
+    a present one replaces it, and a present `null` clears it. The handler reads
+    `model_fields_set`; the Swift side carries the same three states in `ProjectEdit` /
+    `FieldEdit` and hand-encodes the body, because a synthesized `Encodable` cannot tell
+    "omit" from "send null". `tool_overrides` is a **replacement, not a merge**, which is the
+    only way a client can remove an override at all.
+  - **`DELETE` cascades.** It removes the project's chats, their messages, the chat- and
+    project-scoped `tool_policy` rows, and the project-scoped memories. An earlier draft
+    detached the chats instead; that lost to sync.md 9.1, which already ratifies the cascade
+    for a replicated `project` delete, and two paths for one user action must converge. The
+    memory half is composed at the route, not in `ChatStore`, since memories are their own
+    store.
+  - **The override editor's third state says "Default", not "Inherit".** tools.md 4.2 defines
+    enablement as narrowest-scope-first over `tool_policy`, but the live loop calls
+    `resolve_tools(project.tool_overrides)`, which reads `.get(name, False)`, so an absent
+    override is **off** today. The UI says off rather than promising a layering that is not on
+    the hot path. When `resolve_tool_enablement` reaches the loop, the wording changes, not the
+    three states. Note also that this pane writes `project.tool_overrides` while the phone's
+    Tools screen writes `tool_policy` rows: two tables, one concept, and only the first one is
+    read by a turn. Unifying them is open work, not something #292 settled.
+  - **Memory is live (#293).** The Memory pane runs on `/v1/memories` (memory.md section 7):
+    a scope-filtered listing, an editor that re-embeds server-side on save, a pin toggle, an
+    add sheet, and a confirmed hard forget. Two shapes there are deliberate. Scope moves as a
+    single `MemoryScopeAssignment` (`global` or `project(id)`), never as two independent
+    fields, because `scope` and `project_id` are coupled (memory.md 1.1) and the store reads a
+    lone `project_id: null` as "unchanged", so a two-step move could strand a row in an invalid
+    pairing. And "unsaved" is measured against the last text seeded from the store, not against
+    the current row: a row edited from the phone would otherwise make an untouched draft look
+    typed-in, and Save would arm itself with stale text that overwrites the newer edit. The
+    pane also surfaces a memory whose project is gone (the 4.12 cascade is not atomic across
+    the two stores), which memory.md names this surface as the place to forget.
+  - **Models is live (#294).** The Models pane runs on the model-management surface of
+    api.md 6.1: `GET /v1/models` for the installed set, the active pin, and what is resident;
+    `POST /v1/models/active` to pick one model every turn runs on (or to hand the choice back
+    to tier routing with an explicit `{"model": null}`); and `POST /v1/models/pull`, whose
+    newline-delimited progress drives a download row with a live bar. Three shapes are
+    deliberate. Nothing is optimistic: the server pins before it persists, so a rejected tag
+    never became active there and must not look active here. Residency is re-read after a
+    switch rather than inferred, since the pin is what loads the model. And a pull is only
+    finished on the backend's terminal `success` line: a stream that simply stops left a
+    partial model behind. Note the client tolerates a bare `{"error": ...}` progress line with
+    no `status`, which is how Ollama reports a mid-stream failure and what the orchestrator
+    forwards verbatim.
+  - **Health and telemetry are real (#297).** Two gaps closed together, because one was
+    hiding the other. First, readiness: `ServiceSpec.healthURL` became `ReadinessCheck`
+    (`.liveness` / `.http(URL)` / `.control(socketPath:)`), and every service in the fleet now
+    carries a real check instead of only Ollama. The orchestrator probes `GET /health`, which
+    is peer-exempt (api.md 3, 4) so a loopback probe with no `X-Sotto-Peer` header is served,
+    and deliberately **not** `/health/ready`: that one calls the model backend, so a down
+    Ollama would read as an unhealthy orchestrator and the supervisor would restart the wrong
+    service in a loop. Parakeet and Kokoro probe their documented `GET /health` (8001, 8880).
+    The sidecar has no HTTP surface at all, so its check is the control-socket `status` call
+    (transport.md 2.6) via a new `SidecarSession.status()`, and it passes only on
+    `bound: true`: a sidecar whose iroh endpoint never bound is alive and carries nothing,
+    which is exactly what liveness missed. Second, telemetry: `Supervisor` samples each child
+    through `proc_pid_rusage` (`ProcessSampler`, injected) and publishes `ServiceTelemetry`
+    (CPU percent of one core, resident bytes, uptime, restart count) plus a `FleetTelemetry`
+    total. The Services section's no-selection detail is now the dashboard (fleet summary line
+    plus a per-service table) and the selected-service detail carries the same four readings.
+    Four conventions worth keeping. An unmeasured value renders as `--`, never `0`, because a
+    stopped service and an idle one are different facts. CPU is **not** clamped at 100, so the
+    model engine on several cores reads the way `top` reports it. `ri_user_time` /
+    `ri_system_time` are **mach absolute time units, not nanoseconds**: on Apple Silicon one
+    unit is 125/3 ns, so reading them as nanoseconds reports CPU about 42x too low (a saturated
+    engine renders as a few percent), and `LibprocSamplerTests` measures a known burn to keep
+    that from coming back. And the readiness window is per-spec (`ServiceSpec.readinessTimeout`:
+    orchestrator 120 s, speech 180 s, Ollama and sidecar 30 s) rather than one number for the
+    fleet, because the orchestrator loads the active model inside its lifespan before it serves
+    a byte; a five-second window would have the supervisor kill a healthy service mid-load.
+    Note also that `ServiceTelemetry.restarts` (what the dashboard shows, reset only by an
+    operator action) is deliberately not `Supervisor.restartCount` (the consecutive-failure
+    budget, reset by every healthy tick): a service crashing hourly would show `none` forever
+    if the two were the same counter.
+  - **First run and full Settings are live (#300).** Settings is no longer two toggles in a
+    Cmd-, window: `SettingsPane` (rendered both in the workspace's Settings section and by the
+    Cmd-, scene, one model, so the two cannot drift) carries startup, ports, model tags, tools,
+    and the relay. Only knobs with a published contract in config-and-secrets.md section 4 are
+    editable, because a field no service reads is a switch that silently does nothing: the
+    orchestrator port, the Ollama port, the iroh bind port and relay URL, and the fast/quality
+    tags. **Empty means unset**, not "set to empty": an empty tag or relay leaves the variable
+    out of the spec entirely, so a deployment that configures the real `-mlx` tags keeps them.
+    The values reach the fleet through `ServiceConfiguration` and `ServiceSpec.defaults(
+    configuration:)` plus a new `Supervisor.reconfigure(specs:)`, so a save lands at the next
+    start of each service rather than at the next app launch. Two traps found in review and
+    fixed: the sidecar's `SOTTO_SIDECAR_BACKEND` has to track the orchestrator port or trusted
+    peer streams are bridged to a closed port while every local health check still reads green
+    (that variable was missing from config-and-secrets.md and was added there), and the app's
+    own `OrchestratorClient`s have to be built from the configured port rather than the
+    hardcoded loopback constant. Tool toggles are the odd one out: they write through to
+    `PUT /v1/tools/policy` immediately (the canonical store is what the dispatcher reads) and
+    what the Mac shows is a **local echo of what it last wrote**, because that route has no
+    read side yet; a toggle the phone flipped is not reflected here until the sync `tool_toggle`
+    path (sync.md 7.4) retires the interim route. First run is a sheet over the workspace
+    (`OnboardingModel` + `OnboardingView`, five steps) whose dependency check resolves helpers
+    with `ExecutableLocator`, the same trusted-directory rule the runner launches by, so a green
+    check means the runner can actually launch that file. An unreachable model engine is
+    reported `unknown`, not "no models", and only a definitely-missing dependency blocks
+    Continue (with an explicit "Continue anyway"); skipping counts as done and Settings can
+    reopen the walkthrough.
+  Still open: Devices remains a placeholder (#295), the Chats pane has
+  no project filter or model picker, and no pane polls: a chat, project, memory, or model
+  changed elsewhere appears only on the next list refresh (a turn, or reopening the section).
+  - **Devices is live (#295).** The Devices pane manages paired peers over the sidecar
+    trust store: - **Devices is live (#295).** The Devices pane is the one workspace surface that is
+    control plane, not data plane: the trust store lives in the sidecar, so it rides the same
+    local NDJSON socket pairing does (`SidecarDevicesService` over `TrustDriver`), not
+    `OrchestratorClient`. It reads `trust.list`, relabels with the new `trust.rename`, and
+    unpairs with `trust.revoke`, showing the `torn_down` count when a revocation cut a live
+    connection off. Two sidecar additions back it (transport.md 5.5): `trust.rename` (trusted
+    peers only, label trimmed and capped at 120 characters, a revoked entry answers
+    `not_paired` so its audit record is not rewritten), and a `last_seen` stamp written on
+    every admitted inbound connection on both `sotto/data/1` and `sotto/ctrl/1`, coalesced to
+    one write a minute. The stamp lands in memory on the accept path (which is what
+    `trust.list` reads) and the fsync happens off it, so admission never waits on the disk,
+    and a failed write is logged rather than refusing an already-admitted peer. The
+    pane is not optimistic either: a rename or revoke re-reads the listing rather than editing
+    the row locally, because on the Mac that file *is* the allowlist.
+    Still open: the Chats pane has no project filter or model picker, and no pane polls: a chat,
+    project, memory, model, or device changed elsewhere appears only on the next list refresh
+    (a turn, or reopening the section).
 - Transport (phone edge): the two pre-1.0 shortcuts are gone (#247). The hardcoded
   `DevMacPeer` bring-up peer is deleted, `SidecarHost` seeds no `dev-seed` trust entry (the
   sidecar treats an absent `trust.json` as empty and only the SAS ceremony writes trust), and
@@ -251,6 +494,38 @@ the **phone edge** and in **packaging**:
   (relay fallback) still needs a self-hosted `iroh-relay` the harness cannot start, so it
   runs only when handed `--relay-url` and is skipped otherwise; standing one up, plus the
   two-host run that makes step 7 required, rides with the cellular field test (#14, #93).
+- Data at rest (epic #309): the orchestrator half of the client-side-encrypted store landed
+  (#311). `crypto.py` holds a 32-byte AES-256-GCM session key in RAM only (never written to
+  disk, dropped on `lock()`) and seals values into a versioned `sotto:enc:v1:` envelope with a
+  fresh random nonce per call; `encrypted_types.py` adds `EncryptedText`/`EncryptedJSON`
+  SQLAlchemy column types applied to the sensitive columns (`messages.content`,
+  `tool_invocations.arguments`, `projects.instructions`, `permission_grants.granted`, and
+  `memory.content`), so the store holds only ciphertext at rest when encryption is on. Off by
+  default (`SOTTO_STORE_ENCRYPTION`), backward compatible (plaintext, native JSON, identical
+  DDL so Alembic autogenerate stays diff-free), and the encrypted types decrypt only
+  envelope-marked values so a legacy plaintext row still reads. Whole-file (SQLCipher) was
+  rejected: it needs a native SQLite build SOTTO does not ship and does not cover Postgres.
+  Recall is forced off under encryption (`crypto.assert_recall_safe` fails startup loud) because
+  the `memory_vec` embeddings are plaintext-derived and would leak meaning. The panic/lock
+  mechanism landed too (#312): `panic.py` is a re-entrant lock that regenerates the sync `epoch`
+  (forcing the phone to `full_resync`, sync.md 8), drops the in-RAM key, and closes the four
+  durable engines (chat, memory, audit, sync, each now `close()`-able via `engine.dispose()`) so
+  the encrypted volume can unmount; `POST /v1/lock` / `POST /v1/unlock` are the supervisor-owned
+  control plane (peer-header-exempt, loopback), a middleware 503s every non-control path while
+  locked (`orchestrator_locked`), `/health/ready` reports the lock, and the retention/audit
+  sweepers skip while locked so a vanished store file never triggers a dirty crash or a
+  fresh-empty-DB recreate. The orchestrator does NOT shell out to `diskutil` (machine-hardening
+  is out of scope for the epic, tracked in the homelab project); an external panic script unmounts
+  the volume after calling the lock. The mac-app Lock/Panic surface landed too (#313): a
+  `LockController` (in `Supervisor`) drives `POST /v1/lock` / `/v1/unlock` and reads
+  `/health/ready` through an `HTTPLockControl` (loopback, the configured orchestrator port);
+  the menu-bar panel gains a coral "Lock now" action, a locked banner with a re-unlock key
+  field, and a visible locked/unlocked indicator, plus a system-wide panic chord
+  (Control-Option-Command-L via a Carbon `GlobalHotKey`) that fires the lock even when Sotto
+  is not frontmost. Still open on #311 and its siblings: the canonical key delivery from the
+  paired phone over the transport (`crypto.unlock` is the receiver; `SOTTO_STORE_KEY` is only
+  the local/dev bring-up path; the mac-app re-unlock field takes the key by hand for now),
+  spec reconciliation (#314), and the `sync_records.fields` mirror is still plaintext at rest.
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).
@@ -260,7 +535,7 @@ and keep this paragraph current (see "Keep this file current" below).
 Two trusted devices, one link.
 
 - **Phone (`app/`)**: the always-available voice client and the hands. Native Kotlin + Jetpack Compose. Claims the Android assistant role, captures audio, plays audio, runs tool calls as device actions (native APIs and the Shizuku bridge). A thin, smart client.
-- **Mac (`server/` + `mac-app/`)**: a stateful inference server on the home LAN. Runs the models (Gemma 4 via Ollama/MLX, Parakeet STT, Kokoro TTS) and owns the canonical chat/project/memory store. The `mac-app/` SwiftUI app is a regular Dock app with a three-column workspace window (Chats, Projects, Memory, Services, Devices, Settings) plus a menu-bar companion that supervises the native services. Chats and Services are live surfaces; the rest are still placeholders. The workspace reaches the orchestrator over loopback through `OrchestratorClient`, never through iroh (that hop carries the phone). It carries the amber-on-near-black Sotto identity (the shared `SottoDesign` layer: tokens, Fraunces + Hanken fonts, the waveform/level-meter components), and pairs the phone over the local sidecar via the QR + SAS ceremony.
+- **Mac (`server/` + `mac-app/`)**: a stateful inference server on the home LAN. Runs the models (Gemma 4 via Ollama/MLX, Parakeet STT, Kokoro TTS) and owns the canonical chat/project/memory store. The `mac-app/` SwiftUI app is a regular Dock app with a three-column workspace window (Chats, Projects, Memory, Models, Services, Devices, Settings) plus a menu-bar companion that supervises the native services. Chats, Projects, Memory, Models, Services, Settings, and Devices are all live surfaces (Settings covers startup, ports, model tags, tools, and the relay, and a first-run walkthrough checks this Mac's dependencies; Devices manages paired peers over the sidecar trust store, #295). The Services detail is a real log viewer: `ProcessServiceRunner` pipes each child's stdout and stderr into a shared `ServiceLogStore` (a bounded per-service ring, written through to `~/Library/Logs/SOTTO/<service>.log` with one rotation generation), and the pane follows the tail with save-as and clear. Supervision is readiness-based, not liveness-based: every service carries a real check (an HTTP endpoint, or the sidecar's control-socket `status`), and each running child is sampled for CPU, resident memory, and uptime, which the Services dashboard renders alongside the restart count. The workspace reaches the orchestrator over loopback through `OrchestratorClient`, never through iroh (that hop carries the phone). It carries the amber-on-near-black Sotto identity (the shared `SottoDesign` layer: tokens, Fraunces + Hanken fonts, the waveform/level-meter components), and pairs the phone over the local sidecar via the QR + SAS ceremony.
 - **Orchestrator (`server/orchestrator/`)**: the Python FastAPI brain and the contract everything else is built around. The HTTP layer stays thin: routes in `main.py`/`rest.py`, streaming in `sse.py`, the agent loop in `agent.py`, the model-client boundary in `model/`, persistence behind `store.py` and `sql_store.py` (SQLite default, Postgres variant) with Alembic `migrations/`, config in `config.py`, tool registry in `tools.py`, error envelope in `errors.py`.
 
 The voice assistant and the text chatbot are the same conversation engine with
@@ -342,6 +617,12 @@ the path-filtered Rust, Android, Swift, relay, integration, and docs gates) and 
 each one either succeeded or was skipped as not-applicable, so a single required status enforces
 exactly the gates a change actually triggered. Auto-merge on a `main` PR waits on it. `ci-gpu.yml`
 is a supplementary, hardware-backed signal that runs on the self-hosted mini when it is online.
+The `relay` gate brings up the iroh-relay container and blocks on its readiness with
+`docker compose up --wait`, which waits on the container's own `/healthz` healthcheck (a busybox
+`wget` loopback probe inside the container). Do not revert it to a host-side `curl localhost:3340`
+probe: on the self-hosted runner (host networking plus Docker-out-of-Docker) that path flaked on
+IPv6/DNAT quirks even while the relay was healthy. That flake had temporarily dropped `relay` from
+the aggregate's `needs` (in #272); #274 fixed the probe and re-added it.
 
 ## Conventions
 
@@ -371,10 +652,12 @@ is a supplementary, hardware-backed signal that runs on the self-hosted mini whe
 
 - **Docker on macOS cannot access the Apple GPU.** This is a Hypervisor.framework limitation, not an Ollama bug, and it shapes the whole deployment. The model engine runs natively (Metal); only the non-GPU services are containerized. On a Mac, containers reach host-native Ollama via `OLLAMA_HOST=http://host.docker.internal:11434`. On Linux + NVIDIA, everything runs in-container with GPU. That is why there are two deploy paths.
 - **CI compose stacks must publish no host ports.** The self-hosted Linux runner drives the host Docker daemon over a mounted socket and shares the host network namespace, so a published port is a host-wide lock: two jobs (or one leftover container from a cancelled run) both wanting 8000/8880/8001 fail the bring-up with `port is already allocated`, which reads like a flake but is not. `server/docker-compose.ci.yml` therefore clears the base file's `ports` with `ports: !reset []` and the golden path probes every service from inside the compose network (`$COMPOSE exec -T orchestrator python -`, dialing siblings by service name). Do not reintroduce a `ports:` mapping or a `curl 127.0.0.1:<port>` probe on the runner in any CI compose path.
-- **CI runs on self-hosted runners, and two of them are special.** `ci.yml` selects runners by the `CI_RUNNER_LINUX` / `CI_RUNNER_MACOS` label vars; if none are online a PR's jobs queue and look like a hang. Only two checks gate `main`: the aggregate `CI gate` (passes only when every triggered component gate passed or was skipped) and `CLAUDE.md updated`. The `Mac app (Swift)` gate needs a **native macOS** runner (a Linux container has no Xcode/Swift), so it cannot share the Linux runner. And the containerized Linux runner **must** run with `network_mode: host`: the Orchestrator Python gate's `[postgres]` tests hit `localhost:5432` against a `services:` Postgres sibling container, which on the default bridge network is refused (reads like a flake, is not). Both runners and the fix are captured in [`deploy/ci-runners/`](deploy/ci-runners/).
+- **CI runs on self-hosted runners, and two of them are special.** `ci.yml` selects runners by the `CI_RUNNER_LINUX` / `CI_RUNNER_MACOS` label vars; if none are online a PR's jobs queue and look like a hang. Only two checks gate `main`: the aggregate `CI gate` (passes only when every triggered component gate passed or was skipped) and `CLAUDE.md updated`. The `Mac app (Swift)` gate needs a **native macOS** runner (a Linux container has no Xcode/Swift), so it cannot share the Linux runner. And the containerized Linux runner **must** run with `network_mode: host`: the Orchestrator Python gate's `[postgres]` tests hit `localhost:5432` against a `services:` Postgres sibling container, which on the default bridge network is refused (reads like a flake, is not). The runner is built from [`deploy/ci-runners/Dockerfile`](deploy/ci-runners/), a pinned `myoung34/github-runner:ubuntu-noble` (24.04) base plus `lsof` (some CI steps probe ports with it, issue #275). It is pinned to noble, not `:latest`: `:latest` is a focal (20.04) base where `actions/setup-python` cannot provision Python 3.13 on arm64, so a focal runner fails any `setup-python` job (for example the Docs gate) it is routed to. Bring the runner up with `--build` so the Dockerfile's extra tools are present. Both runners and the fix are captured in [`deploy/ci-runners/`](deploy/ci-runners/).
 - **The transport is iroh, app-level, not a VPN.** The link runs inside the app over QUIC, dialed by the Mac's public key, so it consumes no Android system VPN slot and needs no TUN device or elevated networking. The user can run any commercial VPN (or none) for general traffic and split-tunnel-exclude the Sotto app to keep the path direct. Anonymizing general internet traffic is a separate, optional concern, not part of the link. Do not reintroduce a system-VPN dependency (no Tailscale, no mandatory exit node); that was an earlier design that iroh replaced.
 - **No public attack surface.** Peers authenticate each other directly by public key; there is no hosted control plane brokering keys (you hold them). The only optional infrastructure is a relay used when two peers cannot punch a direct path, and it forwards ciphertext only. The Mac exposes no internet-facing endpoint. Do not add one.
 - **Audio is ephemeral.** Transcribe, act, discard. Only the rolling text context is kept. Do not add audio persistence.
+- **The store can fail closed instead of silently recreating itself.** By default the SQLite store (and its parent dir) is created on first run, keeping a native install zero-config. When an operator relocates it to a separate volume (the data-at-rest epic #309), an unmounted volume would otherwise make the orchestrator create a fresh empty store on the boot disk (silent data loss). `SOTTO_STORE_REQUIRE_EXISTING` (off by default) arms a startup preflight (`db.preflight_store`) that aborts non-zero when the SQLite store file is absent. The check is on the store file, not just the parent dir, because a Linux mount point is a persistent empty directory when unmounted (a parent-dir check would pass and recreate the store); so a first run must be done with the flag off, then armed. The guard lives in `db.run_migrations`, so all four store builders (chat, memory, audit, sync) fail closed uniformly. Postgres and in-memory URLs are no-ops. See config-and-secrets.md section 8.1.
+- **The mac-app updater is Sotto's own, and Sparkle is not vendored.** The `Updater` library keeps Sparkle's appcast format and its Ed25519 signing scheme (an existing Sparkle feed works unchanged) but not the framework: `mac-app` is a SwiftPM package with no Xcode project, and Sparkle needs its framework plus XPC services embedded and signed by one, which no CI job here could verify. The trust anchor is the signature, never the feed or the download host, so an item with no `sparkle:edSignature`, a non-HTTPS enclosure, or bytes the bundle's key did not sign is refused before anything touches disk. Do not add an install path that skips that check, do not default a feed URL into a build (a build with no `SOTTO_UPDATE_FEED_URL` must have no updater), and do not put a signing private key in this repository or in CI.
 - **Closing a QUIC connection discards stream data the peer has not read yet.** That is why the pairing confirm exchange sends a one-byte ack after the decision byte and waits for the peer's ack before closing: without it, whichever sidecar finished first tore the connection down and destroyed its own decision in flight, committing trust on one side only (a ~17% flake the smoke gate surfaced). Any new sidecar-to-sidecar exchange whose last message matters must end the same way, or hand the close to exactly one side. Do not "simplify" that ack away.
 - **Tools are opt-in and two-tier.** Only enabled tools are passed to the model as callable function schemas. Disabled tools reach the model as name and one-line description only, never callable. Every tool maps to a real Android permission or Shizuku grant, carries a risk tier, and is off by default. High-risk tools require per-use confirmation. Per-project overrides apply.
 - **Models are Gemma 4** (real; released April 2026), served on the mini as the **MLX variants** (`...-mlx`) for Apple Silicon acceleration, behind the orchestrator's Ollama-compatible API (the design's "Ollama then MLX on the hot path"). Quality tier (31B dense) and fast tier (26B MoE) at **Q4**, not q8, so both stay resident alongside the speech stack on the 48GB box; `gemma4:e4b` is the phone's on-device fallback. The exact tags live in config / the `ModelRouter` table (verified in #91), never hardcoded in the loop, so the plain `gemma4:*` strings still shown in `config.py` defaults and the specs are placeholders that the deploy config overrides with the real `-mlx` tags. Do not assume post-cutoff models do not exist; verify tags before changing them.

@@ -28,6 +28,7 @@ dependencies = [
     # could silently change that behavior, so it must clear the scope-leakage test
     # before the ceiling moves.
     "sqlite-vec>=0.1.9,<0.2",
+    "cryptography>=49.0.0",
 ]
 
 [project.optional-dependencies]

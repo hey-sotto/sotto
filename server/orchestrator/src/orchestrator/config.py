@@ -111,6 +111,14 @@ DEFAULT_MEMORY_TOKEN_BUDGET = 512
 # recall master switch above.
 DEFAULT_MEMORY_AUTO_CAPTURE = False
 
+# Fail-closed store startup (config-and-secrets.md section 8.1). Off by default so
+# a zero-config first run still creates the SQLite store. When an operator places
+# the store on a separate volume (for example a dedicated encrypted APFS volume)
+# and sets SOTTO_STORE_REQUIRE_EXISTING, an absent store location (an unmounted
+# volume) is a loud startup error rather than a silently recreated empty store on
+# the boot disk.
+DEFAULT_STORE_REQUIRE_EXISTING = False
+
 # Native bind defaults (config-and-secrets.md section 4.5). Loopback only: there
 # is no public surface, the iroh sidecar is the sole remote path in. The
 # container variants override these to 0.0.0.0:8000 through the environment.
@@ -459,6 +467,22 @@ def load_server_config() -> ServerConfig:
         host=os.environ.get("SOTTO_ORCH_HOST", DEFAULT_ORCH_HOST),
         port=int(os.environ.get("SOTTO_ORCH_PORT", DEFAULT_ORCH_PORT)),
     )
+
+
+def load_store_require_existing() -> bool:
+    """Whether the store must already exist at startup (config-and-secrets.md 8.1).
+
+    Reads ``SOTTO_STORE_REQUIRE_EXISTING``, defaulting to off so a zero-config
+    first run still creates the SQLite store. When set, the orchestrator refuses to
+    boot if the configured store's location is absent (for example a dedicated
+    encrypted volume that is not mounted), failing closed rather than silently
+    creating a fresh empty store on the boot disk. This is the config convention
+    that distinguishes a first run (create it) from an expected-but-missing store.
+
+    Returns:
+        True when a missing store location is a fatal startup error.
+    """
+    return _env_flag("SOTTO_STORE_REQUIRE_EXISTING", DEFAULT_STORE_REQUIRE_EXISTING)
 
 
 # Environment values counted as an affirmative flag, case-insensitive.

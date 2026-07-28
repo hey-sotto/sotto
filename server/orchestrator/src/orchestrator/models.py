@@ -35,6 +35,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from orchestrator.encrypted_types import EncryptedJSON, EncryptedText
+
 # Deterministic naming for primary keys, foreign keys, unique constraints, and
 # indexes, byte-for-byte from spec section 7.2. Identical names on both dialects
 # keep Alembic autogenerate from producing spurious cross-backend diffs.
@@ -60,7 +62,9 @@ class Project(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     name: Mapped[str] = mapped_column(Text, nullable=False)
-    instructions: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Encrypted at rest when store encryption is on (issue #311): a project's
+    # system prompt is sensitive user content. Plaintext ``TEXT`` otherwise.
+    instructions: Mapped[str | None] = mapped_column(EncryptedText, nullable=True)
     tool_overrides: Mapped[dict[str, bool]] = mapped_column(JSON, nullable=False)
     memory_overrides: Mapped[dict[str, object]] = mapped_column(
         JSON, nullable=False, server_default=text("'{}'")
@@ -100,7 +104,9 @@ class Message(Base):
         nullable=False,
     )
     role: Mapped[str] = mapped_column(Text, nullable=False)
-    content: Mapped[str] = mapped_column(Text, nullable=False)
+    # Encrypted at rest when store encryption is on (issue #311): message bodies
+    # are the primary sensitive payload. Plaintext ``TEXT`` otherwise.
+    content: Mapped[str] = mapped_column(EncryptedText, nullable=False)
     created_at: Mapped[float] = mapped_column(Float, nullable=False)
 
     __table_args__ = (
@@ -161,7 +167,10 @@ class ToolInvocation(Base):
     tool_name: Mapped[str] = mapped_column(Text, nullable=False)
     risk: Mapped[str] = mapped_column(Text, nullable=False)
     executor: Mapped[str] = mapped_column(Text, nullable=False)
-    arguments: Mapped[dict[str, object] | None] = mapped_column(JSON, nullable=True)
+    # Encrypted at rest when store encryption is on (issue #311): the validated
+    # argument values can hold message bodies, phone numbers, and other sensitive
+    # payloads. Native ``JSON`` otherwise.
+    arguments: Mapped[dict[str, object] | None] = mapped_column(EncryptedJSON, nullable=True)
     requires_confirmation: Mapped[bool] = mapped_column(Boolean, nullable=False)
     decision: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(Text, nullable=False)
@@ -199,7 +208,11 @@ class Memory(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     scope: Mapped[str] = mapped_column(Text, nullable=False)
     project_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
-    content: Mapped[str] = mapped_column(Text, nullable=False)
+    # Encrypted at rest when store encryption is on (issue #311): the memory text is
+    # sensitive. Recall stays off under encryption (the plaintext-derived embeddings
+    # in ``memory_vec`` would still leak meaning), so an encrypted deployment only
+    # ever reads this back over the management surface. Plaintext ``TEXT`` otherwise.
+    content: Mapped[str] = mapped_column(EncryptedText, nullable=False)
     source: Mapped[str] = mapped_column(Text, nullable=False)
     embedding_model: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[float] = mapped_column(Float, nullable=False)
@@ -291,7 +304,9 @@ class PermissionGrant(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     peer_id: Mapped[str | None] = mapped_column(Text, nullable=True)
-    granted: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    # Encrypted at rest when store encryption is on (issue #311): the granted
+    # capability set is sensitive metadata about the device. Native ``JSON`` otherwise.
+    granted: Mapped[list[str]] = mapped_column(EncryptedJSON, nullable=False)
     shizuku: Mapped[bool] = mapped_column(Boolean, nullable=False)
     created_at: Mapped[float] = mapped_column(Float, nullable=False)
 

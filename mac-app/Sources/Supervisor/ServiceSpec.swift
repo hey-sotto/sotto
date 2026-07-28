@@ -7,10 +7,10 @@ import TransportClient
 /// How a single native service is launched and checked for readiness.
 ///
 /// A spec is the supervisor's contract with one service: the executable to run, its
-/// arguments and environment, and an optional HTTP readiness probe. A service with no
-/// probe is considered ready as soon as its process is alive (liveness only), which is
-/// the right model for the sidecar (a Unix socket, no HTTP surface) and for services
-/// whose health endpoints are not yet contract-defined.
+/// arguments and environment, and the readiness check that says it can actually serve.
+/// Every service in the default fleet carries a real check; `.liveness` (ready as soon
+/// as the process is alive) remains available for an operator-defined spec with no
+/// readiness surface at all.
 public struct ServiceSpec: Sendable, Equatable {
     /// The service this spec launches.
     public let service: ManagedService
@@ -21,9 +21,11 @@ public struct ServiceSpec: Sendable, Equatable {
     public let arguments: [String]
     /// Environment overrides layered onto the inherited process environment.
     public let environment: [String: String]
-    /// An HTTP endpoint that returns a success status once the service is ready, or
-    /// `nil` for liveness-only supervision.
-    public let healthURL: URL?
+    /// How readiness is decided for this service.
+    public let readiness: ReadinessCheck
+    /// How long after launch the service has to pass its readiness check before the
+    /// supervisor gives up on it, in seconds.
+    public let readinessTimeout: TimeInterval
 
     /// Creates a service spec.
     ///
@@ -34,19 +36,23 @@ public struct ServiceSpec: Sendable, Equatable {
     ///   - arguments: Command-line arguments. Defaults to none.
     ///   - environment: Environment overrides layered onto the inherited environment.
     ///     Defaults to none.
-    ///   - healthURL: An HTTP readiness endpoint, or `nil` for liveness-only.
+    ///   - readiness: How readiness is decided. Defaults to `.liveness`.
+    ///   - readinessTimeout: Seconds after launch to keep polling before giving up.
+    ///     Defaults to 5.
     public init(
         service: ManagedService,
         executable: String,
         arguments: [String] = [],
         environment: [String: String] = [:],
-        healthURL: URL? = nil
+        readiness: ReadinessCheck = .liveness,
+        readinessTimeout: TimeInterval = 5
     ) {
         self.service = service
         self.executable = executable
         self.arguments = arguments
         self.environment = environment
-        self.healthURL = healthURL
+        self.readiness = readiness
+        self.readinessTimeout = readinessTimeout
     }
 }
 
@@ -54,11 +60,28 @@ public extension ServiceSpec {
     /// The default spec for a service in the native macOS posture.
     ///
     /// Ports and hosts follow `docs/specs/config-and-secrets.md` (the native column):
-    /// Ollama on `127.0.0.1:11434`, the orchestrator on `127.0.0.1:8000`, Kokoro on
-    /// `127.0.0.1:8880`. Only Ollama has a well-known HTTP readiness endpoint
-    /// (`/api/version`); the others are supervised for liveness until their health
-    /// contracts are defined (the orchestrator rejects loopback requests without an
-    /// `X-Sotto-Peer` header, and Kokoro exposes only a POST speech endpoint).
+    /// Ollama on `127.0.0.1:11434`, the orchestrator on `127.0.0.1:8000`, Parakeet on
+    /// `127.0.0.1:8001`, Kokoro on `127.0.0.1:8880`. Each carries a real readiness check
+    /// rather than bare liveness:
+    ///
+    /// - Ollama answers `GET /api/version`.
+    /// - The orchestrator answers `GET /health`, which is peer-exempt (api.md sections 3
+    ///   and 4) so a loopback probe with no `X-Sotto-Peer` header is served. Deliberately
+    ///   not `/health/ready`: that one calls the model backend, so a down Ollama would
+    ///   make the orchestrator read unhealthy and the supervisor would restart the wrong
+    ///   service, repeatedly.
+    /// - Both recognizers and Kokoro answer `GET /health` (server/stt/README.md,
+    ///   docs/specs/testing.md section on the packaged golden path).
+    /// - The sidecar has no HTTP surface, so its check is the control-socket `status`
+    ///   call (transport.md section 2.6), which reports whether the iroh endpoint bound.
+    ///
+    /// The readiness windows differ per service because their cold starts do. The
+    /// orchestrator pins and loads the active model inside its FastAPI lifespan, so it
+    /// answers nothing for tens of seconds on a cold start, and the speech services load
+    /// their own models; giving them a real check on a five-second window would have the
+    /// supervisor kill a perfectly healthy service mid-load. The container stack allows
+    /// the same orchestrator probe 20 s of grace plus 5 retries at 10 s
+    /// (`server/docker-compose.yml`), so these are the same order of patience.
     ///
     /// Executable names are the bundled helpers the mac-app ships; the runner resolves
     /// each to an absolute path inside a fixed set of trusted directories (the app
@@ -67,55 +90,124 @@ public extension ServiceSpec {
     /// - Parameter service: The service to build a default spec for.
     /// - Returns: A ready-to-launch `ServiceSpec`.
     static func `default`(for service: ManagedService) -> ServiceSpec {
+        `default`(for: service, configuration: .defaults)
+    }
+
+    /// The spec for a service under an operator-edited configuration.
+    ///
+    /// Same posture as `default(for:)`, with the ports, model tags, and relay the
+    /// mac-app's Settings surface owns folded in. Building with
+    /// `ServiceConfiguration.defaults` is identical to the unconfigured spec.
+    ///
+    /// - Parameters:
+    ///   - service: The service to build a spec for.
+    ///   - configuration: The operator-edited knobs.
+    /// - Returns: A ready-to-launch `ServiceSpec`.
+    static func `default`(for service: ManagedService, configuration: ServiceConfiguration) -> ServiceSpec {
         switch service {
-        case .ollama:
-            ServiceSpec(
-                service: .ollama,
-                executable: "ollama",
-                arguments: ["serve"],
-                environment: ["OLLAMA_HOST": "127.0.0.1:11434"],
-                healthURL: URL(string: "http://127.0.0.1:11434/api/version")
-            )
-        case .parakeet:
-            ServiceSpec(
-                service: .parakeet,
-                executable: "sotto-parakeet"
-            )
-        case .kokoro:
-            ServiceSpec(
-                service: .kokoro,
-                executable: "sotto-kokoro"
-            )
-        case .orchestrator:
-            ServiceSpec(
-                service: .orchestrator,
-                executable: "sotto-orchestrator",
-                environment: [
-                    "SOTTO_ORCH_HOST": "127.0.0.1",
-                    "SOTTO_ORCH_PORT": "8000",
-                    "OLLAMA_HOST": "http://127.0.0.1:11434",
-                    "SOTTO_TTS_HOST": "http://127.0.0.1:8880",
-                    // The orchestrator reaches the sidecar over the same local control
-                    // socket the sidecar listens on (config-and-secrets.md section 4.6).
-                    "SOTTO_SIDECAR_SOCKET": SidecarConstants.defaultSocketPath,
-                ]
-            )
-        case .sidecar:
-            // The `listen` subcommand requires SOTTO_SIDECAR_SOCKET and
-            // SOTTO_SIDECAR_STATE_DIR (no CLI defaults), so both are supplied here or the
-            // process would exit immediately. The socket is the canonical path the
-            // mac-app dials (SidecarConstants), and the state dir is a sibling directory;
-            // the sidecar creates both parents on first run.
-            ServiceSpec(
-                service: .sidecar,
-                executable: "sotto-sidecar",
-                arguments: ["listen"],
-                environment: [
-                    "SOTTO_SIDECAR_SOCKET": SidecarConstants.defaultSocketPath,
-                    "SOTTO_SIDECAR_STATE_DIR": sidecarStateDirectory,
-                ]
-            )
+        case .ollama: ollama(configuration)
+        case .parakeet: parakeet
+        case .kokoro: kokoro
+        case .orchestrator: orchestrator(configuration)
+        case .sidecar: sidecar(configuration)
         }
+    }
+
+    /// The model engine on Metal, ready once it answers `GET /api/version`.
+    private static func ollama(_ configuration: ServiceConfiguration) -> ServiceSpec {
+        ServiceSpec(
+            service: .ollama,
+            executable: "ollama",
+            arguments: ["serve"],
+            environment: ["OLLAMA_HOST": configuration.ollamaAuthority],
+            readiness: .http(URL(string: "http://\(configuration.ollamaAuthority)/api/version")!),
+            readinessTimeout: 30
+        )
+    }
+
+    /// Native Parakeet, ready once its recognizer answers `GET /health`.
+    private static var parakeet: ServiceSpec {
+        ServiceSpec(
+            service: .parakeet,
+            executable: "sotto-parakeet",
+            readiness: .http(URL(string: "http://127.0.0.1:8001/health")!),
+            readinessTimeout: 180
+        )
+    }
+
+    /// Kokoro-FastAPI, ready once it answers `GET /health`.
+    private static var kokoro: ServiceSpec {
+        ServiceSpec(
+            service: .kokoro,
+            executable: "sotto-kokoro",
+            readiness: .http(URL(string: "http://127.0.0.1:8880/health")!),
+            readinessTimeout: 180
+        )
+    }
+
+    /// The orchestrator, ready once it answers the peer-exempt `GET /health`.
+    ///
+    /// The model tags are exported only when the operator set them: an empty tag means
+    /// "leave it alone", and exporting a blank `SOTTO_MODEL_FAST` would fail startup on
+    /// a deployment that configures the real tags itself.
+    private static func orchestrator(_ configuration: ServiceConfiguration) -> ServiceSpec {
+        var environment = [
+            "SOTTO_ORCH_HOST": "127.0.0.1",
+            "SOTTO_ORCH_PORT": String(configuration.orchestratorPort),
+            "OLLAMA_HOST": "http://\(configuration.ollamaAuthority)",
+            "SOTTO_TTS_HOST": "http://127.0.0.1:8880",
+            // The orchestrator reaches the sidecar over the same local control
+            // socket the sidecar listens on (config-and-secrets.md section 4.6).
+            "SOTTO_SIDECAR_SOCKET": SidecarConstants.defaultSocketPath,
+        ]
+        if !configuration.fastModel.isEmpty {
+            environment["SOTTO_MODEL_FAST"] = configuration.fastModel
+        }
+        if !configuration.qualityModel.isEmpty {
+            environment["SOTTO_MODEL_QUALITY"] = configuration.qualityModel
+        }
+        return ServiceSpec(
+            service: .orchestrator,
+            executable: "sotto-orchestrator",
+            environment: environment,
+            readiness: .http(URL(string: "http://127.0.0.1:\(configuration.orchestratorPort)/health")!),
+            readinessTimeout: 120
+        )
+    }
+
+    /// The transport sidecar in listen mode, ready once `status` reports a bound endpoint.
+    ///
+    /// The `listen` subcommand requires SOTTO_SIDECAR_SOCKET and SOTTO_SIDECAR_STATE_DIR
+    /// (no CLI defaults), so both are supplied here or the process would exit immediately.
+    /// The socket is the canonical path the mac-app dials (SidecarConstants), and the
+    /// state dir is a sibling directory; the sidecar creates both parents on first run.
+    ///
+    /// The relay and the bind port are exported only when the operator set them: an
+    /// empty relay is the default community relays and port 0 is ephemeral, which is
+    /// exactly what the sidecar does with the variables absent.
+    private static func sidecar(_ configuration: ServiceConfiguration) -> ServiceSpec {
+        var environment = [
+            "SOTTO_SIDECAR_SOCKET": SidecarConstants.defaultSocketPath,
+            "SOTTO_SIDECAR_STATE_DIR": sidecarStateDirectory,
+            // Where an accepted peer tunnel is bridged to. It has to track the
+            // orchestrator's port: a stale backend forwards the phone's traffic to a
+            // closed port while every local health check still reads green.
+            "SOTTO_SIDECAR_BACKEND": configuration.orchestratorAuthority,
+        ]
+        if !configuration.relayURL.isEmpty {
+            environment["SOTTO_IROH_RELAY_URL"] = configuration.relayURL
+        }
+        if configuration.irohBindPort != 0 {
+            environment["SOTTO_IROH_BIND_PORT"] = String(configuration.irohBindPort)
+        }
+        return ServiceSpec(
+            service: .sidecar,
+            executable: "sotto-sidecar",
+            arguments: ["listen"],
+            environment: environment,
+            readiness: .control(socketPath: SidecarConstants.defaultSocketPath),
+            readinessTimeout: 30
+        )
     }
 
     /// The sidecar's state directory: `~/Library/Application Support/SOTTO/sidecar`.
@@ -137,7 +229,15 @@ public extension ServiceSpec {
     /// services are opt-in (`optionalDefaults`) and their absence is never an unhealthy
     /// state: they are simply not in this fleet.
     static var defaults: [ServiceSpec] {
-        ManagedService.requiredServices.map { ServiceSpec.default(for: $0) }
+        defaults(configuration: .defaults)
+    }
+
+    /// The default fleet under an operator-edited configuration, in menu order.
+    ///
+    /// - Parameter configuration: The operator-edited ports, model tags, and relay.
+    /// - Returns: One spec per required service.
+    static func defaults(configuration: ServiceConfiguration) -> [ServiceSpec] {
+        ManagedService.requiredServices.map { ServiceSpec.default(for: $0, configuration: configuration) }
     }
 
     /// Specs for the opt-in Mac speech services (Parakeet, Kokoro), in menu order.

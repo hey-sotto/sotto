@@ -18,7 +18,12 @@ import java.io.File
  */
 object SidecarHost {
     const val SOCKET_NAME = "sidecar.sock"
-    private const val STATE_DIR_NAME = "sidecar"
+
+    /** The sidecar's private state directory under the app's files dir. */
+    const val STATE_DIR_NAME = "sidecar"
+
+    /** The trust store the sidecar keeps in [STATE_DIR_NAME] (docs/specs/transport.md 5.1). */
+    const val TRUST_FILE_NAME = "trust.json"
 
     @Volatile
     private var started = false

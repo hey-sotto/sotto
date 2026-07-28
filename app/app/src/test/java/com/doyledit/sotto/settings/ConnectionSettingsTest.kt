@@ -110,6 +110,26 @@ class ConnectionSettingsTest {
     }
 
     @Test
+    fun relayOverrideAcceptsAnHttpUrlAndTrimsIt() {
+        val result = parseRelayOverride("  https://relay.example.com  ")
+        assertTrue("expected Valid but was $result", result is RelayOverrideResult.Valid)
+        assertEquals("https://relay.example.com", (result as RelayOverrideResult.Valid).relayUrl)
+    }
+
+    @Test
+    fun blankRelayOverrideMeansTheDefaultRelays() {
+        val result = parseRelayOverride("   ")
+        assertTrue("expected Valid but was $result", result is RelayOverrideResult.Valid)
+        assertNull((result as RelayOverrideResult.Valid).relayUrl)
+    }
+
+    @Test
+    fun relayOverrideRejectsANonHttpUrl() {
+        assertTrue(parseRelayOverride("relay.example.com") is RelayOverrideResult.Invalid)
+        assertTrue(parseRelayOverride("ftp://relay.example.com") is RelayOverrideResult.Invalid)
+    }
+
+    @Test
     fun everyFieldErrorAccumulates() {
         val result =
             parseConnectionSettings(

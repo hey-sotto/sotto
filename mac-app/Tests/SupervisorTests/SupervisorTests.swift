@@ -77,8 +77,9 @@ final class SupervisorTests: XCTestCase {
     }
 
     func testLivenessOnlyServiceRunsWithoutAProbe() async {
-        // The sidecar exposes no HTTP surface, so aliveness alone means running and
-        // the probe is never consulted.
+        // Every default spec now carries a real readiness check, but `.liveness` remains
+        // available for an operator-defined spec with no readiness surface at all: an
+        // alive process is running, and the probe is never consulted.
         let runner = FakeServiceRunner()
         let probe = StubHealthProbe(healthy: false)
         let supervisor = makeSupervisor(
@@ -250,16 +251,16 @@ final class SupervisorTests: XCTestCase {
         )
     }
 
-    func testOperatorStopDuringAHealthProbeIsNotUndoneByARestart() async {
+    func testOperatorStopDuringAHealthProbeIsNotUndoneByARestart() async throws {
         // Reentrancy hazard: an operator stops a service while a health tick is parked
         // on that service's probe. When the probe resumes and reports unhealthy, the
         // tick must not resurrect the service the operator just stopped.
         let runner = FakeServiceRunner()
         let probe = ParkingHealthProbe()
-        let ollama = ServiceSpec(
+        let ollama = try ServiceSpec(
             service: .ollama,
             executable: "ollama",
-            healthURL: URL(string: "http://127.0.0.1:11434/api/version")
+            readiness: .http(XCTUnwrap(URL(string: "http://127.0.0.1:11434/api/version")))
         )
         let supervisor = makeSupervisor(
             runner: runner, probe: probe, readinessAttempts: 1, specs: [ollama]

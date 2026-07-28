@@ -11,7 +11,8 @@
 //   Pairing         the SAS pairing UI (QR ticket, SAS compare) over TransportClient
 //   Supervisor      a placeholder manager for the native services (Ollama, Parakeet, ...)
 //   Packaging       the app-bundle manifest (Info.plist) rendered for distribution
-//   sotto-package   a CLI that emits the Info.plist for scripts/package.sh
+//   Updater         the signed self-update mechanism (appcast, verify, install)
+//   sotto-package   a CLI that emits the Info.plist and the appcast for scripts/package.sh
 //
 // Minimum deployment target and Swift tools version are documented in README.md.
 // The app bundle identifier is com.doyled-it.sotto.macapp (see README.md).
@@ -57,6 +58,7 @@ let package = Package(
             dependencies: ["TransportClient"]
         ),
         .target(name: "Packaging"),
+        .target(name: "Updater"),
         .target(
             name: "SottoDesign",
             dependencies: ["Supervisor"],
@@ -64,11 +66,11 @@ let package = Package(
         ),
         .target(
             name: "SottoWorkspace",
-            dependencies: ["SottoDesign", "Supervisor", "OrchestratorClient"]
+            dependencies: ["SottoDesign", "Supervisor", "OrchestratorClient", "Updater", "TransportClient"]
         ),
         .executableTarget(
             name: "sotto-package",
-            dependencies: ["Packaging"]
+            dependencies: ["Packaging", "Updater"]
         ),
         .testTarget(
             name: "TransportClientTests",
@@ -91,12 +93,16 @@ let package = Package(
             dependencies: ["Packaging"]
         ),
         .testTarget(
+            name: "UpdaterTests",
+            dependencies: ["Updater"]
+        ),
+        .testTarget(
             name: "SottoDesignTests",
             dependencies: ["SottoDesign"]
         ),
         .testTarget(
             name: "SottoWorkspaceTests",
-            dependencies: ["SottoWorkspace", "OrchestratorClient"]
+            dependencies: ["SottoWorkspace", "OrchestratorClient", "Updater", "TransportClient"]
         ),
     ]
 )

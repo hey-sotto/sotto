@@ -22,6 +22,8 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.doyledit.sotto.ui.a11y.SpokenText
+import com.doyledit.sotto.ui.a11y.announces
 import com.doyledit.sotto.ui.theme.Fraunces
 
 /**
@@ -63,8 +65,10 @@ internal fun ThinkingIndicator(modifier: Modifier = Modifier) {
                 lineHeight = 28.sp * scale,
             ),
         // No horizontal padding: align the word with the reply text's left edge (the list's
-        // own content padding provides the inset).
-        modifier = modifier.padding(vertical = 4.dp),
+        // own content padding provides the inset). The word is chosen at random for whimsy, so
+        // a reader hears one stable phrase instead of a different verb every turn, announced
+        // because the user is waiting on exactly this state change.
+        modifier = modifier.padding(vertical = 4.dp).announces(SpokenText.THINKING),
     )
 }
 

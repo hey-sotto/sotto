@@ -63,6 +63,10 @@ captures/
 .cxx/
 
 # --- Swift / Xcode / macOS app ---
+# mac-app/dist holds the packaged .app and .dmg (`make package`). It is covered by the
+# `dist/` rule above too; it is named here because a stale bundle was committed by hand
+# once and shipped a wrong Info.plist to anyone reading the repo.
+mac-app/dist/
 .build/
 DerivedData/
 .swiftpm/

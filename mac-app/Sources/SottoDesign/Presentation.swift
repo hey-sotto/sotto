@@ -44,20 +44,54 @@ public struct HealthPresentation: Equatable, Sendable {
     }
 }
 
+/// How one captured log line reads in the log viewer.
+///
+/// stdout is the ordinary voice of a service and stays in the calm body color; stderr is
+/// the only signal the supervisor has that a child is unhappy, so it takes the coral the
+/// rest of the app reserves for trouble. Kept here, with the other mappings, so the
+/// decision is testable and is not respelled inside the view.
+public struct LogStreamAppearance: Equatable, Sendable {
+    /// The text color for the line.
+    public let color: Color
+    /// Whether the line is worth calling out (stderr).
+    public let isNotable: Bool
+
+    /// Derives the appearance for a captured stream.
+    ///
+    /// - Parameter stream: The stream the line arrived on.
+    public init(for stream: ServiceLogStream) {
+        switch stream {
+        case .stdout:
+            color = SottoColor.mint
+            isNotable = false
+        case .stderr:
+            color = SottoColor.peach
+            isNotable = true
+        }
+    }
+}
+
 /// How one service's level meter reads.
 ///
-/// Meters animate from `ServiceState`, not from real process telemetry: running is a
-/// calm idle motion, starting a synchronized pulse, stopped and failed are static.
+/// Color and motion come from `ServiceState`: running is a calm idle motion, starting a
+/// synchronized pulse, stopped and failed are static. Amplitude comes from real CPU when
+/// there is a reading, so a busy service and a wedged one no longer look identical; with
+/// no reading the meter falls back to its state-derived motion.
 public struct MeterAppearance: Equatable, Sendable {
     /// The bar color.
     public let color: Color
     /// Whether the bars move.
     public let isAnimated: Bool
+    /// The measured load as 0...1 (one core saturated is 1), or nil when unmeasured.
+    public let load: Double?
 
-    /// Derives the meter appearance for a service state.
+    /// Derives the meter appearance for a service state and, optionally, its CPU use.
     ///
-    /// - Parameter state: The service's lifecycle state.
-    public init(for state: ServiceState) {
+    /// - Parameters:
+    ///   - state: The service's lifecycle state.
+    ///   - cpuPercent: Recent CPU use as a percentage of one core, or nil if unmeasured.
+    ///     Values above 100 (multi-core) pin the meter rather than overflowing it.
+    public init(for state: ServiceState, cpuPercent: Double? = nil) {
         switch state {
         case .running:
             color = SottoColor.teal
@@ -72,5 +106,6 @@ public struct MeterAppearance: Equatable, Sendable {
             color = SottoColor.peach
             isAnimated = false
         }
+        load = cpuPercent.map { min(1, max(0, $0 / 100)) }
     }
 }

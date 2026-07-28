@@ -38,6 +38,12 @@ public struct WaveformGlyph: View {
                 draw(in: context, size: size, color: color, date: timeline.date)
             }
         }
+        // A Canvas inside a TimelineView produces no accessibility element of its own, so the
+        // element has to be created before it can be labelled. This one is the menu-bar icon:
+        // the only thing on screen when the window is closed. Call sites that already state the
+        // health in words beside it (the panel header, the sidebar footer) hide it instead.
+        .accessibilityElement()
+        .accessibilityLabel("Sotto, \(presentation.title)")
     }
 
     private func draw(in context: GraphicsContext, size: CGSize, color: Color, date: Date) {

@@ -3,41 +3,42 @@
 
 package com.doyledit.sotto
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.doyledit.sotto.assist.AssistIntents
 import com.doyledit.sotto.assist.AssistInvocations
+import com.doyledit.sotto.settings.AppPreferencesStore
 import com.doyledit.sotto.ui.SottoNavHost
 import com.doyledit.sotto.ui.theme.SottoTheme
 
 /**
- * The single entry-point activity. Hosts the navigation graph: the conversation is
- * home, with settings and pairing reachable from the top bar.
+ * The single entry-point activity. Hosts the navigation graph: a fresh install opens the
+ * first-run flow, and every launch after that opens the conversation, with tools, settings,
+ * and pairing reachable from there.
  *
  * It is also where an assist gesture lands (issue #289), whether the system routed it through
  * [com.doyledit.sotto.assist.SottoVoiceInteractionSession] or straight to the activity's
  * `ACTION_ASSIST` filter. Either way the invocation is latched once here, so the conversation
  * screen opens the same way however the user summoned it.
+ *
+ * `POST_NOTIFICATIONS` is deliberately not requested here. The first-run flow primes and asks
+ * for it (issue #298), and Android permanently denies a permission after two dismissals, so a
+ * bare re-ask on a later launch would spend the user's remaining chance on a cold dialog they
+ * have already answered. A user who declined it keeps the choice: the ongoing link notification
+ * and every alert in `notify/` (issue #301) simply stay silent, and the app runs either way.
  */
 class MainActivity : ComponentActivity() {
-    // Result ignored: the tool-loop service runs whether or not notifications are granted;
-    // the permission only governs whether the user sees the ongoing link notification.
-    private val requestNotificationPermission =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        maybeRequestNotificationPermission()
         // Start the tool-loop link from this foreground context, so the foreground-service
         // start is allowed under the background-start restrictions (docs/specs/tools.md
         // section 3). A no-op until a Mac is paired, and idempotent once running.
@@ -75,19 +76,14 @@ class MainActivity : ComponentActivity() {
         AssistInvocations.shared.signal(mode)
         intent?.action = null
     }
-
-    // Android 13+ gates posting a notification behind a runtime permission; ask once so the
-    // ongoing tool-link notification is visible. Pre-13 the permission does not exist.
-    private fun maybeRequestNotificationPermission() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
-        requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-    }
 }
 
 @Composable
 fun SottoApp() {
-    SottoTheme {
+    // The theme is read from the settings store rather than passed in, so a change on the
+    // settings screen repaints the whole app immediately instead of on the next launch.
+    val preferences by AppPreferencesStore.forContext(LocalContext.current).state.collectAsStateWithLifecycle()
+    SottoTheme(theme = preferences.theme) {
         SottoNavHost(modifier = Modifier.fillMaxSize())
     }
 }

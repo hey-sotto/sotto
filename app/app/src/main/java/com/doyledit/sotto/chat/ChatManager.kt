@@ -43,10 +43,23 @@ internal class ChatManager(
     /** Create a real, empty chat on the Mac and open it, clearing the transcript at once. */
     fun create() {
         cancelStream()
+        val priorSelection = state.value.selectedChatId
         state.update { it.copy(messages = emptyList(), input = "", error = null, isStreaming = false) }
         scope.launch {
             runCatching { chatsClient.create() }
-                .onSuccess { chat -> state.update { reduceChatCreated(it, chat) } }
+                // The create round-trip is async: if the user opened a specific chat while
+                // it was in flight, adopt the new chat into the recents but do not yank the
+                // selection or transcript away from where they navigated. Only open it when
+                // the selection is still where create() left it.
+                .onSuccess { chat ->
+                    state.update {
+                        if (it.selectedChatId == priorSelection) {
+                            reduceChatCreated(it, chat)
+                        } else {
+                            reduceChatRecorded(it, chat)
+                        }
+                    }
+                }
                 .onFailure { onFailure(it) }
         }
     }
@@ -82,7 +95,13 @@ internal class ChatManager(
         state.update { it.copy(selectedChatId = id, error = null, isStreaming = false) }
         scope.launch {
             runCatching { chatsClient.messages(id) }
-                .onSuccess { messages -> state.update { it.copy(messages = messages) } }
+                // Only apply the transcript while its chat is still selected: a slow load
+                // for a chat the user has since switched away from (or a fresh New chat)
+                // must not clobber the visible transcript. This mirrors reduceHistoryLoaded
+                // on the project path.
+                .onSuccess { messages ->
+                    state.update { if (it.selectedChatId == id) it.copy(messages = messages) else it }
+                }
                 .onFailure { onFailure(it) }
         }
     }

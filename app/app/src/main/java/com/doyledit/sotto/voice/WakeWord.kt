@@ -53,7 +53,7 @@ class WakeWord private constructor(context: Context) {
          *     context: The context whose permissions are checked.
          */
         fun isArmed(context: Context): Boolean {
-            if (!VoicePreferencesStore(context.applicationContext).state.value.wakeWord) return false
+            if (!VoicePreferencesStore.forContext(context).state.value.wakeWord) return false
             return context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
         }

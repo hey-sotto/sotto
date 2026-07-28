@@ -178,6 +178,20 @@ services:
       # Persisted relay state: the ACME certificate cache and any config file
       # live here so issued certs survive restarts on a public TLS deployment.
       - relay-data:/relay
+    healthcheck:
+      # Liveness over container loopback (127.0.0.1), so the check never depends
+      # on how the host reaches the published port. A host-side probe of
+      # localhost:3340 was fragile under the CI runner's host-networking plus
+      # Docker-out-of-Docker topology (IPv6 localhost resolution and IPv4 DNAT
+      # quirks made it time out even while the relay was healthy; issue #274). CI
+      # waits on this status with `docker compose up --wait` instead. The image is
+      # busybox-based, so it ships wget (not curl); busybox wget exits nonzero on
+      # any non-200, which is exactly the success predicate we want on /healthz.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3340/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     restart: unless-stopped
 
 volumes:

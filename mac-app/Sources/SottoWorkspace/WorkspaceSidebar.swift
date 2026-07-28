@@ -31,6 +31,7 @@ public struct WorkspaceSidebar: View {
                     Text(group.title)
                         .font(SottoFont.body(size: 11, weight: .semibold))
                         .foregroundStyle(SottoColor.slate)
+                        .sottoHeading()
                 }
             }
         }
@@ -38,7 +39,10 @@ public struct WorkspaceSidebar: View {
         .scrollContentBackground(.hidden)
         .background(SottoColor.surface0)
         .safeAreaInset(edge: .bottom, spacing: 0) {
+            // Last, not first: the footer annotates the whole window, and reading it before
+            // the destinations would put a status line between the user and the navigation.
             SidebarBrainStatus(health: health)
+                .sottoReadingOrder(.status)
         }
     }
 

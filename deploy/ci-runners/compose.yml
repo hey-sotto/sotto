@@ -26,7 +26,15 @@
 
 services:
   linux-runner:
-    image: myoung34/github-runner:latest
+    # Built from ./Dockerfile: the pinned noble (24.04) base plus lsof, which some
+    # CI steps use to probe ports (issue #275). :latest would be a focal (20.04)
+    # base where actions/setup-python cannot provision Python 3.13 on arm64, so any
+    # setup-python job routed to it fails; the Dockerfile pins noble and adds the
+    # missing tools so a rebuilt runner is fully provisioned, not intermittently
+    # under-provisioned depending on which runner a job lands on.
+    build:
+      context: .
+      dockerfile: Dockerfile
     container_name: ${RUNNER_NAME:-sotto-ci-laptop}
     # See the header: the Postgres service-container tests depend on this.
     network_mode: host

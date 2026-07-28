@@ -11,6 +11,7 @@ public enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
     case chats
     case projects
     case memory
+    case models
     case services
     case devices
     case settings
@@ -25,6 +26,7 @@ public enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
         case .chats: "Chats"
         case .projects: "Projects"
         case .memory: "Memory"
+        case .models: "Models"
         case .services: "Services"
         case .devices: "Devices"
         case .settings: "Settings"
@@ -37,6 +39,7 @@ public enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
         case .chats: "bubble.left.and.bubble.right"
         case .projects: "folder"
         case .memory: "brain"
+        case .models: "cpu"
         case .services: "square.stack.3d.up"
         case .devices: "iphone"
         case .settings: "gearshape"
@@ -47,7 +50,9 @@ public enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
     public var group: SidebarGroup {
         switch self {
         case .chats, .projects, .memory: .sotto
-        case .services, .devices, .settings: .system
+        // Models is a SYSTEM destination: it is about what the brain runs on, next to
+        // the services that serve it, rather than about the content it holds.
+        case .models, .services, .devices, .settings: .system
         }
     }
 }

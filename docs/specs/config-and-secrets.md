@@ -31,7 +31,7 @@ Rules that both sides of every boundary must honor:
 - Every variable name uses the `SOTTO_` prefix except the two ecosystem-standard names the Compose files already use unprefixed: `OLLAMA_HOST` and `DATABASE_URL`. Do not rename those two; renaming breaks alignment with the existing compose files.
 - Defaults are chosen so that a native macOS run with no `.env` at all still boots in a safe local-only posture (loopback binds, SQLite store, sidecar over a local socket).
 
-The Kotlin app does not read `.env`. Its equivalent settings live in Android DataStore, set during first-run setup. Section 9 maps each relevant server variable to its app-side DataStore counterpart so the two sides stay coherent.
+The Kotlin app does not read `.env`. Its equivalent settings live in on-device preference storage, set during first-run setup and on the settings screen. Section 9 maps each relevant server variable to its app-side counterpart so the two sides stay coherent.
 
 ## 3. The canonical `.env.example`
 
@@ -62,6 +62,11 @@ OLLAMA_HOST=http://host.docker.internal:11434
 DATABASE_URL=sqlite+aiosqlite:///./data/sotto.db
 # Postgres (container variant), example:
 # DATABASE_URL=postgresql+asyncpg://sotto:sotto@db:5432/sotto
+# Fail-closed startup (Section 8.1). Off by default so a first run creates the
+# store. Set truthy when the store lives on a separate volume that must be
+# mounted: an absent store location then aborts startup instead of creating an
+# empty store on the boot disk.
+# SOTTO_STORE_REQUIRE_EXISTING=1
 
 # --- Model tags per tier ---------------------------------------------------
 # Verified pullable Ollama tags (issue #91; see Decision Log #98).
@@ -92,6 +97,9 @@ SOTTO_SIDECAR_SOCKET=./run/iroh.sock
 # Directory holding sidecar state. The key and trust files below default to
 # node.key and trust.json within it unless their explicit paths are set.
 SOTTO_SIDECAR_STATE_DIR=./run/sidecar
+# host:port the listener bridges accepted peer tunnels to (the orchestrator).
+# Must track SOTTO_ORCH_HOST/SOTTO_ORCH_PORT.
+SOTTO_SIDECAR_BACKEND=127.0.0.1:8000
 # The sidecar's iroh identity secret key file. SECRET. 0600. Never committed.
 # Defaults to <SOTTO_SIDECAR_STATE_DIR>/node.key; set to relocate it.
 SOTTO_IROH_SECRET_KEY_FILE=./secrets/iroh_secret.key
@@ -132,6 +140,9 @@ Every variable, its owner, its consumers, and its contract. "Owner" is the proce
 | Variable | Owner | Consumers | Contract |
 | --- | --- | --- | --- |
 | `DATABASE_URL` | orchestrator | orchestrator, Alembic | SQLAlchemy-style URL selecting the `ChatStore` backend. SQLite default uses the async driver form `sqlite+aiosqlite:///<path>`; Postgres uses `postgresql+asyncpg://user:pass@host:port/db`. The scheme alone decides which `ChatStore` implementation and which migration path is active. See Section 8. Unprefixed by design; do not rename. |
+| `SOTTO_STORE_REQUIRE_EXISTING` | orchestrator | orchestrator | Fail-closed startup switch. Off by default so a zero-config first run creates the store. When truthy (`1`/`true`/`yes`/`on`), the orchestrator refuses to start if the configured SQLite store's location (its parent directory) is absent, rather than silently creating a fresh empty store on the boot disk. Set it when the store lives on a separate volume that must be mounted (for example a dedicated encrypted APFS volume). See Section 8.1. |
+| `SOTTO_STORE_ENCRYPTION` | orchestrator | orchestrator | At-rest store encryption switch. Off by default (a plaintext store, zero-config). When truthy (`1`/`true`/`yes`/`on`), the sensitive store columns (message content, tool-call arguments, project instructions, permission grants, memory content) are sealed with AES-256-GCM before they touch disk. Encryption on with no key held is a valid, fail-closed **locked** state: the orchestrator serves nothing until the session key arrives. It is a startup error to run with encryption on and memory recall enabled (`SOTTO_MEMORY_ENABLED`), because the vector index is plaintext-derived. See Section 8.2. |
+| `SOTTO_STORE_KEY` | orchestrator | orchestrator | Optional base64 of the 32 raw bytes of the AES-256 session key, the **local/dev bring-up path** so a developer can unlock the encrypted store without the phone in the loop. SECRET (Section 5): `.env` only, never committed, never logged. The canonical key source is the paired phone supplying it per session over the transport (`POST /v1/unlock`); leave this empty in any real deployment so the key never rests on the Mac's disk. See Section 8.2. |
 
 ### 4.3 Model tags per tier
 
@@ -174,6 +185,7 @@ The orchestrator must treat an unset or unpullable tag as a startup error with a
 | --- | --- | --- | --- |
 | `SOTTO_SIDECAR_SOCKET` | sidecar | sidecar, orchestrator, mac-app | Path to the local IPC socket the sidecar listens on. On macOS and Linux this is a Unix domain socket. All local clients (orchestrator, mac-app, and on the phone the app's own sidecar copy) connect here. See Section 7. |
 | `SOTTO_SIDECAR_STATE_DIR` | sidecar | sidecar | Directory holding sidecar state. The secret key and trust store default to `node.key` and `trust.json` within it unless their own paths are set. |
+| `SOTTO_SIDECAR_BACKEND` | sidecar | sidecar | `host:port` the `listen` side bridges an accepted peer tunnel to, which is the orchestrator's loopback address. Default `127.0.0.1:8000`, matching `SOTTO_ORCH_HOST`/`SOTTO_ORCH_PORT`. Move the orchestrator's port and this must move with it, or trusted peer streams are forwarded to a closed port while every local health check still reads green. |
 | `SOTTO_IROH_SECRET_KEY_FILE` | sidecar | sidecar | Path to the file holding the sidecar's iroh identity secret key (Ed25519). SECRET. Defaults to `<SOTTO_SIDECAR_STATE_DIR>/node.key`. Created on first run if absent, written `0600`; the sidecar refuses to start if an existing key file is not owner-only. The public key derived from it is this peer's address. Never committed, never logged. See Section 5. |
 | `SOTTO_TRUST_STORE` | sidecar | sidecar | Path to the peer public-key allowlist, a JSON file the sidecar manages. Defaults to `<SOTTO_SIDECAR_STATE_DIR>/trust.json`. App-layer auth is peer identity: the sidecar accepts an inbound connection only if the dialing peer's public key is present and not revoked. See Section 6. |
 | `SOTTO_IROH_ALPN` | sidecar | sidecar | ALPN protocol string both peers must present to establish a connection. Default `sotto/data/1`. Increment the version suffix on any breaking change to the data-plane stream framing so mismatched builds fail to connect rather than misbehave. |
@@ -204,6 +216,11 @@ What is secret in Sotto:
 - The iroh identity secret key, the Ed25519 private key at `SOTTO_IROH_SECRET_KEY_FILE`. This is the only true cryptographic secret on the server. It is the device's identity; anyone holding it can impersonate the peer.
 - The Postgres password embedded in `DATABASE_URL` when the container variant is used.
 - `SOTTO_OLLAMA_API_KEY` only when a user opts into it (it is empty by default). It is an optional outbound credential, handled like any secret: `.env` only, never committed, never logged.
+- The mac-app distribution-signing material, used only when building a signed, notarized `.dmg` (`mac-app/scripts/package.sh`, runbook in `mac-app/README.md`). None of it is Sotto runtime config; it is the maintainer's Apple credentials, secret by the same rule and never committed:
+  - The Developer ID Application certificate and its private key. These live in the login keychain of the Mac that runs the build; `SOTTO_CODESIGN_IDENTITY` names which identity to use, and the name itself is not secret, but the private key it resolves to is.
+  - The App Store Connect API key for notarization: the `.p8` key file (`SOTTO_NOTARY_KEY` points at its path), plus the Key ID (`SOTTO_NOTARY_KEY_ID`) and Issuer ID (`SOTTO_NOTARY_ISSUER`). Apple issues the `.p8` once and never re-downloads it, so it is kept outside the repo (for example under `~/Library/Application Support/SOTTO/` or a password manager). The Key ID and Issuer ID are low-sensitivity identifiers but travel with the key, so treat the set as one secret. All three are set together or not at all: with none set, `package.sh` signs without notarizing; a real Developer ID build that is not notarized is blocked by Gatekeeper off the build Mac.
+
+A third category, between the two, is **sensitive data that is not a committed secret**: the canonical store file (`DATABASE_URL`) and the `SOTTO_STORE_KEY` bring-up override. The store file holds the user's chats, projects, memory, tool-audit trail, and permission grants; when `SOTTO_STORE_ENCRYPTION` is off (the default) those are plaintext, and even when it is on the file is not something to hand around. It carries no key material, so it is not a Section 5 committed secret (it is git-ignored data, not `.env`), but it must be protected by owner-only file permissions and, where the operator chooses, a mounted encrypted volume (Section 8.1) and SOTTO's own at-rest encryption (Section 8.2). `SOTTO_STORE_KEY`, when set, is the AES session key in the clear and is a full secret by the rule above: `.env` only, never committed, never logged.
 
 What is NOT secret and is therefore safe to commit or display:
 
@@ -307,24 +324,61 @@ Contract both implementations must satisfy:
 - Both implement the same `ChatStore` abstract interface. A shared `ChatStore` contract test suite runs against both backends and must pass for each. Neither backend may add behavior the other lacks; the interface is the contract, the URL only chooses the engine.
 - The scheme prefix is authoritative. `sqlite` selects the SQLite implementation and its migration head; `postgresql` selects the Postgres implementation. An unrecognized scheme is a startup error.
 - Schema is managed by Alembic. Migrations live under `server/orchestrator/` and run before the service serves traffic (`alembic upgrade head`). Migrations must be written to apply cleanly on both engines, or be guarded per-dialect where the engines genuinely differ (for example the vector column type: `sqlite-vec` virtual table versus `pgvector` `vector` column).
-- The SQLite file path is created if missing, including parent directories. The default `./data/` directory is git-ignored data, never committed.
+- The SQLite file path is created if missing, including parent directories, unless fail-closed startup is armed (Section 8.1). The default `./data/` directory is git-ignored data, never committed.
 - When `DATABASE_URL` carries a Postgres password it is a secret (Section 5); supply it through the environment or a Compose secret, never a committed file.
 
-## 9. App-side mapping (DataStore, not `.env`)
+### 8.1 Fail-closed store startup
 
-The Kotlin app is configured at first-run setup and stores its settings in DataStore. For the two sides to interoperate, these app settings correspond to server variables:
+The store is one SQLite file selected by `DATABASE_URL`. By default the orchestrator creates it (and its parent directory) on first run, which keeps a native install zero-config. That same create-if-missing behavior is a hazard once an operator relocates the store: if the store lives on a separate volume (for example a dedicated encrypted APFS volume, machine-hardening tracked outside this spec) and that volume is not mounted at startup, silently creating an empty store on the boot disk is data loss, loss of protection, and divergence from the phone mirror.
 
-| App setting (DataStore) | Server counterpart | Notes |
+`SOTTO_STORE_REQUIRE_EXISTING` is the config convention that distinguishes "first run, create it" from "store expected but missing, fail closed":
+
+- Unset or falsey (the default): first-run behavior. The store and its parent directory are created if absent.
+- Truthy (`1`, `true`, `yes`, `on`): the store is expected to already exist. Before any engine or migration runs, the orchestrator checks that the SQLite store file is present. If it is absent (the volume is not mounted), startup fails loudly with a clear message and a non-zero exit instead of creating an empty store.
+
+The check is on the store file, not just its parent directory, so it fails closed on both supported deployments. macOS removes the mount point on eject, so an unmounted volume leaves the parent directory gone. A Linux mount point (the `deploy/compose.linux-nvidia.yml` path) is instead a persistent directory that still exists, empty, when nothing is mounted on it; a parent-directory check would wave that empty mount point through and recreate the store on the boot disk, so the file itself must be the signal. The consequence is that a first run is not performed with the flag armed: initialize the store once with the flag off (the zero-config default), then arm it. Postgres and in-memory URLs have no local file to guard, so the preflight is a no-op for them.
+
+The guard lives in the migration runner, before the parent directory is created, so every store construction path (the chat, memory, audit, and sync stores each apply migrations) fails closed uniformly rather than the check sitting on one caller.
+
+Relocating SOTTO's data onto an operator-controlled (for example encrypted) volume is supported by making the paths configurable, not by SOTTO managing the volume:
+
+- The store path is `DATABASE_URL` (point the SQLite path at the mounted volume).
+- Sidecar state, including the identity secret key and trust store, is `SOTTO_SIDECAR_STATE_DIR` (and the explicit `SOTTO_IROH_SECRET_KEY_FILE` / `SOTTO_TRUST_STORE` overrides).
+- Model preferences are `SOTTO_MODEL_PREFS_FILE`; any other per-user state the mac-app owns follows the same rule: an absolute path under the chosen volume, set in the environment the mac-app hands the services.
+
+Creating, mounting, and locking the volume itself is operator machine-hardening, out of scope for SOTTO (epic #309).
+
+### 8.2 At-rest store encryption and the panic lock
+
+Relocating the store onto an encrypted volume (Section 8.1) hardens the whole machine but is the operator's job, not SOTTO's. Independently of it, SOTTO client-side-encrypts its own store so the Mac holds only ciphertext for the sensitive columns, and the decryption key never rests on the Mac's disk. This defends the store's confidentiality even against root on a powered-off or locked box (threat-model.md section 4), which volume encryption alone does not once the volume is mounted.
+
+Three knobs and one control plane govern it:
+
+- `SOTTO_STORE_ENCRYPTION` (Section 4.2) turns field-level encryption on. When on, the sensitive columns are sealed with AES-256-GCM: each value carries a fresh 96-bit nonce and an authentication tag, stored as `sotto:enc:v1:` followed by the base64 of the nonce, ciphertext, and tag concatenated. GCM authenticates, so a wrong key or a tampered envelope fails loud rather than returning garbage. Off is the default and leaves an existing plaintext store untouched (identical DDL, no migration).
+- The **key source**. The canonical source is the paired phone, which supplies the 32-byte session key per session over the authenticated transport; the orchestrator holds it in RAM only, never writes it to disk, and never logs it. `SOTTO_STORE_KEY` (Section 4.2) is the optional local/dev override for bringing the store up without the phone, and is a secret by the Section 5 rule. Encryption on with no key held is the valid, fail-closed **locked** state.
+- The **panic trigger** is a control plane, not an env var: `POST /v1/lock` marks the orchestrator locked, then (in this order) bumps the sync epoch while the store is still reachable (sync.md section 8), drops the in-RAM key, and closes the store engines, all without a restart; `POST /v1/unlock` supplies the session key again. While locked, only the lock control plane and the health probes (`/health`, `/health/ready`, which report the locked state) stay reachable; every other request is refused `503 orchestrator_locked`. The control plane is owned by the local supervisor (the mac-app, or an OS-level panic script that can call the same route). An OS-level panic script and a dead-man cable are operator machine-hardening (epic #309), out of scope here; they trigger this lock rather than replace it.
+
+Recall stays off under encryption: the `memory_vec` embeddings are derived from plaintext and leak meaning even though the source rows are ciphertext, so running with `SOTTO_STORE_ENCRYPTION` on and `SOTTO_MEMORY_ENABLED` on is a startup error until the vector index itself is encrypted (memory.md section 4, threat-model.md section 4). Memory is off by default, so the safe posture is also the zero-config one.
+
+The store **file itself is now sensitive**, not merely local. When encryption is on it holds ciphertext the phone-held key opens, which is the strongest posture. When encryption is off (the default) the same file holds plaintext chats, projects, memory, the tool-audit trail, and permission grants, so treat the store path as sensitive data to be protected by file permissions and, where the operator wants it, a mounted encrypted volume (Section 8.1). It is still not a committed secret in the Section 5 sense (no key material lives in it), but it is not safe to hand around either.
+
+## 9. App-side mapping (on-device preferences, not `.env`)
+
+The Kotlin app is configured at first-run setup and on its settings screen. For the two sides to interoperate, these app settings correspond to server variables:
+
+| App setting | Server counterpart | Notes |
 | --- | --- | --- |
 | Mac peer public key (pinned) | the public key derived from `SOTTO_IROH_SECRET_KEY_FILE` | The app dials this key. The operator reads it from the mac-app. |
 | App peer public key (shown to operator) | an entry in `SOTTO_TRUST_STORE` | The operator adds it to the Mac's trust store. |
 | ALPN | `SOTTO_IROH_ALPN` | Must match exactly or no connection forms. Default `sotto/data/1`. |
-| Relay URL | `SOTTO_IROH_RELAY_URL` | App and Mac should agree on the relay (or both use defaults). |
+| Relay URL (settings, optional) | `SOTTO_IROH_RELAY_URL` | App and Mac should agree on the relay (or both use defaults). The app applies it as a dial hint on the Mac's `NodeAddr`, replacing the relay the pairing ticket advertised; it does not reconfigure the phone's own endpoint relays. |
 | Default model tier | `SOTTO_MODEL_FAST` / `SOTTO_MODEL_QUALITY` | The app picks a tier per chat; the server resolves the tier name to a tag. |
 | Voice | `SOTTO_TTS_VOICE` | App may override the server default per request. |
 | On-device fallback model | `SOTTO_MODEL_EDGE` | Lives entirely on the phone; not a server concern. UNVERIFIED tag. |
 
 The app never reads `.env` and never holds the Mac's secret key. It holds only public keys and its own iroh identity.
+
+Storage mechanism: the tool-enablement mirror uses Preferences DataStore, and the settings whose value must be read synchronously while the first frame composes (the theme, the message text size, the voice defaults, the onboarding-complete flag, the relay override) use `SharedPreferences`. Both are private to the app; the choice is about read timing, not about what is stored. Earlier drafts of this section said DataStore for everything, which the app never matched.
 
 ## 10. Alignment with the compose files
 
@@ -351,7 +405,8 @@ Notes on the finalized state:
 
 A native macOS run with no `.env` present must boot in this posture:
 
-- Datastore: SQLite at `./data/sotto.db`.
+- Datastore: SQLite at `./data/sotto.db`, plaintext (`SOTTO_STORE_ENCRYPTION` off), create-if-missing (`SOTTO_STORE_REQUIRE_EXISTING` off).
+- Memory recall: off (`SOTTO_MEMORY_ENABLED` off), which is also the only posture compatible with at-rest encryption (Section 8.2).
 - Orchestrator bind: `127.0.0.1:8000`, no public surface.
 - Speech: TTS at `http://127.0.0.1:8880`, STT at the native Parakeet endpoint.
 - Sidecar: Unix socket at the runtime path, ephemeral QUIC port, default n0 relays, identity key created `0600` on first run.

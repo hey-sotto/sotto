@@ -11,23 +11,41 @@ import Foundation
 /// it re-probes running services and restarts any that died or went unhealthy, up to a
 /// per-service restart budget, after which the service is left `failed`.
 ///
-/// Process launching and health probing are injected (`ServiceRunner`, `HealthProbe`)
-/// so the supervision logic is exercised without spawning real processes or making
-/// real network calls.
+/// Process launching, health probing, process sampling, and the clock are injected
+/// (`ServiceRunner`, `HealthProbe`, `ProcessSampler`, `now`) so the supervision logic is
+/// exercised without spawning real processes, making real network calls, or waiting for
+/// real time to pass.
 public actor Supervisor {
     /// The services this supervisor manages, in menu order.
-    public let services: [ManagedService]
+    public private(set) var services: [ManagedService]
 
-    private let specs: [ManagedService: ServiceSpec]
+    private var specs: [ManagedService: ServiceSpec]
     private let runner: ServiceRunner
     private let probe: HealthProbe
+    private let sampler: ProcessSampler
     private let maxRestarts: Int
     private let readinessAttempts: Int
     private let readinessDelayNanoseconds: UInt64
+    private let now: @Sendable () -> Date
 
     private var states: [ManagedService: ServiceState] = [:]
     private var processes: [ManagedService: RunningService] = [:]
     private var restartCounts: [ManagedService: Int] = [:]
+    private var surfacedRestarts: [ManagedService: Int] = [:]
+    private var records: [ManagedService: TelemetryRecord] = [:]
+
+    /// What the supervisor remembers about one running process between samples.
+    ///
+    /// CPU time is cumulative, so a percentage needs the previous reading and the
+    /// instant it was taken; uptime needs the launch instant, which is the supervisor's
+    /// own bookkeeping rather than anything read from the process.
+    private struct TelemetryRecord {
+        var startedAt: Date
+        var lastSample: ProcessSample?
+        var lastSampledAt: Date?
+        var cpuPercent: Double?
+        var residentBytes: UInt64?
+    }
 
     /// Creates a supervisor.
     ///
@@ -35,28 +53,37 @@ public actor Supervisor {
     ///   - specs: The services to manage, in menu order. Defaults to the native specs
     ///     for every `ManagedService`.
     ///   - runner: Launches service processes. Defaults to a real process runner.
-    ///   - probe: Checks HTTP readiness endpoints. Defaults to a real HTTP probe.
+    ///   - probe: Runs each service's readiness check. Defaults to a real probe.
+    ///   - sampler: Reads a running process's CPU and memory. Defaults to the real
+    ///     `proc_pid_rusage` sampler.
     ///   - maxRestarts: Consecutive automatic restarts allowed per service before it
     ///     is left `failed`. A healthy monitor tick resets the count. Defaults to 3.
-    ///   - readinessAttempts: Readiness polls after launch before giving up. Defaults
-    ///     to 20.
+    ///   - readinessAttempts: Readiness polls after launch before giving up, used only
+    ///     when `readinessDelayNanoseconds` is zero (a test driving the loop with no
+    ///     delay, where a wall-clock window means nothing). With a real poll delay the
+    ///     window comes from each spec's `readinessTimeout`. Defaults to 20.
     ///   - readinessDelayNanoseconds: Delay between readiness polls. Defaults to
     ///     250 ms.
+    ///   - now: The clock, injectable so uptime and CPU rates are assertable.
     public init(
         specs: [ServiceSpec] = ServiceSpec.defaults,
         runner: ServiceRunner = ProcessServiceRunner(),
-        probe: HealthProbe = HTTPHealthProbe(),
+        probe: HealthProbe = ServiceHealthProbe(),
+        sampler: ProcessSampler = LibprocSampler(),
         maxRestarts: Int = 3,
         readinessAttempts: Int = 20,
-        readinessDelayNanoseconds: UInt64 = 250_000_000
+        readinessDelayNanoseconds: UInt64 = 250_000_000,
+        now: @escaping @Sendable () -> Date = { Date() }
     ) {
         services = specs.map(\.service)
         self.specs = Dictionary(specs.map { ($0.service, $0) }) { first, _ in first }
         self.runner = runner
         self.probe = probe
+        self.sampler = sampler
         self.maxRestarts = maxRestarts
         self.readinessAttempts = readinessAttempts
         self.readinessDelayNanoseconds = readinessDelayNanoseconds
+        self.now = now
     }
 
     /// The current lifecycle state of a service (`.stopped` if unmanaged).
@@ -66,11 +93,55 @@ public actor Supervisor {
         states[service] ?? .stopped
     }
 
-    /// The number of automatic restarts spent on a service.
+    /// The restart budget spent on a service: CONSECUTIVE automatic restarts.
+    ///
+    /// A healthy monitor tick resets this, because it decides when to give up on a
+    /// service that will not stay up. It is not the number to show a human; that one is
+    /// `ServiceTelemetry.restarts`, which survives a recovery.
     ///
     /// - Parameter service: The service to query.
     public func restartCount(of service: ManagedService) -> Int {
         restartCounts[service] ?? 0
+    }
+
+    /// What a service is currently costing, plus how often it has been restarted.
+    ///
+    /// A service that is not running reports no live readings at all (nil, not zero).
+    /// The restart count survives a recovery (unlike the budget above), because a service
+    /// that crashes and comes back every ten minutes is precisely the one an operator
+    /// needs to see; it resets only on an operator action.
+    ///
+    /// - Parameter service: The service to query.
+    public func telemetry(of service: ManagedService) -> ServiceTelemetry {
+        guard let record = records[service] else {
+            return ServiceTelemetry(restarts: surfacedRestarts[service] ?? 0)
+        }
+        return ServiceTelemetry(
+            cpuPercent: record.cpuPercent,
+            residentBytes: record.residentBytes,
+            uptime: now().timeIntervalSince(record.startedAt),
+            restarts: surfacedRestarts[service] ?? 0
+        )
+    }
+
+    /// Replaces the launch specs, leaving running processes alone.
+    ///
+    /// Settings are edited while the fleet is up, so a changed port or model tag has to
+    /// reach the next launch of that service rather than waiting for the next app
+    /// launch. Nothing is restarted from here: killing a healthy service the moment an
+    /// unrelated field changed would be a surprising thing for a settings form to do.
+    ///
+    /// A service whose *readiness address* moved is a different story. It keeps running
+    /// on its old port, fails its next monitor probe (which now checks the new one), and
+    /// is restarted by `checkHealth` within its restart budget, coming back on the new
+    /// port. That is the intended way a port change lands; a service whose spec changed
+    /// in some way readiness cannot see (a model tag) simply picks it up at its next
+    /// start.
+    ///
+    /// - Parameter specs: The new specs, in menu order.
+    public func reconfigure(specs: [ServiceSpec]) {
+        services = specs.map(\.service)
+        self.specs = Dictionary(specs.map { ($0.service, $0) }) { first, _ in first }
     }
 
     /// Starts a service and waits for it to become ready.
@@ -89,6 +160,10 @@ public actor Supervisor {
         processes[service]?.terminate()
         processes[service] = nil
         states[service] = .stopped
+        surfacedRestarts[service] = 0
+        // The readings belonged to a process that no longer exists. Keeping them would
+        // leave a stopped service showing the CPU and memory it had a moment ago.
+        records[service] = nil
     }
 
     /// Restarts a service: tears down any running process and starts it fresh.
@@ -140,6 +215,7 @@ public actor Supervisor {
                 // A healthy tick means the service is stable, so the budget counts
                 // consecutive failures rather than lifetime restarts: reset it.
                 restartCounts[service] = 0
+                sampleTelemetry(service)
                 continue
             }
             await handleUnhealthy(service)
@@ -153,7 +229,10 @@ public actor Supervisor {
             return
         }
         if resetBudget {
+            // An operator action is a new baseline for both counters: the consecutive
+            // failure budget, and the count the dashboard shows.
             restartCounts[service] = 0
+            surfacedRestarts[service] = 0
         }
         if states[service] == .running || states[service] == .starting {
             return
@@ -161,6 +240,7 @@ public actor Supervisor {
 
         states[service] = .starting
         let process: RunningService
+        let launchedAt = now()
         do {
             process = try runner.launch(spec)
         } catch {
@@ -179,41 +259,92 @@ public actor Supervisor {
         }
         if ready {
             states[service] = .running
+            // Uptime counts from the launch, not from the moment readiness passed: a
+            // service that took 15 seconds to come up has been up for those 15 seconds.
+            // The first sample lands here so the next monitor tick has a previous
+            // reading to compute a rate against.
+            records[service] = TelemetryRecord(startedAt: launchedAt)
+            sampleTelemetry(service)
         } else {
             process.terminate()
             processes[service] = nil
             states[service] = .failed
+            records[service] = nil
         }
     }
 
+    /// Reads one service's process and folds the reading into its telemetry record.
+    ///
+    /// A sample the kernel will not answer (the process exited between the liveness
+    /// check and here) leaves the previous readings alone rather than zeroing them.
+    private func sampleTelemetry(_ service: ManagedService) {
+        guard let process = processes[service],
+              var record = records[service],
+              let sample = sampler.sample(pid: process.processIdentifier)
+        else {
+            return
+        }
+        let sampledAt = now()
+        if let previous = record.lastSample, let previousAt = record.lastSampledAt {
+            let elapsed = sampledAt.timeIntervalSince(previousAt)
+            if elapsed > 0 {
+                // Percent of one core, so a service on three cores reads ~300%. Clamped
+                // at zero only against a counter that went backwards (a pid reused by a
+                // restart), never at the top: hiding a saturated model engine behind
+                // "100%" would defeat the point of showing the number.
+                record.cpuPercent = max(0, (sample.cpuSeconds - previous.cpuSeconds) / elapsed * 100)
+            }
+        }
+        record.residentBytes = sample.residentBytes
+        record.lastSample = sample
+        record.lastSampledAt = sampledAt
+        records[service] = record
+    }
+
     private func waitUntilReady(_ service: ManagedService, spec: ServiceSpec) async -> Bool {
-        for attempt in 0 ..< readinessAttempts {
+        let attempts = readinessPolls(for: spec)
+        for attempt in 0 ..< attempts {
             guard let process = processes[service], process.isRunning else {
                 return false
             }
-            if let url = spec.healthURL {
-                if await probe.isHealthy(url) {
-                    return true
-                }
-            } else {
-                // Liveness-only: an alive process is ready.
+            if spec.readiness == .liveness {
+                // No readiness surface: an alive process is ready, and the probe is not
+                // consulted at all rather than asked a question with one legal answer.
                 return true
             }
-            if attempt < readinessAttempts - 1 {
+            if await probe.isHealthy(spec.readiness) {
+                return true
+            }
+            if attempt < attempts - 1 {
                 try? await Task.sleep(nanoseconds: readinessDelayNanoseconds)
             }
         }
         return false
     }
 
+    /// How many readiness polls a spec's window buys at the configured poll delay.
+    ///
+    /// The window belongs to the service (a model-loading orchestrator needs minutes of
+    /// patience; Ollama binds in a second), so it lives on the spec rather than being one
+    /// number for the whole fleet. With no delay between polls there is no wall clock to
+    /// measure a window against, which is the case a test drives, so the injected attempt
+    /// count is used directly there.
+    private func readinessPolls(for spec: ServiceSpec) -> Int {
+        let pollSeconds = Double(readinessDelayNanoseconds) / 1_000_000_000
+        guard pollSeconds > 0 else {
+            return readinessAttempts
+        }
+        return max(1, Int((spec.readinessTimeout / pollSeconds).rounded(.up)))
+    }
+
     private func isHealthy(_ service: ManagedService) async -> Bool {
         guard let process = processes[service], process.isRunning else {
             return false
         }
-        guard let url = specs[service]?.healthURL else {
+        guard let check = specs[service]?.readiness, check != .liveness else {
             return true
         }
-        return await probe.isHealthy(url)
+        return await probe.isHealthy(check)
     }
 
     private func handleUnhealthy(_ service: ManagedService) async {
@@ -222,12 +353,17 @@ public actor Supervisor {
             processes[service]?.terminate()
             processes[service] = nil
             states[service] = .failed
+            records[service] = nil
             return
         }
         restartCounts[service] = spent + 1
+        surfacedRestarts[service] = (surfacedRestarts[service] ?? 0) + 1
         processes[service]?.terminate()
         processes[service] = nil
         states[service] = .stopped
+        // The replacement process is a new one: its uptime starts over, and its CPU rate
+        // must not be computed against the dead process's counter.
+        records[service] = nil
         await start(service, resetBudget: false)
     }
 }

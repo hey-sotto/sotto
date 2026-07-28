@@ -98,6 +98,16 @@ in section 4.
 - **A thief with the physical phone** faces GrapheneOS at-rest encryption, the
   lock screen, and tight Storage and Contact Scopes that limit what any app,
   including Sotto, can reach. High-risk tools still require per-use confirmation.
+- **A thief with the physical Mac** (powered off, or seized while panic-locked)
+  gets only ciphertext for the store's sensitive columns: message content,
+  tool-call arguments, project instructions, permission grants, and memory
+  content. The key the paired phone supplies per session is held in RAM only and
+  dropped on lock, so a box that is off or locked has no key on disk to open those
+  fields. Encryption is column-level, not whole-store, so structural metadata
+  stays plaintext (chat and project titles, message roles, tool names and risk
+  tiers, timestamps); a thief learns that conversations and tools exist and when,
+  not their content. Mitigated by the at-rest store encryption (section 4). The
+  residual case (seized while a session is live and unlocked) is section 7.
 - **Another app on the phone** cannot read Sotto's audio (it is never written to
   storage) and is confined by GrapheneOS scopes and the sandbox.
 - **An attacker on the public internet** finds no Sotto endpoint to attack,
@@ -144,6 +154,23 @@ Audio is transcribed, acted on, and discarded. Only the rolling text context is
 kept. There is no audio persistence anywhere in the system, so a later compromise
 of the store cannot recover past speech. See `docs/specs/audio.md`.
 
+### Store at rest: client-side-encrypted, phone-held key
+
+The canonical store's sensitive columns (message content, tool-call arguments,
+project instructions, permission grants, and memory content) can be encrypted at
+rest with AES-256-GCM, off by default and armed by `SOTTO_STORE_ENCRYPTION`. The
+key is never on the Mac's disk: the paired phone supplies it per session and the
+Mac holds it in RAM only, so a powered-off or panic-locked box is ciphertext. A
+panic (`POST /v1/lock`) drops the key and closes the store without a restart, and
+fail-closed startup refuses to run against an absent store volume rather than
+recreating an empty one. Because the vector embeddings are derived from plaintext,
+memory recall stays off while encryption is on (it is off by default anyway). This
+is what puts the store's data at rest beyond reach of root on a powered-off or
+locked Mac, which perimeter and OS defenses cannot. See
+`docs/specs/config-and-secrets.md` section 8.2 and `docs/specs/memory.md`. The
+encrypted volume, dead-man cable, and OS panic script that can also trigger this
+lock are operator machine-hardening, out of scope here (section 6).
+
 ### Confirmation: high-risk tools ask every time
 
 Tools carry a risk tier (low, medium, high). High-risk tools (send SMS, place a
@@ -184,7 +211,7 @@ The full external attack surface, smallest first, with the control that covers i
 | The opt-in direct UDP port | One port, only if the direct posture is chosen | Allowlist-gated, firewall default-deny, rate-limited. |
 | The sidecar socket | Local IPC on each device | 0600 Unix domain socket, owned by the service user. |
 | The tool dispatch path | The model can request real actions | Two-tier exposure, per-use confirmation, phone veto. |
-| The canonical store | Chats, projects, policy | Local to the Mac, reachable only over the authenticated link. |
+| The canonical store | Chats, projects, policy, memory, audit trail | Local to the Mac, reachable only over the authenticated link; sensitive columns are client-side-encrypted at rest with a phone-held, in-RAM key (off by default, `SOTTO_STORE_ENCRYPTION`), and a panic drops the key without a restart. |
 
 There is intentionally no public HTTP endpoint, no hosted control plane, and no
 system-VPN dependency to attack.
@@ -197,9 +224,16 @@ assumes a guarantee that is not there.
 - **Anonymizing general internet traffic.** The link is app-level and direct.
   Hiding a user's other traffic is a separate, optional concern (a commercial VPN
   the user may run and split-tunnel-exclude), not part of Sotto.
-- **A fully compromised endpoint OS.** If an attacker already has code execution
-  as the user on the phone or root on the Mac, they are inside the trust boundary.
-  Sotto relies on GrapheneOS and macOS to keep the endpoints intact.
+- **A fully compromised endpoint OS, for data in use.** If an attacker already
+  has code execution as the user on the phone or root on a running, unlocked Mac,
+  they are inside the trust boundary for whatever is decrypted at that moment: the
+  in-RAM session key and any in-flight turn. Sotto relies on GrapheneOS and macOS
+  to keep the endpoints intact. One thing this boundary no longer concedes is the
+  store *at rest*: because the canonical store is client-side-encrypted with a
+  phone-held, in-RAM key (section 4, `docs/specs/config-and-secrets.md` section
+  8.2), root on a powered-off or panic-locked Mac reads only ciphertext, and a
+  live panic drops the key without a restart. So "root on the Mac" is in scope for
+  the store's data-at-rest confidentiality and out of scope for data in use.
 - **Supply-chain compromise of the model weights or dependencies.** Pinned
   versions and reproducible deploys reduce this, but a backdoored dependency is
   outside this model.
@@ -212,9 +246,12 @@ assumes a guarantee that is not there.
 
 Known risks that remain even with every control in place.
 
-- **Endpoint theft with an unlocked device** bypasses at-rest protection for as
-  long as the session is open. Per-use confirmation on high-risk tools limits the
-  blast radius; a lost device should be revoked from the allowlist.
+- **Endpoint theft with a live session** bypasses at-rest protection for as long
+  as the session stays open: an unlocked phone, or a running Mac whose in-RAM
+  store key has not been dropped, still exposes decrypted data and any in-flight
+  turn. Per-use confirmation on high-risk tools limits the blast radius, a panic
+  lock (`POST /v1/lock`) drops the Mac's key immediately, and a lost device should
+  be revoked from the allowlist.
 - **Metadata leakage** to a relay or on-path observer (timing, volume, that two
   peers talk) is accepted, as noted in section 6.
 - **Model behavior** is probabilistic. The two-tier exposure and confirmation
@@ -223,6 +260,12 @@ Known risks that remain even with every control in place.
   agent loop (`docs/specs/agent-loop.md`).
 - **Key handling** is the user's responsibility. There is no hosted recovery, by
   design, so losing a secret key means re-pairing.
+- **In-flight plaintext survives a panic.** The panic lock (drop the in-RAM key,
+  close the store engines, refuse new turns) stops all *new* reads and writes, but a
+  turn already in progress has already decrypted its context into RAM and cannot be
+  scrubbed. Closing an engine does not interrupt a query already running on it
+  either. The lock is the floor against future reads after seizure, not a guarantee
+  that no plaintext survives the instant of panic.
 
 ## 8. Governing specs
 
@@ -234,7 +277,8 @@ its enforcing spec:
 - `docs/specs/tools.md`: two-tier exposure, the risk-tier enum, per-use
   confirmation, the enablement policy store, and the phone veto.
 - `docs/specs/config-and-secrets.md`: the secret-by-path rule, the loopback bind
-  default, and the non-secret `.env.example`.
+  default, the non-secret `.env.example`, and the at-rest store encryption, key
+  source, and panic lock (section 8.2).
 - `docs/specs/audio.md`: the ephemeral-audio guarantee.
 - `docs/specs/agent-loop.md`: the agent loop that dispatches tool calls.
 - `docs/index.html` section 16: the design-level security and privacy posture

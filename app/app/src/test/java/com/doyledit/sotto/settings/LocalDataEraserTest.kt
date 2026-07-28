@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.settings
+
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+/**
+ * The settings screen's two destructive actions (issue #299): unpair, and erase every local
+ * store.
+ *
+ * The rules under test: unpairing revokes the peer on the sidecar rather than deleting
+ * `trust.json` behind it (docs/specs/transport.md section 5.3, so the revocation persists and
+ * any live connection is torn down), it drops the Mac this phone dials and nothing else, and a
+ * sidecar that will not answer still leaves the user unpaired; erasing additionally empties the
+ * in-memory stores that would otherwise keep serving what they already read, drops their files,
+ * and clears every preference file; and neither one touches the phone's own iroh identity
+ * (`node.key`) or the multi-gigabyte on-device model bundle.
+ */
+class LocalDataEraserTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private val nodeId = "a".repeat(64)
+
+    private lateinit var filesDir: File
+    private lateinit var preferences: List<FakePreferenceBackend>
+    private val revoked = mutableListOf<String>()
+    private val cleared = mutableListOf<String>()
+
+    private fun eraser(
+        paired: Boolean = true,
+        revoker: TrustRevoker = TrustRevoker { revoked += it },
+    ): LocalDataEraser {
+        filesDir = tmp.newFolder("files")
+        File(filesDir, "sidecar").mkdirs()
+        File(filesDir, "models").mkdirs()
+        if (paired) seed("mac-peer.json", """{"nodeId":"$nodeId"}""")
+        seed("sidecar/trust.json")
+        seed("sidecar/node.key")
+        seed("tool_policy.preferences_pb")
+        seed("models/gemma4-e4b.task")
+        preferences = listOf(FakePreferenceBackend(mapOf("a" to "b")), FakePreferenceBackend())
+        return LocalDataEraser(
+            filesDir = filesDir,
+            preferences = preferences,
+            revoker = revoker,
+            liveStores = listOf(ClearableStore { cleared += "tools" }, ClearableStore { cleared += "sync" }),
+        )
+    }
+
+    private fun seed(
+        path: String,
+        contents: String = "x",
+    ) = File(filesDir, path).writeText(contents)
+
+    private fun exists(path: String) = File(filesDir, path).exists()
+
+    @Test
+    fun unpairRevokesThePeerAndDropsOnlyThePairing() =
+        runBlocking {
+            val subject = eraser()
+
+            subject.unpair()
+
+            assertEquals(listOf(nodeId), revoked)
+            assertFalse("the dialed Mac must be forgotten", exists("mac-peer.json"))
+            assertTrue(
+                "the sidecar owns trust.json; a delete behind it resurrects the peer",
+                exists("sidecar/trust.json"),
+            )
+            assertTrue("this phone keeps its own identity", exists("sidecar/node.key"))
+            assertTrue("tool toggles survive a re-pair", exists("tool_policy.preferences_pb"))
+            assertEquals(0, preferences.sumOf { it.clears })
+            assertTrue(cleared.isEmpty())
+        }
+
+    @Test
+    fun unpairStillForgetsTheMacWhenTheSidecarRefusesTheRevoke() =
+        runBlocking {
+            // A sidecar that is down, or that has already forgotten the peer, must not strand the
+            // user on a pairing they asked to drop.
+            val subject = eraser(revoker = { error("sidecar is down") })
+
+            subject.unpair()
+
+            assertFalse(exists("mac-peer.json"))
+        }
+
+    @Test
+    fun unpairingAnUnpairedPhoneRevokesNothing() =
+        runBlocking {
+            val subject = eraser(paired = false)
+
+            subject.unpair()
+
+            assertTrue(revoked.isEmpty())
+        }
+
+    @Test
+    fun eraseEverythingClearsEveryAppStore() =
+        runBlocking {
+            val subject = eraser()
+
+            subject.eraseEverything()
+
+            assertEquals(listOf(nodeId), revoked)
+            assertFalse(exists("mac-peer.json"))
+            assertFalse(exists("tool_policy.preferences_pb"))
+            assertEquals(listOf("tools", "sync"), cleared)
+            assertEquals(preferences.size, preferences.sumOf { it.clears })
+            assertTrue(preferences.all { it.keys.isEmpty() })
+        }
+
+    @Test
+    fun eraseEverythingKeepsTheIdentityAndTheDownloadedModel() =
+        runBlocking {
+            val subject = eraser()
+
+            subject.eraseEverything()
+
+            assertTrue("rotating a live sidecar identity is not a settings action", exists("sidecar/node.key"))
+            assertTrue("a multi-gigabyte download is not thrown away silently", exists("models/gemma4-e4b.task"))
+        }
+
+    @Test
+    fun erasingTwiceIsHarmless() =
+        runBlocking {
+            val subject = eraser()
+
+            subject.eraseEverything()
+            subject.eraseEverything()
+
+            assertFalse(exists("mac-peer.json"))
+        }
+}

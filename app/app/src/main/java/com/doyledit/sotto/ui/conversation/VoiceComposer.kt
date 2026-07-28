@@ -43,6 +43,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.doyledit.sotto.chat.ConversationIntent
 import com.doyledit.sotto.chat.ConversationViewModel
+import com.doyledit.sotto.ui.a11y.SpokenText
+import com.doyledit.sotto.ui.a11y.announces
+import com.doyledit.sotto.ui.a11y.decorative
 import com.doyledit.sotto.voice.OnDeviceDictation
 import kotlinx.coroutines.delay
 
@@ -105,7 +108,15 @@ fun TranscriptPreview(controls: VoiceControls) {
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         tonalElevation = 2.dp,
-        modifier = Modifier.fillMaxWidth(),
+        // Assertive: the user is holding still waiting to hear whether their words landed, so
+        // this is the one place worth cutting off whatever else is being spoken.
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .announces(
+                    SpokenText.transcript(controls.partialText, controls.error),
+                    assertive = true,
+                ),
     ) {
         val error = controls.error
         if (error != null) {
@@ -224,8 +235,12 @@ private fun Waveform(
             delay(WAVE_TICK_MS)
         }
     }
+    // Not read out: the amplitude changes on every 64ms tick, and a focused node whose
+    // description changes is re-announced each time, which would leave a reader stuck between
+    // Cancel and Confirm listening to a number. The assertive transcript above already says
+    // that capture is live and what it has heard.
     Row(
-        modifier = modifier.height(BAR_MAX.dp),
+        modifier = modifier.height(BAR_MAX.dp).decorative(),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

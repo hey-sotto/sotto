@@ -214,6 +214,16 @@ async fn loopback_round_trip_over_local_socket() {
         .expect("round trip timed out")
         .unwrap();
     assert_eq!(echoed.as_bytes(), message);
+
+    // Admitting the peer stamped its last-seen, which is what the Devices pane
+    // reads to say when a paired phone last used this Mac (transport spec 5.5).
+    let trusted = listener_trust.lock().await;
+    let peer = trusted.list()[0];
+    assert_eq!(peer.node_id, dialer.node_id());
+    assert!(
+        peer.last_seen.is_some(),
+        "an admitted connection must record last_seen"
+    );
 }
 
 #[tokio::test]

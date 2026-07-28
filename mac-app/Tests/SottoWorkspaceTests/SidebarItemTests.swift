@@ -6,9 +6,9 @@ import Testing
 
 @Suite("Sidebar model")
 struct SidebarItemTests {
-    @Test("all six destinations exist in intended order")
+    @Test("all seven destinations exist in intended order")
     func order() {
-        #expect(SidebarItem.allCases == [.chats, .projects, .memory, .services, .devices, .settings])
+        #expect(SidebarItem.allCases == [.chats, .projects, .memory, .models, .services, .devices, .settings])
     }
 
     @Test("every item has a title and a symbol")
@@ -22,6 +22,8 @@ struct SidebarItemTests {
     @Test("items are grouped into SOTTO and SYSTEM")
     func groups() {
         #expect(SidebarGroup.sotto.items == [.chats, .projects, .memory])
-        #expect(SidebarGroup.system.items == [.services, .devices, .settings])
+        // Models sits under SYSTEM, not SOTTO: it is about what the brain is running
+        // on, next to the services that serve it, rather than about its content.
+        #expect(SidebarGroup.system.items == [.models, .services, .devices, .settings])
     }
 }

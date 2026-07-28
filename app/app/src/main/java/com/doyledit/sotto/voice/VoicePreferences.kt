@@ -4,6 +4,7 @@
 package com.doyledit.sotto.voice
 
 import android.content.Context
+import com.doyledit.sotto.settings.PreferenceBackend
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,45 +56,56 @@ data class VoicePreferences(
 
 /**
  * Reads and writes the voice-mode [VoicePreferences], persisted so a chosen voice, pace,
- * and mode survive a relaunch. Backed by [android.content.SharedPreferences] (the app is
- * otherwise pre-DataStore); the interface keeps callers off the storage mechanism.
+ * and mode survive a relaunch. Edited from two places that share one value: the in-conversation
+ * voice sheet, and the voice-defaults section of settings.
+ *
+ * Backed by a [PreferenceBackend] over `SharedPreferences` (the read happens as the voice loop
+ * starts, and the app is otherwise pre-DataStore); the seam keeps callers off the storage
+ * mechanism and lets this store be unit-tested off-device.
  */
 class VoicePreferencesStore(
-    context: Context,
+    private val prefs: PreferenceBackend,
 ) {
-    private val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
     private val _state = MutableStateFlow(load())
     val state: StateFlow<VoicePreferences> = _state.asStateFlow()
 
     fun update(preferences: VoicePreferences) {
         _state.value = preferences
-        prefs
-            .edit()
-            .putInt(KEY_SPEAKER, preferences.speakerId)
-            .putFloat(KEY_SPEED, preferences.speed)
-            .putString(KEY_MODE, preferences.mode.name)
-            .putBoolean(KEY_WAKE_WORD, preferences.wakeWord)
-            .apply()
+        prefs.putInt(KEY_SPEAKER, preferences.speakerId)
+        prefs.putFloat(KEY_SPEED, preferences.speed)
+        prefs.putString(KEY_MODE, preferences.mode.name)
+        prefs.putBoolean(KEY_WAKE_WORD, preferences.wakeWord)
+    }
+
+    /** Re-read the backing file, after the settings data reset cleared it underneath. */
+    fun reload() {
+        _state.value = load()
     }
 
     private fun load(): VoicePreferences {
         val default = VoicePreferences()
-        val mode =
-            runCatching { VoiceInputMode.valueOf(prefs.getString(KEY_MODE, default.mode.name)!!) }
-                .getOrDefault(default.mode)
+        val storedMode = prefs.string(KEY_MODE)
         return VoicePreferences(
-            speakerId = prefs.getInt(KEY_SPEAKER, default.speakerId),
-            speed = prefs.getFloat(KEY_SPEED, default.speed),
-            mode = mode,
-            wakeWord = prefs.getBoolean(KEY_WAKE_WORD, default.wakeWord),
+            speakerId = prefs.int(KEY_SPEAKER, default.speakerId),
+            speed = prefs.float(KEY_SPEED, default.speed),
+            mode = VoiceInputMode.entries.firstOrNull { it.name == storedMode } ?: default.mode,
+            wakeWord = prefs.boolean(KEY_WAKE_WORD, default.wakeWord),
         )
     }
 
-    private companion object {
-        const val FILE = "voice_prefs"
-        const val KEY_SPEAKER = "speaker_id"
-        const val KEY_SPEED = "speed"
-        const val KEY_MODE = "mode"
-        const val KEY_WAKE_WORD = "wake_word"
+    companion object {
+        /** The preference file these settings live in, cleared by the settings data reset. */
+        const val FILE: String = "voice_prefs"
+
+        private const val KEY_SPEAKER = "speaker_id"
+        private const val KEY_SPEED = "speed"
+        private const val KEY_MODE = "mode"
+        private const val KEY_WAKE_WORD = "wake_word"
+
+        /** The store over this app's real voice preference file. */
+        fun forContext(context: Context): VoicePreferencesStore {
+            val prefs = PreferenceBackend.forFile(context, FILE)
+            return VoicePreferencesStore(prefs)
+        }
     }
 }

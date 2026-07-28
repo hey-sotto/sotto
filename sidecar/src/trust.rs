@@ -50,7 +50,21 @@ pub struct Peer {
     pub revoked: bool,
     /// Unix seconds when revoked, if any.
     pub revoked_at: Option<i64>,
+    /// Unix seconds this peer was last admitted on a connection, if ever.
+    ///
+    /// Absent on a peer that has only ever been paired, and absent in trust files
+    /// written before the field existed, so it defaults rather than failing the
+    /// parse (transport spec 5.5).
+    #[serde(default)]
+    pub last_seen: Option<i64>,
 }
+
+/// How stale `last_seen` may get before a connection rewrites the trust file.
+///
+/// Every admitted connection would otherwise fsync the file, and a client that
+/// reconnects in a tight loop would turn a display detail into disk churn. A device
+/// list that is up to a minute behind reads the same to a human.
+const TOUCH_COALESCE_S: i64 = 60;
 
 /// A loaded trust store bound to its file path.
 #[derive(Debug)]
@@ -109,9 +123,76 @@ impl TrustStore {
                 added_via: added_via.to_string(),
                 revoked: false,
                 revoked_at: None,
+                last_seen: None,
             });
         }
         self.doc.peers.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+        self.save()
+    }
+
+    /// Relabel a trusted peer, then persist. Returns whether one was relabelled.
+    ///
+    /// Only a live (non-revoked) peer can be relabelled: a revoked entry is kept for
+    /// the audit trail, and editing its label would rewrite that record rather than
+    /// name a device the user still has (transport spec 5.5).
+    pub fn rename(&mut self, node_id: &str, label: &str) -> Result<bool> {
+        let Some(peer) = self
+            .doc
+            .peers
+            .iter_mut()
+            .find(|p| p.node_id == node_id && !p.revoked)
+        else {
+            return Ok(false);
+        };
+        if peer.label == label {
+            return Ok(true);
+        }
+        peer.label = label.to_string();
+        self.save()?;
+        Ok(true)
+    }
+
+    /// Record in memory that a trusted peer was just admitted on a connection.
+    ///
+    /// Deliberately does no I/O. This runs on the accept path, inside the same lock
+    /// that gates admission, and `save` is two fsyncs: doing them here would park a
+    /// worker mid-handshake and block every concurrent accept and control RPC behind
+    /// the trust lock, on the latency-critical voice path. The caller persists the
+    /// change off that path with [`TrustStore::flush`] (transport spec 5.5).
+    ///
+    /// Returns whether anything changed and is therefore worth persisting: false for
+    /// an unknown or revoked peer, and false for a peer already stamped inside
+    /// [`TOUCH_COALESCE_S`].
+    pub fn mark_seen(&mut self, node_id: &str) -> bool {
+        let now = unix_now();
+        let Some(peer) = self
+            .doc
+            .peers
+            .iter_mut()
+            .find(|p| p.node_id == node_id && !p.revoked)
+        else {
+            return false;
+        };
+        // The lower bound matters as much as the upper one: a stamp ahead of the
+        // clock (an NTP step, a restored backup, an RTC that lost power) would
+        // otherwise make every later admission look coalesced and freeze `last_seen`
+        // at the future value until the clock caught up.
+        if peer
+            .last_seen
+            .is_some_and(|at| at <= now && now - at < TOUCH_COALESCE_S)
+        {
+            return false;
+        }
+        peer.last_seen = Some(now);
+        true
+    }
+
+    /// Persist the document as it currently stands.
+    ///
+    /// The partner to [`TrustStore::mark_seen`]: the in-memory store is what
+    /// `trust.list` reads, so the write only has to make the stamp survive a restart
+    /// and can happen off the accept path.
+    pub fn flush(&self) -> Result<()> {
         self.save()
     }
 
@@ -223,6 +304,119 @@ mod tests {
         assert!(!store.is_allowed("a91c7f"));
         assert!(store.is_revoked("a91c7f"));
         assert!(store.list().is_empty());
+    }
+
+    #[test]
+    fn renaming_sets_the_label_and_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trust.json");
+        let mut store = TrustStore::load(&path).unwrap();
+        store
+            .add("a91c7f", "Pixel 8", "dialer", "pair-sas-v1")
+            .unwrap();
+        assert!(store.rename("a91c7f", "Work phone").unwrap());
+
+        let reloaded = TrustStore::load(&path).unwrap();
+        assert_eq!(reloaded.list()[0].label, "Work phone");
+    }
+
+    #[test]
+    fn renaming_an_unknown_or_revoked_peer_reports_false() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TrustStore::load(&dir.path().join("trust.json")).unwrap();
+        assert!(!store.rename("deadbeef", "Nope").unwrap());
+
+        store
+            .add("a91c7f", "Pixel 8", "dialer", "pair-sas-v1")
+            .unwrap();
+        store.revoke("a91c7f").unwrap();
+        assert!(!store.rename("a91c7f", "Old phone").unwrap());
+    }
+
+    #[test]
+    fn a_fresh_peer_has_no_last_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TrustStore::load(&dir.path().join("trust.json")).unwrap();
+        store
+            .add("a91c7f", "Pixel 8", "dialer", "pair-sas-v1")
+            .unwrap();
+        assert_eq!(store.list()[0].last_seen, None);
+    }
+
+    #[test]
+    fn marking_seen_records_last_seen_and_flushing_persists_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trust.json");
+        let mut store = TrustStore::load(&path).unwrap();
+        store
+            .add("a91c7f", "Pixel 8", "dialer", "pair-sas-v1")
+            .unwrap();
+        assert!(store.mark_seen("a91c7f"));
+        // In memory immediately, which is what `trust.list` reads.
+        assert!(store.list()[0].last_seen.is_some());
+
+        store.flush().unwrap();
+        let reloaded = TrustStore::load(&path).unwrap();
+        assert!(reloaded.list()[0].last_seen.is_some());
+    }
+
+    #[test]
+    fn a_second_mark_inside_the_window_needs_no_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TrustStore::load(&dir.path().join("trust.json")).unwrap();
+        store
+            .add("a91c7f", "Pixel 8", "dialer", "pair-sas-v1")
+            .unwrap();
+        assert!(store.mark_seen("a91c7f"));
+        assert!(!store.mark_seen("a91c7f"));
+    }
+
+    #[test]
+    fn a_last_seen_ahead_of_the_clock_is_replaced_not_coalesced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trust.json");
+        let ahead = unix_now() + 86_400;
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"version":1,"peers":[{{"node_id":"a91c7f","label":"Pixel 8","role":"dialer",
+                "added_at":1782931200,"added_via":"pair-sas-v1","revoked":false,"revoked_at":null,
+                "last_seen":{ahead}}}]}}"#
+            ),
+        )
+        .unwrap();
+        let mut store = TrustStore::load(&path).unwrap();
+
+        // A stamp a day ahead must not suppress every admission for a day.
+        assert!(store.mark_seen("a91c7f"));
+        assert!(store.list()[0].last_seen.is_some_and(|at| at < ahead));
+    }
+
+    #[test]
+    fn marking_an_unknown_or_revoked_peer_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = TrustStore::load(&dir.path().join("trust.json")).unwrap();
+        assert!(!store.mark_seen("deadbeef"));
+
+        store
+            .add("a91c7f", "Pixel 8", "dialer", "pair-sas-v1")
+            .unwrap();
+        store.revoke("a91c7f").unwrap();
+        assert!(!store.mark_seen("a91c7f"));
+    }
+
+    #[test]
+    fn a_trust_file_without_last_seen_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trust.json");
+        std::fs::write(
+            &path,
+            r#"{"version":1,"peers":[{"node_id":"a91c7f","label":"Pixel 8","role":"dialer",
+                "added_at":1782931200,"added_via":"pair-sas-v1","revoked":false,"revoked_at":null}]}"#,
+        )
+        .unwrap();
+        let store = TrustStore::load(&path).unwrap();
+        assert_eq!(store.list()[0].last_seen, None);
     }
 
     #[test]

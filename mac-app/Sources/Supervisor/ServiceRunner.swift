@@ -13,6 +13,9 @@ public protocol RunningService: AnyObject, Sendable {
     /// Whether the underlying process is still alive.
     var isRunning: Bool { get }
 
+    /// The child's pid, which is what the process sampler reads telemetry by.
+    var processIdentifier: Int32 { get }
+
     /// Requests termination of the process.
     func terminate()
 }
@@ -37,13 +40,23 @@ public protocol ServiceRunner: Sendable {
 /// is sound here.
 final class ProcessRunningService: RunningService, @unchecked Sendable {
     private let process: Process
+    /// The log tap, held here because the pipes' read handlers reference it weakly. The
+    /// handle is what outlives `launch`, so it is what has to own the tap; without this
+    /// the tap would deallocate the moment `launch` returned and nothing would ever be
+    /// captured.
+    private let tap: ProcessLogTap?
 
-    init(process: Process) {
+    init(process: Process, tap: ProcessLogTap? = nil) {
         self.process = process
+        self.tap = tap
     }
 
     var isRunning: Bool {
         process.isRunning
+    }
+
+    var processIdentifier: Int32 {
+        process.processIdentifier
     }
 
     func terminate() {
@@ -75,14 +88,22 @@ public enum ServiceRunnerError: Error, Equatable {
 /// environment and gets its SOTTO-specific values.
 public struct ProcessServiceRunner: ServiceRunner {
     private let trustedDirectories: [URL]
+    private let logSink: ServiceLogSink?
 
     /// Creates a process runner.
     ///
-    /// - Parameter trustedDirectories: The directories, in priority order, searched
-    ///   to resolve a bare executable name to an absolute path. Defaults to the app
-    ///   bundle followed by the standard system and package-manager locations.
-    public init(trustedDirectories: [URL] = ProcessServiceRunner.defaultTrustedDirectories) {
+    /// - Parameters:
+    ///   - trustedDirectories: The directories, in priority order, searched to resolve a
+    ///     bare executable name to an absolute path. Defaults to the app bundle followed
+    ///     by the standard system and package-manager locations.
+    ///   - logSink: Where to send the child's stdout and stderr, or nil to leave both
+    ///     inherited (the child writes to the supervisor's own console). Defaults to nil.
+    public init(
+        trustedDirectories: [URL] = ProcessServiceRunner.defaultTrustedDirectories,
+        logSink: ServiceLogSink? = nil
+    ) {
         self.trustedDirectories = trustedDirectories
+        self.logSink = logSink
     }
 
     public func launch(_ spec: ServiceSpec) throws -> RunningService {
@@ -102,8 +123,18 @@ public struct ProcessServiceRunner: ServiceRunner {
         }
         process.environment = environment
 
-        try process.run()
-        return ProcessRunningService(process: process)
+        let tap = logSink.map { ProcessLogTap(service: spec.service, sink: $0) }
+        tap?.attach(to: process)
+
+        do {
+            try process.run()
+        } catch {
+            // The pipes exist but nothing will ever write to them; drop the handlers so
+            // they cannot keep the tap (and its file descriptors) alive forever.
+            tap?.detach()
+            throw error
+        }
+        return ProcessRunningService(process: process, tap: tap)
     }
 
     /// Resolves an executable to an absolute URL without consulting `PATH`.
@@ -120,22 +151,15 @@ public struct ProcessServiceRunner: ServiceRunner {
     static func resolveExecutable(
         _ executable: String, trustedDirectories: [URL]
     ) throws -> URL {
+        // An absolute path is taken verbatim, including one that does not exist: the
+        // launch itself is what reports that, with the real error from the OS.
         if executable.hasPrefix("/") {
             return URL(fileURLWithPath: executable)
         }
-        let fileManager = FileManager.default
-        for directory in trustedDirectories {
-            let candidate = directory.appendingPathComponent(executable)
-            var isDirectory: ObjCBool = false
-            guard fileManager.fileExists(atPath: candidate.path, isDirectory: &isDirectory),
-                  !isDirectory.boolValue,
-                  fileManager.isExecutableFile(atPath: candidate.path)
-            else {
-                continue
-            }
-            return candidate
+        guard let resolved = ExecutableLocator(trustedDirectories: trustedDirectories).locate(executable) else {
+            throw ServiceRunnerError.executableNotFound(executable)
         }
-        throw ServiceRunnerError.executableNotFound(executable)
+        return resolved
     }
 
     /// The default trusted resolution directories, app bundle first.

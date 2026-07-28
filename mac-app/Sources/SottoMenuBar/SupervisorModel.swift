@@ -18,6 +18,9 @@ final class SupervisorModel: ObservableObject {
     /// The latest known state per service.
     @Published private(set) var states: [ManagedService: ServiceState]
 
+    /// The latest known process telemetry per service.
+    @Published private(set) var telemetry: [ManagedService: ServiceTelemetry]
+
     private let supervisor: Supervisor
     private let monitorInterval: Duration
     private var monitor: Task<Void, Never>?
@@ -39,6 +42,7 @@ final class SupervisorModel: ObservableObject {
         self.monitorInterval = monitorInterval
         services = ServiceSpec.defaults.map(\.service)
         states = [:]
+        telemetry = [:]
         if autostartMonitor {
             startMonitoring()
         }
@@ -53,6 +57,13 @@ final class SupervisorModel: ObservableObject {
     /// - Parameter service: The service to query.
     func state(of service: ManagedService) -> ServiceState {
         states[service] ?? .stopped
+    }
+
+    /// The current telemetry of a service from the last snapshot.
+    ///
+    /// - Parameter service: The service to query.
+    func telemetry(of service: ManagedService) -> ServiceTelemetry {
+        telemetry[service] ?? ServiceTelemetry()
     }
 
     /// The aggregate fleet health from the last snapshot, for the menu-bar icon.
@@ -84,15 +95,19 @@ final class SupervisorModel: ObservableObject {
         await refresh()
     }
 
-    /// Pulls a fresh state snapshot (and the managed service list) from the supervisor.
+    /// Pulls a fresh state and telemetry snapshot (and the managed service list) from the
+    /// supervisor.
     func refresh() async {
         let managed = await supervisor.services
         var snapshot: [ManagedService: ServiceState] = [:]
+        var readings: [ManagedService: ServiceTelemetry] = [:]
         for service in managed {
             snapshot[service] = await supervisor.state(of: service)
+            readings[service] = await supervisor.telemetry(of: service)
         }
         services = managed
         states = snapshot
+        telemetry = readings
     }
 
     /// Starts every service, then refreshes the snapshot.

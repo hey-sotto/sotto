@@ -36,6 +36,17 @@ _ASYNC_TO_SYNC_DRIVER = {
 }
 
 
+class StoreUnavailableError(RuntimeError):
+    """Raised when a store expected to already exist is missing at startup.
+
+    The orchestrator fails closed rather than creating a fresh empty store on the
+    boot disk. Silently recreating the store would be data loss and a security
+    regression when an operator has placed it on a separate volume (for example a
+    dedicated encrypted APFS volume) that is not mounted. See
+    config-and-secrets.md section 8.1 and epic #309.
+    """
+
+
 def make_engine(db_url: str, **kwargs: object) -> Engine:
     """Create a SQLAlchemy engine for a database URL.
 
@@ -130,7 +141,68 @@ def resolve_database_url() -> str:
     return f"sqlite+pysqlite:///{_default_db_path()}"
 
 
-def run_migrations(db_url: str) -> None:
+def _sqlite_file_path(db_url: str) -> Path | None:
+    """Return the on-disk path of a file-backed SQLite URL, or None otherwise.
+
+    A non-SQLite URL (Postgres) and an in-memory SQLite URL have no local file to
+    guard, so both yield None. Only ``sqlite...:///<path>`` with a real path yields
+    a :class:`~pathlib.Path`.
+
+    Arguments:
+        db_url: A SQLAlchemy URL, possibly naming a sync or async SQLite driver.
+
+    Returns:
+        The SQLite file path, or None when the URL is not a file-backed SQLite URL.
+    """
+    if not db_url.startswith("sqlite") or ":memory:" in db_url:
+        return None
+    _scheme, sep, rest = db_url.partition(":///")
+    if not sep or not rest:
+        return None
+    return Path(rest)
+
+
+def preflight_store(db_url: str, *, require_existing: bool) -> None:
+    """Fail closed when a store expected to already exist is missing.
+
+    When ``require_existing`` is set and the URL is a file-backed SQLite store, the
+    store file itself must already exist (config-and-secrets.md section 8.1). An
+    absent store file means the configured location, typically a dedicated
+    encrypted volume, is not mounted, so the orchestrator refuses to start rather
+    than let :func:`run_migrations` create a fresh empty store on the boot disk.
+
+    The check is on the store file, not just its parent directory, so it fails
+    closed on both deployments: macOS drops the mount point on eject (the parent is
+    gone), while a Linux mount point is a persistent directory that still exists,
+    empty, when nothing is mounted on it. Checking for the file catches the empty
+    Linux mount point too. The consequence is that a first run does not happen with
+    the flag armed: initialize the store once with ``SOTTO_STORE_REQUIRE_EXISTING``
+    off (the zero-config default), then arm it. With the flag off this is a no-op
+    and the store is created as before.
+
+    Arguments:
+        db_url: The resolved (sync) SQLAlchemy URL for the store.
+        require_existing: Whether an absent store file is a fatal error.
+
+    Raises:
+        StoreUnavailableError: If ``require_existing`` is set and the SQLite store
+            file is absent.
+    """
+    if not require_existing:
+        return
+    path = _sqlite_file_path(db_url)
+    if path is None:
+        return
+    if not path.exists():
+        raise StoreUnavailableError(
+            f"store file {path} is not present, but SOTTO_STORE_REQUIRE_EXISTING is "
+            "set: refusing to create a fresh empty store on the boot disk. Mount the "
+            "configured store volume, or unset SOTTO_STORE_REQUIRE_EXISTING to create "
+            "the store on first run. See config-and-secrets.md section 8.1."
+        )
+
+
+def run_migrations(db_url: str, *, require_existing: bool | None = None) -> None:
     """Bring a database to the current schema with ``alembic upgrade head``.
 
     The migration ``env.py`` reads the target URL from ``DATABASE_URL``, so that
@@ -138,11 +210,29 @@ def run_migrations(db_url: str) -> None:
     the parent directory is created first, since SQLite will not create missing
     directories on connect.
 
+    A store-availability preflight (:func:`preflight_store`) runs before that
+    directory is created, so every store construction path (chat, memory, audit,
+    sync) fails closed uniformly when an expected store is missing, rather than the
+    guard living on one caller. ``require_existing`` defaults to resolving
+    ``SOTTO_STORE_REQUIRE_EXISTING`` from the environment when None.
+
     Arguments:
         db_url: A synchronous SQLAlchemy URL to migrate.
+        require_existing: Whether an absent store is a fatal error. None resolves it
+            from ``SOTTO_STORE_REQUIRE_EXISTING`` (off by default).
+
+    Raises:
+        StoreUnavailableError: If fail-closed startup is armed and the SQLite store
+            file is absent (see :func:`preflight_store`).
     """
     from alembic import command
     from alembic.config import Config
+
+    if require_existing is None:
+        from orchestrator.config import load_store_require_existing
+
+        require_existing = load_store_require_existing()
+    preflight_store(db_url, require_existing=require_existing)
 
     if db_url.startswith("sqlite") and ":memory:" not in db_url:
         path = db_url.split(":///", 1)[-1]

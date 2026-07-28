@@ -14,7 +14,7 @@ import time
 import uuid
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class ChatMessage(BaseModel):
@@ -181,6 +181,54 @@ class ProjectCreate(BaseModel):
         return _trim(value)
 
 
+class ProjectUpdate(BaseModel):
+    """Request body for PATCH /v1/projects/{project_id} (data-and-rest.md 4.11).
+
+    A partial update: only the keys present in the body change. Presence is read
+    from ``model_fields_set`` rather than from a None default, so an explicit
+    ``"instructions": null`` clears the instructions while omitting the key leaves
+    them alone. ``id`` and ``created_at`` are immutable.
+
+    ``name`` is the one field that is never nullable: a project always has a name,
+    so an explicit null is a 422 rather than a clear.
+
+    Arguments:
+        name: New project name, 1..200 chars after trim.
+        instructions: New instructions, or null to clear them.
+        tool_overrides: The replacement override map (a replacement, not a merge),
+            or null to clear every override.
+        memory_overrides: The replacement memory controls (memory.md section 5), or
+            null to inherit every deployment knob again.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    instructions: str | None = None
+    tool_overrides: dict[str, bool] | None = None
+    memory_overrides: dict[str, object] | None = None
+
+    @field_validator("name", "instructions", mode="before")
+    @classmethod
+    def _strip(cls, value: str | None) -> str | None:
+        """Trim surrounding whitespace before length validation."""
+        return _trim(value)
+
+    @model_validator(mode="after")
+    def _reject_null_name(self) -> ProjectUpdate:
+        """Reject an explicit null name, which the optional type would let through.
+
+        Returns:
+            This model, unchanged, when the body is valid.
+
+        Raises:
+            ValueError: When ``name`` was sent explicitly as null.
+        """
+        if "name" in self.model_fields_set and self.name is None:
+            raise ValueError("name may not be null")
+        return self
+
+
 class ChatCreate(BaseModel):
     """Request body for POST /v1/chats (data-and-rest.md section 4.4).
 
@@ -274,6 +322,43 @@ class ToolPolicyOut(BaseModel):
     enabled: bool
     confirm: str | None
     updated_at: float
+
+
+class ToolCatalogEntry(BaseModel):
+    """One registry tool as the catalog read exposes it (tools.md section 4.5).
+
+    The descriptor's ``parameters`` JSON Schema is deliberately absent: it exists so
+    the model can call the tool, and a settings surface listing tools to toggle has
+    no use for it.
+
+    Arguments:
+        name: The stable snake_case machine id, the key an override map uses.
+        display_name: The human label for a toggle row.
+        description: The one-line blurb, shown under the label.
+        risk: The risk tier, one of ``low``, ``medium``, ``high`` (section 5).
+        executor: ``phone`` for a device round trip, ``mac`` for an in-process tool.
+        backed_by: The OS permission, Shizuku capability, or ``server``.
+        capability: The capability key the phone reports as granted, or null for a
+            Mac-side tool.
+    """
+
+    name: str
+    display_name: str
+    description: str
+    risk: str
+    executor: str
+    backed_by: str
+    capability: str | None
+
+
+class ToolCatalog(BaseModel):
+    """Response body for GET /v1/tools (tools.md section 4.5).
+
+    Arguments:
+        tools: Every registered tool, in registry order.
+    """
+
+    tools: list[ToolCatalogEntry]
 
 
 class AuditStatusOut(BaseModel):

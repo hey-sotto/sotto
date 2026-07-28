@@ -39,6 +39,7 @@ local run.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import functools
 import logging
@@ -49,7 +50,9 @@ from collections.abc import AsyncIterator
 from fastapi import Depends, FastAPI, Header, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
 
+from orchestrator import crypto, panic
 from orchestrator.__about__ import __version__
 from orchestrator.agent import run_agent_turn, run_agent_turn_buffered
 from orchestrator.audio import router as audio_router
@@ -100,6 +103,7 @@ from orchestrator.sql_memory import build_memory_store
 from orchestrator.sql_store import build_store
 from orchestrator.sse import sse_chat_stream
 from orchestrator.store import Message, Project
+from orchestrator.sync_store import SyncStore, build_sync_store
 from orchestrator.tool_dispatch import ServerToolFn, SidecarToolDispatcher
 from orchestrator.tools import resolve_tools
 from orchestrator.tools_channel import SidecarControlChannel
@@ -145,6 +149,11 @@ async def _retention_sweep_loop(interval_seconds: float) -> None:
     """
     while True:
         await asyncio.sleep(interval_seconds)
+        # Skip the sweep while locked: the store engine is closed and its volume may
+        # be unmounted, so touching it would only error, and on a persistent Linux
+        # mount point a reconnect could recreate a fresh empty DB (issue #312).
+        if panic.is_locked():
+            continue
         try:
             await run_in_threadpool(memory_store.sweep_retention, time.time(), _RETENTION_CONFIG)
         except asyncio.CancelledError:
@@ -212,6 +221,10 @@ async def _audit_sweep_loop(interval_seconds: float, window_seconds: float) -> N
     """
     while True:
         await asyncio.sleep(interval_seconds)
+        # Skip while locked, for the same reason as the memory sweep: the engine is
+        # closed and its volume may be gone (issue #312).
+        if panic.is_locked():
+            continue
         log = _audit_log
         if log is None:
             continue
@@ -277,11 +290,28 @@ app = FastAPI(
 install_error_handlers(app)
 
 
+# The lock/unlock control plane is owned by the local mac-app supervisor (or an OS
+# panic script), which reaches the orchestrator on loopback with no iroh peer
+# identity, so it is exempt from the peer-header backstop. This is a deliberate
+# local-trust boundary: the Mac binds loopback only and exposes no public surface
+# (run(): never 0.0.0.0), so only a process already on the box can reach these. A
+# local caller triggering a lock is an accepted availability tradeoff (a defensive
+# stop, and any local process could disrupt the service by other means anyway);
+# under encryption an unlock still requires the session key in the body, so it is
+# key-gated, not merely peer-exempt (issue #312).
+_LOCK_CONTROL_PATHS = frozenset({"/v1/lock", "/v1/unlock"})
+
 # Liveness and readiness probes are local infrastructure checks (the container
 # healthcheck and the compose bring-up hit them without a peer header), not peer
 # traffic, so they are exempt from the backstop below. This preserves the module
-# contract that /health never returns 401/403.
-_PEER_EXEMPT_PATHS = frozenset({"/health", "/health/ready"})
+# contract that /health never returns 401/403. The lock control plane is exempt for
+# the reason above.
+_PEER_EXEMPT_PATHS = frozenset({"/health", "/health/ready"}) | _LOCK_CONTROL_PATHS
+
+# Paths that stay reachable while the orchestrator is locked: the health probes
+# (which report the locked state) and the lock control plane itself (so a panic can
+# be lifted). Every other path is refused with a 503 while locked (issue #312).
+_LOCK_EXEMPT_PATHS = frozenset({"/health", "/health/ready"}) | _LOCK_CONTROL_PATHS
 
 
 @app.middleware("http")
@@ -327,6 +357,50 @@ async def enforce_peer_header(request: Request, call_next):  # type: ignore[no-u
     return await call_next(request)
 
 
+@app.middleware("http")
+async def refuse_when_locked(request: Request, call_next):  # type: ignore[no-untyped-def]
+    """Refuse every non-control request with a 503 while the orchestrator is locked.
+
+    A panic (:func:`orchestrator.panic.lock`) drops the session key and closes the
+    store engines, so no turn can be served until it is unlocked. Rather than let a
+    request reach a disposed engine or a locked crypto module and surface an opaque
+    500, this fails closed at the edge with the OpenAI error envelope (api.md section
+    9, ``service_unavailable`` / ``orchestrator_locked``).
+
+    The health probes stay reachable so readiness can report the locked state, and
+    the lock control plane stays reachable so the panic can be lifted; every other
+    path is refused (issue #312).
+
+    Arguments:
+        request: The inbound request.
+        call_next: The downstream ASGI handler.
+
+    Returns:
+        The downstream response, or a 503 envelope when locked and not exempt.
+    """
+    if panic.is_locked() and request.url.path not in _LOCK_EXEMPT_PATHS:
+        return _locked_response()
+    return await call_next(request)
+
+
+def _locked_response() -> JSONResponse:
+    """Return the 503 error envelope for a request refused while locked (issue #312).
+
+    Returns:
+        A 503 JSON response carrying the OpenAI ``service_unavailable`` /
+        ``orchestrator_locked`` envelope.
+    """
+    return JSONResponse(
+        status_code=503,
+        content=error_body(
+            "the orchestrator is locked; unlock it with the session key to serve turns",
+            type_="service_unavailable",
+            param=None,
+            code="orchestrator_locked",
+        ),
+    )
+
+
 # The projects/chats/messages management surface (data-and-rest.md section 4),
 # separate from the OpenAI-compatible completion surface below. It resolves the
 # process store lazily so it tracks the same `store` swapped in by tests.
@@ -359,6 +433,13 @@ app.include_router(voice_router)
 # over the tier routing, list installed/loaded models, and download new ones. It
 # resolves the process model client and prefs lazily, so a test swap is honored.
 app.include_router(models_router)
+
+# Client-side store encryption (issue #311). Read the on/off switch and, on the
+# local bring-up path, an optional base64 key from the environment before the store
+# is opened, so the encrypted column types encrypt from the first write. The
+# canonical key source is the paired phone over the transport, which calls
+# crypto.unlock; encryption on with no key yet is a valid, fail-closed locked state.
+crypto.configure_from_env()
 
 # The process-wide store, selected from DATABASE_URL: a migrated SQLite file by
 # default (native posture), Postgres in the container variant, or the in-memory
@@ -398,6 +479,10 @@ def _build_memory_stack() -> tuple[MemoryStore, MemoryRetriever | None]:
         The process memory store, and the retriever or None when recall is off.
     """
     config = load_memory_retrieval_config()
+    # Fail loud rather than silently weaken the posture: recall reads the
+    # plaintext-derived memory_vec index, so it must stay off under store encryption
+    # until the vector index is encrypted too (issue #311).
+    crypto.assert_recall_safe(config.enabled)
     if not config.enabled:
         return build_memory_store(), None
     embedder = OllamaEmbedder.from_config(load_embedding_config())
@@ -505,6 +590,33 @@ def _build_audit_log() -> AuditLog | None:
 # every phone caps.report snapshot is too (section 7.2).
 _audit_log: AuditLog | None = _build_audit_log()
 _tool_dispatcher = _build_tool_dispatcher(_audit_log)
+
+# The process-wide sync change log (sync.md section 12), selected from DATABASE_URL
+# like the stores above. It is the fourth durable engine a panic must close, and it
+# owns the ``epoch`` a lock/restore regenerates so the phone forces a full resync
+# (sync.md section 8). Built here so the panic controller can reach it even before
+# the sync REST surface (issue #280) is wired.
+sync_store: SyncStore = build_sync_store()
+
+
+def _register_panic_teardown() -> None:
+    """Register the store teardown and sync-epoch bump the panic lock runs (issue #312).
+
+    A panic (:func:`orchestrator.panic.lock`) drops the in-RAM key, regenerates the
+    sync epoch, and closes every durable engine so the encrypted volume can be
+    unmounted. This wires the four process stores (chat, memory, audit, sync) and
+    the sync epoch into that controller once at import. The audit log is optional
+    (off by default), so its closer is registered only when it exists.
+    """
+    panic.register_epoch_bumper(sync_store.bump_epoch)
+    panic.register_closer(store.close)
+    panic.register_closer(memory_store.close)
+    panic.register_closer(sync_store.close)
+    if _audit_log is not None:
+        panic.register_closer(_audit_log.close)
+
+
+_register_panic_teardown()
 
 
 def _recording_argument_content() -> bool:
@@ -809,9 +921,16 @@ async def health_ready(
         client: The model client, injected via dependency for testability.
 
     Returns:
-        A 200 JSON ``{"status": "ready"}`` when the backend is reachable, or a 503
-        JSON error envelope when it is not.
+        A 200 JSON ``{"status": "ready"}`` when the backend is reachable, a 503
+        ``orchestrator_locked`` envelope when the orchestrator is locked, or a 503
+        ``model_backend_unavailable`` envelope when the backend is unreachable.
     """
+    # A locked orchestrator cannot serve a turn no matter how healthy the backend
+    # is, so readiness reports the lock before touching the model (issue #312). The
+    # store engines are closed while locked; probing further would only surface an
+    # opaque error.
+    if panic.is_locked():
+        return _locked_response()
     if await client.health():
         return JSONResponse(status_code=200, content={"status": "ready"})
     return JSONResponse(
@@ -825,6 +944,105 @@ async def health_ready(
             }
         },
     )
+
+
+class UnlockRequest(BaseModel):
+    """The body of an unlock request: the session key to hold again (issue #312).
+
+    Arguments:
+        key: The base64 (standard alphabet) encoding of the 32-byte session key,
+            supplied by the paired phone. Omitted when field-level encryption is off,
+            in which case unlocking only clears the panic flag.
+    """
+
+    key: str | None = Field(default=None)
+
+
+@app.post("/v1/lock")
+async def lock_orchestrator() -> JSONResponse:
+    """Panic-lock the orchestrator (issue #312).
+
+    Drops the in-RAM session key, regenerates the sync ``epoch`` so the phone forces
+    a full resync (sync.md section 8), and closes the durable store engines so the
+    encrypted volume can be unmounted. Thereafter every turn is refused with a 503
+    until :func:`unlock_orchestrator` is called. Idempotent: locking an already-locked
+    orchestrator is a harmless no-op that stays locked.
+
+    The trigger is owned by the local mac-app supervisor (or an OS panic script),
+    which reaches this loopback endpoint with no iroh peer identity, so the path is
+    exempt from the peer-header backstop.
+
+    Returns:
+        A 200 JSON ``{"status": "locked"}``.
+    """
+    await run_in_threadpool(panic.lock)
+    return JSONResponse(status_code=200, content={"status": "locked"})
+
+
+@app.post("/v1/unlock")
+async def unlock_orchestrator(request: UnlockRequest) -> JSONResponse:
+    """Lift a panic lock, holding the session key again (issue #312).
+
+    Restores the in-RAM key (when supplied), regenerates the sync ``epoch`` a second
+    time (a lock/restore is exactly the ``seq``-rewinding event section 8 guards
+    against), and clears the locked flag so turns are served again. Disposing the
+    engines on lock did not make them unusable; SQLAlchemy reconnects lazily once the
+    volume is remounted, so no store rebuild is needed.
+
+    Arguments:
+        request: The unlock body carrying the optional base64 session key.
+
+    Returns:
+        A 200 JSON ``{"status": "unlocked"}``.
+
+    Raises:
+        APIError: 400 ``key_required`` when encryption is on but no key is held and
+            none was supplied, or ``invalid_key`` when the supplied key is malformed.
+    """
+    raw_key: bytes | None = None
+    if request.key is not None:
+        try:
+            raw_key = _decode_session_key(request.key)
+        except ValueError as exc:
+            raise APIError(
+                status_code=400,
+                message=str(exc),
+                type_="invalid_request_error",
+                param="key",
+                code="invalid_key",
+            ) from exc
+    try:
+        await run_in_threadpool(functools.partial(panic.unlock, raw_key))
+    except crypto.SessionKeyUnavailableError as exc:
+        raise APIError(
+            status_code=400,
+            message=str(exc),
+            type_="invalid_request_error",
+            param="key",
+            code="key_required",
+        ) from exc
+    return JSONResponse(status_code=200, content={"status": "unlocked"})
+
+
+def _decode_session_key(key_b64: str) -> bytes:
+    """Decode a base64 session key, rejecting a malformed or wrong-length value.
+
+    Arguments:
+        key_b64: Base64 (standard alphabet) of the 32-byte session key.
+
+    Returns:
+        The 32 raw key bytes.
+
+    Raises:
+        ValueError: When the value is not valid base64 or not 32 bytes.
+    """
+    try:
+        raw = base64.b64decode(key_b64, validate=True)
+    except (ValueError, base64.binascii.Error) as exc:  # type: ignore[attr-defined]
+        raise ValueError("session key is not valid base64") from exc
+    if len(raw) != 32:
+        raise ValueError(f"session key must decode to 32 bytes, got {len(raw)}")
+    return raw
 
 
 def _persist_user_message(chat_id: str | None, history: list[ModelMessage]) -> None:

@@ -32,6 +32,22 @@ public struct Project: Sendable, Decodable, Identifiable, Equatable {
     /// Unix timestamp (seconds) when the project was created.
     public let createdAt: Double
 
+    /// Creates a project value. The server mints these; this exists so a preview or a
+    /// test double can build one without a round trip.
+    public init(
+        id: String,
+        name: String,
+        instructions: String?,
+        toolOverrides: [String: Bool],
+        createdAt: Double
+    ) {
+        self.id = id
+        self.name = name
+        self.instructions = instructions
+        self.toolOverrides = toolOverrides
+        self.createdAt = createdAt
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id
         case name
@@ -143,6 +159,221 @@ struct ProjectCreateBody: Encodable {
         case name
         case instructions
         case toolOverrides = "tool_overrides"
+    }
+}
+
+/// A partial edit of a project, for `PATCH /v1/projects/{id}` (4.11).
+///
+/// The contract keys on **presence**, not on nullness: an absent key leaves the stored
+/// value alone, a present one replaces it, and a present `null` clears it. This type
+/// carries that three-way distinction so the caller states its intent once and the
+/// encoding follows.
+///
+/// Only `instructions` needs all three states, so only it is a `FieldEdit`. A project
+/// always has a `name` (an explicit null is a 422), and clearing `toolOverrides` is
+/// just setting it to `[:]`, so for those two a plain nil means "leave it alone".
+///
+/// `memoryOverrides` is deliberately not editable here: the per-project memory knobs
+/// belong to the Memory surface, and a Projects pane that round-tripped them would be
+/// guessing at values it does not render.
+public struct ProjectEdit: Sendable, Equatable {
+    /// The new name, or nil to leave it unchanged.
+    public var name: String?
+    /// What to do with the project instructions.
+    public var instructions: FieldEdit<String>
+    /// The replacement override map (a replacement, not a merge), or nil to leave it.
+    public var toolOverrides: [String: Bool]?
+
+    /// Creates an edit. Every field defaults to leaving the stored value alone.
+    public init(
+        name: String? = nil,
+        instructions: FieldEdit<String> = .unchanged,
+        toolOverrides: [String: Bool]? = nil
+    ) {
+        self.name = name
+        self.instructions = instructions
+        self.toolOverrides = toolOverrides
+    }
+
+    /// Whether this edit would change nothing, so the round trip can be skipped.
+    public var isEmpty: Bool {
+        name == nil && instructions == .unchanged && toolOverrides == nil
+    }
+}
+
+/// What a partial update does to one nullable field.
+public enum FieldEdit<Value: Sendable & Equatable>: Sendable, Equatable {
+    /// Leave the stored value alone (the key is omitted from the body).
+    case unchanged
+    /// Replace the stored value.
+    case set(Value)
+    /// Clear the stored value (the key is sent as an explicit null).
+    case cleared
+}
+
+/// One tool as the catalog read describes it (`docs/specs/tools.md` section 4.5).
+///
+/// The descriptor's callable JSON Schema is not part of this: it exists so the model
+/// can invoke the tool, and a toggle list has no use for it. Enablement is likewise
+/// absent, because it is per scope and resolved separately (section 4.2).
+public struct ToolCatalogEntry: Sendable, Decodable, Identifiable, Equatable {
+    /// The stable snake_case machine id, and the key an override map uses.
+    public let name: String
+    /// The human label for a toggle row.
+    public let displayName: String
+    /// The one-line blurb shown under the label.
+    public let description: String
+    /// The risk tier (tools.md section 5).
+    public let risk: ToolRisk
+    /// Where the tool runs: `phone` round-trips to the device, `mac` runs in-process.
+    public let executor: String
+    /// The OS permission, Shizuku capability, or `server`.
+    public let backedBy: String
+    /// The capability key the phone reports as granted, or nil for a Mac-side tool.
+    public let capability: String?
+
+    /// The registry name is the identity, so a list renders without a synthetic id.
+    public var id: String {
+        name
+    }
+
+    /// Creates a catalog entry. The orchestrator answers these; this exists so a
+    /// preview or a test double can build one without a round trip.
+    public init(
+        name: String,
+        displayName: String,
+        description: String,
+        risk: ToolRisk,
+        executor: String,
+        backedBy: String,
+        capability: String?
+    ) {
+        self.name = name
+        self.displayName = displayName
+        self.description = description
+        self.risk = risk
+        self.executor = executor
+        self.backedBy = backedBy
+        self.capability = capability
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case displayName = "display_name"
+        case description
+        case risk
+        case executor
+        case backedBy = "backed_by"
+        case capability
+    }
+}
+
+/// A tool's risk tier (`docs/specs/tools.md` section 5).
+///
+/// `unknown` is the decoding fallback rather than a tier: an orchestrator newer than
+/// this app may name a tier this build has never heard of, and one such tool must not
+/// make the whole catalog undecodable. It renders as the most cautious thing the app
+/// can honestly say.
+public enum ToolRisk: String, Sendable, Decodable, Equatable {
+    case low
+    case medium
+    case high
+    case unknown
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = ToolRisk(rawValue: raw) ?? .unknown
+    }
+}
+
+/// The `GET /v1/tools` envelope (tools.md section 4.5).
+struct ToolCatalogResponse: Decodable {
+    let tools: [ToolCatalogEntry]
+}
+
+/// A per-scope confirmation override (tools.md section 5).
+///
+/// Absent (nil at the call site) inherits the tool's risk tier default, which is what
+/// a settings surface should send unless the operator deliberately overrode it.
+public enum ToolConfirmation: String, Sendable, Equatable {
+    /// Confirm every use, whatever the tier says.
+    case always
+    /// Never confirm, whatever the tier says.
+    case never
+}
+
+/// The stored `tool_policy` row a write-through returns (tools.md section 4.2).
+public struct ToolPolicyRecord: Sendable, Decodable, Equatable {
+    /// The tool's registry name.
+    public let toolName: String
+    /// The stored scope: `global`, `project`, or `chat`.
+    public let scope: String
+    /// The project or chat id, or nil for the global scope.
+    public let scopeID: String?
+    /// Whether this scope enables the tool.
+    public let enabled: Bool
+    /// The confirmation override, or nil when the risk tier decides.
+    public let confirm: String?
+    /// The stored last-write-wins timestamp, in Unix seconds.
+    public let updatedAt: Double
+
+    private enum CodingKeys: String, CodingKey {
+        case toolName = "tool_name"
+        case scope
+        case scopeID = "scope_id"
+        case enabled
+        case confirm
+        case updatedAt = "updated_at"
+    }
+}
+
+/// The `PUT /v1/tools/policy` body (tools.md section 4.1).
+///
+/// Global scope only, which is all the mac-app writes: a per-project override travels
+/// on the project itself (`PATCH /v1/projects/{id}`), not through this route. The
+/// optionals are omitted rather than sent as null, which is how the route reads
+/// "inherit the tier default" and "stamp the timestamp at receipt"; the body forbids
+/// unknown keys, so nothing else may be added here.
+struct ToolPolicyBody: Encodable {
+    let toolName: String
+    let enabled: Bool
+    let confirm: String?
+    let scope = "global"
+
+    private enum CodingKeys: String, CodingKey {
+        case toolName = "tool_name"
+        case enabled
+        case confirm
+        case scope
+    }
+}
+
+/// The `PATCH /v1/projects/{project_id}` body (data-and-rest.md section 4.11).
+///
+/// Hand-encoded rather than derived: the contract needs an omitted key and an explicit
+/// null to mean different things, and a synthesized `Encodable` cannot express both
+/// from one optional property.
+struct ProjectUpdateBody: Encodable {
+    let edit: ProjectEdit
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case instructions
+        case toolOverrides = "tool_overrides"
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(edit.name, forKey: .name)
+        switch edit.instructions {
+        case .unchanged:
+            break
+        case let .set(value):
+            try container.encode(value, forKey: .instructions)
+        case .cleared:
+            try container.encodeNil(forKey: .instructions)
+        }
+        try container.encodeIfPresent(edit.toolOverrides, forKey: .toolOverrides)
     }
 }
 

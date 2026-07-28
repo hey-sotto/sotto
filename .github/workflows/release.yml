@@ -1,0 +1,98 @@
+name: Release
+
+# Build the signed, notarized macOS .dmg and attach it to a GitHub Release.
+#
+# Fires on the version tag that version-bump.yml pushes when a labeled PR merges
+# to main, so a release is: merge a version:* PR -> tag is pushed -> this builds
+# the distributable disk image. workflow_dispatch allows a manual rebuild of an
+# existing tag.
+#
+# Signing stays private. This runs only on the self-hosted macOS runner that
+# holds the signing material (the sotto-release label), and reads that material
+# from the runner itself: the Developer ID Application identity from the login
+# keychain, and the App Store Connect notary key from a file on disk. The private
+# key never enters GitHub. All package.sh needs are the four SOTTO_* values, none
+# of them a secret once the .p8 stays local, so they live in a file on the runner
+# (~/.config/sotto/release.env), not in repository secrets. See mac-app/README.md.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)build, e.g. v0.15.0"
+        required: true
+
+permissions:
+  contents: write # create the release and upload the .dmg asset
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  dmg:
+    name: Signed, notarized .dmg
+    # Only the machine that carries the Developer ID identity and the notary key.
+    # It is a native macOS runner (Xcode's codesign/notarytool/stapler, Swift),
+    # not shareable with the Linux gates.
+    runs-on: [self-hosted, macOS, sotto-release]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Load the runner-local signing config
+        run: |
+          set -euo pipefail
+          env_file="$HOME/.config/sotto/release.env"
+          if [[ ! -f "$env_file" ]]; then
+            echo "::error::$env_file not found on this runner." >&2
+            echo "The release runner supplies the signing config locally, not from GitHub." >&2
+            echo "Create it with SOTTO_CODESIGN_IDENTITY, SOTTO_NOTARY_KEY, SOTTO_NOTARY_KEY_ID," >&2
+            echo "and SOTTO_NOTARY_ISSUER (see mac-app/README.md)." >&2
+            exit 1
+          fi
+          # Forward only the four expected keys into the job environment.
+          while IFS='=' read -r key value; do
+            case "$key" in
+              SOTTO_CODESIGN_IDENTITY|SOTTO_NOTARY_KEY|SOTTO_NOTARY_KEY_ID|SOTTO_NOTARY_ISSUER)
+                printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV" ;;
+            esac
+          done < "$env_file"
+          echo "Loaded signing config for identity: ${SOTTO_CODESIGN_IDENTITY:-<unset>}"
+
+      - name: Build, sign, notarize, and staple
+        run: |
+          cd mac-app
+          ./scripts/package.sh
+
+      - name: Resolve the built artifact
+        id: artifact
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          dmg="mac-app/dist/Sotto-${version}.dmg"
+          if [[ ! -f "$dmg" ]]; then
+            echo "::error::expected $dmg but it was not produced" >&2
+            exit 1
+          fi
+          # Prove the ticket is stapled before publishing.
+          xcrun stapler validate "$dmg"
+          echo "dmg=$dmg" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          # Create the release if it does not exist yet, then attach the .dmg,
+          # replacing an asset of the same name so a rebuild is idempotent.
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Sotto ${{ steps.artifact.outputs.version }}" --generate-notes
+          fi
+          gh release upload "$TAG" "${{ steps.artifact.outputs.dmg }}" --clobber

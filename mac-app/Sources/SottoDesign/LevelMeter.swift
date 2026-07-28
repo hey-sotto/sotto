@@ -13,6 +13,7 @@ import SwiftUI
 public struct LevelMeter: View {
     private let state: ServiceState
     private let barCount: Int
+    private let cpuPercent: Double?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Creates a meter for a service state.
@@ -20,13 +21,16 @@ public struct LevelMeter: View {
     /// - Parameters:
     ///   - state: The service's lifecycle state.
     ///   - barCount: How many bars to draw. Defaults to 4.
-    public init(state: ServiceState, barCount: Int = 4) {
+    ///   - cpuPercent: Recent CPU use as a percentage of one core, which sets how tall
+    ///     the bars swing. Nil (the default) keeps the state-derived motion.
+    public init(state: ServiceState, barCount: Int = 4, cpuPercent: Double? = nil) {
         self.state = state
         self.barCount = barCount
+        self.cpuPercent = cpuPercent
     }
 
     public var body: some View {
-        let appearance = MeterAppearance(for: state)
+        let appearance = MeterAppearance(for: state, cpuPercent: cpuPercent)
         let animate = appearance.isAnimated && !reduceMotion
         TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !animate)) { timeline in
             Canvas { context, size in
@@ -66,7 +70,13 @@ public struct LevelMeter: View {
             time * 3.0 + Double(index) * 1.1
         }
         let normalized = (sin(phase) + 1) / 2 // 0...1
-        return max(2, maxHeight * (0.25 + 0.75 * normalized))
+        // With a real load reading the swing is scaled by it, so an idle service ripples
+        // near the baseline and a saturated one fills the meter exactly (amplitude 1 puts
+        // the peak at maxHeight, never past it). With no reading the swing is full, which
+        // reads as "alive, amount unknown", and matches how the meter looked before there
+        // was any telemetry to read.
+        let amplitude = appearance.load.map { 0.1 + 0.9 * $0 } ?? 1
+        return max(2, maxHeight * (0.25 + 0.75 * amplitude * normalized))
     }
 }
 

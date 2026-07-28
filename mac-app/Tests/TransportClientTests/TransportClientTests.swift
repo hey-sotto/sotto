@@ -143,6 +143,29 @@ final class SidecarSessionTests: XCTestCase {
         }
     }
 
+    func testStatusReportsEndpointHealth() async throws {
+        // transport.md section 2.6: `status` returns bound, relay-connected, the number
+        // of trusted peers, and the number of active tunnels. `bound` is the field the
+        // mac-app's readiness probe reads: a sidecar whose endpoint never bound is up
+        // but cannot carry a byte.
+        let channel = FakeControlChannel(lines: [
+            #"{"id":"1","ok":true,"result":"# +
+                #"{"bound":true,"relay_connected":false,"trusted_peers":2,"active_tunnels":1}}"#,
+        ])
+        let session = SidecarSession(channel: channel)
+
+        let status = try await session.status()
+
+        XCTAssertTrue(status.bound)
+        XCTAssertFalse(status.relayConnected)
+        XCTAssertEqual(status.trustedPeers, 2)
+        XCTAssertEqual(status.activeTunnels, 1)
+
+        let sentLines = await channel.sentLines()
+        let sent = try XCTUnwrap(sentLines.first)
+        XCTAssertTrue(sent.contains(#""method":"status""#), "unexpected request: \(sent)")
+    }
+
     func testAClosedChannelThrows() async throws {
         let channel = FakeControlChannel(lines: [])
         let session = SidecarSession(channel: channel)

@@ -8,7 +8,9 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
@@ -16,22 +18,33 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.doyledit.sotto.assist.AssistInvocations
 import com.doyledit.sotto.ui.conversation.ConversationScreen
+import com.doyledit.sotto.ui.onboarding.OnboardingCompletionStore
+import com.doyledit.sotto.ui.onboarding.OnboardingScreen
 import com.doyledit.sotto.ui.pairing.PairingScreen
 import com.doyledit.sotto.ui.settings.SettingsScreen
 import com.doyledit.sotto.ui.tools.ToolsScreen
 
 /**
- * The navigation host over the app's core screens (design: chat-and-projects
- * workspace, tools and permissions, settings, pairing). The conversation is home;
- * its ☰ drawer reaches tools and settings, and settings reaches pairing.
+ * The navigation host over the app's core screens (design: chat-and-projects workspace,
+ * tools and permissions, settings, pairing, and first-run setup). A fresh install starts
+ * in onboarding; every launch after that starts on the conversation, whose ☰ drawer reaches
+ * tools and settings, and settings reaches pairing.
+ *
+ * Arguments:
+ *     startDestination: The route to open on. Defaults to onboarding until the user has been
+ *         through it once (read synchronously, so a returning user never sees the welcome
+ *         paint for a frame before the conversation replaces it).
  */
 @Composable
-fun SottoNavHost(modifier: Modifier = Modifier) {
+fun SottoNavHost(
+    modifier: Modifier = Modifier,
+    startDestination: String = rememberStartDestination(),
+) {
     val navController = rememberNavController()
     AssistRouting(navController)
     NavHost(
         navController = navController,
-        startDestination = Route.Conversation.path,
+        startDestination = startDestination,
         modifier = modifier,
         // Opaque horizontal slide (a push/pop), so the two screens never overlap-fade and
         // flash both at once the way the default cross-fade does.
@@ -40,6 +53,18 @@ fun SottoNavHost(modifier: Modifier = Modifier) {
         popEnterTransition = { slideInHorizontally(initialOffsetX = { -it / 3 }) },
         popExitTransition = { slideOutHorizontally(targetOffsetX = { it }) },
     ) {
+        composable(Route.Onboarding.path) {
+            OnboardingScreen(
+                // Onboarding is a one-time flow, so leaving it drops it off the back stack:
+                // a back press from the conversation must not walk into the welcome again.
+                onFinished = {
+                    navController.navigate(Route.Conversation.path) {
+                        popUpTo(Route.Onboarding.path) { inclusive = true }
+                    }
+                },
+                onPair = { navController.navigate(Route.Pairing.path) },
+            )
+        }
         composable(Route.Conversation.path) {
             ConversationScreen(
                 onOpenTools = { navController.navigate(Route.Tools.path) },
@@ -53,13 +78,41 @@ fun SottoNavHost(modifier: Modifier = Modifier) {
             SettingsScreen(
                 onBack = { navController.popBackStack() },
                 onPair = { navController.navigate(Route.Pairing.path) },
+                // An erase returns the app to a fresh install, including the onboarding flag, so
+                // the user lands back on the welcome with nothing behind it on the back stack.
+                onErased = {
+                    navController.navigate(Route.Onboarding.path) {
+                        popUpTo(0) { inclusive = true }
+                    }
+                },
             )
         }
         composable(Route.Pairing.path) {
             PairingScreen(
                 onBack = { navController.popBackStack() },
-                onDone = { navController.popBackStack(Route.Conversation.path, inclusive = false) },
+                // Pairing is reached from two places. From settings, finishing goes home, past
+                // the settings screen it was opened from. From the onboarding step there is no
+                // conversation on the back stack yet, so it just returns to the flow, which
+                // picks the new pairing up on resume.
+                onDone = {
+                    if (!navController.popBackStack(Route.Conversation.path, inclusive = false)) {
+                        navController.popBackStack()
+                    }
+                },
             )
+        }
+    }
+}
+
+/** The route a launch opens on: the first-run flow until the user has completed it. */
+@Composable
+private fun rememberStartDestination(): String {
+    val context = LocalContext.current
+    return remember(context) {
+        if (OnboardingCompletionStore(context).isComplete()) {
+            Route.Conversation.path
+        } else {
+            Route.Onboarding.path
         }
     }
 }

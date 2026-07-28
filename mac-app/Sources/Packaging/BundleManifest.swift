@@ -30,6 +30,12 @@ public struct BundleManifest: Sendable, Equatable {
     /// regular Dock app with a menu-bar companion, so this is a general capability of
     /// `BundleManifest`, not something SOTTO's own manifest turns on.
     public let isMenuBarAgent: Bool
+    /// The HTTPS appcast the built app checks for releases (SOTTOUpdateFeedURL), or nil.
+    /// Empty and nil both omit the key, which is what leaves a build with no updater.
+    public let updateFeedURL: String?
+    /// The base64 Ed25519 public key releases are signed with (SOTTOUpdatePublicEDKey),
+    /// or nil. Only the public half is ever stamped into a bundle.
+    public let updatePublicKey: String?
     /// The base name (without extension) of the `.icns` in `Contents/Resources` that
     /// Finder and the Dock show (CFBundleIconFile). Nil emits no icon key, leaving the
     /// generic bundle icon. `scripts/package.sh` copies `Resources/AppIcon.icns` into the
@@ -48,6 +54,8 @@ public struct BundleManifest: Sendable, Equatable {
     ///     minimumSystemVersion: The minimum macOS (LSMinimumSystemVersion).
     ///     isMenuBarAgent: Whether the app is a dock-less menu-bar agent
     ///         (LSUIElement). SOTTO's own manifest sets this to false.
+    ///     updateFeedURL: The HTTPS appcast URL, or nil for a build with no updater.
+    ///     updatePublicKey: The base64 Ed25519 public key, or nil.
     ///     iconFile: The base name of the bundle's `.icns` (CFBundleIconFile), or nil for
     ///         no icon. Defaults to nil so existing callers are unaffected.
     public init(
@@ -59,6 +67,8 @@ public struct BundleManifest: Sendable, Equatable {
         bundleVersion: String,
         minimumSystemVersion: String,
         isMenuBarAgent: Bool,
+        updateFeedURL: String? = nil,
+        updatePublicKey: String? = nil,
         iconFile: String? = nil
     ) {
         self.bundleName = bundleName
@@ -69,7 +79,15 @@ public struct BundleManifest: Sendable, Equatable {
         self.bundleVersion = bundleVersion
         self.minimumSystemVersion = minimumSystemVersion
         self.isMenuBarAgent = isMenuBarAgent
+        self.updateFeedURL = Self.nonEmpty(updateFeedURL)
+        self.updatePublicKey = Self.nonEmpty(updatePublicKey)
         self.iconFile = iconFile
+    }
+
+    /// A trimmed value, or nil when it is missing or blank.
+    private static func nonEmpty(_ value: String?) -> String? {
+        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// The name of the assembled bundle directory, for example `Sotto.app`.
@@ -106,6 +124,18 @@ public struct BundleManifest: Sendable, Equatable {
             ("LSUIElement", boolElement(isMenuBarAgent)),
             ("NSHighResolutionCapable", boolElement(true)),
         ]
+        if let updateFeedURL {
+            entries.append(("SOTTOUpdateFeedURL", stringElement(updateFeedURL)))
+        }
+        if let updatePublicKey {
+            entries.append(("SOTTOUpdatePublicEDKey", stringElement(updatePublicKey)))
+        }
+        if let iconFile {
+            // Keys stay in a fixed alphabetical order, so the icon lands between
+            // CFBundleExecutable and CFBundleIdentifier.
+            let index = entries.firstIndex { $0.key == "CFBundleIdentifier" } ?? entries.endIndex
+            entries.insert(("CFBundleIconFile", stringElement(iconFile)), at: index)
+        }
 
         var lines = [
             #"<?xml version="1.0" encoding="UTF-8"?>"#,
@@ -170,15 +200,25 @@ public extension BundleManifest {
     /// The manifest for SOTTO's menu-bar supervisor.
     ///
     /// Identity comes from `SottoIdentity`: bundle identifier
-    /// `com.doyled-it.sotto.macapp`, the `SottoMenuBar` executable, and a macOS 14
-    /// floor. SOTTO is a regular Dock app that also shows a menu-bar item, so it is not
-    /// a dock-less agent. Only the version varies per build.
+    /// `com.doyled-it.sotto.macapp`, the `SottoMenuBar` executable, the `AppIcon.icns`
+    /// app icon, and a macOS 14 floor. SOTTO is a regular Dock app that also shows a
+    /// menu-bar item, so it is not a dock-less agent. Only the version varies per build.
+    ///
+    /// The update feed and its signing key are not defaults: a build only checks for
+    /// releases when whoever packaged it passed both, so a local `make package` bundle
+    /// deliberately has no updater at all.
     ///
     /// Arguments:
     ///     version: The marketing and build version, from the top-level `VERSION` file.
+    ///     updateFeedURL: The HTTPS appcast URL, or nil for a build with no updater.
+    ///     updatePublicKey: The base64 Ed25519 public key releases are signed with.
     ///
     /// Returns: The SOTTO app-bundle manifest for `version`.
-    static func sotto(version: String) -> BundleManifest {
+    static func sotto(
+        version: String,
+        updateFeedURL: String? = nil,
+        updatePublicKey: String? = nil
+    ) -> BundleManifest {
         BundleManifest(
             bundleName: SottoIdentity.bundleName,
             displayName: SottoIdentity.displayName,
@@ -188,6 +228,8 @@ public extension BundleManifest {
             bundleVersion: version,
             minimumSystemVersion: SottoIdentity.minimumSystemVersion,
             isMenuBarAgent: false,
+            updateFeedURL: updateFeedURL,
+            updatePublicKey: updatePublicKey,
             iconFile: SottoIdentity.iconFile
         )
     }

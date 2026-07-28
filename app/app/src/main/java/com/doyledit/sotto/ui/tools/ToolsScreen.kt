@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -33,10 +34,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.doyledit.sotto.tools.ShizukuGrantState
+import com.doyledit.sotto.ui.a11y.SpokenText
+import com.doyledit.sotto.ui.a11y.announces
+import com.doyledit.sotto.ui.a11y.readsAs
+
+/**
+ * How a group title reads out loud. The middle dot is a visual separator; spoken literally it
+ * becomes the words "middle dot" in the middle of the heading.
+ */
+private fun spokenGroupTitle(title: String): String = title.replace(" · ", ", ")
 
 /**
  * One tool the model may be granted, grouped and risk-tiered per tools.md. [id] is the
@@ -151,7 +164,8 @@ private fun ShizukuCard(viewModel: ToolsViewModel) {
         "Elevated · via Shizuku",
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
+        // The middle dot is punctuation, not a word; spelled out it reads as "middle dot".
+        modifier = Modifier.padding(start = 4.dp, bottom = 6.dp).readsAs("Elevated, via Shizuku", heading = true),
     )
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -178,10 +192,13 @@ private fun ShizukuCard(viewModel: ToolsViewModel) {
                 }
             }
             result?.let {
+                // The outcome of the self-test lands well after the button was pressed and
+                // nowhere near the reader's focus, so it announces itself.
                 Text(
                     it,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.announces(it),
                 )
             }
         }
@@ -199,7 +216,7 @@ private fun ToolGroup(
         title,
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
+        modifier = Modifier.padding(start = 4.dp, bottom = 6.dp).readsAs(spokenGroupTitle(title), heading = true),
     )
     Card(modifier = Modifier.fillMaxWidth()) {
         Column {
@@ -214,18 +231,29 @@ private fun ToolRow(
     enabled: Boolean,
     onToggle: (Boolean) -> Unit,
 ) {
+    // One row, one reader stop: the coral dot, the name, the grant it costs, and the switch all
+    // describe a single decision. Toggling the row is how a screen reader flips it, so the
+    // toggle lives on the row and the switch itself is left out of the traversal.
     Row(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .toggleable(value = enabled, role = Role.Switch, onValueChange = onToggle)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                // No stateDescription: `toggleable` already exposes the on/off state, in the
+                // system's own language, which a hardcoded English pair would override.
+                .semantics(mergeDescendants = true) {
+                    contentDescription = SpokenText.tool(tool.label, tool.sensitive) + ", " + tool.detail
+                },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (tool.sensitive) {
             Icon(
                 Icons.Filled.Circle,
-                contentDescription = "sensitive",
+                // Restated in the row's own description; a bare "sensitive" stop would only
+                // repeat it, and the dot has no meaning apart from the tool it marks.
+                contentDescription = null,
                 tint = MaterialTheme.colorScheme.error,
                 modifier = Modifier.size(8.dp).clip(CircleShape),
             )
@@ -238,6 +266,6 @@ private fun ToolRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Switch(checked = enabled, onCheckedChange = onToggle)
+        Switch(checked = enabled, onCheckedChange = null)
     }
 }

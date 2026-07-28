@@ -10,15 +10,12 @@ import SottoWorkspace
 import Supervisor
 import SwiftUI
 import TransportClient
+import Updater
 
 /// The window id for the pairing window opened from the panel or the workspace.
 private let pairingWindowID = "pairing"
 /// The window id for the main workspace window.
 private let workspaceWindowID = "workspace"
-/// The user preference key for whether the workspace window opens automatically at launch.
-private let openWindowAtLaunchKey = "openWindowAtLaunch"
-/// The user preference key for whether SOTTO launches automatically at login.
-private let startAtLoginKey = "startAtLogin"
 
 /// The Sotto macOS app: a regular Dock app with a main workspace window plus a menu-bar
 /// companion.
@@ -30,24 +27,99 @@ private let startAtLoginKey = "startAtLogin"
 @main
 struct SottoMenuBarApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var model = SupervisorModel()
+    @StateObject private var model = SupervisorModel(supervisor: SottoMenuBarApp.supervisor)
+    @StateObject private var logs = ServiceLogsModel(source: SottoMenuBarApp.logStore)
     @StateObject private var pairing = PairingModel(connect: SottoMenuBarApp.makePairingDriver)
     @StateObject private var chats = ChatsModel(service: SottoMenuBarApp.makeChatsService())
+    @StateObject private var projects = ProjectsModel(service: SottoMenuBarApp.makeProjectsService())
+    @StateObject private var memories = MemoriesModel(service: SottoMenuBarApp.makeMemoriesService())
+    @StateObject private var models = ModelsModel(service: SottoMenuBarApp.makeModelsService())
+    @StateObject private var settings = SettingsModel(
+        store: SottoMenuBarApp.settingsStore,
+        applier: AppSettingsApplier(supervisor: SottoMenuBarApp.supervisor),
+        tools: SottoMenuBarApp.makeToolPolicyService()
+    )
+    @StateObject private var updates = UpdatesModel(
+        service: LiveUpdater.makeService(),
+        preferences: UserDefaultsUpdaterPreferences(),
+        currentVersion: SottoMenuBarApp.appVersion,
+        quit: { NSApplication.shared.terminate(nil) }
+    )
+    @StateObject private var onboarding = OnboardingModel(
+        probe: NativeDependencyProbe.live(
+            configuration: SottoMenuBarApp.settingsStore.load().serviceConfiguration
+        ),
+        store: UserDefaultsOnboardingStore()
+    )
+    @StateObject private var lock: LockController
+    @StateObject private var devices = DevicesModel(service: SottoMenuBarApp.makeDevicesService())
+
+    /// The one log store the whole app shares.
+    ///
+    /// The supervisor's process runner writes into it and the workspace's viewer reads
+    /// out of it, so it has to be a single instance created before either. Persisted to
+    /// `~/Library/Logs/SOTTO`, where an operator (and Console.app) already looks.
+    private static let logStore = ServiceLogStore(writer: RotatingFileLogWriter())
+
+    /// Where the operator's settings live. One instance, so the launch configuration the
+    /// supervisor starts with and the values Settings edits are the same values.
+    private static let settingsStore = UserDefaultsSettingsStore()
+
+    /// The one supervisor the app drives, launched with the saved configuration.
+    ///
+    /// Shared with the settings applier rather than reached through `SupervisorModel`:
+    /// a save has to reconfigure the actor itself, and the model is a main-actor
+    /// snapshot of it.
+    private static let supervisor = Supervisor(
+        specs: ServiceSpec.defaults(configuration: settingsStore.load().serviceConfiguration),
+        runner: ProcessServiceRunner(logSink: SottoMenuBarApp.logStore)
+    )
+
+    /// Where this Mac's orchestrator listens, from the saved settings.
+    ///
+    /// Read at launch, like the supervisor's specs: a port change reaches the services
+    /// when they next start and this app's own clients when it next launches, which is
+    /// what the Settings pane says it does.
+    private static var endpoint: OrchestratorEndpoint {
+        OrchestratorEndpoint.loopback(port: settingsStore.load().orchestratorPort)
+    }
 
     init() {
         SottoFont.registerBundledFonts()
+        // One lock controller, shared with the AppDelegate so the launch-time panic hotkey
+        // and the menu-bar panel drive the same instance (and the panel reflects a hotkey
+        // lock). Built here rather than as a property default so the delegate can capture it.
+        let controller = LockController(control: HTTPLockControl(baseURL: Self.endpoint.baseURL))
+        _lock = StateObject(wrappedValue: controller)
+        AppDelegate.lockController = controller
     }
 
     var body: some Scene {
         Window("Sotto", id: workspaceWindowID) {
-            WorkspaceContent(model: model, pairing: pairing, chats: chats)
+            WorkspaceContent(
+                model: model,
+                pairing: pairing,
+                chats: chats,
+                projects: projects,
+                memories: memories,
+                models: models,
+                logs: logs,
+                settings: settings,
+                updates: updates,
+                onboarding: onboarding,
+                devices: devices
+            )
         }
         .defaultSize(width: 1000, height: 680)
 
         MenuBarExtra {
-            PanelContent(model: model, pairing: pairing)
+            PanelContent(model: model, pairing: pairing, lock: lock)
         } label: {
+            // The update loop hangs off the menu-bar item rather than the window: the
+            // workspace can be closed for days while Sotto keeps supervising services,
+            // and the daily check has to outlive it.
             WaveformGlyph(health: model.health, barCount: 5, tint: .primary)
+                .task { await updates.runAutomaticChecks() }
         }
         .menuBarExtraStyle(.window)
 
@@ -57,7 +129,10 @@ struct SottoMenuBarApp: App {
         .windowResizability(.contentSize)
 
         Settings {
-            SettingsView()
+            // The same surface the workspace's Settings section shows, so Cmd-, and the
+            // sidebar are one screen rather than two that drift.
+            SettingsPane(model: settings, updates: updates)
+                .frame(width: 640, height: 560)
         }
     }
 
@@ -76,8 +151,68 @@ struct SottoMenuBarApp: App {
     /// touches the network at launch: the first request is what resolves the identity.
     private static func makeChatsService() -> ChatsService {
         OrchestratorChatsService(
-            client: OrchestratorClient(peer: SidecarPeerIdentity(clientVersion: appVersion))
+            client: OrchestratorClient(endpoint: endpoint, peer: SidecarPeerIdentity(clientVersion: appVersion))
         )
+    }
+
+    /// Builds the live Projects data-plane seam.
+    ///
+    /// A second client instance rather than a shared one: each is a small actor over the
+    /// same loopback endpoint and the same peer provider, and sharing would only couple
+    /// two independent surfaces through one actor's serialization.
+    private static func makeProjectsService() -> ProjectsService {
+        OrchestratorProjectsService(
+            client: OrchestratorClient(endpoint: endpoint, peer: SidecarPeerIdentity(clientVersion: appVersion))
+        )
+    }
+
+    /// Builds the live Memory data-plane seam.
+    ///
+    /// Its own client for the same reason Projects has one: each is a small actor over
+    /// the same loopback endpoint and the same peer provider, and sharing would only
+    /// couple independent surfaces through one actor's serialization.
+    private static func makeMemoriesService() -> MemoriesService {
+        OrchestratorMemoriesService(
+            client: OrchestratorClient(endpoint: endpoint, peer: SidecarPeerIdentity(clientVersion: appVersion))
+        )
+    }
+
+    /// Builds the live Models management seam.
+    ///
+    /// Its own client for the same reason Memory has one: each is a small actor over
+    /// the same loopback endpoint and the same peer provider, and sharing would only
+    /// couple independent surfaces through one actor's serialization. It matters more
+    /// here than elsewhere: a model download holds one request open for minutes.
+    private static func makeModelsService() -> ModelsService {
+        OrchestratorModelsService(
+            client: OrchestratorClient(endpoint: endpoint, peer: SidecarPeerIdentity(clientVersion: appVersion))
+        )
+    }
+
+    /// Builds the live Tools seam behind the Settings tool toggles.
+    ///
+    /// Its own client for the same reason the other surfaces have one: each is a small
+    /// actor over the same loopback endpoint and the same peer provider.
+    private static func makeToolPolicyService() -> ToolPolicyService {
+        OrchestratorToolPolicyService(
+            client: OrchestratorClient(endpoint: endpoint, peer: SidecarPeerIdentity(clientVersion: appVersion))
+        )
+    }
+
+    /// Builds the live Devices trust-store seam.
+    ///
+    /// Unlike the other four, this one is control plane rather than data plane: the
+    /// trust store lives in the sidecar, not in the orchestrator, so it rides the same
+    /// local socket pairing does rather than an HTTP client.
+    private static func makeDevicesService() -> DevicesService {
+        SidecarDevicesService(connect: SottoMenuBarApp.makeTrustDriver)
+    }
+
+    /// Opens the control socket, greets the sidecar, and returns a live trust driver.
+    @Sendable private static func makeTrustDriver() async throws -> TrustDriver {
+        let session = try await SidecarClient().connect()
+        _ = try await session.hello(client: "mac-app", clientVersion: appVersion)
+        return session
     }
 
     /// The app's marketing version for the `hello` handshake, from the bundle.
@@ -86,77 +221,30 @@ struct SottoMenuBarApp: App {
     }
 }
 
-/// Makes the app a regular Dock app and keeps it alive when the last window closes (the
-/// menu-bar item persists, and the app is still supervising services).
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    func applicationDidFinishLaunching(_: Notification) {
-        NSApp.setActivationPolicy(.regular)
-        // Closing the workspace window when "open at launch" is off is handled from the
-        // window's own content (WindowConfigurator), which acts on the real window rather
-        // than guessing it by title (the title is the section name, not a fixed string).
-    }
-
-    func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool {
-        false
-    }
-}
-
-/// The app settings window (Cmd-,): launch and window-at-launch preferences.
+/// What a settings save does to the running appliance.
 ///
-/// The two toggles are linked: opening the window at launch requires SOTTO to start at
-/// login, so turning the window one on turns the login one on, and turning login off
-/// turns the window one off. Both can be off (SOTTO stays out of the way until opened).
-struct SettingsView: View {
-    @AppStorage(openWindowAtLaunchKey) private var openWindowAtLaunch = true
-    @AppStorage(startAtLoginKey) private var startAtLogin = false
+/// The two effects a settings form cannot express as a stored value: handing the
+/// supervisor the launch specs the new ports, model tags, and relay describe, and
+/// registering the login item. It holds the supervisor actor rather than the main-actor
+/// model that mirrors it, because reconfiguring is the actor's own business.
+struct AppSettingsApplier: SettingsApplier {
+    let supervisor: Supervisor
 
-    var body: some View {
-        VStack(spacing: 18) {
-            row("Start Sotto when I log in", isOn: $startAtLogin)
-            row("Open the main window at launch", isOn: $openWindowAtLaunch)
-        }
-        .padding(24)
-        .frame(width: 420, alignment: .top)
-        .background(SottoColor.surface0)
-        .preferredColorScheme(.dark)
-        .onChange(of: openWindowAtLaunch) { _, newValue in
-            if newValue {
-                startAtLogin = true
-            }
-        }
-        .onChange(of: startAtLogin) { _, newValue in
-            updateLoginItem(enabled: newValue)
-            if !newValue {
-                openWindowAtLaunch = false
-            }
-        }
+    func apply(_ configuration: ServiceConfiguration) async {
+        await supervisor.reconfigure(specs: ServiceSpec.defaults(configuration: configuration))
     }
 
-    /// One setting row: the label on the left, the switch pushed to the right.
-    private func row(_ title: String, isOn: Binding<Bool>) -> some View {
-        HStack {
-            Text(title)
-                .font(SottoFont.body(size: 13))
-                .foregroundStyle(SottoColor.mint)
-            Spacer()
-            Toggle("", isOn: isOn)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .tint(SottoColor.amber)
-        }
-    }
-
-    /// Registers or unregisters SOTTO as a login item. Best effort: registration needs a
-    /// properly located and signed app bundle, so it can fail during local development.
-    private func updateLoginItem(enabled: Bool) {
-        do {
-            if enabled, SMAppService.mainApp.status != .enabled {
-                try SMAppService.mainApp.register()
-            } else if !enabled, SMAppService.mainApp.status == .enabled {
-                try SMAppService.mainApp.unregister()
-            }
-        } catch {
-            NSLog("SOTTO: could not update the login item: \(error.localizedDescription)")
+    /// Registers or unregisters Sotto as a login item.
+    ///
+    /// Registration needs a properly located and signed app bundle, so it can fail
+    /// during local development; the failure is thrown rather than logged, so Settings
+    /// can say so instead of leaving a switch that silently did nothing.
+    func setLoginItem(enabled: Bool) async throws {
+        if enabled, SMAppService.mainApp.status != .enabled {
+            try SMAppService.mainApp.register()
+        } else if !enabled, SMAppService.mainApp.status == .enabled {
+            // Unregistration is the async one of the pair (it waits on launchd).
+            try await SMAppService.mainApp.unregister()
         }
     }
 }
@@ -167,15 +255,36 @@ struct WorkspaceContent: View {
     @ObservedObject var model: SupervisorModel
     @ObservedObject var pairing: PairingModel
     @ObservedObject var chats: ChatsModel
+    @ObservedObject var projects: ProjectsModel
+    @ObservedObject var memories: MemoriesModel
+    @ObservedObject var models: ModelsModel
+    @ObservedObject var logs: ServiceLogsModel
+    @ObservedObject var settings: SettingsModel
+    @ObservedObject var updates: UpdatesModel
+    @ObservedObject var onboarding: OnboardingModel
+    @ObservedObject var devices: DevicesModel
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         WorkspaceWindow(
             health: model.health,
             services: model.services.map { service in
-                PanelService(id: service.rawValue, name: service.displayName, state: model.state(of: service))
+                PanelService(
+                    id: service.rawValue,
+                    name: service.displayName,
+                    state: model.state(of: service),
+                    telemetry: model.telemetry(of: service)
+                )
             },
             chats: chats,
+            projects: projects,
+            memories: memories,
+            models: models,
+            logs: logs,
+            settings: settings,
+            updates: updates,
+            onboarding: onboarding,
+            devices: devices,
             onStart: { id in run(id) { await model.start($0) } },
             onStop: { id in run(id) { await model.stop($0) } },
             onRestart: { id in run(id) { await model.restart($0) } },
@@ -226,8 +335,8 @@ private final class WindowConfiguringView: NSView {
             return
         }
         Self.didApplyLaunchPreference = true
-        let openAtLaunch = UserDefaults.standard.object(forKey: openWindowAtLaunchKey) as? Bool ?? true
-        if !openAtLaunch {
+        // Through the store rather than the raw key, so the preference has one reader.
+        if !UserDefaultsSettingsStore().load().openWindowAtLaunch {
             DispatchQueue.main.async { [weak window] in
                 window?.close()
             }
@@ -245,14 +354,23 @@ private extension NSColor {
 struct PanelContent: View {
     @ObservedObject var model: SupervisorModel
     @ObservedObject var pairing: PairingModel
+    @ObservedObject var lock: LockController
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         PanelView(
             health: model.health,
             services: model.services.map { service in
-                PanelService(id: service.rawValue, name: service.displayName, state: model.state(of: service))
+                PanelService(
+                    id: service.rawValue,
+                    name: service.displayName,
+                    state: model.state(of: service),
+                    telemetry: model.telemetry(of: service)
+                )
             },
+            isLocked: lock.state == .locked,
+            isBusy: lock.isBusy,
+            lockError: lock.lastError,
             onOpenWorkspace: {
                 openWindow(id: workspaceWindowID)
                 NSApp.activate(ignoringOtherApps: true)
@@ -266,8 +384,13 @@ struct PanelContent: View {
                 openWindow(id: pairingWindowID)
                 pairing.begin()
             },
+            onLock: { Task { await lock.lock() } },
+            onUnlock: { key in Task { await lock.unlock(key: key) } },
             onQuit: { NSApplication.shared.terminate(nil) }
         )
+        // Re-read the lock state each time the panel opens, so a lock triggered by the
+        // global hotkey or an OS panic script shows here without waiting for an action.
+        .task { await lock.refresh() }
     }
 
     private func run(_ id: String, _ action: @escaping (ManagedService) async -> Void) {

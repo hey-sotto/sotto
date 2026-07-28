@@ -41,6 +41,7 @@ public struct SectionPlaceholder: View {
             Text(title)
                 .font(SottoFont.heading(size: 24))
                 .foregroundStyle(SottoColor.mint)
+                .sottoHeading()
             Text(blurb)
                 .font(SottoFont.body(size: 13))
                 .foregroundStyle(SottoColor.slate)
@@ -55,6 +56,55 @@ public struct SectionPlaceholder: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(SottoColor.surface0)
+    }
+}
+
+public extension SectionPlaceholder {
+    /// The placeholder for a sidebar section whose real surface is not built yet.
+    ///
+    /// Lives here rather than in `WorkspaceWindow` so the window file stays about layout
+    /// and routing, and every unbuilt section's wording sits in one place.
+    ///
+    /// - Parameters:
+    ///   - item: The section being shown.
+    ///   - onPair: Opens the pairing window, offered as Devices' one action.
+    @ViewBuilder
+    static func forSection(_ item: SidebarItem, onPair: @escaping () -> Void) -> some View {
+        switch item {
+        case .services:
+            EmptyView()
+        case .devices:
+            SectionPlaceholder(
+                systemImage: item.systemImage,
+                title: item.title,
+                blurb: "Pair your phone to talk to this Mac.",
+                action: (title: "Pair a device", run: onPair)
+            )
+        default:
+            SectionPlaceholder(
+                systemImage: item.systemImage,
+                title: item.title,
+                blurb: blurb(for: item)
+            )
+        }
+    }
+
+    /// The one line describing an unbuilt section.
+    private static func blurb(for item: SidebarItem) -> String {
+        switch item {
+        case .chats:
+            "Your conversations with Sotto will live here."
+        case .projects:
+            "Group related chats and context into projects."
+        case .memory:
+            "What Sotto remembers across conversations."
+        case .models:
+            "Which model the brain runs, and what else is installed."
+        case .settings:
+            "Ports, tools, and permissions."
+        case .devices, .services:
+            ""
+        }
     }
 }
 

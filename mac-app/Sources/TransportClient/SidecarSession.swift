@@ -67,6 +67,37 @@ public struct PairingSas: Sendable, Equatable {
     }
 }
 
+/// The `status` result (transport.md section 2.6): the sidecar endpoint's own health.
+///
+/// `bound` is the load-bearing field for a supervisor: a sidecar process can be alive
+/// with no bound iroh endpoint, in which case it carries nothing and liveness alone
+/// would call it healthy.
+public struct SidecarStatus: Sendable, Equatable {
+    /// Whether the iroh endpoint is bound to at least one local socket.
+    public let bound: Bool
+    /// Whether the endpoint currently holds a connection to a home relay.
+    public let relayConnected: Bool
+    /// How many trusted (non-revoked) peers are in the allowlist.
+    public let trustedPeers: Int
+    /// How many tunnels are currently open.
+    public let activeTunnels: Int
+
+    /// Creates a status value. Useful for building fakes and previews.
+    public init(bound: Bool, relayConnected: Bool, trustedPeers: Int, activeTunnels: Int) {
+        self.bound = bound
+        self.relayConnected = relayConnected
+        self.trustedPeers = trustedPeers
+        self.activeTunnels = activeTunnels
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case bound
+        case relayConnected = "relay_connected"
+        case trustedPeers = "trusted_peers"
+        case activeTunnels = "active_tunnels"
+    }
+}
+
 /// The `pair.confirm` result (transport.md section 8.1): the peer now in the trust store.
 public struct TrustedPeer: Sendable, Equatable {
     /// The peer NodeId added to the allowlist.
@@ -83,6 +114,7 @@ public struct TrustedPeer: Sendable, Equatable {
 }
 
 extension SidecarHello: Decodable {}
+extension SidecarStatus: Decodable {}
 extension PairOffer: Decodable {}
 extension PairingSas: Decodable {}
 extension TrustedPeer: Decodable {}
@@ -140,6 +172,14 @@ public actor SidecarSession {
         )
     }
 
+    /// Reads the endpoint's own health (transport.md section 2.6).
+    ///
+    /// - Returns: Whether the endpoint is bound and relay-connected, plus the trusted
+    ///   peer and active tunnel counts.
+    public func status() async throws -> SidecarStatus {
+        try await call(method: "status", params: [:])
+    }
+
     /// Opens a single-use pairing window and returns the ticket (transport.md 4.4).
     ///
     /// - Parameter label: An optional human label recorded for the peer.
@@ -190,7 +230,10 @@ public actor SidecarSession {
 
     /// Sends a request and returns the decoded `result`, correlating by `id` and
     /// buffering any events seen while waiting.
-    private func call<Result: Decodable>(
+    ///
+    /// Internal rather than private so the trust-administration calls can live in
+    /// their own file (`TrustAdmin.swift`) instead of growing this one.
+    func call<Result: Decodable>(
         method: String,
         params: [String: JSONValue]
     ) async throws -> Result {

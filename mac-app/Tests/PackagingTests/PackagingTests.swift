@@ -69,6 +69,39 @@ final class PackagingTests: XCTestCase {
         XCTAssertNil(dict["CFBundleIconFile"])
     }
 
+    func testManifestPointsAtTheBundledIconResource() throws {
+        let manifest = BundleManifest.sotto(version: "1.0.0")
+        XCTAssertEqual(manifest.iconFile, SottoIdentity.iconFile)
+        let data = Data(manifest.infoPlist().utf8)
+        let dict = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        )
+        // CFBundleIconFile names the committed brand resource without its extension;
+        // package.sh copies Resources/AppIcon.icns, so the two must agree.
+        XCTAssertEqual(dict["CFBundleIconFile"] as? String, "AppIcon")
+        XCTAssertEqual(SottoIdentity.iconFile, "AppIcon")
+    }
+
+    func testAnIconlessManifestOmitsTheIconKey() throws {
+        let manifest = BundleManifest(
+            bundleName: "Bare",
+            displayName: "Bare",
+            bundleIdentifier: "com.example.bare",
+            executableName: "Bare",
+            shortVersion: "1.0",
+            bundleVersion: "1.0",
+            minimumSystemVersion: "14.0",
+            isMenuBarAgent: false
+        )
+        let data = Data(manifest.infoPlist().utf8)
+        let dict = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        )
+        // An empty CFBundleIconFile makes Finder show a broken generic icon, so the key
+        // is omitted entirely when there is no icon rather than emitted blank.
+        XCTAssertNil(dict["CFBundleIconFile"])
+    }
+
     func testVersionFlowsIntoBothVersionKeys() throws {
         let manifest = BundleManifest.sotto(version: "3.14.15")
         let data = Data(manifest.infoPlist().utf8)
@@ -99,5 +132,77 @@ final class PackagingTests: XCTestCase {
         XCTAssertEqual(dict["CFBundleName"] as? String, "A & B")
         XCTAssertEqual(dict["CFBundleIdentifier"] as? String, "com.example.<test>")
         XCTAssertEqual(dict["LSUIElement"] as? Bool, false)
+    }
+
+    func testTheUpdateFeedAndKeyReachTheBundleWhenTheyAreGiven() throws {
+        let manifest = BundleManifest.sotto(
+            version: "1.0.0",
+            updateFeedURL: "https://updates.example.invalid/appcast.xml",
+            updatePublicKey: "dGhpcyBpcyBub3QgYSByZWFsIGtleSBhdCBhbGwsIDMy"
+        )
+        let data = Data(manifest.infoPlist().utf8)
+        let dict = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        )
+        XCTAssertEqual(
+            dict["SOTTOUpdateFeedURL"] as? String,
+            "https://updates.example.invalid/appcast.xml"
+        )
+        XCTAssertEqual(
+            dict["SOTTOUpdatePublicEDKey"] as? String,
+            "dGhpcyBpcyBub3QgYSByZWFsIGtleSBhdCBhbGwsIDMy"
+        )
+    }
+
+    func testABuildWithNoFeedCarriesNoUpdateKeysAtAll() throws {
+        // A locally packaged bundle must not inherit anybody's feed: the keys are absent,
+        // which is what makes UpdaterConfiguration return nil and the app say so.
+        let data = Data(BundleManifest.sotto(version: "1.0.0").infoPlist().utf8)
+        let dict = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        )
+        XCTAssertNil(dict["SOTTOUpdateFeedURL"])
+        XCTAssertNil(dict["SOTTOUpdatePublicEDKey"])
+        // An empty value is the same as no value; it must not reach the plist either.
+        let blank = BundleManifest.sotto(version: "1.0.0", updateFeedURL: "  ", updatePublicKey: "")
+        let blankDict = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: Data(blank.infoPlist().utf8), format: nil)
+                as? [String: Any]
+        )
+        XCTAssertNil(blankDict["SOTTOUpdateFeedURL"])
+        XCTAssertNil(blankDict["SOTTOUpdatePublicEDKey"])
+    }
+
+    func testNoBuildArtifactIsTrackedInGit() throws {
+        // The packaged .app and .dmg land in mac-app/dist, which is ignored; a stale
+        // bundle committed by hand once shipped a wrong Info.plist to anyone reading the
+        // repo, so this keeps one from coming back.
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // PackagingTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // mac-app
+            .deletingLastPathComponent() // repo root
+        guard FileManager.default.fileExists(atPath: repoRoot.appendingPathComponent(".git").path) else {
+            throw XCTSkip("not a git checkout")
+        }
+
+        let git = Process()
+        let pipe = Pipe()
+        git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        git.arguments = ["-C", repoRoot.path, "ls-files"]
+        git.standardOutput = pipe
+        git.standardError = FileHandle.nullDevice
+        try git.run()
+        let output = pipe.fileHandleForReading.readDataToEndOfFile()
+        git.waitUntilExit()
+        try XCTSkipUnless(git.terminationStatus == 0, "git ls-files did not run")
+
+        let tracked = (String(bytes: output, encoding: .utf8) ?? "").split(separator: "\n").map(String.init)
+        XCTAssertFalse(tracked.isEmpty)
+        let artifacts = tracked.filter { path in
+            path.contains("/dist/") || path.hasPrefix("dist/")
+                || path.hasSuffix(".dmg") || path.contains(".app/")
+        }
+        XCTAssertEqual(artifacts, [], "build artifacts are tracked: \(artifacts)")
     }
 }

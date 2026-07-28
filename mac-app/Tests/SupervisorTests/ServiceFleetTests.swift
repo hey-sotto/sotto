@@ -82,8 +82,8 @@ final class ServiceFleetTests: XCTestCase {
         let spec = ServiceSpec.default(for: .ollama)
         XCTAssertEqual(spec.executable, "ollama")
         XCTAssertEqual(spec.arguments, ["serve"])
-        let health = try XCTUnwrap(spec.healthURL)
-        XCTAssertEqual(health.absoluteString, "http://127.0.0.1:11434/api/version")
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:11434/api/version"))
+        XCTAssertEqual(spec.readiness, .http(url))
     }
 
     func testHealthSummaryIsIdleWhenEmpty() {

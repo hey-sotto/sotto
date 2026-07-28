@@ -21,9 +21,10 @@
          shows the microphone indicator the whole time). Off by default; started only when the
          user turns the wake word on. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <!-- Show the ongoing tool-link notification on Android 13+, where posting a notification
-         is a runtime permission (requested from MainActivity). The service runs either way;
-         this is only so the user sees the link's status. -->
+    <!-- Post notifications on Android 13+, where doing so is a runtime permission (primed and
+         requested by the first-run flow). It governs the ongoing tool-link notification and the
+         alerts in notify/: a reply that landed, an action waiting on a confirmation, a turn that
+         failed, a lost link. Everything runs either way; without it the app is simply silent. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- The high-risk send_sms tool sends a text through SmsManager after per-use confirmation
          (docs/specs/tools.md section 6). Off by default; requested at runtime when enabled. -->
