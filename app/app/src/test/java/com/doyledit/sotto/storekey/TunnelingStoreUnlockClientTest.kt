@@ -47,6 +47,10 @@ class TunnelingStoreUnlockClientTest {
         return TunnelingStoreUnlockClient(connector) { MacPeer(MAC) } to connector
     }
 
+    private class FailingConnector : SidecarConnector {
+        override suspend fun open(): DuplexStream = throw java.io.IOException("sidecar socket not up")
+    }
+
     @Test
     fun readinessReportsReadyOn200() =
         runBlocking {
@@ -104,5 +108,19 @@ class TunnelingStoreUnlockClientTest {
             val body = """{"error":{"code":"invalid_key"}}"""
             val (c, _) = client(server(http("400 Bad Request", body)))
             assertFalse(c.unlock("bad"))
+        }
+
+    @Test
+    fun readinessReportsUnavailableWhenTheSidecarCannotBeOpened() =
+        runBlocking {
+            val c = TunnelingStoreUnlockClient(FailingConnector()) { MacPeer(MAC) }
+            assertEquals(Readiness.Unavailable, c.readiness())
+        }
+
+    @Test
+    fun unlockReturnsFalseWhenUnpaired() =
+        runBlocking {
+            val c = TunnelingStoreUnlockClient(FakeConnector(ByteArray(0))) { null }
+            assertFalse(c.unlock("QUJD"))
         }
 }
