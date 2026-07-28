@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The orchestrator (the brain): the OpenAI-compatible agent loop, bound to
+  loopback only. A LaunchAgent, RunAtLoad + KeepAlive. launchd does not order
+  agents, so this may start before Ollama or the sidecar; KeepAlive plus the
+  orchestrator's own readiness retries close that gap. It reads its config from
+  the environment (config-and-secrets.md 4); install.sh renders the @TOKENS@.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.doyled-it.sotto.orchestrator</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@ORCH_BIN@</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>@SOTTO_HOME@/logs/orchestrator.out.log</string>
+	<key>StandardErrorPath</key>
+	<string>@SOTTO_HOME@/logs/orchestrator.err.log</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>OLLAMA_HOST</key>
+		<string>http://127.0.0.1:11434</string>
+		<key>DATABASE_URL</key>
+		<string>@DATABASE_URL@</string>
+		<key>SOTTO_ORCH_HOST</key>
+		<string>@SOTTO_ORCH_HOST@</string>
+		<key>SOTTO_ORCH_PORT</key>
+		<string>@SOTTO_ORCH_PORT@</string>
+		<key>SOTTO_SIDECAR_SOCKET</key>
+		<string>@SOTTO_HOME@/run/iroh.sock</string>
+		<!-- Fail closed if the store volume is not mounted, rather than creating an
+		     empty store on the boot disk (config-and-secrets.md 8.1). -->
+		<key>SOTTO_STORE_REQUIRE_EXISTING</key>
+		<string>1</string>
+	</dict>
+</dict>
+</plist>
