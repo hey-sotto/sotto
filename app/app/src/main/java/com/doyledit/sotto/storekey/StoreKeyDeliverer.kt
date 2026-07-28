@@ -4,6 +4,7 @@
 package com.doyledit.sotto.storekey
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Base64
 
 /** The result of one [StoreKeyDeliverer.ensureUnlocked] attempt. */
@@ -45,20 +46,29 @@ enum class Outcome {
  * self-corrects on the next resync, and there is no atomic check-and-unlock endpoint to
  * avoid it.
  *
+ * The whole probe-and-deliver is bounded by [timeoutMillis] (15 s by default): the
+ * transport client has no read timeout, so a half-open link could otherwise hang the
+ * deliver path, and the turn decorator awaits this inline, which would wedge a turn. On
+ * timeout the store simply stays locked ([Outcome.NotLocked]).
+ *
  * Arguments:
  *     vault: The durable holder of the 32-byte store key.
  *     client: Speaks readiness and unlock to the Mac over the transport.
+ *     timeoutMillis: The deadline for the whole probe-and-deliver, defaulting to 15 s.
  */
 class StoreKeyDeliverer(
     private val vault: KeyVault,
     private val client: StoreUnlockClient,
+    private val timeoutMillis: Long = DEFAULT_TIMEOUT_MS,
 ) {
     suspend fun ensureUnlocked(): Outcome =
-        when (client.readiness()) {
-            Readiness.Ready -> Outcome.AlreadyUnlocked
-            Readiness.Unavailable -> Outcome.NotLocked
-            Readiness.Locked -> deliver()
-        }
+        withTimeoutOrNull(timeoutMillis) {
+            when (client.readiness()) {
+                Readiness.Ready -> Outcome.AlreadyUnlocked
+                Readiness.Unavailable -> Outcome.NotLocked
+                Readiness.Locked -> deliver()
+            }
+        } ?: Outcome.NotLocked
 
     private suspend fun deliver(): Outcome =
         runCatching {
@@ -67,4 +77,8 @@ class StoreKeyDeliverer(
         }
             .onFailure { if (it is CancellationException) throw it }
             .getOrDefault(Outcome.Failed)
+
+    private companion object {
+        const val DEFAULT_TIMEOUT_MS = 15_000L
+    }
 }

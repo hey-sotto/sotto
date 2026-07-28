@@ -3,11 +3,15 @@
 
 package com.doyledit.sotto.storekey
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.util.Base64
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class StoreKeyDelivererTest {
     private class FakeVault(
         private val key: ByteArray = ByteArray(32) { 9 },
@@ -89,5 +93,21 @@ class StoreKeyDelivererTest {
                 StoreKeyDeliverer(FakeVault(fail = true), FakeUnlockClient(Readiness.Locked)).ensureUnlocked()
 
             assertEquals(Outcome.Failed, outcome)
+        }
+
+    @Test
+    fun aProbeThatHangsPastTheDeadlineIsNotLocked() =
+        runTest {
+            val slow =
+                object : StoreUnlockClient {
+                    override suspend fun readiness(): Readiness {
+                        delay(60_000)
+                        return Readiness.Locked
+                    }
+
+                    override suspend fun unlock(keyB64: String) = true
+                }
+            val outcome = StoreKeyDeliverer(FakeVault(), slow, timeoutMillis = 15_000).ensureUnlocked()
+            assertEquals(Outcome.NotLocked, outcome)
         }
 }
