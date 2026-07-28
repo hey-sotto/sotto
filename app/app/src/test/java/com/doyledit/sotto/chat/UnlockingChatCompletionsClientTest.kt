@@ -30,14 +30,24 @@ class UnlockingChatCompletionsClientTest {
     }
 
     // The decorator takes a `suspend () -> Outcome`, so a test supplies the outcome directly
-    // and needs no real vault or unlock client.
+    // and needs no real vault or unlock client. [onProbe] records that the delivery step ran,
+    // so a test can prove a non-locked error never triggers a wasted readiness probe.
     private fun decorator(
         delegate: ChatCompletionsClient,
         outcome: Outcome,
-    ) = UnlockingChatCompletionsClient(delegate) { outcome }
+        onProbe: () -> Unit = {},
+    ) = UnlockingChatCompletionsClient(delegate) {
+        onProbe()
+        outcome
+    }
 
-    private val serverError =
-        StreamEvent.Failed("the server returned HTTP 503", TunnelingChatCompletionsClient.MAC_HTTP_ERROR)
+    /** A locked Mac: 503 whose body the transport client tagged `orchestrator_locked`. */
+    private val lockedError =
+        StreamEvent.Failed("the server returned HTTP 503", TunnelingChatCompletionsClient.ORCHESTRATOR_LOCKED)
+
+    /** A genuine server error that is not a lock (a 500, say), which must never trigger delivery. */
+    private val macHttpError =
+        StreamEvent.Failed("the server returned HTTP 500", TunnelingChatCompletionsClient.MAC_HTTP_ERROR)
 
     @Test
     fun lockedTurnDeliversThenRetriesAndSucceeds() =
@@ -45,7 +55,7 @@ class UnlockingChatCompletionsClientTest {
             val delegate =
                 ScriptedClient(
                     listOf(
-                        listOf(serverError),
+                        listOf(lockedError),
                         listOf(StreamEvent.RoleStarted, StreamEvent.Delta("ok"), StreamEvent.Done),
                     ),
                 )
@@ -58,25 +68,59 @@ class UnlockingChatCompletionsClientTest {
         }
 
     @Test
-    fun aServerErrorThatIsNotLockedIsNotRetried() =
+    fun anAlreadyUnlockedMacAlsoRetries() =
         runBlocking {
-            val delegate = ScriptedClient(listOf(listOf(serverError)))
+            // Another caller (the on-connect trigger) unlocked the Mac between this turn's 503
+            // and the decorator's probe, so the Mac is now ready and the turn can succeed.
+            val delegate =
+                ScriptedClient(
+                    listOf(
+                        listOf(lockedError),
+                        listOf(StreamEvent.RoleStarted, StreamEvent.Delta("ok"), StreamEvent.Done),
+                    ),
+                )
 
-            val events = decorator(delegate, Outcome.NotLocked).stream(prompt).toList()
+            val events = decorator(delegate, Outcome.AlreadyUnlocked).stream(prompt).toList()
+
+            assertEquals(2, delegate.calls)
+            assertTrue(events.contains(StreamEvent.Done))
+        }
+
+    @Test
+    fun aNonLockedServerErrorNeitherProbesNorRetries() =
+        runBlocking {
+            var probes = 0
+            val delegate = ScriptedClient(listOf(listOf(macHttpError)))
+
+            val events = decorator(delegate, Outcome.Delivered, onProbe = { probes++ }).stream(prompt).toList()
+
+            assertEquals("a 500 is not a lock, so no retry", 1, delegate.calls)
+            assertEquals("a 500 must not cost a readiness probe", 0, probes)
+            assertEquals(listOf(macHttpError), events)
+        }
+
+    @Test
+    fun aLockedTurnWhoseDeliveryFailsIsNotRetried() =
+        runBlocking {
+            val delegate = ScriptedClient(listOf(listOf(lockedError)))
+
+            val events = decorator(delegate, Outcome.Failed).stream(prompt).toList()
 
             assertEquals(1, delegate.calls)
-            assertEquals(listOf(serverError), events)
+            assertEquals(listOf(lockedError), events)
         }
 
     @Test
     fun aTurnThatAlreadyEmittedContentIsNeverRetried() =
         runBlocking {
-            val partial = listOf(StreamEvent.RoleStarted, StreamEvent.Delta("par"), serverError)
+            var probes = 0
+            val partial = listOf(StreamEvent.RoleStarted, StreamEvent.Delta("par"), lockedError)
             val delegate = ScriptedClient(listOf(partial, partial))
 
-            val events = decorator(delegate, Outcome.Delivered).stream(prompt).toList()
+            val events = decorator(delegate, Outcome.Delivered, onProbe = { probes++ }).stream(prompt).toList()
 
             assertEquals("no retry once bytes were shown", 1, delegate.calls)
+            assertEquals("and no probe, since content short-circuits the check", 0, probes)
             assertEquals(partial, events)
         }
 

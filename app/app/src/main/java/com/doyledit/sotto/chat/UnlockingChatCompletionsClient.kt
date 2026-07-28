@@ -16,10 +16,14 @@ import kotlinx.coroutines.flow.flow
  *
  * A locked Mac answers `503 orchestrator_locked` before any SSE content, which the tunneling
  * client surfaces as a single [StreamEvent.Failed] with code
- * [TunnelingChatCompletionsClient.MAC_HTTP_ERROR] and no preceding delta. That "no content
- * yet" shape is exactly when a retry is safe: nothing has been emitted to un-emit. The
- * delivery step itself is authoritative about whether the Mac was locked (it probes
- * readiness), so this decorator does not need to parse the 503 body.
+ * [TunnelingChatCompletionsClient.ORCHESTRATOR_LOCKED] and no preceding delta. Keying off
+ * that specific code means a genuine 4xx/5xx (a `mac_http_error`) never triggers a wasted
+ * readiness probe. The "no content yet" shape is what makes the retry safe: nothing has been
+ * emitted to un-emit.
+ *
+ * The retry runs when the delivery reports [Outcome.Delivered] (this decorator unlocked the
+ * Mac) or [Outcome.AlreadyUnlocked] (another caller, for example the on-connect trigger,
+ * unlocked it in the meantime, so the Mac is now ready and the turn can succeed).
  *
  * Placed below [AlertingChatCompletionsClient] in the chain so a turn that is transparently
  * recovered never raises a "turn failed" notification.
@@ -49,9 +53,11 @@ class UnlockingChatCompletionsClient(
             }
 
             val pending = failure ?: return@flow
-            if (!contentEmitted && pending.code == TunnelingChatCompletionsClient.MAC_HTTP_ERROR &&
-                ensureUnlocked() == Outcome.Delivered
-            ) {
+            val recovered =
+                !contentEmitted &&
+                    pending.code == TunnelingChatCompletionsClient.ORCHESTRATOR_LOCKED &&
+                    ensureUnlocked().let { it == Outcome.Delivered || it == Outcome.AlreadyUnlocked }
+            if (recovered) {
                 emitAll(delegate.stream(messages, voice))
             } else {
                 emit(pending)
