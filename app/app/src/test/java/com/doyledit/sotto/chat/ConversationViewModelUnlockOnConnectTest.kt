@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -73,5 +74,17 @@ class ConversationViewModelUnlockOnConnectTest {
             status.value = LinkStatus.Online
             dispatcher.scheduler.advanceUntilIdle()
             assertEquals("re-fires on the next reconnect", 2, fired)
+        }
+
+    @Test
+    fun onLinkOnlineDoesNotReFireOnASteadyOnlineReEmit() =
+        runTest(dispatcher) {
+            var fired = 0
+            val source = FakeLinkStatusSource(flowOf(LinkStatus.Online, LinkStatus.Online))
+
+            buildViewModel(source) { fired++ }
+            dispatcher.scheduler.advanceUntilIdle()
+
+            assertEquals("a repeated Online is not a new transition", 1, fired)
         }
 }

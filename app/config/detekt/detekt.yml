@@ -4,14 +4,6 @@
 build:
   maxIssues: 0
 
-complexity:
-  # Parameters with default values do not burden callers (they can omit them), so
-  # exclude them from the parameter-count limit. This keeps a constructor that grows
-  # an optional, defaulted seam (the ViewModels' injected collaborators) from tripping
-  # the rule while still catching a genuinely long required-argument list.
-  LongParameterList:
-    ignoreDefaultParameters: true
-
 style:
   # Compose dimensions and design tokens are inherently numeric; the magic-number
   # rule is noise for UI code and is disabled project-wide.
