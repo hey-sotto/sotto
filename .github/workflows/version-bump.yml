@@ -28,6 +28,7 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -74,6 +75,10 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
+          # Dispatching release.yml needs an Actions-write token. The RELEASE_TOKEN PAT
+          # carries it; the GITHUB_TOKEN fallback relies on the actions:write permission
+          # above. Not interpolated into the script body, like the fields above.
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           set -e
           CURRENT_VERSION="$(tr -d '[:space:]' < VERSION)"
@@ -161,3 +166,14 @@ jobs:
             echo "::error::version bump could not be pushed after 5 attempts"
             exit 1
           fi
+
+          # The bump commit carries [skip ci], which GitHub also applies to the tag-push
+          # event, so the version tag never triggers release.yml on its own. Dispatch it
+          # explicitly so a tagged release still builds the signed, notarized .dmg.
+          # release.yml is fail-closed (it no-ops without the release runner and signing
+          # config), so a repo without that setup is unaffected, and a dispatch failure
+          # only warns rather than failing the bump.
+          gh workflow run release.yml --repo "${GITHUB_REPOSITORY}" --ref "${BASE_REF}" \
+            -f tag="v${NEW_VERSION}" \
+            && echo "dispatched release.yml for v${NEW_VERSION}" \
+            || echo "::warning::could not dispatch release.yml; run it by hand for v${NEW_VERSION}"
