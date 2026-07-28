@@ -1,6 +1,9 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "sotto-sitrep",
+  // Account for CI (deploy-sitrep.yml); not a secret. A local wrangler login
+  // infers it, but an API token in CI needs it explicit.
+  "account_id": "<cloudflare-account-id>",
   "main": "src/index.ts",
   "compatibility_date": "2026-07-15",
   "observability": { "enabled": true },
