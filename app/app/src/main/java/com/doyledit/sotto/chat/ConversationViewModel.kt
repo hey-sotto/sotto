@@ -80,285 +80,284 @@ import kotlinx.coroutines.launch
  * @property sessionStore the device-local store of the last-open project and unsent draft.
  * @property edgeReady whether the phone's own model can answer a turn without the Mac.
  */
-class ConversationViewModel
-    @Suppress("LongParameterList") // seam-injection aggregation point; 3 of 7 params are defaulted
+@Suppress("LongParameterList") // seam-injection aggregation point; 3 of 7 params are defaulted
+class ConversationViewModel(
+    private val client: ChatCompletionsClient,
+    private val projectsClient: ProjectsClient,
+    private val linkStatusSource: LinkStatusSource,
+    private val sessionStore: SessionStateRepository,
+    private val chatsClient: ChatsClient = StubChatsClient,
+    private val edgeReady: () -> Boolean = { false },
+    private val onLinkOnline: suspend () -> Unit = {},
+) : ViewModel() {
+    /**
+     * Convenience constructor for callers that do not persist the session: it wires the
+     * in-memory session store, which resets each launch (the pre-DataStore build).
+     */
     constructor(
-        private val client: ChatCompletionsClient,
-        private val projectsClient: ProjectsClient,
-        private val linkStatusSource: LinkStatusSource,
-        private val sessionStore: SessionStateRepository,
-        private val chatsClient: ChatsClient = StubChatsClient,
-        private val edgeReady: () -> Boolean = { false },
-        private val onLinkOnline: suspend () -> Unit = {},
-    ) : ViewModel() {
-        /**
-         * Convenience constructor for callers that do not persist the session: it wires the
-         * in-memory session store, which resets each launch (the pre-DataStore build).
-         */
-        constructor(
-            client: ChatCompletionsClient,
-            projectsClient: ProjectsClient,
-            linkStatusSource: LinkStatusSource,
-        ) : this(client, projectsClient, linkStatusSource, InMemorySessionStateRepository())
+        client: ChatCompletionsClient,
+        projectsClient: ProjectsClient,
+        linkStatusSource: LinkStatusSource,
+    ) : this(client, projectsClient, linkStatusSource, InMemorySessionStateRepository())
 
-        /**
-         * Convenience constructor for callers that do not inject a transport link source:
-         * it wires the canned stub, which reports a single online status.
-         */
-        constructor(client: ChatCompletionsClient, projectsClient: ProjectsClient) :
-            this(client, projectsClient, StubLinkStatusSource)
+    /**
+     * Convenience constructor for callers that do not inject a transport link source:
+     * it wires the canned stub, which reports a single online status.
+     */
+    constructor(client: ChatCompletionsClient, projectsClient: ProjectsClient) :
+        this(client, projectsClient, StubLinkStatusSource)
 
-        private val _state = MutableStateFlow(restoredState(sessionStore.state.value))
-        val state: StateFlow<ConversationUiState> = _state.asStateFlow()
+    private val _state = MutableStateFlow(restoredState(sessionStore.state.value))
+    val state: StateFlow<ConversationUiState> = _state.asStateFlow()
 
-        private var streamJob: Job? = null
+    private var streamJob: Job? = null
 
-        /** The conversation to resend if [ConversationIntent.Retry] fires; null unless the
-         * last turn failed on the stream. A load failure leaves this null so retry reloads. */
-        private var retryHistory: List<ChatMessage>? = null
+    /** The conversation to resend if [ConversationIntent.Retry] fires; null unless the
+     * last turn failed on the stream. A load failure leaves this null so retry reloads. */
+    private var retryHistory: List<ChatMessage>? = null
 
-        /** The drawer's chat-management collaborator (list, create, delete, rename, select). */
-        private val chatManager =
-            ChatManager(
-                chatsClient = chatsClient,
-                state = _state,
-                scope = viewModelScope,
-                cancelStream = { streamJob?.cancel() },
-                onFailure = ::surfaceLoadFailure,
-            )
+    /** The drawer's chat-management collaborator (list, create, delete, rename, select). */
+    private val chatManager =
+        ChatManager(
+            chatsClient = chatsClient,
+            state = _state,
+            scope = viewModelScope,
+            cancelStream = { streamJob?.cancel() },
+            onFailure = ::surfaceLoadFailure,
+        )
 
-        init {
-            _state.update { it.copy(edgeFallbackReady = edgeReady()) }
-            viewModelScope.launch {
-                var previous: LinkStatus? = null
-                linkStatusSource.status().collect { status ->
-                    // Re-read edge readiness here rather than only at construction: the bundle
-                    // can be installed while this ViewModel is alive, and a link change is
-                    // exactly when the answer starts to matter. Workspace loads refresh it too,
-                    // since a steady link emits once and then stays quiet.
-                    _state.update { reduceLinkStatus(it, status).copy(edgeFallbackReady = edgeReady()) }
-                    // On the transition into Online, give the store-key deliverer a chance to
-                    // unlock a Mac that came up locked (issue #363). It is a no-op unless the Mac
-                    // actually reports locked, so it never bumps the sync epoch needlessly.
-                    if (status == LinkStatus.Online && previous != LinkStatus.Online) {
-                        // Launch rather than await: a slow unlock dial must not block the status
-                        // collector (and with it the offline banner and send-gating). The unlock is
-                        // best-effort (the turn decorator also recovers a locked Mac) and
-                        // ensureUnlocked() swallows its own faults, so a fire-and-forget is safe.
-                        viewModelScope.launch { onLinkOnline() }
-                    }
-                    previous = status
+    init {
+        _state.update { it.copy(edgeFallbackReady = edgeReady()) }
+        viewModelScope.launch {
+            var previous: LinkStatus? = null
+            linkStatusSource.status().collect { status ->
+                // Re-read edge readiness here rather than only at construction: the bundle
+                // can be installed while this ViewModel is alive, and a link change is
+                // exactly when the answer starts to matter. Workspace loads refresh it too,
+                // since a steady link emits once and then stays quiet.
+                _state.update { reduceLinkStatus(it, status).copy(edgeFallbackReady = edgeReady()) }
+                // On the transition into Online, give the store-key deliverer a chance to
+                // unlock a Mac that came up locked (issue #363). It is a no-op unless the Mac
+                // actually reports locked, so it never bumps the sync epoch needlessly.
+                if (status == LinkStatus.Online && previous != LinkStatus.Online) {
+                    // Launch rather than await: a slow unlock dial must not block the status
+                    // collector (and with it the offline banner and send-gating). The unlock is
+                    // best-effort (the turn decorator also recovers a locked Mac) and
+                    // ensureUnlocked() swallows its own faults, so a fire-and-forget is safe.
+                    viewModelScope.launch { onLinkOnline() }
                 }
-            }
-            viewModelScope.launch {
-                _state
-                    .map { SessionState(it.selectedProjectId, it.input) }
-                    .distinctUntilChanged()
-                    .collect { sessionStore.save(it) }
+                previous = status
             }
         }
-
-        fun onIntent(intent: ConversationIntent) {
-            when (intent) {
-                is ConversationIntent.InputChanged -> _state.update { it.copy(input = intent.text) }
-                is ConversationIntent.Send -> send(intent.voice)
-                ConversationIntent.Retry -> retry()
-                ConversationIntent.Reconnect -> linkStatusSource.recheck()
-                ConversationIntent.LoadWorkspace -> loadWorkspace()
-                is ConversationIntent.SelectProject -> selectProject(intent.id)
-                is ConversationIntent.SelectChat -> chatManager.select(intent.id)
-                ConversationIntent.NewChat -> chatManager.create()
-                is ConversationIntent.DeleteChat -> chatManager.delete(intent.id)
-                is ConversationIntent.RenameChat -> chatManager.rename(intent.id, intent.title)
-            }
-        }
-
-        private fun send(voice: Boolean) {
-            val current = _state.value
-            if (!current.canSend) return
-            val history = current.messages + ChatMessage(Role.User, current.input.trim())
-            _state.update { it.copy(input = "") }
-            startTurn(history, voice)
-        }
-
-        private fun retry() {
-            val current = _state.value
-            if (current.linkStatus == LinkStatus.Offline && !current.edgeFallbackReady) return
-            val history = retryHistory
-            if (history != null) {
-                startTurn(history)
-                return
-            }
-            if (_state.value.error != null) loadWorkspace()
-        }
-
-        private fun startTurn(
-            history: List<ChatMessage>,
-            voice: Boolean = false,
-        ) {
-            retryHistory = null
-            _state.update {
-                it.copy(
-                    messages = history + ChatMessage(Role.Assistant, "", isStreaming = true),
-                    isStreaming = true,
-                    error = null,
-                )
-            }
-            streamJob?.cancel()
-            streamJob = viewModelScope.launch { collectStream(history, voice) }
-        }
-
-        private suspend fun collectStream(
-            history: List<ChatMessage>,
-            voice: Boolean,
-        ) {
-            var sawDone = false
-            var firstToken = true
-            val startNs = System.nanoTime()
-            Log.i(TIMING_TAG, "turn sent")
-            client
-                .stream(history, voice)
-                .catch { failTurn(history) }
-                .collect { event ->
-                    when (event) {
-                        is StreamEvent.Delta -> {
-                            if (firstToken) {
-                                firstToken = false
-                                Log.i(TIMING_TAG, "first token @${(System.nanoTime() - startNs) / 1_000_000}ms")
-                            }
-                        }
-                        is StreamEvent.Done -> {
-                            sawDone = true
-                            Log.i(TIMING_TAG, "stream done @${(System.nanoTime() - startNs) / 1_000_000}ms")
-                        }
-                        is StreamEvent.Failed -> {
-                            retryHistory = history
-                            // Only a transport failure says anything about the link. A refusal
-                            // the Mac itself sent proves the opposite: it answered.
-                            if (event.code == TunnelingChatCompletionsClient.MAC_UNREACHABLE) {
-                                linkStatusSource.recheck()
-                            }
-                        }
-                        // The phone only answers a turn the Mac produced nothing for, so this
-                        // is itself evidence the link moved since the last check.
-                        StreamEvent.ServedLocally -> linkStatusSource.recheck()
-                        else -> Unit
-                    }
-                    _state.update { reduceStreamEvent(it, event) }
-                }
-            if (!sawDone && _state.value.error == null) failTurn(history)
-        }
-
-        private fun failTurn(history: List<ChatMessage>) {
-            retryHistory = history
-            // A turn that died on the transport is exactly when the link may have moved (the
-            // Mac slept, the network changed), so ask the source to re-check now instead of
-            // leaving a bare error over a link the UI still claims is online.
-            linkStatusSource.recheck()
-            _state.update { reduceStreamEvent(it, StreamEvent.Failed(CONNECTION_LOST, null)) }
-        }
-
-        private fun loadWorkspace() {
-            // Entering the screen is the other moment edge readiness can have changed since the
-            // last check (the bundle was installed while the app was backgrounded).
-            _state.update { it.copy(error = null, edgeFallbackReady = edgeReady()) }
-            viewModelScope.launch {
-                runCatching { projectsClient.projects() }
-                    .onSuccess { projects ->
-                        _state.update { reduceProjectsLoaded(it, projects) }
-                        ensureHistory(_state.value.selectedProjectId)
-                    }
-                    .onFailure { surfaceLoadFailure(it) }
-            }
-            chatManager.load()
-        }
-
-        private fun selectProject(projectId: String?) {
-            if (projectId == _state.value.selectedProjectId) return
-            streamJob?.cancel()
-            retryHistory = null
-            _state.update { reduceProjectSelected(it, projectId) }
-            ensureHistory(projectId)
-        }
-
-        private fun ensureHistory(projectId: String?) {
-            if (_state.value.hasHistoryFor(projectId)) return
-            viewModelScope.launch {
-                runCatching { projectsClient.history(projectId) }
-                    .onSuccess { messages -> _state.update { reduceHistoryLoaded(it, projectId, messages) } }
-                    .onFailure { surfaceLoadFailure(it) }
-            }
-        }
-
-        private fun surfaceLoadFailure(failure: Throwable) {
-            if (failure is CancellationException) throw failure
-            _state.update { it.copy(error = failure.message ?: LOAD_FAILED) }
-        }
-
-        companion object {
-            private const val LOAD_FAILED = "Could not reach your Mac to load projects."
-            private const val TIMING_TAG = "SottoTiming"
-
-            /**
-             * A [ViewModelProvider.Factory] that streams chat over the real iroh transport:
-             * the tunneling client dials the Mac through the in-process sidecar, and projects
-             * and history come from the offline-first sync mirror (docs/specs/sync.md section
-             * 1) rather than canned data. Link status is the real [ProbingLinkStatusSource],
-             * which reaches the Mac's own health probe over that same tunnel (issue #291).
-             *
-             * Before pairing there is no Mac to dial (dial trust comes only from pairing,
-             * docs/specs/transport.md sections 4 and 5), so a turn fails with a prompt to
-             * pair rather than dialing a hardcoded peer. The peer is read per turn, not
-             * captured here: this ViewModel lives on the navigation start destination and
-             * survives the trip to the pairing screen, so a pairing done mid-session takes
-             * effect on the next message rather than the next launch.
-             */
-            fun transportFactory(context: Context): ViewModelProvider.Factory =
-                viewModelFactory {
-                    initializer {
-                        val store = MacPeerStore.forContext(context)
-                        val socketPath = SidecarHost.socketPath(context)
-                        val edge = OnDeviceChatCompletionsClient(MediaPipeOnDeviceLlm.forContext(context))
-                        val deliverer =
-                            StoreKeyDeliverer(
-                                vault = AndroidStoreKeyVault.forContext(context),
-                                client =
-                                    TunnelingStoreUnlockClient(
-                                        connector = LocalSocketConnector(socketPath),
-                                        macPeer = store::load,
-                                    ),
-                            )
-                        ConversationViewModel(
-                            // Wrapped so a turn that failed, or a reply that landed while the app
-                            // was away, reaches the user as a notification (issue #301). Inside that,
-                            // the unlocking decorator delivers the store key to a Mac that locked
-                            // mid-session and retries the turn (issue #363).
-                            client =
-                                AlertingChatCompletionsClient(
-                                    UnlockingChatCompletionsClient(
-                                        PairingAwareChatCompletionsClient(socketPath, edge, store::load),
-                                    ) { deliverer.ensureUnlocked() },
-                                    Alerts.getInstance(context),
-                                ),
-                            projectsClient = SyncGraph.getInstance(context).projects,
-                            linkStatusSource =
-                                ProbingLinkStatusSource(
-                                    probe = SidecarHealthProbe(LocalSocketConnector(socketPath), store::load),
-                                    paired = { store.load() != null },
-                                ),
-                            sessionStore = InMemorySessionStateRepository(),
-                            chatsClient = PairingAwareChatsClient(socketPath, store::load),
-                            // A phone that has never paired has no Mac to fall back from; it is
-                            // in setup, not off-network, so it keeps the pairing prompt.
-                            edgeReady = { store.load() != null && edge.isReady() },
-                            // Deliver the key the moment the link comes up, so a Mac that booted
-                            // locked is unlocked before the first turn (issue #363).
-                            onLinkOnline = { deliverer.ensureUnlocked() },
-                        )
-                    }
-                }
+        viewModelScope.launch {
+            _state
+                .map { SessionState(it.selectedProjectId, it.input) }
+                .distinctUntilChanged()
+                .collect { sessionStore.save(it) }
         }
     }
+
+    fun onIntent(intent: ConversationIntent) {
+        when (intent) {
+            is ConversationIntent.InputChanged -> _state.update { it.copy(input = intent.text) }
+            is ConversationIntent.Send -> send(intent.voice)
+            ConversationIntent.Retry -> retry()
+            ConversationIntent.Reconnect -> linkStatusSource.recheck()
+            ConversationIntent.LoadWorkspace -> loadWorkspace()
+            is ConversationIntent.SelectProject -> selectProject(intent.id)
+            is ConversationIntent.SelectChat -> chatManager.select(intent.id)
+            ConversationIntent.NewChat -> chatManager.create()
+            is ConversationIntent.DeleteChat -> chatManager.delete(intent.id)
+            is ConversationIntent.RenameChat -> chatManager.rename(intent.id, intent.title)
+        }
+    }
+
+    private fun send(voice: Boolean) {
+        val current = _state.value
+        if (!current.canSend) return
+        val history = current.messages + ChatMessage(Role.User, current.input.trim())
+        _state.update { it.copy(input = "") }
+        startTurn(history, voice)
+    }
+
+    private fun retry() {
+        val current = _state.value
+        if (current.linkStatus == LinkStatus.Offline && !current.edgeFallbackReady) return
+        val history = retryHistory
+        if (history != null) {
+            startTurn(history)
+            return
+        }
+        if (_state.value.error != null) loadWorkspace()
+    }
+
+    private fun startTurn(
+        history: List<ChatMessage>,
+        voice: Boolean = false,
+    ) {
+        retryHistory = null
+        _state.update {
+            it.copy(
+                messages = history + ChatMessage(Role.Assistant, "", isStreaming = true),
+                isStreaming = true,
+                error = null,
+            )
+        }
+        streamJob?.cancel()
+        streamJob = viewModelScope.launch { collectStream(history, voice) }
+    }
+
+    private suspend fun collectStream(
+        history: List<ChatMessage>,
+        voice: Boolean,
+    ) {
+        var sawDone = false
+        var firstToken = true
+        val startNs = System.nanoTime()
+        Log.i(TIMING_TAG, "turn sent")
+        client
+            .stream(history, voice)
+            .catch { failTurn(history) }
+            .collect { event ->
+                when (event) {
+                    is StreamEvent.Delta -> {
+                        if (firstToken) {
+                            firstToken = false
+                            Log.i(TIMING_TAG, "first token @${(System.nanoTime() - startNs) / 1_000_000}ms")
+                        }
+                    }
+                    is StreamEvent.Done -> {
+                        sawDone = true
+                        Log.i(TIMING_TAG, "stream done @${(System.nanoTime() - startNs) / 1_000_000}ms")
+                    }
+                    is StreamEvent.Failed -> {
+                        retryHistory = history
+                        // Only a transport failure says anything about the link. A refusal
+                        // the Mac itself sent proves the opposite: it answered.
+                        if (event.code == TunnelingChatCompletionsClient.MAC_UNREACHABLE) {
+                            linkStatusSource.recheck()
+                        }
+                    }
+                    // The phone only answers a turn the Mac produced nothing for, so this
+                    // is itself evidence the link moved since the last check.
+                    StreamEvent.ServedLocally -> linkStatusSource.recheck()
+                    else -> Unit
+                }
+                _state.update { reduceStreamEvent(it, event) }
+            }
+        if (!sawDone && _state.value.error == null) failTurn(history)
+    }
+
+    private fun failTurn(history: List<ChatMessage>) {
+        retryHistory = history
+        // A turn that died on the transport is exactly when the link may have moved (the
+        // Mac slept, the network changed), so ask the source to re-check now instead of
+        // leaving a bare error over a link the UI still claims is online.
+        linkStatusSource.recheck()
+        _state.update { reduceStreamEvent(it, StreamEvent.Failed(CONNECTION_LOST, null)) }
+    }
+
+    private fun loadWorkspace() {
+        // Entering the screen is the other moment edge readiness can have changed since the
+        // last check (the bundle was installed while the app was backgrounded).
+        _state.update { it.copy(error = null, edgeFallbackReady = edgeReady()) }
+        viewModelScope.launch {
+            runCatching { projectsClient.projects() }
+                .onSuccess { projects ->
+                    _state.update { reduceProjectsLoaded(it, projects) }
+                    ensureHistory(_state.value.selectedProjectId)
+                }
+                .onFailure { surfaceLoadFailure(it) }
+        }
+        chatManager.load()
+    }
+
+    private fun selectProject(projectId: String?) {
+        if (projectId == _state.value.selectedProjectId) return
+        streamJob?.cancel()
+        retryHistory = null
+        _state.update { reduceProjectSelected(it, projectId) }
+        ensureHistory(projectId)
+    }
+
+    private fun ensureHistory(projectId: String?) {
+        if (_state.value.hasHistoryFor(projectId)) return
+        viewModelScope.launch {
+            runCatching { projectsClient.history(projectId) }
+                .onSuccess { messages -> _state.update { reduceHistoryLoaded(it, projectId, messages) } }
+                .onFailure { surfaceLoadFailure(it) }
+        }
+    }
+
+    private fun surfaceLoadFailure(failure: Throwable) {
+        if (failure is CancellationException) throw failure
+        _state.update { it.copy(error = failure.message ?: LOAD_FAILED) }
+    }
+
+    companion object {
+        private const val LOAD_FAILED = "Could not reach your Mac to load projects."
+        private const val TIMING_TAG = "SottoTiming"
+
+        /**
+         * A [ViewModelProvider.Factory] that streams chat over the real iroh transport:
+         * the tunneling client dials the Mac through the in-process sidecar, and projects
+         * and history come from the offline-first sync mirror (docs/specs/sync.md section
+         * 1) rather than canned data. Link status is the real [ProbingLinkStatusSource],
+         * which reaches the Mac's own health probe over that same tunnel (issue #291).
+         *
+         * Before pairing there is no Mac to dial (dial trust comes only from pairing,
+         * docs/specs/transport.md sections 4 and 5), so a turn fails with a prompt to
+         * pair rather than dialing a hardcoded peer. The peer is read per turn, not
+         * captured here: this ViewModel lives on the navigation start destination and
+         * survives the trip to the pairing screen, so a pairing done mid-session takes
+         * effect on the next message rather than the next launch.
+         */
+        fun transportFactory(context: Context): ViewModelProvider.Factory =
+            viewModelFactory {
+                initializer {
+                    val store = MacPeerStore.forContext(context)
+                    val socketPath = SidecarHost.socketPath(context)
+                    val edge = OnDeviceChatCompletionsClient(MediaPipeOnDeviceLlm.forContext(context))
+                    val deliverer =
+                        StoreKeyDeliverer(
+                            vault = AndroidStoreKeyVault.forContext(context),
+                            client =
+                                TunnelingStoreUnlockClient(
+                                    connector = LocalSocketConnector(socketPath),
+                                    macPeer = store::load,
+                                ),
+                        )
+                    ConversationViewModel(
+                        // Wrapped so a turn that failed, or a reply that landed while the app
+                        // was away, reaches the user as a notification (issue #301). Inside that,
+                        // the unlocking decorator delivers the store key to a Mac that locked
+                        // mid-session and retries the turn (issue #363).
+                        client =
+                            AlertingChatCompletionsClient(
+                                UnlockingChatCompletionsClient(
+                                    PairingAwareChatCompletionsClient(socketPath, edge, store::load),
+                                ) { deliverer.ensureUnlocked() },
+                                Alerts.getInstance(context),
+                            ),
+                        projectsClient = SyncGraph.getInstance(context).projects,
+                        linkStatusSource =
+                            ProbingLinkStatusSource(
+                                probe = SidecarHealthProbe(LocalSocketConnector(socketPath), store::load),
+                                paired = { store.load() != null },
+                            ),
+                        sessionStore = InMemorySessionStateRepository(),
+                        chatsClient = PairingAwareChatsClient(socketPath, store::load),
+                        // A phone that has never paired has no Mac to fall back from; it is
+                        // in setup, not off-network, so it keeps the pairing prompt.
+                        edgeReady = { store.load() != null && edge.isReady() },
+                        // Deliver the key the moment the link comes up, so a Mac that booted
+                        // locked is unlocked before the first turn (issue #363).
+                        onLinkOnline = { deliverer.ensureUnlocked() },
+                    )
+                }
+            }
+    }
+}
 
 /**
  * The initial UI state for a launch, seeded from the persisted [session]: the last-open
