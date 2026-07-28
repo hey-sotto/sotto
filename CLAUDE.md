@@ -265,6 +265,7 @@ the **phone edge** and in **packaging**:
   `.system(size: 11)` converts to `.subheadline`), and `SottoDesign/Accessibility.swift` adds
   `sottoHeading()` plus the named `SottoReadingOrder` used by the split view. Verifying the
   result with a real TalkBack/VoiceOver pass on device stays `test:manual`.
+- Ops (Mac mini durability, #148): the codifiable half is in [`deploy/mac-mini/`](deploy/mac-mini/): launchd LaunchAgent templates for the orchestrator, iroh sidecar (listen mode), and Ollama (RunAtLoad + KeepAlive; agents not daemons, since Ollama's Metal GPU needs a logged-in session, so the mini auto-logs-in), `install.sh` to render + load them, `firewall.sh` (pf default-deny inbound, loopback + one iroh UDP port), and `backup.sh`/`restore.sh` (age-encrypted backup of `node.key`/`trust.json`/store, restorable off-box). The operator half stays human (`pmset` power settings, auto-login, the backup destination, the first tested restore); #148 stays open for those.
 - Packaging: `package.sh` now stages the built iroh sidecar into the `.dmg` and defines
   the appliance's required fleet (orchestrator, sidecar, Ollama) versus the opt-in Mac
   speech services (Kokoro/whisper, not launched by default, absence not unhealthy) via
@@ -567,7 +568,7 @@ sotto/
 │   └── docker-compose.yml
 ├── mac-app/              # SwiftUI Dock app + menu-bar supervisor (SottoDesign, SottoWorkspace,
 │                         # TransportClient sidecar client, OrchestratorClient HTTP/SSE client)
-├── deploy/               # compose.linux-nvidia.yml (full in-container GPU), ci-runners/ (self-hosted runner compose), sitrep/ (the live dashboard Worker)
+├── deploy/               # compose.linux-nvidia.yml (GPU), ci-runners/ (CI runner), sitrep/ (dashboard Worker), mac-mini/ (durable-server ops kit)
 ├── docs/
 │   ├── index.html        # design + docs site (GitHub Pages, sotto.doyled-it.com)
 │   └── specs/            # implementation contracts: the source of truth when building

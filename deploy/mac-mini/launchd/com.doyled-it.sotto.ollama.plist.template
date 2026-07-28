@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Ollama, the model engine. A LaunchAgent (not a LaunchDaemon) because Metal GPU
+  access needs a logged-in GUI session; see README.md. install.sh renders the
+  @TOKENS@ from sotto-mini.env into ~/Library/LaunchAgents.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.doyled-it.sotto.ollama</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@OLLAMA_BIN@</string>
+		<string>serve</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>@SOTTO_HOME@/logs/ollama.out.log</string>
+	<key>StandardErrorPath</key>
+	<string>@SOTTO_HOME@/logs/ollama.err.log</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>OLLAMA_HOST</key>
+		<string>127.0.0.1:11434</string>
+	</dict>
+</dict>
+</plist>

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The iroh transport sidecar in listen mode (the home node): it accepts
+  authenticated peers and bridges them to the orchestrator over loopback. A
+  LaunchAgent, RunAtLoad + KeepAlive so it comes up on login and restarts on
+  crash. It reads its config from the environment (config-and-secrets.md 4, 7);
+  install.sh renders the @TOKENS@ from sotto-mini.env.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.doyled-it.sotto.sidecar</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@SIDECAR_BIN@</string>
+		<string>listen</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>@SOTTO_HOME@/logs/sidecar.out.log</string>
+	<key>StandardErrorPath</key>
+	<string>@SOTTO_HOME@/logs/sidecar.err.log</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>SOTTO_SIDECAR_SOCKET</key>
+		<string>@SOTTO_HOME@/run/iroh.sock</string>
+		<key>SOTTO_SIDECAR_STATE_DIR</key>
+		<string>@SOTTO_HOME@/sidecar</string>
+		<key>SOTTO_IROH_SECRET_KEY_FILE</key>
+		<string>@SOTTO_HOME@/secrets/node.key</string>
+		<key>SOTTO_TRUST_STORE</key>
+		<string>@SOTTO_HOME@/config/trust.json</string>
+		<key>SOTTO_SIDECAR_BACKEND</key>
+		<string>@SOTTO_ORCH_HOST@:@SOTTO_ORCH_PORT@</string>
+		<key>SOTTO_IROH_ALPN</key>
+		<string>sotto/data/1</string>
+		<key>SOTTO_IROH_BIND_PORT</key>
+		<string>@SOTTO_IROH_BIND_PORT@</string>
+	</dict>
+</dict>
+</plist>
