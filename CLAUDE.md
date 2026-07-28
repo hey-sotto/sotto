@@ -536,13 +536,17 @@ the **phone edge** and in **packaging**:
   never orphans the Mac's ciphertext), a `TunnelingStoreUnlockClient` speaks `/health/ready`
   and `/v1/unlock` over the same iroh passthrough the chat client uses, and a
   `StoreKeyDeliverer` delivers it only when the Mac reports `orchestrator_locked`
-  (detect-locked-first, because `/v1/unlock` bumps the sync epoch every call). It fires on
-  link-online and, via an `UnlockingChatCompletionsClient` decorator, re-delivers and retries
-  a turn that hit a locked Mac mid-session. Still open on #311 and its siblings: key rotation
-  and mismatch-recovery (the Mac has no unlock-time mismatch report and no re-encrypt path),
-  in-app key backup (the phone is the sole durable custodian, so losing it orphans the
-  ciphertext), wiring the vault into Settings Erase, the `SOTTO_STORE_KEY` local/dev path,
-  spec reconciliation (#314), and the `sync_records.fields` mirror still plaintext at rest.
+  (detect-locked-first, because `/v1/unlock` bumps the sync epoch every call; concurrent
+  callers are serialized by a mutex so the on-connect trigger and a turn cannot double-bump
+  it). It fires on link-online and, via an `UnlockingChatCompletionsClient` decorator that
+  keys off the transport's `orchestrator_locked` failure code, re-delivers and retries a turn
+  that hit a locked Mac mid-session. Settings "erase everything" drops the wrapped key blob,
+  which is also the recovery path if the Keystore state ever changes and the old blob can no
+  longer be unwrapped (the vault fails loud rather than silently minting a new key). Still open
+  on #311 and its siblings: key rotation and mismatch-recovery (the Mac has no unlock-time
+  mismatch report and no re-encrypt path), in-app key backup (the phone is the sole durable
+  custodian, so losing it orphans the ciphertext), the `SOTTO_STORE_KEY` local/dev path, spec
+  reconciliation (#314), and the `sync_records.fields` mirror still plaintext at rest.
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).
