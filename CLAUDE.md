@@ -530,10 +530,23 @@ the **phone edge** and in **packaging**:
   the menu-bar panel gains a coral "Lock now" action, a locked banner with a re-unlock key
   field, and a visible locked/unlocked indicator, plus a system-wide panic chord
   (Control-Option-Command-L via a Carbon `GlobalHotKey`) that fires the lock even when Sotto
-  is not frontmost. Still open on #311 and its siblings: the canonical key delivery from the
-  paired phone over the transport (`crypto.unlock` is the receiver; `SOTTO_STORE_KEY` is only
-  the local/dev bring-up path; the mac-app re-unlock field takes the key by hand for now),
-  spec reconciliation (#314), and the `sync_records.fields` mirror is still plaintext at rest.
+  is not frontmost. The phone now delivers that key (#363): a `storekey/` package holds the
+  32-byte key in a Keystore-KEK-wrapped, generate-once `KeyVault` (plain-file fallback where
+  the Keystore is unusable, and it fails loud rather than regenerating an unreadable key so it
+  never orphans the Mac's ciphertext), a `TunnelingStoreUnlockClient` speaks `/health/ready`
+  and `/v1/unlock` over the same iroh passthrough the chat client uses, and a
+  `StoreKeyDeliverer` delivers it only when the Mac reports `orchestrator_locked`
+  (detect-locked-first, because `/v1/unlock` bumps the sync epoch every call; concurrent
+  callers are serialized by a mutex so the on-connect trigger and a turn cannot double-bump
+  it). It fires on link-online and, via an `UnlockingChatCompletionsClient` decorator that
+  keys off the transport's `orchestrator_locked` failure code, re-delivers and retries a turn
+  that hit a locked Mac mid-session. Settings "erase everything" drops the wrapped key blob,
+  which is also the recovery path if the Keystore state ever changes and the old blob can no
+  longer be unwrapped (the vault fails loud rather than silently minting a new key). Still open
+  on #311 and its siblings: key rotation and mismatch-recovery (the Mac has no unlock-time
+  mismatch report and no re-encrypt path), in-app key backup (the phone is the sole durable
+  custodian, so losing it orphans the ciphertext), the `SOTTO_STORE_KEY` local/dev path, spec
+  reconciliation (#314), and the `sync_records.fields` mirror still plaintext at rest.
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).

@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.storekey
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Log
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.security.KeyStore
+import java.security.SecureRandom
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+
+/** The phone's durable custodian of the 32-byte client-side store-encryption key. */
+interface KeyVault {
+    /**
+     * Return the store key, generating and persisting it on the first call and reading it
+     * back on later calls. The key is stable for the life of the install: it decrypts rows
+     * the Mac wrote in earlier sessions, so it is never rotated here (config-and-secrets.md
+     * section 8.2). This phone is the only durable holder; the Mac keeps it in RAM only.
+     */
+    suspend fun loadOrCreateStoreKey(): ByteArray
+}
+
+/**
+ * A [KeyVault] that persists the store key as a [KeyWrapper]-sealed blob in one app-private
+ * file. Generation is once and atomic under a mutex, so two concurrent first-callers agree
+ * on one key. The wrapper is the platform Keystore in production (see [AndroidStoreKeyVault])
+ * and a plain AES key in tests.
+ */
+class WrappedFileKeyVault(
+    private val file: File,
+    private val wrapper: KeyWrapper,
+    private val random: SecureRandom = SecureRandom(),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : KeyVault {
+    private val mutex = Mutex()
+
+    override suspend fun loadOrCreateStoreKey(): ByteArray =
+        withContext(ioDispatcher) {
+            mutex.withLock {
+                readExisting() ?: generateAndPersist()
+            }
+        }
+
+    private fun readExisting(): ByteArray? {
+        if (!file.exists()) return null
+        val key =
+            runCatching { wrapper.unwrap(file.readBytes()) }
+                .getOrElse { cause ->
+                    throw IllegalStateException(
+                        "the store key file exists but could not be opened; refusing to " +
+                            "overwrite it with a new key (the Mac's data was sealed with the old one)",
+                        cause,
+                    )
+                }
+        check(key.size == KEY_LEN) { "the store key file did not decrypt to a $KEY_LEN-byte key" }
+        return key
+    }
+
+    private fun generateAndPersist(): ByteArray {
+        val key = ByteArray(KEY_LEN).also(random::nextBytes)
+        // The temp file must live in the SAME directory as the target so the rename is an
+        // atomic same-filesystem move. A null parent would put the temp in the system temp
+        // dir and the cross-filesystem rename could fail, so the invariant is explicit here.
+        val dir = requireNotNull(file.parentFile) { "the store key file must have a parent directory" }
+        dir.mkdirs()
+        val temp = File.createTempFile("store-key", ".tmp", dir)
+        temp.writeBytes(wrapper.wrap(key))
+        check(temp.renameTo(file)) { "could not move the new store key into place" }
+        return key
+    }
+
+    private companion object {
+        const val KEY_LEN = 32
+    }
+}
+
+/**
+ * Builds the production [KeyVault]: a hardware-backed AES-256-GCM key-encryption key in the
+ * `AndroidKeyStore` wraps the store-key blob, which lives in the app's private files dir.
+ * When the Keystore cannot provide a key (some emulators, a wiped keystore), it falls back
+ * to an unwrapped blob so the app still functions, mirroring the `node.key` 0600 fallback
+ * for the iroh identity key (threat-model.md).
+ */
+object AndroidStoreKeyVault {
+    /**
+     * The wrapped store-key blob under the app's private files dir. Public so the settings
+     * "erase everything" path can delete it (issue #363): the vault caches no key in memory,
+     * so a file delete is enough and the next call regenerates, which is also the recovery
+     * path if the Keystore state ever changes and an existing blob can no longer be unwrapped.
+     */
+    const val BLOB_FILE = "store-key.enc"
+
+    private const val TAG = "StoreKeyVault"
+    private const val KEK_ALIAS = "sotto_store_key_kek"
+    private const val KEYSTORE = "AndroidKeyStore"
+
+    @Volatile private var instance: KeyVault? = null
+
+    fun forContext(context: Context): KeyVault =
+        instance ?: synchronized(this) {
+            instance ?: build(context.applicationContext).also { instance = it }
+        }
+
+    private fun build(app: Context): KeyVault {
+        val file = File(app.filesDir, BLOB_FILE)
+        val wrapper =
+            runCatching { AesGcmKeyWrapper(loadOrCreateKek()) as KeyWrapper }
+                .getOrElse {
+                    Log.w(TAG, "Keystore unavailable; storing the store key unwrapped", it)
+                    IdentityKeyWrapper
+                }
+        return WrappedFileKeyVault(file, wrapper)
+    }
+
+    private fun loadOrCreateKek(): SecretKey {
+        val keystore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+        (keystore.getEntry(KEK_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                KEK_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
+        return generator.generateKey()
+    }
+}

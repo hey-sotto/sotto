@@ -46,6 +46,7 @@ class LocalDataEraserTest {
         seed("sidecar/trust.json")
         seed("sidecar/node.key")
         seed("tool_policy.preferences_pb")
+        seed("store-key.enc")
         seed("models/gemma4-e4b.task")
         preferences = listOf(FakePreferenceBackend(mapOf("a" to "b")), FakePreferenceBackend())
         return LocalDataEraser(
@@ -78,6 +79,7 @@ class LocalDataEraserTest {
             )
             assertTrue("this phone keeps its own identity", exists("sidecar/node.key"))
             assertTrue("tool toggles survive a re-pair", exists("tool_policy.preferences_pb"))
+            assertTrue("the store key survives a re-pair", exists("store-key.enc"))
             assertEquals(0, preferences.sumOf { it.clears })
             assertTrue(cleared.isEmpty())
         }
@@ -114,6 +116,7 @@ class LocalDataEraserTest {
             assertEquals(listOf(nodeId), revoked)
             assertFalse(exists("mac-peer.json"))
             assertFalse(exists("tool_policy.preferences_pb"))
+            assertFalse("the store key blob goes with a full erase", exists("store-key.enc"))
             assertEquals(listOf("tools", "sync"), cleared)
             assertEquals(preferences.size, preferences.sumOf { it.clears })
             assertTrue(preferences.all { it.keys.isEmpty() })

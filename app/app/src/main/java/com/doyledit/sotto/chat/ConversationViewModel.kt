@@ -16,6 +16,9 @@ import com.doyledit.sotto.projects.ProjectsClient
 import com.doyledit.sotto.session.InMemorySessionStateRepository
 import com.doyledit.sotto.session.SessionState
 import com.doyledit.sotto.session.SessionStateRepository
+import com.doyledit.sotto.storekey.AndroidStoreKeyVault
+import com.doyledit.sotto.storekey.StoreKeyDeliverer
+import com.doyledit.sotto.storekey.TunnelingStoreUnlockClient
 import com.doyledit.sotto.sync.SyncGraph
 import com.doyledit.sotto.transport.LinkStatus
 import com.doyledit.sotto.transport.LinkStatusSource
@@ -77,6 +80,7 @@ import kotlinx.coroutines.launch
  * @property sessionStore the device-local store of the last-open project and unsent draft.
  * @property edgeReady whether the phone's own model can answer a turn without the Mac.
  */
+@Suppress("LongParameterList") // seam-injection aggregation point; 3 of 7 params are defaulted
 class ConversationViewModel(
     private val client: ChatCompletionsClient,
     private val projectsClient: ProjectsClient,
@@ -84,6 +88,7 @@ class ConversationViewModel(
     private val sessionStore: SessionStateRepository,
     private val chatsClient: ChatsClient = StubChatsClient,
     private val edgeReady: () -> Boolean = { false },
+    private val onLinkOnline: suspend () -> Unit = {},
 ) : ViewModel() {
     /**
      * Convenience constructor for callers that do not persist the session: it wires the
@@ -124,12 +129,24 @@ class ConversationViewModel(
     init {
         _state.update { it.copy(edgeFallbackReady = edgeReady()) }
         viewModelScope.launch {
+            var previous: LinkStatus? = null
             linkStatusSource.status().collect { status ->
                 // Re-read edge readiness here rather than only at construction: the bundle
                 // can be installed while this ViewModel is alive, and a link change is
                 // exactly when the answer starts to matter. Workspace loads refresh it too,
                 // since a steady link emits once and then stays quiet.
                 _state.update { reduceLinkStatus(it, status).copy(edgeFallbackReady = edgeReady()) }
+                // On the transition into Online, give the store-key deliverer a chance to
+                // unlock a Mac that came up locked (issue #363). It is a no-op unless the Mac
+                // actually reports locked, so it never bumps the sync epoch needlessly.
+                if (status == LinkStatus.Online && previous != LinkStatus.Online) {
+                    // Launch rather than await: a slow unlock dial must not block the status
+                    // collector (and with it the offline banner and send-gating). The unlock is
+                    // best-effort (the turn decorator also recovers a locked Mac) and
+                    // ensureUnlocked() swallows its own faults, so a fire-and-forget is safe.
+                    viewModelScope.launch { onLinkOnline() }
+                }
+                previous = status
             }
         }
         viewModelScope.launch {
@@ -301,12 +318,25 @@ class ConversationViewModel(
                     val store = MacPeerStore.forContext(context)
                     val socketPath = SidecarHost.socketPath(context)
                     val edge = OnDeviceChatCompletionsClient(MediaPipeOnDeviceLlm.forContext(context))
+                    val deliverer =
+                        StoreKeyDeliverer(
+                            vault = AndroidStoreKeyVault.forContext(context),
+                            client =
+                                TunnelingStoreUnlockClient(
+                                    connector = LocalSocketConnector(socketPath),
+                                    macPeer = store::load,
+                                ),
+                        )
                     ConversationViewModel(
                         // Wrapped so a turn that failed, or a reply that landed while the app
-                        // was away, reaches the user as a notification (issue #301).
+                        // was away, reaches the user as a notification (issue #301). Inside that,
+                        // the unlocking decorator delivers the store key to a Mac that locked
+                        // mid-session and retries the turn (issue #363).
                         client =
                             AlertingChatCompletionsClient(
-                                PairingAwareChatCompletionsClient(socketPath, edge, store::load),
+                                UnlockingChatCompletionsClient(
+                                    PairingAwareChatCompletionsClient(socketPath, edge, store::load),
+                                ) { deliverer.ensureUnlocked() },
                                 Alerts.getInstance(context),
                             ),
                         projectsClient = SyncGraph.getInstance(context).projects,
@@ -320,6 +350,9 @@ class ConversationViewModel(
                         // A phone that has never paired has no Mac to fall back from; it is
                         // in setup, not off-network, so it keeps the pairing prompt.
                         edgeReady = { store.load() != null && edge.isReady() },
+                        // Deliver the key the moment the link comes up, so a Mac that booted
+                        // locked is unlocked before the first turn (issue #363).
+                        onLinkOnline = { deliverer.ensureUnlocked() },
                     )
                 }
             }
