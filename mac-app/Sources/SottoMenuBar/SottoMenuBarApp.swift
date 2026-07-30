@@ -72,7 +72,7 @@ struct SottoMenuBarApp: App {
     /// snapshot of it.
     private static let supervisor = Supervisor(
         specs: ServiceSpec.defaults(configuration: settingsStore.load().serviceConfiguration),
-        runner: ProcessServiceRunner(logSink: SottoMenuBarApp.logStore)
+        runner: LaunchdServiceRunner() // durable launchd agents; app is their controller
     )
 
     /// Where this Mac's orchestrator listens, from the saved settings.

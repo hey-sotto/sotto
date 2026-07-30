@@ -151,10 +151,15 @@ public extension ServiceSpec {
     /// "leave it alone", and exporting a blank `SOTTO_MODEL_FAST` would fail startup on
     /// a deployment that configures the real tags itself.
     private static func orchestrator(_ configuration: ServiceConfiguration) -> ServiceSpec {
+        // The orchestrator's model target: an explicit override (an observability proxy
+        // that forwards to Ollama) when set, else native Ollama directly.
+        let ollamaHost = configuration.ollamaHostOverride.isEmpty
+            ? "http://\(configuration.ollamaAuthority)"
+            : configuration.ollamaHostOverride
         var environment = [
             "SOTTO_ORCH_HOST": "127.0.0.1",
             "SOTTO_ORCH_PORT": String(configuration.orchestratorPort),
-            "OLLAMA_HOST": "http://\(configuration.ollamaAuthority)",
+            "OLLAMA_HOST": ollamaHost,
             "SOTTO_TTS_HOST": "http://127.0.0.1:8880",
             // The orchestrator reaches the sidecar over the same local control
             // socket the sidecar listens on (config-and-secrets.md section 4.6).
@@ -165,6 +170,9 @@ public extension ServiceSpec {
         }
         if !configuration.qualityModel.isEmpty {
             environment["SOTTO_MODEL_QUALITY"] = configuration.qualityModel
+        }
+        if !configuration.ollamaApiKey.isEmpty {
+            environment["SOTTO_OLLAMA_API_KEY"] = configuration.ollamaApiKey
         }
         return ServiceSpec(
             service: .orchestrator,
