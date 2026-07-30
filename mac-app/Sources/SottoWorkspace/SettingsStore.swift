@@ -56,7 +56,9 @@ public struct UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable {
             irohBindPort: int(Keys.irohBindPort, fallback.irohBindPort),
             relayURL: defaults.string(forKey: Keys.relayURL) ?? fallback.relayURL,
             fastModel: defaults.string(forKey: Keys.fastModel) ?? fallback.fastModel,
-            qualityModel: defaults.string(forKey: Keys.qualityModel) ?? fallback.qualityModel
+            qualityModel: defaults.string(forKey: Keys.qualityModel) ?? fallback.qualityModel,
+            ollamaHostOverride: defaults.string(forKey: Keys.ollamaHostOverride) ?? fallback.ollamaHostOverride,
+            ollamaApiKey: defaults.string(forKey: Keys.ollamaApiKey) ?? fallback.ollamaApiKey
         )
     }
 
@@ -69,6 +71,8 @@ public struct UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable {
         defaults.set(settings.relayURL, forKey: Keys.relayURL)
         defaults.set(settings.fastModel, forKey: Keys.fastModel)
         defaults.set(settings.qualityModel, forKey: Keys.qualityModel)
+        defaults.set(settings.ollamaHostOverride, forKey: Keys.ollamaHostOverride)
+        defaults.set(settings.ollamaApiKey, forKey: Keys.ollamaApiKey)
     }
 
     public func loadToolDefaults() -> [String: Bool] {
@@ -102,6 +106,8 @@ public struct UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable {
         static let relayURL = "relayURL"
         static let fastModel = "fastModel"
         static let qualityModel = "qualityModel"
+        static let ollamaHostOverride = "ollamaHostOverride"
+        static let ollamaApiKey = "ollamaApiKey"
         static let toolDefaults = "toolDefaults"
     }
 }

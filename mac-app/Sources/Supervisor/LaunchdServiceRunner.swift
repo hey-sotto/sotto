@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+import Foundation
+
+/// The launchctl operations the launchd runner needs, behind a seam so the runner is
+/// testable without touching the real service-management database.
+public protocol LaunchctlControl: Sendable {
+    /// Loads the agent at `plistPath` into the user's GUI domain and enables it.
+    func bootstrap(plistPath: String, label: String) throws
+    /// Unloads the agent, tolerating a label that is not currently loaded.
+    func bootout(label: String)
+    /// The running pid for `label`, or nil when the agent is loaded-but-not-running or
+    /// not loaded at all.
+    func pid(label: String) -> Int32?
+}
+
+/// An error rendering or loading a launchd agent.
+public enum LaunchdRunnerError: Error, Equatable {
+    /// `launchctl bootstrap` exited non-zero; the string carries stderr for logs.
+    case bootstrapFailed(String)
+    /// The rendered plist could not be written to the LaunchAgents directory.
+    case plistWriteFailed(String)
+}
+
+/// A running service backed by a launchd agent rather than a child process.
+///
+/// launchd owns the process lifecycle: `RunAtLoad` starts it, `KeepAlive` restarts it
+/// on crash, and both survive the mac-app quitting. This handle only reads liveness
+/// (the agent's pid) and tears the agent down on `terminate`, so the durability lives in
+/// launchd while the app stays the controller and status surface.
+final class LaunchdRunningService: RunningService, @unchecked Sendable {
+    private let label: String
+    private let control: LaunchctlControl
+
+    init(label: String, control: LaunchctlControl) {
+        self.label = label
+        self.control = control
+    }
+
+    var isRunning: Bool {
+        control.pid(label: label) != nil
+    }
+
+    var processIdentifier: Int32 {
+        // -1 when launchd reports no running pid; the sampler renders that as "--"
+        // rather than sampling a bogus process.
+        control.pid(label: label) ?? -1
+    }
+
+    func terminate() {
+        // A full bootout, so `KeepAlive` does not relaunch it: a stop must stay stopped.
+        control.bootout(label: label)
+    }
+}
+
+/// A `ServiceRunner` that manages each service as a durable launchd LaunchAgent.
+///
+/// `launch` renders the spec into a LaunchAgent plist (in the user's `LaunchAgents`
+/// directory), boots out any stale copy, and bootstraps the fresh one into the GUI
+/// domain. Because the agent carries `RunAtLoad` + `KeepAlive`, the service then starts
+/// at login and restarts on crash independently of the mac-app; the app is its
+/// installer, controller, and status surface, not its parent process. This is the
+/// "app manages launchd" posture: durable like the ops kit, driven from the app UI.
+///
+/// The executable is resolved to an absolute path inside the same trusted directories
+/// the process runner uses (never `PATH`), so the plist launches exactly the file the
+/// app trusts.
+public struct LaunchdServiceRunner: ServiceRunner {
+    private let trustedDirectories: [URL]
+    private let launchAgentsDirectory: URL
+    private let logDirectory: URL
+    private let control: LaunchctlControl
+
+    /// Creates a launchd runner.
+    ///
+    /// - Parameters:
+    ///   - trustedDirectories: Directories searched to resolve a bare executable name.
+    ///     Defaults to the process runner's trusted list (app bundle first).
+    ///   - launchAgentsDirectory: Where rendered plists are written. Defaults to
+    ///     `~/Library/LaunchAgents`.
+    ///   - logDirectory: Where each service's stdout/stderr is written. Defaults to
+    ///     `~/Library/Logs/SOTTO`.
+    ///   - control: The launchctl seam. Defaults to the real system launchctl.
+    public init(
+        trustedDirectories: [URL] = ProcessServiceRunner.defaultTrustedDirectories,
+        launchAgentsDirectory: URL = LaunchdServiceRunner.defaultLaunchAgentsDirectory,
+        logDirectory: URL = LaunchdServiceRunner.defaultLogDirectory,
+        control: LaunchctlControl = SystemLaunchctl()
+    ) {
+        self.trustedDirectories = trustedDirectories
+        self.launchAgentsDirectory = launchAgentsDirectory
+        self.logDirectory = logDirectory
+        self.control = control
+    }
+
+    public func launch(_ spec: ServiceSpec) throws -> RunningService {
+        let executableURL = try ProcessServiceRunner.resolveExecutable(
+            spec.executable, trustedDirectories: trustedDirectories
+        )
+        let label = Self.label(for: spec.service)
+
+        var environment = spec.environment
+        // Pin the agent's PATH to the trusted list so anything it spawns cannot be
+        // hijacked via an inherited, possibly user-writable, PATH entry, matching the
+        // process runner's hardening.
+        environment["PATH"] = trustedDirectories.map(\.path).joined(separator: ":")
+
+        let outPath = logDirectory.appendingPathComponent("\(spec.service.rawValue).out.log").path
+        let errPath = logDirectory.appendingPathComponent("\(spec.service.rawValue).err.log").path
+
+        let plistData = try Self.renderPlist(
+            label: label,
+            executablePath: executableURL.path,
+            arguments: spec.arguments,
+            environment: environment,
+            logPaths: (out: outPath, err: errPath)
+        )
+
+        do {
+            try FileManager.default.createDirectory(at: launchAgentsDirectory, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: logDirectory, withIntermediateDirectories: true)
+        } catch {
+            throw LaunchdRunnerError.plistWriteFailed(error.localizedDescription)
+        }
+
+        let plistURL = launchAgentsDirectory.appendingPathComponent("\(label).plist")
+        do {
+            try plistData.write(to: plistURL, options: .atomic)
+        } catch {
+            throw LaunchdRunnerError.plistWriteFailed(error.localizedDescription)
+        }
+
+        // Reload cleanly: drop any stale instance first (ignored if absent), then load.
+        control.bootout(label: label)
+        try control.bootstrap(plistPath: plistURL.path, label: label)
+
+        return LaunchdRunningService(label: label, control: control)
+    }
+
+    /// The launchd label for a service, e.g. `com.doyled-it.sotto.orchestrator`.
+    static func label(for service: ManagedService) -> String {
+        "com.doyled-it.sotto.\(service.rawValue)"
+    }
+
+    /// Render a LaunchAgent plist as XML data. Pure, so it is unit-testable.
+    ///
+    /// The agent is `RunAtLoad` + `KeepAlive` with a 10 s throttle, the same durable
+    /// posture as the committed ops-kit templates.
+    static func renderPlist(
+        label: String,
+        executablePath: String,
+        arguments: [String],
+        environment: [String: String],
+        logPaths: (out: String, err: String)
+    ) throws -> Data {
+        let plist: [String: Any] = [
+            "Label": label,
+            "ProgramArguments": [executablePath] + arguments,
+            "RunAtLoad": true,
+            "KeepAlive": true,
+            "ThrottleInterval": 10,
+            "EnvironmentVariables": environment,
+            "StandardOutPath": logPaths.out,
+            "StandardErrorPath": logPaths.err,
+        ]
+        return try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+    }
+
+    /// The default LaunchAgents directory, `~/Library/LaunchAgents`.
+    public static var defaultLaunchAgentsDirectory: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+    }
+
+    /// The default log directory, `~/Library/Logs/SOTTO`.
+    public static var defaultLogDirectory: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/SOTTO", isDirectory: true)
+    }
+}
+
+/// The real launchctl, driving the user's GUI domain via the `launchctl` binary.
+public struct SystemLaunchctl: LaunchctlControl {
+    private var domain: String {
+        "gui/\(getuid())"
+    }
+
+    public init() {}
+
+    public func bootstrap(plistPath: String, label: String) throws {
+        let result = Self.run(["bootstrap", domain, plistPath])
+        // A benign race: another path already loaded it. Treat an already-bootstrapped
+        // label as success rather than failing the launch.
+        if result.status != 0, !result.stderr.contains("already"), pid(label: label) == nil {
+            throw LaunchdRunnerError.bootstrapFailed(result.stderr.isEmpty ? "exit \(result.status)" : result.stderr)
+        }
+        _ = Self.run(["enable", "\(domain)/\(label)"])
+    }
+
+    public func bootout(label: String) {
+        _ = Self.run(["bootout", "\(domain)/\(label)"])
+    }
+
+    public func pid(label: String) -> Int32? {
+        let result = Self.run(["print", "\(domain)/\(label)"])
+        guard result.status == 0 else { return nil }
+        // `launchctl print` emits a line like `\tpid = 12345`. A loaded-but-not-running
+        // agent omits it, which is exactly the nil (stopped) case.
+        for line in result.stdout.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("pid = "), let value = Int32(trimmed.dropFirst("pid = ".count)) {
+                return value
+            }
+        }
+        return nil
+    }
+
+    /// The outcome of one `launchctl` invocation.
+    private struct Result {
+        let status: Int32
+        let stdout: String
+        let stderr: String
+    }
+
+    private static func run(_ arguments: [String]) -> Result {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = arguments
+        let out = Pipe()
+        let err = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        do {
+            try process.run()
+        } catch {
+            return Result(status: -1, stdout: "", stderr: error.localizedDescription)
+        }
+        let outData = out.fileHandleForReading.readDataToEndOfFile()
+        let errData = err.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return Result(
+            status: process.terminationStatus,
+            stdout: String(bytes: outData, encoding: .utf8) ?? "",
+            stderr: String(bytes: errData, encoding: .utf8) ?? ""
+        )
+    }
+}
