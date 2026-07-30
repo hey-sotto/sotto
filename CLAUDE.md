@@ -545,8 +545,19 @@ the **phone edge** and in **packaging**:
   longer be unwrapped (the vault fails loud rather than silently minting a new key). Still open
   on #311 and its siblings: key rotation and mismatch-recovery (the Mac has no unlock-time
   mismatch report and no re-encrypt path), in-app key backup (the phone is the sole durable
-  custodian, so losing it orphans the ciphertext), the `SOTTO_STORE_KEY` local/dev path, spec
-  reconciliation (#314), and the `sync_records.fields` mirror still plaintext at rest.
+  custodian, so losing it orphans the ciphertext), the `SOTTO_STORE_KEY` local/dev path, and spec
+  reconciliation (#314). The sync change log is sealed now too (#370): `sync_records.fields`
+  carries `EncryptedJSON` behind the same flag, so the change log no longer keeps a plaintext
+  copy of the message, project, and memory values the entity tables encrypt. Two things that
+  came with it are worth knowing. **Decryption happens when the column is loaded, not when the
+  attribute is read**, so the payload is a `deferred=True` mapper column and the two readers that
+  want it (`changes_since`, `get`) undefer it: every other path through the store (the LWW
+  comparison, the cascade sweep, tombstone GC) keys on the envelope alone and stays available
+  with no key held, which is what keeps a locked or key-mismatched Mac from wedging replication
+  of records that hold no secret. The one exception is a stale reply, which by contract carries
+  the winning record's payload (sync.md 5.4). And **turning `SOTTO_STORE_ENCRYPTION` back off
+  over a sealed store now fails with a legible error** naming the misconfiguration, rather than
+  deep inside `dict()` on an envelope string.
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).

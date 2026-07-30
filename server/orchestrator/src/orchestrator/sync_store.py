@@ -37,7 +37,7 @@ from typing import Final, Literal
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, OperationalError
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session, sessionmaker, undefer
 
 from orchestrator.db import make_engine, resolve_database_url, run_migrations, to_sync_url
 from orchestrator.models import SyncMeta as SyncMetaRow
@@ -371,6 +371,9 @@ class SqlSyncStore(SyncStore):
             .where(SyncRecordRow.seq > since)
             .order_by(SyncRecordRow.seq)
             .limit(_page_size(limit))
+            # The payload is deferred on the mapper; a pull is the one place that
+            # wants every row's, so ask for it up front rather than per row.
+            .options(undefer(SyncRecordRow.fields))
         )
         with self._session_factory() as session:
             return [_to_change(row) for row in session.execute(stmt).scalars().all()]
@@ -437,9 +440,12 @@ class SqlSyncStore(SyncStore):
         """
         self._meta(session, for_update=True)
         existing = session.get(SyncRecordRow, change.id)
-        stored = _to_change(existing) if existing is not None else None
+        stored = _to_envelope(existing) if existing is not None else None
         if not wins(change, stored):
-            return ApplyResult(status="stale", winner=stored)
+            # Only the loser's reply carries the winning payload (section 5.4), so
+            # this is the one place the comparison path reads (and so decrypts) it.
+            winner = _to_change(existing) if existing is not None else None
+            return ApplyResult(status="stale", winner=winner)
 
         seq = self._next_seq(session)
         parent_id = (
@@ -479,14 +485,16 @@ class SqlSyncStore(SyncStore):
         parent = session.get(SyncRecordRow, parent_id)
         if parent is None:
             return []
-        tombstone = _late_child_tombstone(change, _to_change(parent))
+        tombstone = _late_child_tombstone(change, _to_envelope(parent))
         if tombstone is None:
             return []
         result = self._apply(session, tombstone)
         if result.status != "applied":
             return []
+        # The child has just been tombstoned in place, so its row carries no
+        # payload and the envelope render is the whole record.
         row = session.get(SyncRecordRow, change.id)
-        return [_to_change(row), *result.cascade] if row is not None else result.cascade
+        return [_to_envelope(row), *result.cascade] if row is not None else result.cascade
 
     def _cascade(self, session: Session, trigger: Change) -> list[Change]:
         """Tombstone every live row hanging off a just-deleted parent."""
@@ -497,10 +505,12 @@ class SqlSyncStore(SyncStore):
         )
         emitted: list[Change] = []
         for row in session.execute(stmt).scalars().all():
-            result = self._apply(session, _tombstone_for(_to_change(row), trigger))
+            result = self._apply(session, _tombstone_for(_to_envelope(row), trigger))
             if result.status != "applied":
                 continue
-            emitted.append(_to_change(row))
+            # Same as the catch-up path: the row is a tombstone by now, so its
+            # envelope is the whole record and its payload need never be read.
+            emitted.append(_to_envelope(row))
             emitted.extend(result.cascade)
         return emitted
 
@@ -634,8 +644,18 @@ def _copy(change: Change | None) -> Change | None:
     return replace(change, fields=dict(change.fields) if change.fields is not None else None)
 
 
-def _to_change(row: SyncRecordRow) -> Change:
-    """Render one stored row as a change record."""
+def _to_envelope(row: SyncRecordRow) -> Change:
+    """Render one stored row without reading its payload.
+
+    Every decision the store makes about a stored record (the LWW comparison of
+    section 4.1, whether a parent is already a tombstone, what entity a cascade
+    tombstone is for) keys on the envelope alone, never on field content. Leaving
+    ``fields`` unread is load-bearing under store encryption (issue #370): reading
+    that column decrypts it, so a metadata-only decision would otherwise need the
+    session key and would fail on a locked or mismatched key even though it has no
+    use for the plaintext. The rendered change carries no payload, so it is for
+    internal comparison only, never for the wire.
+    """
     return Change(
         entity=row.entity,
         id=row.id,
@@ -643,5 +663,23 @@ def _to_change(row: SyncRecordRow) -> Change:
         updated_at=row.updated_at,
         updated_by=row.updated_by,
         seq=row.seq,
-        fields=None if row.deleted else dict(row.fields or {}),
     )
+
+
+def _to_change(row: SyncRecordRow) -> Change:
+    """Render one stored row as a change record, payload included.
+
+    Raises:
+        ValueError: When the stored payload is not a JSON object, which is what an
+            encrypted envelope looks like once ``SOTTO_STORE_ENCRYPTION`` is turned
+            back off over a sealed store. Named explicitly rather than left to fail
+            deep inside ``dict()``, because the operator's fix (re-arm encryption
+            and supply the key) is not guessable from the generic error.
+    """
+    payload = None if row.deleted else (row.fields if row.fields is not None else {})
+    if payload is not None and not isinstance(payload, dict):
+        raise ValueError(
+            f"sync record {row.id!r} holds a non-object payload; the store looks "
+            "encrypted while SOTTO_STORE_ENCRYPTION is off (re-arm it and supply the key)"
+        )
+    return replace(_to_envelope(row), fields=None if payload is None else dict(payload))
