@@ -539,16 +539,17 @@ impl Sidecar {
         // `X-Sotto-Peer` before forwarding, so the orchestrator's fail-closed peer
         // check is satisfied by the sidecar (the trust boundary) rather than the
         // client (issue #375). Any client-supplied copy is stripped so a trusted
-        // peer cannot spoof another's identity. The chat data plane opens one
-        // tunnel per request, so stamping the first request head covers it; a
-        // keep-alive reuse of the same tunnel for a second request is not a shape
-        // the current clients produce.
-        let (head, leftover) = read_request_head(&mut recv).await?;
-        let stamped_head = stamp_peer_header(&head, &remote_hex);
+        // peer cannot spoof another's identity. This is HTTP-only and conditional:
+        // if the first bytes are not an HTTP request the data plane stays fully
+        // opaque and the bytes pass through untouched, so a non-HTTP tunnel (or a
+        // raw byte round trip) is unaffected. The chat data plane opens one tunnel
+        // per request, so stamping the first request head covers it; a keep-alive
+        // reuse of the same tunnel for a second request is not a shape the current
+        // clients produce.
+        let prelude = read_and_stamp(&mut recv, &remote_hex).await?;
         let mut backend = tokio::net::TcpStream::connect(self.backend_addr).await?;
-        backend.write_all(&stamped_head).await?;
-        if !leftover.is_empty() {
-            backend.write_all(&leftover).await?;
+        if !prelude.is_empty() {
+            backend.write_all(&prelude).await?;
         }
 
         // Full-duplex copy so a half-close on either side propagates end to end: a
@@ -1668,30 +1669,76 @@ fn assemble_node_addr(
     }
 }
 
-/// Read the HTTP request head (up to and including the terminating `\r\n\r\n`)
-/// from a data-plane stream, bounded by [`MAX_REQUEST_HEAD`].
+/// The HTTP request methods the data plane recognizes, each with its trailing
+/// space so a prefix match cannot confuse `POST ` with a body that starts `POS`.
+const HTTP_METHODS: [&[u8]; 9] = [
+    b"GET ",
+    b"PUT ",
+    b"POST ",
+    b"HEAD ",
+    b"PATCH ",
+    b"TRACE ",
+    b"DELETE ",
+    b"OPTIONS ",
+    b"CONNECT ",
+];
+
+/// Classify a stream prefix as the start of an HTTP request.
 ///
-/// Returns the head bytes and any body bytes that were read past the terminator
-/// in the same syscall, so the caller can forward both without losing framing.
-async fn read_request_head<R>(reader: &mut R) -> anyhow::Result<(Vec<u8>, Vec<u8>)>
+/// `Some(true)` if `buf` begins with a known `METHOD ` token, `Some(false)` if it
+/// cannot be one (so the stream is opaque and must pass through untouched), and
+/// `None` if `buf` is still a viable partial prefix and more bytes are needed to
+/// decide. Keeping the data plane opaque for non-HTTP bytes is what preserves the
+/// raw byte round trip (issue #375); pure, so it is unit-testable.
+fn http_method_prefix(buf: &[u8]) -> Option<bool> {
+    if HTTP_METHODS.iter().any(|m| buf.starts_with(m)) {
+        return Some(true);
+    }
+    if HTTP_METHODS.iter().any(|m| m.starts_with(buf)) {
+        return None;
+    }
+    Some(false)
+}
+
+/// Read the start of a data-plane stream and, if it is an HTTP request, return
+/// the request head with an authoritative `X-Sotto-Peer` stamped in, followed by
+/// any body bytes already read. If the bytes are not HTTP (or no header
+/// terminator arrives within [`MAX_REQUEST_HEAD`], or the stream ends first), the
+/// bytes read so far are returned verbatim: the data plane stays opaque and the
+/// caller forwards them unchanged, then copies the rest.
+///
+/// The returned buffer is exactly what the caller must write to the backend
+/// before it starts the bidirectional copy of the remainder.
+async fn read_and_stamp<R>(reader: &mut R, peer_id: &str) -> anyhow::Result<Vec<u8>>
 where
     R: tokio::io::AsyncRead + Unpin,
 {
     let mut buf: Vec<u8> = Vec::with_capacity(1024);
     let mut chunk = [0u8; 4096];
     loop {
-        if let Some(idx) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            let end = idx + 4;
-            let leftover = buf[end..].to_vec();
-            buf.truncate(end);
-            return Ok((buf, leftover));
-        }
-        if buf.len() > MAX_REQUEST_HEAD {
-            anyhow::bail!("request head exceeded {MAX_REQUEST_HEAD} bytes with no terminator");
+        match http_method_prefix(&buf) {
+            // Not an HTTP request: opaque passthrough, no stamping.
+            Some(false) => return Ok(buf),
+            // Definitely HTTP: stamp once the header terminator is in hand.
+            Some(true) => {
+                if let Some(idx) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let mut out = stamp_peer_header(&buf[..idx + 4], peer_id);
+                    out.extend_from_slice(&buf[idx + 4..]);
+                    return Ok(out);
+                }
+                if buf.len() > MAX_REQUEST_HEAD {
+                    // HTTP-looking but no terminator within bound: forward as-is
+                    // rather than buffer unbounded or drop the tunnel.
+                    return Ok(buf);
+                }
+            }
+            // Undecided (buf is still a viable method prefix): read more.
+            None => {}
         }
         let n = reader.read(&mut chunk).await?;
         if n == 0 {
-            anyhow::bail!("data-plane stream closed before the end of the HTTP request head");
+            // Stream ended before we could parse a head; forward what we have.
+            return Ok(buf);
         }
         buf.extend_from_slice(&chunk[..n]);
     }
@@ -1888,12 +1935,37 @@ mod tests {
         assert_eq!(out.to_lowercase().matches("x-sotto-peer:").count(), 1);
     }
 
+    #[test]
+    fn http_method_prefix_classifies() {
+        assert_eq!(http_method_prefix(b"GET / HTTP/1.1"), Some(true));
+        assert_eq!(http_method_prefix(b"POST /x"), Some(true));
+        // A viable partial prefix is undecided until more bytes arrive.
+        assert_eq!(http_method_prefix(b"PO"), None);
+        assert_eq!(http_method_prefix(b""), None);
+        // Non-HTTP (lowercase, or not a method) is decided immediately.
+        assert_eq!(http_method_prefix(b"ping over the link"), Some(false));
+        assert_eq!(http_method_prefix(b"\x00\x01binary"), Some(false));
+    }
+
     #[tokio::test]
-    async fn read_request_head_splits_head_from_body() {
+    async fn read_and_stamp_stamps_http_and_keeps_body() {
         use std::io::Cursor;
         let mut stream = Cursor::new(b"GET / HTTP/1.1\r\nHost: x\r\n\r\nBODYBYTES".to_vec());
-        let (head, leftover) = read_request_head(&mut stream).await.unwrap();
-        assert_eq!(head, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n");
-        assert_eq!(leftover, b"BODYBYTES");
+        let out = read_and_stamp(&mut stream, "peerhex").await.unwrap();
+        assert_eq!(
+            out,
+            b"GET / HTTP/1.1\r\nX-Sotto-Peer: peerhex\r\nHost: x\r\n\r\nBODYBYTES"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_and_stamp_passes_non_http_through_untouched() {
+        // The opaque byte round trip the loopback tests exercise: raw bytes are
+        // returned verbatim, never stamped (issue #375 regression guard).
+        use std::io::Cursor;
+        let raw = b"ping over the private link\n";
+        let mut stream = Cursor::new(raw.to_vec());
+        let out = read_and_stamp(&mut stream, "peerhex").await.unwrap();
+        assert_eq!(out, raw);
     }
 }

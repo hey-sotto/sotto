@@ -348,7 +348,7 @@ Format, versioned, sorted by `node_id` for stable diffs:
 
 The listener installs an accept-time check: on every inbound QUIC connection on `sotto/data/1`, read the remote `NodeId`, look it up in the trust store, and drop the connection before any data flows if it is absent or revoked. Emit no `tunnel.accepted` event in that case. This check is the entire authentication system; it must run before the connection is bridged to the orchestrator.
 
-Once admitted, the listener stamps that same `NodeId` onto the tunneled HTTP request head as `X-Sotto-Peer` before forwarding it to the orchestrator, stripping any client-supplied copy first so a trusted peer cannot assert another peer's identity. The orchestrator requires this header (its loopback surface is otherwise reachable only by a local process), so the stamp is what lets the fail-closed peer check stay armed without the client having to supply its own identity.
+Once admitted, the listener stamps that same `NodeId` onto the tunneled HTTP request head as `X-Sotto-Peer` before forwarding it to the orchestrator, stripping any client-supplied copy first so a trusted peer cannot assert another peer's identity. The orchestrator requires this header (its loopback surface is otherwise reachable only by a local process), so the stamp is what lets the fail-closed peer check stay armed without the client having to supply its own identity. The stamp is HTTP-conditional: a tunnel whose first bytes are not an HTTP request (a raw byte stream) stays fully opaque and passes through untouched, so the data-plane contract is unchanged for non-HTTP traffic.
 
 ### 5.3 Revocation semantics
 

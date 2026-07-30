@@ -512,12 +512,17 @@ the **phone edge** and in **packaging**:
   `assemble_node_addr` with unit tests. **#375**: the orchestrator's `enforce_peer_header`
   requires `X-Sotto-Peer` "stamped by the sidecar," but the data-plane bridge was pure opaque
   passthrough and stamped nothing, so every phone tunnel 403'd unless `SOTTO_ALLOW_MISSING_PEER`
-  was set. The `sotto/data/1` bridge now reads the request head, strips any client-supplied
-  copy, and stamps the authenticated peer's `NodeId` as `X-Sotto-Peer` before forwarding (pure
-  `stamp_peer_header` + `read_request_head`, unit-tested). This is the one carve-out from the
-  "opaque bytes" data-plane contract (transport.md 5.2 updated). Note the current phone clients
-  open one tunnel per request, so stamping the first request head suffices; a keep-alive reuse
-  of one tunnel for a second request would need per-request stamping.
+  was set. The `sotto/data/1` bridge now stamps the authenticated peer's `NodeId` as
+  `X-Sotto-Peer` on the request head before forwarding, stripping any client-supplied copy
+  (pure `stamp_peer_header` + `read_and_stamp` + `http_method_prefix`, unit-tested). The stamp
+  is **HTTP-conditional**: `read_and_stamp` peeks the first bytes and only rewrites when they
+  begin an HTTP request; a non-HTTP tunnel (or a raw byte round trip, which the `loopback.rs`
+  integration tests exercise) stays fully opaque and passes through untouched, so this is a
+  narrow carve-out, not a break, of the "opaque bytes" contract (transport.md 5.2 updated).
+  Note the current phone clients open one tunnel per request, so stamping the first request
+  head suffices; a keep-alive reuse of one tunnel for a second request would need per-request
+  stamping. (The first cut stamped unconditionally and stalled non-HTTP round trips, which the
+  integration tests caught: run `cargo test`, not just `cargo test --lib`, for the sidecar.)
 - Data at rest (epic #309): the orchestrator half of the client-side-encrypted store landed
   (#311). `crypto.py` holds a 32-byte AES-256-GCM session key in RAM only (never written to
   disk, dropped on `lock()`) and seals values into a versioned `sotto:enc:v1:` envelope with a
