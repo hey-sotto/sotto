@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.18.1] - 2026-07-29
+
+### Changed
+
+- fix(sidecar): route pairing tickets and stamp X-Sotto-Peer on the data plane (#376) (@doyled-it)
+
 ## [0.18.0] - 2026-07-29
 
 ### Changed
