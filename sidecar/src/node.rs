@@ -7,8 +7,11 @@
 //! The listener enforces the NodeId allowlist on every inbound connection before
 //! any data flows (transport spec 5.2) and bridges accepted tunnels to a backend
 //! TCP service (the orchestrator's loopback HTTP server). The dialer opens a
-//! tunnel to a trusted peer by NodeId. The data plane is opaque bytes; the
-//! sidecar imposes no framing.
+//! tunnel to a trusted peer by NodeId. The data plane is opaque bytes with one
+//! exception: on an accepted tunnel the sidecar stamps the authenticated peer's
+//! EndpointId onto the forwarded HTTP request head as `X-Sotto-Peer`, so the
+//! orchestrator's fail-closed peer check is satisfied by the trust boundary
+//! rather than the client (transport spec 5.2, and issue #375).
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -21,6 +24,7 @@ use iroh::endpoint::{
 };
 use iroh::{Endpoint, EndpointAddr, RelayMode as IrohRelayMode, RelayUrl, Watcher};
 use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
 use tracing::{debug, warn};
 
@@ -391,31 +395,30 @@ impl Sidecar {
     }
 
     /// This node's reachable address: NodeId plus relay and direct-address hints.
+    ///
+    /// Sourced from the endpoint's live discovered address (`Endpoint::addr`),
+    /// not from static config, so the pairing ticket and `node.info` advertise a
+    /// route that actually works. The old behavior reported `relay_url: null` on
+    /// the default relay mode and a `0.0.0.0` bind wildcard as a direct address,
+    /// producing an unroutable ticket on the outbound-only posture (issue #374).
     pub fn node_addr(&self) -> NodeAddrWire {
-        let relay_url = match self.config.relay.mode {
+        let discovered = self.endpoint.addr();
+        let discovered_relay = discovered.relay_urls().next().map(|u| u.to_string());
+        let discovered_ips: Vec<SocketAddr> = discovered.ip_addrs().copied().collect();
+        // A configured custom relay is the fallback when the endpoint has not yet
+        // learned its home relay (e.g. before it has been online).
+        let configured_relay = match self.config.relay.mode {
             RelayMode::Custom => self.config.relay.url.clone(),
             _ => None,
         };
-        // Discovered local addresses first, then the configured stable public
-        // addresses (transport spec 6.4), deduplicated so an address that is both
-        // bound and configured is advertised once.
-        let mut direct_addresses: Vec<String> = self
-            .endpoint
-            .bound_sockets()
-            .into_iter()
-            .map(|a| a.to_string())
-            .collect();
-        for addr in &self.public_addrs {
-            let addr = addr.to_string();
-            if !direct_addresses.contains(&addr) {
-                direct_addresses.push(addr);
-            }
-        }
-        NodeAddrWire {
-            node_id: self.node_id(),
-            relay_url,
-            direct_addresses,
-        }
+        assemble_node_addr(
+            self.node_id(),
+            discovered_relay,
+            configured_relay,
+            &discovered_ips,
+            &self.public_addrs,
+            &self.endpoint.bound_sockets(),
+        )
     }
 
     /// Build the `node.info` result.
@@ -530,8 +533,23 @@ impl Sidecar {
             json!({"node_id": remote_hex}),
         ));
 
-        let (send, recv) = conn.accept_bi().await?;
+        let (send, mut recv) = conn.accept_bi().await?;
+
+        // Stamp the authenticated peer's EndpointId onto the request head as
+        // `X-Sotto-Peer` before forwarding, so the orchestrator's fail-closed peer
+        // check is satisfied by the sidecar (the trust boundary) rather than the
+        // client (issue #375). Any client-supplied copy is stripped so a trusted
+        // peer cannot spoof another's identity. The chat data plane opens one
+        // tunnel per request, so stamping the first request head covers it; a
+        // keep-alive reuse of the same tunnel for a second request is not a shape
+        // the current clients produce.
+        let (head, leftover) = read_request_head(&mut recv).await?;
+        let stamped_head = stamp_peer_header(&head, &remote_hex);
         let mut backend = tokio::net::TcpStream::connect(self.backend_addr).await?;
+        backend.write_all(&stamped_head).await?;
+        if !leftover.is_empty() {
+            backend.write_all(&leftover).await?;
+        }
 
         // Full-duplex copy so a half-close on either side propagates end to end: a
         // backend that frames a request by EOF, and SSE responses, both depend on
@@ -1601,6 +1619,120 @@ fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
+/// The largest HTTP request head the data-plane bridge will buffer before it
+/// gives up looking for the header terminator. A well-formed orchestrator
+/// request head is far smaller; the cap is a backstop against a peer that opens
+/// a tunnel and streams headers without end.
+const MAX_REQUEST_HEAD: usize = 64 * 1024;
+
+/// Assemble the advertised [`NodeAddrWire`] from the endpoint's live discovered
+/// address plus configured hints. Pure, so it is unit-testable without a running
+/// endpoint (issue #374).
+///
+/// Relay: the live discovered relay wins; a configured custom relay is the
+/// fallback while the endpoint has not yet learned its home relay. Direct
+/// addresses: discovered routable IPs, then configured stable public addresses
+/// (transport spec 6.4), then any non-wildcard bound socket, deduplicated in
+/// that priority order. Unspecified addresses (`0.0.0.0` / `::`) are dropped:
+/// they are the bind wildcard, not a routable hint, and advertising one is what
+/// produced an unroutable pairing ticket on the outbound-only posture (#374).
+fn assemble_node_addr(
+    node_id: String,
+    discovered_relay: Option<String>,
+    configured_relay: Option<String>,
+    discovered_ips: &[SocketAddr],
+    public_addrs: &[SocketAddr],
+    bound_sockets: &[SocketAddr],
+) -> NodeAddrWire {
+    let relay_url = discovered_relay.or(configured_relay);
+
+    let mut direct_addresses: Vec<String> = Vec::new();
+    for addr in discovered_ips
+        .iter()
+        .chain(public_addrs.iter())
+        .chain(bound_sockets.iter())
+    {
+        if addr.ip().is_unspecified() {
+            continue;
+        }
+        let addr = addr.to_string();
+        if !direct_addresses.contains(&addr) {
+            direct_addresses.push(addr);
+        }
+    }
+
+    NodeAddrWire {
+        node_id,
+        relay_url,
+        direct_addresses,
+    }
+}
+
+/// Read the HTTP request head (up to and including the terminating `\r\n\r\n`)
+/// from a data-plane stream, bounded by [`MAX_REQUEST_HEAD`].
+///
+/// Returns the head bytes and any body bytes that were read past the terminator
+/// in the same syscall, so the caller can forward both without losing framing.
+async fn read_request_head<R>(reader: &mut R) -> anyhow::Result<(Vec<u8>, Vec<u8>)>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    let mut buf: Vec<u8> = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 4096];
+    loop {
+        if let Some(idx) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let end = idx + 4;
+            let leftover = buf[end..].to_vec();
+            buf.truncate(end);
+            return Ok((buf, leftover));
+        }
+        if buf.len() > MAX_REQUEST_HEAD {
+            anyhow::bail!("request head exceeded {MAX_REQUEST_HEAD} bytes with no terminator");
+        }
+        let n = reader.read(&mut chunk).await?;
+        if n == 0 {
+            anyhow::bail!("data-plane stream closed before the end of the HTTP request head");
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+}
+
+/// Rewrite an HTTP request head to carry an authoritative `X-Sotto-Peer` header.
+///
+/// `head` is the request head up to and including the terminating `\r\n\r\n`.
+/// Any client-supplied `X-Sotto-Peer` is removed (so a trusted peer cannot spoof
+/// another peer's identity) and the sidecar's value is inserted right after the
+/// request line. Pure, so it is unit-testable (issue #375).
+fn stamp_peer_header(head: &[u8], peer_id: &str) -> Vec<u8> {
+    // HTTP request heads are ASCII; a lossy decode round-trips the header bytes.
+    let text = String::from_utf8_lossy(head);
+    let mut lines = text.split("\r\n");
+    let request_line = lines.next().unwrap_or("");
+
+    let mut out = String::with_capacity(head.len() + peer_id.len() + 20);
+    out.push_str(request_line);
+    out.push_str("\r\n");
+    out.push_str("X-Sotto-Peer: ");
+    out.push_str(peer_id);
+    out.push_str("\r\n");
+    for line in lines {
+        if line.is_empty() {
+            // The blank line that ends the header block; the terminator is added
+            // once below.
+            break;
+        }
+        if let Some((name, _)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("x-sotto-peer") {
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push_str("\r\n");
+    }
+    out.push_str("\r\n");
+    out.into_bytes()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1664,18 +1796,104 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn empty_public_addrs_advertises_only_local() {
-        // With no configured public addresses, node.info advertises exactly the
-        // discovered local (bound) addresses and nothing extra.
+    async fn node_addr_drops_wildcard_and_keeps_bound() {
+        // No wildcard/unspecified address is ever advertised (issue #374), and
+        // every non-wildcard bound socket is.
         let sidecar = listener_with_public_addrs(Vec::new()).await;
         let advertised = sidecar.node_info().node_addr.direct_addresses;
-        let bound: Vec<String> = sidecar
-            .endpoint
-            .bound_sockets()
-            .into_iter()
-            .map(|a| a.to_string())
-            .collect();
-        assert_eq!(advertised, bound);
+        for entry in &advertised {
+            let addr: SocketAddr = entry.parse().unwrap();
+            assert!(
+                !addr.ip().is_unspecified(),
+                "advertised an unspecified address: {entry}"
+            );
+        }
+        for bound in sidecar.endpoint.bound_sockets() {
+            if !bound.ip().is_unspecified() {
+                assert!(
+                    advertised.contains(&bound.to_string()),
+                    "non-wildcard bound socket {bound} missing from {advertised:?}"
+                );
+            }
+        }
         sidecar.shutdown().await;
+    }
+
+    #[test]
+    fn assemble_node_addr_prefers_live_relay_over_config() {
+        let addr = assemble_node_addr(
+            "abc".into(),
+            Some("https://live.relay/".into()),
+            Some("https://configured.relay/".into()),
+            &[],
+            &[],
+            &[],
+        );
+        assert_eq!(addr.relay_url.as_deref(), Some("https://live.relay/"));
+    }
+
+    #[test]
+    fn assemble_node_addr_falls_back_to_configured_relay() {
+        let addr = assemble_node_addr(
+            "abc".into(),
+            None,
+            Some("https://configured.relay/".into()),
+            &[],
+            &[],
+            &[],
+        );
+        assert_eq!(addr.relay_url.as_deref(), Some("https://configured.relay/"));
+    }
+
+    #[test]
+    fn assemble_node_addr_drops_wildcard_dedupes_and_keeps_routable() {
+        let wildcard: SocketAddr = "0.0.0.0:60900".parse().unwrap();
+        let v6_wildcard: SocketAddr = "[::]:60900".parse().unwrap();
+        let lan: SocketAddr = "192.0.2.13:60900".parse().unwrap();
+        let public: SocketAddr = "203.0.113.7:4433".parse().unwrap();
+        let addr = assemble_node_addr(
+            "abc".into(),
+            None,
+            None,
+            &[lan, wildcard],              // discovered: one routable, one wildcard
+            &[public],                     // configured public
+            &[wildcard, v6_wildcard, lan], // bound: wildcards + a duplicate of lan
+        );
+        assert_eq!(
+            addr.direct_addresses,
+            vec![lan.to_string(), public.to_string()],
+            "must drop wildcards, dedupe, and keep routable addresses in priority order"
+        );
+    }
+
+    #[test]
+    fn stamp_peer_header_inserts_after_request_line() {
+        let head = b"GET /v1/chats HTTP/1.1\r\nHost: x\r\nAccept: */*\r\n\r\n";
+        let out = String::from_utf8(stamp_peer_header(head, "peerhex")).unwrap();
+        assert_eq!(
+            out,
+            "GET /v1/chats HTTP/1.1\r\nX-Sotto-Peer: peerhex\r\nHost: x\r\nAccept: */*\r\n\r\n"
+        );
+    }
+
+    #[test]
+    fn stamp_peer_header_strips_client_supplied_copy() {
+        // A client-supplied X-Sotto-Peer (any case) is removed so it cannot spoof
+        // another peer's identity; only the sidecar's value survives.
+        let head =
+            b"POST /v1/chat/completions HTTP/1.1\r\nx-sotto-peer: spoofed\r\nHost: x\r\n\r\n";
+        let out = String::from_utf8(stamp_peer_header(head, "realpeer")).unwrap();
+        assert!(out.contains("X-Sotto-Peer: realpeer\r\n"));
+        assert!(!out.to_lowercase().contains("spoofed"));
+        assert_eq!(out.to_lowercase().matches("x-sotto-peer:").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn read_request_head_splits_head_from_body() {
+        use std::io::Cursor;
+        let mut stream = Cursor::new(b"GET / HTTP/1.1\r\nHost: x\r\n\r\nBODYBYTES".to_vec());
+        let (head, leftover) = read_request_head(&mut stream).await.unwrap();
+        assert_eq!(head, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert_eq!(leftover, b"BODYBYTES");
     }
 }

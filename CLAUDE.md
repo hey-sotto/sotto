@@ -502,6 +502,22 @@ the **phone edge** and in **packaging**:
   (relay fallback) still needs a self-hosted `iroh-relay` the harness cannot start, so it
   runs only when handed `--relay-url` and is skipped otherwise; standing one up, plus the
   two-host run that makes step 7 required, rides with the cellular field test (#14, #93).
+- Transport (pairing + peer header): two phone-edge bugs found during a real phone bring-up
+  are fixed (#374, #375). **#374**: `Sidecar::node_addr()` built the advertised address (and
+  thus the pairing ticket) from static config and the raw bind sockets, so the default
+  outbound-only posture minted a ticket with `relay_url: null` and a `0.0.0.0` direct address,
+  unroutable by a scanning phone. It now sources from the live `endpoint.addr()` (discovered
+  home relay plus discovered/reflexive IPs), filters unspecified addresses, and falls back to a
+  configured relay only when the endpoint has not yet learned one; the assembly is the pure
+  `assemble_node_addr` with unit tests. **#375**: the orchestrator's `enforce_peer_header`
+  requires `X-Sotto-Peer` "stamped by the sidecar," but the data-plane bridge was pure opaque
+  passthrough and stamped nothing, so every phone tunnel 403'd unless `SOTTO_ALLOW_MISSING_PEER`
+  was set. The `sotto/data/1` bridge now reads the request head, strips any client-supplied
+  copy, and stamps the authenticated peer's `NodeId` as `X-Sotto-Peer` before forwarding (pure
+  `stamp_peer_header` + `read_request_head`, unit-tested). This is the one carve-out from the
+  "opaque bytes" data-plane contract (transport.md 5.2 updated). Note the current phone clients
+  open one tunnel per request, so stamping the first request head suffices; a keep-alive reuse
+  of one tunnel for a second request would need per-request stamping.
 - Data at rest (epic #309): the orchestrator half of the client-side-encrypted store landed
   (#311). `crypto.py` holds a 32-byte AES-256-GCM session key in RAM only (never written to
   disk, dropped on `lock()`) and seals values into a versioned `sotto:enc:v1:` envelope with a

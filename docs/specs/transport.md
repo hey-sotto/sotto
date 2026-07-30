@@ -43,7 +43,7 @@ Two trusted devices, one link.
 - **Phone (dialer / client node).** Runs the sidecar in **dial** mode embedded in the Android app process (or as a bundled native library invoked over the same local socket; see 2.6). It dials the Mac by `NodeId` and exposes a local loopback proxy the app's HTTP client targets.
 - **mac-app (Swift)** supervises the Mac-side sidecar and drives pairing UI. It is a control-plane caller of the sidecar, not a data-plane peer.
 
-The data plane is deliberately dumb: once a peer is trusted and connected, the sidecar tunnels opaque bytes (the orchestrator's existing OpenAI-compatible HTTP/SSE traffic) over a single iroh QUIC connection. The transport adds **no** application semantics. SSE framing, chat completion shapes, and audio framing are defined by the orchestrator and app specs, not here.
+The data plane is deliberately dumb: once a peer is trusted and connected, the sidecar tunnels opaque bytes (the orchestrator's existing OpenAI-compatible HTTP/SSE traffic) over a single iroh QUIC connection. The transport adds **no** application semantics with one exception: on an accepted tunnel the listener stamps the authenticated peer's `NodeId` onto the forwarded HTTP request head as `X-Sotto-Peer` (stripping any client-supplied copy), so the orchestrator's fail-closed peer check is satisfied by the trust boundary rather than the client (5.2). SSE framing, chat completion shapes, and audio framing are defined by the orchestrator and app specs, not here.
 
 ```
   Android app process                         Mac mini
@@ -347,6 +347,8 @@ Format, versioned, sorted by `node_id` for stable diffs:
 ### 5.2 Enforcement point
 
 The listener installs an accept-time check: on every inbound QUIC connection on `sotto/data/1`, read the remote `NodeId`, look it up in the trust store, and drop the connection before any data flows if it is absent or revoked. Emit no `tunnel.accepted` event in that case. This check is the entire authentication system; it must run before the connection is bridged to the orchestrator.
+
+Once admitted, the listener stamps that same `NodeId` onto the tunneled HTTP request head as `X-Sotto-Peer` before forwarding it to the orchestrator, stripping any client-supplied copy first so a trusted peer cannot assert another peer's identity. The orchestrator requires this header (its loopback surface is otherwise reachable only by a local process), so the stamp is what lets the fail-closed peer check stay armed without the client having to supply its own identity.
 
 ### 5.3 Revocation semantics
 
