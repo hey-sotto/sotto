@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.19.0] - 2026-07-30
+
+### Changed
+
+- feat(mac-app): supervise services as durable launchd agents, with proxy routing (#377) (@doyled-it)
+
 ## [0.18.1] - 2026-07-29
 
 ### Changed
