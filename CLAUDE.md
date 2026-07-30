@@ -502,6 +502,27 @@ the **phone edge** and in **packaging**:
   (relay fallback) still needs a self-hosted `iroh-relay` the harness cannot start, so it
   runs only when handed `--relay-url` and is skipped otherwise; standing one up, plus the
   two-host run that makes step 7 required, rides with the cellular field test (#14, #93).
+- Transport (pairing + peer header): two phone-edge bugs found during a real phone bring-up
+  are fixed (#374, #375). **#374**: `Sidecar::node_addr()` built the advertised address (and
+  thus the pairing ticket) from static config and the raw bind sockets, so the default
+  outbound-only posture minted a ticket with `relay_url: null` and a `0.0.0.0` direct address,
+  unroutable by a scanning phone. It now sources from the live `endpoint.addr()` (discovered
+  home relay plus discovered/reflexive IPs), filters unspecified addresses, and falls back to a
+  configured relay only when the endpoint has not yet learned one; the assembly is the pure
+  `assemble_node_addr` with unit tests. **#375**: the orchestrator's `enforce_peer_header`
+  requires `X-Sotto-Peer` "stamped by the sidecar," but the data-plane bridge was pure opaque
+  passthrough and stamped nothing, so every phone tunnel 403'd unless `SOTTO_ALLOW_MISSING_PEER`
+  was set. The `sotto/data/1` bridge now stamps the authenticated peer's `NodeId` as
+  `X-Sotto-Peer` on the request head before forwarding, stripping any client-supplied copy
+  (pure `stamp_peer_header` + `read_and_stamp` + `http_method_prefix`, unit-tested). The stamp
+  is **HTTP-conditional**: `read_and_stamp` peeks the first bytes and only rewrites when they
+  begin an HTTP request; a non-HTTP tunnel (or a raw byte round trip, which the `loopback.rs`
+  integration tests exercise) stays fully opaque and passes through untouched, so this is a
+  narrow carve-out, not a break, of the "opaque bytes" contract (transport.md 5.2 updated).
+  Note the current phone clients open one tunnel per request, so stamping the first request
+  head suffices; a keep-alive reuse of one tunnel for a second request would need per-request
+  stamping. (The first cut stamped unconditionally and stalled non-HTTP round trips, which the
+  integration tests caught: run `cargo test`, not just `cargo test --lib`, for the sidecar.)
 - Data at rest (epic #309): the orchestrator half of the client-side-encrypted store landed
   (#311). `crypto.py` holds a 32-byte AES-256-GCM session key in RAM only (never written to
   disk, dropped on `lock()`) and seals values into a versioned `sotto:enc:v1:` envelope with a
@@ -545,8 +566,19 @@ the **phone edge** and in **packaging**:
   longer be unwrapped (the vault fails loud rather than silently minting a new key). Still open
   on #311 and its siblings: key rotation and mismatch-recovery (the Mac has no unlock-time
   mismatch report and no re-encrypt path), in-app key backup (the phone is the sole durable
-  custodian, so losing it orphans the ciphertext), the `SOTTO_STORE_KEY` local/dev path, spec
-  reconciliation (#314), and the `sync_records.fields` mirror still plaintext at rest.
+  custodian, so losing it orphans the ciphertext), the `SOTTO_STORE_KEY` local/dev path, and spec
+  reconciliation (#314). The sync change log is sealed now too (#370): `sync_records.fields`
+  carries `EncryptedJSON` behind the same flag, so the change log no longer keeps a plaintext
+  copy of the message, project, and memory values the entity tables encrypt. Two things that
+  came with it are worth knowing. **Decryption happens when the column is loaded, not when the
+  attribute is read**, so the payload is a `deferred=True` mapper column and the two readers that
+  want it (`changes_since`, `get`) undefer it: every other path through the store (the LWW
+  comparison, the cascade sweep, tombstone GC) keys on the envelope alone and stays available
+  with no key held, which is what keeps a locked or key-mismatched Mac from wedging replication
+  of records that hold no secret. The one exception is a stale reply, which by contract carries
+  the winning record's payload (sync.md 5.4). And **turning `SOTTO_STORE_ENCRYPTION` back off
+  over a sealed store now fails with a legible error** naming the misconfiguration, rather than
+  deep inside `dict()` on an envelope string.
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).

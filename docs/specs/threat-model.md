@@ -157,7 +157,8 @@ of the store cannot recover past speech. See `docs/specs/audio.md`.
 ### Store at rest: client-side-encrypted, phone-held key
 
 The canonical store's sensitive columns (message content, tool-call arguments,
-project instructions, permission grants, and memory content) can be encrypted at
+project instructions, permission grants, memory content, and the sync change-log
+payload) can be encrypted at
 rest with AES-256-GCM, off by default and armed by `SOTTO_STORE_ENCRYPTION`. The
 key is never on the Mac's disk: the paired phone supplies it per session and the
 Mac holds it in RAM only, so a powered-off or panic-locked box is ciphertext. A
