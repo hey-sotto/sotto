@@ -263,7 +263,23 @@ class SyncRecord(Base):
     updated_by: Mapped[str] = mapped_column(Text, nullable=False)
     seq: Mapped[int] = mapped_column(BigInteger, nullable=False, unique=True)
     parent_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    fields: Mapped[dict[str, object] | None] = mapped_column(JSON, nullable=True)
+    # Encrypted at rest when store encryption is on (issue #370): the payload is a
+    # copy of the same sensitive values the REST tables hold (a message's content,
+    # a project's instructions, a memory's text), so it gets the same envelope the
+    # sensitive columns got in #311. The crypto boundary is the store's column edge,
+    # below sync (sync.md section 4.1), so the wire and the phone mirror are
+    # unaffected: LWW compares timestamps, never field content. Native JSON
+    # otherwise, so the DDL is unchanged.
+    #
+    # Deferred because decryption happens when the column is loaded, not when the
+    # attribute is read: most of the store's work on a row (the LWW comparison, the
+    # cascade sweep, the tombstone GC) needs only the envelope, and loading it
+    # eagerly would make those paths require the session key they have no use for.
+    # The two readers that do want the payload undefer it explicitly, so the pull
+    # page stays a single query (see ``sync_store``).
+    fields: Mapped[dict[str, object] | None] = mapped_column(
+        EncryptedJSON, nullable=True, deferred=True
+    )
 
     __table_args__ = (
         # The cascade lookup: every live row hanging off a deleted parent.
