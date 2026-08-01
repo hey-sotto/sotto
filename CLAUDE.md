@@ -92,7 +92,12 @@ the **phone edge** and in **packaging**:
   `"chat_id": null`. Sotto's own clients never send it. Still open: threading a `chat_id` through
   the completion turn so a sent message appends to the open chat rather than spawning a fresh
   single-turn chat per send (#227).
-- Link status: the chat plane's offline banner and send-gating are real (#291). The conversation
+- Link status: the chat plane's offline banner and send-gating are real (#291), and the
+  navigation drawer's footer now reflects the real link too: `DrawerFooter` took a hardcoded
+  `"Connected"` string with an always-lit amber dot, which lied whenever the phone was
+  connecting, offline, or unpaired. It now takes the live `LinkStatus` and renders the label
+  (`drawerLinkLabel`, pure and unit-tested) plus a status-colored dot (teal online, muted
+  connecting, coral offline) from it. The conversation
   wires `ProbingLinkStatusSource` in place of `StubLinkStatusSource`: it answers "can this phone
   reach the Mac right now" by dialing a tunnel and asking the orchestrator for `GET /health`
   (`SidecarHealthProbe`), which is peer-exempt and proves sidecar plus dial plus orchestrator in

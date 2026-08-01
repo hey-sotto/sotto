@@ -106,6 +106,7 @@ fun ConversationScreen(
                     ConversationDrawer(
                         chats = state.chats,
                         selectedChatId = state.selectedChatId,
+                        linkStatus = state.linkStatus,
                         actions = drawerActions(scope, drawerState, viewModel, onOpenTools, onOpenSettings),
                     )
                 },
