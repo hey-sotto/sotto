@@ -13,6 +13,10 @@ public struct PanelService: Identifiable, Equatable {
     /// The live process readings, or nil where none have been taken (a preview, or a
     /// surface with no supervisor behind it).
     public let telemetry: ServiceTelemetry?
+    /// Whether this service is an adopted external instance (running, but managed
+    /// outside Sotto), so it reports no telemetry and the UI can say where it came
+    /// from rather than leaving the blank readings unexplained (issue #380).
+    public let isExternal: Bool
 
     /// Creates a panel row model.
     ///
@@ -21,11 +25,19 @@ public struct PanelService: Identifiable, Equatable {
     ///   - name: The display name.
     ///   - state: The lifecycle state.
     ///   - telemetry: The live process readings. Defaults to none.
-    public init(id: String, name: String, state: ServiceState, telemetry: ServiceTelemetry? = nil) {
+    ///   - isExternal: Whether the service is an adopted external instance. Defaults to false.
+    public init(
+        id: String,
+        name: String,
+        state: ServiceState,
+        telemetry: ServiceTelemetry? = nil,
+        isExternal: Bool = false
+    ) {
         self.id = id
         self.name = name
         self.state = state
         self.telemetry = telemetry
+        self.isExternal = isExternal
     }
 }
 
