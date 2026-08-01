@@ -101,6 +101,7 @@ class WakeWordListener(
     private val paused = MutableStateFlow(false)
     private val running = AtomicBoolean(false)
     private var lastDetectionAt: Long? = null
+    private var framesSeen = false
 
     /** Stop capturing and release the microphone for another part of the app. */
     fun pause() {
@@ -168,6 +169,7 @@ class WakeWordListener(
     @Suppress("TooGenericExceptionCaught")
     private suspend fun listen(engine: WakeWordEngine) {
         _state.update { it.copy(listening = true, paused = false, error = null) }
+        framesSeen = false
         val failure =
             try {
                 source.frames().collect { samples -> onFrame(engine, samples) }
@@ -188,6 +190,13 @@ class WakeWordListener(
         engine: WakeWordEngine,
         samples: FloatArray,
     ) {
+        // One line the first time audio actually reaches the spotter, so a silent
+        // non-detection ("wake word spotted" never logs) can be told apart from a dead
+        // microphone (this never logs). Reset each fresh capture via [framesSeen].
+        if (!framesSeen) {
+            framesSeen = true
+            Log.i(TAG, "wake word capturing audio")
+        }
         val keyword = engine.accept(samples) ?: return
         val now = clock()
         engine.reset()
