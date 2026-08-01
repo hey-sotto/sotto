@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.20.2] - 2026-08-01
+
+### Changed
+
+- fix(app): make the wake word actually detect, and survive updates/reboots (#389) (@doyled-it)
+
 ## [0.20.1] - 2026-07-31
 
 ### Changed
