@@ -56,9 +56,9 @@ final class SupervisorTests: XCTestCase {
         let probe = StubHealthProbe(healthy: true)
         let supervisor = makeSupervisor(runner: runner, probe: probe)
 
-        await supervisor.start(.ollama)
+        await supervisor.start(.orchestrator)
 
-        let state = await supervisor.state(of: .ollama)
+        let state = await supervisor.state(of: .orchestrator)
         XCTAssertEqual(state, .running)
         XCTAssertEqual(runner.launchCount, 1)
     }
@@ -68,12 +68,12 @@ final class SupervisorTests: XCTestCase {
         let probe = StubHealthProbe(healthy: false)
         let supervisor = makeSupervisor(runner: runner, probe: probe, readinessAttempts: 3)
 
-        await supervisor.start(.ollama)
+        await supervisor.start(.orchestrator)
 
-        let state = await supervisor.state(of: .ollama)
+        let state = await supervisor.state(of: .orchestrator)
         XCTAssertEqual(state, .failed)
         // The doomed process is torn down rather than leaked.
-        XCTAssertEqual(runner.lastProcess(for: .ollama)?.terminateCount, 1)
+        XCTAssertEqual(runner.lastProcess(for: .orchestrator)?.terminateCount, 1)
     }
 
     func testLivenessOnlyServiceRunsWithoutAProbe() async {
@@ -100,9 +100,9 @@ final class SupervisorTests: XCTestCase {
         runner.throwOnLaunch = true
         let supervisor = makeSupervisor(runner: runner, probe: StubHealthProbe())
 
-        await supervisor.start(.ollama)
+        await supervisor.start(.orchestrator)
 
-        let state = await supervisor.state(of: .ollama)
+        let state = await supervisor.state(of: .orchestrator)
         XCTAssertEqual(state, .failed)
         XCTAssertEqual(runner.launchCount, 0)
     }
@@ -110,29 +110,29 @@ final class SupervisorTests: XCTestCase {
     func testStopTerminatesTheProcessAndResetsState() async {
         let runner = FakeServiceRunner()
         let supervisor = makeSupervisor(runner: runner, probe: StubHealthProbe(healthy: true))
-        await supervisor.start(.ollama)
+        await supervisor.start(.orchestrator)
 
-        await supervisor.stop(.ollama)
+        await supervisor.stop(.orchestrator)
 
-        let state = await supervisor.state(of: .ollama)
+        let state = await supervisor.state(of: .orchestrator)
         XCTAssertEqual(state, .stopped)
-        XCTAssertEqual(runner.lastProcess(for: .ollama)?.terminateCount, 1)
+        XCTAssertEqual(runner.lastProcess(for: .orchestrator)?.terminateCount, 1)
     }
 
     func testHealthCheckRestartsACrashedService() async {
         let runner = FakeServiceRunner()
         let probe = StubHealthProbe(healthy: true)
         let supervisor = makeSupervisor(runner: runner, probe: probe)
-        await supervisor.start(.ollama)
+        await supervisor.start(.orchestrator)
         // The engine process dies out from under the supervisor.
-        runner.lastProcess(for: .ollama)?.simulateCrash()
+        runner.lastProcess(for: .orchestrator)?.simulateCrash()
 
         await supervisor.checkHealth()
 
-        let state = await supervisor.state(of: .ollama)
+        let state = await supervisor.state(of: .orchestrator)
         XCTAssertEqual(state, .running)
         XCTAssertEqual(runner.launchCount, 2)
-        let restarts = await supervisor.restartCount(of: .ollama)
+        let restarts = await supervisor.restartCount(of: .orchestrator)
         XCTAssertEqual(restarts, 1)
     }
 
@@ -141,15 +141,15 @@ final class SupervisorTests: XCTestCase {
         // Ready at every start, unhealthy at every monitor tick: a flapping service.
         let probe = SequencedHealthProbe([true, false, true, false, true, false])
         let supervisor = makeSupervisor(runner: runner, probe: probe, maxRestarts: 2)
-        await supervisor.start(.ollama)
+        await supervisor.start(.orchestrator)
 
         await supervisor.checkHealth() // restart 1
         await supervisor.checkHealth() // restart 2
         await supervisor.checkHealth() // budget exhausted
 
-        let state = await supervisor.state(of: .ollama)
+        let state = await supervisor.state(of: .orchestrator)
         XCTAssertEqual(state, .failed)
-        let restarts = await supervisor.restartCount(of: .ollama)
+        let restarts = await supervisor.restartCount(of: .orchestrator)
         XCTAssertEqual(restarts, 2)
     }
 
@@ -157,20 +157,20 @@ final class SupervisorTests: XCTestCase {
         let runner = FakeServiceRunner()
         let probe = StubHealthProbe(healthy: true)
         let supervisor = makeSupervisor(runner: runner, probe: probe)
-        await supervisor.start(.ollama)
+        await supervisor.start(.orchestrator)
 
         // One crash spends a restart, then the service comes back healthy.
-        runner.lastProcess(for: .ollama)?.simulateCrash()
+        runner.lastProcess(for: .orchestrator)?.simulateCrash()
         await supervisor.checkHealth()
-        let afterRestart = await supervisor.restartCount(of: .ollama)
+        let afterRestart = await supervisor.restartCount(of: .orchestrator)
         XCTAssertEqual(afterRestart, 1)
 
         // A subsequent healthy tick clears the budget so the count tracks
         // consecutive failures, not lifetime restarts.
         await supervisor.checkHealth()
-        let afterRecovery = await supervisor.restartCount(of: .ollama)
+        let afterRecovery = await supervisor.restartCount(of: .orchestrator)
         XCTAssertEqual(afterRecovery, 0)
-        let state = await supervisor.state(of: .ollama)
+        let state = await supervisor.state(of: .orchestrator)
         XCTAssertEqual(state, .running)
     }
 
@@ -178,15 +178,15 @@ final class SupervisorTests: XCTestCase {
         let runner = FakeServiceRunner()
         let probe = StubHealthProbe(healthy: true)
         let supervisor = makeSupervisor(runner: runner, probe: probe)
-        await supervisor.start(.ollama)
-        let original = runner.lastProcess(for: .ollama)
+        await supervisor.start(.orchestrator)
+        let original = runner.lastProcess(for: .orchestrator)
 
-        await supervisor.restart(.ollama)
+        await supervisor.restart(.orchestrator)
 
         // The old process is torn down and a fresh one is launched.
         XCTAssertEqual(original?.terminateCount, 1)
         XCTAssertEqual(runner.launchCount, 2)
-        let state = await supervisor.state(of: .ollama)
+        let state = await supervisor.state(of: .orchestrator)
         XCTAssertEqual(state, .running)
     }
 
@@ -194,9 +194,9 @@ final class SupervisorTests: XCTestCase {
         let runner = FakeServiceRunner()
         let supervisor = makeSupervisor(runner: runner, probe: StubHealthProbe(healthy: true))
 
-        await supervisor.restart(.ollama)
+        await supervisor.restart(.orchestrator)
 
-        let state = await supervisor.state(of: .ollama)
+        let state = await supervisor.state(of: .orchestrator)
         XCTAssertEqual(state, .running)
         XCTAssertEqual(runner.launchCount, 1)
     }
@@ -205,19 +205,19 @@ final class SupervisorTests: XCTestCase {
         let runner = FakeServiceRunner()
         let probe = StubHealthProbe(healthy: true)
         let supervisor = makeSupervisor(runner: runner, probe: probe)
-        await supervisor.start(.ollama)
+        await supervisor.start(.orchestrator)
 
         // Spend a restart via a crash-driven monitor tick.
-        runner.lastProcess(for: .ollama)?.simulateCrash()
+        runner.lastProcess(for: .orchestrator)?.simulateCrash()
         await supervisor.checkHealth()
-        let spent = await supervisor.restartCount(of: .ollama)
+        let spent = await supervisor.restartCount(of: .orchestrator)
         XCTAssertEqual(spent, 1)
 
         // An operator restart is a clean slate: the budget resets.
-        await supervisor.restart(.ollama)
-        let afterRestart = await supervisor.restartCount(of: .ollama)
+        await supervisor.restart(.orchestrator)
+        let afterRestart = await supervisor.restartCount(of: .orchestrator)
         XCTAssertEqual(afterRestart, 0)
-        let state = await supervisor.state(of: .ollama)
+        let state = await supervisor.state(of: .orchestrator)
         XCTAssertEqual(state, .running)
     }
 
@@ -229,20 +229,20 @@ final class SupervisorTests: XCTestCase {
         let probe = ParkingHealthProbe()
         let supervisor = makeSupervisor(runner: runner, probe: probe, readinessAttempts: 1)
 
-        let firstStart = Task { await supervisor.start(.ollama) }
+        let firstStart = Task { await supervisor.start(.orchestrator) }
         await waitForProbeCalls(probe, toReach: 1) // first start parked on its probe
-        let firstProcess = runner.lastProcess(for: .ollama)
+        let firstProcess = runner.lastProcess(for: .orchestrator)
 
-        let restart = Task { await supervisor.restart(.ollama) }
+        let restart = Task { await supervisor.restart(.orchestrator) }
         await waitForProbeCalls(probe, toReach: 2) // the restart's start parked too
-        let restartedProcess = runner.lastProcess(for: .ollama)
+        let restartedProcess = runner.lastProcess(for: .orchestrator)
 
         await probe.release(false) // the stale first start fails its readiness
         await probe.release(true) // the restart's start passes
         _ = await firstStart.value
         _ = await restart.value
 
-        let state = await supervisor.state(of: .ollama)
+        let state = await supervisor.state(of: .orchestrator)
         XCTAssertEqual(state, .running)
         XCTAssertNotIdentical(firstProcess, restartedProcess)
         XCTAssertEqual(
@@ -258,7 +258,7 @@ final class SupervisorTests: XCTestCase {
         let runner = FakeServiceRunner()
         let probe = ParkingHealthProbe()
         let ollama = try ServiceSpec(
-            service: .ollama,
+            service: .orchestrator,
             executable: "ollama",
             readiness: .http(XCTUnwrap(URL(string: "http://127.0.0.1:11434/api/version")))
         )
@@ -267,22 +267,22 @@ final class SupervisorTests: XCTestCase {
         )
 
         // Bring the service up: its readiness probe parks, then passes.
-        let startTask = Task { await supervisor.start(.ollama) }
+        let startTask = Task { await supervisor.start(.orchestrator) }
         await waitForProbeCalls(probe, toReach: 1)
         await probe.release(true)
         _ = await startTask.value
-        let runningState = await supervisor.state(of: .ollama)
+        let runningState = await supervisor.state(of: .orchestrator)
         XCTAssertEqual(runningState, .running)
 
         // A monitor tick parks on the health probe; the operator stops the service
         // during that await, then the probe resolves unhealthy.
         let tick = Task { await supervisor.checkHealth() }
         await waitForProbeCalls(probe, toReach: 2)
-        await supervisor.stop(.ollama)
+        await supervisor.stop(.orchestrator)
         await probe.release(false)
         _ = await tick.value
 
-        let state = await supervisor.state(of: .ollama)
+        let state = await supervisor.state(of: .orchestrator)
         XCTAssertEqual(state, .stopped, "an operator stop must not be undone by the tick")
         XCTAssertEqual(runner.launchCount, 1, "the service must not be relaunched")
     }
@@ -341,7 +341,15 @@ final class SupervisorTests: XCTestCase {
             let state = await supervisor.state(of: service)
             XCTAssertEqual(state, .running, "\(service) should be running")
         }
-        XCTAssertEqual(runner.launchCount, managed.count)
+        // Every service ends running, but an adoptable one already answering its
+        // endpoint (ollama, under this always-healthy probe) is adopted rather than
+        // launched, so only the non-adopted services were spawned (#380).
+        var externalCount = 0
+        for service in managed where await supervisor.isExternal(of: service) {
+            externalCount += 1
+        }
+        XCTAssertGreaterThanOrEqual(externalCount, 1, "ollama is adopted under a healthy probe")
+        XCTAssertEqual(runner.launchCount, managed.count - externalCount)
 
         await supervisor.stopAll()
         for service in managed {
@@ -362,7 +370,13 @@ final class SupervisorTests: XCTestCase {
             let state = await supervisor.state(of: service)
             XCTAssertEqual(state, .running, "\(service) should be running")
         }
-        XCTAssertEqual(runner.launchCount, ManagedService.allCases.count)
+        // All end running, but an adoptable service already answering (ollama, under this
+        // healthy probe) is adopted rather than launched (#380).
+        var externalCount = 0
+        for service in ManagedService.allCases where await supervisor.isExternal(of: service) {
+            externalCount += 1
+        }
+        XCTAssertEqual(runner.launchCount, ManagedService.allCases.count - externalCount)
     }
 
     // MARK: - Helpers
@@ -394,5 +408,60 @@ final class SupervisorTests: XCTestCase {
             readinessAttempts: readinessAttempts,
             readinessDelayNanoseconds: 0
         )
+    }
+
+    // MARK: - Adopting an external service (#380)
+
+    func testAdoptsAHealthyExternalOllamaInsteadOfLaunching() async {
+        // Ollama is already serving its endpoint (its own agent / a proxy stack), so the
+        // supervisor adopts it: running, external, and NOT relaunched into a port clash.
+        let runner = FakeServiceRunner()
+        let supervisor = makeSupervisor(runner: runner, probe: StubHealthProbe(healthy: true))
+
+        await supervisor.start(.ollama)
+
+        let state = await supervisor.state(of: .ollama)
+        XCTAssertEqual(state, .running)
+        let external = await supervisor.isExternal(of: .ollama)
+        XCTAssertTrue(external, "a healthy external ollama is adopted")
+        XCTAssertEqual(runner.launchCount, 0, "an adopted service is never spawned")
+    }
+
+    func testLaunchesOllamaWhenNoExternalInstanceIsServing() async {
+        // Nothing is answering the endpoint yet, so ollama is launched normally. The
+        // pre-launch adoption probe (call 1) sees unhealthy, so it launches; the
+        // post-launch readiness probe (calls 2+) sees healthy, so it reaches running.
+        let runner = FakeServiceRunner()
+        let probe = SequencedHealthProbe([false, true])
+        let supervisor = makeSupervisor(runner: runner, probe: probe)
+
+        await supervisor.start(.ollama)
+
+        let state = await supervisor.state(of: .ollama)
+        XCTAssertEqual(state, .running)
+        let external = await supervisor.isExternal(of: .ollama)
+        XCTAssertFalse(external, "a launched ollama is ours, not external")
+        XCTAssertEqual(runner.launchCount, 1)
+    }
+
+    func testAdoptedExternalServiceFlipsToStoppedWhenItDisappears() async {
+        // An adopted external ollama that stops answering is marked stopped (not failed:
+        // the app does not own it and never restarts it), keeping the status honest.
+        let runner = FakeServiceRunner()
+        let probe = StubHealthProbe(healthy: true)
+        let supervisor = makeSupervisor(runner: runner, probe: probe)
+        await supervisor.start(.ollama)
+        let adopted = await supervisor.isExternal(of: .ollama)
+        XCTAssertTrue(adopted)
+
+        // The external instance goes away; the next monitor tick re-probes the endpoint.
+        probe.healthy = false
+        await supervisor.checkHealth()
+
+        let state = await supervisor.state(of: .ollama)
+        XCTAssertEqual(state, .stopped)
+        let external = await supervisor.isExternal(of: .ollama)
+        XCTAssertFalse(external)
+        XCTAssertEqual(runner.launchCount, 0, "an external service is never launched by the monitor")
     }
 }
