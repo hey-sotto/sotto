@@ -21,6 +21,10 @@ final class SupervisorModel: ObservableObject {
     /// The latest known process telemetry per service.
     @Published private(set) var telemetry: [ManagedService: ServiceTelemetry]
 
+    /// Services running as adopted external instances (managed outside Sotto), so the
+    /// UI can say so rather than leaving their blank telemetry unexplained (issue #380).
+    @Published private(set) var external: Set<ManagedService>
+
     private let supervisor: Supervisor
     private let monitorInterval: Duration
     private var monitor: Task<Void, Never>?
@@ -43,6 +47,7 @@ final class SupervisorModel: ObservableObject {
         services = ServiceSpec.defaults.map(\.service)
         states = [:]
         telemetry = [:]
+        external = []
         if autostartMonitor {
             startMonitoring()
         }
@@ -64,6 +69,13 @@ final class SupervisorModel: ObservableObject {
     /// - Parameter service: The service to query.
     func telemetry(of service: ManagedService) -> ServiceTelemetry {
         telemetry[service] ?? ServiceTelemetry()
+    }
+
+    /// Whether a service is an adopted external instance, from the last snapshot.
+    ///
+    /// - Parameter service: The service to query.
+    func isExternal(of service: ManagedService) -> Bool {
+        external.contains(service)
     }
 
     /// The aggregate fleet health from the last snapshot, for the menu-bar icon.
@@ -101,13 +113,18 @@ final class SupervisorModel: ObservableObject {
         let managed = await supervisor.services
         var snapshot: [ManagedService: ServiceState] = [:]
         var readings: [ManagedService: ServiceTelemetry] = [:]
+        var adopted: Set<ManagedService> = []
         for service in managed {
             snapshot[service] = await supervisor.state(of: service)
             readings[service] = await supervisor.telemetry(of: service)
+            if await supervisor.isExternal(of: service) {
+                adopted.insert(service)
+            }
         }
         services = managed
         states = snapshot
         telemetry = readings
+        external = adopted
     }
 
     /// Starts every service, then refreshes the snapshot.

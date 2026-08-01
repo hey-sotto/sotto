@@ -273,7 +273,8 @@ struct WorkspaceContent: View {
                     id: service.rawValue,
                     name: service.displayName,
                     state: model.state(of: service),
-                    telemetry: model.telemetry(of: service)
+                    telemetry: model.telemetry(of: service),
+                    isExternal: model.isExternal(of: service)
                 )
             },
             chats: chats,
@@ -365,7 +366,8 @@ struct PanelContent: View {
                     id: service.rawValue,
                     name: service.displayName,
                     state: model.state(of: service),
-                    telemetry: model.telemetry(of: service)
+                    telemetry: model.telemetry(of: service),
+                    isExternal: model.isExternal(of: service)
                 )
             },
             isLocked: lock.state == .locked,
