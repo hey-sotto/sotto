@@ -26,6 +26,13 @@ public struct ServiceSpec: Sendable, Equatable {
     /// How long after launch the service has to pass its readiness check before the
     /// supervisor gives up on it, in seconds.
     public let readinessTimeout: TimeInterval
+    /// Whether the supervisor should adopt an already-running external instance of
+    /// this service instead of launching its own. True only for services that are
+    /// legitimately managed elsewhere (ollama, which may run under Homebrew or an
+    /// observability-proxy stack); the services the app bundles and owns
+    /// (orchestrator, sidecar) leave this false so a stale duplicate is the app's
+    /// own agent to restart, not an external instance to defer to (issue #380).
+    public let adoptExternal: Bool
 
     /// Creates a service spec.
     ///
@@ -39,13 +46,16 @@ public struct ServiceSpec: Sendable, Equatable {
     ///   - readiness: How readiness is decided. Defaults to `.liveness`.
     ///   - readinessTimeout: Seconds after launch to keep polling before giving up.
     ///     Defaults to 5.
+    ///   - adoptExternal: Whether to adopt an already-running external instance rather
+    ///     than launch one. Defaults to false.
     public init(
         service: ManagedService,
         executable: String,
         arguments: [String] = [],
         environment: [String: String] = [:],
         readiness: ReadinessCheck = .liveness,
-        readinessTimeout: TimeInterval = 5
+        readinessTimeout: TimeInterval = 5,
+        adoptExternal: Bool = false
     ) {
         self.service = service
         self.executable = executable
@@ -53,6 +63,7 @@ public struct ServiceSpec: Sendable, Equatable {
         self.environment = environment
         self.readiness = readiness
         self.readinessTimeout = readinessTimeout
+        self.adoptExternal = adoptExternal
     }
 }
 
@@ -121,7 +132,11 @@ public extension ServiceSpec {
             arguments: ["serve"],
             environment: ["OLLAMA_HOST": configuration.ollamaAuthority],
             readiness: .http(URL(string: "http://\(configuration.ollamaAuthority)/api/version")!),
-            readinessTimeout: 30
+            readinessTimeout: 30,
+            // Ollama is often already running under its own agent (Homebrew, an
+            // observability-proxy stack), so adopt a healthy external instance
+            // rather than spawning a duplicate that clashes on the port (#380).
+            adoptExternal: true
         )
     }
 

@@ -18,6 +18,19 @@ public enum ReadinessCheck: Sendable, Equatable {
     case http(URL)
     /// The sidecar's local control socket, asked for `status` (transport.md 2.6).
     case control(socketPath: String)
+
+    /// Whether this check probes an external endpoint (an HTTP URL or a control
+    /// socket) rather than mere process liveness. Only an endpoint check can tell
+    /// that a service is already being served by something the supervisor did not
+    /// launch, which is what makes adopting an externally-managed instance safe
+    /// (issue #380). A `.liveness` service has no such surface, so it is never
+    /// adopted, only launched.
+    public var isEndpointCheck: Bool {
+        switch self {
+        case .liveness: false
+        case .http, .control: true
+        }
+    }
 }
 
 /// Checks whether a service's readiness check currently passes.
