@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.20.1] - 2026-07-31
+
+### Changed
+
+- feat(mac-app): label an adopted external ollama in the Services detail (#387) (@doyled-it)
+
 ## [0.20.0] - 2026-07-31
 
 ### Changed
