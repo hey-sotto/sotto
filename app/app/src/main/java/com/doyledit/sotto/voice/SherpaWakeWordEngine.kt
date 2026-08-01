@@ -56,6 +56,14 @@ class SherpaWakeWordEngine(
                     featConfig = FeatureConfig(sampleRate = WAKE_SAMPLE_RATE, featureDim = 80),
                     modelConfig = model,
                     keywordsFile = keywords,
+                    // Sensitivity knobs. Left unset, sherpa's defaults (score 1.0,
+                    // threshold 0.25) under-triggered on the two-word "Hey Sotto" and it
+                    // never fired. Boost the phrase and lower the acceptance threshold so a
+                    // normal utterance is spotted. Higher score / lower threshold trade
+                    // toward more false wakes; tuning the exact values against a real room
+                    // is on-device (test:hardware) work.
+                    keywordsScore = WAKE_KEYWORD_SCORE,
+                    keywordsThreshold = WAKE_KEYWORD_THRESHOLD,
                 ),
             )
         stream = spotter.createStream()
@@ -87,3 +95,17 @@ private const val KWS_DIR = "kws-en"
 
 /** The rate the KWS model's features are extracted at; the microphone captures at it too. */
 internal const val WAKE_SAMPLE_RATE = 16_000
+
+/**
+ * The per-keyword boost applied to the wake phrase. sherpa's default is 1.0; raising it makes
+ * the spotter more willing to fire on "Hey Sotto" (the default under-triggered and it never
+ * spotted). Higher trades toward more false wakes.
+ */
+private const val WAKE_KEYWORD_SCORE = 2.0f
+
+/**
+ * The acceptance threshold for a spotted keyword. sherpa's default is 0.25; lowering it accepts
+ * a less-confident match, which a short two-word phrase needs. Lower trades toward more false
+ * wakes. Tuning against a real room is on-device (test:hardware).
+ */
+private const val WAKE_KEYWORD_THRESHOLD = 0.20f
