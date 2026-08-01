@@ -509,7 +509,16 @@ the **phone edge** and in **packaging**:
   unroutable by a scanning phone. It now sources from the live `endpoint.addr()` (discovered
   home relay plus discovered/reflexive IPs), filters unspecified addresses, and falls back to a
   configured relay only when the endpoint has not yet learned one; the assembly is the pure
-  `assemble_node_addr` with unit tests. **#375**: the orchestrator's `enforce_peer_header`
+  `assemble_node_addr` with unit tests. **#381** (follow-up to #374): that same routability fix
+  made the ticket carry every discovered interface (VPN, container bridges, several IPv6), so on
+  a many-homed host the QR got too dense for a phone camera to decode. The pairing ticket now
+  **bounds** its direct addresses when a relay is present (the relay is the connectivity
+  guarantee and iroh hole-punches the real direct path afterward, so ticket directs are optional
+  hints): link-local/unspecified dropped, ordered private-IPv4 then public-IPv4 then IPv6, and
+  capped to `MAX_TICKET_DIRECT_WITH_RELAY` (pure `ticket_direct_addresses`, unit-tested). With no
+  relay the directs are load-bearing and are not capped. Loopback is kept (a harmless dead hint
+  to a remote phone, but the only path for a same-host peer such as the integration tests).
+  **#375**: the orchestrator's `enforce_peer_header`
   requires `X-Sotto-Peer` "stamped by the sidecar," but the data-plane bridge was pure opaque
   passthrough and stamped nothing, so every phone tunnel 403'd unless `SOTTO_ALLOW_MISSING_PEER`
   was set. The `sotto/data/1` bridge now stamps the authenticated peer's `NodeId` as

@@ -13,7 +13,7 @@
 //! orchestrator's fail-closed peer check is satisfied by the trust boundary
 //! rather than the client (transport spec 5.2, and issue #375).
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1008,10 +1008,17 @@ impl Sidecar {
 
             let addr = self.node_addr();
             let nonce_hex = HEXLOWER.encode(&nonce);
+            // Bound the direct-address hints so the QR stays sparse enough for a
+            // phone camera to decode (issue #381, follow-up to #374). When a relay
+            // is present it is the connectivity guarantee and iroh hole-punches the
+            // real direct path afterward, so the hints are optional and are capped;
+            // with no relay they are the only way in and are all kept.
+            let has_relay = addr.relay_url.is_some();
+            let direct_addresses = ticket_direct_addresses(&addr.direct_addresses, has_relay);
             let ticket = Ticket {
                 node_id: addr.node_id,
                 relay_url: addr.relay_url,
-                direct_addresses: addr.direct_addresses,
+                direct_addresses,
                 nonce: nonce_hex.clone(),
                 expires_at,
             };
@@ -1669,6 +1676,68 @@ fn assemble_node_addr(
     }
 }
 
+/// The number of direct-address hints a pairing ticket carries when a relay is
+/// present. The relay is the connectivity guarantee (first contact plus
+/// hole-punching to the real direct path), so ticket direct addresses are an
+/// optional fast-path hint, not required. Bounding them keeps the encoded ticket
+/// small enough that its QR is sparse enough for a phone camera to decode; an
+/// unbounded ticket on a host with many interfaces (VPN, container bridges, IPv6)
+/// produced a QR too dense to scan (issue #381, follow-up to #374). With no relay
+/// the direct addresses are the only way in and are not capped.
+const MAX_TICKET_DIRECT_WITH_RELAY: usize = 3;
+
+/// Whether an IP is link-local (IPv4 `169.254.0.0/16` or IPv6 `fe80::/10`), which
+/// is never reachable by a peer and should not be advertised as a direct hint.
+fn is_link_local(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_link_local(),
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) == 0xfe80,
+    }
+}
+
+/// A sort rank so the most useful direct addresses survive a cap: private IPv4
+/// (a same-LAN phone's best bet) first, then public IPv4, then IPv6.
+fn ticket_addr_rank(addr: &SocketAddr) -> u8 {
+    match addr.ip() {
+        IpAddr::V4(v4) if v4.is_private() => 0,
+        IpAddr::V4(_) => 1,
+        IpAddr::V6(_) => 2,
+    }
+}
+
+/// Choose the direct-address hints a pairing ticket advertises.
+///
+/// Drops non-routable addresses (loopback, link-local, unspecified), dedupes, and
+/// stably orders them by [`ticket_addr_rank`] so the most useful survive a cap.
+/// When `has_relay` is true the list is capped to [`MAX_TICKET_DIRECT_WITH_RELAY`]
+/// (the relay guarantees connectivity, so a sparse, scannable QR matters more than
+/// a complete hint list); when false every routable direct is kept, since they are
+/// the only way to reach this node. Pure, so it is unit-testable (issue #381).
+fn ticket_direct_addresses(all: &[String], has_relay: bool) -> Vec<String> {
+    let mut kept: Vec<SocketAddr> = Vec::new();
+    for raw in all {
+        let Ok(addr) = raw.parse::<SocketAddr>() else {
+            continue;
+        };
+        let ip = addr.ip();
+        // Drop unspecified and link-local (never reachable by a peer). Loopback is
+        // kept: it is a harmless dead hint to a remote phone but is the only path
+        // for a same-host peer (the integration tests, and a local dev setup).
+        if ip.is_unspecified() || is_link_local(&ip) {
+            continue;
+        }
+        if !kept.contains(&addr) {
+            kept.push(addr);
+        }
+    }
+    // Stable sort preserves the endpoint's own ordering within a rank.
+    kept.sort_by_key(ticket_addr_rank);
+    if has_relay && kept.len() > MAX_TICKET_DIRECT_WITH_RELAY {
+        kept.truncate(MAX_TICKET_DIRECT_WITH_RELAY);
+    }
+    kept.iter().map(|a| a.to_string()).collect()
+}
+
 /// The HTTP request methods the data plane recognizes, each with its trailing
 /// space so a prefix match cannot confuse `POST ` with a body that starts `POS`.
 const HTTP_METHODS: [&[u8]; 9] = [
@@ -1910,6 +1979,88 @@ mod tests {
             addr.direct_addresses,
             vec![lan.to_string(), public.to_string()],
             "must drop wildcards, dedupe, and keep routable addresses in priority order"
+        );
+    }
+
+    #[test]
+    fn ticket_addresses_capped_when_relay_present() {
+        // A host with many interfaces (the real case that made the QR unscannable):
+        // VPN, container bridges, LAN, public, IPv6. With a relay these are optional
+        // hints, so the ticket keeps only the top few and stays QR-sparse (#381).
+        let all: Vec<String> = [
+            "192.0.2.10:1000",         // private (VPN)
+            "192.0.2.12:1000",    // private (real LAN)
+            "192.0.2.15:1000",    // private (container bridge)
+            "212.104.215.51:1000",   // public
+            "[2600:8801:cb01::1]:1", // IPv6 GUA
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let out = ticket_direct_addresses(&all, true);
+        assert_eq!(
+            out.len(),
+            MAX_TICKET_DIRECT_WITH_RELAY,
+            "capped when a relay is present"
+        );
+        // Private IPv4 rank first, so the three kept are the private ones (LAN survives).
+        assert!(
+            out.contains(&"192.0.2.12:1000".to_string()),
+            "the real LAN must survive the cap"
+        );
+        assert!(
+            !out.iter().any(|a| a.contains("212.104")),
+            "public IPv4 ranks after private and is dropped at cap 3"
+        );
+        assert!(
+            !out.iter().any(|a| a.contains("2600")),
+            "IPv6 ranks last and is dropped at cap 3"
+        );
+    }
+
+    #[test]
+    fn ticket_addresses_uncapped_without_relay() {
+        // No relay: the directs are the only way in, so every routable one is kept.
+        let all: Vec<String> = [
+            "192.0.2.12:1000",
+            "192.0.2.15:1000",
+            "212.104.215.51:1000",
+            "[2600:8801:cb01::1]:1",
+            "192.0.2.10:1000",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let out = ticket_direct_addresses(&all, false);
+        assert_eq!(
+            out.len(),
+            5,
+            "nothing is capped without a relay to fall back on"
+        );
+    }
+
+    #[test]
+    fn ticket_addresses_drop_junk_and_dedupe() {
+        let all: Vec<String> = [
+            "169.254.1.2:1000",   // link-local v4 (dropped)
+            "[fe80::1]:1000",     // link-local v6 (dropped)
+            "0.0.0.0:1000",       // unspecified (dropped)
+            "127.0.0.1:1000",     // loopback (kept: same-host path)
+            "192.0.2.12:1000", // routable
+            "192.0.2.12:1000", // duplicate
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let out = ticket_direct_addresses(&all, false);
+        // Private IPv4 ranks before loopback (rank 1); the duplicate collapses.
+        assert_eq!(
+            out,
+            vec![
+                "192.0.2.12:1000".to_string(),
+                "127.0.0.1:1000".to_string()
+            ],
+            "drop link-local/unspecified, keep loopback, dedupe"
         );
     }
 
