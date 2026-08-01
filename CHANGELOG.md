@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.19.1] - 2026-07-31
+
+### Changed
+
+- fix(sidecar): cap pairing-ticket direct addresses so the QR stays scannable (#382) (@doyled-it)
+
 ## [0.19.0] - 2026-07-30
 
 ### Changed
