@@ -6,6 +6,8 @@ package com.doyledit.sotto.voice
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import com.doyledit.sotto.voice.oww.OpenWakeWordEngine
+import com.doyledit.sotto.voice.oww.TfliteOwwRuntime
 
 /**
  * The process-scoped hotword graph (issue #288): one [WakeWordListener] over the microphone and
@@ -30,7 +32,10 @@ class WakeWord private constructor(context: Context) {
     val listener: WakeWordListener =
         WakeWordListener(
             source = MicrophoneFrameSource(),
-            engineFactory = { SherpaWakeWordEngine(appContext.assets) },
+            // The phrase-trained openWakeWord model replaces sherpa's open-vocabulary spotter,
+            // which under-triggered on "Hey Sotto" (issue #288). Its front-end and classifier
+            // run on TFLite (see TfliteOwwRuntime); SherpaWakeWordEngine is retained for reference.
+            engineFactory = { OpenWakeWordEngine(TfliteOwwRuntime.fromAssets(appContext.assets)) },
         )
 
     companion object {

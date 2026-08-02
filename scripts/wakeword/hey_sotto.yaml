@@ -1,0 +1,23 @@
+model_name: hey_sotto
+target_phrases:
+  # espeak renders "sotto" as /sˈɑːɾoʊ/ ("SAH-toh"), the wrong vowel. These spellings render
+  # /soʊ/ ("SOH-toh"), the intended Italian "sotto voce" pronunciation. Verify by ear.
+  - "hey soto"
+  - "hey soh toh"
+  - "hey so toe"
+# "Sotto" is phonetically close to common words, which drives false accepts. Mine these
+# as adversarial negatives so the classifier learns the boundary (research finding).
+custom_negative_phrases:
+  - "auto"
+  - "photo"
+  - "motto"
+  - "grotto"
+  - "risotto"
+  - "sonata"
+  - "say something"
+  - "hey soda"
+  - "hey siri"
+  - "hey google"
+n_samples: 20000
+n_samples_val: 2000
+data_dir: ./data
