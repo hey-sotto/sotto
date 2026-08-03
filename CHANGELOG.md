@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.22.0] - 2026-08-03
+
+### Changed
+
+- feat(app): wake-word enrollment, per-user calibration, and voice match (#390) (#392) (@doyled-it)
+
 ## [0.21.0] - 2026-08-02
 
 ### Changed
