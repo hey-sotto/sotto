@@ -4,6 +4,7 @@
 package com.doyledit.sotto.voice
 
 import android.util.Log
+import com.doyledit.sotto.voice.enroll.RawAudioRing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.BufferOverflow
@@ -74,18 +75,32 @@ interface WakeWordEngine {
  *   would hold the microphone notification for nothing. The service stops itself when [run]
  *   returns, and a later [run] starts from a clean state, so the next foreground start retries.
  *
+ * A fourth behavior arrived with the optional voice-match gate (issue #390): a rolling window of
+ * the raw capture audio is kept (ephemeral, discarded as it rolls, matching "audio is
+ * ephemeral"), and a spotted phrase is offered to [gateFactory]'s gate before it is emitted. The
+ * default gate admits everything; the speaker-verification gate admits a detection only when it
+ * sounds like the enrolled owner. A suppressed detection does not consume the refractory window,
+ * so a rejected non-owner phrase never delays the owner's next one.
+ *
  * Arguments:
  *     source: Where 16 kHz mono frames come from.
  *     engineFactory: Builds the keyword spotter on each run; may throw if the model is absent.
+ *     gateFactory: Builds the wake gate on each run, so a re-arm after the user changes voice
+ *         match rebuilds it. Defaults to admitting every detection.
  *     refractoryMillis: How long after a detection further ones are suppressed.
+ *     windowSamples: How much trailing audio to keep for the gate (24 000 is 1.5 s at 16 kHz).
  *     clock: Wall-clock milliseconds, injected so tests need no virtual time.
  */
 class WakeWordListener(
     private val source: AudioFrameSource,
     private val engineFactory: () -> WakeWordEngine,
+    private val gateFactory: () -> WakeGate = { WakeGate.ALLOW_ALL },
     private val refractoryMillis: Long = DEFAULT_REFRACTORY_MILLIS,
+    private val windowSamples: Int = DEFAULT_WINDOW_SAMPLES,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    private val audioRing = RawAudioRing(windowSamples)
+    private var gate: WakeGate = WakeGate.ALLOW_ALL
     private val _state = MutableStateFlow(WakeWordState())
     val state: StateFlow<WakeWordState> = _state.asStateFlow()
 
@@ -147,6 +162,13 @@ class WakeWordListener(
                     _state.value = WakeWordState(error = MODEL_ERROR)
                     return
                 }
+            // A gate that fails to build falls open: voice match is optional and must never stop
+            // the wake word from working.
+            gate =
+                runCatching(gateFactory).getOrElse { error ->
+                    Log.w(TAG, "wake gate failed to build; admitting every detection", error)
+                    WakeGate.ALLOW_ALL
+                }
             try {
                 paused.collectLatest { isPaused -> if (isPaused) standBy(engine) else listen(engine) }
             } catch (stopped: LoopStopped) {
@@ -170,6 +192,7 @@ class WakeWordListener(
     private suspend fun listen(engine: WakeWordEngine) {
         _state.update { it.copy(listening = true, paused = false, error = null) }
         framesSeen = false
+        audioRing.clear()
         val failure =
             try {
                 source.frames().collect { samples -> onFrame(engine, samples) }
@@ -197,14 +220,25 @@ class WakeWordListener(
             framesSeen = true
             Log.i(TAG, "wake word capturing audio")
         }
+        audioRing.append(samples)
         val keyword = engine.accept(samples) ?: return
         val now = clock()
         engine.reset()
-        val last = lastDetectionAt
-        if (last != null && now - last < refractoryMillis) return
+        if (!admits(now)) return
         lastDetectionAt = now
         Log.i(TAG, "wake word spotted")
         _detections.emit(WakeWordDetection(keyword, now))
+    }
+
+    // Whether a spotted phrase may fire: past the refractory window, and past the voice-match
+    // gate on the trailing audio window. A rejection is not counted against the refractory window
+    // (lastDetectionAt is set only on a real emit), so a non-owner phrase never delays the owner's.
+    private fun admits(now: Long): Boolean {
+        val last = lastDetectionAt
+        if (last != null && now - last < refractoryMillis) return false
+        val allowed = gate.allow(audioRing.snapshot())
+        if (!allowed) Log.i(TAG, "wake suppressed by voice match")
+        return allowed
     }
 }
 
@@ -225,3 +259,9 @@ private const val CAPTURE_ENDED = "Wake word capture ended"
  * deliberate "Hey Sotto" a moment later still lands.
  */
 const val DEFAULT_REFRACTORY_MILLIS: Long = 2_000
+
+/**
+ * How much trailing raw audio the loop keeps for the voice-match gate: 1.5 s at 16 kHz, enough
+ * to cover a "Hey Sotto" plus a little silence. Rolling and discarded, never persisted.
+ */
+const val DEFAULT_WINDOW_SAMPLES: Int = 24_000

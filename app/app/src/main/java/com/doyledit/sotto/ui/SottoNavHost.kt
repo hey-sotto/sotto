@@ -18,6 +18,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.doyledit.sotto.assist.AssistInvocations
 import com.doyledit.sotto.ui.conversation.ConversationScreen
+import com.doyledit.sotto.ui.enrollment.WakeWordEnrollmentScreen
 import com.doyledit.sotto.ui.onboarding.OnboardingCompletionStore
 import com.doyledit.sotto.ui.onboarding.OnboardingScreen
 import com.doyledit.sotto.ui.pairing.PairingScreen
@@ -63,6 +64,7 @@ fun SottoNavHost(
                     }
                 },
                 onPair = { navController.navigate(Route.Pairing.path) },
+                onEnroll = { navController.navigate(Route.Enrollment.path) },
             )
         }
         composable(Route.Conversation.path) {
@@ -78,6 +80,7 @@ fun SottoNavHost(
             SettingsScreen(
                 onBack = { navController.popBackStack() },
                 onPair = { navController.navigate(Route.Pairing.path) },
+                onOpenWakeWord = { navController.navigate(Route.Enrollment.path) },
                 // An erase returns the app to a fresh install, including the onboarding flag, so
                 // the user lands back on the welcome with nothing behind it on the back stack.
                 onErased = {
@@ -100,6 +103,11 @@ fun SottoNavHost(
                     }
                 },
             )
+        }
+        composable(Route.Enrollment.path) {
+            // Reached from settings and from the onboarding wake-word step; both just pop back,
+            // and onboarding re-probes the now-enabled wake word on resume to carry forward.
+            WakeWordEnrollmentScreen(onBack = { navController.popBackStack() })
         }
     }
 }

@@ -56,7 +56,17 @@ data class VoicePreferences(
     /** The "Hey Sotto" detection threshold, defaulting to the device-tuned ship value and
      * overridden by per-user enrollment calibration or the advanced manual slider (#390). */
     val wakeThreshold: Float = OwwDetector.DEFAULT_THRESHOLD,
+    /** Whether a spotted wake must also match the enrolled voiceprint (#390). Off by default,
+     * and only turned on once enrollment has captured a voiceprint to compare against; a
+     * personalization gate, never authentication (a short phrase is little audio to verify on). */
+    val voiceMatchEnabled: Boolean = false,
+    /** The minimum cosine similarity a detection's voice must reach to pass the voice-match
+     * gate. The default is deliberately lenient (recall over precision), tunable on device. */
+    val speakerThreshold: Float = DEFAULT_SPEAKER_THRESHOLD,
 )
+
+/** The default voice-match acceptance similarity (a lenient personalization gate, not auth). */
+const val DEFAULT_SPEAKER_THRESHOLD: Float = 0.5f
 
 /**
  * Reads and writes the voice-mode [VoicePreferences], persisted so a chosen voice, pace,
@@ -80,6 +90,8 @@ class VoicePreferencesStore(
         prefs.putString(KEY_MODE, preferences.mode.name)
         prefs.putBoolean(KEY_WAKE_WORD, preferences.wakeWord)
         prefs.putFloat(KEY_WAKE_THRESHOLD, preferences.wakeThreshold)
+        prefs.putBoolean(KEY_VOICE_MATCH, preferences.voiceMatchEnabled)
+        prefs.putFloat(KEY_SPEAKER_THRESHOLD, preferences.speakerThreshold)
     }
 
     /** Re-read the backing file, after the settings data reset cleared it underneath. */
@@ -96,6 +108,8 @@ class VoicePreferencesStore(
             mode = VoiceInputMode.entries.firstOrNull { it.name == storedMode } ?: default.mode,
             wakeWord = prefs.boolean(KEY_WAKE_WORD, default.wakeWord),
             wakeThreshold = prefs.float(KEY_WAKE_THRESHOLD, default.wakeThreshold),
+            voiceMatchEnabled = prefs.boolean(KEY_VOICE_MATCH, default.voiceMatchEnabled),
+            speakerThreshold = prefs.float(KEY_SPEAKER_THRESHOLD, default.speakerThreshold),
         )
     }
 
@@ -108,6 +122,8 @@ class VoicePreferencesStore(
         private const val KEY_MODE = "mode"
         private const val KEY_WAKE_WORD = "wake_word"
         private const val KEY_WAKE_THRESHOLD = "wake_threshold"
+        private const val KEY_VOICE_MATCH = "voice_match"
+        private const val KEY_SPEAKER_THRESHOLD = "speaker_threshold"
 
         /** The store over this app's real voice preference file. */
         fun forContext(context: Context): VoicePreferencesStore {

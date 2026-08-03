@@ -187,9 +187,33 @@ the **phone edge** and in **packaging**:
   near-miss (including "sotto voce") stayed at or below 0.11, so 0.30 catches 95% of utterances
   with a 0.19 margin over the false-positive ceiling. The far-field/very-quiet attempts that fall
   below the floor are the residual hard case (mic + AEC), which the per-user enrollment
-  calibration is meant to help; that calibration (and the `SpeakerEmbeddingExtractor` voice-match
-  gate so only the enrolled owner triggers it) is the follow-up in #390, and reads the per-hop
-  scores through `OpenWakeWordEngine`'s `onScore` seam. A
+  calibration is meant to help. That calibration and the optional voice-match gate have now landed
+  (#390). A `WakeWordEnrollmentScreen` (MVI `WakeWordEnrollmentViewModel`, reached from a new
+  optional onboarding step and from Settings -> Voice defaults) runs its own capture over a fresh
+  `OpenWakeWordEngine`+`MicrophoneFrameSource` (pausing the always-on loop via the same
+  `pauseAndAwait` handoff, since the mic is exclusive), reads the per-hop scores through the
+  `onScore` seam, and drives a live Canvas "oscilloscope" graph (`OscilloscopeGraph`, honoring the
+  system remove-animations setting). "Say Hey Sotto 5 times" feeds `EnrollmentPeakCollector` ->
+  `WakeWordCalibration.recommend` -> a per-user `wakeThreshold`; on accept it persists the
+  threshold, turns the wake word on, and re-arms the service (a stop-then-start rebuilds the engine
+  with the new value). An advanced checkbox swaps the guided capture for a manual threshold slider
+  (0.15-0.5) with the same graph as feedback. Voice match (Part B) rides the **same** enrollment
+  pass: each captured utterance's trailing ~1.5 s of audio is embedded via sherpa's
+  `SpeakerEmbeddingExtractor` (a gitignored CAM++ speaker model staged into `assets/oww`, see
+  `scripts/wakeword/README.md`; absent -> the feature silently disables and the wake word runs
+  unchanged), the per-utterance embeddings are averaged into a voiceprint (`Voiceprint`, pure
+  cosine math) sealed on-device with the storekey `KeyWrapper` scheme (`VoiceprintVault`,
+  biometric-ish so wrapped, never sent to the Mac), and `VoicePreferences` gains
+  `voiceMatchEnabled` + `speakerThreshold`. At runtime the always-on `WakeWordListener` keeps a
+  rolling ~1.5 s raw-audio ring (ephemeral, discarded as it rolls) and, behind a `WakeGate` seam,
+  a `SpeakerVerifyingGate` re-embeds that window on a real detection and suppresses the wake unless
+  the cosine similarity clears `speakerThreshold`; a rejection does not consume the refractory
+  window, and the gate falls open on any missing model/voiceprint/embedding so it can never lock
+  the owner out. The UI says plainly it is a personalization gate, not authentication (a short
+  phrase is replayable), and the per-use tool-consent layer stays the real gate. The pure pieces
+  (calibration, peak clustering, voiceprint math, ring buffer, the enrollment ViewModel and gate
+  over fakes) are unit-tested; the mic, sherpa, and Compose paths are `test:manual` on device
+  (speaker-threshold tuning against real rooms especially). A
   `WakeWordReArmReceiver` re-arms the loop on `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED`, because
   the `START_NOT_STICKY` service does not survive a reboot or an app update and would otherwise
   stay dead until the next foreground launch; the re-arm is best-effort, since starting a

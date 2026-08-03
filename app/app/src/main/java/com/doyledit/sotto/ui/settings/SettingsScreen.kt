@@ -48,14 +48,17 @@ import com.doyledit.sotto.ui.conversation.VoicePreferencesForm
  * Arguments:
  *     onBack: Leave settings.
  *     onPair: Open the pairing ceremony.
+ *     onOpenWakeWord: Open wake-word enrollment (threshold calibration and voice match).
  *     onErased: Called once every local store has been cleared, so the caller can restart the
  *         app at first-run onboarding.
  */
 @OptIn(ExperimentalMaterial3Api::class)
+@Suppress("LongParameterList") // nav-callback surface; modifier and viewModel are defaulted
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
     onPair: () -> Unit,
+    onOpenWakeWord: () -> Unit,
     onErased: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: SettingsViewModel = viewModel(factory = SettingsViewModel.factory(LocalContext.current)),
@@ -104,6 +107,11 @@ fun SettingsScreen(
             AppearanceSection(state, viewModel::setTheme, viewModel::setTextSize)
             SectionCard("Voice defaults") {
                 VoicePreferencesForm(preferences = state.voice, onChange = viewModel::setVoice)
+                // Wake-word enrollment: calibrate "Hey Sotto" to this voice and set up voice
+                // match. Its own screen, since it captures audio and re-arms the service (#390).
+                OutlinedButton(onClick = onOpenWakeWord, modifier = Modifier.fillMaxWidth()) {
+                    Text("Calibrate the wake word")
+                }
             }
             AssistantRoleCard(modifier = Modifier.fillMaxWidth())
             RelaySection(state, viewModel::onRelayInputChange, viewModel::saveRelay)

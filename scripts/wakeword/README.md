@@ -17,6 +17,27 @@ a duplicate native library. The runtime is `TfliteOwwRuntime`; the streaming mat
 The models are **not committed** (they are gitignored under `app/app/src/main/assets/oww/`, like
 the sherpa models). Reproduce them with the steps below.
 
+## Voice match (optional speaker-embedding model)
+
+Per-user wake-word enrollment (issue #390) doubles as an optional "only wake for my voice" gate.
+It needs a fourth model alongside the openWakeWord front-end: a sherpa-onnx speaker-embedding
+model, loaded by `SpeakerEmbedder` (`voice/enroll/`) through the shipped sherpa AAR's
+`SpeakerEmbeddingExtractor`. Sotto uses 3D-Speaker's CAM++ trained on English VoxCeleb. It is
+also **not committed** (gitignored under `assets/oww/`, like the rest); fetch it into place:
+
+```bash
+curl -L -o app/app/src/main/assets/oww/speaker_embedding.onnx \
+  https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx
+```
+
+(The upstream release tag is spelled `speaker-recongition-models`; that is not a typo here.) The
+model is ~29 MB and must be named exactly `speaker_embedding.onnx` (see `SpeakerEmbedder.MODEL_ASSET`).
+Voice match is optional: if the file is absent the wake word runs unchanged and enrollment simply
+hides the voice-match toggle. To confirm it loads, build a debug APK and run enrollment; a device
+that produced no speaker model logs `voice match disabled` and offers threshold calibration only.
+Any sherpa-compatible speaker-embedding model works; swap the URL and keep the asset name. It is a
+casual personalization gate, never authentication (a short phrase is easy to replay).
+
 ## Why these training choices
 
 - **Pronunciation.** espeak (Piper's G2P) renders "sotto" as /sˈɑːɾoʊ/ ("SAH-toh"), the wrong

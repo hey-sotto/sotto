@@ -23,6 +23,9 @@ enum class OnboardingStep {
     /** `RECORD_AUDIO`, the one grant voice mode cannot work without. */
     Microphone,
 
+    /** Optional "Hey Sotto" enrollment: calibrate the wake threshold and set up voice match. */
+    WakeWord,
+
     /** `POST_NOTIFICATIONS` (Android 13+), so the ongoing link notification is visible. */
     Notifications,
 
@@ -55,6 +58,7 @@ object OnboardingPermissions {
  *
  * Arguments:
  *     microphone: Whether `RECORD_AUDIO` is granted.
+ *     wakeWordEnabled: Whether the "Hey Sotto" wake word has been turned on (enrollment did it).
  *     notifications: Whether `POST_NOTIFICATIONS` is granted (always true before Android 13).
  *     notificationListener: Whether the Sotto notification listener is enabled and bound.
  *     shizuku: The elevated bridge's grant state.
@@ -62,6 +66,7 @@ object OnboardingPermissions {
  */
 data class OnboardingGrants(
     val microphone: Boolean = false,
+    val wakeWordEnabled: Boolean = false,
     val notifications: Boolean = false,
     val notificationListener: Boolean = false,
     val shizuku: ShizukuGrantState = ShizukuGrantState.Unavailable,
@@ -135,6 +140,9 @@ fun OnboardingStep.isSatisfiedBy(grants: OnboardingGrants): Boolean =
     when (this) {
         OnboardingStep.Welcome, OnboardingStep.Done -> true
         OnboardingStep.Microphone -> grants.microphone
+        // Enrollment is optional, so "satisfied" means the wake word ended up on; a skip still
+        // carries the flow forward, and turning it on later (from Settings) is always available.
+        OnboardingStep.WakeWord -> grants.wakeWordEnabled
         OnboardingStep.Notifications -> grants.notifications
         OnboardingStep.NotificationListener -> grants.notificationListener
         OnboardingStep.Shizuku -> grants.shizuku == ShizukuGrantState.Granted
@@ -169,6 +177,9 @@ sealed interface OnboardingEffect {
 
     /** Open the pairing screen (the QR + SAS ceremony). */
     data object OpenPairing : OnboardingEffect
+
+    /** Open wake-word enrollment (threshold calibration and the optional voice match). */
+    data object OpenEnrollment : OnboardingEffect
 
     /** Onboarding is done; leave for the conversation. */
     data object Finished : OnboardingEffect

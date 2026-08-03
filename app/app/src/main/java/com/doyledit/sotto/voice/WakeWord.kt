@@ -6,6 +6,8 @@ package com.doyledit.sotto.voice
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import com.doyledit.sotto.voice.enroll.AndroidVoiceprintVault
+import com.doyledit.sotto.voice.enroll.SpeakerEmbedder
 import com.doyledit.sotto.voice.oww.OpenWakeWordEngine
 import com.doyledit.sotto.voice.oww.OwwDetector
 import com.doyledit.sotto.voice.oww.TfliteOwwRuntime
@@ -49,7 +51,24 @@ class WakeWord private constructor(context: Context) {
                     detector = OwwDetector(threshold = wakeThreshold),
                 )
             },
+            // The optional voice-match gate, built fresh per run so a re-arm after the user
+            // enrolls (or changes the setting) picks it up. Falls open unless voice match is on
+            // and a voiceprint is enrolled (#390).
+            gateFactory = { buildGate() },
         )
+
+    private fun buildGate(): WakeGate {
+        val prefs = VoicePreferencesStore.forContext(appContext).state.value
+        if (!prefs.voiceMatchEnabled) return WakeGate.ALLOW_ALL
+        val voiceprint = AndroidVoiceprintVault.forContext(appContext).load()
+        return voiceprint?.let {
+            SpeakerVerifyingGate(
+                voiceprint = it,
+                threshold = prefs.speakerThreshold,
+                embedderFactory = { SpeakerEmbedder.fromAssetsOrNull(appContext.assets) },
+            )
+        } ?: WakeGate.ALLOW_ALL
+    }
 
     companion object {
         @Volatile

@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.voice.enroll
+
+import android.content.Context
+import android.util.Log
+import com.doyledit.sotto.voice.MicrophoneFrameSource
+import com.doyledit.sotto.voice.WakeWord
+import com.doyledit.sotto.voice.oww.EnrollmentPeakCollector
+import com.doyledit.sotto.voice.oww.OpenWakeWordEngine
+import com.doyledit.sotto.voice.oww.OwwDetector
+import com.doyledit.sotto.voice.oww.TfliteOwwRuntime
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.SendChannel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
+
+/** One thing that happened during an enrollment capture (issue #390). */
+sealed interface EnrollmentSignal {
+    /**
+     * A per-hop wake score (every 80 ms), for the live graph.
+     *
+     * Arguments:
+     *     score: the wake probability for this hop, in [0, 1].
+     *     currentPeak: the peak of the utterance in progress, or 0 when between utterances.
+     *     active: whether a spoken utterance is in progress right now.
+     */
+    data class Score(
+        val score: Float,
+        val currentPeak: Float,
+        val active: Boolean,
+    ) : EnrollmentSignal
+
+    /**
+     * A captured "Hey Sotto" utterance (its score peaked above the capture floor).
+     *
+     * Arguments:
+     *     peak: the utterance's peak confidence, fed to the threshold calibration.
+     *     embedding: the utterance's speaker embedding for the voiceprint, or null when no
+     *         speaker model is staged (voice match is unavailable on this build).
+     */
+    data class Captured(
+        val peak: Float,
+        val embedding: FloatArray?,
+    ) : EnrollmentSignal
+
+    /**
+     * Capture could not run (no model, or the microphone failed).
+     *
+     * Arguments:
+     *     reason: a short human-readable cause.
+     */
+    data class Failed(val reason: String) : EnrollmentSignal
+}
+
+/**
+ * A single wake-word enrollment capture: the owner saying "Hey Sotto" a handful of times, turned
+ * into a stream of [EnrollmentSignal]s (live scores, and one [EnrollmentSignal.Captured] per
+ * utterance). A seam so the enrollment ViewModel is driven by a fake in unit tests, with the real
+ * microphone and models behind [MicEnrollmentSession].
+ */
+fun interface EnrollmentSession {
+    /**
+     * A cold flow that runs capture while it is collected and releases the microphone and models
+     * when the collection is cancelled. The wake window has no natural end, so the collector stops
+     * it (the ViewModel cancels once it has enough utterances).
+     */
+    fun run(): Flow<EnrollmentSignal>
+}
+
+/**
+ * The on-device [EnrollmentSession]: it stands the always-listening wake loop down (the
+ * microphone is exclusive, exactly as voice mode and dictation do via the wake handoff), opens
+ * its own capture, and runs a fresh openWakeWord engine over it so the graph and the calibration
+ * see the same per-hop scores the live wake word would. Each captured utterance's trailing audio
+ * is also embedded for the optional voiceprint, from the same window its score peaked on. On
+ * completion (cancellation) the always-on loop is resumed.
+ *
+ * Arguments:
+ *     context: Any context; the application context is retained.
+ *     embedderFactory: Builds the speaker embedder, or null when no model is staged. Injected so
+ *         the wiring is swappable and the default reads the bundled model.
+ */
+class MicEnrollmentSession(
+    context: Context,
+    private val embedderFactory: (Context) -> SpeakerEmbedder? = { SpeakerEmbedder.fromAssetsOrNull(it.assets) },
+) : EnrollmentSession {
+    private val appContext = context.applicationContext
+
+    override fun run(): Flow<EnrollmentSignal> =
+        flow {
+            val signals = Channel<EnrollmentSignal>(Channel.UNLIMITED)
+            val collector = EnrollmentPeakCollector()
+            val ring = RawAudioRing(WINDOW_SAMPLES)
+            val embedder = embedderFactory(appContext)
+            val engine = buildEngine { score -> onScore(score, collector, ring, embedder, signals) }
+            if (engine == null) {
+                emit(EnrollmentSignal.Failed(MODEL_ERROR))
+                embedder?.release()
+                return@flow
+            }
+            coroutineScope {
+                val capture = launch(Dispatchers.Default) { capture(engine, ring, signals) }
+                try {
+                    for (signal in signals) emit(signal)
+                } finally {
+                    capture.cancel()
+                    engine.close()
+                    embedder?.release()
+                    // Let the always-on loop take the microphone back if it was running.
+                    WakeWord.getInstance(appContext).listener.resume()
+                }
+            }
+        }.flowOn(Dispatchers.Default)
+
+    private fun buildEngine(onScore: (Float) -> Unit): OpenWakeWordEngine? =
+        runCatching {
+            OpenWakeWordEngine(
+                runtime = TfliteOwwRuntime.fromAssets(appContext.assets),
+                // The detector is unused here (the collector decides utterance boundaries), but a
+                // real one keeps the engine honest; a zero threshold never gates a score.
+                detector = OwwDetector(threshold = 0f),
+                onScore = onScore,
+            )
+        }.getOrElse {
+            Log.e(TAG, "enrollment engine failed to load", it)
+            null
+        }
+
+    // Each 80 ms hop both plots on the graph (a Score) and folds into the utterance clustering
+    // (a Captured when one closes, carrying the trailing audio's speaker embedding).
+    private fun onScore(
+        score: Float,
+        collector: EnrollmentPeakCollector,
+        ring: RawAudioRing,
+        embedder: SpeakerEmbedder?,
+        signals: SendChannel<EnrollmentSignal>,
+    ) {
+        val captured = collector.onScore(score)
+        signals.trySend(EnrollmentSignal.Score(score, collector.currentPeak, collector.active))
+        if (captured != null) {
+            val embedding = embedder?.let { runCatching { it.embed(ring.snapshot()) }.getOrNull() }
+            signals.trySend(EnrollmentSignal.Captured(captured, embedding?.takeIf { it.isNotEmpty() }))
+        }
+    }
+
+    private suspend fun capture(
+        engine: OpenWakeWordEngine,
+        ring: RawAudioRing,
+        signals: SendChannel<EnrollmentSignal>,
+    ) {
+        // Release the always-on loop first: only one part of the app may hold the microphone.
+        WakeWord.getInstance(appContext).listener.pauseAndAwait()
+        runCatching {
+            MicrophoneFrameSource().frames().collect { frame ->
+                ring.append(frame)
+                engine.accept(frame)
+            }
+        }.onFailure { error ->
+            Log.e(TAG, "enrollment capture failed", error)
+            signals.trySend(EnrollmentSignal.Failed(error.message ?: CAPTURE_ERROR))
+            signals.close()
+        }
+    }
+
+    private companion object {
+        const val TAG = "SottoEnroll"
+        const val MODEL_ERROR = "The wake-word model could not load."
+        const val CAPTURE_ERROR = "The microphone could not be opened."
+
+        /** The trailing audio kept per utterance for the voiceprint: 1.5 s at 16 kHz. */
+        const val WINDOW_SAMPLES = 24_000
+    }
+}
