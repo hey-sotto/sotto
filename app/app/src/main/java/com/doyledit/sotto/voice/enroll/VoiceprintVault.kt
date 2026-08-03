@@ -102,6 +102,9 @@ object AndroidVoiceprintVault {
     private const val KEK_ALIAS = "sotto_voiceprint_kek"
     private const val KEYSTORE = "AndroidKeyStore"
 
+    /** A tiny value round-tripped to prove the wrapper actually works before it is trusted. */
+    private val PROBE = byteArrayOf(0x53, 0x6f, 0x74, 0x74, 0x6f)
+
     @Volatile private var instance: VoiceprintVault? = null
 
     fun forContext(context: Context): VoiceprintVault =
@@ -111,13 +114,32 @@ object AndroidVoiceprintVault {
 
     private fun build(app: Context): VoiceprintVault {
         val file = File(app.filesDir, BLOB_FILE)
-        val wrapper =
-            runCatching { AesGcmKeyWrapper(loadOrCreateKek()) as KeyWrapper }
-                .getOrElse {
-                    Log.w(TAG, "Keystore unavailable; storing the voiceprint unwrapped", it)
-                    IdentityKeyWrapper
-                }
-        return WrappedFileVoiceprintVault(file, wrapper)
+        return WrappedFileVoiceprintVault(file, usableWrapper())
+    }
+
+    // A Keystore-backed wrapper proven to round-trip. AesGcmKeyWrapper supplies its own random
+    // nonce, so the KEK must permit a caller-provided IV; a KEK left by an older build without that
+    // (its wrap throws "Caller-provided IV not permitted") is deleted and regenerated once. If the
+    // Keystore is unusable entirely, the voiceprint is stored unwrapped, mirroring the store key's
+    // fallback (acceptable for a casual on-device gate that never leaves the phone).
+    private fun usableWrapper(): KeyWrapper =
+        runCatching { keystoreWrapper(reset = false) }
+            .recoverCatching { keystoreWrapper(reset = true) }
+            .getOrElse {
+                Log.w(TAG, "Keystore unusable for the voiceprint; storing it unwrapped", it)
+                IdentityKeyWrapper
+            }
+
+    private fun keystoreWrapper(reset: Boolean): KeyWrapper {
+        if (reset) deleteKek()
+        val wrapper = AesGcmKeyWrapper(loadOrCreateKek())
+        check(wrapper.unwrap(wrapper.wrap(PROBE)).contentEquals(PROBE)) { "wrapper round-trip failed" }
+        return wrapper
+    }
+
+    private fun deleteKek() {
+        runCatching { KeyStore.getInstance(KEYSTORE).apply { load(null) }.deleteEntry(KEK_ALIAS) }
+            .onFailure { Log.w(TAG, "could not delete the stale voiceprint KEK", it) }
     }
 
     private fun loadOrCreateKek(): SecretKey {
@@ -132,6 +154,10 @@ object AndroidVoiceprintVault {
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(256)
+                // AesGcmKeyWrapper provides its own random 96-bit nonce per wrap, so the Keystore
+                // must allow a caller-provided IV; the default randomized-IV mode forbids it and
+                // throws "Caller-provided IV not permitted" on encrypt.
+                .setRandomizedEncryptionRequired(false)
                 .build(),
         )
         return generator.generateKey()

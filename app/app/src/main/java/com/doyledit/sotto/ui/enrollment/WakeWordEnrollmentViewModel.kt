@@ -6,6 +6,7 @@ package com.doyledit.sotto.ui.enrollment
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -139,22 +140,30 @@ class WakeWordEnrollmentViewModel(
     /** Persist the calibrated threshold and the voice-match choice, then re-arm the wake word. */
     fun onAccept() {
         val current = _state.value
-        val keepVoiceMatch = current.voiceMatchAvailable && current.voiceMatchEnabled
+        val wantVoiceMatch = current.voiceMatchAvailable && current.voiceMatchEnabled
         viewModelScope.launch {
-            if (keepVoiceMatch && embeddings.isNotEmpty()) {
-                withContext(ioDispatcher) { voiceprints.save(Voiceprint.average(embeddings)) }
-            }
+            // Voice match is only enabled if the voiceprint actually persisted: a storage failure
+            // must not crash the accept, nor arm a gate with nothing to compare against. The
+            // threshold and the wake word are still applied regardless.
+            val voiceMatchSaved = wantVoiceMatch && embeddings.isNotEmpty() && saveVoiceprint()
             preferences.update(
                 preferences.state.value.copy(
                     wakeWord = true,
                     wakeThreshold = current.activeThreshold,
-                    voiceMatchEnabled = keepVoiceMatch,
+                    voiceMatchEnabled = voiceMatchSaved,
                 ),
             )
             stopCapture()
             _effects.trySend(EnrollmentEffect.Applied(wakeWordEnabled = true))
         }
     }
+
+    private suspend fun saveVoiceprint(): Boolean =
+        withContext(ioDispatcher) {
+            runCatching { voiceprints.save(Voiceprint.average(embeddings)) }
+                .onFailure { Log.w(TAG, "could not save the voiceprint; voice match left off", it) }
+                .isSuccess
+        }
 
     /** Stop capturing (the screen is leaving). Resumes the always-on loop via the session. */
     fun onStop() {
@@ -208,6 +217,8 @@ class WakeWordEnrollmentViewModel(
     }
 
     companion object {
+        private const val TAG = "SottoEnroll"
+
         /** The advanced slider's range: the calibration's own floor and cap. */
         const val SLIDER_MIN: Float = WakeWordCalibration.SAFETY_FLOOR
         const val SLIDER_MAX: Float = WakeWordCalibration.MAX_THRESHOLD

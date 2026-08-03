@@ -109,7 +109,7 @@ fun SettingsScreen(
                 VoicePreferencesForm(preferences = state.voice, onChange = viewModel::setVoice)
                 // Wake-word enrollment: calibrate "Hey Sotto" to this voice and set up voice
                 // match. Its own screen, since it captures audio and re-arms the service (#390).
-                OutlinedButton(onClick = onOpenWakeWord, modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = onOpenWakeWord, modifier = Modifier.fillMaxWidth()) {
                     Text("Calibrate the wake word")
                 }
             }
