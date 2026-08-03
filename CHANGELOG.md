@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.21.0] - 2026-08-02
+
+### Changed
+
+- feat(app): replace sherpa KWS wake word with a phrase-trained openWakeWord model (TFLite) (#391) (@doyled-it)
+
 ## [0.20.2] - 2026-08-01
 
 ### Changed
