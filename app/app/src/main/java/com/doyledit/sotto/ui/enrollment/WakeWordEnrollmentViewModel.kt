@@ -20,7 +20,6 @@ import com.doyledit.sotto.voice.enroll.EnrollmentSignal
 import com.doyledit.sotto.voice.enroll.MicEnrollmentSession
 import com.doyledit.sotto.voice.enroll.ReferenceBank
 import com.doyledit.sotto.voice.enroll.VoiceDistinctivenessAssessor
-import com.doyledit.sotto.voice.enroll.Voiceprint
 import com.doyledit.sotto.voice.enroll.VoiceprintVault
 import com.doyledit.sotto.voice.oww.WakeWordCalibration
 import kotlinx.coroutines.CoroutineDispatcher
@@ -172,7 +171,7 @@ class WakeWordEnrollmentViewModel(
 
     private suspend fun saveVoiceprint(): Boolean =
         withContext(ioDispatcher) {
-            runCatching { voiceprints.save(Voiceprint.average(embeddings)) }
+            runCatching { voiceprints.save(embeddings.toTypedArray()) }
                 .onFailure { Log.w(TAG, "could not save the voiceprint; voice match left off", it) }
                 .isSuccess
         }
@@ -203,14 +202,14 @@ class WakeWordEnrollmentViewModel(
     }
 
     private fun onCaptured(signal: EnrollmentSignal.Captured) {
-        signal.embedding?.let(embeddings::add)
+        embeddings += signal.embeddings
         capturedPeaks += signal.peak
         val done = !_state.value.advanced && capturedPeaks.size >= target
         _state.value =
             _state.value.copy(
                 captured = capturedPeaks.size,
                 flashAt = clock(),
-                voiceMatchAvailable = _state.value.voiceMatchAvailable || signal.embedding != null,
+                voiceMatchAvailable = _state.value.voiceMatchAvailable || signal.embeddings.isNotEmpty(),
                 phase = if (done) EnrollmentPhase.Complete else _state.value.phase,
                 recommendedThreshold =
                     if (done) WakeWordCalibration.recommend(capturedPeaks) else _state.value.recommendedThreshold,
@@ -225,7 +224,7 @@ class WakeWordEnrollmentViewModel(
     private fun assessDistinctiveness() =
         references?.let { refs ->
             embeddings.takeIf { it.isNotEmpty() }?.let { es ->
-                VoiceDistinctivenessAssessor.assess(Voiceprint.average(es), es, refs)
+                VoiceDistinctivenessAssessor.assess(es.toTypedArray(), refs)
             }
         }
 

@@ -49,12 +49,12 @@ class WakeWordEnrollmentViewModelTest {
     }
 
     private class FakeVault : VoiceprintVault {
-        var saved: FloatArray? = null
+        var saved: Array<FloatArray>? = null
 
-        override fun load(): FloatArray? = saved
+        override fun load(): Array<FloatArray>? = saved
 
-        override fun save(voiceprint: FloatArray) {
-            saved = voiceprint
+        override fun save(set: Array<FloatArray>) {
+            saved = set
         }
 
         override fun clear() {
@@ -97,7 +97,7 @@ class WakeWordEnrollmentViewModelTest {
     fun capturingTheTargetUtterancesCompletesAndCalibrates() =
         runTest(dispatcher) {
             val peaks = listOf(0.3f, 0.4f, 0.5f, 0.45f, 0.55f)
-            val vm = model(peaks.map { EnrollmentSignal.Captured(it, null) })
+            val vm = model(peaks.map { EnrollmentSignal.Captured(it, emptyList()) })
 
             vm.onStart()
             advanceUntilIdle()
@@ -110,7 +110,7 @@ class WakeWordEnrollmentViewModelTest {
     @Test
     fun embeddingsMakeVoiceMatchAvailable() =
         runTest(dispatcher) {
-            val vm = model(List(TARGET) { EnrollmentSignal.Captured(0.4f, floatArrayOf(1f, 0f)) })
+            val vm = model(List(TARGET) { EnrollmentSignal.Captured(0.4f, listOf(floatArrayOf(1f, 0f))) })
 
             vm.onStart()
             advanceUntilIdle()
@@ -121,7 +121,7 @@ class WakeWordEnrollmentViewModelTest {
     @Test
     fun withNoSpeakerModelVoiceMatchStaysUnavailable() =
         runTest(dispatcher) {
-            val vm = model(List(TARGET) { EnrollmentSignal.Captured(0.4f, null) })
+            val vm = model(List(TARGET) { EnrollmentSignal.Captured(0.4f, emptyList()) })
 
             vm.onStart()
             advanceUntilIdle()
@@ -136,7 +136,7 @@ class WakeWordEnrollmentViewModelTest {
             val vault = FakeVault()
             val vm =
                 model(
-                    List(TARGET) { EnrollmentSignal.Captured(0.4f, floatArrayOf(1f, 0f)) },
+                    List(TARGET) { EnrollmentSignal.Captured(0.4f, listOf(floatArrayOf(1f, 0f))) },
                     preferences = prefs,
                     vault = vault,
                 )
@@ -161,7 +161,7 @@ class WakeWordEnrollmentViewModelTest {
             val vault = FakeVault()
             val vm =
                 model(
-                    List(TARGET) { EnrollmentSignal.Captured(0.4f, floatArrayOf(1f, 0f)) },
+                    List(TARGET) { EnrollmentSignal.Captured(0.4f, listOf(floatArrayOf(1f, 0f))) },
                     preferences = prefs,
                     vault = vault,
                 )
@@ -229,7 +229,7 @@ class WakeWordEnrollmentViewModelTest {
     @Test
     fun redoClearsTheProgress() =
         runTest(dispatcher) {
-            val vm = model(List(TARGET) { EnrollmentSignal.Captured(0.4f, floatArrayOf(1f, 0f)) })
+            val vm = model(List(TARGET) { EnrollmentSignal.Captured(0.4f, listOf(floatArrayOf(1f, 0f))) })
             vm.onStart()
             advanceUntilIdle()
             assertEquals(EnrollmentPhase.Complete, vm.state.value.phase)

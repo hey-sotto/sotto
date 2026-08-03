@@ -50,6 +50,20 @@ class VoiceprintTest {
     }
 
     @Test
+    fun maxSimilarityPicksTheNearestSetMember() {
+        val set = arrayOf(floatArrayOf(1f, 0f, 0f), floatArrayOf(0f, 1f, 0f))
+        // A vector near the second member: max-cosine should reflect that near match, not the mean.
+        val near = floatArrayOf(0.1f, 0.99f, 0f)
+
+        assertEquals(1f, Voiceprint.maxSimilarity(near, set), 0.05f)
+    }
+
+    @Test
+    fun maxSimilarityOfAnEmptySetIsZero() {
+        assertEquals(0f, Voiceprint.maxSimilarity(floatArrayOf(1f, 0f), emptyArray()), 0f)
+    }
+
+    @Test
     fun aZeroEmbeddingNeverClearsAPositiveThreshold() {
         // An embedding that never computed comes back as zeros; similarity is 0, below any real
         // acceptance threshold, so a missing embedding fails closed rather than matching.

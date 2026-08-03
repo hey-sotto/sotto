@@ -34,21 +34,21 @@ class WakeGateTest {
 
     @Test
     fun admitsWhenTheVoiceMatchesTheEnrolledVoiceprint() {
-        val gate = SpeakerVerifyingGate(enrolled, threshold = 0.5f) { FakeEmbedder(floatArrayOf(1f, 0f)) }
+        val gate = SpeakerVerifyingGate(arrayOf(enrolled), threshold = 0.5f) { FakeEmbedder(floatArrayOf(1f, 0f)) }
 
         assertTrue(gate.allow(window))
     }
 
     @Test
     fun rejectsWhenTheVoiceIsTooDifferent() {
-        val gate = SpeakerVerifyingGate(enrolled, threshold = 0.5f) { FakeEmbedder(floatArrayOf(0f, 1f)) }
+        val gate = SpeakerVerifyingGate(arrayOf(enrolled), threshold = 0.5f) { FakeEmbedder(floatArrayOf(0f, 1f)) }
 
         assertFalse(gate.allow(window))
     }
 
     @Test
     fun fallsOpenWhenNoSpeakerModelIsStaged() {
-        val gate = SpeakerVerifyingGate(enrolled, threshold = 0.5f) { null }
+        val gate = SpeakerVerifyingGate(arrayOf(enrolled), threshold = 0.5f) { null }
 
         assertTrue(gate.allow(window))
     }
@@ -56,7 +56,7 @@ class WakeGateTest {
     @Test
     fun fallsOpenOnAnEmptyEmbedding() {
         // A stream that produced nothing must not lock the owner out of their own wake word.
-        val gate = SpeakerVerifyingGate(enrolled, threshold = 0.5f) { FakeEmbedder(FloatArray(0)) }
+        val gate = SpeakerVerifyingGate(arrayOf(enrolled), threshold = 0.5f) { FakeEmbedder(FloatArray(0)) }
 
         assertTrue(gate.allow(window))
     }
@@ -66,7 +66,7 @@ class WakeGateTest {
         var builds = 0
         val embedder = FakeEmbedder(floatArrayOf(1f, 0f))
         val gate =
-            SpeakerVerifyingGate(enrolled, threshold = 0.5f) {
+            SpeakerVerifyingGate(arrayOf(enrolled), threshold = 0.5f) {
                 builds++
                 embedder
             }

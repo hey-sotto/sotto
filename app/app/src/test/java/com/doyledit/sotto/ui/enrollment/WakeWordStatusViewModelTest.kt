@@ -45,15 +45,15 @@ class WakeWordStatusViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private class FakeVault(var voiceprint: FloatArray?) : VoiceprintVault {
-        override fun load(): FloatArray? = voiceprint
+    private class FakeVault(var set: Array<FloatArray>?) : VoiceprintVault {
+        override fun load(): Array<FloatArray>? = set
 
-        override fun save(voiceprint: FloatArray) {
-            this.voiceprint = voiceprint
+        override fun save(set: Array<FloatArray>) {
+            this.set = set
         }
 
         override fun clear() {
-            voiceprint = null
+            set = null
         }
     }
 
@@ -69,7 +69,7 @@ class WakeWordStatusViewModelTest {
 
     private fun viewModel(
         prefs: VoicePreferences = VoicePreferences(),
-        voiceprint: FloatArray? = null,
+        voiceprint: Array<FloatArray>? = null,
         references: Array<FloatArray>? = arrayOf(unit(0f, 1f, 0f), unit(0f, 0f, 1f)),
     ): Pair<WakeWordStatusViewModel, VoicePreferencesStore> {
         val prefsStore = store(prefs)
@@ -94,7 +94,7 @@ class WakeWordStatusViewModelTest {
                             voiceMatchEnabled = true,
                             voiceMatchSelfConsistency = 0.9f,
                         ),
-                    voiceprint = unit(1f, 0f, 0f),
+                    voiceprint = arrayOf(unit(1f, 0f, 0f)),
                 )
             advanceUntilIdle()
 
@@ -125,7 +125,7 @@ class WakeWordStatusViewModelTest {
             val (vm, prefs) =
                 viewModel(
                     prefs = VoicePreferences(wakeWord = true, voiceMatchSelfConsistency = 0.9f),
-                    voiceprint = unit(1f, 0f, 0f),
+                    voiceprint = arrayOf(unit(1f, 0f, 0f)),
                 )
             advanceUntilIdle()
 

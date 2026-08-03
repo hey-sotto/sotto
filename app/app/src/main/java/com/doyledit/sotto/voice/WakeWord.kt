@@ -60,10 +60,10 @@ class WakeWord private constructor(context: Context) {
     private fun buildGate(): WakeGate {
         val prefs = VoicePreferencesStore.forContext(appContext).state.value
         if (!prefs.voiceMatchEnabled) return WakeGate.ALLOW_ALL
-        val voiceprint = AndroidVoiceprintVault.forContext(appContext).load()
-        return voiceprint?.let {
+        val voiceprints = AndroidVoiceprintVault.forContext(appContext).load()
+        return voiceprints?.let {
             SpeakerVerifyingGate(
-                voiceprint = it,
+                voiceprints = it,
                 threshold = prefs.speakerThreshold,
                 embedderFactory = { SpeakerEmbedder.fromAssetsOrNull(appContext.assets) },
             )

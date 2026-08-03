@@ -6,6 +6,7 @@ package com.doyledit.sotto.voice.enroll
 import com.doyledit.sotto.storekey.IdentityKeyWrapper
 import com.doyledit.sotto.storekey.KeyWrapper
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -13,27 +14,26 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 
 /**
- * The sealed voiceprint store (issue #390), driven over a temp file with a plain wrapper (the
- * device wraps with a Keystore KEK; the seam keeps this off-device). The invariants that matter:
- * a saved voiceprint round-trips exactly, an unenrolled phone reads null, a blob that cannot be
- * opened reads as not-enrolled rather than throwing, and clear removes it.
+ * The sealed voiceprint store (issue #390), now holding a *set* of embeddings (the owner's clean
+ * utterances plus augmented variants), driven over a temp file with a plain wrapper. The invariants:
+ * a saved set round-trips exactly, an unenrolled phone reads null, a blob that cannot be opened (or
+ * an older single-vector blob) reads as not-enrolled, and clear removes it.
  */
 class VoiceprintVaultTest {
     private val folder = TemporaryFolder().also { it.create() }
 
-    private fun vault(
-        wrapper: KeyWrapper = IdentityKeyWrapper,
-        file: File = folder.newFile(),
-    ): WrappedFileVoiceprintVault = WrappedFileVoiceprintVault(file, wrapper)
+    private val sampleSet =
+        arrayOf(floatArrayOf(0.1f, -0.2f, 0.3f, 0.44f), floatArrayOf(-0.5f, 0.6f, 0.1f, 0.2f))
 
     @Test
-    fun aSavedVoiceprintRoundTripsExactly() {
+    fun aSavedSetRoundTripsExactly() {
         val file = File(folder.root, "voiceprint.enc")
-        val voiceprint = floatArrayOf(0.1f, -0.2f, 0.3f, 0.44f)
+        WrappedFileVoiceprintVault(file, IdentityKeyWrapper).save(sampleSet)
 
-        vault(file = file).save(voiceprint)
-
-        assertArrayEquals(voiceprint, vault(file = file).load(), 0f)
+        val loaded = WrappedFileVoiceprintVault(file, IdentityKeyWrapper).load()!!
+        assertEquals(sampleSet.size, loaded.size)
+        assertArrayEquals(sampleSet[0], loaded[0], 0f)
+        assertArrayEquals(sampleSet[1], loaded[1], 0f)
     }
 
     @Test
@@ -44,23 +44,31 @@ class VoiceprintVaultTest {
     @Test
     fun aBlobThatCannotBeOpenedReadsAsNotEnrolled() {
         val file = folder.newFile()
-        // A wrapper that always fails to unwrap stands in for a rotated Keystore KEK.
         val failing =
             object : KeyWrapper {
                 override fun wrap(plaintext: ByteArray): ByteArray = plaintext
 
                 override fun unwrap(blob: ByteArray): ByteArray = error("cannot open")
             }
-        WrappedFileVoiceprintVault(file, IdentityKeyWrapper).save(floatArrayOf(1f, 2f))
+        WrappedFileVoiceprintVault(file, IdentityKeyWrapper).save(sampleSet)
 
         assertNull(WrappedFileVoiceprintVault(file, failing).load())
+    }
+
+    @Test
+    fun aBlobWithoutTheMagicReadsAsNotEnrolled() {
+        // An older single-voiceprint file (raw floats, no VPS1 header) must read as not-enrolled.
+        val file = folder.newFile()
+        file.writeBytes(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8))
+
+        assertNull(WrappedFileVoiceprintVault(file, IdentityKeyWrapper).load())
     }
 
     @Test
     fun clearRemovesTheVoiceprint() {
         val file = folder.newFile()
         val vault = WrappedFileVoiceprintVault(file, IdentityKeyWrapper)
-        vault.save(floatArrayOf(1f, 2f))
+        vault.save(sampleSet)
 
         vault.clear()
 
@@ -68,13 +76,13 @@ class VoiceprintVaultTest {
     }
 
     @Test
-    fun anEmptyVoiceprintIsRefused() {
+    fun anEmptySetIsRefused() {
         var threw = false
         try {
-            vault().save(FloatArray(0))
+            WrappedFileVoiceprintVault(folder.newFile(), IdentityKeyWrapper).save(emptyArray())
         } catch (expected: IllegalArgumentException) {
             threw = true
         }
-        assertTrue("an empty voiceprint must not be persisted", threw)
+        assertTrue("an empty set must not be persisted", threw)
     }
 }

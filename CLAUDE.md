@@ -219,17 +219,22 @@ the **phone edge** and in **packaging**:
   the costly failure for a soft gate. Robustness belongs at enrollment (augment the owner's own
   utterances), not baked into the model. `SpeakerEmbedder` is now a
   `TfliteSpeakerEmbedder` (melspec -> fixed 147-frame window, phrase at the end -> d-vector), with
-  no sherpa speaker dependency. Each captured utterance's trailing ~1.5 s is embedded, the
-  embeddings are averaged into a voiceprint (`Voiceprint`, pure cosine math) sealed on-device with
-  the storekey `KeyWrapper` scheme (`VoiceprintVault`, biometric-ish so wrapped, never sent to the
-  Mac), and `VoicePreferences` gains `voiceMatchEnabled` + `speakerThreshold`. Enrollment also reads
-  a bundled reference bank (`voicematch_refs.bin`, gitignored, `ReferenceBank`) to show a **voice
-  match strength** readout (`VoiceDistinctivenessAssessor`: the owner vs the nearest reference voice,
-  banded Weak/Fair/Strong) and to set a **per-user** `speakerThreshold` in the gap between them. At
-  runtime the always-on `WakeWordListener` keeps a rolling ~1.5 s raw-audio ring (ephemeral,
-  discarded as it rolls) and, behind a `WakeGate` seam, a `SpeakerVerifyingGate` re-embeds that
-  window on a real detection and suppresses the wake unless the cosine similarity clears
-  `speakerThreshold`; a rejection does not consume the refractory window, and the gate falls open on
+  no sherpa speaker dependency. Voice match uses **set scoring**, not one averaged voiceprint (the
+  approach validated on real clips and used by "Hey Siri": averaging noisy copies into one centroid
+  drags it off the owner and rejects them in a quiet room; RedDots arXiv:2007.08004). Each captured
+  utterance is embedded clean **plus two cheap augmented variants** (`EnrollmentAugmenter`: a
+  synthetic decaying-IR reverb + white noise + low-pass, no bundled datasets), and the whole set is
+  sealed on-device with the storekey `KeyWrapper` scheme (`VoiceprintVault`, now a versioned VPS1
+  set blob, biometric-ish so wrapped, never sent to the Mac). `VoicePreferences` gains
+  `voiceMatchEnabled` + `speakerThreshold` + `voiceMatchSelfConsistency`. Enrollment reads a bundled
+  reference bank (`voicematch_refs.bin`, gitignored, `ReferenceBank`) to show a **voice match
+  strength** readout (`VoiceDistinctivenessAssessor`, max-cosine over the set: the owner vs the
+  nearest reference voice, banded Weak/Fair/Strong) and to set a **per-user** `speakerThreshold` at
+  the reference bank's ~1% false-accept point. On real clips this cuts noisy-room owner-rejection
+  from ~45% to ~24% at matched security, with zero clean-room cost. At runtime the always-on
+  `WakeWordListener` keeps a rolling ~1.5 s raw-audio ring (ephemeral, discarded as it rolls) and,
+  behind a `WakeGate` seam, a `SpeakerVerifyingGate` re-embeds that window on a real detection and
+  suppresses the wake unless the **max cosine over the enrolled set** clears `speakerThreshold`; a rejection does not consume the refractory window, and the gate falls open on
   any missing model/voiceprint/embedding so it can never lock the owner out. The UI says plainly it
   is a personalization gate, not authentication (a short phrase is replayable), and the per-use
   tool-consent layer stays the real gate. The pure pieces (calibration, peak clustering, voiceprint

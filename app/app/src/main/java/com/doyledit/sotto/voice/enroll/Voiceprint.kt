@@ -44,6 +44,28 @@ object Voiceprint {
     }
 
     /**
+     * The best cosine similarity of [embedding] to any member of an enrolled [set] (issue #390).
+     * Set scoring (keep the owner's clean vectors plus augmented variants and take the max) is how
+     * "Hey Siri" scores, and unlike averaging into one voiceprint it stays robust in a noisy room
+     * without rejecting the owner in a quiet one. An empty set yields 0 (never accepts).
+     *
+     * Arguments:
+     *     embedding: The detection's embedding.
+     *     set: The enrolled embeddings (clean utterances plus augmented variants).
+     */
+    fun maxSimilarity(
+        embedding: FloatArray,
+        set: Array<FloatArray>,
+    ): Float {
+        var best = 0f
+        for (member in set) {
+            if (member.size != embedding.size) continue
+            best = maxOf(best, cosineSimilarity(embedding, member))
+        }
+        return best
+    }
+
+    /**
      * Cosine similarity of two embeddings, in [-1, 1]. A zero-magnitude vector (an embedding
      * that never computed) yields 0, which never clears a positive threshold.
      */

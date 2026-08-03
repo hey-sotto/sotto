@@ -41,12 +41,13 @@ fun interface WakeGate {
  * null) falls open, matching "voice match is optional, the wake word always works".
  *
  * Arguments:
- *     voiceprint: The enrolled owner's averaged, normalized voiceprint.
+ *     voiceprints: The enrolled owner's voiceprint set (clean utterances plus augmented variants),
+ *         scored max-cosine so a wake in a noisy room still matches one of them.
  *     threshold: The minimum cosine similarity to accept.
  *     embedderFactory: Builds the speaker embedder on first use; null when unavailable.
  */
 class SpeakerVerifyingGate(
-    private val voiceprint: FloatArray,
+    private val voiceprints: Array<FloatArray>,
     private val threshold: Float,
     private val embedderFactory: () -> SpeakerEmbedder?,
 ) : WakeGate {
@@ -60,11 +61,11 @@ class SpeakerVerifyingGate(
     }
 
     private fun admits(embedding: FloatArray): Boolean {
-        if (embedding.size != voiceprint.size) {
+        if (embedding.isEmpty() || voiceprints.isEmpty() || embedding.size != voiceprints[0].size) {
             Log.w(TAG, "speaker embedding was empty or mismatched; letting the wake through")
             return true
         }
-        val similarity = Voiceprint.cosineSimilarity(embedding, voiceprint)
+        val similarity = Voiceprint.maxSimilarity(embedding, voiceprints)
         val admitted = similarity >= threshold
         Log.i(TAG, "voice match ${if (admitted) "accepted" else "rejected"} (similarity $similarity)")
         return admitted

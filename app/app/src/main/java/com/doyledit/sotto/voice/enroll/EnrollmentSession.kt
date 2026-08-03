@@ -41,12 +41,13 @@ sealed interface EnrollmentSignal {
      *
      * Arguments:
      *     peak: the utterance's peak confidence, fed to the threshold calibration.
-     *     embedding: the utterance's speaker embedding for the voiceprint, or null when no
-     *         speaker model is staged (voice match is unavailable on this build).
+     *     embeddings: the utterance's speaker embeddings for the voiceprint set, the clean capture
+     *         plus a couple of augmented variants; empty when no speaker model is staged (voice
+     *         match is unavailable on this build).
      */
     data class Captured(
         val peak: Float,
-        val embedding: FloatArray?,
+        val embeddings: List<FloatArray>,
     ) : EnrollmentSignal
 
     /**
@@ -91,6 +92,7 @@ class MicEnrollmentSession(
     private val embedderFactory: (Context) -> SpeakerEmbedder? = { SpeakerEmbedder.fromAssetsOrNull(it.assets) },
 ) : EnrollmentSession {
     private val appContext = context.applicationContext
+    private val augmenter = EnrollmentAugmenter()
 
     override fun run(): Flow<EnrollmentSignal> =
         flow {
@@ -144,10 +146,30 @@ class MicEnrollmentSession(
         val captured = collector.onScore(score)
         signals.trySend(EnrollmentSignal.Score(score, collector.currentPeak, collector.active))
         if (captured != null) {
-            val embedding = embedder?.let { runCatching { it.embed(ring.snapshot()) }.getOrNull() }
-            signals.trySend(EnrollmentSignal.Captured(captured, embedding?.takeIf { it.isNotEmpty() }))
+            signals.trySend(EnrollmentSignal.Captured(captured, embedSet(embedder, ring.snapshot())))
         }
     }
+
+    // The set for one utterance: the clean capture plus a couple of cheap augmented variants (a
+    // noisy, reverberant room), so the enrolled set matches the owner in more conditions. Empty
+    // when no speaker model is staged; only augmented once the clean embedding actually computed.
+    private fun embedSet(
+        embedder: SpeakerEmbedder?,
+        window: FloatArray,
+    ): List<FloatArray> {
+        val active = embedder ?: return emptyList()
+        val set = mutableListOf<FloatArray>()
+        embed(active, window)?.let { clean ->
+            set += clean
+            repeat(ENROLL_VARIANTS) { embed(active, augmenter.augment(window))?.let(set::add) }
+        }
+        return set
+    }
+
+    private fun embed(
+        embedder: SpeakerEmbedder,
+        audio: FloatArray,
+    ): FloatArray? = runCatching { embedder.embed(audio) }.getOrNull()?.takeIf { it.isNotEmpty() }
 
     private suspend fun capture(
         engine: OpenWakeWordEngine,
@@ -175,5 +197,9 @@ class MicEnrollmentSession(
 
         /** The trailing audio kept per utterance for the voiceprint: 1.5 s at 16 kHz. */
         const val WINDOW_SAMPLES = 24_000
+
+        /** Augmented variants embedded per utterance, alongside the clean capture (#390). Two
+         * keeps the set robust without dragging it off the owner's own voice. */
+        const val ENROLL_VARIANTS = 2
     }
 }

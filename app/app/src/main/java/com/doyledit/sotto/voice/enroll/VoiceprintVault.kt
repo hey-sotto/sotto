@@ -24,11 +24,14 @@ import javax.crypto.SecretKey
  * It never leaves the phone: unlike the store key, nothing is delivered to the Mac.
  */
 interface VoiceprintVault {
-    /** The enrolled voiceprint, or null when none has been enrolled (or it failed to open). */
-    fun load(): FloatArray?
+    /**
+     * The enrolled voiceprint set (the owner's clean utterance embeddings plus augmented variants,
+     * scored max-cosine at the gate), or null when none is enrolled or it failed to open.
+     */
+    fun load(): Array<FloatArray>?
 
-    /** Persist [voiceprint], replacing any earlier one. */
-    fun save(voiceprint: FloatArray)
+    /** Persist [set], replacing any earlier one. */
+    fun save(set: Array<FloatArray>)
 
     /** Forget the enrolled voiceprint (the erase-everything and re-enroll paths). */
     fun clear()
@@ -49,7 +52,7 @@ class WrappedFileVoiceprintVault(
     private val file: File,
     private val wrapper: KeyWrapper,
 ) : VoiceprintVault {
-    override fun load(): FloatArray? {
+    override fun load(): Array<FloatArray>? {
         if (!file.exists()) return null
         return runCatching { deserialize(wrapper.unwrap(file.readBytes())) }
             .getOrElse {
@@ -58,12 +61,14 @@ class WrappedFileVoiceprintVault(
             }
     }
 
-    override fun save(voiceprint: FloatArray) {
-        require(voiceprint.isNotEmpty()) { "refusing to persist an empty voiceprint" }
+    override fun save(set: Array<FloatArray>) {
+        require(set.isNotEmpty() && set[0].isNotEmpty()) { "refusing to persist an empty voiceprint set" }
+        val dim = set[0].size
+        require(set.all { it.size == dim }) { "voiceprint set members differ in length" }
         val dir = requireNotNull(file.parentFile) { "the voiceprint file must have a parent directory" }
         dir.mkdirs()
         val temp = File.createTempFile("voiceprint", ".tmp", dir)
-        temp.writeBytes(wrapper.wrap(serialize(voiceprint)))
+        temp.writeBytes(wrapper.wrap(serialize(set)))
         check(temp.renameTo(file)) { "could not move the new voiceprint into place" }
     }
 
@@ -71,20 +76,34 @@ class WrappedFileVoiceprintVault(
         file.delete()
     }
 
-    private fun serialize(voiceprint: FloatArray): ByteArray {
-        val buffer = ByteBuffer.allocate(voiceprint.size * Float.SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
-        buffer.asFloatBuffer().put(voiceprint)
+    // Format VPS1: magic, int32 count, int32 dim, then count*dim little-endian float32. A blob with
+    // no magic (an older single-voiceprint file) fails the check and reads as not-enrolled.
+    private fun serialize(set: Array<FloatArray>): ByteArray {
+        val dim = set[0].size
+        val buffer =
+            ByteBuffer.allocate(MAGIC.size + 8 + set.size * dim * Float.SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+        buffer.put(MAGIC)
+        buffer.putInt(set.size)
+        buffer.putInt(dim)
+        set.forEach { row -> row.forEach { buffer.putFloat(it) } }
         return buffer.array()
     }
 
-    private fun deserialize(bytes: ByteArray): FloatArray {
-        val floats = FloatArray(bytes.size / Float.SIZE_BYTES)
-        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(floats)
-        return floats
+    private fun deserialize(bytes: ByteArray): Array<FloatArray> {
+        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val magic = ByteArray(MAGIC.size).also { buffer.get(it) }
+        require(magic.contentEquals(MAGIC)) { "not a VPS1 voiceprint" }
+        val count = buffer.int
+        val dim = buffer.int
+        require(count in 1..MAX_SET && dim in 1..MAX_DIM) { "implausible voiceprint header" }
+        return Array(count) { FloatArray(dim).also { row -> for (i in row.indices) row[i] = buffer.float } }
     }
 
     private companion object {
         const val TAG = "SottoVoiceprint"
+        val MAGIC = byteArrayOf('V'.code.toByte(), 'P'.code.toByte(), 'S'.code.toByte(), '1'.code.toByte())
+        const val MAX_SET = 256
+        const val MAX_DIM = 4_096
     }
 }
 

@@ -52,48 +52,46 @@ object VoiceDistinctivenessAssessor {
     /** Nor above this (would risk rejecting the owner across sessions). */
     const val MAX_THRESHOLD: Float = 0.7f
 
-    /** Kept below the owner's own consistency so a genuine utterance still clears the bar. */
-    private const val OWNER_SLACK = 0.05f
+    /** The impostor-accept rate the per-user threshold targets against the reference bank. */
+    private const val TARGET_FAR = 0.01f
 
     private const val STRONG_SEPARATION = 0.35f
     private const val FAIR_SEPARATION = 0.15f
 
     /**
-     * Assess distinctiveness.
+     * Assess distinctiveness for a voiceprint set, and set the per-user threshold.
+     *
+     * Scoring is max-cosine over the set (the owner's clean utterances plus augmented variants),
+     * so a reference voice's score is how close it gets to the *nearest* of the owner's variants.
+     * The threshold is placed to admit only about [TARGET_FAR] of the reference voices, which is
+     * the operating point validated on real clips; the owner scores far above it.
      *
      * Arguments:
-     *     voiceprint: The enrolled, L2-normalized voiceprint.
-     *     enrollmentEmbeddings: The per-utterance embeddings it was averaged from.
+     *     set: The enrolled voiceprint set.
      *     references: The bundled reference voices (L2-normalized).
      *
      * Returns: the distinctiveness, or null when there is nothing to compare against.
      */
     fun assess(
-        voiceprint: FloatArray,
-        enrollmentEmbeddings: List<FloatArray>,
+        set: Array<FloatArray>,
         references: Array<FloatArray>,
     ): VoiceDistinctiveness? {
-        val sized = references.filter { it.size == voiceprint.size }
-        if (voiceprint.isEmpty() || enrollmentEmbeddings.isEmpty() || sized.isEmpty()) return null
+        val dim = set.firstOrNull()?.size ?: 0
+        val sized = references.filter { it.size == dim }
+        if (dim == 0 || sized.isEmpty()) return null
 
-        val referenceScores = FloatArray(sized.size) { cosine(voiceprint, sized[it]) }
-        val nearestOther = referenceScores.max()
-        val sizedEmbeddings = enrollmentEmbeddings.filter { it.size == voiceprint.size }
-        val selfConsistency = leaveOneOutConsistency(sizedEmbeddings, voiceprint)
-
-        // Sit the threshold in the gap between the owner and the nearest other voice, but never
-        // above the owner's own consistency (minus slack), so a real utterance still passes.
-        val midpoint = (nearestOther + selfConsistency) / 2f
-        val threshold = minOf(midpoint, selfConsistency - OWNER_SLACK).coerceIn(MIN_THRESHOLD, MAX_THRESHOLD)
+        val referenceScores = FloatArray(sized.size) { Voiceprint.maxSimilarity(sized[it], set) }
+        val selfConsistency = setConsistency(set)
+        val threshold = quantile(referenceScores, 1f - TARGET_FAR).coerceIn(MIN_THRESHOLD, MAX_THRESHOLD)
         return build(referenceScores, selfConsistency, threshold)
     }
 
     /**
-     * Rebuild the distinctiveness for the wake-word status screen from a stored voiceprint and the
-     * values enrollment already saved, so the chart can be shown again without re-recording.
+     * Rebuild the distinctiveness for the wake-word status screen from a stored voiceprint set and
+     * the values enrollment already saved, so the chart can be shown again without re-recording.
      *
      * Arguments:
-     *     voiceprint: The enrolled, L2-normalized voiceprint (from the vault).
+     *     set: The enrolled voiceprint set (from the vault).
      *     references: The bundled reference voices.
      *     selfConsistency: The consistency enrollment measured and persisted.
      *     threshold: The owner's current acceptance threshold (the cutoff line to draw).
@@ -101,14 +99,15 @@ object VoiceDistinctivenessAssessor {
      * Returns: the distinctiveness, or null when there is nothing to compare against.
      */
     fun describe(
-        voiceprint: FloatArray,
+        set: Array<FloatArray>,
         references: Array<FloatArray>,
         selfConsistency: Float,
         threshold: Float,
     ): VoiceDistinctiveness? {
-        val sized = references.filter { it.size == voiceprint.size }
-        if (voiceprint.isEmpty() || sized.isEmpty()) return null
-        val referenceScores = FloatArray(sized.size) { cosine(voiceprint, sized[it]) }
+        val dim = set.firstOrNull()?.size ?: 0
+        val sized = references.filter { it.size == dim }
+        if (dim == 0 || sized.isEmpty()) return null
+        val referenceScores = FloatArray(sized.size) { Voiceprint.maxSimilarity(sized[it], set) }
         return build(referenceScores, selfConsistency, threshold)
     }
 
@@ -130,21 +129,25 @@ object VoiceDistinctivenessAssessor {
         )
     }
 
-    /**
-     * How closely the owner's utterances agree, estimated leave-one-out: each utterance against the
-     * voiceprint of the *others*. Comparing an utterance to a voiceprint it helped build inflates
-     * the score, which would set the threshold too high and risk rejecting the owner at runtime;
-     * leaving it out estimates where a fresh "Hey Sotto" actually lands.
-     */
-    private fun leaveOneOutConsistency(
-        embeddings: List<FloatArray>,
-        voiceprint: FloatArray,
-    ): Float {
-        if (embeddings.size < 2) return embeddings.firstOrNull()?.let { cosine(it, voiceprint) } ?: 1f
-        return embeddings.indices
-            .map { i -> cosine(embeddings[i], Voiceprint.average(embeddings.filterIndexed { j, _ -> j != i })) }
+    /** How coherent the set is: each member's best match to the others. High means a stable voice. */
+    fun setConsistency(set: Array<FloatArray>): Float {
+        if (set.size < 2) return 1f
+        return set.indices
+            .map { i -> Voiceprint.maxSimilarity(set[i], set.filterIndexed { j, _ -> j != i }.toTypedArray()) }
             .average()
             .toFloat()
+    }
+
+    private fun quantile(
+        values: FloatArray,
+        q: Float,
+    ): Float {
+        if (values.isEmpty()) return MIN_THRESHOLD
+        val sorted = values.sorted()
+        val pos = q.coerceIn(0f, 1f) * (sorted.size - 1)
+        val lo = pos.toInt()
+        val hi = (lo + 1).coerceAtMost(sorted.size - 1)
+        return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo)
     }
 
     private fun band(separation: Float): VoiceMatchStrength =
@@ -153,9 +156,4 @@ object VoiceDistinctivenessAssessor {
             separation >= FAIR_SEPARATION -> VoiceMatchStrength.FAIR
             else -> VoiceMatchStrength.WEAK
         }
-
-    private fun cosine(
-        a: FloatArray,
-        b: FloatArray,
-    ): Float = Voiceprint.cosineSimilarity(a, b)
 }

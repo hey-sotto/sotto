@@ -89,11 +89,11 @@ class WakeWordStatusViewModel(
         viewModelScope.launch {
             preferences.reload()
             val prefs = preferences.state.value
-            val voiceprint = withContext(ioDispatcher) { voiceprints.load() }
+            val voiceprintSet = withContext(ioDispatcher) { voiceprints.load() }
             val distinctiveness =
-                if (voiceprint != null && references != null && prefs.voiceMatchSelfConsistency > 0f) {
+                if (voiceprintSet != null && references != null && prefs.voiceMatchSelfConsistency > 0f) {
                     VoiceDistinctivenessAssessor.describe(
-                        voiceprint,
+                        voiceprintSet,
                         references,
                         prefs.voiceMatchSelfConsistency,
                         prefs.speakerThreshold,
@@ -106,7 +106,7 @@ class WakeWordStatusViewModel(
                     loading = false,
                     wakeWordOn = prefs.wakeWord,
                     wakeThreshold = prefs.wakeThreshold,
-                    enrolled = voiceprint != null,
+                    enrolled = voiceprintSet != null,
                     voiceMatchAvailable = references != null,
                     voiceMatchEnabled = prefs.voiceMatchEnabled,
                     distinctiveness = distinctiveness,
