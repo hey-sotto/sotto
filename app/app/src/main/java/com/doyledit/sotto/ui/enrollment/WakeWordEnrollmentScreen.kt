@@ -229,15 +229,16 @@ private fun VoiceMatchStrengthCard(distinctiveness: VoiceDistinctiveness) {
             VoiceMatchStrength.WEAK -> "Weak" to Coral
         }
     val rejected = (distinctiveness.rejectedFraction * 100).toInt()
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Voice match strength", style = MaterialTheme.typography.bodyLarge)
             Text(label, style = MaterialTheme.typography.bodyLarge, color = tint)
         }
+        VoiceDistinctivenessChart(distinctiveness)
         Text(
-            "Your \"Hey Sotto\" was more distinct than $rejected% of a reference set of other " +
-                "voices. This is a personalization aid, not a lock: a similar voice or a recording " +
-                "can still get through, so sensitive actions always ask you to confirm.",
+            "Your \"Hey Sotto\" stood apart from $rejected% of a reference set of other voices. " +
+                "This is a personalization aid, not a lock: a similar voice or a recording can " +
+                "still get through, so sensitive actions always ask you to confirm.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

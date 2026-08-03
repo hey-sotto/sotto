@@ -21,6 +21,8 @@ enum class VoiceMatchStrength { WEAK, FAIR, STRONG }
  *     strength: A plain-language band over [separation].
  *     recommendedThreshold: The per-user acceptance similarity, placed in the gap between the
  *         owner and the nearest other voice, biased so the owner is not rejected.
+ *     referenceScores: The cosine of the voiceprint to every reference voice, for the chart that
+ *         shows the owner sitting apart from the crowd of other voices.
  */
 data class VoiceDistinctiveness(
     val nearestOther: Float,
@@ -29,7 +31,14 @@ data class VoiceDistinctiveness(
     val rejectedFraction: Float,
     val strength: VoiceMatchStrength,
     val recommendedThreshold: Float,
-)
+    val referenceScores: FloatArray,
+) {
+    // Array-holding data class: identity-based equals/hashCode is fine here (the value is only
+    // read for the chart, never compared), and satisfies the compiler's warning either way.
+    override fun equals(other: Any?): Boolean = this === other
+
+    override fun hashCode(): Int = System.identityHashCode(this)
+}
 
 /**
  * Computes the [VoiceDistinctiveness] from a voiceprint, the enrollment embeddings it came from,
@@ -67,7 +76,8 @@ object VoiceDistinctivenessAssessor {
         val sized = references.filter { it.size == voiceprint.size }
         if (voiceprint.isEmpty() || enrollmentEmbeddings.isEmpty() || sized.isEmpty()) return null
 
-        val nearestOther = sized.maxOf { cosine(voiceprint, it) }
+        val referenceScores = FloatArray(sized.size) { cosine(voiceprint, sized[it]) }
+        val nearestOther = referenceScores.max()
         val selfConsistency =
             enrollmentEmbeddings.filter { it.size == voiceprint.size }
                 .map { cosine(it, voiceprint) }
@@ -80,7 +90,7 @@ object VoiceDistinctivenessAssessor {
         // above the owner's own consistency (minus slack), so a real utterance still passes.
         val midpoint = (nearestOther + selfConsistency) / 2f
         val threshold = minOf(midpoint, selfConsistency - OWNER_SLACK).coerceIn(MIN_THRESHOLD, MAX_THRESHOLD)
-        val rejected = sized.count { cosine(voiceprint, it) < threshold }.toFloat() / sized.size
+        val rejected = referenceScores.count { it < threshold }.toFloat() / referenceScores.size
 
         return VoiceDistinctiveness(
             nearestOther = nearestOther,
@@ -89,6 +99,7 @@ object VoiceDistinctivenessAssessor {
             rejectedFraction = rejected,
             strength = band(separation),
             recommendedThreshold = threshold,
+            referenceScores = referenceScores,
         )
     }
 
