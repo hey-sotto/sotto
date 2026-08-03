@@ -3,6 +3,17 @@
 
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
+// The single source of truth for the version is the top-level VERSION file (the release workflow
+// owns it). Read it here so About reports the real version instead of a hardcoded one that drifts;
+// versionCode is derived from the semver so it stays monotonic without a second thing to bump.
+val versionFile = rootProject.file("../VERSION")
+val projectVersionName = if (versionFile.exists()) versionFile.readText().trim() else "0.0.0"
+val projectVersionParts = projectVersionName.split(".").map { it.toIntOrNull() ?: 0 }
+val projectVersionCode =
+    (projectVersionParts.getOrElse(0) { 0 } * 10000) +
+        (projectVersionParts.getOrElse(1) { 0 } * 100) +
+        projectVersionParts.getOrElse(2) { 0 }
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -20,8 +31,8 @@ android {
         applicationId = "com.doyledit.sotto"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = projectVersionCode
+        versionName = projectVersionName
 
         // The in-process iroh sidecar (cdylib) is built for arm64 only, and the two
         // trusted devices are arm64, so ship one ABI. This also drops the x86/x86_64/arm32
