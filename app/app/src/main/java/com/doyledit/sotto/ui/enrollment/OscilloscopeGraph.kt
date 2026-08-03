@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -63,15 +64,34 @@ fun OscilloscopeGraph(
         if (!reduceMotion) flash.animateTo(0f, tween(durationMillis = FLASH_MILLIS))
     }
 
-    // The fraction of a sample interval elapsed since the last score arrived, advanced every frame.
-    // Keyed on the trace instance (a fresh list per update), so it restarts as each score lands.
+    // Continuous, data-paced horizontal scroll. One always-running frame clock advances the trace
+    // between score arrivals; a second effect timestamps each arrival (a fresh trace instance) and
+    // adapts the pace to the real inter-score interval. Because subStep is elapsed-since-arrival
+    // over that measured interval, the line resets to the right edge on new data and, if a score is
+    // late, holds at the fully-shifted position instead of racing ahead and snapping back. That is
+    // what a single guessed period got wrong: too short and the line stalled at 1 then jumped.
+    val lastArrivalNanos = remember { mutableLongStateOf(0L) }
+    val intervalNanos = remember { mutableFloatStateOf(SAMPLE_PERIOD_NANOS) }
     var subStep by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(trace) {
+        val now = withFrameNanos { it }
+        val prev = lastArrivalNanos.longValue
+        if (prev != 0L) {
+            val delta = (now - prev).toFloat()
+            if (delta in MIN_INTERVAL_NANOS..MAX_INTERVAL_NANOS) {
+                intervalNanos.floatValue = intervalNanos.floatValue * INTERVAL_SMOOTHING +
+                    delta * (1f - INTERVAL_SMOOTHING)
+            }
+        }
+        lastArrivalNanos.longValue = now
+    }
     if (!reduceMotion) {
-        LaunchedEffect(trace) {
-            val start = withFrameNanos { it }
+        LaunchedEffect(Unit) {
             while (true) {
                 val now = withFrameNanos { it }
-                subStep = ((now - start).toFloat() / SAMPLE_PERIOD_NANOS).coerceIn(0f, 1f)
+                val arrival = lastArrivalNanos.longValue
+                subStep =
+                    if (arrival == 0L) 0f else ((now - arrival).toFloat() / intervalNanos.floatValue).coerceIn(0f, 1f)
             }
         }
     }
@@ -155,5 +175,12 @@ private const val GRAPH_HEIGHT = 140
 private const val FLASH_MILLIS = 600
 private const val FLASH_MAX_ALPHA = 0.35f
 
-/** Roughly the interval between scores from the mic (~90 ms), used to pace the smooth scroll. */
-private const val SAMPLE_PERIOD_NANOS = 90_000_000f
+/** The seed inter-score interval (~80 ms per hop); the real cadence is measured and adapted to. */
+private const val SAMPLE_PERIOD_NANOS = 80_000_000f
+
+/** Sane bounds on a measured interval, so a stalled or bursty tick cannot poison the pace. */
+private const val MIN_INTERVAL_NANOS = 20_000_000f
+private const val MAX_INTERVAL_NANOS = 400_000_000f
+
+/** How much of the previous interval estimate to keep (an EMA, so the pace does not jitter). */
+private const val INTERVAL_SMOOTHING = 0.6f

@@ -161,6 +161,7 @@ private fun ListeningBody(
     PhaseBadge(Icons.Filled.Mic, MaterialTheme.colorScheme.primary)
     Heading(if (state.advanced) "Adjust the threshold" else "Say “Hey Sotto”")
     if (!state.advanced) {
+        Note("Pronounced “SOH-toe” (like “so” + “toe”).")
         CaptureProgress(state.captured, state.target)
         Body("Speak naturally. Watch your voice spike above the line.")
     }
