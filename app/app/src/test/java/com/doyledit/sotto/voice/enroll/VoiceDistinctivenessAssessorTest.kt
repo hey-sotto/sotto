@@ -78,6 +78,21 @@ class VoiceDistinctivenessAssessorTest {
     }
 
     @Test
+    fun selfConsistencyIsLeaveOneOutNotInflatedBySelfInclusion() {
+        // Utterances that genuinely vary: comparing each to a voiceprint that includes it would
+        // read near 1.0; leave-one-out reflects the real spread, so the threshold is not set too high.
+        val vp = unit(1f, 0f, 0f)
+        val enroll =
+            listOf(unit(1f, 0.3f, 0f), unit(1f, 0f, 0.3f), unit(0.8f, 0.3f, 0.3f), unit(1f, 0.2f, 0.1f))
+        val refs = arrayOf(unit(0f, 1f, 0f))
+
+        val d = VoiceDistinctivenessAssessor.assess(vp, enroll, refs)!!
+
+        assertTrue("self-consistency should reflect real spread", d.selfConsistency < 0.999f)
+        assertTrue("threshold stays below self-consistency", d.recommendedThreshold <= d.selfConsistency)
+    }
+
+    @Test
     fun nothingToCompareAgainstIsNull() {
         val vp = unit(1f, 0f)
         assertNull(VoiceDistinctivenessAssessor.assess(vp, listOf(vp), emptyArray()))

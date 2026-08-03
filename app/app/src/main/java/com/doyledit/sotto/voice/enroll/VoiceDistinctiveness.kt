@@ -78,12 +78,8 @@ object VoiceDistinctivenessAssessor {
 
         val referenceScores = FloatArray(sized.size) { cosine(voiceprint, sized[it]) }
         val nearestOther = referenceScores.max()
-        val selfConsistency =
-            enrollmentEmbeddings.filter { it.size == voiceprint.size }
-                .map { cosine(it, voiceprint) }
-                .ifEmpty { listOf(1f) }
-                .average()
-                .toFloat()
+        val sizedEmbeddings = enrollmentEmbeddings.filter { it.size == voiceprint.size }
+        val selfConsistency = leaveOneOutConsistency(sizedEmbeddings, voiceprint)
 
         // Sit the threshold in the gap between the owner and the nearest other voice, but never
         // above the owner's own consistency (minus slack), so a real utterance still passes.
@@ -132,6 +128,23 @@ object VoiceDistinctivenessAssessor {
             recommendedThreshold = threshold,
             referenceScores = referenceScores,
         )
+    }
+
+    /**
+     * How closely the owner's utterances agree, estimated leave-one-out: each utterance against the
+     * voiceprint of the *others*. Comparing an utterance to a voiceprint it helped build inflates
+     * the score, which would set the threshold too high and risk rejecting the owner at runtime;
+     * leaving it out estimates where a fresh "Hey Sotto" actually lands.
+     */
+    private fun leaveOneOutConsistency(
+        embeddings: List<FloatArray>,
+        voiceprint: FloatArray,
+    ): Float {
+        if (embeddings.size < 2) return embeddings.firstOrNull()?.let { cosine(it, voiceprint) } ?: 1f
+        return embeddings.indices
+            .map { i -> cosine(embeddings[i], Voiceprint.average(embeddings.filterIndexed { j, _ -> j != i })) }
+            .average()
+            .toFloat()
     }
 
     private fun band(separation: Float): VoiceMatchStrength =
