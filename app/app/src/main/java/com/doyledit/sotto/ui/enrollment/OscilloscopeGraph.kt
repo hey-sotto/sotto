@@ -18,7 +18,6 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -118,8 +117,6 @@ private fun DrawScope.drawGraph(
     // Teal the instant the live level clears the line, so crossing it reads immediately.
     val color = if (liveScore >= threshold) Teal else Amber
     drawTrace(trace, scroll, color)
-    val liveY = size.height * (1f - liveScore.coerceIn(0f, 1f))
-    drawCircle(color = color, radius = LEADING_DOT_RADIUS, center = Offset(size.width - LEADING_DOT_RADIUS, liveY))
     if (flashAlpha > 0f) {
         drawRect(color = Teal.copy(alpha = flashAlpha * FLASH_MAX_ALPHA))
     }
@@ -134,6 +131,10 @@ private fun DrawScope.drawTrace(
     val step = size.width / (MAX_TRACE - 1).toFloat()
     // Newest sample at the right edge; the whole line shifts left by up to one step between ticks.
     val offset = size.width - step * (trace.size - 1) - scroll * step
+    val lastIndex = trace.size - 1
+    // Ease the newest sample's height in as it scrolls, so a fresh value slides up from the
+    // previous one instead of popping to full height at the right edge each ~100 ms update.
+    val leadValue = trace[lastIndex - 1] + (trace[lastIndex] - trace[lastIndex - 1]) * scroll
 
     fun x(index: Int) = offset + step * index
 
@@ -142,19 +143,13 @@ private fun DrawScope.drawTrace(
     val line =
         Path().apply {
             trace.forEachIndexed { index, score ->
-                if (index == 0) moveTo(x(index), y(score)) else lineTo(x(index), y(score))
+                val py = if (index == lastIndex) y(leadValue) else y(score)
+                if (index == 0) moveTo(x(index), py) else lineTo(x(index), py)
             }
         }
-    // A soft fill under the line, then the line itself, both in the current colour.
-    val fill =
-        Path().apply {
-            addPath(line)
-            lineTo(x(trace.size - 1), size.height)
-            lineTo(x(0), size.height)
-            close()
-        }
-    drawPath(fill, brush = Brush.verticalGradient(listOf(color.copy(alpha = 0.22f), color.copy(alpha = 0f))))
     drawPath(line, color = color, style = Stroke(width = 2.5f, cap = StrokeCap.Round))
+    // A dot rides the eased leading edge, so the live level is always visible.
+    drawCircle(color = color, radius = LEADING_DOT_RADIUS, center = Offset(x(lastIndex), y(leadValue)))
 }
 
 /** Whether the system "remove animations" accessibility setting is on (animator scale is 0). */

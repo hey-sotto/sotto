@@ -39,18 +39,24 @@ sealed interface EnrollmentSignal {
     ) : EnrollmentSignal
 
     /**
-     * A captured "Hey Sotto" utterance (its score peaked above the capture floor).
+     * A captured "Hey Sotto" utterance closed (its score peaked above the capture floor). Emitted
+     * the instant the utterance ends, so the flash and progress are immediate; its voiceprint
+     * follows in an [Embedded] once computed off the capture loop.
      *
      * Arguments:
      *     peak: the utterance's peak confidence, fed to the threshold calibration.
-     *     embeddings: the utterance's speaker embeddings for the voiceprint set, the clean capture
-     *         plus a couple of augmented variants; empty when no speaker model is staged (voice
-     *         match is unavailable on this build).
      */
-    data class Captured(
-        val peak: Float,
-        val embeddings: List<FloatArray>,
-    ) : EnrollmentSignal
+    data class Captured(val peak: Float) : EnrollmentSignal
+
+    /**
+     * The speaker embeddings for the most recently [Captured] utterance, one per Captured and in
+     * the same order: the clean capture plus a couple of augmented variants. Empty when no speaker
+     * model is staged (voice match is unavailable on this build).
+     *
+     * Arguments:
+     *     embeddings: the utterance's voiceprint vectors, or empty.
+     */
+    data class Embedded(val embeddings: List<FloatArray>) : EnrollmentSignal
 
     /**
      * Capture could not run (no model, or the microphone failed).
@@ -119,8 +125,7 @@ class MicEnrollmentSession(
                 val embedJob =
                     launch(Dispatchers.IO) {
                         for (request in embedRequests) {
-                            val embeddings = embedSet(embedder, request.window)
-                            signals.trySend(EnrollmentSignal.Captured(request.peak, embeddings))
+                            signals.trySend(EnrollmentSignal.Embedded(embedSet(embedder, request.window)))
                         }
                     }
                 val capture = launch(Dispatchers.Default) { capture(engine, ring, signals) }
@@ -171,7 +176,10 @@ class MicEnrollmentSession(
         val captured = collector.onScore(score)
         signals.trySend(EnrollmentSignal.Score(score, collector.currentPeak, collector.active))
         if (captured != null) {
-            embedRequests.trySend(EmbedRequest(captured, ring.snapshot()))
+            // Flash now (cheap, on this thread); the voiceprint is embedded off the loop and
+            // arrives as an Embedded so the graph never stalls waiting on it.
+            signals.trySend(EnrollmentSignal.Captured(captured))
+            embedRequests.trySend(EmbedRequest(ring.snapshot()))
         }
     }
 
@@ -215,11 +223,8 @@ class MicEnrollmentSession(
         }
     }
 
-    /** A captured utterance whose voiceprint is embedded off the capture loop. */
-    private class EmbedRequest(
-        val peak: Float,
-        val window: FloatArray,
-    )
+    /** A captured utterance's trailing audio, whose voiceprint is embedded off the capture loop. */
+    private class EmbedRequest(val window: FloatArray)
 
     private companion object {
         const val TAG = "SottoEnroll"

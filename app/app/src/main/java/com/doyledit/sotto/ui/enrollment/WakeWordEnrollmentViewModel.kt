@@ -87,6 +87,10 @@ class WakeWordEnrollmentViewModel(
     private val embeddings = mutableListOf<FloatArray>()
     private val capturedPeaks = mutableListOf<Float>()
 
+    // Utterances whose (off-thread) embedding has landed. Capture completes on this, not on the
+    // peak count, so the last utterance's voiceprint is in before distinctiveness is assessed.
+    private var embeddedCount = 0
+
     /** Begin, or resume after granting the microphone. Asks for the grant when it is missing. */
     fun onStart() {
         if (!micGranted()) {
@@ -183,6 +187,9 @@ class WakeWordEnrollmentViewModel(
 
     private fun beginCapture() {
         stopCapture()
+        embeddings.clear()
+        capturedPeaks.clear()
+        embeddedCount = 0
         _state.value = _state.value.copy(phase = EnrollmentPhase.Listening, error = null)
         captureJob = viewModelScope.launch { session.run().collect(::fold) }
     }
@@ -190,7 +197,8 @@ class WakeWordEnrollmentViewModel(
     private fun fold(signal: EnrollmentSignal) {
         when (signal) {
             is EnrollmentSignal.Score -> onScore(signal)
-            is EnrollmentSignal.Captured -> onCaptured(signal)
+            is EnrollmentSignal.Captured -> onCaptured(signal.peak)
+            is EnrollmentSignal.Embedded -> onEmbedded(signal.embeddings)
             is EnrollmentSignal.Failed -> _state.value = _state.value.copy(error = signal.reason)
         }
     }
@@ -201,15 +209,22 @@ class WakeWordEnrollmentViewModel(
             _state.value.copy(trace = trace, liveScore = signal.score, active = signal.active)
     }
 
-    private fun onCaptured(signal: EnrollmentSignal.Captured) {
-        embeddings += signal.embeddings
-        capturedPeaks += signal.peak
-        val done = !_state.value.advanced && capturedPeaks.size >= target
+    // The utterance closed: flash and fill a progress dot at once (the embedding follows in
+    // [onEmbedded]), so the feedback is immediate rather than waiting on the voiceprint.
+    private fun onCaptured(peak: Float) {
+        capturedPeaks += peak
+        _state.value = _state.value.copy(captured = capturedPeaks.size, flashAt = clock())
+    }
+
+    // The captured utterance's voiceprint landed. Capture completes here, once the last utterance
+    // is embedded, so the distinctiveness read below sees the whole set.
+    private fun onEmbedded(utterance: List<FloatArray>) {
+        embeddings += utterance
+        embeddedCount++
+        val done = !_state.value.advanced && embeddedCount >= target
         _state.value =
             _state.value.copy(
-                captured = capturedPeaks.size,
-                flashAt = clock(),
-                voiceMatchAvailable = _state.value.voiceMatchAvailable || signal.embeddings.isNotEmpty(),
+                voiceMatchAvailable = _state.value.voiceMatchAvailable || utterance.isNotEmpty(),
                 phase = if (done) EnrollmentPhase.Complete else _state.value.phase,
                 recommendedThreshold =
                     if (done) WakeWordCalibration.recommend(capturedPeaks) else _state.value.recommendedThreshold,
