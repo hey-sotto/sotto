@@ -266,17 +266,35 @@ the **phone edge** and in **packaging**:
   the `START_NOT_STICKY` service does not survive a reboot or an app update and would otherwise
   stay dead until the next foreground launch; the re-arm is best-effort, since starting a
   microphone foreground service from a background broadcast is refused unless Sotto is exempt (the
-  assistant role), and `WakeWordService.start` now swallows that refusal. Known gap: a detected
-  wake reliably fires the `WakeWordEvents` latch, but `openVoiceMode`'s bare background
-  `startActivity` is silently refused by the Android background-activity-start rules, so voice mode
-  opens only when the app is already foreground on the conversation screen (holding the assistant
-  role should exempt it, but `voice_interaction_service` is empty, so that exemption is not yet in
-  effect); bringing voice mode to the front from a background wake (a full-screen intent, or fixing
-  the assistant BAL exemption) is open `test:hardware` follow-up (#388). The microphone is
+  assistant role), and `WakeWordService.start` now swallows that refusal. A background wake now
+  reaches a voice turn (#388): `WakeWordService.openVoiceMode` no longer bare-`startActivity`s
+  (silently refused by the background-activity-start rules), it calls
+  `SottoVoiceInteractionService.showSession()`. As the bound assistant Sotto may draw its session
+  window over whatever app is on screen without `SYSTEM_ALERT_WINDOW`, and that path is BAL-exempt,
+  so the wake surfaces a **bottom-anchored voice overlay** (Siri / "Hey Google" style) instead of
+  bringing the whole app forward. Note the earlier "`voice_interaction_service` is empty" was
+  imprecise: the descriptor XML and the held role were fine, what was empty was the session's
+  **content view** (`SottoVoiceInteractionSession` overrode nothing and drew nothing, so it bounced
+  to `startActivity`). The session now overrides `onCreateContentView()` to host a `ComposeView`
+  running the same voice loop the in-app voice mode runs (`VoiceOverlay` over the shared
+  `rememberVoiceLoop`, lifted out of `VoiceModeScreen`); a `VoiceOverlaySessionHost` supplies the
+  `LifecycleOwner`/`ViewModelStoreOwner`/`SavedStateRegistryOwner` a `ComposeView` needs outside an
+  activity. The session owns its own `OnDeviceDictation` + `OnDeviceTts` (a separate window cannot
+  share the activity's engines) and `finish()`es on dismiss so `onDestroy` releases the ~330 MB
+  Kokoro model rather than leaking it while hidden; the reload per invocation (engines are cold each
+  wake) is accepted, warming them is follow-up. An assist gesture lands in the same session, so the
+  gesture now opens the same overlay rather than bouncing to the full-screen in-app voice mode
+  (`AssistHandoff` stays for a direct-to-activity `ACTION_ASSIST` launch). Still open: the overlay
+  does not surface over the lock screen (`supportsLaunchVoiceAssistFromKeyguard="false"`, deferred),
+  and cold engines add first-turn latency. The microphone is
   exclusive, so
   `WakeWordHandoff` pauses the loop (awaiting the recorder's release) while voice mode or
   composer dictation captures; that handoff is reactive, so a brief overlap at the instant
-  dictation opens is still possible, and a shared capture arbiter is follow-up work. The app now
+  dictation opens is still possible, and a shared capture arbiter is follow-up work. The overlay
+  session pauses the same always-on listener itself and flips `WakeWord.overlayActive` so the
+  in-app `WakeWordHandoff` (if the app is also foreground) stands down instead of resuming the loop
+  back onto the mic the overlay is using; on the overlay path the wake latch is not signalled, so
+  the handoff does not also open a second, in-app voice mode over one phrase. The app now
   also claims the Android assistant role (#289): a `SottoVoiceInteractionService` (plus its
   session service and the `SottoRecognitionService` the platform descriptor insists on) makes
   Sotto eligible for `ROLE_ASSISTANT`, settings carries the request button and a live status
@@ -285,7 +303,7 @@ the **phone edge** and in **packaging**:
   `AssistHandoff` turns into voice mode, the same one-claim, freshness-bounded path a wake takes.
   Holding the role is also what lets `OnDeviceTts` route replies as `USAGE_ASSISTANT` (it falls
   back to `USAGE_MEDIA` otherwise, since the mixer mutes assistant audio for a non-assistant app)
-  and what lets the wake-word service foreground the app from the background. Note
+  and what lets the wake-word service draw the assistant voice overlay from the background (#388). Note
   `SottoRecognitionService` declines every system recognition request: Sotto recognizes in-app
   through `OnDeviceDictation`, and serving other apps' `SpeechRecognizer` calls is separate work.
   Spotting accuracy against real rooms, the battery cost of always-listening, and the gesture

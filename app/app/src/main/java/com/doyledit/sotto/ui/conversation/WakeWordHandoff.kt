@@ -43,14 +43,20 @@ internal fun WakeWordHandoff(
     val context = LocalContext.current
     val wakeWord = remember(context) { WakeWord.getInstance(context) }
     val dictationState by dictation.state.collectAsStateWithLifecycle()
-    LaunchedEffect(voiceModeActive, dictationState.isListening) {
-        if (voiceModeActive || dictationState.isListening) {
+    // The assistant voice overlay (issue #388) holds the mic from a session window outside this
+    // activity and pauses the listener itself; while it does, this activity must not resume the
+    // loop back onto the mic the overlay is using.
+    val overlayActive by wakeWord.overlayActive.collectAsStateWithLifecycle()
+    LaunchedEffect(voiceModeActive, dictationState.isListening, overlayActive) {
+        if (voiceModeActive || dictationState.isListening || overlayActive) {
             wakeWord.listener.pauseAndAwait()
         } else {
             wakeWord.listener.resume()
         }
     }
-    DisposableEffect(wakeWord) { onDispose { wakeWord.listener.resume() } }
+    DisposableEffect(wakeWord) {
+        onDispose { if (!wakeWord.overlayActive.value) wakeWord.listener.resume() }
+    }
     val pendingWake by wakeWord.events.pending.collectAsStateWithLifecycle()
     LaunchedEffect(pendingWake) {
         if (pendingWake != null && wakeWord.events.consume()) onWake()

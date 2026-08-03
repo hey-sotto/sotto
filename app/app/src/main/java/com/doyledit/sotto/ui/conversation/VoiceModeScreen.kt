@@ -16,12 +16,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
@@ -65,10 +69,10 @@ import com.doyledit.sotto.voice.VoiceInputMode
 import com.doyledit.sotto.voice.VoicePreferencesStore
 
 /** The stages of a voice turn. Idle is the resting state in push-to-talk (awaiting a hold). */
-private enum class VoicePhase { Idle, Listening, Thinking, Speaking }
+internal enum class VoicePhase { Idle, Listening, Thinking, Speaking }
 
 /** What the voice screen shows this frame. */
-private data class VoiceModeUi(
+internal data class VoiceModeUi(
     val phase: VoicePhase,
     val mode: VoiceInputMode,
     val level: Float,
@@ -77,7 +81,7 @@ private data class VoiceModeUi(
 )
 
 /** The voice screen's user actions. */
-private data class VoiceModeActions(
+internal data class VoiceModeActions(
     val onToggleMute: () -> Unit,
     val onOpenSettings: () -> Unit,
     val onExit: () -> Unit,
@@ -86,10 +90,11 @@ private data class VoiceModeActions(
 )
 
 /**
- * Full-screen voice conversation (the design's "Hey SOTTO" loop, modelled on the Claude
- * app's voice mode). It listens on-device, sends a finished utterance to the Mac as a
- * normal chat turn, then speaks the reply with the chosen Kokoro voice and listens again,
- * all without touching the network for speech.
+ * The on-device voice loop, shared by the full-screen in-app [VoiceModeScreen] and the
+ * background wake overlay ([VoiceOverlay], issue #388). It is the design's "Hey SOTTO" loop
+ * (modelled on the Claude app's voice mode): it listens on-device, sends a finished utterance
+ * to the Mac as a normal chat turn, then speaks the reply with the chosen Kokoro voice and
+ * listens again, all without touching the network for speech.
  *
  * The reply is spoken sentence by sentence as it streams in ([StreamingSpeechSegmenter]
  * feeding [OnDeviceTts.startStreaming]), so the first words are audible while the model is
@@ -98,18 +103,28 @@ private data class VoiceModeActions(
  * Two modes (from the settings gear): hands-free finalizes on a pause and loops; push-to-
  * talk listens only while a button is held. The mic stays live while a reply plays so the
  * user can barge in: a confident speech onset ([BargeInDetector]) cuts off TTS and starts a
- * new turn (hands-free automatically, push-to-talk by holding the button). Voice and text
- * share the same [ConversationViewModel].
+ * new turn (hands-free automatically, push-to-talk by holding the button).
+ *
+ * This composable owns all the loop state and effects and renders the settings sheet (which is
+ * bound to that state), then returns the current [VoiceModeUi] and [VoiceModeActions] for the
+ * caller to draw however it likes. It does not draw the voice UI itself, so the same loop backs
+ * both a full screen and a compact overlay with no duplicated behavior.
+ *
+ * Arguments:
+ *     viewModel: The shared conversation engine; voice turns are ordinary chat turns.
+ *     dictation: The on-device recognizer that captures utterances.
+ *     tts: The on-device Kokoro voice that speaks replies.
+ *     onExit: Leave the voice surface (a Close tap; the caller decides what that means).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Suppress("LongMethod", "CyclomaticComplexMethod")
 @Composable
-fun VoiceModeScreen(
+internal fun rememberVoiceLoop(
     viewModel: ConversationViewModel,
     dictation: OnDeviceDictation,
     tts: OnDeviceTts,
     onExit: () -> Unit,
-) {
+): VoiceLoopState {
     val context = LocalContext.current
     val prefsStore = remember { VoicePreferencesStore.forContext(context) }
     val dictationState by dictation.state.collectAsStateWithLifecycle()
@@ -229,8 +244,9 @@ fun VoiceModeScreen(
         }
     }
 
-    // The engines are owned by the screen behind this overlay and reused, so leaving voice
-    // mode stops the mic and any speech but keeps them loaded for an instant next entry.
+    // Whoever owns the engines (the screen behind the in-app path, the session behind the
+    // overlay) keeps them loaded; leaving the loop stops the mic and any speech but does not
+    // release the models, so re-entry is instant.
     DisposableEffect(Unit) {
         onDispose {
             dictation.cancel()
@@ -238,30 +254,28 @@ fun VoiceModeScreen(
         }
     }
 
-    VoiceModeContent(
-        ui = VoiceModeUi(phase, preferences.mode, dictationState.level, dictationState.partialText, muted),
-        actions =
-            VoiceModeActions(
-                onToggleMute = { muted = !muted },
-                onOpenSettings = { showSettings = true },
-                onExit = onExit,
-                onHoldStart = {
-                    // Holding to talk also barges in on a playing reply.
-                    if (!handsFree && (phase == VoicePhase.Idle || phase == VoicePhase.Speaking)) {
-                        if (phase == VoicePhase.Speaking) {
-                            tts.stop()
-                            streamingTts = false
-                            ttsTurnActive = false
-                        }
-                        phase = VoicePhase.Listening
-                        dictation.start(handsFree = false)
+    val ui = VoiceModeUi(phase, preferences.mode, dictationState.level, dictationState.partialText, muted)
+    val actions =
+        VoiceModeActions(
+            onToggleMute = { muted = !muted },
+            onOpenSettings = { showSettings = true },
+            onExit = onExit,
+            onHoldStart = {
+                // Holding to talk also barges in on a playing reply.
+                if (!handsFree && (phase == VoicePhase.Idle || phase == VoicePhase.Speaking)) {
+                    if (phase == VoicePhase.Speaking) {
+                        tts.stop()
+                        streamingTts = false
+                        ttsTurnActive = false
                     }
-                },
-                onHoldEnd = {
-                    if (!handsFree && phase == VoicePhase.Listening) dictation.stop()
-                },
-            ),
-    )
+                    phase = VoicePhase.Listening
+                    dictation.start(handsFree = false)
+                }
+            },
+            onHoldEnd = {
+                if (!handsFree && phase == VoicePhase.Listening) dictation.stop()
+            },
+        )
 
     if (showSettings) {
         ModalBottomSheet(
@@ -281,6 +295,30 @@ fun VoiceModeScreen(
             )
         }
     }
+
+    return VoiceLoopState(ui, actions)
+}
+
+/** The current voice-loop frame handed back by [rememberVoiceLoop] for a surface to draw. */
+internal data class VoiceLoopState(
+    val ui: VoiceModeUi,
+    val actions: VoiceModeActions,
+)
+
+/**
+ * Full-screen voice conversation (the design's "Hey SOTTO" loop). Runs the shared
+ * [rememberVoiceLoop] and draws it edge to edge. Voice and text share the same
+ * [ConversationViewModel].
+ */
+@Composable
+fun VoiceModeScreen(
+    viewModel: ConversationViewModel,
+    dictation: OnDeviceDictation,
+    tts: OnDeviceTts,
+    onExit: () -> Unit,
+) {
+    val loop = rememberVoiceLoop(viewModel, dictation, tts, onExit)
+    VoiceModeContent(ui = loop.ui, actions = loop.actions)
 }
 
 @Composable
@@ -313,6 +351,60 @@ private fun VoiceModeContent(
                         .announces(spokenCaption(ui), assertive = true),
             )
             VoiceModeControls(ui = ui, actions = actions)
+        }
+    }
+}
+
+/**
+ * The compact bottom-anchored overlay body (issue #388): a tap-away scrim above a bottom sheet
+ * carrying a small orb, the caption, and the same controls. Drawn in the assistant session
+ * window over whatever app is on screen, so it fills the window but only the sheet is opaque.
+ */
+@Composable
+internal fun VoiceOverlayContent(
+    ui: VoiceModeUi,
+    actions: VoiceModeActions,
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        // The scrim over the app behind: a light dim, and a tap anywhere off the sheet
+        // dismisses the overlay.
+        Box(
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = SCRIM_ALPHA))
+                    .pointerInput(Unit) { detectTapGestures(onTap = { actions.onExit() }) },
+        )
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            tonalElevation = 3.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 24.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                VoiceOrb(phase = ui.phase, level = ui.level, size = OVERLAY_ORB_SIZE, modifier = Modifier.decorative())
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = caption(ui),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 20.dp)
+                            .announces(spokenCaption(ui), assertive = true),
+                )
+                VoiceModeControls(ui = ui, actions = actions)
+            }
         }
     }
 }
@@ -393,6 +485,7 @@ private fun VoiceOrb(
     phase: VoicePhase,
     level: Float,
     modifier: Modifier = Modifier,
+    size: Int = ORB_SIZE,
 ) {
     val transition = rememberInfiniteTransition(label = "orb")
     val pulse by transition.animateFloat(
@@ -415,7 +508,7 @@ private fun VoiceOrb(
     Box(
         modifier =
             modifier
-                .size(ORB_SIZE.dp)
+                .size(size.dp)
                 .scale(scale)
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.primary),
@@ -490,6 +583,8 @@ private val VOICE_SAMPLES =
     )
 
 private const val ORB_SIZE = 160
+private const val OVERLAY_ORB_SIZE = 72
+private const val SCRIM_ALPHA = 0.32f
 private const val BASE_SCALE = 0.7f
 private const val LEVEL_SWELL = 0.5f
 private const val THINKING_SCALE = 0.8f

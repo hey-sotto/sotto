@@ -11,6 +11,9 @@ import com.doyledit.sotto.voice.enroll.SpeakerEmbedder
 import com.doyledit.sotto.voice.oww.OpenWakeWordEngine
 import com.doyledit.sotto.voice.oww.OwwDetector
 import com.doyledit.sotto.voice.oww.TfliteOwwRuntime
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * The process-scoped hotword graph (issue #288): one [WakeWordListener] over the microphone and
@@ -35,6 +38,23 @@ class WakeWord private constructor(context: Context) {
 
     /** The pending wake a composition acts on (see [WakeWordEvents]). */
     val events: WakeWordEvents = WakeWordEvents()
+
+    private val _overlayActive = MutableStateFlow(false)
+
+    /**
+     * Whether the assistant voice overlay (issue #388) currently holds the microphone. The
+     * overlay lives in a session window outside the activity, and it pauses this listener
+     * itself; this flag tells the in-app [com.doyledit.sotto.ui.conversation.WakeWordHandoff]
+     * to stand down too, so a foreground activity does not [WakeWordListener.resume] the loop
+     * back onto the mic the overlay is using. It matters only when the app is foreground while
+     * the overlay is up; in the usual background wake the activity is not composing at all.
+     */
+    val overlayActive: StateFlow<Boolean> = _overlayActive.asStateFlow()
+
+    /** The overlay reports here when it takes and releases the microphone. */
+    fun setOverlayActive(active: Boolean) {
+        _overlayActive.value = active
+    }
 
     /** The hotword loop. Run by the foreground service; paused by whoever takes the mic. */
     val listener: WakeWordListener =

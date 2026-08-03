@@ -14,6 +14,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import com.doyledit.sotto.assist.SottoVoiceInteractionService
 import com.doyledit.sotto.voice.WakeWord
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,8 +59,7 @@ class WakeWordService : Service() {
         val wakeWord = WakeWord.getInstance(this)
         scope.launch {
             wakeWord.listener.detections.collect {
-                wakeWord.events.signal()
-                openVoiceMode()
+                openVoiceMode(wakeWord)
             }
         }
         // run() returns only when the loop gives up (no model, or capture denied). Holding a
@@ -86,12 +86,24 @@ class WakeWordService : Service() {
     }
 
     /**
-     * Bring the conversation to the front so the pending wake becomes a voice turn. Since
-     * Android 10 a background activity start is silently refused (not thrown) unless the app is
-     * exempt, which the assistant role would make it; until then this lands only when the app
-     * is already visible, and the latched wake covers the rest.
+     * Turn a spotted wake into a voice turn. The primary path is the assistant session overlay
+     * ([SottoVoiceInteractionService.showSession]): as the bound assistant Sotto may draw that
+     * window over the current app from the background, which the background-activity-start rules
+     * exempt (issue #388), so a wake reaches a voice turn wherever the phone is.
+     *
+     * The fallback (Sotto is not the active assistant, so no session is bound) is the older path:
+     * latch the wake and try to bring the app forward. A bare background `startActivity` is
+     * silently refused on Android 10+, so that leg lands only when the app is already visible, and
+     * the latch lets the wake be honored the moment a screen next composes. On the overlay path the
+     * latch is deliberately not signalled, so the in-app [WakeWordHandoff] does not also open voice
+     * mode over the same phrase.
+     *
+     * Arguments:
+     *     wakeWord: The process hotword graph, whose latch backs the fallback path.
      */
-    private fun openVoiceMode() {
+    private fun openVoiceMode(wakeWord: WakeWord) {
+        if (SottoVoiceInteractionService.showSession()) return
+        wakeWord.events.signal()
         startActivity(voiceModeIntent(this))
     }
 
