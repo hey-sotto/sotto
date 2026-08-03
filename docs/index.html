@@ -514,6 +514,17 @@
       <span class="ct">Proven reference</span>
       A documented March 2026 build (whisper.cpp + Ollama + Kokoro on Apple Silicon) reports sub-3-second conversational turns fully offline. Sotto upgrades each stage and adds the encrypted phone link, so the latency budget is realistic rather than aspirational.
     </div>
+
+    <h3>Wake word · a phrase-trained model, tuned to you</h3>
+    <p>"Hey Sotto" is spotted on-device by a phrase-trained <a href="https://github.com/dscripka/openWakeWord" target="_blank" rel="noopener">openWakeWord</a> model on TFLite (an open-vocabulary keyword spotter under-triggered badly on this phrase). Its detection threshold is not a guess: across ~30 real utterances (normal, quiet, loud, far-field, high and low pitch) the model's confidence peaked between <b>0.13 and 0.76</b>, while every adversarial near-miss ("auto", "photo", "risotto", even "sotto voce") stayed at or below <b>0.11</b>. The shipped default sits at <b>0.30</b> &mdash; catching ~95% of real utterances with a 0.19 margin over the false-positive ceiling. Enrollment ("say Hey Sotto five times") then refines that threshold per person from their own voice, mic, and room, with a live oscilloscope of the score so you can watch it land.</p>
+
+    <h3>Voice match · text-dependent, and honest about it</h3>
+    <p>Enrollment optionally sets up an "only wake for my voice" gate. The first attempt used a general, <i>text-independent</i> speaker model, and measuring it on-device was a lesson: on a ~0.8-second, identical phrase a general speaker embedding is dominated by <i>what</i> was said, not <i>who</i> said it &mdash; about <b>17% equal-error-rate</b>, barely a filter. "Hey Siri" and "Hey Google" avoid this by using <i>text-dependent</i> speaker verification trained on the fixed wake phrase (<a href="https://machinelearning.apple.com/research/personalized-hey-siri" target="_blank" rel="noopener">Apple: 4.3% EER</a>; <a href="https://arxiv.org/abs/1710.10467" target="_blank" rel="noopener">Google GE2E: 2.4%</a>).</p>
+    <p>So Sotto trains its own: a small text-dependent GE2E d-vector on "Hey Sotto", on the <b>same mel front-end the wake detector already runs</b>, exported to a ~1.4&nbsp;MB TFLite model. On held-out speakers it reaches <b>~1.5% EER</b> (a synthetic figure; real rooms and real impostors run higher) &mdash; a 10&times; improvement, in the same league as the commercial assistants. Enrollment shows you a plain <b>Weak / Fair / Strong</b> readout of how distinct your voice is from a bank of reference voices, and sets your personal acceptance threshold in the gap between you and the nearest of them.</p>
+    <div class="callout coral">
+      <span class="ct">Personalization, not authentication</span>
+      Voice match is a convenience gate, never a lock. A ~0.7-second phrase is little audio to verify a speaker on, and any such check is defeatable by a good imitation or a recording &mdash; the assistants say the same of their own. It reduces the TV and other people waking Sotto; it does not secure anything. Every sensitive action still asks for explicit, per-use confirmation, and that consent layer is the real gate.
+    </div>
   </div>
 </section>
 
