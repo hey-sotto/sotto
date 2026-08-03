@@ -32,10 +32,12 @@ FIXED = 147  # frames ~= 1.5 s window the phone snapshots at a detection
 
 
 def cache_features(corpus: str, melspec: str, cache: str) -> None:
-    if os.path.isdir(cache) and glob.glob(cache + "/spk_*/*.npy"):
+    # Prefix-agnostic: the cache may be pre-filled by voicematch_augcache (augmented variants), in
+    # which case this is a no-op; otherwise it computes clean mel from the corpus.
+    if os.path.isdir(cache) and glob.glob(cache + "/*/*.npy"):
         return
     mf = MelFront(melspec)
-    for d in sorted(glob.glob(corpus + "/spk_*")):
+    for d in sorted(glob.glob(corpus + "/*")):
         out = os.path.join(cache, os.path.basename(d))
         os.makedirs(out, exist_ok=True)
         for w in sorted(glob.glob(d + "/*.wav")):
@@ -109,7 +111,9 @@ class GE2ELoss(nn.Module):
 
 def load(cache: str) -> dict[str, list[np.ndarray]]:
     feats = {}
-    for d in sorted(glob.glob(cache + "/spk_*")):
+    for d in sorted(glob.glob(cache + "/*")):
+        if not os.path.isdir(d):
+            continue
         mels = [np.load(p) for p in sorted(glob.glob(d + "/*.npy"))]
         if len(mels) >= 4:
             feats[os.path.basename(d)] = mels

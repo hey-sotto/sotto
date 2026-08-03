@@ -82,6 +82,21 @@ The literature is consistent that synthetic positives alone over-confidently clu
 speakers and set the final threshold on **real** held-out voices (the same discipline as the 0.30
 wake threshold, which was tuned on-device).
 
+### Real-world augmentation experiment (and why the shipped model has none)
+
+`voicematch_gen_corpus.py --prefix` (combining `en_US-libritts_r` + `en_GB-vctk` for accent
+diversity), `voicematch_augcache.py` (reverb via pyroomacoustics RIRs, ESC-50 + synthetic-babble
+noise, a device-sim band-limit/compress/quantize) and `voicematch_compare.py` (clean vs augmented,
+on the owner's real clips both clean and noise-augmented) were used to test whether real-world
+augmentation and more speakers improve the model. The finding, on the **one real voice** available:
+every retrained variant (more speakers, mild aug, heavy aug) scored better on *synthetic* held-out
+speakers but **worse on the real owner** &mdash; augmentation smooths away speaker detail, compressing
+the owner's genuine scores toward the impostor crowd and turning a positive worst-case margin into
+overlap. For a soft gate, rejecting the owner is the costly failure, so that is the wrong trade. The
+sharp clean-trained model is kept; the better robustness path is **enrollment-time** augmentation
+(keep the sharp model, make the owner's voiceprint and threshold robust to their own conditions),
+tracked separately. The tooling stays for when a corpus of real "Hey Sotto" speakers exists.
+
 ## Why these training choices
 
 - **Pronunciation.** espeak (Piper's G2P) renders "sotto" as /sˈɑːɾoʊ/ ("SAH-toh"), the wrong

@@ -211,7 +211,13 @@ the **phone edge** and in **packaging**:
   synthetic multi-speaker "Hey Sotto" (Piper), on the **device's own 32-bin melspectrogram
   front-end** (feature parity, and it reuses the mel stream the wake detector already runs),
   exported ONNX->onnx2tf->TFLite (`hey_sotto_speaker.tflite`, ~1.4 MB, replacing the 30 MB CAM++;
-  1.45% held-out-speaker EER synthetic, real-world higher). `SpeakerEmbedder` is now a
+  1.45% held-out-speaker EER synthetic, real-world higher). The model is deliberately trained on
+  clean synthetic audio: a real-world augmentation experiment (more speakers with accents, reverb,
+  noise, device sim; tooling in `scripts/wakeword/voicematch_{augcache,compare,gen_corpus}.py`) found
+  every augmented variant scored better on synthetic held-out speakers but **worse on a real owner**,
+  because augmentation smooths away the speaker detail that separates them, and rejecting the owner is
+  the costly failure for a soft gate. Robustness belongs at enrollment (augment the owner's own
+  utterances), not baked into the model. `SpeakerEmbedder` is now a
   `TfliteSpeakerEmbedder` (melspec -> fixed 147-frame window, phrase at the end -> d-vector), with
   no sherpa speaker dependency. Each captured utterance's trailing ~1.5 s is embedded, the
   embeddings are averaged into a voiceprint (`Voiceprint`, pure cosine math) sealed on-device with

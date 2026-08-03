@@ -28,6 +28,7 @@ def main() -> None:
     ap.add_argument("--speakers", type=int, default=350)
     ap.add_argument("--utts", type=int, default=8)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--prefix", default="spk", help="Speaker dir prefix, so several models can share one corpus")
     args = ap.parse_args()
 
     voice = PiperVoice.load(args.piper_model, args.piper_model + ".json")
@@ -40,7 +41,7 @@ def main() -> None:
     noises = [0.6, 0.8, 1.0, 0.7, 0.9, 0.85, 0.667, 0.75]
     print(f"speakers available={total}, rendering {len(ids)} x {args.utts} utts")
     for n, spk in enumerate(ids):
-        d = out / f"spk_{int(spk):04d}"
+        d = out / f"{args.prefix}_{int(spk):04d}"
         d.mkdir(parents=True, exist_ok=True)
         for u in range(args.utts):
             cfg = SynthesisConfig(
