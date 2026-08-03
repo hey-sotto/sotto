@@ -56,8 +56,15 @@ class OwwDetector(
     }
 
     companion object {
-        /** openWakeWord's library default is 0.5; the on-device ports use ~0.35. Tuned on device. */
-        const val DEFAULT_THRESHOLD: Float = 0.5f
+        /**
+         * Tuned on device against a real mic/room. Across ~30 utterances spanning normal, quiet,
+         * loud, far-field, high and low pitch, peaks ran 0.13-0.76; every adversarial near-miss
+         * (auto, photo, motto, risotto, even "sotto voce") stayed at or below 0.11. At 0.30, 20 of
+         * 21 registered utterances fire (95%), the lone miss being a breathy 0.13, while the
+         * near-miss ceiling stays 0.19 below. Per-user enrollment calibration (#390) refines this
+         * from the owner's own score distribution.
+         */
+        const val DEFAULT_THRESHOLD: Float = 0.3f
 
         /** Consecutive hot hops (each 80 ms) required, so a lone spike does not fire a wake. */
         const val DEFAULT_PATIENCE: Int = 2

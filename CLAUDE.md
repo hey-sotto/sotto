@@ -181,10 +181,15 @@ the **phone edge** and in **packaging**:
   (pronunciation-correct phrase spellings, adversarial near-word negatives, numerical
   ONNX<->TFLite parity check) lives in `scripts/wakeword`. Held-out eval: FPPH 0.0, recall 97.4%
   @ threshold 0.5. Models are gitignored (fetched/produced, like the sherpa models); the
-  `SherpaWakeWordEngine` class is retained for reference. Known gap: the on-device detection
-  threshold (`OwwDetector`, default 0.5) is tuned against a real mic/room on device
-  (`test:hardware`), not yet exercised. `SpeakerEmbeddingExtractor` in the shipped sherpa AAR
-  opens a follow-up voice-match gate so only the enrolled owner triggers it (#390). A
+  `SherpaWakeWordEngine` class is retained for reference. The detection threshold
+  (`OwwDetector.DEFAULT_THRESHOLD`) is now **device-tuned to 0.30**: across ~30 real utterances
+  (normal, quiet, loud, far-field, high/low pitch) peaks ran 0.13-0.76 while every adversarial
+  near-miss (including "sotto voce") stayed at or below 0.11, so 0.30 catches 95% of utterances
+  with a 0.19 margin over the false-positive ceiling. The far-field/very-quiet attempts that fall
+  below the floor are the residual hard case (mic + AEC), which the per-user enrollment
+  calibration is meant to help; that calibration (and the `SpeakerEmbeddingExtractor` voice-match
+  gate so only the enrolled owner triggers it) is the follow-up in #390, and reads the per-hop
+  scores through `OpenWakeWordEngine`'s `onScore` seam. A
   `WakeWordReArmReceiver` re-arms the loop on `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED`, because
   the `START_NOT_STICKY` service does not survive a reboot or an app update and would otherwise
   stay dead until the next foreground launch; the re-arm is best-effort, since starting a

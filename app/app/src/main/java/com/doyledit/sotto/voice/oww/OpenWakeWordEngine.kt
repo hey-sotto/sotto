@@ -28,11 +28,14 @@ import com.doyledit.sotto.voice.WakeWordEngine
  *     runtime: The three front-end tensor calls (TFLite on device, a fake in tests).
  *     detector: Turns the per-hop probability into a single detection. Defaults to standard tuning.
  *     phrase: The label returned on a detection (the [WakeWordEngine] contract's "spotted phrase").
+ *     onScore: Observes every per-hop probability, for on-device threshold calibration from a
+ *         user's enrolled utterances and for diagnostics. Defaults to a no-op.
  */
 class OpenWakeWordEngine(
     private val runtime: OwwTensorRuntime,
     private val detector: OwwDetector = OwwDetector(),
     private val phrase: String = DEFAULT_PHRASE,
+    private val onScore: (Float) -> Unit = {},
 ) : WakeWordEngine {
     /** Samples not yet consumed into a whole 1280-sample hop (always fewer than [HOP]). */
     private var remainder = FloatArray(0)
@@ -83,6 +86,7 @@ class OpenWakeWordEngine(
 
         if (featureBuffer.size < CLASSIFIER_WINDOW) return false
         val score = runtime.classify(featureBuffer.toTypedArray())
+        onScore(score)
         return detector.onScore(score)
     }
 
