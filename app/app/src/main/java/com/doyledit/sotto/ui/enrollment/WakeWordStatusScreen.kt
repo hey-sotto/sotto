@@ -5,20 +5,22 @@ package com.doyledit.sotto.ui.enrollment
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -94,23 +96,39 @@ fun WakeWordStatusScreen(
                     .padding(innerPadding)
                     .verticalScroll(rememberScrollState())
                     .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            ToggleRow(
-                title = "Listen for \"Hey Sotto\"",
-                subtitle = "Fires at ${percentOf(state.wakeThreshold)} confidence, tuned to your voice.",
-                checked = state.wakeWordOn,
-                onCheckedChange = viewModel::onToggleWakeWord,
-                enabled = true,
-            )
+            StatusCard {
+                ToggleRow(
+                    title = "Listen for \"Hey Sotto\"",
+                    subtitle = "Fires at ${percentOf(state.wakeThreshold)} confidence, tuned to your voice.",
+                    checked = state.wakeWordOn,
+                    onCheckedChange = viewModel::onToggleWakeWord,
+                    enabled = true,
+                )
+            }
             if (state.voiceMatchAvailable) {
-                HorizontalDivider()
-                VoiceMatchSection(state, viewModel)
+                StatusCard { VoiceMatchSection(state, viewModel) }
             }
             Button(onClick = onRecalibrate, modifier = Modifier.fillMaxWidth()) {
                 Text(if (state.enrolled) "Recalibrate" else "Set up the wake word")
             }
         }
+    }
+}
+
+@Composable
+private fun StatusCard(content: @Composable ColumnScope.() -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            content = content,
+        )
     }
 }
 
