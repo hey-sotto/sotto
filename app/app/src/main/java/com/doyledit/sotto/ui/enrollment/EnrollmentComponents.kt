@@ -118,7 +118,12 @@ internal fun GraphCard(state: EnrollmentUiState) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(12.dp)) {
-            OscilloscopeGraph(trace = state.trace, threshold = state.activeThreshold, flashAt = state.flashAt)
+            OscilloscopeGraph(
+                trace = state.trace,
+                threshold = state.activeThreshold,
+                liveScore = state.liveScore,
+                flashAt = state.flashAt,
+            )
         }
     }
 }

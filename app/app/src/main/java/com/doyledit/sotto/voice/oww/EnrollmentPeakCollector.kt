@@ -77,8 +77,9 @@ class EnrollmentPeakCollector {
         /** Above this, a hop is part of an utterance (matches the diagnostic log floor). */
         const val FLOOR: Float = 0.05f
 
-        /** Quiet hops (each 80 ms) that close an utterance: ~0.4 s of silence. */
-        const val GAP_HOPS: Int = 5
+        /** Quiet hops (each ~100 ms) that close an utterance: ~0.3 s, so the capture feels prompt
+         * after the word without a single quiet blip mid-phrase closing it early. */
+        const val GAP_HOPS: Int = 3
 
         /** An utterance's peak must clear this to count, so noise and mumbles are ignored. */
         const val CAPTURE_MIN: Float = 0.2f
