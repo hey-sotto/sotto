@@ -5,7 +5,6 @@ package com.doyledit.sotto.ui.enrollment
 
 import android.provider.Settings
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,9 +12,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -39,9 +38,11 @@ import com.doyledit.sotto.ui.theme.Teal
  * slider-chosen line sits against their voice.
  *
  * The microphone delivers a score about every 100 ms, so drawing only when one arrives would step
- * the scroll ~10 times a second. Instead the trace slides on Compose's animation clock ([Animatable]
- * over a [tween]) between arrivals, redrawing every display frame, and a new point enters seamlessly
- * at the right edge. Honors the system "remove animations" setting: with it on, nothing slides.
+ * the scroll ~10 times a second. Instead one continuous frame clock ([withFrameNanos]) advances the
+ * trace every display frame by elapsed-time-since-the-last-score, so it slides smoothly between the
+ * ~10 Hz scores and a new point enters at the right edge. The clock is read inside the draw, so the
+ * trace redraws each frame, not only when a score lands. Honors the system "remove animations"
+ * setting: with it on, nothing slides.
  *
  * Arguments:
  *     trace: The recent per-hop scores, oldest first (each in [0, 1]).
@@ -66,28 +67,28 @@ fun OscilloscopeGraph(
         if (!reduceMotion) flash.animateTo(0f, tween(durationMillis = FLASH_MILLIS))
     }
 
-    // Horizontal scroll on Compose's animation clock: each new score snaps the phase to 0 and
-    // animates it to 1 over the measured inter-score interval, sliding the trace one sample-width.
-    // Driving it with an Animatable (rather than a hand-rolled frame loop writing a state each
-    // frame) is what guarantees a real per-frame redraw, so the line moves at the display refresh
-    // rate between the ~10 Hz score updates instead of stepping once per update.
-    val scroll = remember { Animatable(0f) }
-    val lastArrivalNanos = remember { mutableLongStateOf(0L) }
-    val intervalMs = remember { mutableIntStateOf(DEFAULT_INTERVAL_MS) }
+    // One always-running frame clock (never reset on data) plus the arrival time and measured
+    // period of the scores. The scroll phase is derived from these inside the draw, so it advances
+    // every frame. Tying the phase to a per-score animation (the earlier approach) let it finish
+    // early and freeze whenever the animation duration and the real ~100 ms cadence disagreed,
+    // which read as stepping even in silence; a continuous clock cannot do that.
+    val frameNanos = remember { mutableLongStateOf(0L) }
+    val arrivalNanos = remember { mutableLongStateOf(0L) }
+    val periodNanos = remember { mutableLongStateOf(DEFAULT_PERIOD_NANOS) }
+    LaunchedEffect(reduceMotion) {
+        if (reduceMotion) return@LaunchedEffect
+        while (true) frameNanos.longValue = withFrameNanos { it }
+    }
     LaunchedEffect(trace) {
-        val now = System.nanoTime()
-        val prev = lastArrivalNanos.longValue
+        val now = withFrameNanos { it }
+        val prev = arrivalNanos.longValue
         if (prev != 0L) {
-            val deltaMs = ((now - prev) / NANOS_PER_MS).toInt()
-            if (deltaMs in MIN_INTERVAL_MS..MAX_INTERVAL_MS) {
-                intervalMs.intValue = (intervalMs.intValue + deltaMs) / 2
+            val delta = now - prev
+            if (delta in MIN_PERIOD_NANOS..MAX_PERIOD_NANOS) {
+                periodNanos.longValue = (periodNanos.longValue + delta) / 2
             }
         }
-        lastArrivalNanos.longValue = now
-        scroll.snapTo(0f)
-        if (!reduceMotion) {
-            scroll.animateTo(1f, tween(durationMillis = intervalMs.intValue, easing = LinearEasing))
-        }
+        arrivalNanos.longValue = now
     }
 
     Canvas(
@@ -95,7 +96,17 @@ fun OscilloscopeGraph(
             .fillMaxWidth()
             .height(GRAPH_HEIGHT.dp),
     ) {
-        drawGraph(trace, threshold, liveScore, flash.value, scroll.value)
+        // Read the frame clock here (inside the draw) so the trace redraws every frame, not only
+        // when a score lands. The small stretch keeps the phase from saturating and freezing at 1
+        // in steady capture; a genuinely late score just rests the line at the shifted position.
+        val subStep =
+            if (reduceMotion || arrivalNanos.longValue == 0L) {
+                0f
+            } else {
+                val elapsed = (frameNanos.longValue - arrivalNanos.longValue).toFloat()
+                (elapsed / (periodNanos.longValue * SCROLL_STRETCH)).coerceIn(0f, 1f)
+            }
+        drawGraph(trace, threshold, liveScore, flash.value, subStep)
     }
 }
 
@@ -171,9 +182,12 @@ private const val GRAPH_HEIGHT = 140
 private const val FLASH_MILLIS = 600
 private const val FLASH_MAX_ALPHA = 0.35f
 private const val LEADING_DOT_RADIUS = 5f
-private const val NANOS_PER_MS = 1_000_000L
 
-/** Seed and bounds for the measured inter-score interval (~100 ms frames), pacing the scroll. */
-private const val DEFAULT_INTERVAL_MS = 100
-private const val MIN_INTERVAL_MS = 60
-private const val MAX_INTERVAL_MS = 180
+/** Seed and bounds for the measured inter-score interval in nanoseconds (~100 ms frames). */
+private const val DEFAULT_PERIOD_NANOS = 100_000_000L
+private const val MIN_PERIOD_NANOS = 60_000_000L
+private const val MAX_PERIOD_NANOS = 180_000_000L
+
+/** Stretch the scroll pace slightly past the measured period so it never saturates and freezes at
+ * the shifted position between steady scores; the resulting sub-pixel lag is imperceptible. */
+private const val SCROLL_STRETCH = 1.08f
