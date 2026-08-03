@@ -188,8 +188,13 @@ the **phone edge** and in **packaging**:
   with a 0.19 margin over the false-positive ceiling. The far-field/very-quiet attempts that fall
   below the floor are the residual hard case (mic + AEC), which the per-user enrollment
   calibration is meant to help. That calibration and the optional voice-match gate have now landed
-  (#390). A `WakeWordEnrollmentScreen` (MVI `WakeWordEnrollmentViewModel`, reached from a new
-  optional onboarding step and from Settings -> Voice defaults) runs its own capture over a fresh
+  (#390). Settings -> Voice defaults -> "Wake word & voice match" opens a persistent
+  `WakeWordStatusScreen` (`WakeWordStatusViewModel`): it shows the current calibration (the same
+  distinctiveness chart, redrawn from the stored voiceprint via `VoiceDistinctivenessAssessor.describe`
+  plus a persisted `voiceMatchSelfConsistency`, no re-recording), toggles the wake word and "only
+  wake for my voice" without a new capture (re-arming the service), and its Recalibrate button opens
+  the capture flow. A `WakeWordEnrollmentScreen` (MVI `WakeWordEnrollmentViewModel`, reached from a
+  new optional onboarding step and from the status screen) runs its own capture over a fresh
   `OpenWakeWordEngine`+`MicrophoneFrameSource` (pausing the always-on loop via the same
   `pauseAndAwait` handoff, since the mic is exclusive), reads the per-hop scores through the
   `onScore` seam, and drives a live Canvas "oscilloscope" graph (`OscilloscopeGraph`, honoring the

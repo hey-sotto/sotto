@@ -160,6 +160,9 @@ class WakeWordEnrollmentViewModel(
                     wakeThreshold = current.activeThreshold,
                     voiceMatchEnabled = voiceMatchSaved,
                     speakerThreshold = speakerThreshold,
+                    voiceMatchSelfConsistency =
+                        current.distinctiveness?.selfConsistency?.takeIf { voiceMatchSaved }
+                            ?: preferences.state.value.voiceMatchSelfConsistency,
                 ),
             )
             stopCapture()

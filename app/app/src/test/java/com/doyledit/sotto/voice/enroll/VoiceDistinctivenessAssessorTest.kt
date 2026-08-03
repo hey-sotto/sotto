@@ -63,6 +63,21 @@ class VoiceDistinctivenessAssessorTest {
     }
 
     @Test
+    fun describeRebuildsFromAStoredVoiceprintAndTheGivenThreshold() {
+        // The status screen path: no enrollment embeddings, just the stored voiceprint, the saved
+        // self-consistency, and the current threshold (which becomes the cutoff line).
+        val vp = unit(1f, 0f, 0f)
+        val refs = arrayOf(unit(0f, 1f, 0f), unit(0f, 0f, 1f))
+
+        val d = VoiceDistinctivenessAssessor.describe(vp, refs, selfConsistency = 0.9f, threshold = 0.6f)!!
+
+        assertEquals(0.6f, d.recommendedThreshold, 0f)
+        assertEquals(0.9f, d.selfConsistency, 0f)
+        assertEquals(VoiceMatchStrength.STRONG, d.strength)
+        assertEquals(2, d.referenceScores.size)
+    }
+
+    @Test
     fun nothingToCompareAgainstIsNull() {
         val vp = unit(1f, 0f)
         assertNull(VoiceDistinctivenessAssessor.assess(vp, listOf(vp), emptyArray()))

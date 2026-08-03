@@ -84,20 +84,51 @@ object VoiceDistinctivenessAssessor {
                 .ifEmpty { listOf(1f) }
                 .average()
                 .toFloat()
-        val separation = selfConsistency - nearestOther
 
         // Sit the threshold in the gap between the owner and the nearest other voice, but never
         // above the owner's own consistency (minus slack), so a real utterance still passes.
         val midpoint = (nearestOther + selfConsistency) / 2f
         val threshold = minOf(midpoint, selfConsistency - OWNER_SLACK).coerceIn(MIN_THRESHOLD, MAX_THRESHOLD)
-        val rejected = referenceScores.count { it < threshold }.toFloat() / referenceScores.size
+        return build(referenceScores, selfConsistency, threshold)
+    }
 
+    /**
+     * Rebuild the distinctiveness for the wake-word status screen from a stored voiceprint and the
+     * values enrollment already saved, so the chart can be shown again without re-recording.
+     *
+     * Arguments:
+     *     voiceprint: The enrolled, L2-normalized voiceprint (from the vault).
+     *     references: The bundled reference voices.
+     *     selfConsistency: The consistency enrollment measured and persisted.
+     *     threshold: The owner's current acceptance threshold (the cutoff line to draw).
+     *
+     * Returns: the distinctiveness, or null when there is nothing to compare against.
+     */
+    fun describe(
+        voiceprint: FloatArray,
+        references: Array<FloatArray>,
+        selfConsistency: Float,
+        threshold: Float,
+    ): VoiceDistinctiveness? {
+        val sized = references.filter { it.size == voiceprint.size }
+        if (voiceprint.isEmpty() || sized.isEmpty()) return null
+        val referenceScores = FloatArray(sized.size) { cosine(voiceprint, sized[it]) }
+        return build(referenceScores, selfConsistency, threshold)
+    }
+
+    private fun build(
+        referenceScores: FloatArray,
+        selfConsistency: Float,
+        threshold: Float,
+    ): VoiceDistinctiveness {
+        val nearestOther = referenceScores.max()
+        val rejected = referenceScores.count { it < threshold }.toFloat() / referenceScores.size
         return VoiceDistinctiveness(
             nearestOther = nearestOther,
             selfConsistency = selfConsistency,
-            separation = separation,
+            separation = selfConsistency - nearestOther,
             rejectedFraction = rejected,
-            strength = band(separation),
+            strength = band(selfConsistency - nearestOther),
             recommendedThreshold = threshold,
             referenceScores = referenceScores,
         )

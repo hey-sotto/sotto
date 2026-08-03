@@ -107,10 +107,10 @@ fun SettingsScreen(
             AppearanceSection(state, viewModel::setTheme, viewModel::setTextSize)
             SectionCard("Voice defaults") {
                 VoicePreferencesForm(preferences = state.voice, onChange = viewModel::setVoice)
-                // Wake-word enrollment: calibrate "Hey Sotto" to this voice and set up voice
-                // match. Its own screen, since it captures audio and re-arms the service (#390).
+                // The wake-word status screen: view the calibration, flip voice match, recalibrate
+                // (#390). Its own screen since it captures audio and re-arms the service.
                 Button(onClick = onOpenWakeWord, modifier = Modifier.fillMaxWidth()) {
-                    Text("Calibrate the wake word")
+                    Text("Wake word & voice match")
                 }
             }
             AssistantRoleCard(modifier = Modifier.fillMaxWidth())

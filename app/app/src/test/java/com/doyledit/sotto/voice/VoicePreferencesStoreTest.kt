@@ -35,6 +35,7 @@ class VoicePreferencesStoreTest {
                 wakeThreshold = 0.22f,
                 voiceMatchEnabled = true,
                 speakerThreshold = 0.6f,
+                voiceMatchSelfConsistency = 0.88f,
             )
 
         VoicePreferencesStore(backend).update(chosen)

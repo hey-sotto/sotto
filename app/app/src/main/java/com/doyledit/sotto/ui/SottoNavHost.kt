@@ -13,12 +13,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.doyledit.sotto.assist.AssistInvocations
 import com.doyledit.sotto.ui.conversation.ConversationScreen
 import com.doyledit.sotto.ui.enrollment.WakeWordEnrollmentScreen
+import com.doyledit.sotto.ui.enrollment.WakeWordStatusScreen
 import com.doyledit.sotto.ui.onboarding.OnboardingCompletionStore
 import com.doyledit.sotto.ui.onboarding.OnboardingScreen
 import com.doyledit.sotto.ui.pairing.PairingScreen
@@ -80,7 +82,7 @@ fun SottoNavHost(
             SettingsScreen(
                 onBack = { navController.popBackStack() },
                 onPair = { navController.navigate(Route.Pairing.path) },
-                onOpenWakeWord = { navController.navigate(Route.Enrollment.path) },
+                onOpenWakeWord = { navController.navigate(Route.WakeWord.path) },
                 // An erase returns the app to a fresh install, including the onboarding flag, so
                 // the user lands back on the welcome with nothing behind it on the back stack.
                 onErased = {
@@ -104,11 +106,26 @@ fun SottoNavHost(
                 },
             )
         }
-        composable(Route.Enrollment.path) {
-            // Reached from settings and from the onboarding wake-word step; both just pop back,
-            // and onboarding re-probes the now-enabled wake word on resume to carry forward.
-            WakeWordEnrollmentScreen(onBack = { navController.popBackStack() })
-        }
+        wakeWordDestinations(navController)
+    }
+}
+
+/**
+ * The wake-word status screen and the enrollment capture it opens (issue #390). Pulled into a
+ * [NavGraphBuilder] extension so the host's graph reads as a list of destinations.
+ */
+private fun NavGraphBuilder.wakeWordDestinations(navController: NavController) {
+    composable(Route.WakeWord.path) {
+        // The persistent wake-word screen: view the calibration, flip voice match, recalibrate.
+        WakeWordStatusScreen(
+            onBack = { navController.popBackStack() },
+            onRecalibrate = { navController.navigate(Route.Enrollment.path) },
+        )
+    }
+    composable(Route.Enrollment.path) {
+        // The capture flow, reached from the status screen (Recalibrate) and from the onboarding
+        // wake-word step; both just pop back, and each re-reads the new calibration on resume.
+        WakeWordEnrollmentScreen(onBack = { navController.popBackStack() })
     }
 }
 

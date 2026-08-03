@@ -63,6 +63,9 @@ data class VoicePreferences(
     /** The minimum cosine similarity a detection's voice must reach to pass the voice-match
      * gate. The default is deliberately lenient (recall over precision), tunable on device. */
     val speakerThreshold: Float = DEFAULT_SPEAKER_THRESHOLD,
+    /** How consistent the enrollment utterances were (mean cosine to the voiceprint), kept so the
+     * wake-word status screen can redraw the distinctiveness chart without re-recording (#390). */
+    val voiceMatchSelfConsistency: Float = 0f,
 )
 
 /**
@@ -99,6 +102,7 @@ class VoicePreferencesStore(
         prefs.putFloat(KEY_WAKE_THRESHOLD, preferences.wakeThreshold)
         prefs.putBoolean(KEY_VOICE_MATCH, preferences.voiceMatchEnabled)
         prefs.putFloat(KEY_SPEAKER_THRESHOLD, preferences.speakerThreshold)
+        prefs.putFloat(KEY_SELF_CONSISTENCY, preferences.voiceMatchSelfConsistency)
     }
 
     /** Re-read the backing file, after the settings data reset cleared it underneath. */
@@ -117,6 +121,7 @@ class VoicePreferencesStore(
             wakeThreshold = prefs.float(KEY_WAKE_THRESHOLD, default.wakeThreshold),
             voiceMatchEnabled = prefs.boolean(KEY_VOICE_MATCH, default.voiceMatchEnabled),
             speakerThreshold = prefs.float(KEY_SPEAKER_THRESHOLD, default.speakerThreshold),
+            voiceMatchSelfConsistency = prefs.float(KEY_SELF_CONSISTENCY, default.voiceMatchSelfConsistency),
         )
     }
 
@@ -131,6 +136,7 @@ class VoicePreferencesStore(
         private const val KEY_WAKE_THRESHOLD = "wake_threshold"
         private const val KEY_VOICE_MATCH = "voice_match"
         private const val KEY_SPEAKER_THRESHOLD = "speaker_threshold"
+        private const val KEY_SELF_CONSISTENCY = "voice_match_self_consistency"
 
         /** The store over this app's real voice preference file. */
         fun forContext(context: Context): VoicePreferencesStore {
