@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -95,11 +96,13 @@ private data class StepCopy(
  * Arguments:
  *     onFinished: Leave onboarding for the conversation.
  *     onPair: Open the pairing screen (the QR + SAS ceremony).
+ *     onEnroll: Open wake-word enrollment for the optional "Hey Sotto" step.
  */
 @Composable
 fun OnboardingScreen(
     onFinished: () -> Unit,
     onPair: () -> Unit,
+    onEnroll: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: OnboardingViewModel = viewModel(factory = OnboardingViewModel.factory(LocalContext.current)),
 ) {
@@ -135,6 +138,7 @@ fun OnboardingScreen(
                         context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                     }.onFailure { viewModel.refresh() }
                 OnboardingEffect.OpenPairing -> onPair()
+                OnboardingEffect.OpenEnrollment -> onEnroll()
                 OnboardingEffect.Finished -> onFinished()
             }
         }
@@ -317,6 +321,18 @@ private val STEP_COPY: Map<OnboardingStep, StepCopy> =
                 primary = "Allow the microphone",
                 secondary = "Not now",
                 declined = "Not granted. Voice mode will ask again the first time you use it.",
+            ),
+        OnboardingStep.WakeWord to
+            StepCopy(
+                icon = Icons.Filled.RecordVoiceOver,
+                title = "\"Hey Sotto\"",
+                body =
+                    "Optional. Say \"Hey Sotto\" a few times so Sotto can tune the wake word to " +
+                        "your voice and this room, and (if you like) only wake for you. You can " +
+                        "always set this up later from Settings.",
+                primary = "Set up the wake word",
+                secondary = "Skip",
+                declined = "Not set up. The wake word stays off; turn it on from Settings anytime.",
             ),
         OnboardingStep.Notifications to
             StepCopy(

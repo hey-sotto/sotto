@@ -43,6 +43,7 @@ class OnboardingStateTest {
         val cases =
             mapOf(
                 OnboardingStep.Microphone to OnboardingGrants(microphone = true),
+                OnboardingStep.WakeWord to OnboardingGrants(wakeWordEnabled = true),
                 OnboardingStep.Notifications to OnboardingGrants(notifications = true),
                 OnboardingStep.NotificationListener to OnboardingGrants(notificationListener = true),
                 OnboardingStep.Shizuku to OnboardingGrants(shizuku = ShizukuGrantState.Granted),

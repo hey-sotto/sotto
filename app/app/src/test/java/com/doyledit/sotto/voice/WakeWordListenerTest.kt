@@ -233,19 +233,24 @@ class WakeWordListenerTest {
         }
 
     @Test
-    fun `a second run while one is live is refused rather than opening a second microphone`() =
+    fun `a second run waits for the live one to release rather than opening a second microphone`() =
         runTest(UnconfinedTestDispatcher()) {
             val fixture = Fixture()
             val listener = fixture.listener()
-            val run = launch { listener.run() }
+            val run1 = launch { listener.run() }
             assertEquals(1, fixture.microphone.opens)
 
-            listener.run()
-
+            // A second start while the first is live does not open a second microphone; it waits
+            // on the run lock (the old behavior refused it outright and left a re-arm dead).
+            val run2 = launch { listener.run() }
             assertEquals(1, fixture.microphone.opens)
-            assertTrue(listener.state.value.listening)
             assertFalse(fixture.spotter.closed)
-            run.cancelAndJoin()
+
+            // Once the first releases, the waiter arms with a fresh microphone (a real re-arm).
+            run1.cancelAndJoin()
+            assertEquals(2, fixture.microphone.opens)
+
+            run2.cancelAndJoin()
         }
 
     @Test
@@ -297,6 +302,58 @@ class WakeWordListenerTest {
             assertTrue(fixture.spotter.closed)
             assertEquals(1, fixture.microphone.closes)
             assertFalse(listener.state.value.listening)
+        }
+
+    @Test
+    fun `a detection the gate rejects is suppressed`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val fixture = Fixture()
+            val listener =
+                WakeWordListener(
+                    source = fixture.microphone,
+                    engineFactory = { fixture.spotter },
+                    gateFactory = { WakeGate { false } },
+                    refractoryMillis = REFRACTORY_MILLIS,
+                    clock = { fixture.now },
+                )
+            val collector = launch { listener.detections.toList(fixture.detections) }
+            val run = launch { listener.run() }
+
+            fixture.now = 1_000
+            fixture.microphone.capture(wake)
+
+            assertTrue(fixture.detections.isEmpty())
+            // The spotter is still reset, so a rejected phrase does not re-report frame after frame.
+            assertEquals(1, fixture.spotter.resets)
+            run.cancelAndJoin()
+            collector.cancelAndJoin()
+        }
+
+    @Test
+    fun `a gate rejection does not consume the refractory window`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val fixture = Fixture()
+            var admit = false
+            val listener =
+                WakeWordListener(
+                    source = fixture.microphone,
+                    engineFactory = { fixture.spotter },
+                    gateFactory = { WakeGate { admit } },
+                    refractoryMillis = REFRACTORY_MILLIS,
+                    clock = { fixture.now },
+                )
+            val collector = launch { listener.detections.toList(fixture.detections) }
+            val run = launch { listener.run() }
+
+            fixture.now = 1_000
+            fixture.microphone.capture(wake) // rejected: the refractory window never starts
+            admit = true
+            fixture.now = 1_001
+            fixture.microphone.capture(wake) // admitted, though it is well inside the window
+
+            assertEquals(listOf(1_001L), fixture.detections.map { it.atMillis })
+            run.cancelAndJoin()
+            collector.cancelAndJoin()
         }
 
     private companion object {

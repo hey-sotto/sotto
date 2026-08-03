@@ -6,7 +6,10 @@ package com.doyledit.sotto.voice
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import com.doyledit.sotto.voice.enroll.AndroidVoiceprintVault
+import com.doyledit.sotto.voice.enroll.SpeakerEmbedder
 import com.doyledit.sotto.voice.oww.OpenWakeWordEngine
+import com.doyledit.sotto.voice.oww.OwwDetector
 import com.doyledit.sotto.voice.oww.TfliteOwwRuntime
 
 /**
@@ -25,6 +28,11 @@ import com.doyledit.sotto.voice.oww.TfliteOwwRuntime
 class WakeWord private constructor(context: Context) {
     private val appContext = context.applicationContext
 
+    /** The current per-user detection threshold, read fresh so a service re-arm after the user
+     * calibrates or moves the slider builds the engine with the new value. */
+    private val wakeThreshold: Float
+        get() = VoicePreferencesStore.forContext(appContext).state.value.wakeThreshold
+
     /** The pending wake a composition acts on (see [WakeWordEvents]). */
     val events: WakeWordEvents = WakeWordEvents()
 
@@ -35,8 +43,32 @@ class WakeWord private constructor(context: Context) {
             // The phrase-trained openWakeWord model replaces sherpa's open-vocabulary spotter,
             // which under-triggered on "Hey Sotto" (issue #288). Its front-end and classifier
             // run on TFLite (see TfliteOwwRuntime); SherpaWakeWordEngine is retained for reference.
-            engineFactory = { OpenWakeWordEngine(TfliteOwwRuntime.fromAssets(appContext.assets)) },
+            // The detection threshold is the per-user value (enrollment calibration or the manual
+            // slider), read at build time; a change re-arms the service to pick it up (#390).
+            engineFactory = {
+                OpenWakeWordEngine(
+                    runtime = TfliteOwwRuntime.fromAssets(appContext.assets),
+                    detector = OwwDetector(threshold = wakeThreshold),
+                )
+            },
+            // The optional voice-match gate, built fresh per run so a re-arm after the user
+            // enrolls (or changes the setting) picks it up. Falls open unless voice match is on
+            // and a voiceprint is enrolled (#390).
+            gateFactory = { buildGate() },
         )
+
+    private fun buildGate(): WakeGate {
+        val prefs = VoicePreferencesStore.forContext(appContext).state.value
+        if (!prefs.voiceMatchEnabled) return WakeGate.ALLOW_ALL
+        val voiceprints = AndroidVoiceprintVault.forContext(appContext).load()
+        return voiceprints?.let {
+            SpeakerVerifyingGate(
+                voiceprints = it,
+                threshold = prefs.speakerThreshold,
+                embedderFactory = { SpeakerEmbedder.fromAssetsOrNull(appContext.assets) },
+            )
+        } ?: WakeGate.ALLOW_ALL
+    }
 
     companion object {
         @Volatile

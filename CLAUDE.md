@@ -187,9 +187,81 @@ the **phone edge** and in **packaging**:
   near-miss (including "sotto voce") stayed at or below 0.11, so 0.30 catches 95% of utterances
   with a 0.19 margin over the false-positive ceiling. The far-field/very-quiet attempts that fall
   below the floor are the residual hard case (mic + AEC), which the per-user enrollment
-  calibration is meant to help; that calibration (and the `SpeakerEmbeddingExtractor` voice-match
-  gate so only the enrolled owner triggers it) is the follow-up in #390, and reads the per-hop
-  scores through `OpenWakeWordEngine`'s `onScore` seam. A
+  calibration is meant to help. That calibration and the optional voice-match gate have now landed
+  (#390). Settings -> Voice defaults -> "Wake word & voice match" opens a persistent
+  `WakeWordStatusScreen` (`WakeWordStatusViewModel`): it shows the current calibration (the same
+  distinctiveness chart, redrawn from the stored voiceprint via `VoiceDistinctivenessAssessor.describe`
+  plus a persisted `voiceMatchSelfConsistency`, no re-recording), toggles the wake word and "only
+  wake for my voice" without a new capture (re-arming the service), and its Recalibrate button opens
+  the capture flow. A `WakeWordEnrollmentScreen` (MVI `WakeWordEnrollmentViewModel`, reached from a
+  new optional onboarding step and from the status screen) runs its own capture over a fresh
+  `OpenWakeWordEngine`+`MicrophoneFrameSource` (pausing the always-on loop via the same
+  `pauseAndAwait` handoff, since the mic is exclusive), reads the per-hop scores through the
+  `onScore` seam, and drives a live Canvas "oscilloscope" graph (`OscilloscopeGraph`, honoring the
+  system remove-animations setting). Rendering gotchas learned the hard way on device (a 120 Hz
+  Pixel), because a scrolling animation that reads as "choppy" has three unrelated causes and only
+  the last one mattered here: (1) the graph scrolls on a single continuous `withFrameNanos` clock
+  read inside the draw, not a per-score animation, which froze between the ~10 Hz scores; (2) the
+  fast graph data (trace, live score) rides its own `StateFlow<GraphFrame>` read in the **draw
+  phase**, never the screen's `UiState`, so a score redraws only the Canvas instead of recomposing
+  the tree ten times a second (which dropped a frame per cycle); (3) the real fix was
+  `Modifier.preferredFrameRate(120f)` on the Canvas: an LTPO variable-refresh display **caps a small
+  animation at 60 Hz**, and a 60 fps slow scroll on a 120 Hz panel looks choppy even at 0% jank.
+  Also the speaker embedding (three TFLite runs per utterance) runs off the capture loop on its own
+  coroutine, so frame collection and the scrolling line never stall waiting on it. The capture flash therefore fires the instant an
+  utterance closes (`EnrollmentSignal.Captured`), with the voiceprint following in a separate
+  `EnrollmentSignal.Embedded`; capture completes on the last `Embedded` so distinctiveness sees the
+  whole set. The intro screen also spells the wake phrase's pronunciation ("SOH-toe"). "Say Hey
+  Sotto 5 times" feeds `EnrollmentPeakCollector` ->
+  `WakeWordCalibration.recommend` -> a per-user `wakeThreshold`; on accept it persists the
+  threshold, turns the wake word on, and re-arms the service (a stop-then-start rebuilds the engine
+  with the new value). An advanced checkbox swaps the guided capture for a manual threshold slider
+  (0.15-0.5) with the same graph as feedback. Voice match (Part B) rides the **same** enrollment
+  pass. The first cut used a **text-independent** speaker model (sherpa CAM++), but on-device it was
+  a weak gate: on a ~0.8 s identical phrase a general speaker embedding is dominated by phonetics,
+  not voice, measuring ~17% EER (data-driven study in `scripts/wakeword/voicematch_*.py`). "Hey
+  Siri"/"Hey Google" avoid this with **text-dependent** speaker verification trained on the wake
+  phrase (Apple 4.3% EER, Google GE2E 2.4%), so Sotto trains its own: a small GE2E d-vector on
+  synthetic multi-speaker "Hey Sotto" (Piper), on the **device's own 32-bin melspectrogram
+  front-end** (feature parity, and it reuses the mel stream the wake detector already runs),
+  exported ONNX->onnx2tf->TFLite (`hey_sotto_speaker.tflite`, ~1.4 MB, replacing the 30 MB CAM++;
+  1.45% held-out-speaker EER synthetic, real-world higher). The model is deliberately trained on
+  clean synthetic audio: a real-world augmentation experiment (more speakers with accents, reverb,
+  noise, device sim; tooling in `scripts/wakeword/voicematch_{augcache,compare,gen_corpus}.py`) found
+  every augmented variant scored better on synthetic held-out speakers but **worse on a real owner**,
+  because augmentation smooths away the speaker detail that separates them, and rejecting the owner is
+  the costly failure for a soft gate. Robustness belongs at enrollment (augment the owner's own
+  utterances), not baked into the model. `SpeakerEmbedder` is now a
+  `TfliteSpeakerEmbedder` (melspec -> fixed 147-frame window, phrase at the end -> d-vector), with
+  no sherpa speaker dependency. Voice match uses **set scoring**, not one averaged voiceprint (the
+  approach validated on real clips and used by "Hey Siri": averaging noisy copies into one centroid
+  drags it off the owner and rejects them in a quiet room; RedDots arXiv:2007.08004). Each captured
+  utterance is embedded clean **plus two cheap augmented variants** (`EnrollmentAugmenter`: a
+  synthetic decaying-IR reverb + white noise + low-pass, no bundled datasets), and the whole set is
+  sealed on-device with the storekey `KeyWrapper` scheme (`VoiceprintVault`, now a versioned VPS1
+  set blob, biometric-ish so wrapped, never sent to the Mac). `VoicePreferences` gains
+  `voiceMatchEnabled` + `speakerThreshold` + `voiceMatchSelfConsistency`. Enrollment reads a bundled
+  reference bank (`voicematch_refs.bin`, gitignored, `ReferenceBank`) to show a **voice match
+  strength** readout (`VoiceDistinctivenessAssessor`, max-cosine over the set: the owner vs the
+  nearest reference voice, banded Weak/Fair/Strong) and to set a **per-user** `speakerThreshold` at
+  the reference bank's ~1% false-accept point. On real clips this cuts noisy-room owner-rejection
+  from ~45% to ~24% at matched security, with zero clean-room cost. At runtime the always-on
+  `WakeWordListener` keeps a rolling ~1.5 s raw-audio ring (ephemeral, discarded as it rolls) and,
+  behind a `WakeGate` seam, a `SpeakerVerifyingGate` re-embeds that window on a real detection and
+  suppresses the wake unless the **max cosine over the enrolled set** clears `speakerThreshold`; a rejection does not consume the refractory window, and the gate falls open on
+  any missing model/voiceprint/embedding **or a thrown embedding** (an inference error must let the
+  wake through, not unwind the loop and disable the wake word) so it can never lock the owner out.
+  Two lifecycle rules keep the always-on loop honest under a re-arm: `WakeWordListener.run()` is
+  serialized by a `Mutex`, so a stop-then-start re-arm waits for the previous run to release the
+  engine, gate, and recorder rather than being refused and leaving the wake word dead; and the
+  enrollment session's teardown **joins** its capture coroutine before closing the engine/embedder
+  and resuming the loop (its `engine.accept` has no suspension point, so a bare cancel raced
+  `engine.close` and the microphone). The UI says plainly it
+  is a personalization gate, not authentication (a short phrase is replayable), and the per-use
+  tool-consent layer stays the real gate. The pure pieces (calibration, peak clustering, voiceprint
+  math, ring buffer, distinctiveness, reference-bank codec, the enrollment ViewModel and gate over
+  fakes) are unit-tested; the mic, TFLite, and Compose paths are `test:manual` on device
+  (speaker-threshold tuning against real rooms especially). A
   `WakeWordReArmReceiver` re-arms the loop on `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED`, because
   the `START_NOT_STICKY` service does not survive a reboot or an app update and would otherwise
   stay dead until the next foreground launch; the re-arm is best-effort, since starting a
@@ -738,7 +810,7 @@ the aggregate's `needs` (in #272); #274 fixed the probe and re-added it.
 - Conventional Commits (`feat`, `fix`, `docs`, `refactor`, `perf`, `test`, `chore`, `ci`, `build`). Breaking change: `!` after the type or a `BREAKING CHANGE:` footer.
 - Never commit or push directly to `main`. Work on `feat/...` branches merged into the stacked `milestone/phase-N` integration branches; `main` advances only via reviewed `phase-N -> main` PRs (see "How this repo builds itself").
 - Do not reference AI tooling, Claude, or automated attribution in commit messages.
-- The version lives only in the top-level `VERSION` file. Do not edit it by hand. On merge to `main`, the `Version Bump` workflow reads the PR's `version:major` / `version:minor` / `version:patch` label, bumps `VERSION`, syncs `server/orchestrator/src/orchestrator/__about__.py`, updates `CHANGELOG.md`, and tags. A PR with no `version:*` label merges without a bump. The bump job pushes the bump commit + tag **directly** to `main`, which `main`'s required status checks (`CI gate`, `CLAUDE.md updated`) would otherwise reject, a direct push carries no PR checks. So it authenticates with the `RELEASE_TOKEN` secret (a fine-grained admin PAT, Contents: write); `enforce_admins` is off, so that token bypasses the checks. If releases stop tagging and `VERSION` stalls, check that `RELEASE_TOKEN` exists and is unexpired: without it the push is rejected with "protected branch hook declined".
+- The version lives only in the top-level `VERSION` file. Do not edit it by hand. On merge to `main`, the `Version Bump` workflow reads the PR's `version:major` / `version:minor` / `version:patch` label, bumps `VERSION`, syncs `server/orchestrator/src/orchestrator/__about__.py`, updates `CHANGELOG.md`, and tags. The Android app also derives its `versionName`/`versionCode` from `VERSION` at configure time (`app/app/build.gradle.kts` reads `../VERSION`; `versionCode` is `major*10000 + minor*100 + patch`), so About reports the real version. Do not re-hardcode the Android version, and note the bump workflow does not need to touch `build.gradle.kts`. A PR with no `version:*` label merges without a bump. The bump job pushes the bump commit + tag **directly** to `main`, which `main`'s required status checks (`CI gate`, `CLAUDE.md updated`) would otherwise reject, a direct push carries no PR checks. So it authenticates with the `RELEASE_TOKEN` secret (a fine-grained admin PAT, Contents: write); `enforce_admins` is off, so that token bypasses the checks. If releases stop tagging and `VERSION` stalls, check that `RELEASE_TOKEN` exists and is unexpired: without it the push is rejected with "protected branch hook declined".
 - Keep `.pre-commit-config.yaml`, the CI jobs in `.github/workflows/`, and the gate commands in `CONTRIBUTING.md` in sync in the same commit when any of them change.
 - Per-file AGPL-3.0 headers are enforced two ways (#245): the `license-headers` pre-commit hook runs `scripts/license_headers.py --check` before each commit, and `test_license_headers.py` re-runs the same check in the required Python gate. Stamp new files with `python scripts/license_headers.py --apply`.
 

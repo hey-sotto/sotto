@@ -22,7 +22,8 @@ import org.junit.Test
 
 /**
  * The first-run flow's state machine (issue #298): welcome, permission priming for the
- * microphone, notifications, the notification listener, and Shizuku, then guided pairing.
+ * microphone, the optional wake-word enrollment (#390), notifications, the notification listener,
+ * and Shizuku, then guided pairing.
  *
  * The load-bearing rules under test: every step is skippable (the design's default-deny
  * posture means priming explains and offers, it never walls the user in), a grant the phone
@@ -85,6 +86,7 @@ class OnboardingViewModelTest {
             listOf(
                 OnboardingStep.Welcome,
                 OnboardingStep.Microphone,
+                OnboardingStep.WakeWord,
                 OnboardingStep.Notifications,
                 OnboardingStep.NotificationListener,
                 OnboardingStep.Shizuku,
@@ -134,7 +136,7 @@ class OnboardingViewModelTest {
         probe.grants = OnboardingGrants(microphone = true)
         model.refresh()
 
-        assertEquals(OnboardingStep.Notifications, model.state.value.step)
+        assertEquals(OnboardingStep.WakeWord, model.state.value.step)
         assertFalse(model.state.value.declined)
     }
 
@@ -161,8 +163,39 @@ class OnboardingViewModelTest {
                 model.onPrimary()
                 expectNoEvents()
             }
-            assertEquals(OnboardingStep.Notifications, model.state.value.step)
+            assertEquals(OnboardingStep.WakeWord, model.state.value.step)
         }
+
+    @Test
+    fun theWakeWordStepOpensEnrollment() =
+        runTest(dispatcher) {
+            val (model, _) = viewModel()
+            model.onPrimary()
+            model.onSkip()
+            assertEquals(OnboardingStep.WakeWord, model.state.value.step)
+
+            model.effects.test {
+                model.onPrimary()
+                assertEquals(OnboardingEffect.OpenEnrollment, awaitItem())
+            }
+            // Enrollment is a separate screen; asking, not advancing, until it comes back on.
+            assertEquals(OnboardingStep.WakeWord, model.state.value.step)
+            assertTrue(model.state.value.asking)
+        }
+
+    @Test
+    fun anEnabledWakeWordCarriesTheFlowForward() {
+        val (model, probe) = viewModel()
+        model.onPrimary()
+        model.onSkip()
+        model.onPrimary()
+
+        // Enrollment turned the wake word on; the return re-probe carries the optional step past.
+        probe.grants = OnboardingGrants(wakeWordEnabled = true)
+        model.refresh()
+
+        assertEquals(OnboardingStep.Notifications, model.state.value.step)
+    }
 
     @Test
     fun everyStepIsSkippableWithoutGrantingAnything() =
@@ -174,7 +207,7 @@ class OnboardingViewModelTest {
                 model.onSkip()
                 expectNoEvents()
             }
-            assertEquals(OnboardingStep.Notifications, model.state.value.step)
+            assertEquals(OnboardingStep.WakeWord, model.state.value.step)
             assertFalse(model.state.value.grants.microphone)
         }
 
@@ -185,6 +218,7 @@ class OnboardingViewModelTest {
         assertFalse(OnboardingStep.Notifications in model.state.value.steps)
         model.onPrimary()
         model.onSkip()
+        model.onSkip()
 
         assertEquals(OnboardingStep.NotificationListener, model.state.value.step)
     }
@@ -194,6 +228,7 @@ class OnboardingViewModelTest {
         runTest(dispatcher) {
             val (model, _) = viewModel(sdkInt = OREO)
             model.onPrimary()
+            model.onSkip()
             model.onSkip()
 
             model.effects.test {
@@ -206,6 +241,7 @@ class OnboardingViewModelTest {
     fun aListenerEnabledInSettingsIsPickedUpOnReturn() {
         val (model, probe) = viewModel(sdkInt = OREO)
         model.onPrimary()
+        model.onSkip()
         model.onSkip()
         model.onPrimary()
 
@@ -222,7 +258,7 @@ class OnboardingViewModelTest {
             // elevated tier and steps aside rather than dead-ending on a disabled button.
             val shizuku = FakeShizuku()
             val (model, _) = viewModel(shizuku = shizuku, sdkInt = OREO)
-            repeat(3) { model.onSkip() }
+            repeat(4) { model.onSkip() }
 
             assertEquals(OnboardingStep.Shizuku, model.state.value.step)
             model.onPrimary()
@@ -242,7 +278,7 @@ class OnboardingViewModelTest {
                     shizuku = shizuku,
                     sdkInt = OREO,
                 )
-            repeat(3) { model.onSkip() }
+            repeat(4) { model.onSkip() }
 
             probe.grants = OnboardingGrants(shizuku = ShizukuGrantState.Granted)
             model.onPrimary()
@@ -256,7 +292,7 @@ class OnboardingViewModelTest {
     fun thePairingStepOpensPairingAndAPairedMacCompletesIt() =
         runTest(dispatcher) {
             val (model, probe) = viewModel(sdkInt = OREO)
-            repeat(4) { model.onSkip() }
+            repeat(5) { model.onSkip() }
             assertEquals(OnboardingStep.Pairing, model.state.value.step)
 
             model.effects.test {
@@ -274,7 +310,7 @@ class OnboardingViewModelTest {
         runTest(dispatcher) {
             val completion = RecordingCompletion()
             val (model, _) = viewModel(completion = completion, sdkInt = OREO)
-            repeat(5) { model.onSkip() }
+            repeat(6) { model.onSkip() }
             assertEquals(OnboardingStep.Done, model.state.value.step)
 
             model.effects.test {
@@ -297,14 +333,13 @@ class OnboardingViewModelTest {
     @Test
     fun backReturnsToThePreviousVisibleStep() {
         val (model, _) = viewModel(sdkInt = OREO)
-        model.onPrimary()
-        model.onSkip()
+        repeat(3) { model.onSkip() }
         assertEquals(OnboardingStep.NotificationListener, model.state.value.step)
 
         model.onBack()
 
-        // Not Notifications: the step does not exist on this device.
-        assertEquals(OnboardingStep.Microphone, model.state.value.step)
+        // Not Notifications: the step does not exist on this device, so back skips over it.
+        assertEquals(OnboardingStep.WakeWord, model.state.value.step)
     }
 
     @Test
@@ -339,7 +374,7 @@ class OnboardingViewModelTest {
                     grants = OnboardingGrants(shizuku = ShizukuGrantState.NotGranted),
                     sdkInt = OREO,
                 )
-            repeat(3) { model.onSkip() }
+            repeat(4) { model.onSkip() }
 
             model.onPrimary()
             advanceUntilIdle()
@@ -370,7 +405,7 @@ class OnboardingViewModelTest {
         // exactly when the process is reclaimed; coming back to the welcome would be a reset.
         val saved = SavedStateHandle()
         val (first, _) = viewModel(savedState = saved, sdkInt = OREO)
-        repeat(2) { first.onSkip() }
+        repeat(3) { first.onSkip() }
         assertEquals(OnboardingStep.NotificationListener, first.state.value.step)
 
         val (restored, _) = viewModel(savedState = saved, sdkInt = OREO)
@@ -384,7 +419,7 @@ class OnboardingViewModelTest {
         // build, must not strand the flow on a step missing from its own step list.
         val saved = SavedStateHandle()
         val (tiramisu, _) = viewModel(savedState = saved)
-        repeat(2) { tiramisu.onSkip() }
+        repeat(3) { tiramisu.onSkip() }
         assertEquals(OnboardingStep.Notifications, tiramisu.state.value.step)
 
         val (restored, _) = viewModel(savedState = saved, sdkInt = OREO)
