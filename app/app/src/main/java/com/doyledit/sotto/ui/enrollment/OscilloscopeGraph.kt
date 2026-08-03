@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.unit.dp
 import com.doyledit.sotto.ui.theme.Amber
 import com.doyledit.sotto.ui.theme.Ink1
@@ -37,25 +38,24 @@ import com.doyledit.sotto.ui.theme.Teal
  * response is immediate rather than waiting for the capture) and, in advanced mode, sees where a
  * slider-chosen line sits against their voice.
  *
- * The microphone delivers a score about every 100 ms, so drawing only when one arrives would step
- * the scroll ~10 times a second. Instead one continuous frame clock ([withFrameNanos]) advances the
- * trace every display frame by elapsed-time-since-the-last-score, so it slides smoothly between the
- * ~10 Hz scores and a new point enters at the right edge. The clock is read inside the draw, so the
- * trace redraws each frame, not only when a score lands. Honors the system "remove animations"
- * setting: with it on, nothing slides.
+ * The microphone delivers a score about every 100 ms. The critical thing is that a score must NOT
+ * recompose the screen: it redraws only, by reading the [GraphFrame] in the draw phase. Recomposing
+ * the tree every 100 ms overran the frame budget once per cycle and dropped a frame, which is what
+ * read as a stepping line. Between scores a continuous frame clock ([withFrameNanos], also read in
+ * the draw) advances the scroll by elapsed-time-since-the-last-score, so the line slides smoothly at
+ * the display refresh rate. Honors the system "remove animations" setting: with it on, nothing
+ * slides.
  *
  * Arguments:
- *     trace: The recent per-hop scores, oldest first (each in [0, 1]).
+ *     graph: The fast graph data (trace, live score, sequence), read in the draw phase.
  *     threshold: The detection threshold to draw as a horizontal line.
- *     liveScore: The latest score, drawn as the leading dot and deciding the trace colour.
  *     flashAt: When the last utterance was captured, or null; drives the flash.
  *     modifier: Layout modifier.
  */
 @Composable
 fun OscilloscopeGraph(
-    trace: List<Float>,
+    graph: State<GraphFrame>,
     threshold: Float,
-    liveScore: Float,
     flashAt: Long?,
     modifier: Modifier = Modifier,
 ) {
@@ -67,46 +67,63 @@ fun OscilloscopeGraph(
         if (!reduceMotion) flash.animateTo(0f, tween(durationMillis = FLASH_MILLIS))
     }
 
-    // One always-running frame clock (never reset on data) plus the arrival time and measured
-    // period of the scores. The scroll phase is derived from these inside the draw, so it advances
-    // every frame. Tying the phase to a per-score animation (the earlier approach) let it finish
-    // early and freeze whenever the animation duration and the real ~100 ms cadence disagreed,
-    // which read as stepping even in silence; a continuous clock cannot do that.
+    // One always-running frame clock, read in the draw so the trace redraws every frame. The scroll
+    // is anchored to each score's arrival (detected by [GraphFrame.seq]) via plain, non-observable
+    // holders updated inside the draw, so a score neither recomposes nor relaunches an effect.
     val frameNanos = remember { mutableLongStateOf(0L) }
-    val arrivalNanos = remember { mutableLongStateOf(0L) }
-    val periodNanos = remember { mutableLongStateOf(DEFAULT_PERIOD_NANOS) }
+    val anchor = remember { ScrollAnchor() }
     LaunchedEffect(reduceMotion) {
         if (reduceMotion) return@LaunchedEffect
         while (true) frameNanos.longValue = withFrameNanos { it }
-    }
-    LaunchedEffect(trace) {
-        val now = withFrameNanos { it }
-        val prev = arrivalNanos.longValue
-        if (prev != 0L) {
-            val delta = now - prev
-            if (delta in MIN_PERIOD_NANOS..MAX_PERIOD_NANOS) {
-                periodNanos.longValue = (periodNanos.longValue + delta) / 2
-            }
-        }
-        arrivalNanos.longValue = now
     }
 
     Canvas(
         modifier
             .fillMaxWidth()
-            .height(GRAPH_HEIGHT.dp),
+            .height(GRAPH_HEIGHT.dp)
+            // Ask for a high frame rate: on a variable-refresh (LTPO) display the system otherwise
+            // caps a small animation at 60 Hz, and the slow scroll reads as choppy on a 120 Hz panel.
+            .preferredFrameRate(HIGH_FRAME_RATE),
     ) {
-        // Read the frame clock here (inside the draw) so the trace redraws every frame, not only
-        // when a score lands. The small stretch keeps the phase from saturating and freezing at 1
-        // in steady capture; a genuinely late score just rests the line at the shifted position.
+        val frame = graph.value // draw-phase read: a new score redraws, it does not recompose
+        val now = frameNanos.longValue // draw-phase read: advances the scroll every frame
+        anchor.onFrame(frame.seq, now)
         val subStep =
-            if (reduceMotion || arrivalNanos.longValue == 0L) {
+            if (reduceMotion || anchor.arrivalNanos == 0L) {
                 0f
             } else {
-                val elapsed = (frameNanos.longValue - arrivalNanos.longValue).toFloat()
-                (elapsed / (periodNanos.longValue * SCROLL_STRETCH)).coerceIn(0f, 1f)
+                val elapsed = (now - anchor.arrivalNanos).toFloat()
+                (elapsed / (anchor.periodNanos * SCROLL_STRETCH)).coerceIn(0f, 1f)
             }
-        drawGraph(trace, threshold, liveScore, flash.value, subStep)
+        drawGraph(frame.trace, threshold, frame.liveScore, flash.value, subStep)
+    }
+}
+
+/**
+ * Anchors the scroll to score arrivals without any observable state, so updating it inside the draw
+ * neither recomposes nor invalidates. On a new sequence number it stamps the arrival with the frame
+ * time and adapts the period estimate from the gap to the previous one.
+ */
+private class ScrollAnchor {
+    private var seq = -1
+    var arrivalNanos = 0L
+        private set
+    var periodNanos = DEFAULT_PERIOD_NANOS.toFloat()
+        private set
+
+    fun onFrame(
+        currentSeq: Int,
+        now: Long,
+    ) {
+        if (currentSeq == seq) return
+        if (arrivalNanos != 0L && currentSeq == seq + 1) {
+            val delta = now - arrivalNanos
+            if (delta in MIN_PERIOD_NANOS..MAX_PERIOD_NANOS) {
+                periodNanos = (periodNanos + delta) / 2f
+            }
+        }
+        seq = currentSeq
+        arrivalNanos = now
     }
 }
 
@@ -177,6 +194,9 @@ fun rememberReduceMotion(): Boolean {
         scale == 0f
     }
 }
+
+/** Requested render rate for the animating trace, so an LTPO display does not cap it at 60 Hz. */
+private const val HIGH_FRAME_RATE = 120f
 
 private const val GRAPH_HEIGHT = 140
 private const val FLASH_MILLIS = 600

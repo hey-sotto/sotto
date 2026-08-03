@@ -37,6 +37,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,6 +76,9 @@ fun WakeWordEnrollmentScreen(
         viewModel(factory = WakeWordEnrollmentViewModel.factory(LocalContext.current)),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    // Collected but deliberately not read here (no `by`): the graph is passed down as a State and
+    // read only in the oscilloscope's draw phase, so a ~10 Hz score never recomposes this screen.
+    val graph = viewModel.graph.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val permissionLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -124,7 +128,7 @@ fun WakeWordEnrollmentScreen(
         ) {
             when (state.phase) {
                 EnrollmentPhase.Intro -> IntroBody(state, viewModel)
-                EnrollmentPhase.Listening -> ListeningBody(state, viewModel)
+                EnrollmentPhase.Listening -> ListeningBody(state, graph, viewModel)
                 EnrollmentPhase.Complete -> CompleteBody(state, viewModel)
             }
         }
@@ -155,6 +159,7 @@ private fun IntroBody(
 @Composable
 private fun ListeningBody(
     state: EnrollmentUiState,
+    graph: State<GraphFrame>,
     viewModel: WakeWordEnrollmentViewModel,
 ) {
     Spacer(Modifier.height(8.dp))
@@ -165,7 +170,7 @@ private fun ListeningBody(
         CaptureProgress(state.captured, state.target)
         Body("Speak naturally. Watch your voice spike above the line.")
     }
-    GraphCard(state)
+    GraphCard(graph = graph, threshold = state.activeThreshold, flashAt = state.flashAt)
     state.error?.let { Note(it, MaterialTheme.colorScheme.error) }
     if (state.advanced) {
         ThresholdSlider(state, viewModel)

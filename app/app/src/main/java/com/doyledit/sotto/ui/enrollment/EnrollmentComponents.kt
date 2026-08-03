@@ -19,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -109,21 +110,21 @@ internal fun CaptureProgress(
     }
 }
 
-/** The live oscilloscope, framed as a card. */
+/** The live oscilloscope, framed as a card. Takes the fast graph data as a [State] so the card and
+ * everything above it does not recompose on every score (the graph reads it in its draw phase). */
 @Composable
-internal fun GraphCard(state: EnrollmentUiState) {
+internal fun GraphCard(
+    graph: State<GraphFrame>,
+    threshold: Float,
+    flashAt: Long?,
+) {
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(12.dp)) {
-            OscilloscopeGraph(
-                trace = state.trace,
-                threshold = state.activeThreshold,
-                liveScore = state.liveScore,
-                flashAt = state.flashAt,
-            )
+            OscilloscopeGraph(graph = graph, threshold = threshold, flashAt = flashAt)
         }
     }
 }

@@ -25,6 +25,24 @@ const val DEFAULT_TARGET: Int = 5
 const val MAX_TRACE: Int = 120
 
 /**
+ * The fast-changing graph data, ~10 per second, kept out of [EnrollmentUiState] and in its own
+ * flow so a new score does not recompose the whole enrollment screen every 100 ms. The graph reads
+ * it in the draw phase, so a score only redraws the trace rather than recomposing the tree (which
+ * dropped a frame per cycle and read as a stepping line). `seq` increments per score so the graph
+ * can tell a fresh sample from a redraw and anchor its scroll to it.
+ *
+ * Arguments:
+ *     trace: The recent per-hop scores, oldest first (each in [0, 1]).
+ *     liveScore: The latest score (the graph's leading edge and colour).
+ *     seq: A monotonic counter, one per score.
+ */
+data class GraphFrame(
+    val trace: List<Float> = emptyList(),
+    val liveScore: Float = 0f,
+    val seq: Int = 0,
+)
+
+/**
  * The immutable enrollment state (the MVI shape from CLAUDE.md). One [kotlinx.coroutines.flow.StateFlow]
  * drives the whole screen; one-shot actions travel on the effects channel.
  *

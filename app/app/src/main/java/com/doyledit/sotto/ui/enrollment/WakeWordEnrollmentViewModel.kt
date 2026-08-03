@@ -75,8 +75,15 @@ class WakeWordEnrollmentViewModel(
             ),
         )
 
-    /** The screen's single source of truth. */
+    /** The screen's single source of truth for everything but the fast graph data. */
     val state: StateFlow<EnrollmentUiState> = _state.asStateFlow()
+
+    private val _graph = MutableStateFlow(GraphFrame())
+
+    /** The ~10 Hz graph data, separate from [state] so a score redraws only the graph (in the draw
+     * phase) rather than recomposing the whole screen, which dropped a frame per score. */
+    val graph: StateFlow<GraphFrame> = _graph.asStateFlow()
+    private var graphSeq = 0
 
     private val _effects = Channel<EnrollmentEffect>(Channel.BUFFERED)
 
@@ -190,6 +197,8 @@ class WakeWordEnrollmentViewModel(
         embeddings.clear()
         capturedPeaks.clear()
         embeddedCount = 0
+        graphSeq = 0
+        _graph.value = GraphFrame()
         _state.value = _state.value.copy(phase = EnrollmentPhase.Listening, error = null)
         captureJob = viewModelScope.launch { session.run().collect(::fold) }
     }
@@ -204,9 +213,10 @@ class WakeWordEnrollmentViewModel(
     }
 
     private fun onScore(signal: EnrollmentSignal.Score) {
-        val trace = (_state.value.trace + signal.score).takeLast(MAX_TRACE)
-        _state.value =
-            _state.value.copy(trace = trace, liveScore = signal.score, active = signal.active)
+        // The fast path: write only the graph flow, never _state, so a score does not recompose the
+        // screen. The graph reads this in its draw phase.
+        val trace = (_graph.value.trace + signal.score).takeLast(MAX_TRACE)
+        _graph.value = GraphFrame(trace = trace, liveScore = signal.score, seq = ++graphSeq)
     }
 
     // The utterance closed: flash and fill a progress dot at once (the embedding follows in

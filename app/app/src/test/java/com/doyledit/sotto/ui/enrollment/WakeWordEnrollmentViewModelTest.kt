@@ -218,8 +218,9 @@ class WakeWordEnrollmentViewModelTest {
             vm.onStart()
             advanceUntilIdle()
 
-            assertEquals(listOf(0.1f, 0.6f), vm.state.value.trace)
-            assertEquals(0.6f, vm.state.value.liveScore, 0f)
+            // Scores feed the fast graph flow (kept out of the UiState so they do not recompose).
+            assertEquals(listOf(0.1f, 0.6f), vm.graph.value.trace)
+            assertEquals(0.6f, vm.graph.value.liveScore, 0f)
         }
 
     @Test

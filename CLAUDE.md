@@ -198,11 +198,17 @@ the **phone edge** and in **packaging**:
   `OpenWakeWordEngine`+`MicrophoneFrameSource` (pausing the always-on loop via the same
   `pauseAndAwait` handoff, since the mic is exclusive), reads the per-hop scores through the
   `onScore` seam, and drives a live Canvas "oscilloscope" graph (`OscilloscopeGraph`, honoring the
-  system remove-animations setting). Two rendering gotchas learned on device: the graph scrolls on a
-  single continuous `withFrameNanos` clock read inside the draw (not a per-score animation, which
-  froze between the ~10 Hz scores and read as stepping); and the speaker embedding (three TFLite
-  runs per utterance) runs off the capture loop on its own coroutine, so frame collection and the
-  scrolling line never stall waiting on it. The capture flash therefore fires the instant an
+  system remove-animations setting). Rendering gotchas learned the hard way on device (a 120 Hz
+  Pixel), because a scrolling animation that reads as "choppy" has three unrelated causes and only
+  the last one mattered here: (1) the graph scrolls on a single continuous `withFrameNanos` clock
+  read inside the draw, not a per-score animation, which froze between the ~10 Hz scores; (2) the
+  fast graph data (trace, live score) rides its own `StateFlow<GraphFrame>` read in the **draw
+  phase**, never the screen's `UiState`, so a score redraws only the Canvas instead of recomposing
+  the tree ten times a second (which dropped a frame per cycle); (3) the real fix was
+  `Modifier.preferredFrameRate(120f)` on the Canvas: an LTPO variable-refresh display **caps a small
+  animation at 60 Hz**, and a 60 fps slow scroll on a 120 Hz panel looks choppy even at 0% jank.
+  Also the speaker embedding (three TFLite runs per utterance) runs off the capture loop on its own
+  coroutine, so frame collection and the scrolling line never stall waiting on it. The capture flash therefore fires the instant an
   utterance closes (`EnrollmentSignal.Captured`), with the voiceprint following in a separate
   `EnrollmentSignal.Embedded`; capture completes on the last `Embedded` so distinctiveness sees the
   whole set. The intro screen also spells the wake phrase's pronunciation ("SOH-toe"). "Say Hey
