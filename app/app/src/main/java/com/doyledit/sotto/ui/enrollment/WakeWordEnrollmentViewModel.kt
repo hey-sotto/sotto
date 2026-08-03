@@ -18,6 +18,8 @@ import com.doyledit.sotto.voice.enroll.AndroidVoiceprintVault
 import com.doyledit.sotto.voice.enroll.EnrollmentSession
 import com.doyledit.sotto.voice.enroll.EnrollmentSignal
 import com.doyledit.sotto.voice.enroll.MicEnrollmentSession
+import com.doyledit.sotto.voice.enroll.ReferenceBank
+import com.doyledit.sotto.voice.enroll.VoiceDistinctivenessAssessor
 import com.doyledit.sotto.voice.enroll.Voiceprint
 import com.doyledit.sotto.voice.enroll.VoiceprintVault
 import com.doyledit.sotto.voice.oww.WakeWordCalibration
@@ -59,6 +61,7 @@ class WakeWordEnrollmentViewModel(
     private val preferences: VoicePreferencesStore,
     private val voiceprints: VoiceprintVault,
     private val micGranted: () -> Boolean,
+    private val references: Array<FloatArray>? = null,
     private val target: Int = DEFAULT_TARGET,
     private val clock: () -> Long = System::currentTimeMillis,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -146,11 +149,17 @@ class WakeWordEnrollmentViewModel(
             // must not crash the accept, nor arm a gate with nothing to compare against. The
             // threshold and the wake word are still applied regardless.
             val voiceMatchSaved = wantVoiceMatch && embeddings.isNotEmpty() && saveVoiceprint()
+            // Prefer the per-user threshold placed between the owner and their nearest reference
+            // voice; fall back to the shipped default when there was nothing to calibrate against.
+            val speakerThreshold =
+                current.distinctiveness?.recommendedThreshold?.takeIf { voiceMatchSaved }
+                    ?: preferences.state.value.speakerThreshold
             preferences.update(
                 preferences.state.value.copy(
                     wakeWord = true,
                     wakeThreshold = current.activeThreshold,
                     voiceMatchEnabled = voiceMatchSaved,
+                    speakerThreshold = speakerThreshold,
                 ),
             )
             stopCapture()
@@ -202,9 +211,20 @@ class WakeWordEnrollmentViewModel(
                 phase = if (done) EnrollmentPhase.Complete else _state.value.phase,
                 recommendedThreshold =
                     if (done) WakeWordCalibration.recommend(capturedPeaks) else _state.value.recommendedThreshold,
+                distinctiveness = if (done) assessDistinctiveness() else _state.value.distinctiveness,
             )
         if (done) stopCapture()
     }
+
+    // How distinct the enrolled voice is from the bundled reference voices, when a speaker model
+    // produced embeddings and the reference bank is present. Drives the strength readout and the
+    // per-user acceptance threshold.
+    private fun assessDistinctiveness() =
+        references?.let { refs ->
+            embeddings.takeIf { it.isNotEmpty() }?.let { es ->
+                VoiceDistinctivenessAssessor.assess(Voiceprint.average(es), es, refs)
+            }
+        }
 
     private fun stopCapture() {
         captureJob?.cancel()
@@ -236,6 +256,7 @@ class WakeWordEnrollmentViewModel(
                             ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) ==
                                 PackageManager.PERMISSION_GRANTED
                         },
+                        references = ReferenceBank.fromAssetsOrNull(app.assets),
                     )
                 }
             }

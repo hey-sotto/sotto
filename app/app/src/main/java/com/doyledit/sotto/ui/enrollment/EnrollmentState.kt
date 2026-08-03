@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.ui.enrollment
 
+import com.doyledit.sotto.voice.enroll.VoiceDistinctiveness
 import com.doyledit.sotto.voice.oww.OwwDetector
 
 /** Where the enrollment flow is: intro, capturing utterances, or the review of what it learned. */
@@ -41,6 +42,7 @@ const val MAX_TRACE: Int = 120
  *     manualThreshold: The advanced slider's value.
  *     voiceMatchAvailable: Whether any utterance produced a speaker embedding (a model is staged).
  *     voiceMatchEnabled: Whether the owner wants the voice-match gate on (default on once enrolled).
+ *     distinctiveness: How distinct the enrolled voice is from the reference voices, or null.
  *     error: A capture or model failure, shown in place of the graph.
  */
 data class EnrollmentUiState(
@@ -57,6 +59,7 @@ data class EnrollmentUiState(
     val manualThreshold: Float = OwwDetector.DEFAULT_THRESHOLD,
     val voiceMatchAvailable: Boolean = false,
     val voiceMatchEnabled: Boolean = true,
+    val distinctiveness: VoiceDistinctiveness? = null,
     val error: String? = null,
 ) {
     /** The threshold drawn on the graph and saved on accept: the slider's in advanced mode. */

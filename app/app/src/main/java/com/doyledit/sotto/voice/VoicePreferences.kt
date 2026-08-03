@@ -65,7 +65,14 @@ data class VoicePreferences(
     val speakerThreshold: Float = DEFAULT_SPEAKER_THRESHOLD,
 )
 
-/** The default voice-match acceptance similarity (a lenient personalization gate, not auth). */
+/**
+ * The default voice-match acceptance similarity for the trained text-dependent "Hey Sotto"
+ * d-vector (#390). On the model's held-out data, different speakers cluster near cosine 0
+ * (p95 ~0.40) while the enrolled owner scores high (EER point ~0.59), so 0.5 rejects the large
+ * majority of other voices while staying lenient on the owner. Enrollment refines this per user
+ * from their own voice versus the bundled reference voices; it stays a personalization gate,
+ * never authentication.
+ */
 const val DEFAULT_SPEAKER_THRESHOLD: Float = 0.5f
 
 /**

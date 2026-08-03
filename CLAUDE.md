@@ -198,21 +198,32 @@ the **phone edge** and in **packaging**:
   threshold, turns the wake word on, and re-arms the service (a stop-then-start rebuilds the engine
   with the new value). An advanced checkbox swaps the guided capture for a manual threshold slider
   (0.15-0.5) with the same graph as feedback. Voice match (Part B) rides the **same** enrollment
-  pass: each captured utterance's trailing ~1.5 s of audio is embedded via sherpa's
-  `SpeakerEmbeddingExtractor` (a gitignored CAM++ speaker model staged into `assets/oww`, see
-  `scripts/wakeword/README.md`; absent -> the feature silently disables and the wake word runs
-  unchanged), the per-utterance embeddings are averaged into a voiceprint (`Voiceprint`, pure
-  cosine math) sealed on-device with the storekey `KeyWrapper` scheme (`VoiceprintVault`,
-  biometric-ish so wrapped, never sent to the Mac), and `VoicePreferences` gains
-  `voiceMatchEnabled` + `speakerThreshold`. At runtime the always-on `WakeWordListener` keeps a
-  rolling ~1.5 s raw-audio ring (ephemeral, discarded as it rolls) and, behind a `WakeGate` seam,
-  a `SpeakerVerifyingGate` re-embeds that window on a real detection and suppresses the wake unless
-  the cosine similarity clears `speakerThreshold`; a rejection does not consume the refractory
-  window, and the gate falls open on any missing model/voiceprint/embedding so it can never lock
-  the owner out. The UI says plainly it is a personalization gate, not authentication (a short
-  phrase is replayable), and the per-use tool-consent layer stays the real gate. The pure pieces
-  (calibration, peak clustering, voiceprint math, ring buffer, the enrollment ViewModel and gate
-  over fakes) are unit-tested; the mic, sherpa, and Compose paths are `test:manual` on device
+  pass. The first cut used a **text-independent** speaker model (sherpa CAM++), but on-device it was
+  a weak gate: on a ~0.8 s identical phrase a general speaker embedding is dominated by phonetics,
+  not voice, measuring ~17% EER (data-driven study in `scripts/wakeword/voicematch_*.py`). "Hey
+  Siri"/"Hey Google" avoid this with **text-dependent** speaker verification trained on the wake
+  phrase (Apple 4.3% EER, Google GE2E 2.4%), so Sotto trains its own: a small GE2E d-vector on
+  synthetic multi-speaker "Hey Sotto" (Piper), on the **device's own 32-bin melspectrogram
+  front-end** (feature parity, and it reuses the mel stream the wake detector already runs),
+  exported ONNX->onnx2tf->TFLite (`hey_sotto_speaker.tflite`, ~1.4 MB, replacing the 30 MB CAM++;
+  1.45% held-out-speaker EER synthetic, real-world higher). `SpeakerEmbedder` is now a
+  `TfliteSpeakerEmbedder` (melspec -> fixed 147-frame window, phrase at the end -> d-vector), with
+  no sherpa speaker dependency. Each captured utterance's trailing ~1.5 s is embedded, the
+  embeddings are averaged into a voiceprint (`Voiceprint`, pure cosine math) sealed on-device with
+  the storekey `KeyWrapper` scheme (`VoiceprintVault`, biometric-ish so wrapped, never sent to the
+  Mac), and `VoicePreferences` gains `voiceMatchEnabled` + `speakerThreshold`. Enrollment also reads
+  a bundled reference bank (`voicematch_refs.bin`, gitignored, `ReferenceBank`) to show a **voice
+  match strength** readout (`VoiceDistinctivenessAssessor`: the owner vs the nearest reference voice,
+  banded Weak/Fair/Strong) and to set a **per-user** `speakerThreshold` in the gap between them. At
+  runtime the always-on `WakeWordListener` keeps a rolling ~1.5 s raw-audio ring (ephemeral,
+  discarded as it rolls) and, behind a `WakeGate` seam, a `SpeakerVerifyingGate` re-embeds that
+  window on a real detection and suppresses the wake unless the cosine similarity clears
+  `speakerThreshold`; a rejection does not consume the refractory window, and the gate falls open on
+  any missing model/voiceprint/embedding so it can never lock the owner out. The UI says plainly it
+  is a personalization gate, not authentication (a short phrase is replayable), and the per-use
+  tool-consent layer stays the real gate. The pure pieces (calibration, peak clustering, voiceprint
+  math, ring buffer, distinctiveness, reference-bank codec, the enrollment ViewModel and gate over
+  fakes) are unit-tested; the mic, TFLite, and Compose paths are `test:manual` on device
   (speaker-threshold tuning against real rooms especially). A
   `WakeWordReArmReceiver` re-arms the loop on `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED`, because
   the `START_NOT_STICKY` service does not survive a reboot or an app update and would otherwise

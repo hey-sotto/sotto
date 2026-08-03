@@ -39,6 +39,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.doyledit.sotto.WakeWordService
+import com.doyledit.sotto.ui.theme.Amber
+import com.doyledit.sotto.ui.theme.Coral
+import com.doyledit.sotto.ui.theme.Teal
+import com.doyledit.sotto.voice.enroll.VoiceDistinctiveness
+import com.doyledit.sotto.voice.enroll.VoiceMatchStrength
 
 /**
  * Wake-word enrollment (issue #390): the owner says "Hey Sotto" a few times, and the app both
@@ -184,6 +189,7 @@ private fun CompleteBody(
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+    state.distinctiveness?.let { VoiceMatchStrengthCard(it) }
     if (state.voiceMatchAvailable) VoiceMatchToggle(state, viewModel)
     Button(onClick = viewModel::onAccept, modifier = Modifier.fillMaxWidth()) {
         Text("Turn on the wake word")
@@ -212,6 +218,30 @@ private fun ThresholdSlider(
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+}
+
+@Composable
+private fun VoiceMatchStrengthCard(distinctiveness: VoiceDistinctiveness) {
+    val (label, tint) =
+        when (distinctiveness.strength) {
+            VoiceMatchStrength.STRONG -> "Strong" to Teal
+            VoiceMatchStrength.FAIR -> "Fair" to Amber
+            VoiceMatchStrength.WEAK -> "Weak" to Coral
+        }
+    val rejected = (distinctiveness.rejectedFraction * 100).toInt()
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Voice match strength", style = MaterialTheme.typography.bodyLarge)
+            Text(label, style = MaterialTheme.typography.bodyLarge, color = tint)
+        }
+        Text(
+            "Your \"Hey Sotto\" was more distinct than $rejected% of a reference set of other " +
+                "voices. This is a personalization aid, not a lock: a similar voice or a recording " +
+                "can still get through, so sensitive actions always ask you to confirm.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }
 
 @Composable

@@ -17,28 +17,19 @@ a duplicate native library. The runtime is `TfliteOwwRuntime`; the streaming mat
 The models are **not committed** (they are gitignored under `app/app/src/main/assets/oww/`, like
 the sherpa models). Reproduce them with the steps below.
 
-## Voice match (optional speaker-embedding model)
+## Voice match (optional "only wake for my voice")
 
 Per-user wake-word enrollment (issue #390) doubles as an optional "only wake for my voice" gate.
-It needs a fourth model alongside the openWakeWord front-end: a sherpa-onnx speaker-embedding
-model, loaded by `SpeakerEmbedder` (`voice/enroll/`) through the shipped sherpa AAR's
-`SpeakerEmbeddingExtractor`. Sotto uses 3D-Speaker's CAM++ trained on English VoxCeleb. It is
-also **not committed** (gitignored under `assets/oww/`, like the rest); fetch it into place:
+It uses a fourth model alongside the openWakeWord front-end: the trained text-dependent "Hey Sotto"
+d-vector `hey_sotto_speaker.tflite` (loaded by `SpeakerEmbedder` in `voice/enroll/`, run over the
+same `melspectrogram.tflite` the wake detector already streams), plus `voicematch_refs.bin`, a bank
+of reference-speaker embeddings for the enrollment "voice match strength" readout. Both are **not
+committed** (gitignored under `assets/oww/`, like the other models) and produced by the pipeline
+below. Voice match is optional: if the model is absent the wake word runs unchanged and enrollment
+hides the voice-match step. It is a casual personalization gate, never authentication (a short
+phrase is easy to replay).
 
-```bash
-curl -L -o app/app/src/main/assets/oww/speaker_embedding.onnx \
-  https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx
-```
-
-(The upstream release tag is spelled `speaker-recongition-models`; that is not a typo here.) The
-model is ~29 MB and must be named exactly `speaker_embedding.onnx` (see `SpeakerEmbedder.MODEL_ASSET`).
-Voice match is optional: if the file is absent the wake word runs unchanged and enrollment simply
-hides the voice-match toggle. To confirm it loads, build a debug APK and run enrollment; a device
-that produced no speaker model logs `voice match disabled` and offers threshold calibration only.
-Any sherpa-compatible speaker-embedding model works; swap the URL and keep the asset name. It is a
-casual personalization gate, never authentication (a short phrase is easy to replay).
-
-### Why CAM++ was replaced by a trained text-dependent model
+### Why a trained model, not an off-the-shelf speaker model
 
 CAM++ is a **text-independent** speaker model, and on a ~0.8 s identical phrase it is dominated by
 phonetic content, not voice identity: measured **EER ~17%** (essentially useless as a gate). This
@@ -59,9 +50,21 @@ The pipeline (all in this directory, working data under the gitignored `.voicema
 uv run --with piper-tts --with numpy --with scipy --with soundfile voicematch_gen_corpus.py \
     --piper-model /path/to/en_US-libritts_r-medium.onnx --speakers 400 --utts 8 --out .voicematch/corpus
 
-# 2. Train the GE2E d-vector and report held-out-speaker EER.
+# 2a. (spike) Quick GE2E d-vector on a generic mel front-end, to read held-out EER.
 uv run --with torch --with torchaudio --with numpy --with soundfile voicematch_train.py \
     --corpus .voicematch/corpus --epochs 40
+
+# 2b. (production) Train on the device's own melspectrogram front-end (feature parity), then
+#     export to TFLite with a parity check. Stage the model + a reference bank into assets/oww:
+uv run --with torch --with ai-edge-litert --with numpy --with soundfile --with onnx \
+    --with onnxscript --with onnx2tf --with tf_keras --with onnx-graphsurgeon --with sng4onnx \
+    --with simple_onnx_processing_tools --with onnxsim --with psutil --with tensorflow \
+    --with onnxruntime voicematch_train_prod.py --corpus .voicematch/corpus \
+    --melspec ../../app/app/src/main/assets/oww/melspectrogram.tflite --epochs 60
+cp .voicematch/prod/tf/hey_sotto_speaker_float32.tflite \
+    ../../app/app/src/main/assets/oww/hey_sotto_speaker.tflite
+# The reference bank (SVR1) powers the enrollment "voice match strength" readout; build it with
+# the same model over many distinct speakers (see voicematch_melfront.DvectorEmbedder).
 
 # 3. (offline study) Build the impostor/reference embedding bank + the app SVR1 reference asset.
 uv run --with sherpa-onnx --with piper-tts --with numpy --with scipy --with soundfile \
