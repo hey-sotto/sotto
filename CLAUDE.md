@@ -198,7 +198,15 @@ the **phone edge** and in **packaging**:
   `OpenWakeWordEngine`+`MicrophoneFrameSource` (pausing the always-on loop via the same
   `pauseAndAwait` handoff, since the mic is exclusive), reads the per-hop scores through the
   `onScore` seam, and drives a live Canvas "oscilloscope" graph (`OscilloscopeGraph`, honoring the
-  system remove-animations setting). "Say Hey Sotto 5 times" feeds `EnrollmentPeakCollector` ->
+  system remove-animations setting). Two rendering gotchas learned on device: the graph scrolls on a
+  single continuous `withFrameNanos` clock read inside the draw (not a per-score animation, which
+  froze between the ~10 Hz scores and read as stepping); and the speaker embedding (three TFLite
+  runs per utterance) runs off the capture loop on its own coroutine, so frame collection and the
+  scrolling line never stall waiting on it. The capture flash therefore fires the instant an
+  utterance closes (`EnrollmentSignal.Captured`), with the voiceprint following in a separate
+  `EnrollmentSignal.Embedded`; capture completes on the last `Embedded` so distinctiveness sees the
+  whole set. The intro screen also spells the wake phrase's pronunciation ("SOH-toe"). "Say Hey
+  Sotto 5 times" feeds `EnrollmentPeakCollector` ->
   `WakeWordCalibration.recommend` -> a per-user `wakeThreshold`; on accept it persists the
   threshold, turns the wake word on, and re-arms the service (a stop-then-start rebuilds the engine
   with the new value). An advanced checkbox swaps the guided capture for a manual threshold slider
