@@ -38,6 +38,47 @@ that produced no speaker model logs `voice match disabled` and offers threshold 
 Any sherpa-compatible speaker-embedding model works; swap the URL and keep the asset name. It is a
 casual personalization gate, never authentication (a short phrase is easy to replay).
 
+### Why CAM++ was replaced by a trained text-dependent model
+
+CAM++ is a **text-independent** speaker model, and on a ~0.8 s identical phrase it is dominated by
+phonetic content, not voice identity: measured **EER ~17%** (essentially useless as a gate). This
+is the same reason a generic model underperforms on short audio everywhere (an ECAPA-TDNN goes from
+2.3% EER at 2 s to 17% at 0.5 s). "Hey Siri" and "Hey Google" avoid this by using **text-dependent**
+speaker verification trained on the fixed wake phrase (Apple: 5-utterance enrollment, small d-vector,
+4.3% EER; Google: a GE2E LSTM d-vector, 2.4%). So Sotto trains its own small **text-dependent GE2E
+d-vector on "Hey Sotto"** and drops CAM++.
+
+A feasibility spike (a 0.38M-param GRU d-vector trained on the synthetic multi-speaker corpus below)
+reached **1.5% held-out-speaker EER**, and a TDNN variant exports to TFLite at ~1.2 MB with exact
+onnx2tf parity, replacing the 30 MB CAM++ model.
+
+The pipeline (all in this directory, working data under the gitignored `.voicematch/`):
+
+```bash
+# 1. Synthesize a multi-speaker "Hey Sotto" corpus (hundreds of Piper speakers x several utts).
+uv run --with piper-tts --with numpy --with scipy --with soundfile voicematch_gen_corpus.py \
+    --piper-model /path/to/en_US-libritts_r-medium.onnx --speakers 400 --utts 8 --out .voicematch/corpus
+
+# 2. Train the GE2E d-vector and report held-out-speaker EER.
+uv run --with torch --with torchaudio --with numpy --with soundfile voicematch_train.py \
+    --corpus .voicematch/corpus --epochs 40
+
+# 3. (offline study) Build the impostor/reference embedding bank + the app SVR1 reference asset.
+uv run --with sherpa-onnx --with piper-tts --with numpy --with scipy --with soundfile \
+    voicematch_build_refs.py --piper-model .../libritts_r.onnx \
+    --model ../../app/app/src/main/assets/oww/speaker_embedding.onnx --num 200 \
+    --npz .voicematch/impostors.npz --asset .voicematch/voicematch_refs.bin
+
+# 4. Tune the acceptance threshold against your own recordings (split one take into clips first).
+uv run --with numpy --with soundfile voicematch_split.py ~/heysotto.m4a .voicematch/genuine
+uv run --with sherpa-onnx --with numpy --with scipy --with soundfile voicematch_eval.py \
+    --model .../speaker_embedding.onnx --genuine .voicematch/genuine --impostors .voicematch/impostors.npz
+```
+
+The literature is consistent that synthetic positives alone over-confidently cluster: fold in real
+speakers and set the final threshold on **real** held-out voices (the same discipline as the 0.30
+wake threshold, which was tuned on-device).
+
 ## Why these training choices
 
 - **Pronunciation.** espeak (Piper's G2P) renders "sotto" as /sˈɑːɾoʊ/ ("SAH-toh"), the wrong
