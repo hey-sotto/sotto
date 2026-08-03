@@ -64,6 +64,13 @@ class VoiceprintTest {
     }
 
     @Test
+    fun maxSimilarityReturnsTheTrueMaxEvenWhenNegative() {
+        // Every member anti-correlated: the max is a real negative cosine, not floored to 0.
+        val set = arrayOf(floatArrayOf(-1f, 0f), floatArrayOf(-0.7f, -0.7f))
+        assertEquals(-0.7f, Voiceprint.maxSimilarity(floatArrayOf(1f, 0f), set), 0.05f)
+    }
+
+    @Test
     fun aZeroEmbeddingNeverClearsAPositiveThreshold() {
         // An embedding that never computed comes back as zeros; similarity is 0, below any real
         // acceptance threshold, so a missing embedding fails closed rather than matching.

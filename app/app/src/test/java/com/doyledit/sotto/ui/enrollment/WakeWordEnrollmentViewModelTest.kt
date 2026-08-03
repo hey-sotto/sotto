@@ -186,6 +186,66 @@ class WakeWordEnrollmentViewModelTest {
         }
 
     @Test
+    fun aVoiceprintSaveFailureLeavesVoiceMatchOffButKeepsTheThreshold() =
+        runTest(dispatcher) {
+            val prefs = VoicePreferencesStore(FakePreferenceBackend())
+            val throwingVault =
+                object : VoiceprintVault {
+                    override fun load(): Array<FloatArray>? = null
+
+                    override fun save(set: Array<FloatArray>) = error("storage failed")
+
+                    override fun clear() = Unit
+                }
+            val vm =
+                model(
+                    List(TARGET) { captured(0.4f, listOf(floatArrayOf(1f, 0f))) }.flatten(),
+                    preferences = prefs,
+                    vault = throwingVault,
+                )
+            vm.onStart()
+            advanceUntilIdle()
+
+            vm.effects.test {
+                vm.onAccept()
+                assertEquals(EnrollmentEffect.Applied(wakeWordEnabled = true), awaitItem())
+            }
+
+            // The save threw, so voice match stays off; the wake word and its threshold still apply.
+            assertTrue(prefs.state.value.wakeWord)
+            assertFalse(prefs.state.value.voiceMatchEnabled)
+            assertEquals(vm.state.value.recommendedThreshold, prefs.state.value.wakeThreshold, 0f)
+        }
+
+    @Test
+    fun advancedModeDoesNotEnrollAVoiceprint() =
+        runTest(dispatcher) {
+            val prefs = VoicePreferencesStore(FakePreferenceBackend())
+            val vault = FakeVault()
+            val vm =
+                model(
+                    List(TARGET) { captured(0.4f, listOf(floatArrayOf(1f, 0f))) }.flatten(),
+                    preferences = prefs,
+                    vault = vault,
+                )
+            vm.onToggleAdvanced(true)
+            vm.onStart()
+            advanceUntilIdle()
+            vm.onManualThreshold(0.4f)
+
+            vm.effects.test {
+                vm.onAccept()
+                assertEquals(EnrollmentEffect.Applied(wakeWordEnabled = true), awaitItem())
+            }
+
+            // Advanced mode tunes the threshold only; it must not silently register a voiceprint
+            // (the UI never showed the voice-match toggle or a distinctiveness reading there).
+            assertNull(vault.saved)
+            assertFalse(prefs.state.value.voiceMatchEnabled)
+            assertEquals(0.4f, prefs.state.value.wakeThreshold, 1e-4f)
+        }
+
+    @Test
     fun advancedModeSavesTheManualThreshold() =
         runTest(dispatcher) {
             val prefs = VoicePreferencesStore(FakePreferenceBackend())
@@ -237,16 +297,32 @@ class WakeWordEnrollmentViewModelTest {
     @Test
     fun redoClearsTheProgress() =
         runTest(dispatcher) {
-            val vm = model(List(TARGET) { captured(0.4f, listOf(floatArrayOf(1f, 0f))) }.flatten())
+            // The first capture completes; a redo's fresh capture here produces nothing, so the
+            // reset (back to zero, no stale voiceprint) is observable rather than re-populated.
+            val firstRun = List(TARGET) { captured(0.4f, listOf(floatArrayOf(1f, 0f))) }.flatten()
+            var runs = 0
+            val vm =
+                WakeWordEnrollmentViewModel(
+                    session = EnrollmentSession { flow { if (runs++ == 0) firstRun.forEach { emit(it) } } },
+                    preferences = VoicePreferencesStore(FakePreferenceBackend()),
+                    voiceprints = FakeVault(),
+                    micGranted = { true },
+                    target = TARGET,
+                    clock = { NOW },
+                    ioDispatcher = dispatcher,
+                )
             vm.onStart()
             advanceUntilIdle()
             assertEquals(EnrollmentPhase.Complete, vm.state.value.phase)
 
             vm.onRedo()
+            advanceUntilIdle()
 
-            // The synchronous reset: a fresh run starts from zero, with no stale voiceprint state.
+            // Redo awaits teardown, resets, and opens a fresh capture (empty here), so progress is
+            // back to zero with no stale voiceprint state and the loop is listening again.
             assertEquals(0, vm.state.value.captured)
             assertFalse(vm.state.value.voiceMatchAvailable)
+            assertEquals(EnrollmentPhase.Listening, vm.state.value.phase)
         }
 
     private companion object {

@@ -249,7 +249,14 @@ the **phone edge** and in **packaging**:
   `WakeWordListener` keeps a rolling ~1.5 s raw-audio ring (ephemeral, discarded as it rolls) and,
   behind a `WakeGate` seam, a `SpeakerVerifyingGate` re-embeds that window on a real detection and
   suppresses the wake unless the **max cosine over the enrolled set** clears `speakerThreshold`; a rejection does not consume the refractory window, and the gate falls open on
-  any missing model/voiceprint/embedding so it can never lock the owner out. The UI says plainly it
+  any missing model/voiceprint/embedding **or a thrown embedding** (an inference error must let the
+  wake through, not unwind the loop and disable the wake word) so it can never lock the owner out.
+  Two lifecycle rules keep the always-on loop honest under a re-arm: `WakeWordListener.run()` is
+  serialized by a `Mutex`, so a stop-then-start re-arm waits for the previous run to release the
+  engine, gate, and recorder rather than being refused and leaving the wake word dead; and the
+  enrollment session's teardown **joins** its capture coroutine before closing the engine/embedder
+  and resuming the loop (its `engine.accept` has no suspension point, so a bare cancel raced
+  `engine.close` and the microphone). The UI says plainly it
   is a personalization gate, not authentication (a short phrase is replayable), and the per-use
   tool-consent layer stays the real gate. The pure pieces (calibration, peak clustering, voiceprint
   math, ring buffer, distinctiveness, reference-bank codec, the enrollment ViewModel and gate over

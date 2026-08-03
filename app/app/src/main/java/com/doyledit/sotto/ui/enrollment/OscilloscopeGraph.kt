@@ -62,9 +62,12 @@ fun OscilloscopeGraph(
     val reduceMotion = rememberReduceMotion()
     val flash = remember { Animatable(0f) }
     LaunchedEffect(flashAt) {
-        if (flashAt == null) return@LaunchedEffect
+        // Under "remove animations" the flash is skipped entirely rather than lit-and-left: with
+        // no animateTo to clear it, snapping to 1f stuck a permanent teal wash over the graph. The
+        // filled progress dot already conveys the capture, so no flash there is the right behavior.
+        if (flashAt == null || reduceMotion) return@LaunchedEffect
         flash.snapTo(1f)
-        if (!reduceMotion) flash.animateTo(0f, tween(durationMillis = FLASH_MILLIS))
+        flash.animateTo(0f, tween(durationMillis = FLASH_MILLIS))
     }
 
     // One always-running frame clock, read in the draw so the trace redraws every frame. The scroll

@@ -13,6 +13,7 @@ import com.doyledit.sotto.voice.oww.OwwDetector
 import com.doyledit.sotto.voice.oww.TfliteOwwRuntime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.coroutineScope
@@ -137,7 +138,11 @@ class MicEnrollmentSession(
                     // coroutine would otherwise throw and skip releasing the model and, worse,
                     // resuming the always-on wake loop.
                     withContext(NonCancellable) {
-                        capture.cancel()
+                        // Join, not just cancel: the capture loop's ring.append/engine.accept has no
+                        // suspension point, so a bare cancel can leave engine.accept running when
+                        // engine.close() fires (native TFLite run/close race), and can resume the
+                        // always-on loop before this session's recorder is released (mic double-open).
+                        capture.cancelAndJoin()
                         embedRequests.close()
                         embedJob.join() // let an in-flight embed finish before the model is released
                         engine.close()

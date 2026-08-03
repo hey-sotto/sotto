@@ -40,11 +40,21 @@ class EnrollmentPeakCollectorTest {
     @Test
     fun separatesTwoUtterancesByTheGap() {
         val c = EnrollmentPeakCollector()
-        c.feed(listOf(0.3f, 0.7f))
+        c.feed(listOf(0.3f, 0.5f, 0.7f))
         c.feed(gap)
-        c.feed(listOf(0.4f, 0.55f))
+        c.feed(listOf(0.4f, 0.5f, 0.55f))
         c.feed(gap)
         assertEquals(listOf(0.7f, 0.55f), c.peaks)
+    }
+
+    @Test
+    fun rejectsAShortNoiseTransient() {
+        val c = EnrollmentPeakCollector()
+        // A loud but brief blip (fewer than MIN_ACTIVE_HOPS above the floor) is not a phrase,
+        // so it does not count even though its peak clears CAPTURE_MIN.
+        c.feed(listOf(0.7f, 0.6f))
+        c.feed(gap)
+        assertTrue(c.peaks.isEmpty())
     }
 
     @Test

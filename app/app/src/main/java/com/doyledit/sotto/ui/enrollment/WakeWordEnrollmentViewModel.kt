@@ -25,6 +25,7 @@ import com.doyledit.sotto.voice.oww.WakeWordCalibration
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -133,28 +134,34 @@ class WakeWordEnrollmentViewModel(
 
     /** Discard this run and capture again. */
     fun onRedo() {
-        embeddings.clear()
-        capturedPeaks.clear()
-        _state.value =
-            _state.value.copy(
-                phase = EnrollmentPhase.Intro,
-                captured = 0,
-                trace = emptyList(),
-                liveScore = 0f,
-                active = false,
-                flashAt = null,
-                voiceMatchAvailable = false,
-                error = null,
-            )
-        stopCapture()
-        beginCapture()
+        viewModelScope.launch {
+            // Await the previous session's teardown (mic released) before opening a fresh capture,
+            // or the two recorders race and the resumed always-on loop can grab the mic mid-restart.
+            awaitCaptureStopped()
+            _state.value =
+                _state.value.copy(
+                    phase = EnrollmentPhase.Intro,
+                    captured = 0,
+                    flashAt = null,
+                    voiceMatchAvailable = false,
+                    error = null,
+                )
+            beginCapture()
+        }
     }
 
     /** Persist the calibrated threshold and the voice-match choice, then re-arm the wake word. */
     fun onAccept() {
         val current = _state.value
-        val wantVoiceMatch = current.voiceMatchAvailable && current.voiceMatchEnabled
+        // Voice match rides the guided flow only: advanced mode shows no distinctiveness or toggle,
+        // so enrolling a voiceprint there would register one silently against the default threshold.
+        val wantVoiceMatch = !current.advanced && current.voiceMatchAvailable && current.voiceMatchEnabled
         viewModelScope.launch {
+            // Stop capturing and wait for the recorder/engine to be released before saving and
+            // re-arming: it makes the voiceprint save read a settled embeddings set (no concurrent
+            // append from a still-live advanced-mode capture) and keeps the re-armed wake service
+            // from racing the enrollment recorder still closing.
+            awaitCaptureStopped()
             // Voice match is only enabled if the voiceprint actually persisted: a storage failure
             // must not crash the accept, nor arm a gate with nothing to compare against. The
             // threshold and the wake word are still applied regardless.
@@ -175,7 +182,6 @@ class WakeWordEnrollmentViewModel(
                             ?: preferences.state.value.voiceMatchSelfConsistency,
                 ),
             )
-            stopCapture()
             _effects.trySend(EnrollmentEffect.Applied(wakeWordEnabled = true))
         }
     }
@@ -255,6 +261,15 @@ class WakeWordEnrollmentViewModel(
 
     private fun stopCapture() {
         captureJob?.cancel()
+        captureJob = null
+    }
+
+    // Stop capture and suspend until the session's teardown (recorder released, engine/embedder
+    // closed, always-on loop resumed) has actually run, so a save or a re-arm that follows is not
+    // racing a still-open recorder or a still-appending capture. The session's cleanup is
+    // NonCancellable, so this join completes even though we cancel the job.
+    private suspend fun awaitCaptureStopped() {
+        captureJob?.cancelAndJoin()
         captureJob = null
     }
 

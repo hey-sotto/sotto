@@ -18,7 +18,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
-import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** A wake phrase the spotter heard: the phrase itself and the clock reading it fired at. */
 data class WakeWordDetection(
@@ -114,7 +115,7 @@ class WakeWordListener(
     val detections: SharedFlow<WakeWordDetection> = _detections.asSharedFlow()
 
     private val paused = MutableStateFlow(false)
-    private val running = AtomicBoolean(false)
+    private val runMutex = Mutex()
     private var lastDetectionAt: Long? = null
     private var framesSeen = false
 
@@ -142,17 +143,19 @@ class WakeWordListener(
 
     /**
      * Run the loop until it is cancelled or gives up. Called by the hotword foreground service;
-     * cancelling it releases both the microphone and the model. A second concurrent call is
-     * refused (it returns immediately) rather than opening a second microphone on the shared
-     * process-scoped listener.
+     * cancelling it releases the microphone, the model, and the gate.
+     *
+     * Serialized on this process-scoped singleton by [runMutex]: a re-arm (the service stopped and
+     * immediately started when the user changes the threshold or voice match) launches a fresh
+     * `run()` that waits for the previous one to fully release its engine, gate, and recorder
+     * before arming. The earlier `compareAndSet` guard instead *refused* the overlapping start and
+     * returned at once, which let the service `stopSelf()` and left the wake word dead after an
+     * enrollment accept. Because every start is always preceded by a stop (the loop is cancelled),
+     * the waiter is guaranteed to be released rather than blocking forever.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     suspend fun run() {
-        if (!running.compareAndSet(false, true)) {
-            Log.i(TAG, "wake word already running; ignoring the duplicate start")
-            return
-        }
-        try {
+        runMutex.withLock {
             // A fresh run starts from a clean slate, so a failure recorded by the previous one
             // cannot make this one look broken before it has tried anything.
             _state.value = WakeWordState()
@@ -175,10 +178,9 @@ class WakeWordListener(
                 Log.w(TAG, "wake word gave up: ${stopped.message}")
             } finally {
                 engine.close()
+                gate.close()
                 _state.update { it.copy(listening = false) }
             }
-        } finally {
-            running.set(false)
         }
     }
 

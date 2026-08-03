@@ -62,6 +62,41 @@ class WakeGateTest {
     }
 
     @Test
+    fun fallsOpenWhenEmbeddingThrows() {
+        // A throwing embedder (a TFLite shape mismatch, OOM) must let the wake through, not
+        // propagate out of the gate and unwind the whole loop, disabling the wake word.
+        val gate =
+            SpeakerVerifyingGate(arrayOf(enrolled), threshold = 0.5f) {
+                object : SpeakerEmbedder {
+                    override fun embed(samples: FloatArray): FloatArray = error("model blew up")
+
+                    override fun release() = Unit
+                }
+            }
+
+        assertTrue(gate.allow(window))
+    }
+
+    @Test
+    fun closeReleasesTheEmbedder() {
+        var released = false
+        val embedder =
+            object : SpeakerEmbedder {
+                override fun embed(samples: FloatArray): FloatArray = floatArrayOf(1f, 0f)
+
+                override fun release() {
+                    released = true
+                }
+            }
+        val gate = SpeakerVerifyingGate(arrayOf(enrolled), threshold = 0.5f) { embedder }
+
+        gate.allow(window) // build the embedder
+        gate.close()
+
+        assertTrue(released)
+    }
+
+    @Test
     fun buildsTheEmbedderOnceAndReusesIt() {
         var builds = 0
         val embedder = FakeEmbedder(floatArrayOf(1f, 0f))

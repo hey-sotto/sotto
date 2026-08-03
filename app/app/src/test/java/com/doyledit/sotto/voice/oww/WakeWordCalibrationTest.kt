@@ -4,6 +4,7 @@
 package com.doyledit.sotto.voice.oww
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -15,6 +16,14 @@ class WakeWordCalibrationTest {
     @Test
     fun tooFewSamplesKeepsTheDefault() {
         assertEquals(OwwDetector.DEFAULT_THRESHOLD, WakeWordCalibration.recommend(listOf(0.7f, 0.6f)), 0f)
+    }
+
+    @Test
+    fun atExactlyTheMinimumItCalibrates() {
+        // Three peaks (MIN_SAMPLES) is the first count that calibrates from the voice rather than
+        // returning the shipped default unchanged (two peaks keep it, per the test above).
+        val t = WakeWordCalibration.recommend(listOf(0.6f, 0.65f, 0.7f))
+        assertNotEquals(OwwDetector.DEFAULT_THRESHOLD, t)
     }
 
     @Test

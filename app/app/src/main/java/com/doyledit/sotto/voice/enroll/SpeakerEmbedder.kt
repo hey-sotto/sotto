@@ -51,10 +51,22 @@ interface SpeakerEmbedder {
             runCatching {
                 requireAssets(assets, SPEAKER_MODEL, MELSPEC_MODEL)
                 val options = Interpreter.Options().apply { numThreads = 1 }
-                TfliteSpeakerEmbedder(
-                    melspec = Interpreter(loadModel(assets, MELSPEC_MODEL), options),
-                    dvector = Interpreter(loadModel(assets, SPEAKER_MODEL), options),
-                )
+                // Build one interpreter at a time and close what was built if a later step throws,
+                // so a partial load (a corrupt d-vector model, or the dim read in the embedder init)
+                // does not orphan the melspec interpreter.
+                val melspec = Interpreter(loadModel(assets, MELSPEC_MODEL), options)
+                val dvector =
+                    runCatching { Interpreter(loadModel(assets, SPEAKER_MODEL), options) }
+                        .getOrElse {
+                            melspec.close()
+                            throw it
+                        }
+                runCatching { TfliteSpeakerEmbedder(melspec, dvector) }
+                    .getOrElse {
+                        melspec.close()
+                        dvector.close()
+                        throw it
+                    }
             }.getOrElse {
                 Log.i(TAG, "speaker model unavailable; voice match disabled", it)
                 null

@@ -233,19 +233,24 @@ class WakeWordListenerTest {
         }
 
     @Test
-    fun `a second run while one is live is refused rather than opening a second microphone`() =
+    fun `a second run waits for the live one to release rather than opening a second microphone`() =
         runTest(UnconfinedTestDispatcher()) {
             val fixture = Fixture()
             val listener = fixture.listener()
-            val run = launch { listener.run() }
+            val run1 = launch { listener.run() }
             assertEquals(1, fixture.microphone.opens)
 
-            listener.run()
-
+            // A second start while the first is live does not open a second microphone; it waits
+            // on the run lock (the old behavior refused it outright and left a re-arm dead).
+            val run2 = launch { listener.run() }
             assertEquals(1, fixture.microphone.opens)
-            assertTrue(listener.state.value.listening)
             assertFalse(fixture.spotter.closed)
-            run.cancelAndJoin()
+
+            // Once the first releases, the waiter arms with a fresh microphone (a real re-arm).
+            run1.cancelAndJoin()
+            assertEquals(2, fixture.microphone.opens)
+
+            run2.cancelAndJoin()
         }
 
     @Test

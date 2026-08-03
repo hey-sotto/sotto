@@ -27,6 +27,9 @@ fun interface WakeGate {
      */
     fun allow(window: FloatArray): Boolean
 
+    /** Release any native resources the gate holds (a speaker embedder). Default: nothing. */
+    fun close() {}
+
     companion object {
         /** The default: no extra gate, every detection is honored. */
         val ALLOW_ALL: WakeGate = WakeGate { true }
@@ -57,7 +60,22 @@ class SpeakerVerifyingGate(
     @Synchronized
     override fun allow(window: FloatArray): Boolean {
         val active = embedderOrNull() ?: return true
-        return admits(active.embed(window))
+        // Fall open on any embedding failure (shape mismatch, OOM, a partial window): the gate is
+        // optional personalization, and a throw here would otherwise unwind the whole wake loop and
+        // disable "Hey Sotto" until the service is re-armed. A missing embedding admits, so does a
+        // failed one.
+        return runCatching { admits(active.embed(window)) }
+            .getOrElse {
+                Log.w(TAG, "voice-match embedding failed; letting the wake through", it)
+                true
+            }
+    }
+
+    @Synchronized
+    override fun close() {
+        embedder?.release()
+        embedder = null
+        resolved = false
     }
 
     private fun admits(embedding: FloatArray): Boolean {

@@ -30,6 +30,7 @@ class EnrollmentPeakCollector {
         private set
 
     private var quietRun = 0
+    private var activeHops = 0
 
     /**
      * Fold one per-hop score into the collector.
@@ -45,6 +46,7 @@ class EnrollmentPeakCollector {
         if (score >= FLOOR) {
             active = true
             quietRun = 0
+            activeHops++
             if (score > currentPeak) currentPeak = score
             return null
         }
@@ -53,10 +55,16 @@ class EnrollmentPeakCollector {
             quietRun++
             if (quietRun >= GAP_HOPS) {
                 val peak = currentPeak
+                val hops = activeHops
                 active = false
                 currentPeak = 0f
                 quietRun = 0
-                if (peak >= CAPTURE_MIN) {
+                activeHops = 0
+                // A real "Hey Sotto" holds above the floor for most of its ~0.7 s (many hops); a
+                // stray noise blip spans one or two. Requiring a minimum span rejects those
+                // transients without a peak-height gate that would penalise a quiet/far speaker
+                // (whose whole point is calibration). Peak-vs-threshold tuning stays device work.
+                if (peak >= CAPTURE_MIN && hops >= MIN_ACTIVE_HOPS) {
                     _peaks.add(peak)
                     captured = peak
                 }
@@ -71,6 +79,7 @@ class EnrollmentPeakCollector {
         currentPeak = 0f
         active = false
         quietRun = 0
+        activeHops = 0
     }
 
     companion object {
@@ -83,5 +92,9 @@ class EnrollmentPeakCollector {
 
         /** An utterance's peak must clear this to count, so noise and mumbles are ignored. */
         const val CAPTURE_MIN: Float = 0.2f
+
+        /** Hops above [FLOOR] an utterance must span to count (~0.3 s), so a one- or two-hop noise
+         * transient is not captured as a phrase. Well under a real "Hey Sotto". */
+        const val MIN_ACTIVE_HOPS: Int = 3
     }
 }

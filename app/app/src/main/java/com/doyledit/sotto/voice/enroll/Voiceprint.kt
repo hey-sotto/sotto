@@ -57,12 +57,14 @@ object Voiceprint {
         embedding: FloatArray,
         set: Array<FloatArray>,
     ): Float {
-        var best = 0f
+        var best = Float.NEGATIVE_INFINITY
         for (member in set) {
             if (member.size != embedding.size) continue
             best = maxOf(best, cosineSimilarity(embedding, member))
         }
-        return best
+        // The true maximum, including a negative one; an empty or all-mismatched set has no member
+        // to compare and yields 0 (never clears a positive threshold), as the docs promise.
+        return if (best == Float.NEGATIVE_INFINITY) 0f else best
     }
 
     /**
