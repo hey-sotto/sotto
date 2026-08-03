@@ -5,6 +5,7 @@ package com.doyledit.sotto.voice
 
 import android.content.Context
 import com.doyledit.sotto.settings.PreferenceBackend
+import com.doyledit.sotto.voice.oww.OwwDetector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -52,6 +53,9 @@ data class VoicePreferences(
     val speed: Float = 1.0f,
     val mode: VoiceInputMode = VoiceInputMode.HANDS_FREE,
     val wakeWord: Boolean = false,
+    /** The "Hey Sotto" detection threshold, defaulting to the device-tuned ship value and
+     * overridden by per-user enrollment calibration or the advanced manual slider (#390). */
+    val wakeThreshold: Float = OwwDetector.DEFAULT_THRESHOLD,
 )
 
 /**
@@ -75,6 +79,7 @@ class VoicePreferencesStore(
         prefs.putFloat(KEY_SPEED, preferences.speed)
         prefs.putString(KEY_MODE, preferences.mode.name)
         prefs.putBoolean(KEY_WAKE_WORD, preferences.wakeWord)
+        prefs.putFloat(KEY_WAKE_THRESHOLD, preferences.wakeThreshold)
     }
 
     /** Re-read the backing file, after the settings data reset cleared it underneath. */
@@ -90,6 +95,7 @@ class VoicePreferencesStore(
             speed = prefs.float(KEY_SPEED, default.speed),
             mode = VoiceInputMode.entries.firstOrNull { it.name == storedMode } ?: default.mode,
             wakeWord = prefs.boolean(KEY_WAKE_WORD, default.wakeWord),
+            wakeThreshold = prefs.float(KEY_WAKE_THRESHOLD, default.wakeThreshold),
         )
     }
 
@@ -101,6 +107,7 @@ class VoicePreferencesStore(
         private const val KEY_SPEED = "speed"
         private const val KEY_MODE = "mode"
         private const val KEY_WAKE_WORD = "wake_word"
+        private const val KEY_WAKE_THRESHOLD = "wake_threshold"
 
         /** The store over this app's real voice preference file. */
         fun forContext(context: Context): VoicePreferencesStore {
