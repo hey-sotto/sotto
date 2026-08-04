@@ -363,12 +363,13 @@ class OllamaModelClient:
         cold-load latency (issue #226).
 
         A ``200`` from ``/api/generate`` is not proof the model stayed resident: a
-        tag the backend cannot actually serve (for example an MLX-format model under
-        an Ollama that runs only GGUF) can answer the empty generate without loading,
-        which would leave a phantom "active but not loaded" model that every turn
-        then cold-starts. So the pin is verified against ``/api/ps``: if the model is
-        not in the resident set afterwards, the pin failed and this raises rather than
-        reporting success, so the caller does not persist a broken active model.
+        tag the backend cannot actually load (not pulled, or an ``*-mlx`` tag on an
+        Ollama build too old to have the MLX engine) can answer the empty generate
+        without loading, which would leave a phantom "active but not loaded" model
+        that every turn then cold-starts. So the pin is verified against ``/api/ps``:
+        if the model is not in the resident set afterwards, the pin failed and this
+        raises rather than reporting success, so the caller does not persist a broken
+        active model.
 
         Arguments:
             model: The backend tag to load and pin resident.
@@ -392,8 +393,8 @@ class OllamaModelClient:
             )
         if not _is_resident(model, await self.loaded_models()):
             raise ModelBackendError(
-                f"'{model}' did not become resident after pinning; the backend may be "
-                "unable to serve this tag (Ollama runs GGUF models, not MLX).",
+                f"'{model}' did not become resident after pinning; check the model is "
+                "pulled, and that an '*-mlx' tag is on an MLX-capable Ollama build.",
                 status_code=502,
             )
 
