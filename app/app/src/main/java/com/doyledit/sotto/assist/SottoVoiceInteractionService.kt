@@ -59,10 +59,18 @@ class SottoVoiceInteractionService : VoiceInteractionService() {
          * back to the in-app path. Safe to call from any process context: it forwards to the
          * assistant service instance, which is the one the background-activity-start rules exempt.
          */
+        @Suppress("TooGenericExceptionCaught")
         fun showSession(): Boolean {
             val service = instance ?: return false
-            service.showSession(Bundle.EMPTY, 0)
-            return true
+            return try {
+                service.showSession(Bundle.EMPTY, 0)
+                true
+            } catch (error: Exception) {
+                // The binding died between onReady and here, or the system no longer treats this as
+                // the active service. Report failure so the caller takes the in-app fallback.
+                Log.w(TAG, "showSession refused", error)
+                false
+            }
         }
     }
 }
@@ -98,6 +106,8 @@ class SottoVoiceInteractionSession(
     private val wakeWord by lazy { WakeWord.getInstance(context) }
     private var dictation: OnDeviceDictation? = null
     private var tts: OnDeviceTts? = null
+    private var micReleased = false
+    private var finishing = false
 
     override fun onCreateContentView(): View {
         val appContext = context.applicationContext
@@ -118,7 +128,7 @@ class SottoVoiceInteractionSession(
                         viewModel = viewModel(factory = ConversationViewModel.transportFactory(appContext)),
                         dictation = dictationEngine,
                         tts = ttsEngine,
-                        onExit = { finish() },
+                        onExit = { dismiss() },
                     )
                 }
             }
@@ -134,23 +144,52 @@ class SottoVoiceInteractionSession(
         // Take the microphone from the always-on listener before the overlay starts capturing,
         // and tell the in-app handoff (if the app is also foreground) to stand down. The mic is
         // exclusive, so the listener must release its recorder; the handoff must not resume it.
+        micReleased = false
         wakeWord.setOverlayActive(true)
         wakeWord.listener.pause()
         host.toResumed()
     }
 
+    override fun onHide() {
+        super.onHide()
+        Log.i(TAG, "voice overlay hidden")
+        // The window is going away: our Close/tap-away, or the system hiding the session (Home,
+        // another assist). The platform keeps a session warm and hides rather than destroys it, so
+        // releasing the microphone only in onDestroy would leave the always-on listener paused
+        // (the wake word dead) after the first use. Release it here, then finish() so the ~330 MB
+        // engines are freed in onDestroy instead of lingering behind a hidden window.
+        releaseMic()
+        dismiss()
+    }
+
     override fun onDestroy() {
-        // Tear the composition down first: its onDispose stops the mic and any speech, so the
-        // engines are idle before they are released here.
+        // Belt and braces: release the mic in case onDestroy ever arrives without onHide.
+        releaseMic()
+        // Tear the composition down (its onDispose stops the mic and any speech), then release the
+        // engines.
         host.toDestroyed()
         dictation?.close()
         tts?.close()
         dictation = null
         tts = null
-        // Hand the microphone back to the always-on listener and let the in-app handoff resume it.
+        super.onDestroy()
+    }
+
+    /** Hand the microphone back to the always-on listener and let the in-app handoff resume it. */
+    private fun releaseMic() {
+        if (micReleased) return
+        micReleased = true
+        dictation?.cancel()
+        tts?.stop()
         wakeWord.listener.resume()
         wakeWord.setOverlayActive(false)
-        super.onDestroy()
+    }
+
+    /** Finish the session once; finish() reaches here again through onHide, hence the guard. */
+    private fun dismiss() {
+        if (finishing) return
+        finishing = true
+        finish()
     }
 }
 
