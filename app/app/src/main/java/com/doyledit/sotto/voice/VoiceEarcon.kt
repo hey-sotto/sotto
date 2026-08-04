@@ -8,7 +8,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.util.Log
 import kotlin.math.PI
-import kotlin.math.min
+import kotlin.math.cos
 import kotlin.math.sin
 
 /**
@@ -88,23 +88,26 @@ object VoiceEarcon {
         return out
     }
 
-    /** Linear attack over the first [FADE_SAMPLES] and decay over the last, flat between. */
+    /**
+     * A raised-cosine (Hann) window over the whole note: the tone swells in and fades out
+     * with no hard edges, so it reads as a soft "bloop" rather than a hard beep. Linear
+     * fades with a flat, loud sustain (the first cut) were what made it grating.
+     */
     private fun envelope(
         n: Int,
         total: Int,
     ): Float {
-        val attack = min(1f, n.toFloat() / FADE_SAMPLES)
-        val decay = min(1f, (total - n).toFloat() / FADE_SAMPLES)
-        return min(attack, decay)
+        if (total <= 1) return 0f
+        return 0.5f * (1f - cos(2.0 * PI * n / (total - 1)).toFloat())
     }
 
     private const val TAG = "SottoEarcon"
     private const val SAMPLE_RATE = 44_100
-    private const val NOTE_MS = 110
+    private const val NOTE_MS = 90
     private const val TAIL_MS = 60L
 
-    // A gentle rising pair (A5 -> E6), low enough to be warm and clearly audible.
-    private val NOTES = floatArrayOf(880.0f, 1_318.5f)
-    private const val AMPLITUDE = 0.6f
-    private const val FADE_SAMPLES = 500
+    // Two soft, low notes rising a gentle major third (C5 -> E5): warm and clearly present
+    // without being piercing. Kept well below the old A5/E6 so it does not cut.
+    private val NOTES = floatArrayOf(523.25f, 659.25f)
+    private const val AMPLITUDE = 0.22f
 }

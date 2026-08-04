@@ -291,9 +291,12 @@ the **phone edge** and in **packaging**:
   plays, because listening through Sotto's own loud `USAGE_ASSISTANT` TTS let the recognizer
   transcribe it and trip a false barge-in that cut replies off (platform AEC is best-effort);
   push-to-talk still interrupts by holding the button, and `BargeInDetector` is retained for a
-  future full-duplex pass with stronger echo cancellation. A short earcon (`VoiceEarcon`) plays the
-  instant the mic actually goes hot (a new `DictationState.capturing`), so the wake's brief
-  load/hand-off delay has a clear "you can talk now" cue. The reactive orb is now `VoiceVisualizer`
+  future full-duplex pass with stronger echo cancellation. A soft earcon (`VoiceEarcon`, a
+  Hann-windowed low two-note "bloop", not a piercing beep) plays the instant the mic actually goes
+  hot (a new `DictationState.capturing`), so the wake's brief load/hand-off delay has a clear "you
+  can talk now" cue. It fires **only on the wake overlay** (`rememberVoiceLoop`'s `chimeOnListen`,
+  true from `VoiceOverlay`, false in-app): in-app voice mode is opened by a deliberate tap, so its
+  onset is not in doubt and a chime every hands-free turn would just be noise. The reactive orb is now `VoiceVisualizer`
   (a glowing amber core + expanding ripple rings on a continuous clock, mic-level-reactive) rather
   than a flat circle. An assist gesture lands in the same session, so the
   gesture now opens the same overlay rather than bouncing to the full-screen in-app voice mode

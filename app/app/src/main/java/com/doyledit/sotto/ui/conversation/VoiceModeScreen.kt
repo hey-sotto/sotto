@@ -118,6 +118,7 @@ internal fun rememberVoiceLoop(
     dictation: OnDeviceDictation,
     tts: OnDeviceTts,
     onExit: () -> Unit,
+    chimeOnListen: Boolean = false,
 ): VoiceLoopState {
     val context = LocalContext.current
     val prefsStore = remember { VoicePreferencesStore.forContext(context) }
@@ -165,10 +166,12 @@ internal fun rememberVoiceLoop(
         }
     }
 
-    // A short chime the instant the mic actually goes hot (capture began, past the model-load and
-    // mic hand-off delay a wake incurs), so the user knows exactly when Sotto can hear them.
-    LaunchedEffect(dictationState.capturing) {
-        if (dictationState.capturing) VoiceEarcon.playListening()
+    // A soft chime the instant the mic actually goes hot (capture began, past the model-load and
+    // mic hand-off delay a wake incurs), so the user knows when Sotto can hear them. Only on the
+    // wake overlay: in-app voice mode was opened by a deliberate tap, so its onset is not in doubt
+    // and a chime every hands-free turn would just be noise.
+    LaunchedEffect(chimeOnListen, dictationState.capturing) {
+        if (chimeOnListen && dictationState.capturing) VoiceEarcon.playListening()
     }
 
     // A finished utterance becomes a chat turn.

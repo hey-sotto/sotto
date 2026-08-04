@@ -31,6 +31,6 @@ fun VoiceOverlay(
     tts: OnDeviceTts,
     onExit: () -> Unit,
 ) {
-    val loop = rememberVoiceLoop(viewModel, dictation, tts, onExit)
+    val loop = rememberVoiceLoop(viewModel, dictation, tts, onExit, chimeOnListen = true)
     VoiceOverlayContent(ui = loop.ui, actions = loop.actions)
 }
