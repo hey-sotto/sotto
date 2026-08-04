@@ -130,7 +130,15 @@ public extension ServiceSpec {
             service: .ollama,
             executable: "ollama",
             arguments: ["serve"],
-            environment: ["OLLAMA_HOST": configuration.ollamaAuthority],
+            // OLLAMA_KEEP_ALIVE=-1 keeps a loaded model resident instead of unloading it
+            // after Ollama's 5-minute idle default, so a turn after a quiet spell does not
+            // cold-load a 26-31B model. This matters only when Sotto manages Ollama; an
+            // adopted external instance (adoptExternal) keeps its own config. Mirrors the
+            // deploy/mac-mini launchd agent.
+            environment: [
+                "OLLAMA_HOST": configuration.ollamaAuthority,
+                "OLLAMA_KEEP_ALIVE": "-1",
+            ],
             readiness: .http(URL(string: "http://\(configuration.ollamaAuthority)/api/version")!),
             readinessTimeout: 30,
             // Ollama is often already running under its own agent (Homebrew, an
