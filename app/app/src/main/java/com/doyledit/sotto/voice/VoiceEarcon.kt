@@ -15,52 +15,60 @@ import kotlin.math.sin
  * A short "I'm listening" chime played the instant the microphone goes hot (issue #388 follow-up).
  * A spotted wake opens the overlay with a load delay before capture actually starts, so without a
  * cue the user cannot tell when Sotto can hear them. This is that cue: two quick ascending notes
- * with a soft envelope, synthesized on the fly (no bundled asset) and routed as assistant
- * sonification.
+ * with a soft envelope, synthesized on the fly (no bundled asset).
  *
- * It is intentionally brief and non-vocal so the recognizer, which is live when it plays, does not
+ * It is routed as [AudioAttributes.USAGE_ASSISTANT], the same path Sotto's spoken replies use, so
+ * it is audible wherever the reply is (a sonification usage rides the notification volume, which is
+ * routinely low or ducked, and was inaudible in testing). Playback runs on its own short-lived
+ * thread that holds the track for the whole clip and releases it after, so nothing garbage-collects
+ * the track mid-play. It is intentionally brief and non-vocal so the live recognizer does not
  * transcribe it as speech.
  */
 object VoiceEarcon {
     private val pcm: ShortArray by lazy { synthesize() }
+    private val durationMs: Long get() = (pcm.size * 1_000L / SAMPLE_RATE) + TAIL_MS
 
     /** Play the listening chime once. Best-effort: a playback failure must never break a turn. */
-    @Suppress("TooGenericExceptionCaught")
     fun playListening() {
-        try {
-            val track =
-                AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build(),
-                    ).setAudioFormat(
-                        AudioFormat.Builder()
-                            .setSampleRate(SAMPLE_RATE)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .build(),
-                    ).setBufferSizeInBytes(pcm.size * 2)
-                    .setTransferMode(AudioTrack.MODE_STATIC)
-                    .build()
-            track.write(pcm, 0, pcm.size)
-            track.setNotificationMarkerPosition(pcm.size)
-            track.setPlaybackPositionUpdateListener(
-                object : AudioTrack.OnPlaybackPositionUpdateListener {
-                    override fun onMarkerReached(t: AudioTrack) {
-                        t.runCatching {
-                            stop()
-                            release()
-                        }
-                    }
+        Thread {
+            @Suppress("TooGenericExceptionCaught")
+            try {
+                play()
+            } catch (error: Exception) {
+                Log.w(TAG, "earcon failed", error)
+            }
+        }.apply {
+            isDaemon = true
+            name = "sotto-earcon"
+            start()
+        }
+    }
 
-                    override fun onPeriodicNotification(t: AudioTrack) = Unit
-                },
-            )
-            track.play()
-        } catch (error: Exception) {
-            Log.w(TAG, "earcon failed", error)
+    private fun play() {
+        val track =
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build(),
+                ).setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(SAMPLE_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .build(),
+                ).setBufferSizeInBytes(pcm.size * 2)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+        Log.i(TAG, "earcon play (${pcm.size} samples)")
+        track.write(pcm, 0, pcm.size)
+        track.play()
+        // Hold the track for the whole clip; releasing (or GC'ing) it early cuts the sound off.
+        Thread.sleep(durationMs)
+        track.runCatching {
+            stop()
+            release()
         }
     }
 
@@ -92,10 +100,11 @@ object VoiceEarcon {
 
     private const val TAG = "SottoEarcon"
     private const val SAMPLE_RATE = 44_100
-    private const val NOTE_MS = 90
+    private const val NOTE_MS = 110
+    private const val TAIL_MS = 60L
 
-    // A gentle rising major-third-ish pair (E6 -> A6), read as a friendly "ready" cue.
-    private val NOTES = floatArrayOf(1_318.5f, 1_760.0f)
-    private const val AMPLITUDE = 0.35f
-    private const val FADE_SAMPLES = 400
+    // A gentle rising pair (A5 -> E6), low enough to be warm and clearly audible.
+    private val NOTES = floatArrayOf(880.0f, 1_318.5f)
+    private const val AMPLITUDE = 0.6f
+    private const val FADE_SAMPLES = 500
 }
