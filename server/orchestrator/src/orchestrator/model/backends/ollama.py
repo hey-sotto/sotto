@@ -3,11 +3,15 @@
 
 """Ollama model backend.
 
-Talks to Ollama's OpenAI-compatible endpoint and normalizes its streamed
-chunks into the ModelEvent sequence defined in docs/specs/agent-loop.md. This
-backend is the reference implementation and is exercised in CI only through a
-mocked transport. Live runs against a real Ollama are marked gpu and run on a
-self-hosted Mac runner.
+Streams completions over Ollama's **native** ``/api/chat`` endpoint (not the
+OpenAI-compatible ``/v1/chat/completions``) and normalizes its NDJSON chunks into
+the ModelEvent sequence defined in docs/specs/agent-loop.md. Native because it is
+the only path that honors ``think: false``: Gemma 4 reasons for hundreds of tokens
+before any content, and no field on Ollama's OpenAI endpoint disables that, so the
+OpenAI path costs seconds of time-to-first-token (docs/benchmarks/model-tiers.md).
+Management still uses the native ``/api/*`` endpoints and health the ``/v1/models``
+one. This backend is exercised in CI only through a mocked transport; live runs
+against a real Ollama are marked gpu and run on a self-hosted Mac runner.
 """
 
 from __future__ import annotations
@@ -30,17 +34,17 @@ from orchestrator.model.types import (
 )
 from orchestrator.schemas import Usage
 
-_COMPLETIONS_PATH = "/v1/chat/completions"
 _MODELS_PATH = "/v1/models"
 # Ollama's native (non-OpenAI) endpoints. These live at the host root, not under
-# ``/v1``, and are the only way to list installed models, see what is resident, pin
-# a model loaded, and pull a new one (issue #226). A gateway proxy that only
-# forwards ``/v1`` will not see these, so the base URL must reach a real Ollama.
+# ``/v1``. ``/api/chat`` carries completions (its ``think`` flag is why, see the
+# module docstring); the rest list installed models, see what is resident, pin a
+# model loaded, and pull a new one (issue #226). A gateway proxy that only forwards
+# ``/v1`` will not see these, so the base URL must reach a real Ollama.
+_CHAT_PATH = "/api/chat"
 _TAGS_PATH = "/api/tags"
 _PS_PATH = "/api/ps"
 _GENERATE_PATH = "/api/generate"
 _PULL_PATH = "/api/pull"
-_VALID_FINISH = frozenset({"stop", "tool_calls", "length", "error"})
 
 # LLM generation and cold model loads run far longer than httpx's 5s default, so
 # a self-created client uses a generous read timeout; otherwise a real turn that
@@ -70,45 +74,47 @@ class ModelBackendError(RuntimeError):
 
 
 def _serialize_message(message: ModelMessage) -> dict[str, Any]:
-    """Map a ModelMessage to the OpenAI chat message shape."""
-    out: dict[str, Any] = {"role": message.role}
-    if message.content is not None:
-        out["content"] = message.content
-    elif message.role == "assistant" and message.tool_calls:
-        # The OpenAI contract carries an explicit null content on a tool-call turn.
-        out["content"] = None
+    """Map a ModelMessage to Ollama's native ``/api/chat`` message shape.
+
+    Native differs from the OpenAI shape, and feeding the OpenAI shape to
+    ``/api/chat`` is rejected (HTTP 400): tool-call arguments are a JSON **object**,
+    not a stringified JSON; an assistant tool-call turn carries an empty string
+    content, not null; and a tool result is correlated by ``tool_name``, not a
+    ``tool_call_id``.
+    """
+    out: dict[str, Any] = {"role": message.role, "content": message.content or ""}
     if message.tool_calls:
         out["tool_calls"] = [
-            {
-                "id": call.id,
-                "type": "function",
-                "function": {"name": call.name, "arguments": json.dumps(call.arguments)},
-            }
+            {"function": {"name": call.name, "arguments": call.arguments}}
             for call in message.tool_calls
         ]
-    if message.tool_call_id is not None:
-        out["tool_call_id"] = message.tool_call_id
-    if message.name is not None:
-        out["name"] = message.name
+    if message.role == "tool" and message.name is not None:
+        out["tool_name"] = message.name
     return out
 
 
 def _build_body(request: ModelRequest) -> dict[str, Any]:
-    """Build the OpenAI-compatible request body from a ModelRequest."""
+    """Build the native ``/api/chat`` request body, thinking disabled.
+
+    ``think: false`` is the whole point of using the native endpoint: it keeps
+    time-to-first-token in the voice budget by skipping Gemma 4's reasoning phase
+    (docs/benchmarks/model-tiers.md). Sampling knobs move under ``options`` in the
+    native schema.
+    """
+    options: dict[str, Any] = {"temperature": request.temperature, "top_p": request.top_p}
+    if request.max_tokens is not None:
+        options["num_predict"] = request.max_tokens
+    if request.stop:
+        options["stop"] = request.stop
+    if request.seed is not None:
+        options["seed"] = request.seed
     body: dict[str, Any] = {
         "model": request.model,
         "messages": [_serialize_message(m) for m in request.messages],
+        "think": False,
         "stream": True,
-        "stream_options": {"include_usage": True},
-        "temperature": request.temperature,
-        "top_p": request.top_p,
+        "options": options,
     }
-    if request.max_tokens is not None:
-        body["max_tokens"] = request.max_tokens
-    if request.stop:
-        body["stop"] = request.stop
-    if request.seed is not None:
-        body["seed"] = request.seed
     if request.tools:
         body["tools"] = [
             {
@@ -124,12 +130,18 @@ def _build_body(request: ModelRequest) -> dict[str, Any]:
     return body
 
 
-def _usage_from(payload: dict[str, Any]) -> Usage:
-    """Build a Usage from an OpenAI usage object."""
+def _usage_from_native(payload: dict[str, Any]) -> Usage:
+    """Build a Usage from a native ``/api/chat`` final chunk.
+
+    Native reports ``prompt_eval_count`` and ``eval_count`` (not an OpenAI ``usage``
+    object); either may be absent on an error chunk, so both default to zero.
+    """
+    prompt = payload.get("prompt_eval_count") or 0
+    completion = payload.get("eval_count") or 0
     return Usage(
-        prompt_tokens=payload.get("prompt_tokens", 0),
-        completion_tokens=payload.get("completion_tokens", 0),
-        total_tokens=payload.get("total_tokens", 0),
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        total_tokens=prompt + completion,
     )
 
 
@@ -151,6 +163,23 @@ def _is_resident(model: str, loaded: list[dict[str, Any]]) -> bool:
     requested = model.removesuffix(":latest")
     names = {str(entry["name"]).removesuffix(":latest") for entry in loaded if entry.get("name")}
     return requested in names
+
+
+def _finish_reason(done_reason: str | None, emitted_tool_call: bool) -> str:
+    """Map a native ``done_reason`` to the ModelEvent finish reason.
+
+    A tool-call turn wins regardless of the native reason (native reports ``stop``
+    even when it emitted tool calls). Otherwise ``stop`` and ``length`` pass
+    through and any other reason is treated as an error, so a misbehaving stream
+    is surfaced rather than masked as a clean stop.
+    """
+    if emitted_tool_call:
+        return "tool_calls"
+    if done_reason == "stop":
+        return "stop"
+    if done_reason == "length":
+        return "length"
+    return "error"
 
 
 class OllamaModelClient:
@@ -193,7 +222,7 @@ class OllamaModelClient:
         explicitly here.
 
         Arguments:
-            path: The OpenAI path, for example ``/v1/chat/completions``.
+            path: The request path, for example ``/api/chat`` or ``/v1/models``.
 
         Returns:
             The absolute URL to request.
@@ -201,12 +230,15 @@ class OllamaModelClient:
         return f"{self._base_url}{path}"
 
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelEvent]:
-        """Stream a completion, normalizing Ollama chunks into ModelEvents.
+        """Stream a completion over native ``/api/chat``, thinking disabled.
 
         Always terminates in exactly one Completed event. Any backend failure
-        (non-2xx, transport error, malformed chunk, or a tool call missing its
-        id, name, or valid JSON arguments) maps to Completed("error") rather
-        than raising, so the agent loop's ordering contract holds.
+        (non-2xx, transport error, malformed chunk, an ``error`` chunk, or a tool
+        call missing its name or with non-object arguments) maps to
+        Completed("error") rather than raising, so the agent loop's ordering
+        contract holds. Native tool calls arrive as whole objects with their
+        arguments already decoded, so unlike the OpenAI path there is no fragment
+        reassembly.
 
         Arguments:
             request: The completion request.
@@ -214,18 +246,18 @@ class OllamaModelClient:
         Yields:
             TextDelta and ToolCallEmitted events, then one Completed.
         """
-        finish_reason = "stop"
         usage = Usage()
-        # Whether a terminal signal (a finish_reason or the [DONE] sentinel) was
-        # seen. A stream that ends without one was truncated; defaulting to "stop"
-        # would mask the failure and silently drop accumulated tool-call fragments.
-        saw_terminal = False
-        # Accumulate fragmented tool calls by their stream index.
-        pending: dict[int, dict[str, Any]] = {}
+        # A well-formed native stream ends with a ``done: true`` chunk. Its absence
+        # (a clean EOF partway) is a truncated stream; defaulting to "stop" would
+        # mask that, so it maps to Completed("error").
+        saw_done = False
+        emitted_tool_call = False
+        finish_reason = "stop"
+        synthetic_index = 0
 
         try:
             async with self._client.stream(
-                "POST", self._url(_COMPLETIONS_PATH), json=_build_body(request)
+                "POST", self._url(_CHAT_PATH), json=_build_body(request)
             ) as resp:
                 if resp.status_code >= 400:
                     await resp.aread()  # drain so the connection is reusable
@@ -234,65 +266,46 @@ class OllamaModelClient:
 
                 async for raw_line in resp.aiter_lines():
                     line = raw_line.strip()
-                    if not line.startswith("data:"):
+                    if not line:
                         continue
-                    payload = line[len("data:") :].strip()
-                    if payload == "[DONE]":
-                        saw_terminal = True
-                        break
-                    data = json.loads(payload)
+                    data = json.loads(line)
+                    # Ollama reports a mid-stream failure as an ``error`` field.
+                    if data.get("error"):
+                        yield Completed("error", _usage_from_native(data))
+                        return
 
-                    if data.get("usage"):
-                        usage = _usage_from(data["usage"])
-
-                    choices = data.get("choices") or []
-                    if not choices:
-                        continue
-                    choice = choices[0]
-                    delta = choice.get("delta") or {}
-
-                    content = delta.get("content")
+                    message = data.get("message") or {}
+                    content = message.get("content")
                     if content:
                         yield TextDelta(content)
 
-                    for fragment in delta.get("tool_calls") or []:
-                        index = fragment.get("index", 0)
-                        entry = pending.setdefault(
-                            index, {"id": None, "name": None, "arguments": ""}
-                        )
-                        if fragment.get("id"):
-                            entry["id"] = fragment["id"]
-                        function = fragment.get("function") or {}
-                        if function.get("name"):
-                            entry["name"] = function["name"]
-                        if function.get("arguments") is not None:
-                            entry["arguments"] += function["arguments"]
-
-                    reason = choice.get("finish_reason")
-                    if reason:
-                        saw_terminal = True
-                        had_calls = bool(pending)
-                        for idx in sorted(pending):
-                            entry = pending[idx]
-                            if not entry["id"] or not entry["name"]:
-                                yield Completed("error", usage)
-                                return
-                            arguments = json.loads(entry["arguments"] or "{}")
-                            yield ToolCallEmitted(
-                                ToolCall(id=entry["id"], name=entry["name"], arguments=arguments)
-                            )
-                        pending = {}
-                        if reason == "tool_calls" and not had_calls:
+                    for call in message.get("tool_calls") or []:
+                        function = call.get("function") or {}
+                        name = function.get("name")
+                        arguments = function.get("arguments")
+                        if not name or not isinstance(arguments, dict):
                             yield Completed("error", usage)
                             return
-                        finish_reason = reason if reason in _VALID_FINISH else "error"
+                        # Native usually supplies an id; synthesize a stable one when it
+                        # does not, so the agent loop can still correlate the result.
+                        call_id = call.get("id") or f"call_{synthetic_index}"
+                        synthetic_index += 1
+                        emitted_tool_call = True
+                        yield ToolCallEmitted(ToolCall(id=call_id, name=name, arguments=arguments))
+
+                    if data.get("done"):
+                        saw_done = True
+                        usage = _usage_from_native(data)
+                        finish_reason = _finish_reason(data.get("done_reason"), emitted_tool_call)
+                        if finish_reason == "error":
+                            yield Completed("error", usage)
+                            return
+                        break
         except (httpx.HTTPError, json.JSONDecodeError):
             yield Completed("error", usage)
             return
 
-        # A clean EOF without any terminal signal, or with tool-call fragments
-        # never flushed by a finish_reason, is a truncated/misbehaving stream.
-        if not saw_terminal or pending:
+        if not saw_done:
             yield Completed("error", usage)
             return
 

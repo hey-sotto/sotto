@@ -30,7 +30,7 @@ Out of scope (covered by sibling specs, referenced where they touch this one):
 phone (Kotlin app)                 Mac orchestrator (Python)            model backend
 ------------------                 -------------------------            -------------
 ToolExecutor (client tools)        agent loop  ────────────────►  ModelClient.stream()
-  SMS / alarm / intent / Shizuku     PromptAssembler                  Ollama  /v1/chat/completions
+  SMS / alarm / intent / Shizuku     PromptAssembler                  Ollama  /api/chat (think:false)
 ApiClient over iroh  ◄───SSE────►    ModelRouter (tier -> tag)        MLX server (hot path)
                                      ToolDispatcher                   ScriptedModelClient (CI)
                                        server tools: RAG, web search
@@ -161,14 +161,14 @@ This protocol is the single seam that keeps CI GPU-free. Nothing above this line
 
 ### 4.1 OllamaModelClient (reference backend, not exercised in CI)
 
-Talks to Ollama's OpenAI-compatible endpoint `POST {OLLAMA_HOST}/v1/chat/completions` with `stream: true` and `stream_options: {"include_usage": true}`. It maps:
+Talks to Ollama's **native** endpoint `POST {OLLAMA_HOST}/api/chat` with `stream: true` and **`think: false`**, not the OpenAI-compatible `/v1/chat/completions`. Native is required because Gemma 4 reasons for hundreds of tokens before any content and **no field on Ollama's OpenAI endpoint disables that** (`think`, `reasoning_effort`, `reasoning`, and `chat_template_kwargs` were all measured to have no effect); only the native `think` flag does, cutting first-content-token from seconds to tens of milliseconds (docs/benchmarks/model-tiers.md). Reasoning is disabled unconditionally: it is not a user-selectable option, since a turn that stalls seconds before speaking is never the intended behavior. It maps:
 
-- request `messages`, `tools`, `temperature`, `top_p`, `max_tokens`, `stop`, `seed`, `model` to the OpenAI body.
-- streamed chunks `choices[0].delta.content` to `TextDelta`.
-- streamed `choices[0].delta.tool_calls[]` fragments accumulated by `index`, with `function.arguments` string fragments concatenated and `json.loads`-ed once the chunk carries `finish_reason == "tool_calls"`, into `ToolCallEmitted`.
-- the final `[DONE]` sentinel plus the usage chunk to `Completed`.
+- request `messages`, `tools`, `model` and (`temperature`, `top_p`, `num_predict` from `max_tokens`, `stop`, `seed` under `options`) to the native body. Native messages differ from OpenAI: tool-call `arguments` are a JSON **object** (not a stringified JSON), an assistant tool-call turn carries `content: ""` (not null), and a tool result is correlated by `tool_name` (not `tool_call_id`); the OpenAI shape is rejected with HTTP 400.
+- streamed chunks `message.content` to `TextDelta`.
+- streamed `message.tool_calls[]` (whole objects, `function.arguments` already an object, `id` supplied by native or synthesized when absent) to `ToolCallEmitted`. No fragment reassembly.
+- the terminal `done: true` chunk to `Completed`: finish reason is `tool_calls` when any call was emitted, else `done_reason` mapped (`stop`/`length`, any other treated as error), with usage from `prompt_eval_count`/`eval_count`.
 
-`OLLAMA_HOST` defaults to `http://127.0.0.1:11434` on the native Mac and `http://host.docker.internal:11434` in the Mac container variant, per the deploy section of the design.
+The other native `/api/*` endpoints carry model management (tags/ps/generate/pull) and `/v1/models` carries health. `OLLAMA_HOST` defaults to `http://127.0.0.1:11434` on the native Mac and `http://host.docker.internal:11434` in the Mac container variant, per the deploy section of the design; it may also be an observability proxy that forwards `/api/*` and `/v1/*`.
 
 ## 5. Tier routing
 
