@@ -20,6 +20,7 @@ import com.doyledit.sotto.ui.conversation.VoiceOverlay
 import com.doyledit.sotto.ui.theme.SottoTheme
 import com.doyledit.sotto.voice.OnDeviceDictation
 import com.doyledit.sotto.voice.OnDeviceTts
+import com.doyledit.sotto.voice.VoiceEngines
 import com.doyledit.sotto.voice.WakeWord
 
 /**
@@ -112,7 +113,10 @@ class SottoVoiceInteractionSession(
     override fun onCreateContentView(): View {
         val appContext = context.applicationContext
         val theme = AppPreferencesStore.forContext(appContext).state.value.theme
-        val dictationEngine = OnDeviceDictation(appContext).also { dictation = it }
+        // The recognizer is the process-wide warm engine (pre-warmed by the hotword service), so a
+        // wake meets an already-loaded STT model instead of a multi-second cold load. TTS stays
+        // session-owned: it is only needed once a reply is in flight and costs ~330 MB to hold.
+        val dictationEngine = VoiceEngines.dictation(appContext).also { dictation = it }
         val ttsEngine = OnDeviceTts(appContext).also { tts = it }
         return ComposeView(context).apply {
             setViewTreeLifecycleOwner(host)
@@ -166,9 +170,8 @@ class SottoVoiceInteractionSession(
         // Belt and braces: release the mic in case onDestroy ever arrives without onHide.
         releaseMic()
         // Tear the composition down (its onDispose stops the mic and any speech), then release the
-        // engines.
+        // session-owned TTS. The recognizer is the shared warm engine, so it is not closed here.
         host.toDestroyed()
-        dictation?.close()
         tts?.close()
         dictation = null
         tts = null

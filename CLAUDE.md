@@ -279,14 +279,27 @@ the **phone edge** and in **packaging**:
   running the same voice loop the in-app voice mode runs (`VoiceOverlay` over the shared
   `rememberVoiceLoop`, lifted out of `VoiceModeScreen`); a `VoiceOverlaySessionHost` supplies the
   `LifecycleOwner`/`ViewModelStoreOwner`/`SavedStateRegistryOwner` a `ComposeView` needs outside an
-  activity. The session owns its own `OnDeviceDictation` + `OnDeviceTts` (a separate window cannot
-  share the activity's engines) and `finish()`es on dismiss so `onDestroy` releases the ~330 MB
-  Kokoro model rather than leaking it while hidden; the reload per invocation (engines are cold each
-  wake) is accepted, warming them is follow-up. An assist gesture lands in the same session, so the
+  activity. The recognizer is the process-wide warm `VoiceEngines.dictation` (shared with the
+  in-app voice mode and composer, and **pre-warmed by `WakeWordService` while it listens**), so a
+  spotted wake meets an already-loaded STT model instead of a multi-second cold load before it can
+  hear the user; the ~330 MB `OnDeviceTts` stays session-owned and is released on teardown, since a
+  reply comes later and holding it warm costs far more than it saves. Teardown is in `onHide`, not
+  only `onDestroy`: the platform keeps a session warm and hides it (Home, another assist) without
+  destroying, so the session releases the mic + resumes the always-on listener in `onHide` then
+  `finish()`es (freeing the TTS in `onDestroy`); leaving that to `onDestroy` alone left the wake
+  word dead after the first use. The loop is now **half-duplex**: the mic is closed while a reply
+  plays, because listening through Sotto's own loud `USAGE_ASSISTANT` TTS let the recognizer
+  transcribe it and trip a false barge-in that cut replies off (platform AEC is best-effort);
+  push-to-talk still interrupts by holding the button, and `BargeInDetector` is retained for a
+  future full-duplex pass with stronger echo cancellation. A short earcon (`VoiceEarcon`) plays the
+  instant the mic actually goes hot (a new `DictationState.capturing`), so the wake's brief
+  load/hand-off delay has a clear "you can talk now" cue. The reactive orb is now `VoiceVisualizer`
+  (a glowing amber core + expanding ripple rings on a continuous clock, mic-level-reactive) rather
+  than a flat circle. An assist gesture lands in the same session, so the
   gesture now opens the same overlay rather than bouncing to the full-screen in-app voice mode
   (`AssistHandoff` stays for a direct-to-activity `ACTION_ASSIST` launch). Still open: the overlay
-  does not surface over the lock screen (`supportsLaunchVoiceAssistFromKeyguard="false"`, deferred),
-  and cold engines add first-turn latency. The microphone is
+  does not surface over the lock screen (`supportsLaunchVoiceAssistFromKeyguard="false"`, deferred).
+  The microphone is
   exclusive, so
   `WakeWordHandoff` pauses the loop (awaiting the recorder's release) while voice mode or
   composer dictation captures; that handoff is reactive, so a brief overlap at the instant

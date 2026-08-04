@@ -41,6 +41,7 @@ import kotlin.math.sqrt
 /** Live dictation state: the growing partial text, mic level for the waveform, outcome. */
 data class DictationState(
     val isListening: Boolean = false,
+    val capturing: Boolean = false,
     val partialText: String = "",
     val level: Float = 0f,
     val finalText: String? = null,
@@ -179,6 +180,10 @@ class OnDeviceDictation(
             // Best-effort: not every device offers the effect.
             echoCanceler = enableEchoCancellation(audioRecord.audioSessionId)
             audioRecord.startRecording()
+            // The microphone is hot now (the model was ready and recording has begun), which is
+            // the moment the UI can tell the user "you can talk", distinct from the logical
+            // isListening set at start() before the model finished loading.
+            _state.update { it.copy(capturing = true) }
             // Read + level metering runs here; the heavy ASR decode runs on its own
             // coroutine fed by this channel, so slow inference never stutters the mic
             // capture or the waveform. A short pause on stop lets the decoder drain.
@@ -195,6 +200,7 @@ class OnDeviceDictation(
             Log.e(TAG, "capture failed", error)
             _state.update { it.copy(isListening = false, error = error.message ?: "Dictation error") }
         } finally {
+            _state.update { it.copy(capturing = false) }
             echoCanceler?.runCatching { release() }
             audioRecord?.runCatching {
                 stop()

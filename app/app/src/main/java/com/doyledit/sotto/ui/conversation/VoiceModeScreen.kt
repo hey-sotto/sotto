@@ -4,12 +4,6 @@
 package com.doyledit.sotto.ui.conversation
 
 import android.util.Log
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -47,8 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
@@ -61,10 +54,10 @@ import com.doyledit.sotto.chat.Role
 import com.doyledit.sotto.ui.a11y.SpokenText
 import com.doyledit.sotto.ui.a11y.announces
 import com.doyledit.sotto.ui.a11y.decorative
-import com.doyledit.sotto.voice.BargeInDetector
 import com.doyledit.sotto.voice.OnDeviceDictation
 import com.doyledit.sotto.voice.OnDeviceTts
 import com.doyledit.sotto.voice.StreamingSpeechSegmenter
+import com.doyledit.sotto.voice.VoiceEarcon
 import com.doyledit.sotto.voice.VoiceInputMode
 import com.doyledit.sotto.voice.VoicePreferencesStore
 
@@ -101,9 +94,10 @@ internal data class VoiceModeActions(
  * still generating rather than after the whole reply lands.
  *
  * Two modes (from the settings gear): hands-free finalizes on a pause and loops; push-to-
- * talk listens only while a button is held. The mic stays live while a reply plays so the
- * user can barge in: a confident speech onset ([BargeInDetector]) cuts off TTS and starts a
- * new turn (hands-free automatically, push-to-talk by holding the button).
+ * talk listens only while a button is held. The loop is half-duplex: the mic is closed while a
+ * reply plays so the recognizer never transcribes Sotto's own voice (which tripped a false
+ * barge-in), then reopens for the next turn. In push-to-talk, holding the button during a reply
+ * still interrupts it.
  *
  * This composable owns all the loop state and effects and renders the settings sheet (which is
  * bound to that state), then returns the current [VoiceModeUi] and [VoiceModeActions] for the
@@ -143,7 +137,6 @@ internal fun rememberVoiceLoop(
     // A streaming TTS session is currently open.
     var streamingTts by remember { mutableStateOf(false) }
     val segmenter = remember { StreamingSpeechSegmenter() }
-    val bargeIn = remember { BargeInDetector() }
     val handsFree = preferences.mode == VoiceInputMode.HANDS_FREE
     val restPhase = if (handsFree) VoicePhase.Listening else VoicePhase.Idle
 
@@ -156,18 +149,26 @@ internal fun rememberVoiceLoop(
         phase = restPhase
     }
 
-    // Keep the mic live whenever it is the user's turn to speak: while listening, and also
-    // while a reply plays so a barge-in can interrupt it. Off when muted or in settings. The
-    // guard keeps an in-progress capture running across a Speaking -> Listening barge-in.
+    // Keep the mic live only while it is the user's turn to speak (Listening). Sotto is
+    // half-duplex on purpose: leaving the mic open through its own reply let the recognizer
+    // transcribe the TTS (platform echo cancellation is best-effort and does not fully remove
+    // the assistant's own loud voice), which tripped barge-in and cut the reply off as it started
+    // to speak. The reply now plays uninterrupted, then the mic reopens for the next turn. Off
+    // when muted or in settings.
     LaunchedEffect(handsFree, phase, muted, showSettings) {
         if (!handsFree) return@LaunchedEffect
-        val shouldListen =
-            !muted && !showSettings && (phase == VoicePhase.Listening || phase == VoicePhase.Speaking)
+        val shouldListen = !muted && !showSettings && phase == VoicePhase.Listening
         if (shouldListen) {
             if (!dictationState.isListening) dictation.start(handsFree = true)
-        } else if (phase == VoicePhase.Listening || phase == VoicePhase.Speaking) {
+        } else if (dictationState.isListening) {
             dictation.cancel()
         }
+    }
+
+    // A short chime the instant the mic actually goes hot (capture began, past the model-load and
+    // mic hand-off delay a wake incurs), so the user knows exactly when Sotto can hear them.
+    LaunchedEffect(dictationState.capturing) {
+        if (dictationState.capturing) VoiceEarcon.playListening()
     }
 
     // A finished utterance becomes a chat turn.
@@ -218,25 +219,8 @@ internal fun rememberVoiceLoop(
         }
     }
 
-    // Barge-in: while a reply plays, the mic is live; a confident speech onset cuts off TTS
-    // and hands the turn back to the user (the live capture keeps running into Listening).
-    // Gated on a live capture so the previous utterance's leftover partial cannot fire it the
-    // instant Speaking begins (that stale text lands with isListening already false).
-    LaunchedEffect(phase, dictationState.isListening, dictationState.partialText) {
-        val userSpoke = dictationState.isListening && bargeIn.isOnset(dictationState.partialText)
-        if (phase == VoicePhase.Speaking && handsFree && userSpoke) {
-            Log.i(VOICE_TAG, "barge-in: user spoke over the reply")
-            tts.stop()
-            streamingTts = false
-            ttsTurnActive = false
-            phase = VoicePhase.Listening
-        }
-    }
-
-    // Speech finished: back to rest (which resumes listening in hands-free). The mic is left
-    // running: in hands-free it was live for barge-in and now flows straight into the listen,
-    // so it must not be cancelled here (cancelling then immediately restarting races the
-    // capture teardown and wedges the loop deaf after one reply).
+    // Speech finished: back to rest, which reopens the mic for the next turn in hands-free via
+    // the listen effect above.
     LaunchedEffect(speaking, phase) {
         if (phase == VoicePhase.Speaking && !speaking) {
             streamingTts = false
@@ -332,9 +316,9 @@ private fun VoiceModeContent(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                // The orb restates the phase and the mic level that the caption below already
-                // speaks; as a reader stop it would only be a second copy of the same fact.
-                VoiceOrb(phase = ui.phase, level = ui.level, modifier = Modifier.decorative())
+                // The visualizer restates the phase and the mic level that the caption below
+                // already speaks; as a reader stop it would only be a second copy of the same fact.
+                VoiceVisualizer(phase = ui.phase, level = ui.level, modifier = Modifier.decorative())
             }
             // The caption is the whole state machine made visible (listening, thinking,
             // speaking, muted, and the words heard so far). Nothing else on this screen says
@@ -390,7 +374,12 @@ internal fun VoiceOverlayContent(
                         .padding(horizontal = 24.dp, vertical = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                VoiceOrb(phase = ui.phase, level = ui.level, size = OVERLAY_ORB_SIZE, modifier = Modifier.decorative())
+                VoiceVisualizer(
+                    phase = ui.phase,
+                    level = ui.level,
+                    size = OVERLAY_ORB_SIZE,
+                    modifier = Modifier.decorative(),
+                )
                 Spacer(modifier = Modifier.height(16.dp))
                 Text(
                     text = caption(ui),
@@ -479,42 +468,6 @@ private fun HoldToTalkButton(
     }
 }
 
-/** A soft circle that swells with the mic while listening and pulses while busy. */
-@Composable
-private fun VoiceOrb(
-    phase: VoicePhase,
-    level: Float,
-    modifier: Modifier = Modifier,
-    size: Int = ORB_SIZE,
-) {
-    val transition = rememberInfiniteTransition(label = "orb")
-    val pulse by transition.animateFloat(
-        initialValue = 0.9f,
-        targetValue = 1.12f,
-        animationSpec =
-            infiniteRepeatable(
-                animation = tween(durationMillis = PULSE_MS),
-                repeatMode = RepeatMode.Reverse,
-            ),
-        label = "pulse",
-    )
-    val target =
-        when (phase) {
-            VoicePhase.Listening -> BASE_SCALE + level.coerceIn(0f, 1f) * LEVEL_SWELL
-            VoicePhase.Speaking -> pulse
-            else -> pulse * THINKING_SCALE
-        }
-    val scale by animateFloatAsState(targetValue = target, label = "orbScale")
-    Box(
-        modifier =
-            modifier
-                .size(size.dp)
-                .scale(scale)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary),
-    )
-}
-
 @Composable
 private fun CircleControl(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -582,10 +535,5 @@ private val VOICE_SAMPLES =
         "Say the word and I'll get started.",
     )
 
-private const val ORB_SIZE = 160
-private const val OVERLAY_ORB_SIZE = 72
+private const val OVERLAY_ORB_SIZE = 96
 private const val SCRIM_ALPHA = 0.32f
-private const val BASE_SCALE = 0.7f
-private const val LEVEL_SWELL = 0.5f
-private const val THINKING_SCALE = 0.8f
-private const val PULSE_MS = 900

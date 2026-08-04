@@ -71,6 +71,7 @@ import com.doyledit.sotto.ui.a11y.traversalGroup
 import com.doyledit.sotto.ui.models.ModelPickerBadge
 import com.doyledit.sotto.voice.OnDeviceDictation
 import com.doyledit.sotto.voice.OnDeviceTts
+import com.doyledit.sotto.voice.VoiceEngines
 import kotlinx.coroutines.launch
 
 /**
@@ -184,12 +185,15 @@ private class VoiceSession(
 @Composable
 private fun rememberVoiceSession(): VoiceSession {
     val context = LocalContext.current
-    val dictation = remember { OnDeviceDictation(context.applicationContext) }
+    // The recognizer is the process-wide warm engine (issue #388): shared with the wake overlay
+    // and pre-warmed by the hotword service, so entering voice or dictation does not reload the
+    // STT model. It is not closed here (it outlives any one screen); leaving just cancels capture.
+    val dictation = remember { VoiceEngines.dictation(context) }
     var tts by remember { mutableStateOf<OnDeviceTts?>(null) }
     var voiceMode by remember { mutableStateOf(false) }
     DisposableEffect(Unit) {
         onDispose {
-            dictation.close()
+            dictation.cancel()
             tts?.close()
         }
     }

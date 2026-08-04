@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import com.doyledit.sotto.assist.SottoVoiceInteractionService
+import com.doyledit.sotto.voice.VoiceEngines
 import com.doyledit.sotto.voice.WakeWord
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +57,10 @@ class WakeWordService : Service() {
             stopSelf()
             return
         }
+        // Warm the shared recognizer while we listen for the wake, so a spotted "Hey Sotto" meets
+        // an already-loaded STT model instead of a multi-second cold load before it can hear the
+        // user (issue #388 follow-up). The mic is opened only per turn, so this holds no recorder.
+        VoiceEngines.prewarm(this)
         val wakeWord = WakeWord.getInstance(this)
         scope.launch {
             wakeWord.listener.detections.collect {
