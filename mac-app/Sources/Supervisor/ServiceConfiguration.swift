@@ -43,6 +43,13 @@ public struct ServiceConfiguration: Sendable, Equatable, Codable {
     /// (`SOTTO_OLLAMA_API_KEY`). Empty when the front needs none. Stored with the
     /// local configuration; it is the operator's own key for a proxy they run.
     public var ollamaApiKey: String
+    /// Whether Sotto runs the model engine itself rather than adopting an already-running
+    /// external Ollama. Off by default (adopt a healthy external instance, avoiding a port
+    /// clash, #380). On makes the supervisor own the `ollama serve` agent, which is the way
+    /// to guarantee its version and env (keep-alive, MLX-capable binary); it requires no
+    /// competing external Ollama on the port. Consumed by `ServiceSpec.ollama` as the
+    /// negation of `adoptExternal`.
+    public var manageModelEngine: Bool
 
     /// Creates a configuration. Every parameter defaults to the native posture.
     ///
@@ -56,6 +63,8 @@ public struct ServiceConfiguration: Sendable, Equatable, Codable {
     ///   - ollamaHostOverride: An explicit `OLLAMA_HOST` for the orchestrator, empty
     ///     to talk to native Ollama directly.
     ///   - ollamaApiKey: The API key for the override front, empty when none.
+    ///   - manageModelEngine: Whether Sotto owns the Ollama agent rather than adopting
+    ///     an external one. Off by default.
     public init(
         orchestratorPort: Int = 8000,
         ollamaPort: Int = 11434,
@@ -64,7 +73,8 @@ public struct ServiceConfiguration: Sendable, Equatable, Codable {
         fastModel: String = "",
         qualityModel: String = "",
         ollamaHostOverride: String = "",
-        ollamaApiKey: String = ""
+        ollamaApiKey: String = "",
+        manageModelEngine: Bool = false
     ) {
         self.orchestratorPort = orchestratorPort
         self.ollamaPort = ollamaPort
@@ -74,6 +84,7 @@ public struct ServiceConfiguration: Sendable, Equatable, Codable {
         self.qualityModel = qualityModel
         self.ollamaHostOverride = ollamaHostOverride
         self.ollamaApiKey = ollamaApiKey
+        self.manageModelEngine = manageModelEngine
     }
 
     /// Decodes a configuration, tolerating older persisted forms that predate a field.
@@ -93,6 +104,8 @@ public struct ServiceConfiguration: Sendable, Equatable, Codable {
         ollamaHostOverride = try values.decodeIfPresent(String.self, forKey: .ollamaHostOverride)
             ?? fallback.ollamaHostOverride
         ollamaApiKey = try values.decodeIfPresent(String.self, forKey: .ollamaApiKey) ?? fallback.ollamaApiKey
+        manageModelEngine = try values.decodeIfPresent(Bool.self, forKey: .manageModelEngine)
+            ?? fallback.manageModelEngine
     }
 
     /// The native macOS posture: the config-and-secrets.md section 11 defaults.

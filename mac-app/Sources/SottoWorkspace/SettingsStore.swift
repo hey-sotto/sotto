@@ -58,7 +58,8 @@ public struct UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable {
             fastModel: defaults.string(forKey: Keys.fastModel) ?? fallback.fastModel,
             qualityModel: defaults.string(forKey: Keys.qualityModel) ?? fallback.qualityModel,
             ollamaHostOverride: defaults.string(forKey: Keys.ollamaHostOverride) ?? fallback.ollamaHostOverride,
-            ollamaApiKey: defaults.string(forKey: Keys.ollamaApiKey) ?? fallback.ollamaApiKey
+            ollamaApiKey: defaults.string(forKey: Keys.ollamaApiKey) ?? fallback.ollamaApiKey,
+            manageModelEngine: bool(Keys.manageModelEngine, fallback.manageModelEngine)
         )
     }
 
@@ -73,6 +74,7 @@ public struct UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable {
         defaults.set(settings.qualityModel, forKey: Keys.qualityModel)
         defaults.set(settings.ollamaHostOverride, forKey: Keys.ollamaHostOverride)
         defaults.set(settings.ollamaApiKey, forKey: Keys.ollamaApiKey)
+        defaults.set(settings.manageModelEngine, forKey: Keys.manageModelEngine)
     }
 
     public func loadToolDefaults() -> [String: Bool] {
@@ -108,6 +110,7 @@ public struct UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable {
         static let qualityModel = "qualityModel"
         static let ollamaHostOverride = "ollamaHostOverride"
         static let ollamaApiKey = "ollamaApiKey"
+        static let manageModelEngine = "manageModelEngine"
         static let toolDefaults = "toolDefaults"
     }
 }

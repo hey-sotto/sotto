@@ -119,6 +119,14 @@ public struct SettingsPane: View {
             "How the brain reaches Ollama. Leave the proxy empty to talk to Ollama directly; "
                 + "set it to route model traffic through a front (e.g. an observability proxy)."
         ) {
+            toggleRow(
+                "Let Sotto run the model engine",
+                help: "Sotto owns the Ollama agent (its version and settings), instead of using "
+                    + "one already running. Turn off any other Ollama first, or leave this off to "
+                    + "use the running one.",
+                isOn: model.draft.manageModelEngine,
+                set: model.setManageModelEngine
+            )
             textRow(
                 "Proxy URL",
                 field: .ollamaHostOverride,
