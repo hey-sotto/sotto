@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.22.1] - 2026-08-04
+
+### Changed
+
+- feat: model pin residency, keep-alive, and opt-in Sotto-managed Ollama (#395) (@doyled-it)
+
 ## [0.22.0] - 2026-08-03
 
 ### Changed
