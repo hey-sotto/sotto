@@ -17,10 +17,12 @@ service images are built and validated by docker-images.yml, and the real full
 install on each deploy path is test:hardware.
 
 Roles:
-    model: the Ollama-compatible surface the orchestrator dials (config-and-secrets
-        section 4.1). GET /v1/models answers 200 so /health/ready reports ready;
-        POST /v1/chat/completions streams a fixed OpenAI SSE completion so a real
-        turn completes (agent-loop.md section 9, api.md section 6).
+    model: the Ollama surface the orchestrator dials (config-and-secrets section 4.1).
+        GET /v1/models answers 200 so /health/ready reports ready; POST /api/chat
+        streams a fixed native NDJSON completion so a real turn completes (the
+        orchestrator uses the native endpoint for its think flag, agent-loop.md 4.1).
+        POST /v1/chat/completions still streams the OpenAI SSE form for any
+        OpenAI-path client (api.md section 6).
     tts, stt: the speech services. They only need to come up and answer /health so
         docker compose up --wait gates the whole topology.
 
@@ -107,17 +109,27 @@ class Handler(BaseHTTPRequestHandler):
         if ROLE == "model" and self.path.rstrip("/") == "/v1/models":
             # Readiness probe: the OllamaModelClient.health() call (main.py
             # /health/ready) only checks that this returns 200.
-            self._send_json(200, {"object": "list", "data": [{"id": "stand-in", "object": "model"}]})
+            self._send_json(
+                200, {"object": "list", "data": [{"id": "stand-in", "object": "model"}]}
+            )
             return
         self._send_json(404, {"error": "not found"})
 
     def do_POST(self) -> None:  # noqa: N802 (http.server naming)
-        if ROLE == "model" and self.path.rstrip("/") == "/v1/chat/completions":
+        if ROLE == "model" and self.path.rstrip("/") in (
+            "/api/chat",
+            "/v1/chat/completions",
+        ):
             # Drain the request body so the client's write always completes.
             length = int(self.headers.get("Content-Length", "0") or "0")
             if length:
                 self.rfile.read(length)
-            self._stream_completion()
+            # The orchestrator dials Ollama's native /api/chat (its think flag is why,
+            # agent-loop.md 4.1); /v1/chat/completions is kept for any OpenAI-path client.
+            if self.path.rstrip("/") == "/api/chat":
+                self._stream_native_chat()
+            else:
+                self._stream_completion()
             return
         self._send_json(404, {"error": "not found"})
 
@@ -133,6 +145,27 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(_completion_chunk({"content": REPLY}, None).encode())
         self.wfile.write(_completion_chunk({}, "stop").encode())
         self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+
+    def _stream_native_chat(self) -> None:
+        """Stream a fixed native /api/chat NDJSON completion the OllamaModelClient parses.
+
+        One content chunk, then the terminal ``done`` chunk carrying the native usage
+        counts, matching the shape agent-loop.md 4.1 maps to ModelEvents.
+        """
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.end_headers()
+        content = {"message": {"role": "assistant", "content": REPLY}, "done": False}
+        done = {
+            "message": {"role": "assistant", "content": ""},
+            "done": True,
+            "done_reason": "stop",
+            "prompt_eval_count": 1,
+            "eval_count": 1,
+        }
+        self.wfile.write((json.dumps(content) + "\n").encode())
+        self.wfile.write((json.dumps(done) + "\n").encode())
         self.wfile.flush()
 
 
