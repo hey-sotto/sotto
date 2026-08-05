@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.23.0] - 2026-08-05
+
+### Changed
+
+- feat(orchestrator): native /api/chat with thinking off (fix ~7s voice TTFT) (#397) (@doyled-it)
+
 ## [0.22.1] - 2026-08-04
 
 ### Changed
