@@ -38,6 +38,9 @@ public struct SottoSettings: Sendable, Equatable {
     /// The API key presented to `ollamaHostOverride` (`SOTTO_OLLAMA_API_KEY`), empty when
     /// the front needs none.
     public var ollamaApiKey: String
+    /// Whether Sotto runs Ollama itself rather than adopting an external instance. Off by
+    /// default; on requires no other Ollama on the port (see `ServiceConfiguration`).
+    public var manageModelEngine: Bool
 
     /// Creates a settings value. Every parameter defaults to the shipped posture.
     public init(
@@ -50,7 +53,8 @@ public struct SottoSettings: Sendable, Equatable {
         fastModel: String = "",
         qualityModel: String = "",
         ollamaHostOverride: String = "",
-        ollamaApiKey: String = ""
+        ollamaApiKey: String = "",
+        manageModelEngine: Bool = false
     ) {
         self.startAtLogin = startAtLogin
         self.openWindowAtLaunch = openWindowAtLaunch
@@ -62,6 +66,7 @@ public struct SottoSettings: Sendable, Equatable {
         self.qualityModel = qualityModel
         self.ollamaHostOverride = ollamaHostOverride
         self.ollamaApiKey = ollamaApiKey
+        self.manageModelEngine = manageModelEngine
     }
 
     /// The half of these settings the supervisor launches services with.
@@ -74,7 +79,8 @@ public struct SottoSettings: Sendable, Equatable {
             fastModel: fastModel,
             qualityModel: qualityModel,
             ollamaHostOverride: ollamaHostOverride,
-            ollamaApiKey: ollamaApiKey
+            ollamaApiKey: ollamaApiKey,
+            manageModelEngine: manageModelEngine
         )
     }
 

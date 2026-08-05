@@ -10,8 +10,13 @@ is needed. These assert the mapping rules in docs/specs/agent-loop.md section 4.
 from __future__ import annotations
 
 import httpx
+import pytest
 
-from orchestrator.model.backends.ollama import OllamaModelClient
+from orchestrator.model.backends.ollama import (
+    ModelBackendError,
+    OllamaModelClient,
+    _is_resident,
+)
 from orchestrator.model.types import (
     Completed,
     ModelMessage,
@@ -19,6 +24,20 @@ from orchestrator.model.types import (
     TextDelta,
     ToolCallEmitted,
 )
+
+
+def _management_client(resident: list[dict[str, object]]) -> OllamaModelClient:
+    """An OllamaModelClient whose /api/generate is accepted and /api/ps returns [resident]."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/generate":
+            return httpx.Response(200, json={"response": "", "done": True})
+        if request.url.path == "/api/ps":
+            return httpx.Response(200, json={"models": resident})
+        raise AssertionError(f"unexpected path {request.url.path}")
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://test")
+    return OllamaModelClient(base_url="http://test", http_client=http)
 
 
 def _client_with_sse(sse: str) -> OllamaModelClient:
@@ -301,3 +320,38 @@ async def test_pending_tool_fragments_without_finish_reason_is_error() -> None:
     assert isinstance(events[-1], Completed)
     assert events[-1].finish_reason == "error"
     assert not any(isinstance(e, ToolCallEmitted) for e in events)
+
+
+async def test_pin_succeeds_when_model_becomes_resident() -> None:
+    """A pin that leaves the model in /api/ps returns cleanly."""
+    client = _management_client([{"name": "gemma4:26b", "size_vram": 1, "expires_at": None}])
+
+    await client.pin("gemma4:26b")  # no raise
+
+
+async def test_pin_raises_when_model_not_resident() -> None:
+    """A 200 from /api/generate that does not leave the model resident is a failed pin.
+
+    This is the phantom "active but not loaded" case: an -mlx tag Ollama cannot serve
+    answers the empty generate without loading. The pin must fail so the caller does not
+    persist it as the active model.
+    """
+    # A different model is resident, exactly the observed state (gemma4:26b loaded while
+    # gemma4:26b-mlx was pinned).
+    client = _management_client([{"name": "gemma4:26b", "size_vram": 1, "expires_at": None}])
+
+    with pytest.raises(ModelBackendError, match="did not become resident"):
+        await client.pin("gemma4:26b-mlx")
+
+
+def test_is_resident_exact_and_latest_tolerant() -> None:
+    loaded = [{"name": "gemma4:26b"}, {"name": "bge-m3:latest"}]
+    assert _is_resident("gemma4:26b", loaded)
+    assert _is_resident("bge-m3", loaded)  # implicit :latest
+    assert _is_resident("bge-m3:latest", loaded)
+
+
+def test_is_resident_is_not_a_prefix_match() -> None:
+    # gemma4:26b-mlx must not read as resident just because gemma4:26b is loaded.
+    assert not _is_resident("gemma4:26b-mlx", [{"name": "gemma4:26b"}])
+    assert not _is_resident("gemma4:26b", [{"name": "gemma4:26b-mlx"}])

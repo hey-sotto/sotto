@@ -133,6 +133,26 @@ def _usage_from(payload: dict[str, Any]) -> Usage:
     )
 
 
+def _is_resident(model: str, loaded: list[dict[str, Any]]) -> bool:
+    """Whether ``model`` appears in the resident set from ``/api/ps``.
+
+    Compared by exact name, tolerating Ollama's implicit ``:latest`` tag on either
+    side so ``gemma4`` matches a resident ``gemma4:latest``. A precise, non-prefix
+    compare so ``gemma4:26b`` is never treated as resident because ``gemma4:26b-mlx``
+    happens to be loaded (they are different models, the exact case this guards).
+
+    Arguments:
+        model: The requested tag.
+        loaded: The ``/api/ps`` entries, each carrying a ``name``.
+
+    Returns:
+        True if a resident model's name is the same tag.
+    """
+    requested = model.removesuffix(":latest")
+    names = {str(entry["name"]).removesuffix(":latest") for entry in loaded if entry.get("name")}
+    return requested in names
+
+
 class OllamaModelClient:
     """A ModelClient backed by Ollama's OpenAI-compatible API."""
 
@@ -342,12 +362,22 @@ class OllamaModelClient:
         warm. Picking an active model both switches and pins it, fixing the
         cold-load latency (issue #226).
 
+        A ``200`` from ``/api/generate`` is not proof the model stayed resident: a
+        tag the backend cannot actually load (not pulled, or an ``*-mlx`` tag on an
+        Ollama build too old to have the MLX engine) can answer the empty generate
+        without loading, which would leave a phantom "active but not loaded" model
+        that every turn then cold-starts. So the pin is verified against ``/api/ps``:
+        if the model is not in the resident set afterwards, the pin failed and this
+        raises rather than reporting success, so the caller does not persist a broken
+        active model.
+
         Arguments:
             model: The backend tag to load and pin resident.
 
         Raises:
             ModelBackendError: If the backend rejects the tag (for example a 404
-                for an unknown model) or is unreachable.
+                for an unknown model), is unreachable, or accepts the pin but does
+                not hold the model resident.
         """
         try:
             response = await self._client.post(
@@ -360,6 +390,12 @@ class OllamaModelClient:
             raise ModelBackendError(
                 f"backend rejected pin of '{model}' (HTTP {response.status_code})",
                 status_code=response.status_code,
+            )
+        if not _is_resident(model, await self.loaded_models()):
+            raise ModelBackendError(
+                f"'{model}' did not become resident after pinning; check the model is "
+                "pulled, and that an '*-mlx' tag is on an MLX-capable Ollama build.",
+                status_code=502,
             )
 
     async def pull(self, model: str) -> AsyncIterator[dict[str, Any]]:
