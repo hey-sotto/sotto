@@ -25,19 +25,19 @@ from orchestrator.model.types import (
     ToolCallEmitted,
 )
 
-_TOOL_SSE = (
-    'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}\n\n'
-    'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1",'
-    '"type":"function","function":{"name":"go","arguments":"{\\"x\\":1}"}}]},'
-    '"finish_reason":null}]}\n\n'
-    'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\n'
-    "data: [DONE]\n\n"
+# The native /api/chat NDJSON the client now consumes: a content token, then a whole
+# tool call (arguments already an object), then the terminal done chunk.
+_TOOL_NDJSON = (
+    '{"message":{"role":"assistant","content":"ok"},"done":false}\n'
+    '{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call_1",'
+    '"function":{"name":"go","arguments":{"x":1}}}]},"done":false}\n'
+    '{"message":{"role":"assistant","content":""},"done":true,"done_reason":"stop"}\n'
 )
 
 
 def _ollama_tool_client() -> OllamaModelClient:
     def handler(_: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, content=_TOOL_SSE.encode())
+        return httpx.Response(200, content=_TOOL_NDJSON.encode())
 
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://test")
     return OllamaModelClient(base_url="http://test", http_client=http)

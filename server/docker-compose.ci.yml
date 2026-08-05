@@ -16,8 +16,9 @@
 
 services:
   # The stand-in for the Ollama model engine. GET /v1/models answers 200 so the
-  # orchestrator's /health/ready reports ready, and POST /v1/chat/completions
-  # streams a fixed OpenAI SSE completion so one text turn completes.
+  # orchestrator's /health/ready reports ready, and POST /api/chat streams a fixed
+  # native NDJSON completion (the path the orchestrator dials) so one text turn
+  # completes.
   fake-model:
     build: ../deploy/ci
     environment:
