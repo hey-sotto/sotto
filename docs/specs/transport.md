@@ -43,7 +43,7 @@ Two trusted devices, one link.
 - **Phone (dialer / client node).** Runs the sidecar in **dial** mode embedded in the Android app process (or as a bundled native library invoked over the same local socket; see 2.6). It dials the Mac by `NodeId` and exposes a local loopback proxy the app's HTTP client targets.
 - **mac-app (Swift)** supervises the Mac-side sidecar and drives pairing UI. It is a control-plane caller of the sidecar, not a data-plane peer.
 
-The data plane is deliberately dumb: once a peer is trusted and connected, the sidecar tunnels opaque bytes (the orchestrator's existing OpenAI-compatible HTTP/SSE traffic) over a single iroh QUIC connection. The transport adds **no** application semantics. SSE framing, chat completion shapes, and audio framing are defined by the orchestrator and app specs, not here.
+The data plane is deliberately dumb: once a peer is trusted and connected, the sidecar tunnels opaque bytes (the orchestrator's existing OpenAI-compatible HTTP/SSE traffic) over a single iroh QUIC connection. The transport adds **no** application semantics with one exception: on an accepted tunnel the listener stamps the authenticated peer's `NodeId` onto the forwarded HTTP request head as `X-Sotto-Peer` (stripping any client-supplied copy), so the orchestrator's fail-closed peer check is satisfied by the trust boundary rather than the client (5.2). SSE framing, chat completion shapes, and audio framing are defined by the orchestrator and app specs, not here.
 
 ```
   Android app process                         Mac mini
@@ -244,7 +244,7 @@ By default the Mac never publishes a DNS name or opens a port. It advertises rea
 1. **At pairing time**, the ticket is shown as a QR code by the mac-app (see 4). This is the normal path and carries the relay URL plus current direct addresses.
 2. **At dial time**, the dialer already holds the Mac's `NodeId` from pairing. It reaches the Mac through iroh discovery: the relay acts as a rendezvous so the dialer can find the Mac's current paths even after the Mac's LAN IP changes. The dialer never needs a fresh ticket after the first pairing; the `NodeId` is durable.
 
-Direct addresses in the ticket are hints, not requirements. If they are stale (the Mac moved networks), the connection still completes via the relay and then upgrades to a direct path through hole punching when possible.
+Direct addresses in the ticket are hints, not requirements. If they are stale (the Mac moved networks), the connection still completes via the relay and then upgrades to a direct path through hole punching when possible. Because they are hints, the ticket **bounds** them when a relay is present: link-local and unspecified addresses are dropped, and the remainder are ordered (private IPv4, then public IPv4, then IPv6) and capped to a small number, so the encoded ticket stays sparse enough for its QR to scan. A host with many interfaces (a VPN, container bridges, several IPv6 addresses) would otherwise produce a QR too dense for a phone camera to decode. When no relay is configured the direct addresses are the only way in and are not capped.
 
 Optionally (the directly-reachable posture, section 6.4), the operator configures one or more stable public addresses via `SOTTO_IROH_PUBLIC_ADDRS`. The sidecar adds them to the `direct_addresses` it advertises in `node.info` and the pairing ticket, so a dialer reaches the Mac straight at that address with no relay rendezvous. This is what makes off-LAN direct connectivity deterministic rather than best-effort.
 
@@ -347,6 +347,8 @@ Format, versioned, sorted by `node_id` for stable diffs:
 ### 5.2 Enforcement point
 
 The listener installs an accept-time check: on every inbound QUIC connection on `sotto/data/1`, read the remote `NodeId`, look it up in the trust store, and drop the connection before any data flows if it is absent or revoked. Emit no `tunnel.accepted` event in that case. This check is the entire authentication system; it must run before the connection is bridged to the orchestrator.
+
+Once admitted, the listener stamps that same `NodeId` onto the tunneled HTTP request head as `X-Sotto-Peer` before forwarding it to the orchestrator, stripping any client-supplied copy first so a trusted peer cannot assert another peer's identity. The orchestrator requires this header (its loopback surface is otherwise reachable only by a local process), so the stamp is what lets the fail-closed peer check stay armed without the client having to supply its own identity. The stamp is HTTP-conditional: a tunnel whose first bytes are not an HTTP request (a raw byte stream) stays fully opaque and passes through untouched, so the data-plane contract is unchanged for non-HTTP traffic.
 
 ### 5.3 Revocation semantics
 

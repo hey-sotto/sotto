@@ -26,6 +26,13 @@ public struct ServiceSpec: Sendable, Equatable {
     /// How long after launch the service has to pass its readiness check before the
     /// supervisor gives up on it, in seconds.
     public let readinessTimeout: TimeInterval
+    /// Whether the supervisor should adopt an already-running external instance of
+    /// this service instead of launching its own. True only for services that are
+    /// legitimately managed elsewhere (ollama, which may run under Homebrew or an
+    /// observability-proxy stack); the services the app bundles and owns
+    /// (orchestrator, sidecar) leave this false so a stale duplicate is the app's
+    /// own agent to restart, not an external instance to defer to (issue #380).
+    public let adoptExternal: Bool
 
     /// Creates a service spec.
     ///
@@ -39,13 +46,16 @@ public struct ServiceSpec: Sendable, Equatable {
     ///   - readiness: How readiness is decided. Defaults to `.liveness`.
     ///   - readinessTimeout: Seconds after launch to keep polling before giving up.
     ///     Defaults to 5.
+    ///   - adoptExternal: Whether to adopt an already-running external instance rather
+    ///     than launch one. Defaults to false.
     public init(
         service: ManagedService,
         executable: String,
         arguments: [String] = [],
         environment: [String: String] = [:],
         readiness: ReadinessCheck = .liveness,
-        readinessTimeout: TimeInterval = 5
+        readinessTimeout: TimeInterval = 5,
+        adoptExternal: Bool = false
     ) {
         self.service = service
         self.executable = executable
@@ -53,6 +63,7 @@ public struct ServiceSpec: Sendable, Equatable {
         self.environment = environment
         self.readiness = readiness
         self.readinessTimeout = readinessTimeout
+        self.adoptExternal = adoptExternal
     }
 }
 
@@ -119,9 +130,24 @@ public extension ServiceSpec {
             service: .ollama,
             executable: "ollama",
             arguments: ["serve"],
-            environment: ["OLLAMA_HOST": configuration.ollamaAuthority],
+            // OLLAMA_KEEP_ALIVE=-1 keeps a loaded model resident instead of unloading it
+            // after Ollama's 5-minute idle default, so a turn after a quiet spell does not
+            // cold-load a 26-31B model. This matters only when Sotto manages Ollama; an
+            // adopted external instance (adoptExternal) keeps its own config. Mirrors the
+            // deploy/mac-mini launchd agent.
+            environment: [
+                "OLLAMA_HOST": configuration.ollamaAuthority,
+                "OLLAMA_KEEP_ALIVE": "-1",
+            ],
             readiness: .http(URL(string: "http://\(configuration.ollamaAuthority)/api/version")!),
-            readinessTimeout: 30
+            readinessTimeout: 30,
+            // Ollama is often already running under its own agent (Homebrew, an
+            // observability-proxy stack), so by default adopt a healthy external instance
+            // rather than spawning a duplicate that clashes on the port (#380). When the
+            // operator opts into Sotto managing the model engine, stop adopting and own the
+            // agent (so its version and env are Sotto's); that requires no competing
+            // external Ollama on the port.
+            adoptExternal: !configuration.manageModelEngine
         )
     }
 
@@ -151,10 +177,15 @@ public extension ServiceSpec {
     /// "leave it alone", and exporting a blank `SOTTO_MODEL_FAST` would fail startup on
     /// a deployment that configures the real tags itself.
     private static func orchestrator(_ configuration: ServiceConfiguration) -> ServiceSpec {
+        // The orchestrator's model target: an explicit override (an observability proxy
+        // that forwards to Ollama) when set, else native Ollama directly.
+        let ollamaHost = configuration.ollamaHostOverride.isEmpty
+            ? "http://\(configuration.ollamaAuthority)"
+            : configuration.ollamaHostOverride
         var environment = [
             "SOTTO_ORCH_HOST": "127.0.0.1",
             "SOTTO_ORCH_PORT": String(configuration.orchestratorPort),
-            "OLLAMA_HOST": "http://\(configuration.ollamaAuthority)",
+            "OLLAMA_HOST": ollamaHost,
             "SOTTO_TTS_HOST": "http://127.0.0.1:8880",
             // The orchestrator reaches the sidecar over the same local control
             // socket the sidecar listens on (config-and-secrets.md section 4.6).
@@ -165,6 +196,9 @@ public extension ServiceSpec {
         }
         if !configuration.qualityModel.isEmpty {
             environment["SOTTO_MODEL_QUALITY"] = configuration.qualityModel
+        }
+        if !configuration.ollamaApiKey.isEmpty {
+            environment["SOTTO_OLLAMA_API_KEY"] = configuration.ollamaApiKey
         }
         return ServiceSpec(
             service: .orchestrator,

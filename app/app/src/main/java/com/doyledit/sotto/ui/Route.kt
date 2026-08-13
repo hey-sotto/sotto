@@ -10,4 +10,6 @@ enum class Route(val path: String) {
     Tools("tools"),
     Settings("settings"),
     Pairing("pairing"),
+    WakeWord("wakeword"),
+    Enrollment("enrollment"),
 }

@@ -21,3 +21,8 @@ app/src/main/assets/stt-en/
 app/src/main/assets/punct-en/
 app/src/main/assets/case-en/
 app/src/main/assets/tts-en/
+app/src/main/assets/kws-en/
+# openWakeWord wake-word models: the Apache-2.0 front-end (melspectrogram, embedding) is
+# fetched, and the trained "Hey Sotto" classifier is produced by the livekit-wakeword
+# pipeline (see scripts/wakeword). Not committed.
+app/src/main/assets/oww/

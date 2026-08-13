@@ -116,6 +116,7 @@ class OnboardingViewModel(
         _state.value = _state.value.copy(asking = true, declined = false)
         when (step) {
             OnboardingStep.Microphone -> emit(OnboardingEffect.RequestPermission(OnboardingPermissions.MICROPHONE))
+            OnboardingStep.WakeWord -> emit(OnboardingEffect.OpenEnrollment)
             OnboardingStep.Notifications ->
                 emit(OnboardingEffect.RequestPermission(OnboardingPermissions.NOTIFICATIONS))
             OnboardingStep.NotificationListener -> emit(OnboardingEffect.OpenNotificationListenerSettings)

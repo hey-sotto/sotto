@@ -80,3 +80,6 @@ automation/.engine.lock.d/
 
 # Self-hosted CI runner secrets (PAT); the .example is committed
 deploy/ci-runners/runner.env
+
+# Voice-match TD-SV study working data (issue #390): synthetic corpus, embeddings, checkpoints.
+scripts/wakeword/.voicematch/

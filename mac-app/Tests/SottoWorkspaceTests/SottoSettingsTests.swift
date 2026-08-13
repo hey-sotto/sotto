@@ -41,6 +41,8 @@ struct SottoSettingsTests {
         settings.relayURL = "https://relay.example.com"
         settings.fastModel = "gemma4:26b"
         settings.qualityModel = "gemma4:31b-it-qat"
+        settings.ollamaHostOverride = "http://localhost:3000/api/proxy"
+        settings.ollamaApiKey = "oa-secret"
 
         let configuration = settings.serviceConfiguration
 
@@ -50,6 +52,8 @@ struct SottoSettingsTests {
         #expect(configuration.relayURL == "https://relay.example.com")
         #expect(configuration.fastModel == "gemma4:26b")
         #expect(configuration.qualityModel == "gemma4:31b-it-qat")
+        #expect(configuration.ollamaHostOverride == "http://localhost:3000/api/proxy")
+        #expect(configuration.ollamaApiKey == "oa-secret")
     }
 
     // MARK: - Validation

@@ -43,6 +43,7 @@ public struct SettingsPane: View {
                     launchGroup
                     portsGroup
                     modelsGroup
+                    modelEngineGroup
                     toolsGroup
                     relayGroup
                     updatesGroup
@@ -108,6 +109,35 @@ public struct SettingsPane: View {
                 field: .qualityModel,
                 placeholder: "unset",
                 value: $model.draft.qualityModel
+            )
+        }
+    }
+
+    private var modelEngineGroup: some View {
+        group(
+            "Model engine",
+            "How the brain reaches Ollama. Leave the proxy empty to talk to Ollama directly; "
+                + "set it to route model traffic through a front (e.g. an observability proxy)."
+        ) {
+            toggleRow(
+                "Let Sotto run the model engine",
+                help: "Sotto owns the Ollama agent (its version and settings), instead of using "
+                    + "one already running. Turn off any other Ollama first, or leave this off to "
+                    + "use the running one.",
+                isOn: model.draft.manageModelEngine,
+                set: model.setManageModelEngine
+            )
+            textRow(
+                "Proxy URL",
+                field: .ollamaHostOverride,
+                placeholder: "direct to Ollama",
+                value: $model.draft.ollamaHostOverride
+            )
+            textRow(
+                "Proxy API key",
+                field: .ollamaApiKey,
+                placeholder: "none",
+                value: $model.draft.ollamaApiKey
             )
         }
     }

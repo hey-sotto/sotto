@@ -162,7 +162,14 @@ class WakeWordService : Service() {
          */
         fun start(context: Context) {
             if (!WakeWord.isArmed(context)) return
-            context.startForegroundService(Intent(context, WakeWordService::class.java))
+            try {
+                context.startForegroundService(Intent(context, WakeWordService::class.java))
+            } catch (refused: IllegalStateException) {
+                // ForegroundServiceStartNotAllowedException (an IllegalStateException) when a
+                // background caller (the boot / app-update re-arm) is not allowed to start a
+                // microphone foreground service. Not fatal: the next foreground launch re-arms.
+                Log.w(TAG, "wake word foreground start refused from the background", refused)
+            }
         }
 
         /**

@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 import com.doyledit.sotto.tools.RealShizukuBridge
 import com.doyledit.sotto.tools.shizukuGrantState
 import com.doyledit.sotto.transport.MacPeerStore
+import com.doyledit.sotto.voice.VoicePreferencesStore
 
 // The on-device reads behind the first-run flow: what the phone has been granted, and how the
 // Shizuku prompt is raised. Kept apart from OnboardingViewModel so the state machine stays a
@@ -34,6 +35,9 @@ fun deviceGrantProbe(context: Context): OnboardingGrantProbe {
         RealShizukuBridge.getInstance().refresh()
         OnboardingGrants(
             microphone = app.isGranted(OnboardingPermissions.MICROPHONE),
+            // Enrollment turns the wake word on, so the flow reads the pref to know the optional
+            // step is done; it is re-read on resume like the rest, since it changes off-screen.
+            wakeWordEnabled = VoicePreferencesStore.forContext(app).state.value.wakeWord,
             // Before Android 13 posting a notification needs no grant, so nothing is outstanding;
             // reporting it held keeps the step (which is not shown there anyway) satisfied.
             notifications =

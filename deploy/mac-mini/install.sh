@@ -35,6 +35,7 @@ render() {
         -e "s|@ORCH_BIN@|${ORCH_BIN}|g" \
         -e "s|@SIDECAR_BIN@|${SIDECAR_BIN}|g" \
         -e "s|@OLLAMA_BIN@|${OLLAMA_BIN}|g" \
+        -e "s|@OLLAMA_KEEP_ALIVE@|${OLLAMA_KEEP_ALIVE:--1}|g" \
         -e "s|@SOTTO_ORCH_HOST@|${SOTTO_ORCH_HOST:-127.0.0.1}|g" \
         -e "s|@SOTTO_ORCH_PORT@|${SOTTO_ORCH_PORT:-8000}|g" \
         -e "s|@DATABASE_URL@|${DATABASE_URL}|g" \

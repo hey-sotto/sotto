@@ -56,10 +56,23 @@ final class ServiceConfigurationTests: XCTestCase {
         let orchestrator = ServiceSpec.default(for: .orchestrator, configuration: configuration)
 
         XCTAssertEqual(ollama.environment["OLLAMA_HOST"], "127.0.0.1:11500")
+        // Managed Ollama keeps a loaded model resident so a turn after idle is not a cold load.
+        XCTAssertEqual(ollama.environment["OLLAMA_KEEP_ALIVE"], "-1")
         XCTAssertEqual(ollama.readiness, try .http(XCTUnwrap(URL(string: "http://127.0.0.1:11500/api/version"))))
         // Moving the engine without moving the client that dials it would leave the
         // orchestrator talking to a closed port.
         XCTAssertEqual(orchestrator.environment["OLLAMA_HOST"], "http://127.0.0.1:11500")
+    }
+
+    func testManageModelEngineControlsWhetherOllamaIsAdopted() {
+        // Default: adopt a healthy external Ollama rather than clashing on the port (#380).
+        let adopted = ServiceSpec.default(for: .ollama, configuration: .defaults)
+        XCTAssertTrue(adopted.adoptExternal)
+
+        // Opt in: Sotto owns the agent, so it never defers to an external instance.
+        var managed = ServiceConfiguration.defaults
+        managed.manageModelEngine = true
+        XCTAssertFalse(ServiceSpec.default(for: .ollama, configuration: managed).adoptExternal)
     }
 
     func testModelTagsAreExportedOnlyWhenSet() {

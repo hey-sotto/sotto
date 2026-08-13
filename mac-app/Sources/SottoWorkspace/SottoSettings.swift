@@ -31,6 +31,16 @@ public struct SottoSettings: Sendable, Equatable {
     public var fastModel: String
     /// The quality-tier model tag (`SOTTO_MODEL_QUALITY`), empty to leave it unset.
     public var qualityModel: String
+    /// An explicit `OLLAMA_HOST` the orchestrator sends model requests to, empty to talk
+    /// to native Ollama directly. A value routes it through a front such as an
+    /// observability proxy that forwards to Ollama.
+    public var ollamaHostOverride: String
+    /// The API key presented to `ollamaHostOverride` (`SOTTO_OLLAMA_API_KEY`), empty when
+    /// the front needs none.
+    public var ollamaApiKey: String
+    /// Whether Sotto runs Ollama itself rather than adopting an external instance. Off by
+    /// default; on requires no other Ollama on the port (see `ServiceConfiguration`).
+    public var manageModelEngine: Bool
 
     /// Creates a settings value. Every parameter defaults to the shipped posture.
     public init(
@@ -41,7 +51,10 @@ public struct SottoSettings: Sendable, Equatable {
         irohBindPort: Int = 0,
         relayURL: String = "",
         fastModel: String = "",
-        qualityModel: String = ""
+        qualityModel: String = "",
+        ollamaHostOverride: String = "",
+        ollamaApiKey: String = "",
+        manageModelEngine: Bool = false
     ) {
         self.startAtLogin = startAtLogin
         self.openWindowAtLaunch = openWindowAtLaunch
@@ -51,6 +64,9 @@ public struct SottoSettings: Sendable, Equatable {
         self.relayURL = relayURL
         self.fastModel = fastModel
         self.qualityModel = qualityModel
+        self.ollamaHostOverride = ollamaHostOverride
+        self.ollamaApiKey = ollamaApiKey
+        self.manageModelEngine = manageModelEngine
     }
 
     /// The half of these settings the supervisor launches services with.
@@ -61,7 +77,10 @@ public struct SottoSettings: Sendable, Equatable {
             irohBindPort: irohBindPort,
             relayURL: relayURL,
             fastModel: fastModel,
-            qualityModel: qualityModel
+            qualityModel: qualityModel,
+            ollamaHostOverride: ollamaHostOverride,
+            ollamaApiKey: ollamaApiKey,
+            manageModelEngine: manageModelEngine
         )
     }
 
@@ -95,6 +114,8 @@ public struct SottoSettings: Sendable, Equatable {
         clean.relayURL = relayURL.trimmingCharacters(in: .whitespacesAndNewlines)
         clean.fastModel = fastModel.trimmingCharacters(in: .whitespacesAndNewlines)
         clean.qualityModel = qualityModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        clean.ollamaHostOverride = ollamaHostOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        clean.ollamaApiKey = ollamaApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         return clean
     }
 
@@ -205,6 +226,8 @@ public enum SettingsField: String, Sendable, CaseIterable, Identifiable {
     case relayURL
     case fastModel
     case qualityModel
+    case ollamaHostOverride
+    case ollamaApiKey
 
     public var id: String {
         rawValue

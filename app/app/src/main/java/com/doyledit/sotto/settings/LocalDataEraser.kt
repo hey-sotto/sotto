@@ -4,6 +4,7 @@
 package com.doyledit.sotto.settings
 
 import android.content.Context
+import com.doyledit.sotto.storekey.AndroidStoreKeyVault
 import com.doyledit.sotto.sync.SyncGraph
 import com.doyledit.sotto.tools.ToolLoop
 import com.doyledit.sotto.tools.ToolPolicyStore
@@ -47,8 +48,11 @@ fun interface ClearableStore {
  * just wants to re-pair keeps their tool toggles and preferences.
  *
  * [eraseEverything] additionally empties the live tool-policy and sync stores, drops their
- * files, and clears every preference file, returning the app to its fresh-install state
- * (including first-run onboarding).
+ * files (including the wrapped store-encryption key blob), and clears every preference file,
+ * returning the app to its fresh-install state (including first-run onboarding). Dropping the
+ * store-key blob is safe as a plain file delete because the vault caches no key in memory and
+ * regenerates on its next use; it is also the recovery path if the Keystore state changed and
+ * the old blob can no longer be unwrapped (issue #363).
  *
  * Two things are deliberately never touched. `node.key` is this phone's own iroh identity, not
  * the pairing's, and rotating it under a live sidecar would pull the endpoint out from under the
@@ -92,7 +96,7 @@ class LocalDataEraser(
     }
 
     companion object {
-        private val ERASABLE_FILES = listOf(ToolPolicyStore.FILE_NAME)
+        private val ERASABLE_FILES = listOf(ToolPolicyStore.FILE_NAME, AndroidStoreKeyVault.BLOB_FILE)
 
         /** The eraser over this app's real stores. */
         fun forContext(context: Context): LocalDataEraser {

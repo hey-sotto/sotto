@@ -1,17 +1,26 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
 
-"""Tests for OllamaModelClient SSE normalization.
+"""Tests for OllamaModelClient native /api/chat normalization.
 
 The adapter is exercised with a mocked httpx transport so no live Ollama or GPU
-is needed. These assert the mapping rules in docs/specs/agent-loop.md section 4.1.
+is needed. These assert the mapping rules in docs/specs/agent-loop.md section 4.1
+against Ollama's native ``/api/chat`` NDJSON stream (the path the client uses so
+it can send ``think: false``; see docs/benchmarks/model-tiers.md).
 """
 
 from __future__ import annotations
 
-import httpx
+import json
 
-from orchestrator.model.backends.ollama import OllamaModelClient
+import httpx
+import pytest
+
+from orchestrator.model.backends.ollama import (
+    ModelBackendError,
+    OllamaModelClient,
+    _is_resident,
+)
 from orchestrator.model.types import (
     Completed,
     ModelMessage,
@@ -20,18 +29,33 @@ from orchestrator.model.types import (
     ToolCallEmitted,
 )
 
+# A minimal well-formed native terminal chunk, for handlers that only need to end cleanly.
+_DONE_CHUNK = b'{"message":{"content":""},"done":true,"done_reason":"stop"}\n'
 
-def _client_with_sse(sse: str) -> OllamaModelClient:
-    """Build an OllamaModelClient whose POST returns the given SSE body."""
+
+def _management_client(resident: list[dict[str, object]]) -> OllamaModelClient:
+    """An OllamaModelClient whose /api/generate is accepted and /api/ps returns [resident]."""
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/v1/chat/completions"
-        return httpx.Response(
-            200, content=sse.encode(), headers={"content-type": "text/event-stream"}
-        )
+        if request.url.path == "/api/generate":
+            return httpx.Response(200, json={"response": "", "done": True})
+        if request.url.path == "/api/ps":
+            return httpx.Response(200, json={"models": resident})
+        raise AssertionError(f"unexpected path {request.url.path}")
 
-    transport = httpx.MockTransport(handler)
-    http = httpx.AsyncClient(transport=transport, base_url="http://test")
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://test")
+    return OllamaModelClient(base_url="http://test", http_client=http)
+
+
+def _client_with_ndjson(*lines: str) -> OllamaModelClient:
+    """Build an OllamaModelClient whose POST /api/chat returns these NDJSON lines."""
+    body = "".join(line + "\n" for line in lines).encode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/api/chat")
+        return httpx.Response(200, content=body)
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://test")
     return OllamaModelClient(base_url="http://test", http_client=http)
 
 
@@ -44,16 +68,12 @@ def _request() -> ModelRequest:
 
 
 async def test_streams_content_then_completes_with_usage() -> None:
-    sse = (
-        'data: {"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}\n\n'
-        'data: {"choices":[{"index":0,"delta":{"content":"Pa"},"finish_reason":null}]}\n\n'
-        'data: {"choices":[{"index":0,"delta":{"content":"ris."},"finish_reason":null}]}\n\n'
-        'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
-        'data: {"choices":[],"usage":'
-        '{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}\n\n'
-        "data: [DONE]\n\n"
+    client = _client_with_ndjson(
+        '{"message":{"role":"assistant","content":"Pa"},"done":false}',
+        '{"message":{"role":"assistant","content":"ris."},"done":false}',
+        '{"message":{"role":"assistant","content":""},"done":true,"done_reason":"stop",'
+        '"prompt_eval_count":5,"eval_count":2}',
     )
-    client = _client_with_sse(sse)
 
     events = [ev async for ev in client.stream(_request())]
 
@@ -64,21 +84,14 @@ async def test_streams_content_then_completes_with_usage() -> None:
     assert events[-1].usage.total_tokens == 7
 
 
-async def test_accumulates_fragmented_tool_call_arguments() -> None:
-    sse = (
-        'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1",'
-        '"type":"function","function":{"name":"send_sms","arguments":""}}]},'
-        '"finish_reason":null}]}\n\n'
-        'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,'
-        '"function":{"arguments":"{\\"to\\":\\"+1555"}}]},"finish_reason":null}]}\n\n'
-        'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,'
-        '"function":{"arguments":"1234\\",\\"body\\":\\"hi\\"}"}}]},"finish_reason":null}]}\n\n'
-        'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\n'
-        'data: {"choices":[],"usage":'
-        '{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}\n\n'
-        "data: [DONE]\n\n"
+async def test_assembles_a_whole_tool_call() -> None:
+    """Native tool calls arrive whole, arguments already an object (no reassembly)."""
+    client = _client_with_ndjson(
+        '{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call_1",'
+        '"function":{"name":"send_sms","arguments":{"to":"+15551234","body":"hi"}}}]},"done":false}',
+        '{"message":{"role":"assistant","content":""},"done":true,"done_reason":"stop",'
+        '"prompt_eval_count":3,"eval_count":4}',
     )
-    client = _client_with_sse(sse)
 
     events = [ev async for ev in client.stream(_request())]
 
@@ -88,24 +101,20 @@ async def test_accumulates_fragmented_tool_call_arguments() -> None:
     assert emitted[0].call.name == "send_sms"
     assert emitted[0].call.arguments == {"to": "+15551234", "body": "hi"}
     assert isinstance(events[-1], Completed)
+    # A tool-call turn is tool_calls even though native reports done_reason "stop".
     assert events[-1].finish_reason == "tool_calls"
-    # ordering: every TextDelta precedes every ToolCallEmitted precedes the single Completed
     kinds = [type(e).__name__ for e in events]
     assert kinds.count("Completed") == 1
     assert kinds[-1] == "Completed"
 
 
-async def test_request_body_uses_request_model_and_streams() -> None:
+async def test_request_body_uses_native_chat_shape() -> None:
     captured: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
-        import json
-
+        assert request.url.path.endswith("/api/chat")
         captured.update(json.loads(request.content))
-        sse = (
-            'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
-        )
-        return httpx.Response(200, content=sse.encode())
+        return httpx.Response(200, content=_DONE_CHUNK)
 
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://test")
     client = OllamaModelClient(base_url="http://test", http_client=http)
@@ -114,6 +123,8 @@ async def test_request_body_uses_request_model_and_streams() -> None:
 
     assert captured["model"] == "gemma4:26b"
     assert captured["stream"] is True
+    # The whole point of the native path: thinking is off so content is the first token.
+    assert captured["think"] is False
     assert captured["messages"][0] == {"role": "user", "content": "hi"}
 
 
@@ -152,8 +163,9 @@ async def test_non_2xx_yields_completed_error() -> None:
     assert events[0].finish_reason == "error"
 
 
-async def test_malformed_json_line_yields_completed_error() -> None:
-    client = _client_with_sse("data: {not valid json}\n\n")
+async def test_error_chunk_yields_completed_error() -> None:
+    """Ollama reports a mid-stream failure as an ``error`` field, not an HTTP status."""
+    client = _client_with_ndjson('{"error":"model runner has crashed"}')
 
     events = [ev async for ev in client.stream(_request())]
 
@@ -161,16 +173,22 @@ async def test_malformed_json_line_yields_completed_error() -> None:
     assert events[-1].finish_reason == "error"
 
 
-async def test_multiple_tool_calls_emitted_in_index_order() -> None:
-    sse = (
-        'data: {"choices":[{"index":0,"delta":{"tool_calls":['
-        '{"index":0,"id":"a","type":"function","function":{"name":"one","arguments":"{}"}},'
-        '{"index":1,"id":"b","type":"function","function":{"name":"two","arguments":"{}"}}'
-        ']},"finish_reason":null}]}\n\n'
-        'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\n'
-        "data: [DONE]\n\n"
+async def test_malformed_json_line_yields_completed_error() -> None:
+    client = _client_with_ndjson("{not valid json}")
+
+    events = [ev async for ev in client.stream(_request())]
+
+    assert isinstance(events[-1], Completed)
+    assert events[-1].finish_reason == "error"
+
+
+async def test_multiple_tool_calls_emitted_in_order() -> None:
+    client = _client_with_ndjson(
+        '{"message":{"role":"assistant","content":"","tool_calls":['
+        '{"id":"a","function":{"name":"one","arguments":{}}},'
+        '{"id":"b","function":{"name":"two","arguments":{}}}]},"done":false}',
+        '{"message":{"content":""},"done":true,"done_reason":"stop"}',
     )
-    client = _client_with_sse(sse)
 
     events = [ev async for ev in client.stream(_request())]
 
@@ -180,14 +198,12 @@ async def test_multiple_tool_calls_emitted_in_index_order() -> None:
 
 
 async def test_content_then_tool_call_ordering_in_one_turn() -> None:
-    sse = (
-        'data: {"choices":[{"index":0,"delta":{"content":"working"},"finish_reason":null}]}\n\n'
-        'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1",'
-        '"type":"function","function":{"name":"go","arguments":"{}"}}]},"finish_reason":null}]}\n\n'
-        'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\n'
-        "data: [DONE]\n\n"
+    client = _client_with_ndjson(
+        '{"message":{"content":"working"},"done":false}',
+        '{"message":{"content":"","tool_calls":[{"id":"c1",'
+        '"function":{"name":"go","arguments":{}}}]},"done":false}',
+        '{"message":{"content":""},"done":true,"done_reason":"stop"}',
     )
-    client = _client_with_sse(sse)
 
     events = [ev async for ev in client.stream(_request())]
 
@@ -195,14 +211,11 @@ async def test_content_then_tool_call_ordering_in_one_turn() -> None:
     assert kinds == ["TextDelta", "ToolCallEmitted", "Completed"]
 
 
-async def test_missing_tool_call_id_yields_completed_error() -> None:
-    sse = (
-        'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,'
-        '"function":{"name":"go","arguments":"{}"}}]},"finish_reason":null}]}\n\n'
-        'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\n'
-        "data: [DONE]\n\n"
+async def test_missing_tool_call_name_yields_completed_error() -> None:
+    client = _client_with_ndjson(
+        '{"message":{"content":"","tool_calls":[{"id":"x","function":{"arguments":{}}}]},"done":false}',
+        '{"message":{"content":""},"done":true,"done_reason":"stop"}',
     )
-    client = _client_with_sse(sse)
 
     events = [ev async for ev in client.stream(_request())]
 
@@ -210,16 +223,68 @@ async def test_missing_tool_call_id_yields_completed_error() -> None:
     assert events[-1].finish_reason == "error"
 
 
-async def test_unknown_finish_reason_normalized_to_error() -> None:
-    sse = (
-        'data: {"choices":[{"index":0,"delta":{"content":"hi"},'
-        '"finish_reason":"content_filter"}]}\n\n'
-        "data: [DONE]\n\n"
+async def test_non_object_tool_call_arguments_yield_completed_error() -> None:
+    """Native arguments are a JSON object; a stringified value is a malformed call."""
+    client = _client_with_ndjson(
+        '{"message":{"content":"","tool_calls":[{"id":"x",'
+        '"function":{"name":"go","arguments":"oops"}}]},"done":false}',
+        '{"message":{"content":""},"done":true,"done_reason":"stop"}',
     )
-    client = _client_with_sse(sse)
 
     events = [ev async for ev in client.stream(_request())]
 
+    assert isinstance(events[-1], Completed)
+    assert events[-1].finish_reason == "error"
+
+
+async def test_tool_call_id_is_synthesized_when_absent() -> None:
+    """Native usually supplies an id; when it does not the client mints a stable one."""
+    client = _client_with_ndjson(
+        '{"message":{"content":"","tool_calls":[{"function":{"name":"go","arguments":{}}}]},"done":false}',
+        '{"message":{"content":""},"done":true,"done_reason":"stop"}',
+    )
+
+    events = [ev async for ev in client.stream(_request())]
+
+    emitted = [e for e in events if isinstance(e, ToolCallEmitted)]
+    assert len(emitted) == 1
+    assert emitted[0].call.id == "call_0"
+    assert emitted[0].call.name == "go"
+
+
+async def test_length_done_reason_maps_to_length() -> None:
+    client = _client_with_ndjson(
+        '{"message":{"content":"hi"},"done":false}',
+        '{"message":{"content":""},"done":true,"done_reason":"length",'
+        '"prompt_eval_count":1,"eval_count":1}',
+    )
+
+    events = [ev async for ev in client.stream(_request())]
+
+    assert events[-1].finish_reason == "length"
+
+
+async def test_unknown_done_reason_is_error_not_stop() -> None:
+    client = _client_with_ndjson(
+        '{"message":{"content":"hi"},"done":true,"done_reason":"content_filter"}',
+    )
+
+    events = [ev async for ev in client.stream(_request())]
+
+    assert events[-1].finish_reason == "error"
+
+
+async def test_clean_eof_without_done_is_error_not_stop() -> None:
+    """A stream that ends without a ``done: true`` chunk was truncated.
+
+    Defaulting to Completed("stop") would mask the failure; the consumer must see
+    an error so the non-streamed path can return 502 (agent-loop.md section 3.3).
+    """
+    client = _client_with_ndjson('{"message":{"content":"hi"},"done":false}')
+
+    events = [ev async for ev in client.stream(_request())]
+
+    assert isinstance(events[-1], Completed)
     assert events[-1].finish_reason == "error"
 
 
@@ -245,7 +310,7 @@ async def test_owned_client_uses_generous_read_timeout() -> None:
 
 
 async def test_base_url_path_prefix_is_preserved() -> None:
-    """A base URL with a path prefix (an observable proxy) survives on requests.
+    """A base URL with a path prefix (an observability proxy) survives on requests.
 
     httpx drops a base-URL path when the request path is absolute, so the client
     composes the full URL itself. Without this, a gateway prefix like
@@ -255,14 +320,14 @@ async def test_base_url_path_prefix_is_preserved() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["url"] = str(request.url)
-        return httpx.Response(200, content=b"data: [DONE]\n\n")
+        return httpx.Response(200, content=_DONE_CHUNK)
 
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     client = OllamaModelClient(base_url="http://gw:3000/api/proxy", http_client=http)
 
     _ = [ev async for ev in client.stream(_request())]
 
-    assert seen["url"] == "http://gw:3000/api/proxy/v1/chat/completions"
+    assert seen["url"] == "http://gw:3000/api/proxy/api/chat"
 
 
 async def test_api_key_is_sent_as_bearer_header() -> None:
@@ -272,32 +337,36 @@ async def test_api_key_is_sent_as_bearer_header() -> None:
         assert client._client.headers.get("authorization") == "Bearer oa-secret"
 
 
-async def test_clean_eof_without_terminal_is_error_not_stop() -> None:
-    """A stream that ends without [DONE] or a finish_reason was truncated.
+async def test_pin_succeeds_when_model_becomes_resident() -> None:
+    """A pin that leaves the model in /api/ps returns cleanly."""
+    client = _management_client([{"name": "gemma4:26b", "size_vram": 1, "expires_at": None}])
 
-    Defaulting to Completed("stop") would mask the failure; the consumer must see
-    an error so the non-streamed path can return 502 (agent-loop.md section 3.3).
+    await client.pin("gemma4:26b")  # no raise
+
+
+async def test_pin_raises_when_model_not_resident() -> None:
+    """A 200 from /api/generate that does not leave the model resident is a failed pin.
+
+    This is the phantom "active but not loaded" case: an -mlx tag Ollama cannot serve
+    answers the empty generate without loading. The pin must fail so the caller does not
+    persist it as the active model.
     """
-    sse = 'data: {"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":null}]}\n\n'
-    client = _client_with_sse(sse)
+    # A different model is resident, exactly the observed state (gemma4:26b loaded while
+    # gemma4:26b-mlx was pinned).
+    client = _management_client([{"name": "gemma4:26b", "size_vram": 1, "expires_at": None}])
 
-    events = [ev async for ev in client.stream(_request())]
-
-    assert isinstance(events[-1], Completed)
-    assert events[-1].finish_reason == "error"
+    with pytest.raises(ModelBackendError, match="did not become resident"):
+        await client.pin("gemma4:26b-mlx")
 
 
-async def test_pending_tool_fragments_without_finish_reason_is_error() -> None:
-    """Tool-call fragments never closed by a finish_reason are an error, not dropped."""
-    sse = (
-        'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1",'
-        '"type":"function","function":{"name":"go","arguments":"{}"}}]},"finish_reason":null}]}\n\n'
-        "data: [DONE]\n\n"
-    )
-    client = _client_with_sse(sse)
+def test_is_resident_exact_and_latest_tolerant() -> None:
+    loaded = [{"name": "gemma4:26b"}, {"name": "bge-m3:latest"}]
+    assert _is_resident("gemma4:26b", loaded)
+    assert _is_resident("bge-m3", loaded)  # implicit :latest
+    assert _is_resident("bge-m3:latest", loaded)
 
-    events = [ev async for ev in client.stream(_request())]
 
-    assert isinstance(events[-1], Completed)
-    assert events[-1].finish_reason == "error"
-    assert not any(isinstance(e, ToolCallEmitted) for e in events)
+def test_is_resident_is_not_a_prefix_match() -> None:
+    # gemma4:26b-mlx must not read as resident just because gemma4:26b is loaded.
+    assert not _is_resident("gemma4:26b-mlx", [{"name": "gemma4:26b"}])
+    assert not _is_resident("gemma4:26b", [{"name": "gemma4:26b-mlx"}])

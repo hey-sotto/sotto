@@ -26,6 +26,9 @@
          alerts in notify/: a reply that landed, an action waiting on a confirmation, a turn that
          failed, a lost link. Everything runs either way; without it the app is simply silent. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Re-arm the hotword loop after an app update or a reboot tears the process down, so the
+         wake word does not stay dead until the user next opens the app (WakeWordReArmReceiver). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- The high-risk send_sms tool sends a text through SmsManager after per-use confirmation
          (docs/specs/tools.md section 6). Off by default; requested at runtime when enabled. -->
     <uses-permission android:name="android.permission.SEND_SMS" />
@@ -84,6 +87,19 @@
             android:name=".WakeWordService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <!-- Re-arms the hotword loop after the process is torn down by an app update or a
+             reboot. exported=true because the sender is the system (both broadcasts are
+             protected, so no other app can trigger it); it only calls WakeWordService.start,
+             which no-ops unless the wake word is on and the mic is granted (issue #288). -->
+        <receiver
+            android:name=".WakeWordReArmReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- The assistant role (issue #289). The system binds this to make Sotto the phone's
              assistant, so the assist gesture reaches it from anywhere and spoken replies may

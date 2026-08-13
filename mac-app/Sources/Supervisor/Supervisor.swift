@@ -33,6 +33,13 @@ public actor Supervisor {
     private var restartCounts: [ManagedService: Int] = [:]
     private var surfacedRestarts: [ManagedService: Int] = [:]
     private var records: [ManagedService: TelemetryRecord] = [:]
+    /// Services adopted as already-running rather than launched here: an externally
+    /// managed instance (its own launchd agent, Homebrew, an observability-proxy
+    /// stack) was already serving the readiness endpoint, so the supervisor tracks
+    /// it as running without owning a process (issue #380). It samples no telemetry
+    /// for these (not our pid) and re-probes the endpoint rather than a process on
+    /// each monitor tick.
+    private var external: Set<ManagedService> = []
 
     /// What the supervisor remembers about one running process between samples.
     ///
@@ -91,6 +98,13 @@ public actor Supervisor {
     /// - Parameter service: The service to query.
     public func state(of service: ManagedService) -> ServiceState {
         states[service] ?? .stopped
+    }
+
+    /// Whether `service` is running as an adopted external instance rather than one
+    /// this supervisor launched: it reports no telemetry (not our process) and the
+    /// UI can label it as managed elsewhere (issue #380).
+    public func isExternal(of service: ManagedService) -> Bool {
+        external.contains(service)
     }
 
     /// The restart budget spent on a service: CONSECUTIVE automatic restarts.
@@ -159,6 +173,10 @@ public actor Supervisor {
     public func stop(_ service: ManagedService) {
         processes[service]?.terminate()
         processes[service] = nil
+        // An adopted external service has no process here to terminate; dropping the
+        // marker means a later start() re-evaluates it (adopt again if still serving,
+        // or launch if the external instance is gone).
+        external.remove(service)
         states[service] = .stopped
         surfacedRestarts[service] = 0
         // The readings belonged to a process that no longer exists. Keeping them would
@@ -199,6 +217,25 @@ public actor Supervisor {
     /// retried by this tick.
     public func checkHealth() async {
         for service in services where states[service] == .running {
+            // An adopted external service owns no process: re-probe its endpoint
+            // instead of a process, and flip it to stopped if the external instance
+            // went away (its own supervisor will bring it back; this one does not own
+            // it, so it never restarts it). This keeps the status honest both ways.
+            if external.contains(service) {
+                guard let check = specs[service]?.readiness else {
+                    continue
+                }
+                let stillServing = await probe.isHealthy(check)
+                guard states[service] == .running, external.contains(service) else {
+                    continue
+                }
+                if !stillServing {
+                    external.remove(service)
+                    states[service] = .stopped
+                    records[service] = nil
+                }
+                continue
+            }
             guard let probed = processes[service] else {
                 continue
             }
@@ -239,6 +276,28 @@ public actor Supervisor {
         }
 
         states[service] = .starting
+
+        // Adopt an already-healthy service instead of spawning a duplicate. When
+        // something the supervisor did not launch is already serving the readiness
+        // endpoint (ollama under its own launchd agent or an observability-proxy
+        // stack, a durable orchestrator, etc.), launching our own would clash on the
+        // port and flap as failed even though the service is healthy (issue #380).
+        // Only endpoint checks can prove this, and only services flagged
+        // `adoptExternal` (ollama) defer to an outside instance; the app owns the rest
+        // and launches them. Re-confirm state after the probe await, since a concurrent
+        // stop() could have run (the same reentrancy guard the launch path uses).
+        if spec.adoptExternal, spec.readiness.isEndpointCheck, await probe.isHealthy(spec.readiness) {
+            guard states[service] == .starting else {
+                return
+            }
+            external.insert(service)
+            processes[service] = nil
+            records[service] = nil
+            states[service] = .running
+            return
+        }
+        external.remove(service)
+
         let process: RunningService
         let launchedAt = now()
         do {

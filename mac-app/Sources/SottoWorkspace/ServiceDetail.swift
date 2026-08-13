@@ -66,6 +66,17 @@ public struct ServiceDetail: View {
             .buttonStyle(.bordered)
             .tint(SottoColor.amber)
             ServiceTelemetryStrip(telemetry: service.telemetry)
+            if service.isExternal {
+                Text(
+                    "Using an instance already running outside Sotto, so Sotto did not start "
+                        + "its own. CPU and memory are not shown because Sotto does not manage "
+                        + "this process."
+                )
+                .font(SottoFont.body(size: 12))
+                .foregroundStyle(SottoColor.teal)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: 440, alignment: .leading)
+            }
             Text(ServiceGuide.summary(forID: service.id))
                 .font(SottoFont.body(size: 13))
                 .foregroundStyle(SottoColor.mint)

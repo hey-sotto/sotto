@@ -83,7 +83,15 @@ class TunnelingChatCompletionsClient(
             return
         }
         if (code !in HTTP_OK_MIN..HTTP_OK_MAX) {
-            emit(StreamEvent.Failed("the server returned HTTP $code", MAC_HTTP_ERROR))
+            // Read the error body so a locked Mac (503 orchestrator_locked, api.md 9) is
+            // surfaced as its own code. That lets the unlocking decorator retry only a
+            // genuinely locked turn, rather than probing readiness on every HTTP error. The
+            // substring match is robust to chunk framing (the token is not split in a small
+            // single-chunk body), the same tolerance the readiness probe uses.
+            val body = reader.readText()
+            val failureCode =
+                if (code == HTTP_LOCKED && body.contains(ORCHESTRATOR_LOCKED)) ORCHESTRATOR_LOCKED else MAC_HTTP_ERROR
+            emit(StreamEvent.Failed("the server returned HTTP $code", failureCode))
             return
         }
         if (!emitSseEvents(reader)) {
@@ -201,12 +209,20 @@ class TunnelingChatCompletionsClient(
         /** The failure code for a Mac that answered with a non-2xx HTTP status. */
         const val MAC_HTTP_ERROR = "mac_http_error"
 
+        /**
+         * The failure code for a Mac that refused the turn because its store is locked
+         * (503 `orchestrator_locked`, issue #363). The unlocking decorator keys off this to
+         * deliver the store key and retry, so a genuine 4xx/5xx never triggers that path.
+         */
+        const val ORCHESTRATOR_LOCKED = "orchestrator_locked"
+
         private const val DEFAULT_MODEL = "sotto-fast"
         private const val CLIENT_VERSION = "0.3.1"
         private const val DATA_ALPN = "sotto/data/1"
         private const val PROTOCOL_VERSION = 1
         private const val HTTP_OK_MIN = 200
         private const val HTTP_OK_MAX = 299
+        private const val HTTP_LOCKED = 503
         private val DEFAULT_JSON =
             Json {
                 ignoreUnknownKeys = true

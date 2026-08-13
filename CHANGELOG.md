@@ -12,6 +12,78 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.23.0] - 2026-08-05
+
+### Changed
+
+- feat(orchestrator): native /api/chat with thinking off (fix ~7s voice TTFT) (#397) (@doyled-it)
+
+## [0.22.1] - 2026-08-04
+
+### Changed
+
+- feat: model pin residency, keep-alive, and opt-in Sotto-managed Ollama (#395) (@doyled-it)
+
+## [0.22.0] - 2026-08-03
+
+### Changed
+
+- feat(app): wake-word enrollment, per-user calibration, and voice match (#390) (#392) (@doyled-it)
+
+## [0.21.0] - 2026-08-02
+
+### Changed
+
+- feat(app): replace sherpa KWS wake word with a phrase-trained openWakeWord model (TFLite) (#391) (@doyled-it)
+
+## [0.20.2] - 2026-08-01
+
+### Changed
+
+- fix(app): make the wake word actually detect, and survive updates/reboots (#389) (@doyled-it)
+
+## [0.20.1] - 2026-07-31
+
+### Changed
+
+- feat(mac-app): label an adopted external ollama in the Services detail (#387) (@doyled-it)
+
+## [0.20.0] - 2026-07-31
+
+### Changed
+
+- feat(mac-app): adopt an already-running external ollama instead of spawning a duplicate (#384) (@doyled-it)
+
+## [0.19.2] - 2026-07-31
+
+### Changed
+
+- fix(app): show real link status in the drawer footer, not a hardcoded 'Connected' (#383) (@doyled-it)
+
+## [0.19.1] - 2026-07-31
+
+### Changed
+
+- fix(sidecar): cap pairing-ticket direct addresses so the QR stays scannable (#382) (@doyled-it)
+
+## [0.19.0] - 2026-07-30
+
+### Changed
+
+- feat(mac-app): supervise services as durable launchd agents, with proxy routing (#377) (@doyled-it)
+
+## [0.18.1] - 2026-07-29
+
+### Changed
+
+- fix(sidecar): route pairing tickets and stamp X-Sotto-Peer on the data plane (#376) (@doyled-it)
+
+## [0.18.0] - 2026-07-29
+
+### Changed
+
+- feat(app): deliver the store encryption key to the orchestrator over iroh (#369) (@doyled-it)
+
 ## [0.17.0] - 2026-07-28
 
 ### Changed

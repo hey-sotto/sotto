@@ -28,6 +28,14 @@
 	<dict>
 		<key>OLLAMA_HOST</key>
 		<string>127.0.0.1:11434</string>
+		<!--
+		  Keep whatever model is loaded resident instead of unloading it after the
+		  5-minute idle default, so a voice or chat turn after a quiet spell does not
+		  cold-load a 26-31B model. -1 = never unload; the orchestrator also pins the
+		  active model, but this is a backstop that does not depend on one being set.
+		-->
+		<key>OLLAMA_KEEP_ALIVE</key>
+		<string>@OLLAMA_KEEP_ALIVE@</string>
 	</dict>
 </dict>
 </plist>

@@ -89,17 +89,38 @@ async def test_loaded_models_normalizes_ps() -> None:
 
 
 async def test_pin_posts_keep_alive_forever() -> None:
-    """pin posts an empty-prompt generate with keep_alive: -1 to /api/generate."""
+    """pin posts an empty-prompt generate with keep_alive: -1, then verifies residency."""
     seen: dict[str, object] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/api/generate"
-        seen.update(json.loads(request.content))
-        return httpx.Response(200, json={"done": True})
+        if request.url.path == "/api/generate":
+            seen.update(json.loads(request.content))
+            return httpx.Response(200, json={"done": True})
+        # pin now confirms the model is resident via /api/ps before reporting success.
+        assert request.url.path == "/api/ps"
+        return httpx.Response(200, json={"models": [{"name": "gemma4:31b"}]})
 
     client = _client(handler)
     await client.pin("gemma4:31b")
     assert seen == {"model": "gemma4:31b", "prompt": "", "keep_alive": -1, "stream": False}
+
+
+async def test_pin_raises_when_backend_accepts_but_model_not_resident() -> None:
+    """A 200 generate that does not leave the model in /api/ps is a failed pin (issue #388).
+
+    The phantom "active but not loaded" case: a tag Ollama cannot serve answers the empty
+    generate without loading, so pin must raise rather than report a false success.
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/generate":
+            return httpx.Response(200, json={"done": True})
+        assert request.url.path == "/api/ps"
+        return httpx.Response(200, json={"models": []})
+
+    client = _client(handler)
+    with pytest.raises(ModelBackendError, match="did not become resident"):
+        await client.pin("gemma4:26b-mlx")
 
 
 async def test_pin_raises_model_not_found_on_404() -> None:

@@ -160,6 +160,41 @@ class TunnelingChatCompletionsClientTest {
         }
 
     @Test
+    fun tagsALockedMacWithItsOwnCode() =
+        runBlocking {
+            // A 503 whose body carries orchestrator_locked must be surfaced as its own code so
+            // the unlocking decorator retries only a genuinely locked turn (issue #363).
+            val body = """{"error":{"type":"service_unavailable","code":"orchestrator_locked"}}"""
+            val connector =
+                FakeConnector(
+                    server(HELLO_OK + "\n" + TUNNEL_OK + "\n", httpResponse("503 Service Unavailable", body)),
+                )
+            val events =
+                TunnelingChatCompletionsClient(connector, MacPeer(MAC))
+                    .stream(listOf(ChatMessage(Role.User, "hi"))).toList()
+
+            val failed = events.last() as StreamEvent.Failed
+            assertEquals(TunnelingChatCompletionsClient.ORCHESTRATOR_LOCKED, failed.code)
+        }
+
+    @Test
+    fun aNonLockedServiceUnavailableStaysAPlainHttpError() =
+        runBlocking {
+            // 503 alone is not a lock: only the orchestrator_locked body earns the lock code.
+            val body = """{"error":{"code":"model_backend_unavailable"}}"""
+            val connector =
+                FakeConnector(
+                    server(HELLO_OK + "\n" + TUNNEL_OK + "\n", httpResponse("503 Service Unavailable", body)),
+                )
+            val events =
+                TunnelingChatCompletionsClient(connector, MacPeer(MAC))
+                    .stream(listOf(ChatMessage(Role.User, "hi"))).toList()
+
+            val failed = events.last() as StreamEvent.Failed
+            assertEquals(TunnelingChatCompletionsClient.MAC_HTTP_ERROR, failed.code)
+        }
+
+    @Test
     fun reportsAMissingResponseAsAnUnreachableMac() =
         runBlocking {
             // The tunnel opened but nothing answered on the far side: the orchestrator is

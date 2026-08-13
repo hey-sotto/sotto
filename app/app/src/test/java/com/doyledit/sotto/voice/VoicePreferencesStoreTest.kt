@@ -32,6 +32,10 @@ class VoicePreferencesStoreTest {
                 speed = PACE_OPTIONS.last().speed,
                 mode = VoiceInputMode.PUSH_TO_TALK,
                 wakeWord = true,
+                wakeThreshold = 0.22f,
+                voiceMatchEnabled = true,
+                speakerThreshold = 0.6f,
+                voiceMatchSelfConsistency = 0.88f,
             )
 
         VoicePreferencesStore(backend).update(chosen)

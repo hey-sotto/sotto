@@ -30,6 +30,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.doyledit.sotto.chat.Chat
+import com.doyledit.sotto.transport.LinkStatus
+import com.doyledit.sotto.ui.a11y.SpokenText
 import com.doyledit.sotto.ui.a11y.readsAs
 
 /**
@@ -42,6 +44,7 @@ import com.doyledit.sotto.ui.a11y.readsAs
 fun ConversationDrawer(
     chats: List<Chat>,
     selectedChatId: String?,
+    linkStatus: LinkStatus,
     actions: DrawerActions,
 ) {
     ModalDrawerSheet {
@@ -72,7 +75,7 @@ fun ConversationDrawer(
                 modifier = Modifier.weight(1f),
             )
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-            DrawerFooter(onOpenSettings = actions.onOpenSettings)
+            DrawerFooter(linkStatus = linkStatus, onOpenSettings = actions.onOpenSettings)
         }
     }
 }
@@ -130,9 +133,22 @@ private fun RecentsList(
     }
 }
 
-/** The pinned footer: the Mac link status on the left, the settings gear on the right. */
+/** The pinned footer: the live Mac link status on the left, the settings gear on the right. */
 @Composable
-private fun DrawerFooter(onOpenSettings: () -> Unit) {
+private fun DrawerFooter(
+    linkStatus: LinkStatus,
+    onOpenSettings: () -> Unit,
+) {
+    // The dot reflects the real link: teal (connected/safe) when online, muted while
+    // connecting, coral (the sensitive/error tone) when offline. It used to be a
+    // hardcoded amber dot next to a literal "Connected", which lied whenever the phone
+    // was connecting, offline, or unpaired.
+    val dotColor =
+        when (linkStatus) {
+            LinkStatus.Online -> MaterialTheme.colorScheme.secondary
+            LinkStatus.Connecting -> MaterialTheme.colorScheme.onSurfaceVariant
+            LinkStatus.Offline -> MaterialTheme.colorScheme.error
+        }
     Row(
         modifier = Modifier.fillMaxWidth().padding(start = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -141,17 +157,33 @@ private fun DrawerFooter(onOpenSettings: () -> Unit) {
         Icon(
             Icons.Filled.Circle,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
+            tint = dotColor,
             modifier = Modifier.size(10.dp),
         )
         Text(
-            "Connected",
+            drawerLinkLabel(linkStatus),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).readsAs(SpokenText.linkStatus(linkStatus)),
         )
         IconButton(onClick = onOpenSettings) {
             Icon(Icons.Filled.Settings, contentDescription = "Settings")
         }
     }
 }
+
+/**
+ * The short footer label for a link state. Pure, so the words TalkBack-adjacent UI shows are
+ * pinned by a test rather than left to a literal string that ignores the real status.
+ *
+ * Arguments:
+ *     status: The current Mac link state.
+ *
+ * Returns: A short label for the drawer footer.
+ */
+internal fun drawerLinkLabel(status: LinkStatus): String =
+    when (status) {
+        LinkStatus.Online -> "Connected"
+        LinkStatus.Connecting -> "Connecting…"
+        LinkStatus.Offline -> "Offline"
+    }
