@@ -1,0 +1,48 @@
+name: Deploy sitrep
+
+# Publish the sitrep dashboard Worker to Cloudflare when its source changes on main.
+# Until now the Worker was only ever deployed by hand (`wrangler deploy`), so a merge
+# put code on main but never updated the live sitrep.doyled-it.com. This keeps them in
+# step: any push to main that touches deploy/sitrep redeploys the Worker.
+#
+# Auth is the CLOUDFLARE_API_TOKEN secret: a token with the "Edit Cloudflare Workers"
+# permissions (Account -> Workers Scripts: Edit, and Zone -> Workers Routes: Edit on the
+# doyled-it.com zone so the sitrep.doyled-it.com custom-domain trigger can be published).
+# The account id lives in wrangler.jsonc. The Worker's own GH_TOKEN secret and its
+# ACCESS_* vars are set on the Worker already and a deploy does not touch them.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'deploy/sitrep/**'
+      - '.github/workflows/deploy-sitrep.yml'
+  workflow_dispatch: {}
+
+# Never run two deploys of the same Worker at once; let a queued one wait rather than
+# cancel, so the newest commit is always the last thing published.
+concurrency:
+  group: deploy-sitrep
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
+    defaults:
+      run:
+        working-directory: deploy/sitrep
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: deploy/sitrep/package-lock.json
+      - run: npm ci
+      - name: Deploy Worker
+        run: npx wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
