@@ -76,3 +76,72 @@ public struct ModelDownload: Sendable, Equatable {
         total = progress.total
     }
 }
+
+/// One eval run in progress, or the one that just ended.
+///
+/// Mirrors `ModelDownload`: the tag is fixed for the life of the run, and everything
+/// else is the last progress line plus how it ended. Unlike a download, a finished run
+/// carries its result (the `EvalReport`) rather than a bare "done", since that report
+/// is the whole point of running it.
+public struct ModelEval: Sendable, Equatable {
+    /// How an eval run is going.
+    public enum State: Sendable, Equatable {
+        /// Draws are still being scored.
+        case running
+        /// The run finished and produced its report.
+        case finished(EvalReport)
+        /// The run failed, or stopped before it reported a result.
+        case failed(String)
+        /// The human stopped it.
+        case cancelled
+    }
+
+    /// The backend tag being evaluated.
+    public let tag: String
+    /// The cell this run is currently scoring, or nil before the first progress line.
+    public private(set) var cell: EvalCell?
+    /// Draws completed so far, across every cell.
+    public private(set) var done: Int
+    /// Draws the whole run will complete across every cell.
+    public private(set) var total: Int
+    /// How the run is going.
+    public internal(set) var state: State
+
+    /// Creates a run that has just started.
+    public init(tag: String, state: State = .running) {
+        self.tag = tag
+        cell = nil
+        done = 0
+        total = 0
+        self.state = state
+    }
+
+    /// Whether draws are still being scored, which is what gates a second run.
+    public var isRunning: Bool {
+        state == .running
+    }
+
+    /// How far along the run is, from `done / total`. Zero before any progress lands,
+    /// and never negative or above one even if a stray line under-reports `total`.
+    public var fraction: Double {
+        guard total > 0 else {
+            return 0
+        }
+        return min(1, max(0, Double(done) / Double(total)))
+    }
+
+    /// A short label for the row: which task and tier is being scored right now.
+    public var label: String {
+        guard let cell else {
+            return "Starting..."
+        }
+        return "\(cell.dimension) / \(cell.taskID) (\(cell.tier))"
+    }
+
+    /// Folds one progress line in.
+    mutating func apply(_ progress: EvalProgress) {
+        cell = progress.cell
+        done = progress.done
+        total = progress.total
+    }
+}
