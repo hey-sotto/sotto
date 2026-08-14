@@ -2,7 +2,14 @@
 # Copyright (C) 2026 SOTTO contributors
 
 from orchestrator.eval.report import render_scorecard
-from orchestrator.eval.types import DimensionResult, EvalReport, SampleStats, TaskResult, Verdict
+from orchestrator.eval.types import (
+    DimensionResult,
+    EvalReport,
+    LatencySample,
+    SampleStats,
+    TaskResult,
+    Verdict,
+)
 
 
 def _report():
@@ -42,3 +49,62 @@ def test_render_scorecard_flags_reference_latency_when_not_authoritative():
     r.host_label = "reference:mac-mini"
     out = render_scorecard(r)
     assert "reference" in out.lower()
+
+
+def test_render_scorecard_surfaces_content_ttft_when_latency_p50_present():
+    tr = TaskResult(
+        dimension="single_step",
+        task_id="cap",
+        tier="fast",
+        think="off",
+        stats=SampleStats(n=8, passes=8, rate=1.0, ci_low=0.6, ci_high=1.0, unstable=False),
+        latency_p50=LatencySample(first_content_ms=194.0),
+    )
+    r = EvalReport(
+        suite_version="v1",
+        model_tag="gemma4:26b-mlx",
+        role_under_test="fast",
+        tiers_run=["fast"],
+        think_modes=["off"],
+        host_label="local",
+        generated_at="2026-08-13T00:00:00Z",
+        dimensions=[DimensionResult(dimension="single_step", tasks=[tr])],
+        verdicts=[],
+        latency_authoritative=True,
+    )
+    out = render_scorecard(r)
+    assert "194" in out
+
+
+def test_render_scorecard_shows_per_tier_pass_rates_for_a_mixed_dimension():
+    fast_task = TaskResult(
+        dimension="multi_step",
+        task_id="chain",
+        tier="fast",
+        think="off",
+        stats=SampleStats(n=8, passes=6, rate=0.75, ci_low=0.40, ci_high=0.94, unstable=False),
+        latency_p50=None,
+    )
+    quality_task = TaskResult(
+        dimension="multi_step",
+        task_id="chain",
+        tier="quality",
+        think="off",
+        stats=SampleStats(n=8, passes=8, rate=1.0, ci_low=0.68, ci_high=1.0, unstable=False),
+        latency_p50=None,
+    )
+    r = EvalReport(
+        suite_version="v1",
+        model_tag="gemma4:26b-mlx",
+        role_under_test=None,
+        tiers_run=["fast", "quality"],
+        think_modes=["off"],
+        host_label="local",
+        generated_at="2026-08-13T00:00:00Z",
+        dimensions=[DimensionResult(dimension="multi_step", tasks=[fast_task, quality_task])],
+        verdicts=[],
+        latency_authoritative=True,
+    )
+    out = render_scorecard(r)
+    assert "fast=75.0%" in out
+    assert "quality=100.0%" in out

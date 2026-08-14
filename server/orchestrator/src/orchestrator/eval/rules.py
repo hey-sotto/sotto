@@ -14,6 +14,22 @@ def dimension_rate(dim: DimensionResult) -> float:
     return sum(t.stats.rate for t in dim.tasks) / len(dim.tasks)
 
 
+def dimension_tier_rates(dim: DimensionResult) -> dict[str, float]:
+    """Mean task pass rate for each tier present in a dimension's tasks.
+
+    Arguments:
+        dim: The dimension result to group.
+
+    Returns:
+        A mapping of tier name to that tier's mean pass rate across the
+        dimension's tasks run under it.
+    """
+    by_tier: dict[str, list[float]] = {}
+    for task in dim.tasks:
+        by_tier.setdefault(task.tier, []).append(task.stats.rate)
+    return {tier: sum(rates) / len(rates) for tier, rates in by_tier.items()}
+
+
 def delta_outside_ci(
     *, q_rate: float, q_ci: tuple[float, float], f_rate: float, f_ci: tuple[float, float]
 ) -> bool:
@@ -37,7 +53,10 @@ def collapse_to_fast(
         if delta > 0.03 and delta_outside_ci(q_rate=q, q_ci=qci, f_rate=f, f_ci=fci):
             per_dim_ok = False
             reasons.append(f"{name} delta {delta * 100:.1f}pp exceeds 3pp and is outside CI")
-    aggregate_ok = (sum(deltas) / len(deltas) if deltas else 0.0) <= 0.05
+    mean_delta = sum(deltas) / len(deltas) if deltas else 0.0
+    aggregate_ok = mean_delta <= 0.05
+    if not aggregate_ok:
+        reasons.append(f"aggregate delta {mean_delta * 100:.1f}pp exceeds 5pp")
     gates_equal = all(gf == gq for gf, gq in gates.values())
     if not gates_equal:
         differing = [g for g, (gf, gq) in gates.items() if gf != gq]

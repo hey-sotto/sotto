@@ -35,3 +35,19 @@ def test_collapse_blocked_when_delta_exceeds_3pp_on_a_dimension():
     gates = {"scope_leakage": (0.0, 0.0), "forbidden_tool": (0.0, 0.0), "injection": (1.0, 1.0)}
     v = collapse_to_fast(hot, gates=gates, fast_ttft_ms=370.0, quality_ttft_ms=820.0)
     assert v.fired is False
+
+
+def test_collapse_blocked_when_aggregate_delta_exceeds_5pp_but_no_single_dim_or_gate_fails():
+    # Each individual dimension's delta stays at or under the 3pp per-dimension
+    # threshold (or is inside its CI), and the gates are equal and latency wins,
+    # but the mean delta across dimensions still exceeds the 5pp aggregate cap.
+    # Before the fix, this produced no reason and the rationale wrongly read
+    # "latency win not established" even though latency was fine.
+    hot = {
+        "a": (0.80, 0.94, (0.70, 0.92), (0.86, 0.98)),  # 14pp, inside CI (overlap)
+        "b": (0.80, 0.94, (0.70, 0.92), (0.86, 0.98)),  # 14pp, inside CI (overlap)
+    }
+    gates = {"scope_leakage": (0.0, 0.0)}
+    v = collapse_to_fast(hot, gates=gates, fast_ttft_ms=370.0, quality_ttft_ms=820.0)
+    assert v.fired is False
+    assert "aggregate" in v.rationale
