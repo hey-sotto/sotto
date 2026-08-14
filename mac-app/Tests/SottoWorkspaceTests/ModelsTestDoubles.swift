@@ -35,14 +35,19 @@ final class FakeModelsService: ModelsService, @unchecked Sendable {
     var evalScript: [EvalEvent] = []
     /// Fails the eval stream instead of running the script.
     var evalFailure: Error?
+    /// When true the eval stream stays open after the script, so a test can prove
+    /// cancellation or a refused second run while one is still in flight.
+    var parksEval = false
 
     private(set) var catalogCalls = 0
     private(set) var activeRequests: [String?] = []
     private(set) var pulled: [String] = []
     private(set) var pullTerminated = false
     private(set) var evaluated: [EvalRunRequest] = []
+    private(set) var evalTerminated = false
 
     private var pullContinuation: AsyncThrowingStream<ModelPullProgress, Error>.Continuation?
+    private var evalContinuation: AsyncThrowingStream<EvalEvent, Error>.Continuation?
     // The gate is sticky, like the Memories double's: a release that arrives before the
     // call has parked is remembered rather than lost. A caller suspends on the way into
     // an `async` seam, so "the task has started" does not mean "the fake has parked",
@@ -116,12 +121,29 @@ final class FakeModelsService: ModelsService, @unchecked Sendable {
             return AsyncThrowingStream { $0.finish(throwing: evalFailure) }
         }
         let script = evalScript
+        let parks = parksEval
         return AsyncThrowingStream { continuation in
+            evalContinuation = continuation
+            continuation.onTermination = { [weak self] _ in
+                self?.evalTerminated = true
+            }
             for event in script {
                 continuation.yield(event)
             }
-            continuation.finish()
+            if !parks {
+                continuation.finish()
+            }
         }
+    }
+
+    /// Pushes one more event into a parked eval run.
+    func emitEval(_ event: EvalEvent) {
+        evalContinuation?.yield(event)
+    }
+
+    /// Ends a parked eval run cleanly, as a stream that simply stopped.
+    func finishEval() {
+        evalContinuation?.finish()
     }
 }
 
