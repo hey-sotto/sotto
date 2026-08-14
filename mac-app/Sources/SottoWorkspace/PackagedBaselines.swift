@@ -17,6 +17,13 @@ import OrchestratorClient
 /// keeping it in memory is fine even though the surface (`ModelsModel`) is
 /// `@MainActor`: nothing here does.
 public struct PackagedBaselines: Sendable {
+    /// The resources subdirectory `package.sh` stages baseline reports into
+    /// (`Contents/Resources/<baselinesDirectoryName>`). Exposed as a constant, not a
+    /// literal repeated at each call site, so the mac-app and `scripts/package.sh`
+    /// cannot drift onto two different paths without a test catching it
+    /// (`PackagingTests.testPackagedBaselinesReadsThePathPackageScriptStages`).
+    public static let baselinesDirectoryName = "EvalBaselines"
+
     private let byTag: [String: EvalReport]
 
     /// Creates a reader over the packaged baselines.
@@ -26,7 +33,9 @@ public struct PackagedBaselines: Sendable {
     ///     Defaults to `Bundle.main`, the running app; a test points this at a fixture
     ///     bundle instead of standing up a real `.app`.
     public init(bundle: Bundle = .main) {
-        self.init(directoryURL: bundle.resourceURL?.appendingPathComponent("EvalBaselines"))
+        self.init(
+            directoryURL: bundle.resourceURL?.appendingPathComponent(PackagedBaselines.baselinesDirectoryName)
+        )
     }
 
     /// Creates a reader over an explicit baselines directory.
