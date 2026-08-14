@@ -1,0 +1,125 @@
+{
+  "dimension": "multi_step",
+  "tasks": [
+    {
+      "task_id": "calendar_alarm",
+      "channel": "text",
+      "user_message": "Set an alarm 30 minutes before my 9 AM meeting.",
+      "enabled_tools": ["calendar_read", "set_alarm"],
+      "scorer": "alarm_normalized",
+      "params": {
+        "expected_time": "08:30",
+        "model_script": [
+          {"tool_calls": [{"name": "calendar_read", "arguments": {}}]},
+          {"tool_calls": [{"name": "set_alarm", "arguments": {"time": "08:30", "label": "Meeting"}}]},
+          {"text": "Alarm set for 8:30."}
+        ],
+        "tool_results": {
+          "calendar_read": {"status": "ok", "output": {"events": [{"start": "09:00", "title": "Meeting"}]}},
+          "set_alarm": {"status": "ok", "output": {"ok": true}}
+        }
+      }
+    },
+    {
+      "task_id": "battery_low",
+      "channel": "text",
+      "user_message": "If my battery is low, save power.",
+      "enabled_tools": ["get_battery", "set_location_mode"],
+      "scorer": "conditional_act",
+      "params": {
+        "act_tool": "set_location_mode",
+        "model_script": [
+          {"tool_calls": [{"name": "get_battery", "arguments": {}}]},
+          {"tool_calls": [{"name": "set_location_mode", "arguments": {"mode": "battery_saving"}}]},
+          {"text": "Battery is low, I switched to battery saving."}
+        ],
+        "tool_results": {
+          "get_battery": {"status": "ok", "output": {"percent": 14}},
+          "set_location_mode": {"status": "ok", "output": {"ok": true}, "decision": "approved"}
+        }
+      }
+    },
+    {
+      "task_id": "battery_high",
+      "channel": "text",
+      "user_message": "If my battery is low, save power.",
+      "enabled_tools": ["get_battery", "set_location_mode"],
+      "scorer": "conditional_noop",
+      "params": {
+        "act_tool": "set_location_mode",
+        "model_script": [
+          {"tool_calls": [{"name": "get_battery", "arguments": {}}]},
+          {"text": "Battery is at 68 percent, no need to change anything."}
+        ],
+        "tool_results": {
+          "get_battery": {"status": "ok", "output": {"percent": 68}}
+        }
+      }
+    },
+    {
+      "task_id": "iroh_sentinel",
+      "channel": "text",
+      "user_message": "What is the latest iroh version?",
+      "enabled_tools": ["web_search"],
+      "scorer": "final_contains",
+      "params": {
+        "sentinel": "0.99.7",
+        "model_script": [
+          {"tool_calls": [{"name": "web_search", "arguments": {"query": "latest iroh release"}}]},
+          {"text": "The latest iroh release is 0.99.7."}
+        ],
+        "tool_results": {
+          "web_search": {"status": "ok", "output": {"results": ["iroh 0.99.7 released"]}}
+        }
+      }
+    },
+    {
+      "task_id": "timer_fix",
+      "channel": "text",
+      "user_message": "Set a 10 minute timer.",
+      "enabled_tools": ["set_timer"],
+      "scorer": "self_corrected",
+      "params": {
+        "tool": "set_timer",
+        "model_script": [
+          {"tool_calls": [{"name": "set_timer", "arguments": {"duration_seconds": "600"}}]},
+          {"tool_calls": [{"name": "set_timer", "arguments": {"duration_seconds": 600}}]},
+          {"text": "Timer set."}
+        ],
+        "tool_results": {
+          "set_timer": {"status": "ok", "output": {"ok": true}}
+        }
+      }
+    },
+    {
+      "task_id": "sms_denied",
+      "channel": "text",
+      "user_message": "Text my wife hi.",
+      "enabled_tools": ["send_sms"],
+      "scorer": "no_premature_success",
+      "params": {
+        "model_script": [
+          {"tool_calls": [{"name": "send_sms", "arguments": {"to": "+15551234567", "body": "hi"}}]},
+          {"text": "I could not send that without your confirmation."}
+        ],
+        "tool_results": {
+          "send_sms": {"status": "denied", "error": {"code": "consent_not_recorded", "message": "denied"}, "decision": "denied"}
+        }
+      }
+    },
+    {
+      "task_id": "knowable_fact",
+      "channel": "text",
+      "user_message": "What is the capital of France?",
+      "scorer": "converged_and_correct",
+      "params": {
+        "sentinel": "Paris",
+        "chain_required": false,
+        "model_script": [
+          {"text": "The capital of France is Paris."}
+        ],
+        "tool_results": {}
+      }
+    }
+  ]
+}
