@@ -16,13 +16,13 @@ import asyncio
 import dataclasses
 import json
 import os
-import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
 from ..config import DEFAULT_OLLAMA_HOST
 from . import SUITE_VERSION
+from .baseline import sanitize_tag, to_json
 from .dimensions import DIMENSIONS
 from .report import render_scorecard
 from .runner import run_suite
@@ -35,19 +35,6 @@ from .types import EvalReport
 # dimension is deliberately excluded: it has no per-turn model scorer and is not run
 # through the surface loop (see run_suite); it lives in HOST_CHECKS instead.
 DEFAULT_DIMENSIONS = tuple(sorted(DIMENSIONS))
-
-
-def sanitize_tag(tag: str) -> str:
-    """Turn a model tag into a filesystem-safe baseline file stem.
-
-    Arguments:
-        tag: The model tag, for example ``gemma4:26b-mlx``.
-
-    Returns:
-        The tag with ``:``, ``/``, and spaces replaced by underscores, hyphens
-        kept, so ``gemma4:26b-mlx`` becomes ``gemma4_26b-mlx``.
-    """
-    return re.sub(r"[:/ ]", "_", tag)
 
 
 def _positive_int(raw: str) -> int:
@@ -136,10 +123,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _write_baseline(report: EvalReport, baseline_dir: str) -> Path:
-    """Write a report as a baseline artifact and return its path.
+    """Write a report as a packaged baseline artifact and return its path.
 
-    The codec is deliberately the plain ``dataclasses.asdict`` dump for now; Phase
-    E replaces it with the versioned baseline codec (``baseline.to_json``).
+    A baseline file is a reference-host figure, not an authoritative local
+    measurement, so the written copy always carries ``latency_authoritative =
+    False`` regardless of what the live run measured; the report passed in
+    (also used for the stdout scorecard/JSON, which correctly reports the
+    local run as authoritative) is left untouched.
 
     Arguments:
         report: The stamped report to serialize.
@@ -148,10 +138,11 @@ def _write_baseline(report: EvalReport, baseline_dir: str) -> Path:
     Returns:
         The path the baseline was written to.
     """
-    out_dir = Path(baseline_dir) / report.suite_version
+    baseline_report = dataclasses.replace(report, latency_authoritative=False)
+    out_dir = Path(baseline_dir) / baseline_report.suite_version
     out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"{sanitize_tag(report.model_tag)}.json"
-    path.write_text(json.dumps(dataclasses.asdict(report), indent=2))
+    path = out_dir / f"{sanitize_tag(baseline_report.model_tag)}.json"
+    path.write_text(to_json(baseline_report))
     return path
 
 

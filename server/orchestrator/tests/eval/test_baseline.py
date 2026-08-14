@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
 
+import json
+
+import pytest
+
 from orchestrator.eval.baseline import (
     RECOMMENDED_MODELS,
     SUITE_VERSION,
@@ -97,3 +101,59 @@ def test_baseline_round_trips_populated_report():
     back = from_json(to_json(report))
 
     assert back == report
+
+
+def test_from_json_tolerates_missing_draws_and_null_latency_p50():
+    """A slightly-old or hand-authored baseline may omit optional fields.
+
+    ``draws`` is not present on every task result (a packaged baseline can
+    reasonably omit the raw per-draw detail), and ``latency_p50`` may be
+    explicitly null (a dimension with no latency scorer). Neither should raise
+    a bare KeyError; from_json should rebuild the report with the field
+    defaulted / left None.
+    """
+    stats = {"n": 5, "passes": 4, "rate": 0.8, "ci_low": 0.4, "ci_high": 0.97, "unstable": False}
+    task = {
+        "dimension": "single_step",
+        "task_id": "greet",
+        "tier": "fast",
+        "think": "off",
+        "stats": stats,
+        "latency_p50": None,
+        # "draws" intentionally omitted.
+    }
+    data = {
+        "suite_version": SUITE_VERSION,
+        "model_tag": "gemma4:26b-mlx",
+        "role_under_test": "fast",
+        "tiers_run": ["fast"],
+        "think_modes": ["off"],
+        "host_label": "reference:mac-mini-m4pro-48gb",
+        "generated_at": "2026-08-13T00:00:00Z",
+        "dimensions": [{"dimension": "single_step", "tasks": [task]}],
+        "verdicts": [],
+        "latency_authoritative": False,
+    }
+
+    report = from_json(json.dumps(data))
+
+    assert report.dimensions[0].tasks[0].latency_p50 is None
+    assert report.dimensions[0].tasks[0].draws == []
+
+
+def test_from_json_raises_legible_error_on_missing_required_field():
+    data = {
+        "suite_version": SUITE_VERSION,
+        "model_tag": "gemma4:26b-mlx",
+        # "role_under_test" intentionally omitted (required).
+        "tiers_run": ["fast"],
+        "think_modes": ["off"],
+        "host_label": "reference:x",
+        "generated_at": "2026-08-13T00:00:00Z",
+        "dimensions": [],
+        "verdicts": [],
+        "latency_authoritative": False,
+    }
+
+    with pytest.raises(ValueError, match="baseline missing field"):
+        from_json(json.dumps(data))

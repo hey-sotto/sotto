@@ -161,9 +161,18 @@ fi
 # generated on the reference host (docs/benchmarks/model-tiers.md, "Sotto Evaluation
 # baselines"), one per recommended model tag. They ship at Contents/Resources/EvalBaselines
 # so PackagedBaselines.swift can read them with no network and no live model. The suite
-# version below must track orchestrator.eval.baseline.SUITE_VERSION; nothing enforces that
-# automatically, so bump both together.
-eval_suite_version="v1"
+# version is derived from orchestrator.eval.baseline.SUITE_VERSION (best-effort, via uv)
+# so the two cannot drift silently; a packaging box with no uv/orchestrator env falls back
+# to the last-known "v1" rather than failing the whole package build over baseline staging.
+orchestrator_dir="$mac_app_dir/../server/orchestrator"
+eval_suite_version="$(
+    cd "$orchestrator_dir" 2>/dev/null \
+        && uv run python -c 'from orchestrator.eval.baseline import SUITE_VERSION; print(SUITE_VERSION)' 2>/dev/null
+)"
+if [[ -z "$eval_suite_version" ]]; then
+    echo "==> Could not derive eval suite version from orchestrator.eval.baseline; falling back to v1"
+    eval_suite_version="v1"
+fi
 eval_baselines_src="$mac_app_dir/../server/orchestrator/eval/baselines/$eval_suite_version"
 eval_baselines_dest="$contents_dir/Resources/EvalBaselines"
 mkdir -p "$eval_baselines_dest"

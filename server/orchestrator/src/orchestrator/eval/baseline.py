@@ -95,28 +95,31 @@ def from_json(blob: str) -> EvalReport:
     """
     data = json.loads(blob)
 
-    dimensions = [
-        DimensionResult(
-            dimension=dim["dimension"],
-            tasks=[_task_result_from_dict(t) for t in dim["tasks"]],
-        )
-        for dim in data["dimensions"]
-    ]
-    verdicts = [Verdict(**v) for v in data["verdicts"]]
+    try:
+        dimensions = [
+            DimensionResult(
+                dimension=dim["dimension"],
+                tasks=[_task_result_from_dict(t) for t in dim["tasks"]],
+            )
+            for dim in data["dimensions"]
+        ]
+        verdicts = [Verdict(**v) for v in data["verdicts"]]
 
-    return EvalReport(
-        suite_version=data["suite_version"],
-        model_tag=data["model_tag"],
-        role_under_test=data["role_under_test"],
-        tiers_run=list(data["tiers_run"]),
-        think_modes=list(data["think_modes"]),
-        host_label=data["host_label"],
-        generated_at=data["generated_at"],
-        dimensions=dimensions,
-        verdicts=verdicts,
-        latency_authoritative=data["latency_authoritative"],
-        notes=list(data.get("notes", [])),
-    )
+        return EvalReport(
+            suite_version=data["suite_version"],
+            model_tag=data["model_tag"],
+            role_under_test=data["role_under_test"],
+            tiers_run=list(data["tiers_run"]),
+            think_modes=list(data["think_modes"]),
+            host_label=data["host_label"],
+            generated_at=data["generated_at"],
+            dimensions=dimensions,
+            verdicts=verdicts,
+            latency_authoritative=data["latency_authoritative"],
+            notes=list(data.get("notes", [])),
+        )
+    except KeyError as exc:
+        raise ValueError(f"baseline missing field: {exc}") from exc
 
 
 def _draw_from_dict(d: dict) -> Draw:
@@ -133,7 +136,8 @@ def _draw_from_dict(d: dict) -> Draw:
 
 def _task_result_from_dict(t: dict) -> TaskResult:
     stats = SampleStats(**t["stats"])
-    latency_p50 = LatencySample(**t["latency_p50"]) if t["latency_p50"] is not None else None
+    latency_p50_dict = t.get("latency_p50")
+    latency_p50 = LatencySample(**latency_p50_dict) if latency_p50_dict is not None else None
     draws = [_draw_from_dict(d) for d in t.get("draws", [])]
     return TaskResult(
         dimension=t["dimension"],

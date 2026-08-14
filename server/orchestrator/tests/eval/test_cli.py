@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+from orchestrator.eval import baseline
 from orchestrator.eval.cli import build_parser, run
 from orchestrator.eval.surfaces import SurfaceOutput
 from orchestrator.eval.types import LatencySample
@@ -120,3 +121,41 @@ def test_run_emit_baseline_writes_file(tmp_path):
     assert written.exists()
     blob = json.loads(written.read_text())
     assert blob["model_tag"] == "gemma4:26b-mlx"
+
+
+def test_run_emit_baseline_writes_compliant_reference_baseline(tmp_path):
+    """A packaged baseline's latency is a reference-host figure, never authoritative.
+
+    ``run_suite`` stamps a live local run as authoritative (it measured the
+    latencies itself), but a file written for --emit-baseline is meant to ship
+    as a *reference* baseline read back on other hosts, so it must always be
+    written with latency_authoritative=False regardless of what the live run
+    measured. The report printed to stdout is the authoritative local run and
+    must be unaffected.
+    """
+    args = build_parser().parse_args(
+        [
+            "--model",
+            "gemma4:26b-mlx",
+            "--tiers",
+            "fast",
+            "--think",
+            "off",
+            "--samples",
+            "1",
+            "--dimensions",
+            "single_step",
+            "--emit-baseline",
+            "--baseline-dir",
+            str(tmp_path),
+        ]
+    )
+    report = run(args, surface_for=_scripted_surface)
+
+    # The report returned/printed for the local run stays authoritative.
+    assert report.latency_authoritative is True
+
+    written = tmp_path / report.suite_version / "gemma4_26b-mlx.json"
+    loaded = baseline.from_json(written.read_text())
+    assert loaded.latency_authoritative is False
+    assert loaded.model_tag == "gemma4:26b-mlx"
