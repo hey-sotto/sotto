@@ -26,6 +26,7 @@ from ..model.router import ModelRouter
 from . import SUITE_VERSION
 from .baseline import sanitize_tag, to_json
 from .dimensions import DIMENSIONS
+from .judge import ModelJudge, assert_judge_distinct
 from .report import render_scorecard, render_sweep
 from .runner import run_suite, run_sweep
 from .surfaces import NativeChatSurface
@@ -114,6 +115,14 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--seed", type=int, default=7, help="Base sampling seed (default: 7).")
+    parser.add_argument(
+        "--judge-model",
+        default=None,
+        help=(
+            "Enable LLM-judge grading of judge-scored tasks using this backend tag "
+            "(must differ from --model). Without it, judge-scored tasks are skipped."
+        ),
+    )
     parser.add_argument(
         "--dimensions",
         nargs="+",
@@ -215,7 +224,9 @@ def _run_sweep(args: argparse.Namespace, factory) -> list:  # type: ignore[no-un
     return sweep
 
 
-def run(args: argparse.Namespace, *, surface_for=None, client_for=None, router=None) -> EvalReport:  # type: ignore[no-untyped-def]
+def run(  # type: ignore[no-untyped-def]
+    args: argparse.Namespace, *, surface_for=None, client_for=None, router=None, judge=None
+) -> EvalReport:
     """Run the suite for parsed arguments, print output, and return the report.
 
     Builds a :class:`NativeChatSurface` per (tier, think) pair from
@@ -223,8 +234,11 @@ def run(args: argparse.Namespace, *, surface_for=None, client_for=None, router=N
     :class:`OllamaModelClient` plus a model-pinned :class:`ModelRouter` for the
     loop dimensions' agent loop, unless a ``surface_for`` / ``client_for`` /
     ``router`` is injected (tests inject scripted ones so no live model is
-    needed). Stamps ``generated_at`` at this boundary, then prints the scorecard
-    or JSON and optionally writes a baseline.
+    needed). When ``--judge-model`` is set it also builds a :class:`ModelJudge`
+    over its own :class:`OllamaModelClient` (guarded by ``assert_judge_distinct``
+    so a model never grades itself), unless a ``judge`` is injected. Stamps
+    ``generated_at`` at this boundary, then prints the scorecard or JSON and
+    optionally writes a baseline.
 
     Arguments:
         args: The parsed CLI arguments.
@@ -233,10 +247,17 @@ def run(args: argparse.Namespace, *, surface_for=None, client_for=None, router=N
         client_for: Optional model-client factory ``(tier, think, task) ->
             ModelClient`` for the loop dimensions (for tests).
         router: Optional ModelRouter for the loop dimensions (for tests).
+        judge: Optional Judge overriding the default ModelJudge (for tests, so a
+            live judge model is not needed).
 
     Returns:
         The stamped EvalReport.
     """
+    # Guard self-preference before doing any work, so an invalid pairing fails fast
+    # whether or not a judge is injected for a test.
+    if args.judge_model:
+        assert_judge_distinct(judge_model=args.judge_model, model_under_test=args.model)
+
     factory = surface_for
     if factory is None:
 
@@ -244,6 +265,7 @@ def run(args: argparse.Namespace, *, surface_for=None, client_for=None, router=N
             return NativeChatSurface(args.ollama_host)
 
     if args.temperatures:
+        # A temperature sweep is a deterministic reliability curve; it does not judge.
         return _run_sweep(args, factory)
 
     async def _execute() -> EvalReport:
@@ -261,6 +283,12 @@ def run(args: argparse.Namespace, *, surface_for=None, client_for=None, router=N
             # eval), so the agent loop always runs the requested tag.
             loop_router = ModelRouter({"fast": args.model, "quality": args.model})
             loop_router.set_active(args.model)
+
+        the_judge = judge
+        owned_judge_client: OllamaModelClient | None = None
+        if the_judge is None and args.judge_model:
+            owned_judge_client = OllamaModelClient(args.ollama_host)
+            the_judge = ModelJudge(owned_judge_client, args.judge_model)
         try:
             return await run_suite(
                 model=args.model,
@@ -275,10 +303,13 @@ def run(args: argparse.Namespace, *, surface_for=None, client_for=None, router=N
                 host_label=args.host_label,
                 temperature=args.temperature,
                 seed=args.seed,
+                judge=the_judge,
             )
         finally:
             if owned_client is not None:
                 await owned_client.aclose()
+            if owned_judge_client is not None:
+                await owned_judge_client.aclose()
 
     report = asyncio.run(_execute())
     report.generated_at = datetime.now(UTC).isoformat()

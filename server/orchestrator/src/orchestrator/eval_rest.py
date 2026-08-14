@@ -33,6 +33,7 @@ from .config import DEFAULT_OLLAMA_HOST
 from .errors import APIError
 from .eval import SUITE_VERSION
 from .eval.dimensions import DIMENSIONS, LOOP_DIMENSIONS
+from .eval.judge import ModelJudge, assert_judge_distinct
 from .eval.runner import run_suite
 from .eval.surfaces import NativeChatSurface
 from .eval.types import CellKey, EvalReport
@@ -76,6 +77,8 @@ class EvalRunRequest(BaseModel):
         seed: Base sampling seed.
         dimensions: Dimension ids to evaluate; defaults to the full matrix.
         host_label: Host label recorded on the report.
+        judge_model: Optional backend tag to grade judge-scored tasks with (must
+            differ from ``model``). When None, judge-scored tasks are skipped.
     """
 
     model: str
@@ -86,6 +89,7 @@ class EvalRunRequest(BaseModel):
     seed: int = 7
     dimensions: list[str] = Field(default_factory=lambda: list(DEFAULT_DIMENSIONS))
     host_label: str = "local"
+    judge_model: str | None = None
 
 
 def surface_for_request(body: EvalRunRequest, tier: str, think: str) -> NativeChatSurface:
@@ -162,6 +166,15 @@ async def _run_suite_worker(body: EvalRunRequest, queue: asyncio.Queue) -> None:
         loop_router = ModelRouter({"fast": body.model, "quality": body.model})
         loop_router.set_active(body.model)
 
+    # A judge-scored task grades through a separate judge model on its own client.
+    # Guard self-preference before building anything so an invalid pairing fails loud.
+    judge: ModelJudge | None = None
+    owned_judge_client: OllamaModelClient | None = None
+    if body.judge_model:
+        assert_judge_distinct(judge_model=body.judge_model, model_under_test=body.model)
+        owned_judge_client = OllamaModelClient(os.environ.get("OLLAMA_HOST", DEFAULT_OLLAMA_HOST))
+        judge = ModelJudge(owned_judge_client, body.judge_model)
+
     try:
         report = await run_suite(
             model=body.model,
@@ -177,6 +190,7 @@ async def _run_suite_worker(body: EvalRunRequest, queue: asyncio.Queue) -> None:
             host_label=body.host_label,
             temperature=body.temperature,
             seed=body.seed,
+            judge=judge,
         )
         report.generated_at = datetime.now(UTC).isoformat()
         await queue.put(("report", report))
@@ -186,6 +200,8 @@ async def _run_suite_worker(body: EvalRunRequest, queue: asyncio.Queue) -> None:
     finally:
         if owned_client is not None:
             await owned_client.aclose()
+        if owned_judge_client is not None:
+            await owned_judge_client.aclose()
         await queue.put(_DONE)
 
 

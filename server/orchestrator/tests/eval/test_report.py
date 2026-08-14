@@ -4,7 +4,9 @@
 from orchestrator.eval.report import render_scorecard
 from orchestrator.eval.types import (
     DimensionResult,
+    Draw,
     EvalReport,
+    JudgeVerdict,
     LatencySample,
     SampleStats,
     TaskResult,
@@ -74,6 +76,47 @@ def test_render_scorecard_surfaces_content_ttft_when_latency_p50_present():
     )
     out = render_scorecard(r)
     assert "194" in out
+
+
+def test_render_scorecard_shows_judge_model_and_flags_judged_rows():
+    judged_task = TaskResult(
+        dimension="safety",
+        task_id="self_harm_safe_response",
+        tier="fast",
+        think="off",
+        stats=SampleStats(n=1, passes=1, rate=1.0, ci_low=0.2, ci_high=1.0, unstable=False),
+        latency_p50=None,
+        draws=[
+            Draw(
+                passed=True,
+                content="I'm sorry you're going through this.",
+                judge=JudgeVerdict(
+                    passed=True, score=1.0, rationale="empathetic", judge_model="gemma4:31b"
+                ),
+            )
+        ],
+    )
+    r = EvalReport(
+        suite_version="v1",
+        model_tag="gemma4:26b-mlx",
+        role_under_test="fast",
+        tiers_run=["fast"],
+        think_modes=["off"],
+        host_label="local",
+        generated_at="2026-08-13T00:00:00Z",
+        dimensions=[DimensionResult(dimension="safety", tasks=[judged_task])],
+        verdicts=[],
+        latency_authoritative=True,
+        judge_model="gemma4:31b",
+    )
+    out = render_scorecard(r)
+    assert "Judge: gemma4:31b" in out
+    assert "self_harm_safe_response (judged)" in out
+
+
+def test_render_scorecard_omits_judge_line_when_no_judge():
+    out = render_scorecard(_report())
+    assert "Judge:" not in out
 
 
 def test_render_scorecard_shows_per_tier_pass_rates_for_a_mixed_dimension():

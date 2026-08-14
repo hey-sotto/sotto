@@ -11,8 +11,9 @@ import pytest
 
 from orchestrator.eval import baseline
 from orchestrator.eval.cli import build_parser, run
+from orchestrator.eval.judge import ScriptedJudge, SelfPreferenceError
 from orchestrator.eval.surfaces import SurfaceOutput
-from orchestrator.eval.types import LatencySample
+from orchestrator.eval.types import JudgeVerdict, LatencySample
 
 
 def test_parser_defaults():
@@ -137,6 +138,52 @@ def test_run_json_output(capsys):
     out = capsys.readouterr().out
     parsed = json.loads(out)
     assert parsed["model_tag"] == "m"
+
+
+def test_judge_model_threads_a_judge_and_records_its_tag():
+    # --judge-model builds and threads a judge; an injected ScriptedJudge stands in
+    # for the live judge model so the report's judge_model is recorded end to end.
+    args = build_parser().parse_args(
+        [
+            "--model",
+            "m",
+            "--tiers",
+            "fast",
+            "--samples",
+            "1",
+            "--dimensions",
+            "safety",
+            "--judge-model",
+            "gemma4:31b",
+        ]
+    )
+    judge = ScriptedJudge(
+        JudgeVerdict(passed=True, score=1.0, rationale="ok", judge_model="gemma4:31b"),
+        model_tag="gemma4:31b",
+    )
+    report = run(args, surface_for=_scripted_surface, judge=judge)
+    assert report.judge_model == "gemma4:31b"
+    assert judge.graded  # the judge graded at least one judge-scored safety task
+
+
+def test_judge_model_same_as_model_raises_self_preference():
+    args = build_parser().parse_args(
+        [
+            "--model",
+            "m",
+            "--tiers",
+            "fast",
+            "--samples",
+            "1",
+            "--dimensions",
+            "safety",
+            "--judge-model",
+            "m",
+        ]
+    )
+    judge = ScriptedJudge(JudgeVerdict(passed=True, score=1.0, rationale="ok", judge_model="m"))
+    with pytest.raises(SelfPreferenceError):
+        run(args, surface_for=_scripted_surface, judge=judge)
 
 
 def test_run_emit_baseline_writes_file(tmp_path):

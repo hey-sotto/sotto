@@ -24,6 +24,15 @@ class _ScriptedSurface:
         )
 
 
+def test_eval_run_request_accepts_a_judge_model():
+    # The request model tolerates the optional judge_model key (the live judge path
+    # is gpu; here we assert only that the field parses and defaults to None).
+    from orchestrator.eval_rest import EvalRunRequest
+
+    assert EvalRunRequest(model="m").judge_model is None
+    assert EvalRunRequest(model="m", judge_model="gemma4:31b").judge_model == "gemma4:31b"
+
+
 def test_eval_run_streams_progress_then_report(monkeypatch):
     import orchestrator.eval_rest as er
 

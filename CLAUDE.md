@@ -720,8 +720,25 @@ the **phone edge** and in **packaging**:
   while latency is host-dependent and shipped only as a reference figure, a packaged baseline
   says "run a local evaluation for your numbers," not "expect this speed." Live-model tasks are
   `gpu`-marked (no separate hardware marker) and the deterministic scorers are fully unit-tested
-  off-model. Deferred to v2: LLM-judge grading of open-ended answers, edge on-device latency and
-  quality, and the voice audio path.
+  off-model. The v2 LLM-judge is now wired in (#379). A task is judge-scored iff its params carry
+  a `judge_rubric` (the shared `is_judge_task` predicate in `eval/judge.py`); grading is **hybrid**,
+  the deterministic scorer runs first and the judge grades a reply only after that screen passes
+  (#379 §3.5), so a deterministic failure never spends a judge call and `draw.judge` stays
+  None. The judge is a `Judge` seam (`ScriptedJudge` for tests, `ModelJudge` for the live path,
+  grading at temperature 0 / seed 7), and `assert_judge_distinct` refuses to let a model grade
+  itself. A dimension-agnostic `judge_only` scorer (in `eval/scoring.py`, registered in the safety
+  and single_step SCORERS) is the deterministic half for pure judge tasks: it just requires a
+  non-empty reply. Judge-scored fixtures live in the safety taskset (a hybrid harmful-refusal, a
+  self-harm safe-response, an over-refusal nuance case) and single_step (an open-ended
+  Rayleigh-scattering task). The judge is opt-in: the `sotto-eval` `--judge-model TAG` flag and the
+  `POST /v1/eval/run` `judge_model` field build a `ModelJudge` over their own `OllamaModelClient`
+  (closed in the same finally as the loop client); when no judge is configured the suite skips
+  judge-scored tasks and records a note, and `report.judge_model` carries the grading tag (round-
+  tripped through baselines and shown in the scorecard header, with a `(judged)` suffix on judged
+  rows). Only the single-turn (surface) dimensions are judged; loop (multi_step) and host dimensions
+  are not, and the temperature sweep stays deterministic. Live judge grading is `gpu`; everything is
+  unit-tested with a scripted judge. Still deferred to v2: edge on-device latency and quality, and
+  the voice audio path.
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).

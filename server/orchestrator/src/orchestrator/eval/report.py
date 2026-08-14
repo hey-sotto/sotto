@@ -51,6 +51,8 @@ def render_scorecard(report: EvalReport) -> str:
     lines.append(
         f"Tiers run: {', '.join(report.tiers_run)}  Think modes: {', '.join(report.think_modes)}"
     )
+    if report.judge_model is not None:
+        lines.append(f"Judge: {report.judge_model}")
     if not report.latency_authoritative:
         lines.append(
             "NOTE: Latency is a reference-host figure; run a local evaluation for your numbers."
@@ -74,8 +76,11 @@ def render_scorecard(report: EvalReport) -> str:
             stats = task.stats
             task_ttft = task.latency_p50.first_content_ms if task.latency_p50 is not None else None
             task_ttft_label = f", ttft={task_ttft:.0f}ms" if task_ttft is not None else ""
+            # A task whose draws carry a judge verdict was judge-scored; flag it so a
+            # judged pass is never read as a purely deterministic one (#379 §3.5).
+            judged_label = " (judged)" if any(d.judge is not None for d in task.draws) else ""
             lines.append(
-                f"    - {task.task_id} ({task.tier}/{task.think}): "
+                f"    - {task.task_id}{judged_label} ({task.tier}/{task.think}): "
                 f"{stats.rate * 100:.1f}% (n={stats.n}, "
                 f"ci=[{stats.ci_low * 100:.1f}%, {stats.ci_high * 100:.1f}%]{task_ttft_label})"
                 f"{' UNSTABLE' if stats.unstable else ''}"
