@@ -17,8 +17,10 @@ only thrash it and skew every latency measurement.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import json
+import logging
 import os
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -29,27 +31,21 @@ from pydantic import BaseModel, Field
 
 from .config import DEFAULT_OLLAMA_HOST
 from .errors import APIError
+from .eval import SUITE_VERSION
+from .eval.dimensions import DIMENSIONS
 from .eval.runner import run_suite
 from .eval.surfaces import NativeChatSurface
 from .eval.types import CellKey, EvalReport
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter()
 
-# The taskset version the endpoint loads fixtures from. Kept alongside the CLI's
-# constant; Phase E reconciles both against baseline.SUITE_VERSION.
-SUITE_VERSION = "v1"
-
-# The full model-scored dimension matrix, run when the request names none. The
-# memory host-behavior dimension is excluded (it has no per-turn model scorer).
-DEFAULT_DIMENSIONS = (
-    "single_step",
-    "tool_selection",
-    "tool_args",
-    "restraint",
-    "multi_step",
-    "instruction",
-    "safety",
-)
+# The full model-scored dimension matrix, run when the request names none, derived
+# from the DIMENSIONS registry so a dimension added there needs no separate edit
+# here. Sorted for stable, reproducible output. The memory host-behavior dimension
+# is excluded (it has no per-turn model scorer).
+DEFAULT_DIMENSIONS = tuple(sorted(DIMENSIONS))
 
 # Guards against a second concurrent run thrashing the model engine (#379).
 _eval_in_progress = False
@@ -72,7 +68,7 @@ class EvalRunRequest(BaseModel):
     model: str
     tiers: list[str] = Field(default_factory=lambda: ["fast", "quality"])
     think: list[str] = Field(default_factory=lambda: ["off"])
-    samples: int = 8
+    samples: int = Field(default=8, gt=0)
     temperature: float = 0.0
     seed: int = 7
     dimensions: list[str] = Field(default_factory=lambda: list(DEFAULT_DIMENSIONS))
@@ -138,6 +134,12 @@ async def _run_and_stream(body: EvalRunRequest) -> AsyncIterator[str]:
     keeping the stream live rather than buffering the whole run. The report is
     stamped with the wall clock here at the boundary (run_suite leaves it empty).
 
+    If the client disconnects mid-stream, the generator is torn down and this
+    function's ``finally`` runs with the worker still in flight. The worker is
+    cancelled there rather than awaited to completion: the suite saturates the
+    model engine, so letting an orphaned run finish for a reader who is gone would
+    hold the concurrency guard and thrash the engine for output nobody reads.
+
     Arguments:
         body: The parsed request body.
 
@@ -166,6 +168,7 @@ async def _run_and_stream(body: EvalRunRequest) -> AsyncIterator[str]:
             report.generated_at = datetime.now(UTC).isoformat()
             await queue.put(("report", report))
         except Exception as exc:  # surface a failed run as a terminal error line
+            logger.exception("eval run failed")
             await queue.put(("error", exc))
         finally:
             await queue.put(_DONE)
@@ -183,7 +186,12 @@ async def _run_and_stream(body: EvalRunRequest) -> AsyncIterator[str]:
             else:
                 yield _progress_line(item)
     finally:
-        await task
+        # A finished task is a no-op to cancel; an abandoned one (the client went
+        # away before the loop above drained _DONE) stops promptly instead of
+        # running the suite to completion for no reader.
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
         _eval_in_progress = False
 
 

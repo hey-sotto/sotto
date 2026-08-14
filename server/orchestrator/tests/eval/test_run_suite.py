@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from orchestrator.eval.runner import run_suite
 from orchestrator.eval.surfaces import SurfaceOutput
 from orchestrator.eval.types import CellKey, LatencySample
@@ -96,3 +98,16 @@ async def test_run_suite_excludes_host_dimensions_with_a_note():
     dims = {d.dimension for d in report.dimensions}
     assert "memory" not in dims  # host-behavior dimension is not model-scored here
     assert any("memory" in note for note in report.notes)
+
+
+async def test_run_suite_rejects_unknown_dimension():
+    with pytest.raises(ValueError, match="unknown dimension"):
+        await run_suite(
+            model="m",
+            tiers=["fast"],
+            think_modes=["off"],
+            samples=1,
+            dimensions=["single_step", "not_a_real_dimension"],
+            suite_version="v1",
+            surface_for=lambda tier, think: _surface_factory(["Paris."]),
+        )

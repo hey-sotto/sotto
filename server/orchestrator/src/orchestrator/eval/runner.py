@@ -322,7 +322,16 @@ async def run_suite(
 
     Returns:
         The assembled EvalReport with an empty ``generated_at``.
+
+    Raises:
+        ValueError: When a requested dimension id is in neither ``DIMENSIONS`` nor
+            ``HOST_CHECKS``, so a fat-fingered dimension id is a loud error rather
+            than a silently empty, "clean" report.
     """
+    unknown = [d for d in dimensions if d not in DIMENSIONS and d not in HOST_CHECKS]
+    if unknown:
+        raise ValueError(f"unknown dimension: {unknown[0]}")
+
     scored = [d for d in dimensions if d in DIMENSIONS]
     host = [d for d in dimensions if d in HOST_CHECKS]
 

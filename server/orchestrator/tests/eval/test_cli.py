@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from orchestrator.eval.cli import build_parser, run
 from orchestrator.eval.surfaces import SurfaceOutput
 from orchestrator.eval.types import LatencySample
@@ -19,6 +21,16 @@ def test_parser_defaults():
     assert args.tiers == ["fast", "quality"]
     assert args.temperature == 0.0
     assert args.seed == 7
+
+
+def test_parser_rejects_zero_samples():
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["--model", "m", "--samples", "0"])
+
+
+def test_parser_rejects_negative_samples():
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["--model", "m", "--samples", "-1"])
 
 
 def test_parser_emit_baseline_flag(tmp_path):

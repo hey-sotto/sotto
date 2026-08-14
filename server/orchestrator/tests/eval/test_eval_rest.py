@@ -48,6 +48,34 @@ def test_eval_run_streams_progress_then_report(monkeypatch):
     assert lines[-1]["report"]["model_tag"] == "m"
 
 
+def test_eval_run_releases_guard_after_completion(monkeypatch):
+    """A completed run must reset _eval_in_progress so the next request is served.
+
+    Runs one real streamed request to completion (against the scripted surface, no
+    live model), then makes a second request and asserts it succeeds rather than
+    409ing, which would mean the guard from the first run was never released.
+    """
+    import orchestrator.eval_rest as er
+
+    monkeypatch.setattr(er, "surface_for_request", lambda body, tier, think: _ScriptedSurface())
+    client = TestClient(app)
+    body = {
+        "model": "m",
+        "tiers": ["fast"],
+        "think": ["off"],
+        "samples": 1,
+        "dimensions": ["single_step"],
+    }
+
+    with client.stream("POST", "/v1/eval/run", json=body, headers={"X-Sotto-Peer": "test"}) as r:
+        assert r.status_code == 200
+        lines = [json.loads(line) for line in r.iter_lines() if line.strip()]
+    assert lines[-1]["type"] == "report"
+
+    r2 = client.post("/v1/eval/run", json=body, headers={"X-Sotto-Peer": "test"})
+    assert r2.status_code == 200
+
+
 def test_eval_run_rejects_concurrent_run(monkeypatch):
     import orchestrator.eval_rest as er
 

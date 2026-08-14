@@ -22,26 +22,19 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ..config import DEFAULT_OLLAMA_HOST
+from . import SUITE_VERSION
+from .dimensions import DIMENSIONS
 from .report import render_scorecard
 from .runner import run_suite
 from .surfaces import NativeChatSurface
 from .types import EvalReport
 
-# The full model-scored dimension matrix the CLI runs when none are named. The
-# memory host-behavior dimension is deliberately omitted: it has no per-turn model
-# scorer and is not run through the surface loop (see run_suite).
-DEFAULT_DIMENSIONS = (
-    "single_step",
-    "tool_selection",
-    "tool_args",
-    "restraint",
-    "multi_step",
-    "instruction",
-    "safety",
-)
-
-# The taskset version this CLI loads fixtures from and names baseline files under.
-SUITE_VERSION = "v1"
+# The full model-scored dimension matrix the CLI runs when none are named, derived
+# from the DIMENSIONS registry so a dimension added there is picked up here with no
+# separate edit. Sorted for stable, reproducible output. The memory host-behavior
+# dimension is deliberately excluded: it has no per-turn model scorer and is not run
+# through the surface loop (see run_suite); it lives in HOST_CHECKS instead.
+DEFAULT_DIMENSIONS = tuple(sorted(DIMENSIONS))
 
 
 def sanitize_tag(tag: str) -> str:
@@ -55,6 +48,29 @@ def sanitize_tag(tag: str) -> str:
         kept, so ``gemma4:26b-mlx`` becomes ``gemma4_26b-mlx``.
     """
     return re.sub(r"[:/ ]", "_", tag)
+
+
+def _positive_int(raw: str) -> int:
+    """Parse an argparse value as a strictly positive integer.
+
+    Arguments:
+        raw: The raw command-line argument text.
+
+    Returns:
+        The parsed integer.
+
+    Raises:
+        argparse.ArgumentTypeError: When the value does not parse as an int, or
+            parses to zero or a negative number (a run with no draws produces a
+            silent, all-zero report rather than a legible error).
+    """
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid int value: {raw!r}") from exc
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"--samples must be at least 1, got {value}")
+    return value
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -82,7 +98,9 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["off", "on"],
         help="Think postures to run (default: off).",
     )
-    parser.add_argument("--samples", type=int, default=8, help="Draws per cell (default: 8).")
+    parser.add_argument(
+        "--samples", type=_positive_int, default=8, help="Draws per cell (default: 8)."
+    )
     parser.add_argument(
         "--temperature", type=float, default=0.0, help="Sampling temperature (default: 0.0)."
     )
