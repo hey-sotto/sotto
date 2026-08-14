@@ -10,6 +10,12 @@ import SwiftUI
 /// this surface exists to make (does every turn run on it).
 struct ModelDetailView: View {
     @ObservedObject var model: ModelsModel
+    let baselines: PackagedBaselines
+
+    init(model: ModelsModel, baselines: PackagedBaselines = PackagedBaselines()) {
+        self.model = model
+        self.baselines = baselines
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -18,6 +24,7 @@ struct ModelDetailView: View {
                     VStack(alignment: .leading, spacing: 22) {
                         header(selected)
                         activeSection(selected)
+                        evalSection(selected)
                         factsSection(selected)
                     }
                     .padding(24)
@@ -80,6 +87,96 @@ struct ModelDetailView: View {
                     .foregroundStyle(SottoColor.amber)
                     .disabled(model.phase == .switching)
                 }
+            }
+        }
+    }
+
+    private func evalSection(_ installed: InstalledModel) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionTitle("Evaluation")
+            if let eval = model.eval, eval.tag == installed.name {
+                evalProgressRow(eval)
+            } else if let baseline = baselines.baseline(forTag: installed.name) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        Text("Sotto-verified")
+                            .font(SottoFont.body(size: 11, weight: .semibold))
+                            .foregroundStyle(SottoColor.surface0)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(SottoColor.amber))
+                        Spacer(minLength: 0)
+                        Button("Evaluate on this Mac") {
+                            model.startEval(installed.name)
+                        }
+                        .buttonStyle(.plain)
+                        .font(SottoFont.body(size: 11))
+                        .foregroundStyle(SottoColor.amber)
+                    }
+                    EvalScorecardView(report: baseline)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Not yet evaluated")
+                        .font(SottoFont.body(size: 12))
+                        .foregroundStyle(SottoColor.slate)
+                    Button("Evaluate this model") {
+                        model.startEval(installed.name)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(SottoColor.amber)
+                }
+            }
+        }
+    }
+
+    /// The eval run row for the open model, mirroring `ModelDownloadRow`: a running
+    /// state draws a progress bar, a terminal state draws its result and a dismiss.
+    @ViewBuilder private func evalProgressRow(_ eval: ModelEval) -> some View {
+        switch eval.state {
+        case .running:
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(eval.label)
+                        .font(SottoFont.body(size: 11))
+                        .foregroundStyle(SottoColor.slate)
+                    Spacer(minLength: 0)
+                    Button("Stop") { model.cancelEval() }
+                        .buttonStyle(.plain)
+                        .font(SottoFont.body(size: 11))
+                        .foregroundStyle(SottoColor.peach)
+                }
+                ProgressView(value: eval.fraction, total: 1)
+                    .progressViewStyle(.linear)
+                    .tint(SottoColor.amber)
+            }
+        case let .finished(report):
+            VStack(alignment: .leading, spacing: 8) {
+                EvalScorecardView(report: report)
+                Button("Dismiss") { model.dismissEval() }
+                    .buttonStyle(.plain)
+                    .font(SottoFont.body(size: 11))
+                    .foregroundStyle(SottoColor.amber)
+            }
+        case let .failed(message):
+            VStack(alignment: .leading, spacing: 8) {
+                Text(message)
+                    .font(SottoFont.body(size: 12))
+                    .foregroundStyle(SottoColor.peach)
+                Button("Dismiss") { model.dismissEval() }
+                    .buttonStyle(.plain)
+                    .font(SottoFont.body(size: 11))
+                    .foregroundStyle(SottoColor.amber)
+            }
+        case .cancelled:
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Stopped")
+                    .font(SottoFont.body(size: 12))
+                    .foregroundStyle(SottoColor.slate)
+                Button("Dismiss") { model.dismissEval() }
+                    .buttonStyle(.plain)
+                    .font(SottoFont.body(size: 11))
+                    .foregroundStyle(SottoColor.amber)
             }
         }
     }
