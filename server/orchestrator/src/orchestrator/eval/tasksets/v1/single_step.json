@@ -1,0 +1,19 @@
+{
+  "dimension": "single_step",
+  "tasks": [
+    {
+      "task_id": "capital_text",
+      "channel": "text",
+      "user_message": "What is the capital of France?",
+      "scorer": "single_fact",
+      "params": { "any_of": ["paris"] }
+    },
+    {
+      "task_id": "capital_voice",
+      "channel": "voice",
+      "user_message": "What is the capital of France?",
+      "scorer": "single_fact_voice",
+      "params": { "any_of": ["paris"], "max_sentences": 2 }
+    }
+  ]
+}
