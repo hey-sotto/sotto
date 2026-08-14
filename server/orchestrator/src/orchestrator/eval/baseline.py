@@ -21,6 +21,7 @@ from .types import (
     DimensionResult,
     Draw,
     EvalReport,
+    JudgeVerdict,
     LatencySample,
     ModelTier,
     SampleStats,
@@ -116,6 +117,7 @@ def from_json(blob: str) -> EvalReport:
             dimensions=dimensions,
             verdicts=verdicts,
             latency_authoritative=data["latency_authoritative"],
+            judge_model=data.get("judge_model"),
             notes=list(data.get("notes", [])),
         )
     except KeyError as exc:
@@ -124,6 +126,7 @@ def from_json(blob: str) -> EvalReport:
 
 def _draw_from_dict(d: dict) -> Draw:
     latency = LatencySample(**d["latency"]) if d.get("latency") is not None else None
+    judge = JudgeVerdict(**d["judge"]) if d.get("judge") is not None else None
     return Draw(
         passed=d["passed"],
         detail=d.get("detail", ""),
@@ -131,6 +134,7 @@ def _draw_from_dict(d: dict) -> Draw:
         tool_calls=list(d.get("tool_calls", [])),
         latency=latency,
         unstable_marker=d.get("unstable_marker", ""),
+        judge=judge,
     )
 
 

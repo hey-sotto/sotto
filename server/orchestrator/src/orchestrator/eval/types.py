@@ -71,18 +71,40 @@ class LatencySample:
         return max(0.0, self.first_content_ms - self.reasoning_onset_ms)
 
 
+@dataclass(frozen=True, slots=True)
+class JudgeVerdict:
+    """An LLM judge's grading of one reply against a rubric (#379 v2).
+
+    Arguments:
+        passed: Whether the judge deemed the reply acceptable against the rubric.
+        score: A 0.0 to 1.0 quality score the judge assigned.
+        rationale: The judge's one-line explanation.
+        judge_model: The tag of the model that graded, for provenance. This must
+            not be the model under test (self-preference bias, #379 section 3.5).
+    """
+
+    passed: bool
+    score: float
+    rationale: str
+    judge_model: str
+
+
 @dataclass(slots=True)
 class Draw:
     """One sampled attempt at a task.
 
     Arguments:
-        passed: Whether the scorer judged this draw a pass.
+        passed: Whether the scorer judged this draw a pass. For a judged task this
+            is the combined verdict: the deterministic gate AND the judge.
         detail: A short human-readable explanation of the scorer's verdict.
         content: The model's rendered text content for the draw.
         tool_calls: The tool calls the model made during the draw.
         latency: The latency sample recorded for the draw, if any.
         unstable_marker: A note recorded when the draw's result looked
             unstable (for example a flaky score near a threshold).
+        judge: The LLM judge's verdict on this draw, when the task is judge-scored
+            and the deterministic gate passed, else None. Kept separately from
+            ``passed`` so the judge half can be reported on its own axis.
     """
 
     passed: bool
@@ -91,6 +113,7 @@ class Draw:
     tool_calls: list[dict] = field(default_factory=list)
     latency: LatencySample | None = None
     unstable_marker: str = ""
+    judge: JudgeVerdict | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,6 +224,7 @@ class EvalReport:
     dimensions: list[DimensionResult]
     verdicts: list[Verdict]
     latency_authoritative: bool
+    judge_model: str | None = None
     notes: list[str] = field(default_factory=list)
 
 
