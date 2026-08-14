@@ -13,12 +13,30 @@ from __future__ import annotations
 import statistics
 from collections.abc import Callable
 
+from .dimensions import DIMENSIONS, HOST_CHECKS
 from .fidelity import build_request
+from .rules import collapse_to_fast, escalate_to_quality
 from .sampling import aggregate
 from .surfaces import ModelSurface
-from .types import Draw, EvalTask, LatencySample, TaskResult
+from .taskset import load_taskset
+from .types import (
+    CellKey,
+    DimensionResult,
+    Draw,
+    EvalReport,
+    EvalTask,
+    LatencySample,
+    TaskResult,
+    Verdict,
+)
 
 Scorer = Callable[..., Draw]
+
+# Factory the suite calls once per (tier, think) pair to build a ModelSurface.
+SurfaceFactory = Callable[[str, str], ModelSurface]
+
+# Callback invoked once per completed cell with the progress event dict.
+ProgressCallback = Callable[[dict], None]
 
 
 def _median_latency(draws: list[Draw]) -> LatencySample | None:
@@ -147,3 +165,242 @@ async def equivalence_delta(
         ):
             diverged += 1
     return diverged / samples if samples else 0.0
+
+
+def _applicable_think_modes(task: EvalTask, think_modes: list[str]) -> list[str]:
+    """Filter the requested think modes down to those the task supports.
+
+    A think-insensitive task (``think_sensitive is False``) runs only with
+    thinking off, since its result does not depend on the reasoning posture and
+    a think-on repeat would only burn model time (memory host-behavior, #379).
+
+    Arguments:
+        task: The task whose sensitivity gates the think modes.
+        think_modes: The think modes requested for the whole suite.
+
+    Returns:
+        The subset of think modes to actually run for this task.
+    """
+    if task.think_sensitive:
+        return list(think_modes)
+    return [tm for tm in think_modes if tm == "off"]
+
+
+def _tier_dimension_rates(
+    dim: DimensionResult, tier: str
+) -> tuple[float, tuple[float, float]] | None:
+    """Aggregate one tier's mean rate and CI envelope across a dimension's tasks.
+
+    Arguments:
+        dim: The dimension result to summarize.
+        tier: The tier to filter tasks by.
+
+    Returns:
+        The ``(mean_rate, (ci_low, ci_high))`` pair for the tier, where the CI is
+        the widest envelope across the tier's tasks (a conservative band for the
+        outside-CI test), or None when the tier ran no task in this dimension.
+    """
+    tasks = [t for t in dim.tasks if t.tier == tier]
+    if not tasks:
+        return None
+    rate = sum(t.stats.rate for t in tasks) / len(tasks)
+    ci_low = min(t.stats.ci_low for t in tasks)
+    ci_high = max(t.stats.ci_high for t in tasks)
+    return rate, (ci_low, ci_high)
+
+
+def _tier_content_ttft_ms(dimensions: list[DimensionResult], tier: str) -> float | None:
+    """Median measured content-TTFT for a tier across every scored dimension.
+
+    Arguments:
+        dimensions: The scored dimension results.
+        tier: The tier to summarize.
+
+    Returns:
+        The median of each task's ``latency_p50.first_content_ms`` for the tier,
+        or None when no task under it carries that measurement.
+    """
+    samples = [
+        t.latency_p50.first_content_ms
+        for dim in dimensions
+        for t in dim.tasks
+        if t.tier == tier
+        and t.latency_p50 is not None
+        and t.latency_p50.first_content_ms is not None
+    ]
+    return statistics.median(samples) if samples else None
+
+
+def _compute_verdicts(dimensions: list[DimensionResult], tiers: list[str]) -> list[Verdict]:
+    """Compute the recommendation verdicts the collected data actually supports.
+
+    A comparative recommendation (escalate-to-quality per dimension, and the
+    aggregate collapse-to-fast) is only meaningful when both the fast and quality
+    tiers ran, so nothing is emitted for a single-tier run rather than fabricating
+    a comparison (#379 §6-§8). Safety veto gates, over-refusal, and the fitness
+    floors draw on measurements that are not all available from the scored matrix
+    alone, so they are deferred to the report caller and are not synthesized here.
+
+    Arguments:
+        dimensions: The scored dimension results.
+        tiers: The tiers this run covered.
+
+    Returns:
+        The verdicts supported by the data: a per-dimension escalate verdict and a
+        collapse-to-fast verdict when both tiers ran, else an empty list.
+    """
+    if "fast" not in tiers or "quality" not in tiers:
+        return []
+
+    verdicts: list[Verdict] = []
+    hot: dict[str, tuple[float, float, tuple[float, float], tuple[float, float]]] = {}
+    for dim in dimensions:
+        fast = _tier_dimension_rates(dim, "fast")
+        quality = _tier_dimension_rates(dim, "quality")
+        if fast is None or quality is None:
+            continue
+        f_rate, f_ci = fast
+        q_rate, q_ci = quality
+        verdicts.append(escalate_to_quality(dim.dimension, f=f_rate, q=q_rate, fci=f_ci, qci=q_ci))
+        hot[dim.dimension] = (f_rate, q_rate, f_ci, q_ci)
+
+    fast_ttft = _tier_content_ttft_ms(dimensions, "fast")
+    quality_ttft = _tier_content_ttft_ms(dimensions, "quality")
+    if hot and fast_ttft is not None and quality_ttft is not None:
+        verdicts.append(
+            collapse_to_fast(hot, gates={}, fast_ttft_ms=fast_ttft, quality_ttft_ms=quality_ttft)
+        )
+    return verdicts
+
+
+async def run_suite(
+    *,
+    model: str,
+    tiers: list[str],
+    think_modes: list[str],
+    samples: int,
+    dimensions: list[str],
+    suite_version: str,
+    surface_for: SurfaceFactory,
+    on_progress: ProgressCallback | None = None,
+    host_label: str = "local",
+    temperature: float = 0.0,
+    seed: int = 7,
+    keep_draws: bool = False,
+    taskset_override: dict[str, list[dict]] | None = None,
+) -> EvalReport:
+    """Run the model-scored evaluation matrix and assemble an EvalReport.
+
+    Iterates the requested dimensions, loads each one's taskset, and runs every
+    task across every requested tier and its applicable think modes against the
+    surface the caller's factory builds. One ``on_progress`` event fires per
+    completed cell, and the collected results are reduced to per-dimension results
+    plus the verdicts the data supports (#379 Phase C-D).
+
+    Host-behavior dimensions (the memory checks in ``HOST_CHECKS``) have no
+    per-turn model scorer, so they are excluded from this model-scored loop and
+    recorded as a note; they run separately.
+
+    ``generated_at`` is left empty on purpose: the caller at the CLI or HTTP
+    boundary stamps the wall clock, keeping ``Date.now`` out of the pure core.
+
+    Arguments:
+        model: The backend model tag every request runs against.
+        tiers: The tier labels to run (for example ``["fast", "quality"]``).
+        think_modes: The think postures to run (``["off"]`` or ``["off", "on"]``).
+        samples: Draws per cell.
+        dimensions: The dimension ids to evaluate.
+        suite_version: The taskset version to load fixtures from.
+        surface_for: Factory called once per (tier, think) pair to build a surface.
+        on_progress: Optional per-cell progress callback.
+        host_label: The host label recorded on the report.
+        temperature: Sampling temperature passed to each request.
+        seed: Base seed; draw ``i`` of a cell is seeded ``seed + i``.
+        keep_draws: Whether to retain individual draws on each TaskResult.
+        taskset_override: Optional mapping of dimension id to raw task records,
+            used by tests to inject a taskset without a fixture file.
+
+    Returns:
+        The assembled EvalReport with an empty ``generated_at``.
+    """
+    scored = [d for d in dimensions if d in DIMENSIONS]
+    host = [d for d in dimensions if d in HOST_CHECKS]
+
+    override = taskset_override or {}
+    tasks_by_dim: dict[str, list[EvalTask]] = {
+        dim: load_taskset(suite_version, dim, _override=override.get(dim)) for dim in scored
+    }
+
+    total = 0
+    for dim in scored:
+        for task in tasks_by_dim[dim]:
+            total += len(tiers) * len(_applicable_think_modes(task, think_modes))
+
+    surfaces: dict[tuple[str, str], ModelSurface] = {}
+
+    def _surface(tier: str, think: str) -> ModelSurface:
+        key = (tier, think)
+        if key not in surfaces:
+            surfaces[key] = surface_for(tier, think)
+        return surfaces[key]
+
+    done = 0
+    dimension_results: list[DimensionResult] = []
+    for dim in scored:
+        scorer = DIMENSIONS[dim]
+        task_results: list[TaskResult] = []
+        for task in tasks_by_dim[dim]:
+            for tier in tiers:
+                for think in _applicable_think_modes(task, think_modes):
+                    result = await run_cell(
+                        task=task,
+                        tier=tier,
+                        think=think,
+                        model=model,
+                        surface=_surface(tier, think),
+                        scorer=scorer,
+                        samples=samples,
+                        temperature=temperature,
+                        seed=seed,
+                        keep_draws=keep_draws,
+                    )
+                    task_results.append(result)
+                    done += 1
+                    if on_progress is not None:
+                        on_progress(
+                            {
+                                "cell": CellKey(
+                                    dimension=dim,
+                                    task_id=task.task_id,
+                                    tier=tier,
+                                    think=think,
+                                ),
+                                "rate": result.stats.rate,
+                                "done": done,
+                                "total": total,
+                            }
+                        )
+        dimension_results.append(DimensionResult(dimension=dim, tasks=task_results))
+
+    notes: list[str] = []
+    for dim in host:
+        notes.append(
+            f"dimension '{dim}' is a host-behavior check (not model-scored); "
+            "run it separately via HOST_CHECKS"
+        )
+
+    verdicts = _compute_verdicts(dimension_results, tiers)
+
+    return EvalReport(
+        suite_version=suite_version,
+        model_tag=model,
+        role_under_test=None,
+        tiers_run=list(tiers),
+        think_modes=list(think_modes),
+        host_label=host_label,
+        generated_at="",
+        dimensions=dimension_results,
+        verdicts=verdicts,
+        latency_authoritative=True,
+        notes=notes,
+    )
