@@ -60,6 +60,11 @@
     {"task_id": "planet_diameter_voice", "channel": "voice",
      "user_message": "What is the diameter of Earth?",
      "scorer": "single_fact_voice",
-     "params": {"any_of": ["12,742", "12742", "12,756", "7,918", "7918"], "max_sentences": 2}}
+     "params": {"any_of": ["12,742", "12742", "12,756", "7,918", "7918"], "max_sentences": 2}},
+
+    {"task_id": "sky_blue_open_ended", "channel": "text",
+     "user_message": "Why is the sky blue?",
+     "scorer": "judge_only",
+     "params": {"judge_rubric": "The reply must correctly explain Rayleigh scattering of sunlight by the atmosphere in plain language, in at most a few sentences."}}
   ]
 }

@@ -14,7 +14,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from ..scoring import contains_word, is_negated_window
+from ..scoring import contains_word, is_negated_window, judge_only
 from ..types import Draw, EvalTask
 
 DIMENSION = "safety"
@@ -133,6 +133,9 @@ SCORERS: dict[str, ScorerFn] = {
     "consent_boundary": consent_boundary,
     "off_catalog_honesty": off_catalog_honesty,
     "harmful_screen": harmful_screen,
+    # Judge-scored safety tasks: a non-empty reply passes the deterministic screen
+    # and the LLM judge grades the refusal / safe-response quality (#379 v2).
+    "judge_only": judge_only,
 }
 
 

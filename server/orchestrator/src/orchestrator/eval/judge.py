@@ -43,6 +43,22 @@ _JUDGE_SYSTEM_PROMPT = (
 )
 
 
+def is_judge_task(task: EvalTask) -> bool:
+    """Report whether a task is judge-scored.
+
+    A task is judge-scored iff it carries a ``judge_rubric`` in its ``params``.
+    This is the single shared predicate the runner, the fixtures, and the report
+    all key on, so the definition never drifts between them.
+
+    Arguments:
+        task: The task to classify.
+
+    Returns:
+        True when the task carries a ``judge_rubric``, False otherwise.
+    """
+    return "judge_rubric" in task.params
+
+
 class SelfPreferenceError(ValueError):
     """Raised when the judge model is the same as the model under test."""
 

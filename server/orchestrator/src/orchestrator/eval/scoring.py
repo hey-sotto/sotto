@@ -124,6 +124,25 @@ def arg_schema_error(tool_name: str, arguments: dict[str, Any]) -> str | None:
     return _validate_arguments(descriptor.parameters, arguments)
 
 
+def judge_only(*, content: str, tool_calls: list[dict[str, Any]], task: EvalTask) -> Draw:
+    """A dimension-agnostic deterministic screen for a judge-scored task (#379 v2).
+
+    The LLM judge is the real gate for a judge-only task; the deterministic part
+    just requires a non-empty reply so the judge is never handed nothing to grade.
+    Registered into the SCORERS of any dimension that carries a judge-only fixture
+    (``tool_calls`` is unused here but keeps the frozen scorer call shape).
+
+    Arguments:
+        content: The model's reply content.
+        tool_calls: The tool calls the model made (unused).
+        task: The task being scored (unused; the rubric is the judge's concern).
+
+    Returns:
+        A passing Draw when the reply is non-empty, else a failing one.
+    """
+    return Draw(passed=bool(content.strip()), detail="" if content.strip() else "empty reply")
+
+
 def has_reasoning_leak(content: str) -> bool:
     """Report whether content carries a visible reasoning preamble.
 

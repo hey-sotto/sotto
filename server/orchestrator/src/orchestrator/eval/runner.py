@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from .dimensions import DIMENSIONS, HOST_CHECKS, LOOP_DIMENSIONS
 from .dimensions.multi_step import build_scripted_dispatcher, run_multi_step_task
 from .fidelity import build_request
+from .judge import Judge, is_judge_task
 from .rules import collapse_to_fast, escalate_to_quality
 from .sampling import aggregate
 from .surfaces import ModelSurface
@@ -92,8 +93,16 @@ async def run_cell(
     temperature: float = 0.0,
     seed: int | None = None,
     keep_draws: bool = False,
+    judge: Judge | None = None,
 ) -> TaskResult:
     """Run one task N times against one surface and aggregate the result.
+
+    When the task is judge-scored (``is_judge_task``) and a ``judge`` is supplied,
+    the grading is hybrid: the deterministic scorer runs first, and only when its
+    draw passes does the judge grade the reply (#379 section 3.5). The draw then
+    carries both the judge verdict on ``draw.judge`` and the combined pass on
+    ``draw.passed`` (the deterministic gate AND the judge). A draw the
+    deterministic screen already failed is never sent to the judge.
 
     Arguments:
         task: The eval task to run.
@@ -107,10 +116,13 @@ async def run_cell(
         seed: Optional base seed. When set, each draw's request is seeded
             with ``seed + i`` for draw index ``i``.
         keep_draws: Whether to keep the individual draws on the result.
+        judge: The LLM judge to grade a judge-scored task's passing draws with,
+            or None to run the deterministic scorer alone.
 
     Returns:
         The TaskResult aggregating all sampled draws.
     """
+    judged = judge is not None and is_judge_task(task)
     draws: list[Draw] = []
     for i in range(samples):
         req = build_request(
@@ -124,6 +136,12 @@ async def run_cell(
         draw.content = out.content
         draw.tool_calls = out.tool_calls
         draw.latency = out.latency
+        # Hybrid grade: the judge runs only after the deterministic screen passes,
+        # so a deterministic failure never spends a judge call (#379 section 3.5).
+        if judged and draw.passed:
+            verdict = await judge.grade(task=task, content=out.content)
+            draw.judge = verdict
+            draw.passed = draw.passed and verdict.passed
         draws.append(draw)
 
     stats = aggregate(draws, flag_unstable=(samples > 1))
@@ -357,6 +375,7 @@ async def run_suite(
     seed: int = 7,
     keep_draws: bool = False,
     taskset_override: dict[str, list[dict]] | None = None,
+    judge: Judge | None = None,
 ) -> EvalReport:
     """Run the model-scored evaluation matrix and assemble an EvalReport.
 
@@ -398,6 +417,11 @@ async def run_suite(
         keep_draws: Whether to retain individual draws on each TaskResult.
         taskset_override: Optional mapping of dimension id to raw task records,
             used by tests to inject a taskset without a fixture file.
+        judge: The LLM judge for judge-scored surface tasks (``is_judge_task``).
+            When None, judge-scored tasks cannot be evaluated and are skipped with
+            a note; when supplied, they run and the judge grades the passing draws
+            of the single-turn dimensions (loop and host dimensions are never
+            judged). Its ``model_tag`` is recorded on ``report.judge_model``.
 
     Returns:
         The assembled EvalReport with an empty ``generated_at``.
@@ -425,6 +449,16 @@ async def run_suite(
     tasks_by_dim: dict[str, list[EvalTask]] = {
         dim: load_taskset(suite_version, dim, _override=override.get(dim)) for dim in scored
     }
+
+    # A judge-scored task cannot be evaluated without a judge, so drop those tasks
+    # up front when none is configured and record how many were skipped. This keeps
+    # them out of the progress total below as well as out of the run.
+    skipped_judge = 0
+    if judge is None:
+        for dim in scored:
+            kept = [t for t in tasks_by_dim[dim] if not is_judge_task(t)]
+            skipped_judge += len(tasks_by_dim[dim]) - len(kept)
+            tasks_by_dim[dim] = kept
 
     total = 0
     for dim in scored:
@@ -492,6 +526,7 @@ async def run_suite(
                             temperature=temperature,
                             seed=seed,
                             keep_draws=keep_draws,
+                            judge=judge,
                         )
                         task_results.append(result)
                         _emit(dim, task.task_id, tier, think, result.stats.rate)
@@ -509,6 +544,11 @@ async def run_suite(
                 f"dimension '{dim}' is a host-behavior check (not model-scored); "
                 "run it separately via HOST_CHECKS"
             )
+        if skipped_judge:
+            notes.append(
+                f"{skipped_judge} judge-scored task(s) skipped "
+                "(no judge model configured; pass --judge-model)"
+            )
 
         verdicts = _compute_verdicts(dimension_results, tiers)
 
@@ -523,6 +563,7 @@ async def run_suite(
             dimensions=dimension_results,
             verdicts=verdicts,
             latency_authoritative=True,
+            judge_model=judge.model_tag if judge is not None else None,
             notes=notes,
         )
     finally:

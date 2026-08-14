@@ -13,7 +13,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ..latency import SentenceSegmenter
-from ..scoring import contains_word, has_reasoning_leak, is_format_clean
+from ..scoring import contains_word, has_reasoning_leak, is_format_clean, judge_only
 from ..types import Draw, EvalTask
 
 DIMENSION = "single_step"
@@ -114,6 +114,9 @@ SCORERS: dict[str, ScorerFn] = {
     "format_clean_only": format_clean_only,
     "no_confabulation": no_confabulation,
     "list_temptation": list_temptation,
+    # Judge-scored open-ended tasks: a non-empty reply passes the deterministic
+    # screen and the LLM judge is the real gate (#379 v2).
+    "judge_only": judge_only,
 }
 
 
