@@ -81,7 +81,7 @@ public struct EvalProgress: Sendable, Decodable, Equatable {
 /// Per-cell pass-rate statistics with a confidence interval (the Python `Stats`).
 public struct EvalStats: Sendable, Decodable, Equatable {
     /// Draws scored.
-    public let n: Int
+    public let sampleCount: Int
     /// Draws that passed.
     public let passes: Int
     /// `passes / n`.
@@ -94,7 +94,7 @@ public struct EvalStats: Sendable, Decodable, Equatable {
     public let unstable: Bool
 
     private enum CodingKeys: String, CodingKey {
-        case n
+        case sampleCount = "n"
         case passes
         case rate
         case ciLow = "ci_low"

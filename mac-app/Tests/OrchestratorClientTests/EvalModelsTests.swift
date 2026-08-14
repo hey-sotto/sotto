@@ -64,7 +64,7 @@ final class EvalModelsTests: XCTestCase {
         XCTAssertEqual(task.taskID, "capital_text")
         XCTAssertEqual(task.tier, "fast")
         XCTAssertEqual(task.think, "off")
-        XCTAssertEqual(task.stats.n, 8)
+        XCTAssertEqual(task.stats.sampleCount, 8)
         XCTAssertEqual(task.stats.passes, 8)
         XCTAssertEqual(task.stats.rate, 1.0)
         XCTAssertEqual(task.stats.ciLow, 0.6)
