@@ -32,10 +32,12 @@ from pydantic import BaseModel, Field
 from .config import DEFAULT_OLLAMA_HOST
 from .errors import APIError
 from .eval import SUITE_VERSION
-from .eval.dimensions import DIMENSIONS
+from .eval.dimensions import DIMENSIONS, LOOP_DIMENSIONS
 from .eval.runner import run_suite
 from .eval.surfaces import NativeChatSurface
 from .eval.types import CellKey, EvalReport
+from .model.backends.ollama import OllamaModelClient
+from .model.router import ModelRouter
 
 logger = logging.getLogger(__name__)
 
@@ -150,6 +152,17 @@ async def _run_and_stream(body: EvalRunRequest) -> AsyncIterator[str]:
     queue: asyncio.Queue = asyncio.Queue()
     _DONE = object()
 
+    # A loop dimension (multi_step) runs through the real agent loop, so it needs a
+    # model client and a model-pinned router. Build one shared client per run only when
+    # such a dimension is requested, and close it when the run ends. Single-turn-only
+    # runs never build it.
+    owned_client: OllamaModelClient | None = None
+    loop_router: ModelRouter | None = None
+    if any(d in LOOP_DIMENSIONS for d in body.dimensions):
+        owned_client = OllamaModelClient(os.environ.get("OLLAMA_HOST", DEFAULT_OLLAMA_HOST))
+        loop_router = ModelRouter({"fast": body.model, "quality": body.model})
+        loop_router.set_active(body.model)
+
     async def _worker() -> None:
         try:
             report = await run_suite(
@@ -160,6 +173,8 @@ async def _run_and_stream(body: EvalRunRequest) -> AsyncIterator[str]:
                 dimensions=body.dimensions,
                 suite_version=SUITE_VERSION,
                 surface_for=lambda tier, think: surface_for_request(body, tier, think),
+                client_for=(None if owned_client is None else (lambda _t, _k, _task: owned_client)),
+                router=loop_router,
                 on_progress=queue.put_nowait,
                 host_label=body.host_label,
                 temperature=body.temperature,
@@ -171,6 +186,8 @@ async def _run_and_stream(body: EvalRunRequest) -> AsyncIterator[str]:
             logger.exception("eval run failed")
             await queue.put(("error", exc))
         finally:
+            if owned_client is not None:
+                await owned_client.aclose()
             await queue.put(_DONE)
 
     task = asyncio.create_task(_worker())

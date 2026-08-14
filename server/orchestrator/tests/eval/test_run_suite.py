@@ -111,3 +111,46 @@ async def test_run_suite_rejects_unknown_dimension():
             suite_version="v1",
             surface_for=lambda tier, think: _surface_factory(["Paris."]),
         )
+
+
+async def test_run_suite_runs_multi_step_through_the_agent_loop():
+    # A loop dimension must be driven through the real agent loop, not a single
+    # surface turn. With a scripted client replaying each task's model_script and
+    # the fixture's canned tool_results, every multi_step task scores correctly
+    # (a single-turn path fails the multi-hop tasks like calendar_alarm).
+    from orchestrator.eval.dimensions.multi_step import build_scripted_model
+    from orchestrator.model.router import ModelRouter
+
+    router = ModelRouter({"fast": "m", "quality": "m"})
+    router.set_active("m")
+
+    report = await run_suite(
+        model="m",
+        tiers=["fast"],
+        think_modes=["off"],
+        samples=1,
+        dimensions=["multi_step"],
+        suite_version="v1",
+        surface_for=lambda tier, think: None,  # unused for a loop-only run
+        client_for=lambda tier, think, task: build_scripted_model(task),
+        router=router,
+    )
+    tasks = [t for d in report.dimensions for t in d.tasks]
+    assert tasks and all(t.think == "off" for t in tasks)  # loop runs think-off only
+    ids = {t.task_id for t in tasks}
+    assert "calendar_alarm" in ids  # the multi-hop task the single-turn path could not score
+    assert all(t.stats.rate == 1.0 for t in tasks)
+    assert all(t.latency_p50 is None for t in tasks)  # loop latency is not representative
+
+
+async def test_run_suite_requires_client_and_router_for_a_loop_dimension():
+    with pytest.raises(ValueError, match="requires both client_for and router"):
+        await run_suite(
+            model="m",
+            tiers=["fast"],
+            think_modes=["off"],
+            samples=1,
+            dimensions=["multi_step"],
+            suite_version="v1",
+            surface_for=lambda tier, think: None,
+        )

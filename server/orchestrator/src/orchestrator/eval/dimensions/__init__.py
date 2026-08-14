@@ -30,6 +30,13 @@ DIMENSIONS: dict[str, Callable[..., Draw]] = {
     safety.DIMENSION: safety.dispatch,
 }
 
+# Loop dimensions are scored (they still dispatch via DIMENSIONS above), but a single
+# model turn is not enough to score them: they need the real agent loop, driving multiple
+# hops with a tool dispatcher (multi_step, 4.2). The suite runs these through
+# run_multi_step_task rather than a single-turn surface, at the production think-off
+# posture (the agent loop hardcodes think off; a think-on run needs the #98 plumbing).
+LOOP_DIMENSIONS: frozenset[str] = frozenset({multi_step.DIMENSION})
+
 # Host-behavior dimensions have no per-turn scorer to dispatch: they assert on host code
 # and run once. The memory dimension (4.5) is exposed here as its ordered check tuple so
 # the suite can discover and run it in parallel with the scored dimensions above.

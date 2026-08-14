@@ -21,6 +21,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ..config import DEFAULT_OLLAMA_HOST
+from ..model.backends.ollama import OllamaModelClient
+from ..model.router import ModelRouter
 from . import SUITE_VERSION
 from .baseline import sanitize_tag, to_json
 from .dimensions import DIMENSIONS
@@ -146,18 +148,24 @@ def _write_baseline(report: EvalReport, baseline_dir: str) -> Path:
     return path
 
 
-def run(args: argparse.Namespace, *, surface_for=None) -> EvalReport:  # type: ignore[no-untyped-def]
+def run(args: argparse.Namespace, *, surface_for=None, client_for=None, router=None) -> EvalReport:  # type: ignore[no-untyped-def]
     """Run the suite for parsed arguments, print output, and return the report.
 
     Builds a :class:`NativeChatSurface` per (tier, think) pair from
-    ``--ollama-host`` unless a ``surface_for`` factory is injected (tests inject a
-    scripted one so no live model is needed). Stamps ``generated_at`` at this
-    boundary, then prints the scorecard or JSON and optionally writes a baseline.
+    ``--ollama-host`` for single-turn dimensions, and a real
+    :class:`OllamaModelClient` plus a model-pinned :class:`ModelRouter` for the
+    loop dimensions' agent loop, unless a ``surface_for`` / ``client_for`` /
+    ``router`` is injected (tests inject scripted ones so no live model is
+    needed). Stamps ``generated_at`` at this boundary, then prints the scorecard
+    or JSON and optionally writes a baseline.
 
     Arguments:
         args: The parsed CLI arguments.
         surface_for: Optional surface factory ``(tier, think) -> ModelSurface``
             overriding the default native surface (for tests).
+        client_for: Optional model-client factory ``(tier, think, task) ->
+            ModelClient`` for the loop dimensions (for tests).
+        router: Optional ModelRouter for the loop dimensions (for tests).
 
     Returns:
         The stamped EvalReport.
@@ -168,20 +176,41 @@ def run(args: argparse.Namespace, *, surface_for=None) -> EvalReport:  # type: i
         def factory(_tier: str, _think: str) -> NativeChatSurface:
             return NativeChatSurface(args.ollama_host)
 
-    report = asyncio.run(
-        run_suite(
-            model=args.model,
-            tiers=args.tiers,
-            think_modes=args.think_modes,
-            samples=args.samples,
-            dimensions=args.dimensions,
-            suite_version=SUITE_VERSION,
-            surface_for=factory,
-            host_label=args.host_label,
-            temperature=args.temperature,
-            seed=args.seed,
-        )
-    )
+    async def _execute() -> EvalReport:
+        loop_router = router
+        client_factory = client_for
+        owned_client: OllamaModelClient | None = None
+        if client_factory is None:
+            owned_client = OllamaModelClient(args.ollama_host)
+
+            def client_factory(_tier, _think, _task):  # type: ignore[no-untyped-def]
+                return owned_client
+
+        if loop_router is None:
+            # Every tier resolves to the one model under test (a pinned single-model
+            # eval), so the agent loop always runs the requested tag.
+            loop_router = ModelRouter({"fast": args.model, "quality": args.model})
+            loop_router.set_active(args.model)
+        try:
+            return await run_suite(
+                model=args.model,
+                tiers=args.tiers,
+                think_modes=args.think_modes,
+                samples=args.samples,
+                dimensions=args.dimensions,
+                suite_version=SUITE_VERSION,
+                surface_for=factory,
+                client_for=client_factory,
+                router=loop_router,
+                host_label=args.host_label,
+                temperature=args.temperature,
+                seed=args.seed,
+            )
+        finally:
+            if owned_client is not None:
+                await owned_client.aclose()
+
+    report = asyncio.run(_execute())
     report.generated_at = datetime.now(UTC).isoformat()
 
     if args.json:

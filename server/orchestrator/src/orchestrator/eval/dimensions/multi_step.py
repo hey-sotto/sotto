@@ -183,22 +183,19 @@ async def run_multi_step_task(
     return turn, proxy.model_calls
 
 
-def build_scripted_from_fixture(
-    task: EvalTask,
-) -> tuple[ScriptedModelClient, ScriptedDispatcher]:
-    """Build a scripted client + dispatcher from a fixture task's params.
+def build_scripted_model(task: EvalTask) -> ScriptedModelClient:
+    """Build a scripted model client from a fixture task's ``params.model_script``.
 
     ``params.model_script`` is the ordered list of steps (each ``{"tool_calls":
-    [{"name", "arguments"}], "text": ...}``) and ``params.tool_results`` is the
-    dispatcher map (tool name to a single result dict or a list of them). This is
-    the one construction path shared by the unit tests and the gpu runner.
+    [{"name", "arguments"}], "text": ...}``) the scripted model emits, hop by hop.
+    Used by the unit path (no live model); the live path uses a real model client
+    instead and only takes the dispatcher (below) from the fixture.
 
     Arguments:
-        task: The fixture task carrying ``model_script`` and ``tool_results``.
+        task: The fixture task carrying ``model_script``.
 
     Returns:
-        A ``(ScriptedModelClient, ScriptedDispatcher)`` pair ready for
-        :func:`run_multi_step_task`.
+        A ScriptedModelClient that replays the task's model script.
     """
     steps: list[ScriptedStep] = []
     raw_steps = task.params.get("model_script", [])
@@ -209,6 +206,23 @@ def build_scripted_from_fixture(
         ]
         finish = raw.get("finish_reason", "tool_calls" if calls else "stop")
         steps.append(ScriptedStep(text=raw.get("text", ""), tool_calls=calls, finish_reason=finish))
+    return ScriptedModelClient(steps=steps)
+
+
+def build_scripted_dispatcher(task: EvalTask) -> ScriptedDispatcher:
+    """Build a scripted tool dispatcher from a fixture task's ``params.tool_results``.
+
+    ``params.tool_results`` maps a tool name to a single result dict or a list of
+    them (consumed in order across hops). The eval never runs real device tools,
+    so these canned results stand in for them on both the unit and live paths; the
+    live path uses a real model client while still feeding it these tool results.
+
+    Arguments:
+        task: The fixture task carrying ``tool_results``.
+
+    Returns:
+        A ScriptedDispatcher over the task's canned tool results.
+    """
 
     def _result(spec: dict[str, Any]) -> ToolResult:
         return ToolResult(
@@ -221,8 +235,26 @@ def build_scripted_from_fixture(
     results: dict[str, ToolResult | list[ToolResult]] = {}
     for name, spec in task.params.get("tool_results", {}).items():
         results[name] = [_result(s) for s in spec] if isinstance(spec, list) else _result(spec)
+    return ScriptedDispatcher(results)
 
-    return ScriptedModelClient(steps=steps), ScriptedDispatcher(results)
+
+def build_scripted_from_fixture(
+    task: EvalTask,
+) -> tuple[ScriptedModelClient, ScriptedDispatcher]:
+    """Build a scripted client + dispatcher from a fixture task's params.
+
+    The one fully-scripted construction path shared by the unit tests (no live
+    model). The live suite path uses a real model client plus
+    :func:`build_scripted_dispatcher` instead.
+
+    Arguments:
+        task: The fixture task carrying ``model_script`` and ``tool_results``.
+
+    Returns:
+        A ``(ScriptedModelClient, ScriptedDispatcher)`` pair ready for
+        :func:`run_multi_step_task`.
+    """
+    return build_scripted_model(task), build_scripted_dispatcher(task)
 
 
 # --- scorers (pure over the loop's collected output) -------------------------

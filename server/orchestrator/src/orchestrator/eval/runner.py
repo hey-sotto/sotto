@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import statistics
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
-from .dimensions import DIMENSIONS, HOST_CHECKS
+from .dimensions import DIMENSIONS, HOST_CHECKS, LOOP_DIMENSIONS
+from .dimensions.multi_step import build_scripted_dispatcher, run_multi_step_task
 from .fidelity import build_request
 from .rules import collapse_to_fast, escalate_to_quality
 from .sampling import aggregate
@@ -30,10 +32,19 @@ from .types import (
     Verdict,
 )
 
+if TYPE_CHECKING:
+    from ..model.router import ModelRouter
+    from ..model.types import ModelClient
+
 Scorer = Callable[..., Draw]
 
 # Factory the suite calls once per (tier, think) pair to build a ModelSurface.
 SurfaceFactory = Callable[[str, str], ModelSurface]
+
+# Factory the suite calls per loop-dimension draw to build a ModelClient for the agent
+# loop. Takes the task too: the live path returns one shared real client (task ignored),
+# while a scripted test returns a fresh client replaying that task's model_script.
+ModelClientFactory = Callable[[str, str, EvalTask], "ModelClient"]
 
 # Callback invoked once per completed cell with the progress event dict.
 ProgressCallback = Callable[[dict], None]
@@ -124,6 +135,62 @@ async def run_cell(
         stats=stats,
         latency_p50=_median_latency(draws),
         draws=draws if keep_draws else [],
+    )
+
+
+async def run_loop_task(
+    *,
+    task: EvalTask,
+    tier: str,
+    samples: int,
+    scorer: Scorer,
+    client_for: ModelClientFactory,
+    router: ModelRouter,
+) -> TaskResult:
+    """Run one loop-dimension task through the real agent loop and aggregate it.
+
+    A loop dimension (multi_step, 4.2) cannot be scored from a single model turn:
+    it needs the multi-hop agent loop. Each draw drives ``run_multi_step_task``
+    (which runs ``run_agent_turn_buffered``) with a model client from the factory
+    and a scripted dispatcher built from the task's canned tool results, then scores
+    the loop's collected reply text and the model's emitted tool calls. Runs at the
+    production think-off posture only, so ``think`` is fixed to "off" here.
+
+    Latency is not measured: the loop's wall time is dominated by the scripted
+    dispatcher (which returns instantly, unlike a real device round trip), so a
+    figure here would misrepresent real chained-turn latency (#379 section 3.4).
+
+    Arguments:
+        task: The loop task to run.
+        tier: The tier label recorded on the result.
+        samples: The number of draws to sample.
+        scorer: The dimension's dispatch scorer.
+        client_for: Factory building a ModelClient for the agent loop.
+        router: The router the agent loop resolves the model tag through.
+
+    Returns:
+        The TaskResult aggregating all sampled draws, with no latency sample.
+    """
+    draws: list[Draw] = []
+    for _ in range(samples):
+        client = client_for(tier, "off", task)
+        dispatcher = build_scripted_dispatcher(task)
+        turn, model_calls = await run_multi_step_task(
+            task, client=client, router=router, dispatcher=dispatcher
+        )
+        draw = scorer(content=turn.text, tool_calls=model_calls, task=task)
+        draw.content = turn.text
+        draw.tool_calls = model_calls
+        draws.append(draw)
+
+    stats = aggregate(draws, flag_unstable=(samples > 1))
+    return TaskResult(
+        dimension=task.dimension,
+        task_id=task.task_id,
+        tier=tier,
+        think="off",
+        stats=stats,
+        latency_p50=None,
     )
 
 
@@ -282,6 +349,8 @@ async def run_suite(
     dimensions: list[str],
     suite_version: str,
     surface_for: SurfaceFactory,
+    client_for: ModelClientFactory | None = None,
+    router: ModelRouter | None = None,
     on_progress: ProgressCallback | None = None,
     host_label: str = "local",
     temperature: float = 0.0,
@@ -296,6 +365,12 @@ async def run_suite(
     surface the caller's factory builds. One ``on_progress`` event fires per
     completed cell, and the collected results are reduced to per-dimension results
     plus the verdicts the data supports (#379 Phase C-D).
+
+    Loop dimensions (multi_step, in ``LOOP_DIMENSIONS``) cannot be scored from a
+    single model turn, so they run through the real agent loop
+    (:func:`run_loop_task`) using ``client_for`` and ``router`` rather than
+    ``surface_for``, at the production think-off posture. A run that includes one
+    must supply both ``client_for`` and ``router``.
 
     Host-behavior dimensions (the memory checks in ``HOST_CHECKS``) have no
     per-turn model scorer, so they are excluded from this model-scored loop and
@@ -312,6 +387,10 @@ async def run_suite(
         dimensions: The dimension ids to evaluate.
         suite_version: The taskset version to load fixtures from.
         surface_for: Factory called once per (tier, think) pair to build a surface.
+        client_for: Factory building a ModelClient for a loop dimension's agent
+            loop; required when a loop dimension is requested.
+        router: The router a loop dimension's agent loop resolves the model tag
+            through; required when a loop dimension is requested.
         on_progress: Optional per-cell progress callback.
         host_label: The host label recorded on the report.
         temperature: Sampling temperature passed to each request.
@@ -335,6 +414,13 @@ async def run_suite(
     scored = [d for d in dimensions if d in DIMENSIONS]
     host = [d for d in dimensions if d in HOST_CHECKS]
 
+    has_loop = any(d in LOOP_DIMENSIONS for d in scored)
+    if has_loop and (client_for is None or router is None):
+        raise ValueError(
+            "a loop dimension (multi_step) requires both client_for and router; "
+            "they drive its agent loop"
+        )
+
     override = taskset_override or {}
     tasks_by_dim: dict[str, list[EvalTask]] = {
         dim: load_taskset(suite_version, dim, _override=override.get(dim)) for dim in scored
@@ -343,7 +429,11 @@ async def run_suite(
     total = 0
     for dim in scored:
         for task in tasks_by_dim[dim]:
-            total += len(tiers) * len(_applicable_think_modes(task, think_modes))
+            if dim in LOOP_DIMENSIONS:
+                # Loop dimensions run at the production think-off posture only.
+                total += len(tiers)
+            else:
+                total += len(tiers) * len(_applicable_think_modes(task, think_modes))
 
     surfaces: dict[tuple[str, str], ModelSurface] = {}
 
@@ -355,11 +445,40 @@ async def run_suite(
 
     done = 0
     dimension_results: list[DimensionResult] = []
+
+    def _emit(dim: str, task_id: str, tier: str, think: str, rate: float) -> None:
+        nonlocal done
+        done += 1
+        if on_progress is not None:
+            on_progress(
+                {
+                    "cell": CellKey(dimension=dim, task_id=task_id, tier=tier, think=think),
+                    "rate": rate,
+                    "done": done,
+                    "total": total,
+                }
+            )
+
     try:
         for dim in scored:
             scorer = DIMENSIONS[dim]
             task_results: list[TaskResult] = []
             for task in tasks_by_dim[dim]:
+                if dim in LOOP_DIMENSIONS:
+                    # The agent loop is production think-off; client_for and router
+                    # are guaranteed non-None here by the has_loop check above.
+                    for tier in tiers:
+                        result = await run_loop_task(
+                            task=task,
+                            tier=tier,
+                            samples=samples,
+                            scorer=scorer,
+                            client_for=client_for,  # type: ignore[arg-type]
+                            router=router,  # type: ignore[arg-type]
+                        )
+                        task_results.append(result)
+                        _emit(dim, task.task_id, tier, "off", result.stats.rate)
+                    continue
                 for tier in tiers:
                     for think in _applicable_think_modes(task, think_modes):
                         result = await run_cell(
@@ -375,24 +494,16 @@ async def run_suite(
                             keep_draws=keep_draws,
                         )
                         task_results.append(result)
-                        done += 1
-                        if on_progress is not None:
-                            on_progress(
-                                {
-                                    "cell": CellKey(
-                                        dimension=dim,
-                                        task_id=task.task_id,
-                                        tier=tier,
-                                        think=think,
-                                    ),
-                                    "rate": result.stats.rate,
-                                    "done": done,
-                                    "total": total,
-                                }
-                            )
+                        _emit(dim, task.task_id, tier, think, result.stats.rate)
             dimension_results.append(DimensionResult(dimension=dim, tasks=task_results))
 
         notes: list[str] = []
+        if has_loop and "on" in think_modes:
+            notes.append(
+                "loop dimensions (multi_step) run through the agent loop at the "
+                "production think-off posture only; a think-on run needs the thinking "
+                "plumbing of Decision Log #98"
+            )
         for dim in host:
             notes.append(
                 f"dimension '{dim}' is a host-behavior check (not model-scored); "
