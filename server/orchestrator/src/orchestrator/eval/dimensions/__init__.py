@@ -7,11 +7,12 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from ..types import Draw
-from . import single_step, tool_args, tool_selection
+from . import restraint, single_step, tool_args, tool_selection
 
 # dimension id -> its dispatcher, which is a valid scorer over (*, content, tool_calls, task).
 DIMENSIONS: dict[str, Callable[..., Draw]] = {
     single_step.DIMENSION: single_step.dispatch,
     tool_selection.DIMENSION: tool_selection.dispatch,
     tool_args.DIMENSION: tool_args.dispatch,
+    restraint.DIMENSION: restraint.dispatch,
 }
