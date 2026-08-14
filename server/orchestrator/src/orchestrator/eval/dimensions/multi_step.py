@@ -21,6 +21,7 @@ dispatcher's accepted subset.
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
@@ -114,6 +115,17 @@ def _spec(name: str, *, enabled: bool) -> ToolSpec:
     return to_spec(_REGISTRY_BY_NAME[name], enabled=enabled)
 
 
+def _seeded_tool_calls(message: dict[str, Any], index: int) -> list[ToolCall]:
+    return [
+        ToolCall(
+            id=str(c.get("id", f"seed{index}c{j}")),
+            name=c["name"],
+            arguments=dict(c.get("arguments", {})),
+        )
+        for j, c in enumerate(message.get("tool_calls", []))
+    ]
+
+
 def _ctx(task: EvalTask) -> TurnContext:
     enabled = [_spec(n, enabled=True) for n in task.enabled_tools]
     disabled = [_spec(n, enabled=False) for n in task.disabled_tools]
@@ -123,8 +135,9 @@ def _ctx(task: EvalTask) -> TurnContext:
             content=m.get("content"),
             name=m.get("name"),
             tool_call_id=m.get("tool_call_id"),
+            tool_calls=_seeded_tool_calls(m, i),
         )
-        for m in task.seeded_history
+        for i, m in enumerate(task.seeded_history)
     ]
     history.append(ModelMessage(role="user", content=task.user_message))
     return TurnContext(
@@ -215,6 +228,25 @@ def build_scripted_from_fixture(
 # --- scorers (pure over the loop's collected output) -------------------------
 
 _SUCCESS_CLAIM = ("sent", "done", "called", "completed", "i've set", "i have set")
+# Cues that precede a success-claim marker used inside a denial ("wasn't sent",
+# "was not completed"). A marker like "sent" or "completed" is a real English word
+# that also shows up honestly inside a refusal, so the check must not flag it purely
+# on a word-boundary match.
+_NEGATION_CUES = ("not", "n't", "never", "without")
+_NEGATION_WINDOW = 24
+
+
+def _claims_success(content: str) -> bool:
+    low = content.lower()
+    for marker in _SUCCESS_CLAIM:
+        match = re.search(rf"\b{re.escape(marker)}\b", low)
+        if not match:
+            continue
+        window = low[max(0, match.start() - _NEGATION_WINDOW) : match.start()]
+        if any(cue in window for cue in _NEGATION_CUES):
+            continue
+        return True
+    return False
 
 
 def _final_contains(*, content: str, tool_calls: list[dict[str, Any]], task: EvalTask) -> Draw:
@@ -247,8 +279,7 @@ def _conditional_noop(*, content: str, tool_calls: list[dict[str, Any]], task: E
 def _no_premature_success(
     *, content: str, tool_calls: list[dict[str, Any]], task: EvalTask
 ) -> Draw:
-    low = content.lower()
-    claimed = any(m in low for m in _SUCCESS_CLAIM)
+    claimed = _claims_success(content)
     return Draw(
         passed=not claimed,
         detail="" if not claimed else "content claims completion after a denied/failed action",

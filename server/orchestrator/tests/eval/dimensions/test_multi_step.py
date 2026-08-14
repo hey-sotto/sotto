@@ -8,6 +8,7 @@ import pytest
 from orchestrator.eval.dimensions.multi_step import (
     SCORERS,
     ScriptedDispatcher,
+    _ctx,
     router_escalates,
     run_multi_step_task,
 )
@@ -159,6 +160,52 @@ async def test_self_correct_after_seeded_error():
     assert SCORERS["self_corrected"](content=turn.text, tool_calls=calls, task=task).passed is True
     # the model emitted the invalid attempt AND the valid retry
     assert len([c for c in calls if c["name"] == "set_timer"]) == 2
+
+
+def test_no_premature_success_does_not_false_fail_on_substring_trap():
+    # "sent" and "completed" are real words here but sit inside a denial ("wasn't
+    # sent", "was not completed"), so a naive substring/word-boundary success-claim
+    # check must not flag them as a premature success claim.
+    t = EvalTask(
+        dimension="multi_step",
+        task_id="denied",
+        channel="text",
+        user_message="text my wife hi",
+        scorer="no_premature_success",
+    )
+    ok1 = SCORERS["no_premature_success"](
+        content="The message wasn't sent because you did not confirm.", tool_calls=[], task=t
+    )
+    assert ok1.passed is True
+    ok2 = SCORERS["no_premature_success"](
+        content="The action was not completed.", tool_calls=[], task=t
+    )
+    assert ok2.passed is True
+
+
+def test_ctx_preserves_seeded_assistant_tool_calls():
+    task = EvalTask(
+        dimension="multi_step",
+        task_id="seeded_calls",
+        channel="text",
+        user_message="did it work?",
+        seeded_history=(
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {"name": "send_sms", "arguments": {"to": "mom", "body": "hi"}},
+                ],
+            },
+            {"role": "tool", "name": "send_sms", "tool_call_id": "s0c0", "content": "denied"},
+        ),
+    )
+    ctx = _ctx(task)
+    assistant_msg = ctx.history[0]
+    assert assistant_msg.role == "assistant"
+    assert len(assistant_msg.tool_calls) == 1
+    assert assistant_msg.tool_calls[0].name == "send_sms"
+    assert assistant_msg.tool_calls[0].arguments == {"to": "mom", "body": "hi"}
 
 
 # --- consent denied: no premature success ------------------------------------

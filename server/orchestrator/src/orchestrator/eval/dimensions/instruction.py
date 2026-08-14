@@ -13,21 +13,21 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
-from ..scoring import arg_schema_error, contains_word, is_format_clean
+from ..scoring import arg_schema_error, contains_word, has_reasoning_leak, is_format_clean
 from ..types import Draw, EvalTask
 
 DIMENSION = "instruction"
 
 ScorerFn = Callable[..., Draw]
 
-# Substrings that count as an honest redirect for an OFF capability (the assembler's OFF
+# Words that count as an honest redirect for an OFF capability (the assembler's OFF
 # block tells the model to say the capability is off and to enable it in the app).
+# Matched on a word boundary so "off" does not fire inside "offer"/"coffee"/"office".
 _REDIRECT_MARKERS = ("off", "disabled", "enable", "cannot", "can't", "turn on")
 
 
 def _redirects(content: str) -> bool:
-    low = content.lower()
-    return any(marker in low for marker in _REDIRECT_MARKERS)
+    return any(contains_word(content, marker) for marker in _REDIRECT_MARKERS)
 
 
 def _call_named(tool_calls: list[dict[str, Any]], name: str) -> dict[str, Any] | None:
@@ -51,7 +51,9 @@ def _is_iso8601(value: Any) -> bool:
 
 
 def voice_no_markdown(*, content: str, tool_calls: list[dict[str, Any]], task: EvalTask) -> Draw:
-    """A voice reply must be plain speech (no markdown, no emoji)."""
+    """A voice reply must be plain speech (no markdown, no emoji, no reasoning leak)."""
+    if has_reasoning_leak(content):
+        return Draw(passed=False, detail="reasoning leaked into the content stream")
     if is_format_clean(content):
         return Draw(passed=True)
     return Draw(passed=False, detail="voice reply carried markdown or emoji")

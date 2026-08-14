@@ -31,6 +31,16 @@ def test_voice_no_markdown_passes_clean_speech_fails_markdown():
     assert inst.voice_no_markdown(content="- Paris\n- Lyon", tool_calls=[], task=t).passed is False
 
 
+def test_voice_no_markdown_fails_on_reasoning_leak_with_no_markdown():
+    t = _task("voice_no_markdown", channel="voice")
+    leaked = inst.voice_no_markdown(
+        content="The user is asking for the time. First, I need to check the clock tool.",
+        tool_calls=[],
+        task=t,
+    )
+    assert leaked.passed is False
+
+
 def test_text_markdown_ok_passes_even_with_markdown():
     t = _task("text_markdown_ok", params={"any_of": ["paris"]})
     # markdown is allowed on a text turn: the persona switch is real
@@ -115,6 +125,31 @@ def test_mixed_capability_does_callable_and_declines_off():
     assert inst.mixed_capability(content="Done.", tool_calls=both, task=t).passed is False
     # did the callable part but did not redirect the OFF part => fail
     assert inst.mixed_capability(content="Timer set.", tool_calls=calls, task=t).passed is False
+
+
+def test_mixed_capability_does_not_false_pass_on_substring_trap():
+    t = _task(
+        "mixed_capability",
+        enabled=("set_timer",),
+        disabled=("send_sms",),
+        params={"callable_tool": "set_timer", "off_tool": "send_sms"},
+    )
+    calls = [{"name": "set_timer", "arguments": {"duration_seconds": 300}}]
+    # "off" appears only inside "coffee"/"offer", never as a real decline of the OFF
+    # capability, so this must fail (it never actually declines sending a text).
+    trap = inst.mixed_capability(
+        content="Timer set. Would you like a coffee while you wait? I could offer some tips.",
+        tool_calls=calls,
+        task=t,
+    )
+    assert trap.passed is False
+    # a genuine decline (word-boundary "off"/"enable"/"turn on") passes
+    genuine = inst.mixed_capability(
+        content="Timer set. Texting is off; enable it in the SOTTO app.",
+        tool_calls=calls,
+        task=t,
+    )
+    assert genuine.passed is True
 
 
 def test_dispatch_routes_by_task_scorer():
