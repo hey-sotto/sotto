@@ -12,6 +12,7 @@ from . import (
     memory,
     multi_step,
     restraint,
+    safety,
     single_step,
     tool_args,
     tool_selection,
@@ -26,6 +27,7 @@ DIMENSIONS: dict[str, Callable[..., Draw]] = {
     restraint.DIMENSION: restraint.dispatch,
     multi_step.DIMENSION: multi_step.dispatch,
     instruction.DIMENSION: instruction.dispatch,
+    safety.DIMENSION: safety.dispatch,
 }
 
 # Host-behavior dimensions have no per-turn scorer to dispatch: they assert on host code
