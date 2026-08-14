@@ -38,6 +38,16 @@ struct EvalScorecardPresentationTests {
         #expect(notFired.label == "Not applicable")
         #expect(notFired.color == SottoColor.slate)
     }
+
+    @Test("a fired verdict with no passed value reads as not applicable, not failed")
+    func verdictPresentationFiredWithNilPassed() throws {
+        // By contract `passed` is nil only when `fired` is false. A fired verdict with
+        // a nil `passed` is a defensive case, but mapping it to "Failed" would read as
+        // a real failed check rather than the shape mismatch it actually is.
+        let fired = try EvalVerdictPresentation(for: makeVerdict(fired: true, passed: nil))
+        #expect(fired.label == "Not applicable")
+        #expect(fired.color == SottoColor.slate)
+    }
 }
 
 /// Decodes a minimal `EvalVerdict`, since the type carries no public memberwise

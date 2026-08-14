@@ -44,15 +44,20 @@ public struct EvalVerdictPresentation: Equatable, Sendable {
     ///
     /// - Parameter verdict: The verdict as the backend reported it.
     public init(for verdict: EvalVerdict) {
-        guard verdict.fired else {
+        // `passed` is nil only when `fired` is false, by contract, so a fired verdict
+        // with a nil `passed` should not happen. But treating that combination as a
+        // fired failure ("Failed", coral) would be actively misleading: it reads as a
+        // real failed check rather than a data shape the backend never promised. Fall
+        // back to the same neutral "Not applicable" a not-fired verdict gets, and
+        // reserve "Failed" for a verdict that both fired and explicitly failed.
+        switch (verdict.fired, verdict.passed) {
+        case (false, _), (true, nil):
             color = SottoColor.slate
             label = "Not applicable"
-            return
-        }
-        if verdict.passed == true {
+        case (true, true):
             color = SottoColor.teal
             label = "Passed"
-        } else {
+        case (true, false):
             color = SottoColor.peach
             label = "Failed"
         }

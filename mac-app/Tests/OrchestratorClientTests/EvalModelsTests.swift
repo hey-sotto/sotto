@@ -102,6 +102,47 @@ final class EvalModelsTests: XCTestCase {
         XCTAssertTrue(text.contains(#""samples":8"#), "unexpected body: \(text)")
         XCTAssertTrue(text.contains(#""dimensions":["single_step"]"#), "unexpected body: \(text)")
     }
+
+    /// The server's `EvalRunRequest.dimensions` defaults to the full registry-derived
+    /// dimension set only when the `dimensions` key is absent from the body; a present
+    /// `[]` is read as "run zero dimensions" and the run scores nothing. So a nil
+    /// `dimensions` value must encode with the key omitted entirely, not sent as `[]`
+    /// or `null`.
+    func testEvalRunRequestOmitsDimensionsKeyWhenNil() throws {
+        let request = EvalRunRequest(
+            model: "gemma4:26b-mlx",
+            tiers: ["fast", "quality"],
+            think: ["off"],
+            samples: 5,
+            dimensions: nil
+        )
+
+        let encoder = JSONEncoder()
+        let data = try encoder.encode(request)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+
+        XCTAssertNil(object["dimensions"], "a nil dimensions must omit the key, not send null or []")
+        XCTAssertEqual(object["model"] as? String, "gemma4:26b-mlx")
+        XCTAssertEqual(object["samples"] as? Int, 5)
+    }
+
+    /// The mirror case: a non-nil dimensions value does include the key, so a caller
+    /// that wants a narrower run than the server default still can.
+    func testEvalRunRequestIncludesDimensionsKeyWhenPresent() throws {
+        let request = EvalRunRequest(
+            model: "gemma4:26b-mlx",
+            tiers: ["fast", "quality"],
+            think: ["off"],
+            samples: 5,
+            dimensions: ["single_step"]
+        )
+
+        let encoder = JSONEncoder()
+        let data = try encoder.encode(request)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+
+        XCTAssertEqual(object["dimensions"] as? [String], ["single_step"])
+    }
 }
 
 /// A thin helper the report test uses to decode a `{"type": "report", "report": {...}}`

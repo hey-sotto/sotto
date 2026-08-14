@@ -250,7 +250,7 @@ public final class ModelsModel: ObservableObject {
             tiers: ModelsModel.defaultEvalTiers,
             think: ModelsModel.defaultEvalThink,
             samples: ModelsModel.defaultEvalSamples,
-            dimensions: []
+            dimensions: nil
         )
         evalTask = Task { [weak self] in
             await self?.runEval(request)

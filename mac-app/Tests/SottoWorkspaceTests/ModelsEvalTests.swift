@@ -26,6 +26,10 @@ struct ModelsEvalTests {
         await model.evalTask?.value
 
         #expect(service.evaluated.map(\.model) == ["gemma4:26b-mlx"])
+        // A default run must omit dimensions (nil), not send an empty array: the
+        // server only substitutes its full default dimension set when the key is
+        // absent, and a present `[]` scores nothing.
+        #expect(service.evaluated.first?.dimensions == nil)
         #expect(model.eval?.tag == "gemma4:26b-mlx")
         #expect(model.eval?.state == .finished(report))
         #expect(model.eval?.fraction == 1)

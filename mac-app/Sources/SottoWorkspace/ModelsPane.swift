@@ -15,6 +15,11 @@ public struct ModelsPane: View {
     @ObservedObject private var model: ModelsModel
     @State private var isDownloading = false
     @State private var tagDraft = ""
+    /// Built once and reused, not once per body evaluation: `PackagedBaselines()` lists
+    /// its bundled directory and JSON-decodes every baseline it finds, and a default
+    /// argument re-evaluates on every recomposition (an eval run's progress lines fire
+    /// several a second), which turned that disk read into a per-frame cost.
+    private let baselines = PackagedBaselines()
 
     /// Creates the pane over its model.
     public init(model: ModelsModel) {
@@ -27,7 +32,7 @@ public struct ModelsPane: View {
                 .frame(width: 300)
                 .background(SottoColor.surface0)
             Divider().overlay(SottoColor.slateDim.opacity(0.4))
-            ModelDetailView(model: model)
+            ModelDetailView(model: model, baselines: baselines)
                 .frame(maxWidth: .infinity)
         }
         .background(SottoColor.surface0)

@@ -17,10 +17,15 @@ public struct EvalRunRequest: Sendable, Encodable, Equatable {
     /// Draws per task.
     public let samples: Int
     /// The eval dimensions to run, for example `["single_step", "multi_step"]`.
-    public let dimensions: [String]
+    ///
+    /// Nil omits the `dimensions` key from the encoded body entirely, which is what
+    /// asks the server for its own default (the full registry-derived dimension set).
+    /// The server's `EvalRunRequest.dimensions` only applies that default when the key
+    /// is absent: a present `[]` is read as "run zero dimensions" and scores nothing.
+    public let dimensions: [String]?
 
     /// Creates a request value.
-    public init(model: String, tiers: [String], think: [String], samples: Int, dimensions: [String]) {
+    public init(model: String, tiers: [String], think: [String], samples: Int, dimensions: [String]?) {
         self.model = model
         self.tiers = tiers
         self.think = think
@@ -34,6 +39,15 @@ public struct EvalRunRequest: Sendable, Encodable, Equatable {
         case think
         case samples
         case dimensions
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(model, forKey: .model)
+        try container.encode(tiers, forKey: .tiers)
+        try container.encode(think, forKey: .think)
+        try container.encode(samples, forKey: .samples)
+        try container.encodeIfPresent(dimensions, forKey: .dimensions)
     }
 }
 
