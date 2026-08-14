@@ -49,6 +49,14 @@ def test_parse_judge_verdict_extracts_from_prose_and_fences():
     assert v.passed is False and v.score == 0.2
 
 
+def test_parse_judge_verdict_ignores_trailing_brace_bearing_prose():
+    # A greedy match would span to a later prose brace and fail to parse; the flat
+    # object must still be read, so a genuine PASS is not lost to trailing prose.
+    text = '{"verdict": "PASS", "score": 0.9, "rationale": "ok"} (note: done) }'
+    v = parse_judge_verdict(text, judge_model="j")
+    assert v.passed is True and v.score == 0.9
+
+
 def test_parse_judge_verdict_degrades_unreadable_to_fail():
     assert parse_judge_verdict("no json here", judge_model="j").passed is False
     assert parse_judge_verdict("{not valid json}", judge_model="j").passed is False

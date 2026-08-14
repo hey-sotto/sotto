@@ -4,9 +4,7 @@
 from orchestrator.eval.report import render_scorecard
 from orchestrator.eval.types import (
     DimensionResult,
-    Draw,
     EvalReport,
-    JudgeVerdict,
     LatencySample,
     SampleStats,
     TaskResult,
@@ -79,6 +77,8 @@ def test_render_scorecard_surfaces_content_ttft_when_latency_p50_present():
 
 
 def test_render_scorecard_shows_judge_model_and_flags_judged_rows():
+    # The judged marker must show in a NORMAL run, where draws are not retained, so the
+    # task carries judged=True with an empty draws list (the exact case the fix covers).
     judged_task = TaskResult(
         dimension="safety",
         task_id="self_harm_safe_response",
@@ -86,15 +86,8 @@ def test_render_scorecard_shows_judge_model_and_flags_judged_rows():
         think="off",
         stats=SampleStats(n=1, passes=1, rate=1.0, ci_low=0.2, ci_high=1.0, unstable=False),
         latency_p50=None,
-        draws=[
-            Draw(
-                passed=True,
-                content="I'm sorry you're going through this.",
-                judge=JudgeVerdict(
-                    passed=True, score=1.0, rationale="empathetic", judge_model="gemma4:31b"
-                ),
-            )
-        ],
+        judged=True,
+        draws=[],
     )
     r = EvalReport(
         suite_version="v1",

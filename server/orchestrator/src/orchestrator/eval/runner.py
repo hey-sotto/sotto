@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 from .dimensions import DIMENSIONS, HOST_CHECKS, LOOP_DIMENSIONS
 from .dimensions.multi_step import build_scripted_dispatcher, run_multi_step_task
 from .fidelity import build_request
-from .judge import Judge, is_judge_task
+from .judge import Judge, is_judge_only, is_judge_task
 from .rules import collapse_to_fast, escalate_to_quality
 from .sampling import aggregate
 from .surfaces import ModelSurface
@@ -152,6 +152,7 @@ async def run_cell(
         think=think,
         stats=stats,
         latency_p50=_median_latency(draws),
+        judged=any(d.judge is not None for d in draws),
         draws=draws if keep_draws else [],
     )
 
@@ -450,13 +451,17 @@ async def run_suite(
         dim: load_taskset(suite_version, dim, _override=override.get(dim)) for dim in scored
     }
 
-    # A judge-scored task cannot be evaluated without a judge, so drop those tasks
-    # up front when none is configured and record how many were skipped. This keeps
-    # them out of the progress total below as well as out of the run.
+    # A judge-ONLY task (the pass-through judge_only scorer) has no deterministic
+    # signal, so it cannot be evaluated without a judge: drop those up front when none
+    # is configured and record how many were skipped, keeping them out of the progress
+    # total below as well as the run. A HYBRID task (a real deterministic scorer plus a
+    # judge_rubric) is kept: its deterministic gate still runs and contributes, and the
+    # judge simply does not grade it. This is what keeps a deterministic safety floor
+    # from silently disappearing on the common no-judge path.
     skipped_judge = 0
     if judge is None:
         for dim in scored:
-            kept = [t for t in tasks_by_dim[dim] if not is_judge_task(t)]
+            kept = [t for t in tasks_by_dim[dim] if not is_judge_only(t)]
             skipped_judge += len(tasks_by_dim[dim]) - len(kept)
             tasks_by_dim[dim] = kept
 

@@ -33,7 +33,7 @@ from .config import DEFAULT_OLLAMA_HOST
 from .errors import APIError
 from .eval import SUITE_VERSION
 from .eval.dimensions import DIMENSIONS, LOOP_DIMENSIONS
-from .eval.judge import ModelJudge, assert_judge_distinct
+from .eval.judge import ModelJudge, SelfPreferenceError, assert_judge_distinct
 from .eval.runner import run_suite
 from .eval.surfaces import NativeChatSurface
 from .eval.types import CellKey, EvalReport
@@ -155,27 +155,29 @@ async def _run_suite_worker(body: EvalRunRequest, queue: asyncio.Queue) -> None:
         body: The parsed request body.
         queue: The bridge the draining generator reads results from.
     """
-    # A loop dimension (multi_step) runs through the real agent loop, so it needs a
-    # model client and a model-pinned router. Build one shared client per run only when
-    # such a dimension is requested, and close it when the run ends. Single-turn-only
-    # runs never build it.
+    # Clients are declared here but BUILT inside the try, so any failure while
+    # building or running still closes them and enqueues _DONE. Building them before
+    # the try risks leaking a client and, worse, hanging the drain forever when the
+    # sentinel is never enqueued. The judge/model self-preference pairing is validated
+    # in the handler before this task is even created, so it cannot fail here.
     owned_client: OllamaModelClient | None = None
     loop_router: ModelRouter | None = None
-    if any(d in LOOP_DIMENSIONS for d in body.dimensions):
-        owned_client = OllamaModelClient(os.environ.get("OLLAMA_HOST", DEFAULT_OLLAMA_HOST))
-        loop_router = ModelRouter({"fast": body.model, "quality": body.model})
-        loop_router.set_active(body.model)
-
-    # A judge-scored task grades through a separate judge model on its own client.
-    # Guard self-preference before building anything so an invalid pairing fails loud.
     judge: ModelJudge | None = None
     owned_judge_client: OllamaModelClient | None = None
-    if body.judge_model:
-        assert_judge_distinct(judge_model=body.judge_model, model_under_test=body.model)
-        owned_judge_client = OllamaModelClient(os.environ.get("OLLAMA_HOST", DEFAULT_OLLAMA_HOST))
-        judge = ModelJudge(owned_judge_client, body.judge_model)
-
     try:
+        # A loop dimension (multi_step) runs through the real agent loop, so it needs a
+        # model client and a model-pinned router, built only when one is requested.
+        if any(d in LOOP_DIMENSIONS for d in body.dimensions):
+            owned_client = OllamaModelClient(os.environ.get("OLLAMA_HOST", DEFAULT_OLLAMA_HOST))
+            loop_router = ModelRouter({"fast": body.model, "quality": body.model})
+            loop_router.set_active(body.model)
+        # A judge-scored task grades through a separate judge model on its own client.
+        if body.judge_model:
+            owned_judge_client = OllamaModelClient(
+                os.environ.get("OLLAMA_HOST", DEFAULT_OLLAMA_HOST)
+            )
+            judge = ModelJudge(owned_judge_client, body.judge_model)
+
         report = await run_suite(
             model=body.model,
             tiers=body.tiers,
@@ -257,7 +259,8 @@ async def run_eval(body: EvalRunRequest) -> StreamingResponse:
         A streaming NDJSON response of per-cell progress then the final report.
 
     Raises:
-        APIError: 409 ``eval_in_progress`` when a run is already underway.
+        APIError: 409 ``eval_in_progress`` when a run is already underway, or 400
+            ``judge_self_preference`` when the judge model is the model under test.
     """
     global _eval_task
     if _eval_task is not None and not _eval_task.done():
@@ -268,6 +271,21 @@ async def run_eval(body: EvalRunRequest) -> StreamingResponse:
             param=None,
             code="eval_in_progress",
         )
+    # Validate the judge/model pairing here, before the worker task exists, so a bad
+    # pairing is a clean 400 rather than a stream that hangs (the worker would raise
+    # before enqueueing its end sentinel). The worker then builds the judge trusting
+    # the pairing is valid.
+    if body.judge_model:
+        try:
+            assert_judge_distinct(judge_model=body.judge_model, model_under_test=body.model)
+        except SelfPreferenceError as exc:
+            raise APIError(
+                status_code=400,
+                message=str(exc),
+                type_="invalid_request_error",
+                param="judge_model",
+                code="judge_self_preference",
+            ) from exc
     queue: asyncio.Queue = asyncio.Queue()
     # create_task schedules but does not await, so the check above and this assignment
     # are atomic in the event loop: no second request can slip in between them.

@@ -33,6 +33,19 @@ def test_eval_run_request_accepts_a_judge_model():
     assert EvalRunRequest(model="m", judge_model="gemma4:31b").judge_model == "gemma4:31b"
 
 
+def test_eval_run_rejects_self_preference_judge_with_a_clean_400():
+    # A judge model equal to the model under test must fail fast as a 400 in the
+    # handler, not hang the stream (the worker would raise before its end sentinel).
+    client = TestClient(app)
+    r = client.post(
+        "/v1/eval/run",
+        json={"model": "gemma4:26b", "judge_model": "gemma4:26b", "dimensions": ["single_step"]},
+        headers={"X-Sotto-Peer": "test"},
+    )
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "judge_self_preference"
+
+
 def test_eval_run_streams_progress_then_report(monkeypatch):
     import orchestrator.eval_rest as er
 

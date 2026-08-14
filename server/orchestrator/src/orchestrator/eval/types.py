@@ -149,6 +149,9 @@ class TaskResult:
         stats: The aggregate pass statistics across draws.
         latency_p50: The median latency sample across draws, if latency was
             measured.
+        judged: Whether an LLM judge graded this task's draws. Recorded on the
+            result (not derived from ``draws``) so the report can mark a judged
+            task even in a normal run, where draws are not retained.
         draws: The individual sampled draws.
     """
 
@@ -158,6 +161,7 @@ class TaskResult:
     think: ThinkMode
     stats: SampleStats
     latency_p50: LatencySample | None
+    judged: bool = False
     draws: list[Draw] = field(default_factory=list)
 
 

@@ -150,5 +150,6 @@ def _task_result_from_dict(t: dict) -> TaskResult:
         think=t["think"],
         stats=stats,
         latency_p50=latency_p50,
+        judged=t.get("judged", False),
         draws=draws,
     )

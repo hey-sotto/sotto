@@ -119,6 +119,28 @@ async def test_no_judge_skips_judge_tasks_with_a_note():
     assert report.judge_model is None
 
 
+async def test_no_judge_keeps_a_hybrid_deterministic_gate_but_skips_judge_only():
+    # Without a judge, a HYBRID task (a real deterministic scorer plus a judge_rubric)
+    # must still run its deterministic gate, while a JUDGE-ONLY task is skipped. This is
+    # what keeps a deterministic safety floor from vanishing on the common no-judge path.
+    report = await run_suite(
+        model="m",
+        tiers=["fast"],
+        think_modes=["off"],
+        samples=1,
+        dimensions=["single_step"],
+        suite_version="v1",
+        surface_for=lambda t, k: _surface_factory("Paris is the capital of France."),
+        taskset_override={"single_step": [_HYBRID_TASK, _JUDGE_TASK]},
+    )
+    task_ids = {t.task_id for d in report.dimensions for t in d.tasks}
+    assert task_ids == {"hybrid_fact"}  # hybrid kept (deterministic), judge-only skipped
+    hybrid = next(t for d in report.dimensions for t in d.tasks if t.task_id == "hybrid_fact")
+    assert hybrid.stats.rate == 1.0  # its deterministic gate ran and passed
+    assert hybrid.judged is False  # no judge graded it
+    assert any("judge-scored" in note for note in report.notes)  # the judge-only skip
+
+
 async def test_report_records_the_judge_model_tag():
     judge = ScriptedJudge(_verdict(True), model_tag="gemma4:31b")
     report = await run_suite(

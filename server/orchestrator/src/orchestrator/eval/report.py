@@ -76,9 +76,10 @@ def render_scorecard(report: EvalReport) -> str:
             stats = task.stats
             task_ttft = task.latency_p50.first_content_ms if task.latency_p50 is not None else None
             task_ttft_label = f", ttft={task_ttft:.0f}ms" if task_ttft is not None else ""
-            # A task whose draws carry a judge verdict was judge-scored; flag it so a
-            # judged pass is never read as a purely deterministic one (#379 §3.5).
-            judged_label = " (judged)" if any(d.judge is not None for d in task.draws) else ""
+            # A judge-scored task is flagged so a judged pass is never read as a purely
+            # deterministic one (#379 section 3.5). This keys on the retained ``judged``
+            # flag, not on draws, since a normal run does not keep individual draws.
+            judged_label = " (judged)" if task.judged else ""
             lines.append(
                 f"    - {task.task_id}{judged_label} ({task.tier}/{task.think}): "
                 f"{stats.rate * 100:.1f}% (n={stats.n}, "

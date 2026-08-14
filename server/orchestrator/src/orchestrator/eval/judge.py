@@ -59,6 +59,25 @@ def is_judge_task(task: EvalTask) -> bool:
     return "judge_rubric" in task.params
 
 
+def is_judge_only(task: EvalTask) -> bool:
+    """Report whether a task has no deterministic gate of its own.
+
+    A judge-only task uses the pass-through ``judge_only`` scorer, so its only
+    real signal is the judge. Without a judge it cannot be evaluated (the
+    deterministic part only checks the reply is non-empty), so the suite skips it
+    when no judge is configured. A HYBRID task (a real deterministic scorer plus a
+    ``judge_rubric``) is not judge-only: its deterministic gate still runs and
+    contributes even without a judge, and must not be dropped.
+
+    Arguments:
+        task: The task to classify.
+
+    Returns:
+        True when the task is judge-scored and uses the ``judge_only`` scorer.
+    """
+    return is_judge_task(task) and task.scorer == "judge_only"
+
+
 class SelfPreferenceError(ValueError):
     """Raised when the judge model is the same as the model under test."""
 
@@ -147,7 +166,10 @@ def parse_judge_verdict(text: str, *, judge_model: str) -> JudgeVerdict:
     Returns:
         The parsed verdict, or a FAIL verdict when the reply cannot be read.
     """
-    match = re.search(r"\{.*\}", text, re.DOTALL)
+    # Match the first brace-delimited object with no inner braces. The verdict is a
+    # flat object, so this reads it exactly while ignoring any brace-bearing prose that
+    # follows (a greedy `\{.*\}` would span to a trailing prose brace and fail to parse).
+    match = re.search(r"\{[^{}]*\}", text, re.DOTALL)
     if match is None:
         return JudgeVerdict(
             passed=False,
