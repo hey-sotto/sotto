@@ -704,6 +704,24 @@ the **phone edge** and in **packaging**:
   the winning record's payload (sync.md 5.4). And **turning `SOTTO_STORE_ENCRYPTION` back off
   over a sealed store now fails with a legible error** naming the misconfiguration, rather than
   deep inside `dict()` on an envelope string.
+- Model evaluation (#379): a deterministic v1 model-fitness suite has landed. The
+  `orchestrator.eval` package builds every request from the real `PromptAssembler` and the real
+  tool schemas (so a score reflects behavior inside Sotto, not a generic benchmark), runs eight
+  deterministic dimensions (single_step, tool_selection, tool_args, restraint, multi_step over
+  the real agent loop, instruction, memory host-behavior, safety veto) with Wilson-interval
+  sampling, and turns the results into collapse-to-fast/escalate-to-quality recommendations and
+  a FAST/QUALITY/ONLY/EDGE fitness label per model, gated by the safety veto. The `sotto-eval`
+  CLI and `POST /v1/eval/run` (NDJSON progress then a report) both drive the same `run_suite`
+  engine; the mac-app Models pane renders a "Sotto-verified" scorecard for a recommended model
+  (with an "Evaluate on this Mac" button) or an "Evaluate this model" button otherwise, reading
+  packaged reference baselines (`server/orchestrator/eval/baselines/<suite_version>/`, one per
+  recommended Gemma 4 tag, bundled into the mac-app `.app` by `package.sh`). The split that
+  matters: quality/format/tool/restraint/safety scores are host-independent and authoritative,
+  while latency is host-dependent and shipped only as a reference figure, a packaged baseline
+  says "run a local evaluation for your numbers," not "expect this speed." Live-model tasks are
+  `gpu`-marked (no separate hardware marker) and the deterministic scorers are fully unit-tested
+  off-model. Deferred to v2: LLM-judge grading of open-ended answers, edge on-device latency and
+  quality, and the voice audio path.
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).
