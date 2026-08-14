@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+import Foundation
+import OrchestratorClient
+
+/// The reference eval reports staged into the app bundle at build time
+/// (`docs/plans/2026-08-13-sotto-eval.md` Phase F, `scripts/package.sh`).
+///
+/// A recommended model tag ships with a report generated on Sotto's own reference
+/// host, so a fresh install can show "Sotto-verified" quality numbers with no
+/// orchestrator, no live model, and no wait. Every packaged report carries
+/// `latencyAuthoritative == false`: the pass/fail dimensions are real, but the latency
+/// figures came from a different machine and are not this Mac's own performance.
+///
+/// Reads no live state and holds no lock, so building the index once at init and
+/// keeping it in memory is fine even though the surface (`ModelsModel`) is
+/// `@MainActor`: nothing here does.
+public struct PackagedBaselines: Sendable {
+    private let byTag: [String: EvalReport]
+
+    /// Creates a reader over the packaged baselines.
+    ///
+    /// - Parameters:
+    ///   - bundle: The bundle to read `Contents/Resources/EvalBaselines` from.
+    ///     Defaults to `Bundle.main`, the running app; a test points this at a fixture
+    ///     bundle instead of standing up a real `.app`.
+    public init(bundle: Bundle = .main) {
+        self.init(directoryURL: bundle.resourceURL?.appendingPathComponent("EvalBaselines"))
+    }
+
+    /// Creates a reader over an explicit baselines directory.
+    ///
+    /// The direct seam a unit test drives: pointing at a temp directory with one
+    /// fixture file needs no bundle resource wiring at all.
+    ///
+    /// - Parameter directoryURL: The directory to read `*.json` reports from, or nil
+    ///   when the host bundle has no resources directory (a SwiftPM test bundle, for
+    ///   example), in which case this reader carries no baselines.
+    public init(directoryURL: URL?) {
+        byTag = PackagedBaselines.loadReports(from: directoryURL)
+    }
+
+    /// The packaged baseline for a model tag, or nil when this tag was not evaluated
+    /// on the reference host.
+    public func baseline(forTag tag: String) -> EvalReport? {
+        byTag[tag]
+    }
+
+    /// Whether a tag is one of Sotto's recommended, reference-evaluated models.
+    ///
+    /// A packaged baseline is what "recommended" means today: the reference host only
+    /// ran the suite against the models Sotto actually suggests.
+    public func isRecommended(tag: String) -> Bool {
+        byTag[tag] != nil
+    }
+
+    /// Decodes every `*.json` report under `directoryURL`, indexed by `modelTag`.
+    ///
+    /// A report that fails to decode (a stale schema, a truncated file) is skipped
+    /// rather than failing the whole read: one bad fixture must not blank the badge
+    /// for every other recommended model.
+    private static func loadReports(from directoryURL: URL?) -> [String: EvalReport] {
+        guard let directoryURL else {
+            return [:]
+        }
+        let files: [URL]
+        do {
+            files = try FileManager.default.contentsOfDirectory(
+                at: directoryURL,
+                includingPropertiesForKeys: nil
+            ).filter { $0.pathExtension.lowercased() == "json" }
+        } catch {
+            return [:]
+        }
+        let decoder = JSONDecoder()
+        var byTag: [String: EvalReport] = [:]
+        for file in files {
+            guard
+                let data = try? Data(contentsOf: file),
+                let report = try? decoder.decode(EvalReport.self, from: data)
+            else {
+                continue
+            }
+            byTag[report.modelTag] = report
+        }
+        return byTag
+    }
+}
