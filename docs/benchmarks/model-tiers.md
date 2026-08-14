@@ -133,3 +133,51 @@ llama.cpp.
 
 - A larger, multi-sample tool-result-incorporation eval (`test:manual`).
 - The Parakeet STT and on-device edge model tags (tracked separately).
+
+## Sotto Evaluation baselines (#379)
+
+The Sotto Evaluation suite (`sotto-eval`, `server/orchestrator/src/orchestrator/eval/`)
+ships a small set of packaged baseline reports, one per recommended model tag
+(`orchestrator.eval.baseline.RECOMMENDED_MODELS`). A packaged baseline gives the
+mac-app scorecard something to compare a live run against without requiring
+a fresh eval every time; it is generated once, on the reference host, and
+committed under `server/orchestrator/eval/baselines/<SUITE_VERSION>/`.
+
+### Generating a baseline
+
+On the reference mini, with the recommended model pulled and pinned, run the
+suite once per recommended model with `--emit-baseline`:
+
+```bash
+cd server/orchestrator
+SOTTO_MODEL_FAST=gemma4:26b-mlx uv run sotto-eval --model gemma4:26b-mlx \
+  --tiers fast --emit-baseline --baseline-dir eval/baselines \
+  --host-label "reference:mac-mini-m4pro-48gb"
+```
+
+Repeat for the quality tag (`gemma4:31b-mlx`, `--tiers quality`) and the edge
+tag (`gemma4:e4b`, `--tiers edge`) with their own `SOTTO_MODEL_*` env var and
+`--host-label`. Each run writes one JSON file named
+`sanitize_tag(model_tag).json` (for example `gemma4_26b-mlx.json`) under
+`eval/baselines/<SUITE_VERSION>/`. Commit the produced files; they are
+tracked artifacts, not build output, and are not gitignored.
+
+### What the numbers mean
+
+A packaged baseline carries two different kinds of authority, and the report
+says so explicitly (`latency_authoritative: false`):
+
+- **Quality scores are authoritative.** The pass rates per dimension are a
+  property of the model and the taskset, not of the host that ran them, so a
+  packaged baseline's dimension scores are meaningful on their own.
+- **Latency figures are reference only.** They describe how fast the
+  reference mini happened to be on the day the baseline was generated, not a
+  guarantee about any other machine. A different Mac, a different Ollama
+  build, or a differently loaded model engine will show different numbers.
+  Run the suite locally (without `--emit-baseline`) to get real, authoritative
+  latency for your own hardware; do not read a packaged baseline's latency as
+  a promise about your host.
+
+Bump `SUITE_VERSION` (`orchestrator.eval.baseline.SUITE_VERSION`) whenever the
+taskset or scorers change in a way that would make old baselines misleading,
+and regenerate the affected baselines under the new version's directory.
