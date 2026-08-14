@@ -70,6 +70,7 @@ postgres = [
 
 [project.scripts]
 sotto-orchestrator = "orchestrator.main:run"
+sotto-eval = "orchestrator.eval.cli:main"
 sotto-memory-recall = "orchestrator.memory_recall:main"
 
 [tool.hatch.build.targets.wheel]
