@@ -1,3 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
 """Deterministic scoring dimensions and the DIMENSIONS registry (#379)."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from ..types import Draw
+from . import single_step
+
+# dimension id -> its dispatcher, which is a valid scorer over (*, content, tool_calls, task).
+DIMENSIONS: dict[str, Callable[..., Draw]] = {
+    single_step.DIMENSION: single_step.dispatch,
+}
