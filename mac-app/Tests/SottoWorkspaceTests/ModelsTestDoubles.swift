@@ -31,11 +31,16 @@ final class FakeModelsService: ModelsService, @unchecked Sendable {
     /// When true `catalog()` parks until `releaseCatalog()` is called, so a test can
     /// land a newer read while an older one is still in flight.
     var parksCatalog = false
+    /// Events the eval run emits before finishing.
+    var evalScript: [EvalEvent] = []
+    /// Fails the eval stream instead of running the script.
+    var evalFailure: Error?
 
     private(set) var catalogCalls = 0
     private(set) var activeRequests: [String?] = []
     private(set) var pulled: [String] = []
     private(set) var pullTerminated = false
+    private(set) var evaluated: [EvalRunRequest] = []
 
     private var pullContinuation: AsyncThrowingStream<ModelPullProgress, Error>.Continuation?
     // The gate is sticky, like the Memories double's: a release that arrives before the
@@ -103,6 +108,20 @@ final class FakeModelsService: ModelsService, @unchecked Sendable {
     /// Ends a parked pull cleanly, as a stream that simply stopped.
     func finishPull() {
         pullContinuation?.finish()
+    }
+
+    func evaluate(_ request: EvalRunRequest) -> AsyncThrowingStream<EvalEvent, Error> {
+        evaluated.append(request)
+        if let evalFailure {
+            return AsyncThrowingStream { $0.finish(throwing: evalFailure) }
+        }
+        let script = evalScript
+        return AsyncThrowingStream { continuation in
+            for event in script {
+                continuation.yield(event)
+            }
+            continuation.finish()
+        }
     }
 }
 

@@ -22,6 +22,13 @@ public protocol ModelsService: Sendable {
     /// download has is delivered inside the stream, so the caller has one place to
     /// watch rather than two.
     func pull(_ model: String) -> AsyncThrowingStream<ModelPullProgress, Error>
+
+    /// Runs the eval suite against a model, yielding progress and finishing with the
+    /// report (`docs/plans/2026-08-13-sotto-eval.md` Phase F).
+    ///
+    /// Not `async throws` on the way in, for the same reason as `pull`: the run's
+    /// failure (or its report) arrives inside the stream.
+    func evaluate(_ request: EvalRunRequest) -> AsyncThrowingStream<EvalEvent, Error>
 }
 
 /// `ModelsService` over the live data-plane client.
@@ -46,5 +53,9 @@ public struct OrchestratorModelsService: ModelsService {
 
     public func pull(_ model: String) -> AsyncThrowingStream<ModelPullProgress, Error> {
         client.pullModel(model)
+    }
+
+    public func evaluate(_ request: EvalRunRequest) -> AsyncThrowingStream<EvalEvent, Error> {
+        client.evaluate(request)
     }
 }

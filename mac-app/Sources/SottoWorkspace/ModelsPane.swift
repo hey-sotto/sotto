@@ -215,4 +215,8 @@ private struct PreviewModelsService: ModelsService {
             continuation.finish()
         }
     }
+
+    func evaluate(_: EvalRunRequest) -> AsyncThrowingStream<EvalEvent, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
 }
