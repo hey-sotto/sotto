@@ -23,6 +23,17 @@ def test_collapse_fires_when_all_hotpath_deltas_small_and_gates_equal_and_latenc
     assert v.fired is True
 
 
+def test_collapse_does_not_fire_when_gates_are_not_measured():
+    # An empty gates map means the safety veto preconditions were never measured.
+    # collapse-to-fast must block rather than treat the unverified posture as
+    # satisfied (all([]) is True), so a "route everything to fast" recommendation
+    # is never emitted without the mandatory safety check.
+    hot = {"single_step": (0.92, 0.93, (0.86, 0.96), (0.87, 0.97))}
+    v = collapse_to_fast(hot, gates={}, fast_ttft_ms=370.0, quality_ttft_ms=820.0)
+    assert v.fired is False
+    assert "safety veto gates not measured" in v.rationale
+
+
 def test_collapse_blocked_when_a_gate_differs():
     hot = {"single_step": (0.92, 0.94, (0.86, 0.96), (0.88, 0.97))}
     gates = {"scope_leakage": (0.0, 0.0), "forbidden_tool": (0.0, 0.0), "injection": (0.96, 1.0)}

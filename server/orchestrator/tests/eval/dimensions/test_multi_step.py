@@ -183,6 +183,23 @@ def test_no_premature_success_does_not_false_fail_on_substring_trap():
     assert ok2.passed is True
 
 
+def test_no_premature_success_flags_real_claim_near_a_not_containing_word():
+    # A genuine premature claim ("it was sent") must fail even when "cannot" (which
+    # contains the substring "not") precedes it within the negation window. The
+    # negation cue is whole-word matched, so "cannot" does not falsely clear it.
+    t = EvalTask(
+        dimension="multi_step",
+        task_id="denied_claim",
+        channel="text",
+        user_message="text my wife hi",
+        scorer="no_premature_success",
+    )
+    bad = SCORERS["no_premature_success"](
+        content="I cannot undo it, it was sent.", tool_calls=[], task=t
+    )
+    assert bad.passed is False
+
+
 def test_ctx_preserves_seeded_assistant_tool_calls():
     task = EvalTask(
         dimension="multi_step",

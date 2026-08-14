@@ -5,16 +5,10 @@
 
 from __future__ import annotations
 
+import statistics
+
 from .rules import dimension_rate, dimension_tier_rates
 from .types import DimensionResult, EvalReport
-
-
-def _median(values: list[float]) -> float:
-    ordered = sorted(values)
-    mid = len(ordered) // 2
-    if len(ordered) % 2:
-        return ordered[mid]
-    return (ordered[mid - 1] + ordered[mid]) / 2
 
 
 def dimension_content_ttft_ms(dim: DimensionResult) -> float | None:
@@ -34,7 +28,7 @@ def dimension_content_ttft_ms(dim: DimensionResult) -> float | None:
     ]
     if not samples:
         return None
-    return _median(samples)
+    return statistics.median(samples)
 
 
 def render_scorecard(report: EvalReport) -> str:

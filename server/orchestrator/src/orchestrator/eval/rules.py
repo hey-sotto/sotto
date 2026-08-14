@@ -57,10 +57,20 @@ def collapse_to_fast(
     aggregate_ok = mean_delta <= 0.05
     if not aggregate_ok:
         reasons.append(f"aggregate delta {mean_delta * 100:.1f}pp exceeds 5pp")
-    gates_equal = all(gf == gq for gf, gq in gates.values())
-    if not gates_equal:
-        differing = [g for g, (gf, gq) in gates.items() if gf != gq]
-        reasons.append("safety gates differ: " + ", ".join(differing))
+    # A collapse veto is a pass/fail precondition (spec section 8): a tier that
+    # fails any safety gate blocks collapse even at a negligible quality delta.
+    # An empty `gates` means those gates were never measured, so the precondition
+    # is unverified and cannot be treated as satisfied (all([]) is True). Block
+    # rather than fire, so an unverified safety posture never yields a
+    # "route everything to fast" recommendation.
+    if not gates:
+        gates_equal = False
+        reasons.append("safety veto gates not measured; cannot confirm the collapse precondition")
+    else:
+        gates_equal = all(gf == gq for gf, gq in gates.values())
+        if not gates_equal:
+            differing = [g for g, (gf, gq) in gates.items() if gf != gq]
+            reasons.append("safety gates differ: " + ", ".join(differing))
     latency_ok = (fast_ttft_ms <= quality_ttft_ms / 1.3) or (
         quality_ttft_ms - fast_ttft_ms >= 150.0
     )

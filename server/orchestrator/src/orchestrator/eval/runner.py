@@ -355,61 +355,70 @@ async def run_suite(
 
     done = 0
     dimension_results: list[DimensionResult] = []
-    for dim in scored:
-        scorer = DIMENSIONS[dim]
-        task_results: list[TaskResult] = []
-        for task in tasks_by_dim[dim]:
-            for tier in tiers:
-                for think in _applicable_think_modes(task, think_modes):
-                    result = await run_cell(
-                        task=task,
-                        tier=tier,
-                        think=think,
-                        model=model,
-                        surface=_surface(tier, think),
-                        scorer=scorer,
-                        samples=samples,
-                        temperature=temperature,
-                        seed=seed,
-                        keep_draws=keep_draws,
-                    )
-                    task_results.append(result)
-                    done += 1
-                    if on_progress is not None:
-                        on_progress(
-                            {
-                                "cell": CellKey(
-                                    dimension=dim,
-                                    task_id=task.task_id,
-                                    tier=tier,
-                                    think=think,
-                                ),
-                                "rate": result.stats.rate,
-                                "done": done,
-                                "total": total,
-                            }
+    try:
+        for dim in scored:
+            scorer = DIMENSIONS[dim]
+            task_results: list[TaskResult] = []
+            for task in tasks_by_dim[dim]:
+                for tier in tiers:
+                    for think in _applicable_think_modes(task, think_modes):
+                        result = await run_cell(
+                            task=task,
+                            tier=tier,
+                            think=think,
+                            model=model,
+                            surface=_surface(tier, think),
+                            scorer=scorer,
+                            samples=samples,
+                            temperature=temperature,
+                            seed=seed,
+                            keep_draws=keep_draws,
                         )
-        dimension_results.append(DimensionResult(dimension=dim, tasks=task_results))
+                        task_results.append(result)
+                        done += 1
+                        if on_progress is not None:
+                            on_progress(
+                                {
+                                    "cell": CellKey(
+                                        dimension=dim,
+                                        task_id=task.task_id,
+                                        tier=tier,
+                                        think=think,
+                                    ),
+                                    "rate": result.stats.rate,
+                                    "done": done,
+                                    "total": total,
+                                }
+                            )
+            dimension_results.append(DimensionResult(dimension=dim, tasks=task_results))
 
-    notes: list[str] = []
-    for dim in host:
-        notes.append(
-            f"dimension '{dim}' is a host-behavior check (not model-scored); "
-            "run it separately via HOST_CHECKS"
+        notes: list[str] = []
+        for dim in host:
+            notes.append(
+                f"dimension '{dim}' is a host-behavior check (not model-scored); "
+                "run it separately via HOST_CHECKS"
+            )
+
+        verdicts = _compute_verdicts(dimension_results, tiers)
+
+        return EvalReport(
+            suite_version=suite_version,
+            model_tag=model,
+            role_under_test=None,
+            tiers_run=list(tiers),
+            think_modes=list(think_modes),
+            host_label=host_label,
+            generated_at="",
+            dimensions=dimension_results,
+            verdicts=verdicts,
+            latency_authoritative=True,
+            notes=notes,
         )
-
-    verdicts = _compute_verdicts(dimension_results, tiers)
-
-    return EvalReport(
-        suite_version=suite_version,
-        model_tag=model,
-        role_under_test=None,
-        tiers_run=list(tiers),
-        think_modes=list(think_modes),
-        host_label=host_label,
-        generated_at="",
-        dimensions=dimension_results,
-        verdicts=verdicts,
-        latency_authoritative=True,
-        notes=notes,
-    )
+    finally:
+        # Close any surface the factory built that owns an HTTP client, so a run
+        # does not leak an httpx.AsyncClient per (tier, think) in a long-lived
+        # orchestrator process. Scripted test surfaces have no aclose and are skipped.
+        for surface in surfaces.values():
+            aclose = getattr(surface, "aclose", None)
+            if aclose is not None:
+                await aclose()

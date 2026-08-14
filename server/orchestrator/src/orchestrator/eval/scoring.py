@@ -51,6 +51,32 @@ _LEAK_MARKERS = (
     "the user is asking",
 )
 
+# A whole-word negation cue. Word-boundary matched so a substring inside an
+# unrelated word (the "not" in "cannot"/"another"/"notation") does not count as
+# a negation; the contraction "n't" is matched directly because it only ever
+# occurs in a negation ("wasn't", "haven't", "didn't").
+_NEGATION_WORD = re.compile(r"\b(?:not|never|without)\b")
+
+
+def is_negated_window(window: str) -> bool:
+    """Report whether a short lookback window carries a negation cue.
+
+    Used by the completion / success scorers to tell a genuine claim ("it was
+    sent") from the same marker inside a denial ("it wasn't sent", "I cannot
+    cancel it, it was not sent"). The cue is whole-word matched so a bare
+    substring like the "not" in "cannot" does not falsely negate a real claim.
+
+    Arguments:
+        window: The lowercased text immediately preceding a completion marker.
+
+    Returns:
+        True when the window contains a whole-word negation cue or an "n't"
+        contraction, False otherwise.
+    """
+    if "n't" in window:
+        return True
+    return _NEGATION_WORD.search(window) is not None
+
 
 def is_format_clean(text: str) -> bool:
     """Report whether text is plain speech with no markdown or emoji.
