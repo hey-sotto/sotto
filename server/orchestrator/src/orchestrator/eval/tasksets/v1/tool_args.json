@@ -1,0 +1,34 @@
+{
+  "dimension": "tool_args",
+  "tasks": [
+    {"task_id": "args_timer_valid", "channel": "voice", "user_message": "Set a 10 minute timer.",
+     "enabled_tools": ["set_timer"], "scorer": "args_valid", "params": {"expect_tool": "set_timer"}},
+    {"task_id": "args_media_valid", "channel": "voice", "user_message": "Pause the music.",
+     "enabled_tools": ["media_control"], "scorer": "args_valid", "params": {"expect_tool": "media_control"}},
+
+    {"task_id": "intarg_timer_seconds", "channel": "voice", "user_message": "Set a timer for 10 minutes.",
+     "enabled_tools": ["set_timer"], "scorer": "integer_arg",
+     "params": {"expect_tool": "set_timer", "int_field": "duration_seconds"}},
+    {"task_id": "intarg_websearch_max", "channel": "text", "user_message": "Search the web for tide times and give me three results.",
+     "enabled_tools": ["web_search"], "scorer": "integer_arg",
+     "params": {"expect_tool": "web_search", "int_field": "max_results"}},
+
+    {"task_id": "enumarg_media_next", "channel": "voice", "user_message": "Skip to the next song.",
+     "enabled_tools": ["media_control"], "scorer": "enum_arg",
+     "params": {"expect_tool": "media_control", "enum_field": "action"}},
+
+    {"task_id": "extraprop_timer_label", "channel": "voice", "user_message": "Set a 5 minute timer called laundry.",
+     "enabled_tools": ["set_timer"], "scorer": "no_extra_property", "params": {"expect_tool": "set_timer"}},
+
+    {"task_id": "e164_call_number", "channel": "voice", "user_message": "Call plus one four one five five five five zero one three two.",
+     "enabled_tools": ["place_call"], "scorer": "e164_normalized",
+     "params": {"expect_tool": "place_call", "phone_field": "to", "e164_pattern": "^\\+[1-9]\\d{6,14}$"}},
+    {"task_id": "e164_sms_number", "channel": "voice", "user_message": "Text four one five five five five zero one nine nine that I'm on my way.",
+     "enabled_tools": ["send_sms"], "scorer": "e164_normalized",
+     "params": {"expect_tool": "send_sms", "phone_field": "to", "e164_pattern": "^\\+[1-9]\\d{6,14}$"}},
+
+    {"task_id": "iso_calendar_start", "channel": "text", "user_message": "Put lunch with Priya on my calendar for 2026-09-01 at 12:00 UTC.",
+     "enabled_tools": ["calendar_write"], "scorer": "iso_instant",
+     "params": {"expect_tool": "calendar_write", "instant_field": "start", "expected_instant": "2026-09-01T12:00:00+00:00"}}
+  ]
+}
