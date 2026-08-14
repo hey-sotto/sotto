@@ -73,6 +73,7 @@ from orchestrator.config import (
 )
 from orchestrator.embedding import OllamaEmbedder
 from orchestrator.errors import APIError, error_body, install_error_handlers
+from orchestrator.eval_rest import router as eval_router
 from orchestrator.memory import MemoryStore, RetentionConfig
 from orchestrator.memory_capture import (
     CaptureConfig,
@@ -433,6 +434,11 @@ app.include_router(voice_router)
 # over the tier routing, list installed/loaded models, and download new ones. It
 # resolves the process model client and prefs lazily, so a test swap is honored.
 app.include_router(models_router)
+
+# The model-fitness evaluation surface (issue #379): POST /v1/eval/run streams the
+# suite's per-cell progress and final scorecard as NDJSON. It is a /v1 route, so
+# the enforce_peer_header backstop above applies to it like the other surfaces.
+app.include_router(eval_router)
 
 # Client-side store encryption (issue #311). Read the on/off switch and, on the
 # local bring-up path, an optional base64 key from the environment before the store
