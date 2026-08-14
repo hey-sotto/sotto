@@ -4,14 +4,15 @@
 
 from __future__ import annotations
 
+from .baseline import SUITE_VERSION
 from .report import render_scorecard
 from .runner import run_suite
 from .taskset import load_taskset
 from .types import EvalReport
 
-# The taskset version this package loads fixtures from and names baselines under.
-# Phase E's baseline.py also defines SUITE_VERSION; the two are reconciled there.
-SUITE_VERSION = "v1"
+# The taskset version this package loads fixtures from and names baselines
+# under. baseline.py is the canonical definition; re-exported here so the
+# rest of the package (and its consumers) has one place to import it from.
 
 __all__ = [
     "SUITE_VERSION",
