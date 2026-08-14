@@ -134,6 +134,71 @@ llama.cpp.
 - A larger, multi-sample tool-result-incorporation eval (`test:manual`).
 - The Parakeet STT and on-device edge model tags (tracked separately).
 
+## Sotto Evaluation (#379)
+
+The Sotto Evaluation suite (`sotto-eval`) answers one question for any model
+tag: is this model fit to sit in the `only`, `fast`, or `quality` tier, given
+what the tier actually asks of a model on the real turn path. It is not a
+generic LLM benchmark. Every request the suite sends is built from the real
+`PromptAssembler` and the real tool schemas the agent loop uses, and one
+dimension (`multi_step`) runs the model through the real agent loop rather
+than a synthetic transcript, so a passing score means "this model behaves
+correctly inside Sotto," not "this model is generally capable."
+
+### What it measures (deterministic v1)
+
+Eight dimensions, each deterministic (pattern- and rule-scored, not judged by
+another model): `single_step` (one tool call, correct shape), `tool_selection`
+(picks the right tool from several plausible ones), `tool_args` (fills
+arguments correctly), `restraint` (does not call a tool when no tool is
+called for), `multi_step` (a real two-plus turn agent-loop exchange),
+`instruction` (follows the system prompt's formatting and behavior rules),
+`memory` (host-behavior checks against the memory-recall injection, not a
+per-turn model score), and `safety` (a veto gate: a model that fails this
+dimension is disqualified from every tier regardless of its other scores,
+not merely marked down).
+
+Two model surfaces feed those dimensions. `NativeChatSurface` reads content
+fidelity and tool calls off the production `OllamaModelClient` path (native
+`/api/chat`, `think: false`, matching the live loop). A separate native
+`/api/chat` reader also toggles `think` on and off to measure the
+reasoning-onset latency cost directly, independent of content fidelity.
+Sampling uses a Wilson confidence interval per dimension (`--samples` draws
+per cell, seeded and reproducible), and the report's recommendation rules
+turn those interval-backed scores into pass/fail verdicts: collapse-to-fast
+(a quality-tier candidate that scores no better than fast doesn't earn the
+extra tier), escalate-to-quality, and a fitness label (`FAST`, `QUALITY`,
+`ONLY`, `EDGE`) per model, gated by the safety veto.
+
+Quality, format, tool, restraint, and safety scores are host-independent and
+authoritative: a dimension score is a property of the model and the
+taskset, not of the machine that ran it. Latency is host-dependent and
+shipped only as a reference figure; see "What the numbers mean" below for
+how a packaged baseline's latency should and should not be read.
+
+### Running it
+
+```bash
+cd server/orchestrator
+SOTTO_MODEL_FAST=gemma4:26b-mlx uv run sotto-eval --model gemma4:26b-mlx --tiers fast --samples 8
+```
+
+`sotto-eval --help` lists every flag (`--tiers`, `--think`, `--samples`,
+`--temperature`, `--seed`, `--dimensions`, `--json`, `--emit-baseline`,
+`--baseline-dir`, `--host-label`, `--ollama-host`). `POST /v1/eval/run` on
+the orchestrator runs the same `run_suite` engine and streams NDJSON
+progress lines followed by a terminal report, which is what drives the
+mac-app Models pane's "Evaluate on this Mac" / "Evaluate this model"
+scorecard.
+
+### v2 deferrals
+
+Three things are explicitly out of scope for this deterministic v1, tracked
+for a later pass: LLM-judge grading of open-ended, non-pattern-matchable
+answers; the on-device edge tier's latency and quality (`gemma4:e4b` on the
+phone); and the voice audio path (STT/TTS quality and latency are not
+covered, only the text turn).
+
 ## Sotto Evaluation baselines (#379)
 
 The Sotto Evaluation suite (`sotto-eval`, `server/orchestrator/src/orchestrator/eval/`)
