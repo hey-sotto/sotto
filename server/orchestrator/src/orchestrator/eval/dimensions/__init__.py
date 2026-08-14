@@ -7,7 +7,16 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from ..types import Draw
-from . import instruction, multi_step, restraint, single_step, tool_args, tool_selection
+from . import (
+    instruction,
+    memory,
+    multi_step,
+    restraint,
+    single_step,
+    tool_args,
+    tool_selection,
+)
+from .memory import HostCheck
 
 # dimension id -> its dispatcher, which is a valid scorer over (*, content, tool_calls, task).
 DIMENSIONS: dict[str, Callable[..., Draw]] = {
@@ -17,4 +26,11 @@ DIMENSIONS: dict[str, Callable[..., Draw]] = {
     restraint.DIMENSION: restraint.dispatch,
     multi_step.DIMENSION: multi_step.dispatch,
     instruction.DIMENSION: instruction.dispatch,
+}
+
+# Host-behavior dimensions have no per-turn scorer to dispatch: they assert on host code
+# and run once. The memory dimension (4.5) is exposed here as its ordered check tuple so
+# the suite can discover and run it in parallel with the scored dimensions above.
+HOST_CHECKS: dict[str, tuple[HostCheck, ...]] = {
+    memory.DIMENSION: memory.MEMORY_CHECKS,
 }
