@@ -49,11 +49,11 @@ def test_eval_run_streams_progress_then_report(monkeypatch):
 
 
 def test_eval_run_releases_guard_after_completion(monkeypatch):
-    """A completed run must reset _eval_in_progress so the next request is served.
+    """A completed run must free the guard so the next request is served.
 
     Runs one real streamed request to completion (against the scripted surface, no
     live model), then makes a second request and asserts it succeeds rather than
-    409ing, which would mean the guard from the first run was never released.
+    409ing, which would mean the guard task from the first run was never seen done.
     """
     import orchestrator.eval_rest as er
 
@@ -76,11 +76,21 @@ def test_eval_run_releases_guard_after_completion(monkeypatch):
     assert r2.status_code == 200
 
 
+class _FakeTask:
+    """A stand-in for the running worker task, controlling only its done() state."""
+
+    def __init__(self, *, done: bool):
+        self._done = done
+
+    def done(self) -> bool:
+        return self._done
+
+
 def test_eval_run_rejects_concurrent_run(monkeypatch):
     import orchestrator.eval_rest as er
 
-    # Simulate a run already in progress by holding the guard.
-    monkeypatch.setattr(er, "_eval_in_progress", True)
+    # Simulate a run already in progress by holding the guard task, not yet done.
+    monkeypatch.setattr(er, "_eval_task", _FakeTask(done=False))
     client = TestClient(app)
     r = client.post(
         "/v1/eval/run",
@@ -89,3 +99,26 @@ def test_eval_run_rejects_concurrent_run(monkeypatch):
     )
     assert r.status_code == 409
     assert r.json()["error"]["code"] == "eval_in_progress"
+
+
+def test_eval_run_not_wedged_by_a_finished_guard_task(monkeypatch):
+    """A stale-but-done guard task must never block a new run (the self-healing guard).
+
+    If a prior run's stream was dropped before its cleanup ran, the guard could only
+    ever hold a task that is already done(); a done task must be treated as no run in
+    progress, so the endpoint keeps serving rather than 409ing forever.
+    """
+    import orchestrator.eval_rest as er
+
+    monkeypatch.setattr(er, "surface_for_request", lambda body, tier, think: _ScriptedSurface())
+    monkeypatch.setattr(er, "_eval_task", _FakeTask(done=True))
+    client = TestClient(app)
+    with client.stream(
+        "POST",
+        "/v1/eval/run",
+        json={"model": "m", "dimensions": ["single_step"], "samples": 1, "tiers": ["fast"]},
+        headers={"X-Sotto-Peer": "test"},
+    ) as r:
+        assert r.status_code == 200
+        lines = [json.loads(line) for line in r.iter_lines() if line.strip()]
+    assert lines[-1]["type"] == "report"

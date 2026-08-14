@@ -91,7 +91,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--samples", type=_positive_int, default=8, help="Draws per cell (default: 8)."
     )
     parser.add_argument(
-        "--temperature", type=float, default=0.0, help="Sampling temperature (default: 0.0)."
+        "--temperature",
+        type=float,
+        default=0.7,
+        help=(
+            "Sampling temperature (default: 0.7, matching production). The N draws per "
+            "cell are meaningful only at a nonzero temperature; at 0 the backend is greedy "
+            "and every draw is identical, so pair --temperature 0 with --samples 1 for a "
+            "deterministic single-draw run."
+        ),
     )
     parser.add_argument("--seed", type=int, default=7, help="Base sampling seed (default: 7).")
     parser.add_argument(

@@ -20,7 +20,7 @@ def test_parser_defaults():
     assert args.model == "m"
     assert args.samples == 8
     assert args.tiers == ["fast", "quality"]
-    assert args.temperature == 0.0
+    assert args.temperature == 0.7  # nonzero so the N draws per cell are meaningful
     assert args.seed == 7
 
 

@@ -49,8 +49,17 @@ router = APIRouter()
 # is excluded (it has no per-turn model scorer).
 DEFAULT_DIMENSIONS = tuple(sorted(DIMENSIONS))
 
-# Guards against a second concurrent run thrashing the model engine (#379).
-_eval_in_progress = False
+# Guards against a second concurrent run thrashing the model engine (#379). The guard is
+# the running worker task itself, not a bool: a request is rejected only while a task is
+# in flight (`not done()`). Tracking the task rather than a flag makes the guard
+# self-healing. A bool set in the handler and cleared in the stream generator's `finally`
+# leaks permanently if the response is dropped before the generator's first iteration
+# (that `finally` never runs), whereas a finished-or-cancelled task always reports
+# `done()`, so a stale reference can never wedge the endpoint.
+_eval_task: asyncio.Task[None] | None = None
+
+# Sentinel the worker enqueues to signal end-of-stream to the draining generator.
+_DONE = object()
 
 
 class EvalRunRequest(BaseModel):
@@ -61,7 +70,9 @@ class EvalRunRequest(BaseModel):
         tiers: Tier labels to run.
         think: Think postures to run.
         samples: Draws per cell.
-        temperature: Sampling temperature.
+        temperature: Sampling temperature. Defaults to 0.7, matching production; the
+            N draws per cell are meaningful only at a nonzero temperature (at 0 the
+            backend is greedy and every draw is identical).
         seed: Base sampling seed.
         dimensions: Dimension ids to evaluate; defaults to the full matrix.
         host_label: Host label recorded on the report.
@@ -71,7 +82,7 @@ class EvalRunRequest(BaseModel):
     tiers: list[str] = Field(default_factory=lambda: ["fast", "quality"])
     think: list[str] = Field(default_factory=lambda: ["off"])
     samples: int = Field(default=8, gt=0)
-    temperature: float = 0.0
+    temperature: float = 0.7
     seed: int = 7
     dimensions: list[str] = Field(default_factory=lambda: list(DEFAULT_DIMENSIONS))
     host_label: str = "local"
@@ -128,30 +139,18 @@ def _report_line(report: EvalReport) -> str:
     return json.dumps({"type": "report", "report": dataclasses.asdict(report)}) + "\n"
 
 
-async def _run_and_stream(body: EvalRunRequest) -> AsyncIterator[str]:
-    """Run the suite and yield its NDJSON progress and report lines.
+async def _run_suite_worker(body: EvalRunRequest, queue: asyncio.Queue) -> None:
+    """Run the suite to completion, feeding results onto ``queue`` for the streamer.
 
-    The suite reports progress through a synchronous callback, so cells are
-    bridged onto an asyncio queue that this generator drains as they complete,
-    keeping the stream live rather than buffering the whole run. The report is
-    stamped with the wall clock here at the boundary (run_suite leaves it empty).
-
-    If the client disconnects mid-stream, the generator is torn down and this
-    function's ``finally`` runs with the worker still in flight. The worker is
-    cancelled there rather than awaited to completion: the suite saturates the
-    model engine, so letting an orphaned run finish for a reader who is gone would
-    hold the concurrency guard and thrash the engine for output nobody reads.
+    Owns the whole run so the concurrency guard can track it as a task: it builds
+    and closes the loop-dimension model client, runs the suite, stamps the report,
+    and always enqueues the ``_DONE`` sentinel last. A finished, failed, or
+    cancelled worker reports ``done()``, which is what makes the guard self-healing.
 
     Arguments:
         body: The parsed request body.
-
-    Yields:
-        NDJSON lines: one progress line per cell, then one terminal report line.
+        queue: The bridge the draining generator reads results from.
     """
-    global _eval_in_progress
-    queue: asyncio.Queue = asyncio.Queue()
-    _DONE = object()
-
     # A loop dimension (multi_step) runs through the real agent loop, so it needs a
     # model client and a model-pinned router. Build one shared client per run only when
     # such a dimension is requested, and close it when the run ends. Single-turn-only
@@ -163,34 +162,48 @@ async def _run_and_stream(body: EvalRunRequest) -> AsyncIterator[str]:
         loop_router = ModelRouter({"fast": body.model, "quality": body.model})
         loop_router.set_active(body.model)
 
-    async def _worker() -> None:
-        try:
-            report = await run_suite(
-                model=body.model,
-                tiers=body.tiers,
-                think_modes=body.think,
-                samples=body.samples,
-                dimensions=body.dimensions,
-                suite_version=SUITE_VERSION,
-                surface_for=lambda tier, think: surface_for_request(body, tier, think),
-                client_for=(None if owned_client is None else (lambda _t, _k, _task: owned_client)),
-                router=loop_router,
-                on_progress=queue.put_nowait,
-                host_label=body.host_label,
-                temperature=body.temperature,
-                seed=body.seed,
-            )
-            report.generated_at = datetime.now(UTC).isoformat()
-            await queue.put(("report", report))
-        except Exception as exc:  # surface a failed run as a terminal error line
-            logger.exception("eval run failed")
-            await queue.put(("error", exc))
-        finally:
-            if owned_client is not None:
-                await owned_client.aclose()
-            await queue.put(_DONE)
+    try:
+        report = await run_suite(
+            model=body.model,
+            tiers=body.tiers,
+            think_modes=body.think,
+            samples=body.samples,
+            dimensions=body.dimensions,
+            suite_version=SUITE_VERSION,
+            surface_for=lambda tier, think: surface_for_request(body, tier, think),
+            client_for=(None if owned_client is None else (lambda _t, _k, _task: owned_client)),
+            router=loop_router,
+            on_progress=queue.put_nowait,
+            host_label=body.host_label,
+            temperature=body.temperature,
+            seed=body.seed,
+        )
+        report.generated_at = datetime.now(UTC).isoformat()
+        await queue.put(("report", report))
+    except Exception as exc:  # surface a failed run as a terminal error line
+        logger.exception("eval run failed")
+        await queue.put(("error", exc))
+    finally:
+        if owned_client is not None:
+            await owned_client.aclose()
+        await queue.put(_DONE)
 
-    task = asyncio.create_task(_worker())
+
+async def _drain(queue: asyncio.Queue, task: asyncio.Task[None]) -> AsyncIterator[str]:
+    """Drain the worker's queue into NDJSON lines, cancelling the worker on teardown.
+
+    The suite reports progress through a synchronous callback bridged onto the queue,
+    so lines stream live rather than buffering the whole run. If the client
+    disconnects mid-stream, this generator's ``finally`` cancels the worker rather
+    than letting an orphaned run thrash the model engine for a reader who is gone.
+
+    Arguments:
+        queue: The queue the worker feeds.
+        task: The worker task, so it can be cancelled when the stream is torn down.
+
+    Yields:
+        NDJSON lines: one progress line per cell, then one terminal report line.
+    """
     try:
         while True:
             item = await queue.get()
@@ -203,18 +216,23 @@ async def _run_and_stream(body: EvalRunRequest) -> AsyncIterator[str]:
             else:
                 yield _progress_line(item)
     finally:
-        # A finished task is a no-op to cancel; an abandoned one (the client went
-        # away before the loop above drained _DONE) stops promptly instead of
-        # running the suite to completion for no reader.
+        # A finished task is a no-op to cancel; an abandoned one (the client went away
+        # before the loop above drained _DONE) stops promptly instead of running the
+        # suite to completion for no reader.
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
-        _eval_in_progress = False
 
 
 @router.post("/v1/eval/run")
 async def run_eval(body: EvalRunRequest) -> StreamingResponse:
     """Run the model-fitness suite and stream the result as NDJSON (#379).
+
+    The worker task is created here and tracked as the concurrency guard. Because
+    the check ("is a task still running?") and the assignment happen with no await
+    between them, two requests cannot both pass; and because the guard is the task's
+    own ``done()`` state, it can never wedge: a worker that finished, failed, or was
+    cancelled clears the way for the next run even if the stream was never drained.
 
     Arguments:
         body: The evaluation run request.
@@ -225,8 +243,8 @@ async def run_eval(body: EvalRunRequest) -> StreamingResponse:
     Raises:
         APIError: 409 ``eval_in_progress`` when a run is already underway.
     """
-    global _eval_in_progress
-    if _eval_in_progress:
+    global _eval_task
+    if _eval_task is not None and not _eval_task.done():
         raise APIError(
             status_code=409,
             message="an evaluation run is already in progress; retry when it finishes",
@@ -234,5 +252,8 @@ async def run_eval(body: EvalRunRequest) -> StreamingResponse:
             param=None,
             code="eval_in_progress",
         )
-    _eval_in_progress = True
-    return StreamingResponse(_run_and_stream(body), media_type="application/x-ndjson")
+    queue: asyncio.Queue = asyncio.Queue()
+    # create_task schedules but does not await, so the check above and this assignment
+    # are atomic in the event loop: no second request can slip in between them.
+    _eval_task = asyncio.create_task(_run_suite_worker(body, queue))
+    return StreamingResponse(_drain(queue, _eval_task), media_type="application/x-ndjson")
