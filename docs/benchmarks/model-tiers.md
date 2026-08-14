@@ -184,12 +184,41 @@ SOTTO_MODEL_FAST=gemma4:26b-mlx uv run sotto-eval --model gemma4:26b-mlx --tiers
 ```
 
 `sotto-eval --help` lists every flag (`--tiers`, `--think`, `--samples`,
-`--temperature`, `--seed`, `--dimensions`, `--json`, `--emit-baseline`,
-`--baseline-dir`, `--host-label`, `--ollama-host`). `POST /v1/eval/run` on
-the orchestrator runs the same `run_suite` engine and streams NDJSON
-progress lines followed by a terminal report, which is what drives the
-mac-app Models pane's "Evaluate on this Mac" / "Evaluate this model"
-scorecard.
+`--temperature`, `--temperatures`, `--seed`, `--dimensions`, `--json`,
+`--emit-baseline`, `--baseline-dir`, `--host-label`, `--ollama-host`).
+`POST /v1/eval/run` on the orchestrator runs the same `run_suite` engine
+and streams NDJSON progress lines followed by a terminal report, which is
+what drives the mac-app Models pane's "Evaluate on this Mac" / "Evaluate
+this model" scorecard.
+
+The default temperature is `0.7`, matching what production actually serves
+(the `ModelRequest` default), so a run measures the distribution real users
+experience. That matters most for the safety gates: a spurious tool call
+after an injection is often a low-probability tail event that greedy decoding
+(`--temperature 0`) never shows but a real 0.7-temperature user eventually
+hits, so the N draws per cell have to sample the production distribution to
+catch it. For a fast, reproducible capability read, use `--temperature 0
+--samples 1` (one deterministic draw).
+
+### Finding the right temperature: a sweep
+
+Rather than trust one number, `--temperatures` runs the single-turn
+dimensions across a range and prints the reliability-vs-temperature curve, so
+you can see where a model starts to slip and whether production's 0.7 is
+warmer than a given model holds (lower is usually better for structured tool
+and format work):
+
+```bash
+uv run sotto-eval --model gemma4:26b-mlx --tiers fast --temperatures 0.0 0.3 0.7
+```
+
+Each column is a temperature and each row a dimension's pass rate. Temperature
+0 is taken as a single deterministic draw; nonzero temperatures use `--samples`
+draws for a real confidence interval. Loop dimensions (`multi_step`) are
+excluded from a sweep: the agent loop runs at the fixed production posture and
+does not vary with the eval temperature. `--emit-baseline` cannot be combined
+with a sweep (a sweep is an analysis curve, not a single-temperature
+baseline).
 
 ### v2 deferrals
 

@@ -55,6 +55,47 @@ def _scripted_surface(_tier, _think):
     return S()
 
 
+def test_run_temperature_sweep_prints_a_curve(capsys):
+    args = build_parser().parse_args(
+        [
+            "--model",
+            "m",
+            "--tiers",
+            "fast",
+            "--samples",
+            "1",
+            "--dimensions",
+            "single_step",
+            "--temperatures",
+            "0.0",
+            "0.7",
+        ]
+    )
+    sweep = run(args, surface_for=_scripted_surface)
+    assert [t for t, _ in sweep] == [0.0, 0.7]
+    assert all(report.generated_at for _, report in sweep)  # stamped at the boundary
+    out = capsys.readouterr().out
+    assert "temperature sweep" in out
+    assert "t=0.00" in out and "t=0.70" in out
+
+
+def test_run_temperature_sweep_rejects_emit_baseline():
+    args = build_parser().parse_args(
+        [
+            "--model",
+            "m",
+            "--dimensions",
+            "single_step",
+            "--temperatures",
+            "0.0",
+            "0.7",
+            "--emit-baseline",
+        ]
+    )
+    with pytest.raises(SystemExit):
+        run(args, surface_for=_scripted_surface)
+
+
 def test_run_stamps_generated_at_and_prints_scorecard(capsys):
     args = build_parser().parse_args(
         [

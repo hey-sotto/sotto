@@ -92,3 +92,51 @@ def render_scorecard(report: EvalReport) -> str:
         for note in report.notes:
             lines.append(f"  - {note}")
     return "\n".join(lines)
+
+
+def render_sweep(reports: list[tuple[float, EvalReport]]) -> str:
+    """Render a temperature-sweep as a reliability-vs-temperature table.
+
+    Each column is one temperature and each row is a dimension's pass rate at that
+    temperature, so a model's reliability curve reads left to right: where the pass
+    rate starts to fall is where sampling gets too warm for that behavior.
+
+    Arguments:
+        reports: The ordered ``(temperature, EvalReport)`` pairs from run_sweep.
+
+    Returns:
+        A plain-text table with a temperature column per sweep point, one row per
+        dimension, plus any notes carried on the reports.
+    """
+    if not reports:
+        return "No temperature sweep results."
+
+    first = reports[0][1]
+    temperatures = [t for t, _ in reports]
+
+    lines: list[str] = []
+    lines.append(f"Sotto eval temperature sweep - suite {first.suite_version}")
+    lines.append(f"Model: {first.model_tag}  Host: {first.host_label}")
+    lines.append("Higher pass rate is better; watch for where a row falls as temperature rises.")
+    lines.append("")
+
+    header = "".join(f"{'t=' + format(t, '.2f'):>10}" for t in temperatures)
+    lines.append(f"  {'dimension':20s}{header}")
+
+    # Dimensions are the same set across the sweep; take the order from the first run.
+    for name in [d.dimension for d in first.dimensions]:
+        cells = ""
+        for _, report in reports:
+            dim = next((d for d in report.dimensions if d.dimension == name), None)
+            label = f"{dimension_rate(dim) * 100:.1f}%" if dim is not None else "-"
+            cells += f"{label:>10}"
+        lines.append(f"  {name:20s}{cells}")
+
+    # Notes are identical per temperature (the excluded-loop-dimensions note, and the
+    # temp-0 single-draw behavior is implicit); surface them once from the first report.
+    if first.notes:
+        lines.append("")
+        lines.append("Notes:")
+        for note in first.notes:
+            lines.append(f"  - {note}")
+    return "\n".join(lines)

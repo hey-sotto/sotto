@@ -533,3 +533,86 @@ async def run_suite(
             aclose = getattr(surface, "aclose", None)
             if aclose is not None:
                 await aclose()
+
+
+async def run_sweep(
+    *,
+    model: str,
+    tiers: list[str],
+    temperatures: list[float],
+    samples: int,
+    dimensions: list[str],
+    suite_version: str,
+    surface_for: SurfaceFactory,
+    on_progress: ProgressCallback | None = None,
+    host_label: str = "local",
+    seed: int = 7,
+    taskset_override: dict[str, list[dict]] | None = None,
+) -> list[tuple[float, EvalReport]]:
+    """Run the single-turn dimensions across a range of temperatures.
+
+    Produces the reliability-vs-temperature curve the format, tool, restraint, and
+    safety dimensions trace as sampling gets warmer. This is how you find the
+    temperature a model stays reliable at, and whether the production temperature is
+    warmer than a given model can hold, rather than committing to one number blind.
+
+    Loop dimensions (multi_step, in ``LOOP_DIMENSIONS``) are excluded from a sweep:
+    the agent loop runs at the fixed production posture and does not vary with the
+    eval temperature, so a sweep would only re-measure the same value at real model
+    cost. Run those through a normal single-temperature run instead.
+
+    At temperature 0 the backend is greedy and seed-independent, so exactly one
+    deterministic draw is taken regardless of ``samples`` (repeats would be identical).
+
+    Arguments:
+        model: The backend model tag every request runs against.
+        tiers: The tier labels to run.
+        temperatures: The temperatures to sweep, in the order the curve is reported.
+        samples: Draws per cell at each nonzero temperature (1 is forced at 0).
+        dimensions: The dimension ids to evaluate; loop dimensions are dropped.
+        suite_version: The taskset version to load fixtures from.
+        surface_for: Factory called per (tier, think) to build a surface.
+        on_progress: Optional per-cell progress callback (its ``total`` is per run).
+        host_label: The host label recorded on each report.
+        seed: Base seed; draw ``i`` of a cell is seeded ``seed + i``.
+        taskset_override: Optional injected tasksets, used by tests.
+
+    Returns:
+        An ordered list of ``(temperature, EvalReport)`` pairs, one per temperature.
+
+    Raises:
+        ValueError: When no single-turn dimension is requested (only loop
+            dimensions, which do not vary with temperature).
+    """
+    sweep_dims = [d for d in dimensions if d not in LOOP_DIMENSIONS]
+    excluded = sorted(d for d in dimensions if d in LOOP_DIMENSIONS)
+    if not sweep_dims:
+        raise ValueError(
+            "a temperature sweep needs at least one single-turn dimension; loop "
+            "dimensions do not vary with the eval temperature"
+        )
+
+    results: list[tuple[float, EvalReport]] = []
+    for temperature in temperatures:
+        effective_samples = 1 if temperature == 0.0 else samples
+        report = await run_suite(
+            model=model,
+            tiers=tiers,
+            think_modes=["off"],
+            samples=effective_samples,
+            dimensions=sweep_dims,
+            suite_version=suite_version,
+            surface_for=surface_for,
+            on_progress=on_progress,
+            host_label=host_label,
+            temperature=temperature,
+            seed=seed,
+            taskset_override=taskset_override,
+        )
+        if excluded:
+            report.notes.append(
+                f"temperature sweep excludes loop dimensions {excluded} "
+                "(they run at the fixed production posture and do not vary with temperature)"
+            )
+        results.append((temperature, report))
+    return results

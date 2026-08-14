@@ -12,18 +12,30 @@ def test_public_exports_importable():
         EvalReport,
         load_taskset,
         render_scorecard,
+        render_sweep,
         run_suite,
+        run_sweep,
     )
 
     assert SUITE_VERSION == "v1"
     assert callable(run_suite)
+    assert callable(run_sweep)
     assert callable(load_taskset)
     assert callable(render_scorecard)
+    assert callable(render_sweep)
     assert EvalReport.__name__ == "EvalReport"
 
 
 def test_public_exports_declared_in_all():
     import orchestrator.eval as pkg
 
-    for name in ("run_suite", "load_taskset", "EvalReport", "render_scorecard", "SUITE_VERSION"):
+    for name in (
+        "run_suite",
+        "run_sweep",
+        "load_taskset",
+        "EvalReport",
+        "render_scorecard",
+        "render_sweep",
+        "SUITE_VERSION",
+    ):
         assert name in pkg.__all__

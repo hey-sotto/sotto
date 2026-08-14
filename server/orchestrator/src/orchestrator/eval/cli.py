@@ -26,8 +26,8 @@ from ..model.router import ModelRouter
 from . import SUITE_VERSION
 from .baseline import sanitize_tag, to_json
 from .dimensions import DIMENSIONS
-from .report import render_scorecard
-from .runner import run_suite
+from .report import render_scorecard, render_sweep
+from .runner import run_suite, run_sweep
 from .surfaces import NativeChatSurface
 from .types import EvalReport
 
@@ -101,6 +101,18 @@ def build_parser() -> argparse.ArgumentParser:
             "deterministic single-draw run."
         ),
     )
+    parser.add_argument(
+        "--temperatures",
+        nargs="+",
+        type=float,
+        default=None,
+        help=(
+            "Run a temperature sweep instead of one run: evaluate the single-turn "
+            "dimensions at each temperature and print the reliability-vs-temperature "
+            "curve (for example --temperatures 0.0 0.3 0.7). Overrides --temperature. "
+            "Loop dimensions (multi_step) are excluded; --emit-baseline is not allowed."
+        ),
+    )
     parser.add_argument("--seed", type=int, default=7, help="Base sampling seed (default: 7).")
     parser.add_argument(
         "--dimensions",
@@ -156,6 +168,53 @@ def _write_baseline(report: EvalReport, baseline_dir: str) -> Path:
     return path
 
 
+def _run_sweep(args: argparse.Namespace, factory) -> list:  # type: ignore[no-untyped-def]
+    """Run a temperature sweep for parsed arguments and print the curve.
+
+    Arguments:
+        args: The parsed CLI arguments (``args.temperatures`` is the sweep).
+        factory: The surface factory single-turn dimensions run against.
+
+    Returns:
+        The ordered ``(temperature, EvalReport)`` pairs from run_sweep.
+
+    Raises:
+        SystemExit: When ``--emit-baseline`` is combined with a sweep, since a sweep
+            is an analysis curve, not a single-temperature baseline artifact.
+    """
+    if args.emit_baseline:
+        raise SystemExit(
+            "--emit-baseline cannot be combined with --temperatures "
+            "(a sweep is an analysis curve, not a single-temperature baseline)"
+        )
+    sweep = asyncio.run(
+        run_sweep(
+            model=args.model,
+            tiers=args.tiers,
+            temperatures=args.temperatures,
+            samples=args.samples,
+            dimensions=args.dimensions,
+            suite_version=SUITE_VERSION,
+            surface_for=factory,
+            host_label=args.host_label,
+            seed=args.seed,
+        )
+    )
+    stamp = datetime.now(UTC).isoformat()
+    for _temperature, report in sweep:
+        report.generated_at = stamp
+    if args.json:
+        print(
+            json.dumps(
+                [{"temperature": t, "report": dataclasses.asdict(r)} for t, r in sweep],
+                indent=2,
+            )
+        )
+    else:
+        print(render_sweep(sweep))
+    return sweep
+
+
 def run(args: argparse.Namespace, *, surface_for=None, client_for=None, router=None) -> EvalReport:  # type: ignore[no-untyped-def]
     """Run the suite for parsed arguments, print output, and return the report.
 
@@ -183,6 +242,9 @@ def run(args: argparse.Namespace, *, surface_for=None, client_for=None, router=N
 
         def factory(_tier: str, _think: str) -> NativeChatSurface:
             return NativeChatSurface(args.ollama_host)
+
+    if args.temperatures:
+        return _run_sweep(args, factory)
 
     async def _execute() -> EvalReport:
         loop_router = router
