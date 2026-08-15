@@ -24,7 +24,8 @@ from ..config import DEFAULT_OLLAMA_HOST
 from ..model.backends.ollama import OllamaModelClient
 from ..model.router import ModelRouter
 from . import SUITE_VERSION
-from .baseline import sanitize_tag, to_json
+from .baseline import from_json, sanitize_tag, to_json
+from .compare import ModelMeta, compare_models, render_comparison
 from .dimensions import DIMENSIONS
 from .judge import ModelJudge, assert_judge_distinct
 from .report import render_scorecard, render_sweep, render_think_sweep
@@ -73,7 +74,34 @@ def build_parser() -> argparse.ArgumentParser:
         prog="sotto-eval",
         description="Run the Sotto model-fitness evaluation suite (#379).",
     )
-    parser.add_argument("--model", required=True, help="Backend model tag to evaluate.")
+    parser.add_argument(
+        "--model",
+        default=None,
+        help="Backend model tag to evaluate (required unless --compare is used).",
+    )
+    parser.add_argument(
+        "--compare",
+        nargs="+",
+        default=None,
+        help=(
+            "Compare mode: rank several saved report/baseline JSON files and recommend "
+            "one model to run under the reasoning-dial policy (a single model serving the "
+            "voice path at thinking off and the deep asks at thinking on). No --model needed."
+        ),
+    )
+    parser.add_argument(
+        "--meta",
+        default=None,
+        help=(
+            "Optional JSON file for --compare mapping model tag to card/hardware facts "
+            '{"multimodal": bool, "cold_load_ms": number, "energy_per_turn_j": number}.'
+        ),
+    )
+    parser.add_argument(
+        "--require-multimodal",
+        action="store_true",
+        help="In --compare mode, only consider models that accept image input.",
+    )
     parser.add_argument(
         "--tiers",
         nargs="+",
@@ -236,6 +264,29 @@ def _run_sweep(args: argparse.Namespace, factory) -> list:  # type: ignore[no-un
     return sweep
 
 
+def _run_compare(args: argparse.Namespace) -> None:
+    """Load saved reports/baselines, rank them, and print the recommendation.
+
+    Arguments:
+        args: The parsed CLI arguments (``args.compare`` lists the JSON files).
+    """
+    reports = [from_json(Path(p).read_text()) for p in args.compare]
+    meta: dict[str, ModelMeta] = {}
+    if args.meta:
+        raw = json.loads(Path(args.meta).read_text())
+        for tag, facts in raw.items():
+            meta[tag] = ModelMeta(
+                multimodal=bool(facts.get("multimodal", False)),
+                cold_load_ms=facts.get("cold_load_ms"),
+                energy_per_turn_j=facts.get("energy_per_turn_j"),
+            )
+    comparison = compare_models(reports, meta=meta, require_multimodal=args.require_multimodal)
+    if args.json:
+        print(json.dumps(dataclasses.asdict(comparison), indent=2))
+    else:
+        print(render_comparison(comparison))
+
+
 def _run_think_sweep(args: argparse.Namespace, factory) -> list:  # type: ignore[no-untyped-def]
     """Run a thinking-effort sweep for parsed arguments and print the curve.
 
@@ -317,6 +368,14 @@ def run(  # type: ignore[no-untyped-def]
     # whether or not a judge is injected for a test.
     if args.judge_model:
         assert_judge_distinct(judge_model=args.judge_model, model_under_test=args.model)
+
+    if args.compare:
+        # Compare mode reads saved reports and needs no live model.
+        _run_compare(args)
+        return None  # type: ignore[return-value]
+
+    if args.model is None:
+        raise SystemExit("one of --model or --compare is required")
 
     factory = surface_for
     if factory is None:

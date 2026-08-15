@@ -104,6 +104,30 @@ def test_run_thinking_sweep_prints_quality_and_latency_by_request_type(capsys):
     assert "By request type:" in out
 
 
+def test_run_compare_mode_reads_reports_and_recommends(tmp_path, capsys):
+    from orchestrator.eval.baseline import to_json
+
+    from .test_compare import _report
+
+    a = tmp_path / "a.json"
+    b = tmp_path / "b.json"
+    a.write_text(to_json(_report("all-rounder", safety=1.0, ttft=200.0, reflexive=0.97, deep=0.90)))
+    b.write_text(to_json(_report("slow-smart", safety=1.0, ttft=900.0, reflexive=0.95, deep=0.95)))
+    # compare mode needs no --model
+    run(build_parser().parse_args(["--compare", str(a), str(b)]))
+    out = capsys.readouterr().out
+    assert "model comparison" in out
+    assert "Run one model: all-rounder" in out  # clears voice + deep; slow-smart fails voice
+
+
+def test_run_without_model_or_compare_errors():
+    with pytest.raises(SystemExit):
+        run(
+            build_parser().parse_args(["--dimensions", "single_step"]),
+            surface_for=_scripted_surface,
+        )
+
+
 def test_run_temperature_sweep_rejects_emit_baseline():
     args = build_parser().parse_args(
         [

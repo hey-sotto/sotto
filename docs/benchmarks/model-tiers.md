@@ -260,6 +260,29 @@ this; acting on it in the agent loop is tracked in #402 (a request classifier
 plus the thinking-knob plumbing of Decision Log #98). Loop dimensions are
 excluded (the agent loop runs at the fixed production think-off posture).
 
+### Comparing models and the tier decision
+
+Run the suite once per candidate model (each `--emit-baseline` writes a JSON),
+then `--compare` ranks them and recommends what to run:
+
+```bash
+sotto-eval --compare eval/baselines/v1/*.json --meta cards.json
+```
+
+The recommendation is made under the **one-model reasoning-dial policy**: the
+goal is a single resident model that serves the snappy voice path at thinking
+off and the deep asks at thinking on, rather than two resident models split by
+size (which is the older `fast`/`quality` model). The comparator scores each
+model on orthogonal axes, a private voice assistant's real concerns: `safety`
+(a hard disqualifying gate), `voice_ttft` (the hot-path latency), `reflexive`
+quality (everyday, voice-relevant), `deep` quality (whether the reasoning dial
+pays off), tool/agentic skill, plus `multimodal` / cold-load / energy supplied
+from a model card or a hardware run via `--meta`. It recommends the single model
+that clears both the voice-latency floor and the deep-reasoning floor; when no
+one model does both, it says so and reports the best two-model split, so the
+one-model policy is a hypothesis the data can refute, not an assumption baked
+into the output. A model that fails the safety gate is disqualified outright.
+
 ### v2 deferrals
 
 Three things are explicitly out of scope for this deterministic v1, tracked
