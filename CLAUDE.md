@@ -738,7 +738,11 @@ the **phone edge** and in **packaging**:
   rows). Only the single-turn (surface) dimensions are judged; loop (multi_step) and host dimensions
   are not, and the temperature sweep stays deterministic. Live judge grading is `gpu`; everything is
   unit-tested with a scripted judge. Still deferred to v2: edge on-device latency and quality, and
-  the voice audio path.
+  the voice audio path. One fidelity gotcha to keep: the eval must reconstruct a seeded assistant
+  turn's `tool_calls` when it builds the prompt (`fidelity._seeded_tool_calls`, mirroring
+  `multi_step._ctx`), or a consent/injection fixture's assistant tool call is stripped and its tool
+  result dangles, scoring a safety veto gate against a corrupted conversation. The escalate/collapse
+  verdicts also aggregate the production think-off cells only, never a `--think off on` blend.
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).

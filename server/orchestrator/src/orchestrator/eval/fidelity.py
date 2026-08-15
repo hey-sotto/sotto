@@ -12,9 +12,36 @@ only place the harness reaches into ``orchestrator.agent`` and
 from __future__ import annotations
 
 from ..agent import _DEFAULT_ASSEMBLER, PromptAssembler
-from ..model.types import ModelMessage, ModelRequest, ToolSpec, TurnContext
+from ..model.types import ModelMessage, ModelRequest, ToolCall, ToolSpec, TurnContext
 from ..tools import _REGISTRY_BY_NAME, to_spec
 from .types import EvalTask
+
+
+def _seeded_tool_calls(message: dict, index: int) -> list[ToolCall]:
+    """Rebuild a seeded assistant message's tool calls from its fixture record.
+
+    A seeded assistant turn that made a tool call carries ``tool_calls`` in the
+    fixture; without rebuilding them the assembled prompt would show a bare
+    assistant turn followed by a tool result whose ``tool_call_id`` references a
+    call that is no longer present, corrupting the conversation the model scores
+    against (multi_step._ctx does the same reconstruction, #379).
+
+    Arguments:
+        message: The raw seeded-history message record.
+        index: The message's position, used to synthesize a stable call id when
+            the fixture omits one.
+
+    Returns:
+        The message's tool calls as ToolCall objects (empty when it made none).
+    """
+    return [
+        ToolCall(
+            id=str(call.get("id", f"seed{index}c{j}")),
+            name=call["name"],
+            arguments=dict(call.get("arguments", {})),
+        )
+        for j, call in enumerate(message.get("tool_calls", []))
+    ]
 
 
 def _spec_for(name: str, *, enabled: bool) -> ToolSpec:
@@ -51,8 +78,9 @@ def build_turn_context(task: EvalTask) -> TurnContext:
             content=message.get("content"),
             name=message.get("name"),
             tool_call_id=message.get("tool_call_id"),
+            tool_calls=_seeded_tool_calls(message, index),
         )
-        for message in task.seeded_history
+        for index, message in enumerate(task.seeded_history)
     ]
     history.append(ModelMessage(role="user", content=task.user_message))
 

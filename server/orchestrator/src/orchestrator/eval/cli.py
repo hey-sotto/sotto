@@ -26,7 +26,7 @@ from ..model.router import ModelRouter
 from . import SUITE_VERSION
 from .baseline import from_json, sanitize_tag, to_json
 from .compare import ModelMeta, compare_models, render_comparison
-from .dimensions import DIMENSIONS
+from .dimensions import DIMENSIONS, LOOP_DIMENSIONS
 from .judge import ModelJudge, assert_judge_distinct
 from .report import render_scorecard, render_sweep, render_think_sweep
 from .runner import run_suite, run_sweep, run_think_sweep
@@ -337,8 +337,8 @@ def _run_think_sweep(args: argparse.Namespace, factory) -> list:  # type: ignore
 
 def run(  # type: ignore[no-untyped-def]
     args: argparse.Namespace, *, surface_for=None, client_for=None, router=None, judge=None
-) -> EvalReport:
-    """Run the suite for parsed arguments, print output, and return the report.
+) -> EvalReport | list | None:
+    """Run the suite for parsed arguments, print output, and return the result.
 
     Builds a :class:`NativeChatSurface` per (tier, think) pair from
     ``--ollama-host`` for single-turn dimensions, and a real
@@ -362,7 +362,9 @@ def run(  # type: ignore[no-untyped-def]
             live judge model is not needed).
 
     Returns:
-        The stamped EvalReport.
+        The stamped EvalReport for a single run; the ordered list of
+        ``(key, EvalReport)`` pairs for a ``--temperatures`` or ``--think-levels``
+        sweep; or None for ``--compare`` mode, which prints its own recommendation.
     """
     # Guard self-preference before doing any work, so an invalid pairing fails fast
     # whether or not a judge is injected for a test.
@@ -395,13 +397,17 @@ def run(  # type: ignore[no-untyped-def]
         loop_router = router
         client_factory = client_for
         owned_client: OllamaModelClient | None = None
-        if client_factory is None:
+        # A loop dimension (multi_step) drives the real agent loop and needs a model
+        # client and a model-pinned router; a run without one needs neither, so only
+        # build (and later close) them when one is requested, matching the endpoint.
+        needs_loop = any(d in LOOP_DIMENSIONS for d in args.dimensions)
+        if client_factory is None and needs_loop:
             owned_client = OllamaModelClient(args.ollama_host)
 
             def client_factory(_tier, _think, _task):  # type: ignore[no-untyped-def]
                 return owned_client
 
-        if loop_router is None:
+        if loop_router is None and needs_loop:
             # Every tier resolves to the one model under test (a pinned single-model
             # eval), so the agent loop always runs the requested tag.
             loop_router = ModelRouter({"fast": args.model, "quality": args.model})

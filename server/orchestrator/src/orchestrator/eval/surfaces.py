@@ -229,19 +229,19 @@ class ProductionSurface:
         Arguments:
             request: The assembled model request.
             think: Must be "off". Production always runs with thinking
-                disabled (see the Ollama backend's ``_build_body``), so
-                requesting "on" here is a caller error.
+                disabled (see the Ollama backend's ``_build_body``), so any
+                other posture (``"on"`` or a graded level) is a caller error.
 
         Returns:
             The normalized SurfaceOutput. ``latency.reasoning_onset_ms`` is
             always None, since production emits no reasoning tokens.
 
         Raises:
-            ValueError: If ``think`` is "on".
+            ValueError: If ``think`` is anything other than "off".
         """
-        if think == "on":
+        if think != "off":
             raise ValueError(
-                "ProductionSurface always runs with thinking off; think='on' is not supported"
+                f"ProductionSurface always runs with thinking off; think={think!r} is not supported"
             )
 
         start = time.perf_counter()

@@ -291,9 +291,14 @@ def _tier_dimension_rates(
     Returns:
         The ``(mean_rate, (ci_low, ci_high))`` pair for the tier, where the CI is
         the widest envelope across the tier's tasks (a conservative band for the
-        outside-CI test), or None when the tier ran no task in this dimension.
+        outside-CI test), or None when the tier ran no think-off task in this
+        dimension.
     """
-    tasks = [t for t in dim.tasks if t.tier == tier]
+    # Only the production (think-off) posture: the escalate/collapse rules are the
+    # voice-path comparison, so blending a think-on repeat of the same task into the
+    # tier mean would double-count it and mix postures (a think-on rate belongs to
+    # the thinking sweep, not to the fast-vs-quality verdict).
+    tasks = [t for t in dim.tasks if t.tier == tier and t.think == "off"]
     if not tasks:
         return None
     rate = sum(t.stats.rate for t in tasks) / len(tasks)
@@ -310,14 +315,18 @@ def _tier_content_ttft_ms(dimensions: list[DimensionResult], tier: str) -> float
         tier: The tier to summarize.
 
     Returns:
-        The median of each task's ``latency_p50.first_content_ms`` for the tier,
-        or None when no task under it carries that measurement.
+        The median of each think-off task's ``latency_p50.first_content_ms`` for
+        the tier, or None when no such task carries that measurement.
     """
+    # Think-off only: a think-on TTFT carries the reasoning-onset tax, which would
+    # inflate the tier's latency and skew the collapse latency comparison (the
+    # budget the rules compare against is the production voice posture).
     samples = [
         t.latency_p50.first_content_ms
         for dim in dimensions
         for t in dim.tasks
         if t.tier == tier
+        and t.think == "off"
         and t.latency_p50 is not None
         and t.latency_p50.first_content_ms is not None
     ]
