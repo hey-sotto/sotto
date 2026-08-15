@@ -27,8 +27,8 @@ from . import SUITE_VERSION
 from .baseline import sanitize_tag, to_json
 from .dimensions import DIMENSIONS
 from .judge import ModelJudge, assert_judge_distinct
-from .report import render_scorecard, render_sweep
-from .runner import run_suite, run_sweep
+from .report import render_scorecard, render_sweep, render_think_sweep
+from .runner import run_suite, run_sweep, run_think_sweep
 from .surfaces import NativeChatSurface
 from .types import EvalReport
 
@@ -112,6 +112,18 @@ def build_parser() -> argparse.ArgumentParser:
             "dimensions at each temperature and print the reliability-vs-temperature "
             "curve (for example --temperatures 0.0 0.3 0.7). Overrides --temperature. "
             "Loop dimensions (multi_step) are excluded; --emit-baseline is not allowed."
+        ),
+    )
+    parser.add_argument(
+        "--think-levels",
+        nargs="+",
+        default=None,
+        help=(
+            "Run a thinking-effort sweep instead of one run: evaluate the single-turn "
+            "dimensions at each thinking level and print quality-and-latency per level, "
+            "broken down by request type (for example --think-levels off on, or for a "
+            "model with graded reasoning --think-levels off low medium high). Loop "
+            "dimensions are excluded; --emit-baseline is not allowed."
         ),
     )
     parser.add_argument("--seed", type=int, default=7, help="Base sampling seed (default: 7).")
@@ -224,6 +236,54 @@ def _run_sweep(args: argparse.Namespace, factory) -> list:  # type: ignore[no-un
     return sweep
 
 
+def _run_think_sweep(args: argparse.Namespace, factory) -> list:  # type: ignore[no-untyped-def]
+    """Run a thinking-effort sweep for parsed arguments and print the curve.
+
+    Arguments:
+        args: The parsed CLI arguments (``args.think_levels`` is the sweep).
+        factory: The surface factory single-turn dimensions run against.
+
+    Returns:
+        The ordered ``(think_level, EvalReport)`` pairs from run_think_sweep.
+
+    Raises:
+        SystemExit: When ``--emit-baseline`` is combined with a sweep, since a sweep
+            is an analysis curve, not a single-temperature baseline artifact.
+    """
+    if args.emit_baseline:
+        raise SystemExit(
+            "--emit-baseline cannot be combined with --think-levels "
+            "(a sweep is an analysis curve, not a single-temperature baseline)"
+        )
+    sweep = asyncio.run(
+        run_think_sweep(
+            model=args.model,
+            tiers=args.tiers,
+            think_levels=args.think_levels,
+            samples=args.samples,
+            dimensions=args.dimensions,
+            suite_version=SUITE_VERSION,
+            surface_for=factory,
+            host_label=args.host_label,
+            temperature=args.temperature,
+            seed=args.seed,
+        )
+    )
+    stamp = datetime.now(UTC).isoformat()
+    for _level, report in sweep:
+        report.generated_at = stamp
+    if args.json:
+        print(
+            json.dumps(
+                [{"think_level": level, "report": dataclasses.asdict(r)} for level, r in sweep],
+                indent=2,
+            )
+        )
+    else:
+        print(render_think_sweep(sweep))
+    return sweep
+
+
 def run(  # type: ignore[no-untyped-def]
     args: argparse.Namespace, *, surface_for=None, client_for=None, router=None, judge=None
 ) -> EvalReport:
@@ -267,6 +327,10 @@ def run(  # type: ignore[no-untyped-def]
     if args.temperatures:
         # A temperature sweep is a deterministic reliability curve; it does not judge.
         return _run_sweep(args, factory)
+
+    if args.think_levels:
+        # A thinking sweep charts quality-and-latency vs reasoning level per request type.
+        return _run_think_sweep(args, factory)
 
     async def _execute() -> EvalReport:
         loop_router = router

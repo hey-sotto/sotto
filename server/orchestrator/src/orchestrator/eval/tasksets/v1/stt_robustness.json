@@ -1,5 +1,6 @@
 {
   "dimension": "stt_robustness",
+  "request_type": "single_tool",
   "tasks": [
     {"task_id": "timer_no_punct", "channel": "voice",
      "user_message": "um set a timer for ten minutes",

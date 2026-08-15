@@ -151,5 +151,6 @@ def _task_result_from_dict(t: dict) -> TaskResult:
         stats=stats,
         latency_p50=latency_p50,
         judged=t.get("judged", False),
+        request_type=t.get("request_type", "reflexive"),
         draws=draws,
     )

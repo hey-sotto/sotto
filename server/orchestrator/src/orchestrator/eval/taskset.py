@@ -12,7 +12,9 @@ from ..tools import _REGISTRY_BY_NAME
 from .types import EvalTask
 
 
-def _to_task(dimension: str, raw: dict, *, validate_tools: bool) -> EvalTask:
+def _to_task(
+    dimension: str, raw: dict, *, validate_tools: bool, request_type_default: str = "reflexive"
+) -> EvalTask:
     """Build one EvalTask from its raw fixture record.
 
     Arguments:
@@ -44,6 +46,7 @@ def _to_task(dimension: str, raw: dict, *, validate_tools: bool) -> EvalTask:
         scorer=raw.get("scorer", ""),
         params=raw.get("params", {}),
         seeded_history=tuple(raw.get("seeded_history", ())),
+        request_type=raw.get("request_type", request_type_default),
         think_sensitive=raw.get("think_sensitive", True),
     )
 
@@ -79,6 +82,15 @@ def load_taskset(
         suite_version, f"{dimension}.json"
     )
     data = json.loads(path.read_text())
+    # A file-level request_type tags every task in the dimension (a whole tool
+    # dimension is single_tool, say); an individual task can still override it.
+    default_type = data.get("request_type", "reflexive")
     return [
-        _to_task(data["dimension"], raw, validate_tools=validate_tools) for raw in data["tasks"]
+        _to_task(
+            data["dimension"],
+            raw,
+            validate_tools=validate_tools,
+            request_type_default=default_type,
+        )
+        for raw in data["tasks"]
     ]

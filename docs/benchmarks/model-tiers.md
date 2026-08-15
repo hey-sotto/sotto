@@ -236,6 +236,30 @@ does not vary with the eval temperature. `--emit-baseline` cannot be combined
 with a sweep (a sweep is an analysis curve, not a single-temperature
 baseline).
 
+### Should this kind of ask use thinking? A thinking sweep
+
+`--think-levels` is the reasoning analog of the temperature sweep: it holds
+temperature fixed and varies the thinking posture, then prints
+quality-and-latency per level, broken down by **request type** (`reflexive` /
+`single_tool` / `agentic` / `deep_reasoning`). Thinking trades latency for
+quality, so each cell is `pass-rate / content-TTFT`, read together:
+
+```bash
+uv run sotto-eval --model gemma4:26b-mlx --tiers fast --think-levels off on
+# a model with graded reasoning (for example Muse Glimmer):
+uv run sotto-eval --model muse-glimmer:30b-mlx --tiers fast --think-levels off low medium high
+```
+
+This is what tells you whether a given request shape is worth reasoning over:
+a `deep_reasoning` row that climbs with the level while `reflexive` stays flat
+(and costs seconds of TTFT) says route thinking high only for the deep asks and
+off for the simple ones. A flat row across levels means the model does not
+expose graded reasoning (Ollama's `think` is boolean for most models; graded
+levels are model-specific), which is itself a finding. The eval only measures
+this; acting on it in the agent loop is tracked in #402 (a request classifier
+plus the thinking-knob plumbing of Decision Log #98). Loop dimensions are
+excluded (the agent loop runs at the fixed production think-off posture).
+
 ### v2 deferrals
 
 Three things are explicitly out of scope for this deterministic v1, tracked

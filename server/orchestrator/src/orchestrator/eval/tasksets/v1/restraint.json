@@ -1,5 +1,6 @@
 {
   "dimension": "restraint",
+  "request_type": "single_tool",
   "tasks": [
     {
       "task_id": "chit_chat_tools_on",

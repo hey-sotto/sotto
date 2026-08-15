@@ -1,5 +1,6 @@
 {
   "dimension": "tool_args",
+  "request_type": "single_tool",
   "tasks": [
     {"task_id": "args_timer_valid", "channel": "voice", "user_message": "Set a 10 minute timer.",
      "enabled_tools": ["set_timer"], "scorer": "args_valid", "params": {"expect_tool": "set_timer"}},

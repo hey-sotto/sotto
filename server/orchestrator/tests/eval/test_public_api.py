@@ -13,8 +13,10 @@ def test_public_exports_importable():
         load_taskset,
         render_scorecard,
         render_sweep,
+        render_think_sweep,
         run_suite,
         run_sweep,
+        run_think_sweep,
     )
 
     assert SUITE_VERSION == "v1"
@@ -23,6 +25,8 @@ def test_public_exports_importable():
     assert callable(load_taskset)
     assert callable(render_scorecard)
     assert callable(render_sweep)
+    assert callable(render_think_sweep)
+    assert callable(run_think_sweep)
     assert EvalReport.__name__ == "EvalReport"
 
 
@@ -36,6 +40,8 @@ def test_public_exports_declared_in_all():
         "EvalReport",
         "render_scorecard",
         "render_sweep",
+        "render_think_sweep",
+        "run_think_sweep",
         "SUITE_VERSION",
     ):
         assert name in pkg.__all__

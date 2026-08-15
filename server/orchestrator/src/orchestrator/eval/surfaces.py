@@ -106,7 +106,16 @@ class NativeChatSurface:
             when thinking is on.
         """
         body = _build_body(request)
-        body["think"] = think == "on"
+        # Ollama's native `think` is a boolean for most models (off/on), and a level
+        # string for models that expose graded reasoning (for example "high"). Map the
+        # two binary modes to the boolean and pass any graded level through verbatim, so
+        # a thinking-effort sweep can drive a model at its own reasoning strengths.
+        if think == "off":
+            body["think"] = False
+        elif think == "on":
+            body["think"] = True
+        else:
+            body["think"] = think
 
         start = time.perf_counter()
         content_parts: list[str] = []

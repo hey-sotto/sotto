@@ -146,3 +146,100 @@ def render_sweep(reports: list[tuple[float, EvalReport]]) -> str:
         for note in first.notes:
             lines.append(f"  - {note}")
     return "\n".join(lines)
+
+
+def _dimension_cell(dim: DimensionResult) -> str:
+    """A "rate / ttft" cell for one dimension: pass rate and median content-TTFT."""
+    rate = dimension_rate(dim)
+    ttft = dimension_content_ttft_ms(dim)
+    ttft_label = f"{ttft:.0f}ms" if ttft is not None else "-"
+    return f"{rate * 100:.0f}%/{ttft_label}"
+
+
+def _request_type_cells(report: EvalReport) -> dict[str, str]:
+    """Group a report's tasks by request_type into "rate / ttft" cells.
+
+    Arguments:
+        report: The report whose tasks to group.
+
+    Returns:
+        A mapping of request_type to a "rate / ttft" string, aggregating every
+        task of that type across all dimensions (mean rate, median content-TTFT).
+    """
+    by_type: dict[str, list] = {}
+    for dim in report.dimensions:
+        for task in dim.tasks:
+            by_type.setdefault(task.request_type, []).append(task)
+    cells: dict[str, str] = {}
+    for request_type, tasks in by_type.items():
+        rate = sum(t.stats.rate for t in tasks) / len(tasks)
+        ttfts = [
+            t.latency_p50.first_content_ms
+            for t in tasks
+            if t.latency_p50 is not None and t.latency_p50.first_content_ms is not None
+        ]
+        ttft_label = f"{statistics.median(ttfts):.0f}ms" if ttfts else "-"
+        cells[request_type] = f"{rate * 100:.0f}%/{ttft_label}"
+    return cells
+
+
+def render_think_sweep(reports: list[tuple[str, EvalReport]]) -> str:
+    """Render a thinking-effort sweep as quality-and-latency vs thinking level.
+
+    Each cell is ``pass-rate / content-TTFT`` at one thinking level, because
+    thinking trades latency for quality and both have to be read together: a level
+    that lifts the pass rate but pushes content-TTFT past the voice budget is not a
+    win for a spoken turn. The table is shown twice, once by dimension and once by
+    request type (reflexive / single_tool / agentic / deep_reasoning), so you can
+    see which shape of ask actually benefits from more reasoning.
+
+    Arguments:
+        reports: The ordered ``(think_level, EvalReport)`` pairs from run_think_sweep.
+
+    Returns:
+        A plain-text report with a level column per sweep point, one block by
+        dimension and one by request type, plus any notes.
+    """
+    if not reports:
+        return "No thinking sweep results."
+
+    first = reports[0][1]
+    levels = [level for level, _ in reports]
+
+    lines: list[str] = []
+    lines.append(f"Sotto eval thinking sweep - suite {first.suite_version}")
+    lines.append(f"Model: {first.model_tag}  Host: {first.host_label}")
+    lines.append(
+        "Each cell is pass-rate / content-TTFT. Read the quality gain against the latency cost;"
+    )
+    lines.append("a flat row means the model does not vary with the thinking level.")
+    lines.append("")
+
+    header = "".join(f"{('think=' + level):>14}" for level in levels)
+
+    lines.append("By dimension:")
+    lines.append(f"  {'dimension':20s}{header}")
+    for name in [d.dimension for d in first.dimensions]:
+        cells = ""
+        for _, report in reports:
+            dim = next((d for d in report.dimensions if d.dimension == name), None)
+            cells += f"{(_dimension_cell(dim) if dim is not None else '-'):>14}"
+        lines.append(f"  {name:20s}{cells}")
+
+    lines.append("")
+    lines.append("By request type:")
+    lines.append(f"  {'request_type':20s}{header}")
+    per_report_cells = [_request_type_cells(report) for _, report in reports]
+    request_types = sorted({rt for cells in per_report_cells for rt in cells})
+    for request_type in request_types:
+        cells = "".join(
+            f"{cells_by_type.get(request_type, '-'):>14}" for cells_by_type in per_report_cells
+        )
+        lines.append(f"  {request_type:20s}{cells}")
+
+    if first.notes:
+        lines.append("")
+        lines.append("Notes:")
+        for note in first.notes:
+            lines.append(f"  - {note}")
+    return "\n".join(lines)

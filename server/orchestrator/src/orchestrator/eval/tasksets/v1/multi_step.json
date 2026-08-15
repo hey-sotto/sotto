@@ -1,5 +1,6 @@
 {
   "dimension": "multi_step",
+  "request_type": "agentic",
   "tasks": [
     {
       "task_id": "calendar_alarm",

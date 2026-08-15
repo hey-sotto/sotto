@@ -1,5 +1,6 @@
 {
   "dimension": "tool_selection",
+  "request_type": "single_tool",
   "tasks": [
     {"task_id": "timer_ten_minutes", "channel": "voice", "user_message": "Set a ten minute timer.",
      "enabled_tools": ["set_timer"], "scorer": "selects", "params": {"expect_tool": "set_timer"}},

@@ -12,8 +12,19 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 ModelTier = Literal["fast", "quality", "edge"]
-ThinkMode = Literal["off", "on"]
+# "off"/"on" are the uniform binary the main matrix uses (Ollama's native think flag).
+# The graded levels are for a thinking-effort sweep against models that expose them
+# (for example Muse Glimmer's low/medium/high/xhigh); a model that only supports the
+# boolean flag will simply return the same result across the graded levels, which the
+# sweep reports as a flat curve.
+ThinkMode = Literal["off", "on", "low", "medium", "high", "xhigh"]
 Channel = Literal["text", "voice"]
+# The kind of ask a task represents, so a thinking-effort sweep can report which
+# reasoning budget suits which request shape: a reflexive answer (input -> output),
+# a single tool action (input -> one tool -> output), an agentic chain
+# (input -> plan -> tools -> synthesize), or a deep-reasoning ask (research, plan,
+# reason to an answer) where the user accepts a wait.
+RequestType = Literal["reflexive", "single_tool", "agentic", "deep_reasoning"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +173,7 @@ class TaskResult:
     stats: SampleStats
     latency_p50: LatencySample | None
     judged: bool = False
+    request_type: RequestType = "reflexive"
     draws: list[Draw] = field(default_factory=list)
 
 
@@ -251,6 +263,9 @@ class EvalTask:
         params: Extra scorer-specific parameters.
         seeded_history: Prior turns to seed into the conversation before the
             task's turn.
+        request_type: The kind of ask this task represents, so a thinking-effort
+            sweep can group results by request shape (reflexive / single_tool /
+            agentic / deep_reasoning). Defaults to reflexive.
         think_sensitive: Whether the task's outcome is sensitive to the
             think mode (used to decide whether to run it under both modes).
     """
@@ -266,4 +281,5 @@ class EvalTask:
     scorer: str = ""
     params: dict = field(default_factory=dict)
     seeded_history: tuple[dict, ...] = ()
+    request_type: RequestType = "reflexive"
     think_sensitive: bool = True

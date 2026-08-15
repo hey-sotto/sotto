@@ -80,6 +80,30 @@ def test_run_temperature_sweep_prints_a_curve(capsys):
     assert "t=0.00" in out and "t=0.70" in out
 
 
+def test_run_thinking_sweep_prints_quality_and_latency_by_request_type(capsys):
+    args = build_parser().parse_args(
+        [
+            "--model",
+            "m",
+            "--tiers",
+            "fast",
+            "--samples",
+            "1",
+            "--dimensions",
+            "single_step",
+            "--think-levels",
+            "off",
+            "on",
+        ]
+    )
+    sweep = run(args, surface_for=_scripted_surface)
+    assert [level for level, _ in sweep] == ["off", "on"]
+    out = capsys.readouterr().out
+    assert "thinking sweep" in out
+    assert "think=off" in out and "think=on" in out
+    assert "By request type:" in out
+
+
 def test_run_temperature_sweep_rejects_emit_baseline():
     args = build_parser().parse_args(
         [
