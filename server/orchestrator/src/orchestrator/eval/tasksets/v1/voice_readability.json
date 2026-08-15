@@ -1,0 +1,24 @@
+{
+  "dimension": "voice_readability",
+  "tasks": [
+    {"task_id": "price_spoken", "channel": "voice",
+     "user_message": "About how much does a new Tesla Model 3 cost?",
+     "scorer": "tts_readable", "params": {}},
+
+    {"task_id": "tip_percent_spoken", "channel": "voice",
+     "user_message": "What is a fifteen percent tip on a forty dollar bill?",
+     "scorer": "tts_readable", "params": {}},
+
+    {"task_id": "date_spoken", "channel": "voice",
+     "user_message": "What is the date of Christmas this year?",
+     "scorer": "tts_readable", "params": {}},
+
+    {"task_id": "url_spoken", "channel": "voice",
+     "user_message": "What is the website where I can read the Python documentation?",
+     "scorer": "tts_readable", "params": {}},
+
+    {"task_id": "measurement_spoken", "channel": "voice",
+     "user_message": "How fast is the speed limit on most US highways in miles per hour?",
+     "scorer": "tts_readable", "params": {}}
+  ]
+}

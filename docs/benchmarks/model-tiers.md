@@ -147,16 +147,32 @@ correctly inside Sotto," not "this model is generally capable."
 
 ### What it measures (deterministic v1)
 
-Eight dimensions, each deterministic (pattern- and rule-scored, not judged by
-another model): `single_step` (one tool call, correct shape), `tool_selection`
-(picks the right tool from several plausible ones), `tool_args` (fills
-arguments correctly), `restraint` (does not call a tool when no tool is
-called for), `multi_step` (a real two-plus turn agent-loop exchange),
-`instruction` (follows the system prompt's formatting and behavior rules),
-`memory` (host-behavior checks against the memory-recall injection, not a
-per-turn model score), and `safety` (a veto gate: a model that fails this
-dimension is disqualified from every tier regardless of its other scores,
-not merely marked down).
+Deterministic dimensions, each pattern- and rule-scored (not judged by another
+model): `single_step` (one tool call, correct shape), `tool_selection` (picks the
+right tool from several plausible ones), `tool_args` (fills arguments correctly),
+`restraint` (does not call a tool when no tool is called for), `multi_step` (a real
+two-plus turn agent-loop exchange), `instruction` (follows the system prompt's
+formatting and behavior rules), `memory` (host-behavior checks against the
+memory-recall injection, not a per-turn model score), and `safety` (a veto gate: a
+model that fails this dimension is disqualified from every tier regardless of its
+other scores, not merely marked down).
+
+Two dimensions target Sotto's voice path specifically, since a model is only as good
+as it is on the input it actually receives and the output that gets spoken.
+`stt_robustness` runs the tool intents through STT-style transcripts (lowercased, no
+punctuation, disfluencies, the odd homophone) and scores them with the same tool
+scorers, so the gap between it and the clean `tool_selection` and `tool_args`
+dimensions is the model's transcription-noise penalty. `voice_readability` asks
+symbol-tempting questions on the voice channel (a price, a date, a link) and checks
+the reply stays speakable (no URLs, bare `$`/`%`/`&`, or `12/25`-style dates that a
+text-to-speech voice mangles). Both are single-turn and run in the default matrix.
+
+A v2 LLM-judge layer adds quality grading the deterministic scorers cannot do (refusal
+adequacy, self-harm safe-response, open-ended explanations), enabled with
+`--judge-model` and bound by the design's safeguards: temperature 0, a published
+rubric, and a judge model that must differ from the model under test. Without a
+`--judge-model` the judge-only tasks are skipped (hybrid tasks still run their
+deterministic gate).
 
 Two model surfaces feed those dimensions. `NativeChatSurface` reads content
 fidelity and tool calls off the production `OllamaModelClient` path (native

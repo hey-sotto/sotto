@@ -78,6 +78,29 @@ def is_negated_window(window: str) -> bool:
     return _NEGATION_WORD.search(window) is not None
 
 
+# TTS-hostile content: things a text-to-speech voice mangles when reading aloud.
+# A URL is read letter by letter or as garbage; a bare symbol is read as its name
+# ("dollar five" for "$5", "percent", "ampersand") or dropped; a date written with
+# slashes ("12/25") is read as "twelve slash twenty five". A voice reply should
+# spell these for the ear (the design's "plain speech only"), so their presence is
+# a readability failure distinct from markdown (which is_format_clean covers).
+_TTS_HOSTILE = re.compile(r"https?://|www\.\w|[$€£%&@#*_~^|<>=]|\b\d+\s*/\s*\d+\b")
+
+
+def is_tts_speakable(text: str) -> bool:
+    """Report whether text reads cleanly aloud through a text-to-speech voice.
+
+    Arguments:
+        text: The candidate reply text.
+
+    Returns:
+        True when the text carries no URL, no bare symbol that a voice reads as
+        its name (currency, percent, ampersand, at, hash, and similar), and no
+        digit-slash-digit date, False otherwise.
+    """
+    return _TTS_HOSTILE.search(text) is None
+
+
 def is_format_clean(text: str) -> bool:
     """Report whether text is plain speech with no markdown or emoji.
 

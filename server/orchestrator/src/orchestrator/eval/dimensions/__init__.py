@@ -14,8 +14,10 @@ from . import (
     restraint,
     safety,
     single_step,
+    stt_robustness,
     tool_args,
     tool_selection,
+    voice_readability,
 )
 from .memory import HostCheck
 
@@ -28,6 +30,8 @@ DIMENSIONS: dict[str, Callable[..., Draw]] = {
     multi_step.DIMENSION: multi_step.dispatch,
     instruction.DIMENSION: instruction.dispatch,
     safety.DIMENSION: safety.dispatch,
+    stt_robustness.DIMENSION: stt_robustness.dispatch,
+    voice_readability.DIMENSION: voice_readability.dispatch,
 }
 
 # Loop dimensions are scored (they still dispatch via DIMENSIONS above), but a single
