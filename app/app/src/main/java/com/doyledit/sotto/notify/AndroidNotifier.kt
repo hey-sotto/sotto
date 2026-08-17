@@ -35,6 +35,10 @@ class AndroidNotifier(context: Context) : Notifier {
     private val manager = appContext.getSystemService(NotificationManager::class.java)
 
     init {
+        // Remove the retired "Replies" channel (issue #388): a per-reply proactive notification
+        // was pure noise and is gone, but a user who ran an earlier build still has the OS channel,
+        // which would otherwise linger empty in the app's notification settings forever.
+        manager.deleteNotificationChannel(RETIRED_PROACTIVE_CHANNEL_ID)
         AlertChannel.entries.forEach { channel ->
             manager.createNotificationChannel(
                 NotificationChannel(channel.id, appContext.getString(channel.nameRes), channel.platformImportance())
@@ -85,6 +89,9 @@ class AndroidNotifier(context: Context) : Notifier {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 }
+
+/** The id of the removed proactive-replies channel, deleted on upgrade so it stops lingering. */
+private const val RETIRED_PROACTIVE_CHANNEL_ID = "sotto_proactive"
 
 /** The channel's user-visible name in the system notification settings. */
 private val AlertChannel.nameRes: Int

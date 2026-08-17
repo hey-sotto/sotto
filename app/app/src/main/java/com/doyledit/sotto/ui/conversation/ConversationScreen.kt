@@ -72,7 +72,23 @@ import com.doyledit.sotto.ui.models.ModelPickerBadge
 import com.doyledit.sotto.voice.OnDeviceDictation
 import com.doyledit.sotto.voice.OnDeviceTts
 import com.doyledit.sotto.voice.VoiceEngines
+import com.doyledit.sotto.voice.WakeWord
 import kotlinx.coroutines.launch
+
+/**
+ * Whether a wake overlay (issue #388) is currently driving the shared recognizer from its own
+ * session window while this app is also foreground. The composer reads this and stands down while
+ * it is set: otherwise the overlay's spoken utterance is dumped into the composer's text field and
+ * its capture is cancelled mid-turn. The wake latch and in-app voice mode already defer to the same
+ * [com.doyledit.sotto.voice.WakeWord.overlayActive] flag via [WakeWordHandoff].
+ */
+@Composable
+private fun rememberOverlayActive(): Boolean {
+    val context = LocalContext.current
+    val overlayActive by remember(context) { WakeWord.getInstance(context).overlayActive }
+        .collectAsStateWithLifecycle()
+    return overlayActive
+}
 
 /**
  * The chat-and-projects workspace: a top bar carrying the drawer handle, the active
@@ -94,7 +110,9 @@ fun ConversationScreen(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val session = rememberVoiceSession()
-    val voice = rememberVoiceControls(viewModel, session.dictation, active = session.active)
+    val overlayActive = rememberOverlayActive()
+    val voice =
+        rememberVoiceControls(viewModel, session.dictation, active = session.active && !overlayActive)
     val enterVoiceMode = rememberMicPermissionGate(session.start)
     WakeWordHandoff(session.dictation, voiceModeActive = !session.active, onWake = enterVoiceMode)
     AssistHandoff(voiceModeActive = !session.active, onVoiceAssist = enterVoiceMode)

@@ -129,6 +129,11 @@ class WakeWordService : Service() {
 
     private fun startForegroundListening() {
         val manager = getSystemService(NotificationManager::class.java)
+        // We are (re-)arming and about to show the ongoing listening notification, so clear any
+        // stale "tap to resume" prompt left by the boot/update re-arm. Otherwise, resuming through
+        // any other foreground path (opening the app from the launcher) leaves that prompt sitting
+        // in the shade next to the live "Listening" notification, contradicting it.
+        manager.cancel(RESUME_NOTIFICATION_ID)
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ID,
@@ -165,7 +170,7 @@ class WakeWordService : Service() {
 
         // The dismissible "tap to resume" prompt after a reboot/update (see [postReArmPrompt]).
         // Distinct from the ongoing listening notification (1002) so the two never overwrite one
-        // another, and above the alert slots' base (2001+) so nothing collides.
+        // another, and clear of the alert slots (2002+) so nothing collides.
         private const val RESUME_NOTIFICATION_ID = 1003
 
         private fun voiceModeIntent(context: Context): Intent =
