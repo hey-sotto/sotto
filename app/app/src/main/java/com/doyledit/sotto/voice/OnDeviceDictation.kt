@@ -65,6 +65,7 @@ data class DictationState(
  * drained and the final text lands in the composer for review (not auto-sent). [cancel]
  * discards the session.
  */
+@Suppress("TooManyFunctions") // one cohesive engine: capture + decode + punctuate + lifecycle
 class OnDeviceDictation(
     private val appContext: Context,
 ) {
@@ -86,7 +87,9 @@ class OnDeviceDictation(
     /** Hands-free mode: finalize automatically when the speaker pauses (an endpoint), so
      * voice mode can segment utterances without a manual confirm. */
     @Volatile private var autoEndpoint = false
-    private var captureJob: Job? = null
+
+    @Volatile private var captureJob: Job? = null
+
     private var startRequested = false
 
     init {
@@ -144,6 +147,18 @@ class OnDeviceDictation(
         discard = true
         capturing = false
         _state.value = DictationState()
+    }
+
+    /**
+     * Suspend until the capture coroutine has fully unwound and released the [AudioRecord].
+     * [stop] and [cancel] only *signal* the loop (they flip `capturing`); the microphone is
+     * released later, in the capture loop's `finally`, so [DictationState.capturing] going false
+     * does not yet mean the recorder is closed. A caller that must take the exclusive microphone
+     * next (the always-on wake listener resuming after the overlay releases it) awaits this so the
+     * two recorders never overlap. Returns at once when nothing is capturing.
+     */
+    suspend fun awaitReleased() {
+        captureJob?.join()
     }
 
     /** Release the models and cancel the background scope; call when disposed for good. */

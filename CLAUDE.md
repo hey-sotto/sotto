@@ -314,12 +314,25 @@ the **phone edge** and in **packaging**:
   The microphone is
   exclusive, so
   `WakeWordHandoff` pauses the loop (awaiting the recorder's release) while voice mode or
-  composer dictation captures; that handoff is reactive, so a brief overlap at the instant
-  dictation opens is still possible, and a shared capture arbiter is follow-up work. The overlay
-  session pauses the same always-on listener itself and flips `WakeWord.overlayActive` so the
-  in-app `WakeWordHandoff` (if the app is also foreground) stands down instead of resuming the loop
-  back onto the mic the overlay is using; on the overlay path the wake latch is not signalled, so
-  the handoff does not also open a second, in-app voice mode over one phrase. The app now
+  composer dictation captures. The overlay's own handoff now **awaits the microphone on both
+  edges** through `WakeWord.acquireForOverlay` / `releaseForOverlay` (run on a process-scoped
+  coroutine, not the session, so a release completes even as the session is destroyed): on show it
+  pauses the listener and waits for its recorder to close before resuming the overlay's view tree
+  (which starts capture), and on teardown it waits for the overlay's recorder to close
+  (`OnDeviceDictation.awaitReleased`, which joins the capture job, because `cancel()` flips the
+  state flag before the async release) before resuming the listener. That teardown wait is the
+  important one: resuming the loop while the overlay recorder was still closing reopened the wake
+  mic, threw "microphone unavailable" in `MicrophoneFrameSource`, and made the loop give up and
+  `stopSelf()`, leaving the wake word dead until the next foreground launch. Both waits are bounded
+  by a 2 s timeout and proceed on expiry, so a wedged recorder can never hang the overlay or strand
+  the listener paused (worst case is the old reactive behavior, never worse). The in-app composer
+  reads `WakeWord.overlayActive` too and stands down while it is set. `acquireForOverlay` flips
+  `WakeWord.overlayActive` at once so the in-app `WakeWordHandoff` (if the app is also foreground)
+  stands down instead of resuming the loop back onto the mic the overlay is using; on the overlay
+  path the wake latch is not signalled, so the handoff does not also open a second, in-app voice
+  mode over one phrase. The remaining residual is on-device timing validation (`test:hardware`):
+  the awaits are structurally correct and fail-safe, but the exact recorder open/close latency on
+  real hardware is only observable on device. The app now
   also claims the Android assistant role (#289): a `SottoVoiceInteractionService` (plus its
   session service and the `SottoRecognitionService` the platform descriptor insists on) makes
   Sotto eligible for `ROLE_ASSISTANT`, settings carries the request button and a live status

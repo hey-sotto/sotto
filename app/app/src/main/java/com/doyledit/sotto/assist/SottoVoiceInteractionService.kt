@@ -145,13 +145,13 @@ class SottoVoiceInteractionSession(
     ) {
         super.onShow(args, showFlags)
         Log.i(TAG, "voice overlay shown")
-        // Take the microphone from the always-on listener before the overlay starts capturing,
-        // and tell the in-app handoff (if the app is also foreground) to stand down. The mic is
-        // exclusive, so the listener must release its recorder; the handoff must not resume it.
+        // Take the microphone from the always-on listener before the overlay starts capturing. The
+        // mic is exclusive, so we resume the overlay's own view tree (which starts capture) only
+        // once the listener's recorder is actually closed; acquireForOverlay awaits that and marks
+        // overlayActive at once so the in-app handoff stands down. Racing the two recorders opened
+        // the overlay onto a still-held mic.
         micReleased = false
-        wakeWord.setOverlayActive(true)
-        wakeWord.listener.pause()
-        host.toResumed()
+        wakeWord.acquireForOverlay { host.toResumed() }
     }
 
     override fun onHide() {
@@ -178,14 +178,22 @@ class SottoVoiceInteractionSession(
         super.onDestroy()
     }
 
-    /** Hand the microphone back to the always-on listener and let the in-app handoff resume it. */
+    /**
+     * Hand the microphone back to the always-on listener. [OnDeviceDictation.cancel] only signals
+     * the capture loop to stop; the recorder closes a moment later, so we resume the listener only
+     * after [OnDeviceDictation.awaitReleased] confirms the overlay's recorder is gone. Resuming
+     * immediately reopened the wake mic while the overlay recorder was still closing, which threw
+     * "microphone unavailable" and killed the wake loop. The resume runs on the process-scoped
+     * handoff (not this session, which is being destroyed), so it always completes. The dictation
+     * reference is captured now because [onDestroy] nulls the field.
+     */
     private fun releaseMic() {
         if (micReleased) return
         micReleased = true
-        dictation?.cancel()
+        val engine = dictation
+        engine?.cancel()
         tts?.stop()
-        wakeWord.listener.resume()
-        wakeWord.setOverlayActive(false)
+        wakeWord.releaseForOverlay { engine?.awaitReleased() }
     }
 
     /** Finish the session once; finish() reaches here again through onHide, hence the guard. */
