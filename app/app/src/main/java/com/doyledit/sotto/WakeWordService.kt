@@ -163,6 +163,11 @@ class WakeWordService : Service() {
         private const val CHANNEL_ID = "sotto_wake_word"
         private const val NOTIFICATION_ID = 1002
 
+        // The dismissible "tap to resume" prompt after a reboot/update (see [postReArmPrompt]).
+        // Distinct from the ongoing listening notification (1002) so the two never overwrite one
+        // another, and above the alert slots' base (2001+) so nothing collides.
+        private const val RESUME_NOTIFICATION_ID = 1003
+
         private fun voiceModeIntent(context: Context): Intent =
             Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -198,6 +203,51 @@ class WakeWordService : Service() {
          */
         fun stop(context: Context) {
             context.stopService(Intent(context, WakeWordService::class.java))
+        }
+
+        /**
+         * Post a dismissible "tap to resume" notification after a reboot or app update. On
+         * Android 14+ a `microphone` foreground service started from the background is denied the
+         * microphone (the start is allowed, then the mic is stripped and the service crash-loops),
+         * and the assistant role does not exempt it, so [WakeWordReArmReceiver] cannot silently
+         * restart the loop there. This gives the user a one-tap path instead: tapping opens
+         * [MainActivity], which re-arms the wake word from the foreground.
+         *
+         * A no-op when the wake word is off or the microphone is not granted ([WakeWord.isArmed]),
+         * since there is nothing to resume, and the post is silently dropped without
+         * `POST_NOTIFICATIONS`. It rides the wake-word channel (quiet, no heads-up): a reboot must
+         * not ding the phone, it just waits in the shade. Idempotent under one notification id.
+         *
+         * Arguments:
+         *     context: The context to post from (an application context is fine).
+         */
+        fun postReArmPrompt(context: Context) {
+            if (!WakeWord.isArmed(context)) return
+            val manager = context.getSystemService(NotificationManager::class.java)
+            if (!manager.areNotificationsEnabled()) return
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    context.getString(R.string.wake_word_channel_name),
+                    NotificationManager.IMPORTANCE_LOW,
+                ),
+            )
+            val notification: Notification =
+                Notification.Builder(context, CHANNEL_ID)
+                    .setContentTitle(context.getString(R.string.wake_resume_notification_title))
+                    .setContentText(context.getString(R.string.wake_resume_notification_text))
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setContentIntent(
+                        PendingIntent.getActivity(
+                            context,
+                            0,
+                            voiceModeIntent(context),
+                            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                        ),
+                    )
+                    .setAutoCancel(true)
+                    .build()
+            manager.notify(RESUME_NOTIFICATION_ID, notification)
         }
     }
 }

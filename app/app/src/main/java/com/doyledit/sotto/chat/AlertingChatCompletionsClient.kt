@@ -17,10 +17,13 @@ import kotlinx.coroutines.flow.onEach
 const val CONNECTION_LOST: String = "The connection dropped before the reply finished."
 
 /**
- * Wraps a [ChatCompletionsClient] and notifies the user about the turn they are not watching
- * (issue #301): the reply that landed while they were elsewhere, and the turn that could not
- * finish. Both are suppressed by the alert center while the app is on screen, where the
- * transcript and the error line already say the same thing.
+ * Wraps a [ChatCompletionsClient] and notifies the user only about a turn they are not watching
+ * that could not finish (issue #301). It is suppressed by the alert center while the app is on
+ * screen, where the error line already says the same thing.
+ *
+ * A finished reply is deliberately NOT notified. The reply is already spoken (a voice turn) or in
+ * the transcript (a chat turn), so a notification on every completed reply was pure noise; it is
+ * removed. Only the failure cases raise.
  *
  * A decorator over the client seam rather than a branch in [ConversationViewModel], because the
  * stream is where a turn's outcome actually resolves and because the ViewModel's constructor and
@@ -30,7 +33,7 @@ const val CONNECTION_LOST: String = "The connection dropped before the reply fin
  *
  * Arguments:
  *     delegate: The client that actually streams the turn.
- *     alerts: Where the reply and failure notifications go.
+ *     alerts: Where the failure notifications go.
  */
 class AlertingChatCompletionsClient(
     private val delegate: ChatCompletionsClient,
@@ -44,22 +47,18 @@ class AlertingChatCompletionsClient(
             // A turn is starting, so any failure notification from the last one is stale: the
             // user is acting on it right now (or retried it, which is the same thing).
             alerts.resolve(AlertSlot.TURN_FAILED)
-            val reply = StringBuilder()
             var settled = false
             emitAll(
                 delegate
                     .stream(messages, voice)
                     .onEach { event ->
                         when (event) {
-                            is StreamEvent.Delta -> reply.append(event.content)
                             is StreamEvent.Failed -> {
                                 settled = true
                                 alerts.raise(SottoAlert.TurnFailed(event.message))
                             }
-                            StreamEvent.Done -> {
-                                settled = true
-                                announce(reply.toString())
-                            }
+                            // A finished reply raises nothing: it is already spoken or on screen.
+                            StreamEvent.Done -> settled = true
                             else -> Unit
                         }
                     }
@@ -73,9 +72,4 @@ class AlertingChatCompletionsClient(
                     },
             )
         }
-
-    /** Announce a finished reply, unless it is blank: there would be nothing to show. */
-    private fun announce(reply: String) {
-        if (reply.isNotBlank()) alerts.raise(SottoAlert.AssistantReplied(reply))
-    }
 }

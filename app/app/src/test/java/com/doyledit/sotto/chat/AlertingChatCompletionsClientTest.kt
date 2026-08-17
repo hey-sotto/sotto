@@ -19,8 +19,8 @@ import org.junit.Test
 
 /**
  * Unit tests for [AlertingChatCompletionsClient], the decorator that notifies the user about a
- * turn they are not watching (issue #301): the reply that landed and the turn that could not
- * finish. Every event still passes through untouched, so the conversation state is unaffected.
+ * turn they are not watching that could not finish (issue #301). A finished reply raises nothing.
+ * Every event still passes through untouched, so the conversation state is unaffected.
  */
 class AlertingChatCompletionsClientTest {
     private val notifier = RecordingNotifier()
@@ -43,13 +43,15 @@ class AlertingChatCompletionsClientTest {
     private val history = listOf(ChatMessage(Role.User, "What's the weather?"))
 
     @Test
-    fun aFinishedReplyRaisesTheProactiveAlert() =
+    fun aFinishedReplyRaisesNothing() =
         runTest {
+            // The reply is already spoken (voice) or on screen (chat); a per-reply notification
+            // was pure noise and has been removed.
             val client = alerting(StreamEvent.Delta("It is "), StreamEvent.Delta("raining."), StreamEvent.Done)
 
             client.stream(history, voice = false).drain()
 
-            assertEquals(SottoAlert.AssistantReplied("It is raining."), notifier.posted.single())
+            assertTrue("a completed reply notifies nothing", notifier.posted.isEmpty())
         }
 
     @Test

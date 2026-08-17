@@ -264,9 +264,18 @@ the **phone edge** and in **packaging**:
   (speaker-threshold tuning against real rooms especially). A
   `WakeWordReArmReceiver` re-arms the loop on `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED`, because
   the `START_NOT_STICKY` service does not survive a reboot or an app update and would otherwise
-  stay dead until the next foreground launch; the re-arm is best-effort, since starting a
-  microphone foreground service from a background broadcast is refused unless Sotto is exempt (the
-  assistant role), and `WakeWordService.start` now swallows that refusal. A background wake now
+  stay dead until the next foreground launch. How it re-arms is **platform-split** (verified on a
+  Pixel 9 Pro): the earlier assumption that the assistant role would exempt a background-started
+  `microphone` foreground service was **disproved on device**. On Android 14+ (`UPSIDE_DOWN_CAKE`)
+  the start is allowed but the platform then **strips the mic** from any FGS started from the
+  background, and holding `ROLE_ASSISTANT` does not lift that, so a silent restart just crash-loops
+  a deaf service. So on 14+ the receiver posts a quiet, dismissible **"'Hey Sotto' is paused, tap
+  to resume"** notification (`WakeWordService.postReArmPrompt`, on the low-importance wake-word
+  channel, `AUTO_CANCEL`, a no-op unless `WakeWord.isArmed`) whose tap opens `MainActivity` and
+  re-arms from the foreground; only pre-14 takes the old silent `WakeWordService.start` path
+  (which still swallows a background-start refusal). Device-verified end to end: reboot -> the
+  prompt appears without opening the app, no crash-loop -> tapping it relaunches and the mic
+  service comes back foreground. A background wake now
   reaches a voice turn (#388): `WakeWordService.openVoiceMode` no longer bare-`startActivity`s
   (silently refused by the background-activity-start rules), it calls
   `SottoVoiceInteractionService.showSession()`. As the bound assistant Sotto may draw its session
@@ -372,7 +381,7 @@ the **phone edge** and in **packaging**:
   off-device; config-and-secrets.md section 9 was corrected to say so (it claimed DataStore for
   everything, which the app never matched). The **Mac half of #283 is now closed too (#300)**:
   see the mac-app bullet. Notifications have landed as well (#301): a `notify/` package with
-  three channels (proactive replies, device actions, problems), an `AlertCenter` policy layer,
+  two channels (device actions, problems), an `AlertCenter` policy layer,
   and an `AndroidNotifier`. Four rules define the behavior and are the thing to keep in mind
   before adding a fifth alert source: **nothing posts while the app is on screen** (every alert
   has an on-screen equivalent, and coming to the foreground clears the tray); **a standing alert
@@ -383,10 +392,13 @@ the **phone edge** and in **packaging**:
   a no-op, so a reconnect ladder cannot buzz the phone repeatedly); and **a source resolves its
   own alert** when it stops being true. Sources are decorators over existing seams rather than
   branches inside the ViewModel or the tool handler: `AlertingChatCompletionsClient` (turn
-  failed, reply landed) and `AlertingToolExecutor` (an action that ran and failed), plus
+  failed only, **not** reply landed) and `AlertingToolExecutor` (an action that ran and failed), plus
   `ToolConfirmationController` (a confirmation waiting behind the 120 s budget) and
   `ToolLoopController`'s dial results through `LinkLossWatcher` (five consecutive failed dials,
-  about half a minute on the reconnect ladder, before the link counts as lost). The center holds
+  about half a minute on the reconnect ladder, before the link counts as lost). The original cut
+  also raised a proactive alert on a **finished** reply; that was pure noise (the reply is already
+  spoken or on screen) and is gone, along with its `AlertChannel.PROACTIVE` / `ASSISTANT_REPLY`
+  slot / `SottoAlert.AssistantReplied` case, so a completed turn now notifies nothing. The center holds
   its lock across the `Notifier` call on purpose: posting outside it let a resolve overtake the
   post it was meant to follow and cancel a live alert. Alerts are `VISIBILITY_PRIVATE` with a
   title-only `publicVersion`, which is the redaction hook Android gives an app, not a guarantee:
