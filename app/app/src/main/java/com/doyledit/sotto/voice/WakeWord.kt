@@ -11,6 +11,17 @@ import com.doyledit.sotto.voice.enroll.SpeakerEmbedder
 import com.doyledit.sotto.voice.oww.OpenWakeWordEngine
 import com.doyledit.sotto.voice.oww.OwwDetector
 import com.doyledit.sotto.voice.oww.TfliteOwwRuntime
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The process-scoped hotword graph (issue #288): one [WakeWordListener] over the microphone and
@@ -35,6 +46,68 @@ class WakeWord private constructor(context: Context) {
 
     /** The pending wake a composition acts on (see [WakeWordEvents]). */
     val events: WakeWordEvents = WakeWordEvents()
+
+    private val _overlayActive = MutableStateFlow(false)
+
+    /**
+     * Whether the assistant voice overlay (issue #388) currently holds the microphone. The
+     * overlay lives in a session window outside the activity, and it pauses this listener
+     * itself; this flag tells the in-app [com.doyledit.sotto.ui.conversation.WakeWordHandoff]
+     * to stand down too, so a foreground activity does not [WakeWordListener.resume] the loop
+     * back onto the mic the overlay is using. It matters only when the app is foreground while
+     * the overlay is up; in the usual background wake the activity is not composing at all.
+     */
+    val overlayActive: StateFlow<Boolean> = _overlayActive.asStateFlow()
+
+    // Runs the overlay's microphone handoff. Process-scoped, not session-scoped, on purpose: the
+    // release below must complete even though the assist session is being destroyed as it runs, or
+    // the always-on listener never resumes and the wake word stays dead. The mutex serializes take
+    // against release so a short-lived overlay cannot resume the loop before the take has paused it.
+    private val handoffScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val handoffMutex = Mutex()
+
+    /**
+     * The assistant voice overlay is taking the exclusive microphone (issue #388). Flip
+     * [overlayActive] at once so the in-app handoff stands down, then pause the always-on listener
+     * and wait until its recorder is actually closed before running [onMicFree] (on the main
+     * thread) so the overlay opens its own recorder into a free microphone rather than racing the
+     * wake recorder's release. Bounded by [MIC_HANDOFF_TIMEOUT_MS] so a wedged release cannot hang
+     * the overlay: on timeout it proceeds anyway, which is no worse than not awaiting at all.
+     *
+     * Arguments:
+     *     onMicFree: Run on the main thread once the microphone is free (shows the overlay + starts
+     *         capture).
+     */
+    fun acquireForOverlay(onMicFree: () -> Unit) {
+        _overlayActive.value = true
+        handoffScope.launch {
+            handoffMutex.withLock {
+                withTimeoutOrNull(MIC_HANDOFF_TIMEOUT_MS) { listener.pauseAndAwait() }
+                withContext(Dispatchers.Main) { onMicFree() }
+            }
+        }
+    }
+
+    /**
+     * The overlay is done with the microphone. Wait until its recorder is closed
+     * ([awaitRecorderClosed], the overlay's [OnDeviceDictation.awaitReleased]) before resuming the
+     * always-on listener and clearing [overlayActive], so the wake loop never reopens the mic while
+     * the overlay's recorder is still closing (which throws "microphone unavailable" and makes the
+     * loop give up, killing the wake word until the next foreground launch). Bounded by
+     * [MIC_HANDOFF_TIMEOUT_MS]; on timeout it resumes anyway, so the loop always comes back.
+     *
+     * Arguments:
+     *     awaitRecorderClosed: Suspends until the overlay's microphone is released.
+     */
+    fun releaseForOverlay(awaitRecorderClosed: suspend () -> Unit) {
+        handoffScope.launch {
+            handoffMutex.withLock {
+                withTimeoutOrNull(MIC_HANDOFF_TIMEOUT_MS) { awaitRecorderClosed() }
+                listener.resume()
+                _overlayActive.value = false
+            }
+        }
+    }
 
     /** The hotword loop. Run by the foreground service; paused by whoever takes the mic. */
     val listener: WakeWordListener =
@@ -71,6 +144,12 @@ class WakeWord private constructor(context: Context) {
     }
 
     companion object {
+        // A recorder open/close settles in tens of milliseconds; this bound only exists so a
+        // wedged handoff (a recorder that never releases) cannot hang the overlay or, worse, leave
+        // the always-on listener paused forever. On timeout the handoff proceeds, which is exactly
+        // the pre-await behavior, so it can only ever be as bad as before, never worse.
+        private const val MIC_HANDOFF_TIMEOUT_MS = 2_000L
+
         @Volatile
         private var instance: WakeWord? = null
 

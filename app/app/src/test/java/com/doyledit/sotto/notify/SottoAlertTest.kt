@@ -9,9 +9,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Unit tests for the alert model (issue #301): the three notification categories the phone
- * raises (proactive, action, error), the slot each one occupies, and the way a reply preview
- * is condensed before it is shown.
+ * Unit tests for the alert model (issue #301): the two notification categories the phone
+ * raises (action, error), the slot each one occupies, and the way a message preview is
+ * condensed before it is shown.
  */
 class SottoAlertTest {
     @Test
@@ -32,7 +32,6 @@ class SottoAlertTest {
 
     @Test
     fun alertsRideTheChannelThatMatchesTheirCategory() {
-        assertEquals(AlertChannel.PROACTIVE, SottoAlert.AssistantReplied("hi").channel)
         assertEquals(AlertChannel.ACTIONS, SottoAlert.ActionNeeded("send_sms", "Text Kate?").channel)
         assertEquals(AlertChannel.ACTIONS, SottoAlert.ActionFailed("send_sms", "no signal").channel)
         assertEquals(AlertChannel.ERRORS, SottoAlert.TurnFailed("the stream dropped").channel)
@@ -44,7 +43,6 @@ class SottoAlertTest {
         // A waiting confirmation expires on the phone's 120 s budget, so it is the one alert
         // that has to interrupt; everything else stays quiet in the shade.
         assertEquals(AlertImportance.HIGH, AlertChannel.ACTIONS.importance)
-        assertFalse(AlertChannel.PROACTIVE.importance == AlertImportance.HIGH)
         assertFalse(AlertChannel.ERRORS.importance == AlertImportance.HIGH)
     }
 
@@ -54,21 +52,20 @@ class SottoAlertTest {
         // condition someone later ends; a transient one would otherwise never go away.
         assertTrue(SottoAlert.ActionNeeded("send_sms", "Text Kate?").standing)
         assertTrue(SottoAlert.LinkLost.standing)
-        assertFalse(SottoAlert.AssistantReplied("hi").standing)
         assertFalse(SottoAlert.TurnFailed("the stream dropped").standing)
         assertFalse(SottoAlert.ActionFailed("send_sms", "no signal").standing)
     }
 
     @Test
-    fun aReplyPreviewIsCollapsedOntoOneLine() {
-        val alert = SottoAlert.AssistantReplied("The first line.\n\n  The second   line.")
+    fun aMessagePreviewIsCollapsedOntoOneLine() {
+        val alert = SottoAlert.TurnFailed("The first line.\n\n  The second   line.")
 
         assertEquals("The first line. The second line.", alert.body)
     }
 
     @Test
-    fun aLongReplyPreviewIsTruncated() {
-        val alert = SottoAlert.AssistantReplied("x".repeat(SottoAlert.PREVIEW_LIMIT + 50))
+    fun aLongMessagePreviewIsTruncated() {
+        val alert = SottoAlert.TurnFailed("x".repeat(SottoAlert.PREVIEW_LIMIT + 50))
 
         assertEquals(SottoAlert.PREVIEW_LIMIT + 1, alert.body.length)
         assertTrue(alert.body.endsWith("…"))

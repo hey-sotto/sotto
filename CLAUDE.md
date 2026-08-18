@@ -269,19 +269,75 @@ the **phone edge** and in **packaging**:
   (speaker-threshold tuning against real rooms especially). A
   `WakeWordReArmReceiver` re-arms the loop on `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED`, because
   the `START_NOT_STICKY` service does not survive a reboot or an app update and would otherwise
-  stay dead until the next foreground launch; the re-arm is best-effort, since starting a
-  microphone foreground service from a background broadcast is refused unless Sotto is exempt (the
-  assistant role), and `WakeWordService.start` now swallows that refusal. Known gap: a detected
-  wake reliably fires the `WakeWordEvents` latch, but `openVoiceMode`'s bare background
-  `startActivity` is silently refused by the Android background-activity-start rules, so voice mode
-  opens only when the app is already foreground on the conversation screen (holding the assistant
-  role should exempt it, but `voice_interaction_service` is empty, so that exemption is not yet in
-  effect); bringing voice mode to the front from a background wake (a full-screen intent, or fixing
-  the assistant BAL exemption) is open `test:hardware` follow-up (#388). The microphone is
+  stay dead until the next foreground launch. How it re-arms is **platform-split** (verified on a
+  Pixel 9 Pro): the earlier assumption that the assistant role would exempt a background-started
+  `microphone` foreground service was **disproved on device**. On Android 14+ (`UPSIDE_DOWN_CAKE`)
+  the start is allowed but the platform then **strips the mic** from any FGS started from the
+  background, and holding `ROLE_ASSISTANT` does not lift that, so a silent restart just crash-loops
+  a deaf service. So on 14+ the receiver posts a quiet, dismissible **"'Hey Sotto' is paused, tap
+  to resume"** notification (`WakeWordService.postReArmPrompt`, on the low-importance wake-word
+  channel, `AUTO_CANCEL`, a no-op unless `WakeWord.isArmed`) whose tap opens `MainActivity` and
+  re-arms from the foreground; only pre-14 takes the old silent `WakeWordService.start` path
+  (which still swallows a background-start refusal). Device-verified end to end: reboot -> the
+  prompt appears without opening the app, no crash-loop -> tapping it relaunches and the mic
+  service comes back foreground. A background wake now
+  reaches a voice turn (#388): `WakeWordService.openVoiceMode` no longer bare-`startActivity`s
+  (silently refused by the background-activity-start rules), it calls
+  `SottoVoiceInteractionService.showSession()`. As the bound assistant Sotto may draw its session
+  window over whatever app is on screen without `SYSTEM_ALERT_WINDOW`, and that path is BAL-exempt,
+  so the wake surfaces a **bottom-anchored voice overlay** (Siri / "Hey Google" style) instead of
+  bringing the whole app forward. Note the earlier "`voice_interaction_service` is empty" was
+  imprecise: the descriptor XML and the held role were fine, what was empty was the session's
+  **content view** (`SottoVoiceInteractionSession` overrode nothing and drew nothing, so it bounced
+  to `startActivity`). The session now overrides `onCreateContentView()` to host a `ComposeView`
+  running the same voice loop the in-app voice mode runs (`VoiceOverlay` over the shared
+  `rememberVoiceLoop`, lifted out of `VoiceModeScreen`); a `VoiceOverlaySessionHost` supplies the
+  `LifecycleOwner`/`ViewModelStoreOwner`/`SavedStateRegistryOwner` a `ComposeView` needs outside an
+  activity. The recognizer is the process-wide warm `VoiceEngines.dictation` (shared with the
+  in-app voice mode and composer, and **pre-warmed by `WakeWordService` while it listens**), so a
+  spotted wake meets an already-loaded STT model instead of a multi-second cold load before it can
+  hear the user; the ~330 MB `OnDeviceTts` stays session-owned and is released on teardown, since a
+  reply comes later and holding it warm costs far more than it saves. Teardown is in `onHide`, not
+  only `onDestroy`: the platform keeps a session warm and hides it (Home, another assist) without
+  destroying, so the session releases the mic + resumes the always-on listener in `onHide` then
+  `finish()`es (freeing the TTS in `onDestroy`); leaving that to `onDestroy` alone left the wake
+  word dead after the first use. The loop is now **half-duplex**: the mic is closed while a reply
+  plays, because listening through Sotto's own loud `USAGE_ASSISTANT` TTS let the recognizer
+  transcribe it and trip a false barge-in that cut replies off (platform AEC is best-effort);
+  push-to-talk still interrupts by holding the button, and `BargeInDetector` is retained for a
+  future full-duplex pass with stronger echo cancellation. A soft earcon (`VoiceEarcon`, a
+  Hann-windowed low two-note "bloop", not a piercing beep) plays the instant the mic actually goes
+  hot (a new `DictationState.capturing`), so the wake's brief load/hand-off delay has a clear "you
+  can talk now" cue. It fires **only on the wake overlay** (`rememberVoiceLoop`'s `chimeOnListen`,
+  true from `VoiceOverlay`, false in-app): in-app voice mode is opened by a deliberate tap, so its
+  onset is not in doubt and a chime every hands-free turn would just be noise. The reactive orb is now `VoiceVisualizer`
+  (a glowing amber core + expanding ripple rings on a continuous clock, mic-level-reactive) rather
+  than a flat circle. An assist gesture lands in the same session, so the
+  gesture now opens the same overlay rather than bouncing to the full-screen in-app voice mode
+  (`AssistHandoff` stays for a direct-to-activity `ACTION_ASSIST` launch). Still open: the overlay
+  does not surface over the lock screen (`supportsLaunchVoiceAssistFromKeyguard="false"`, deferred).
+  The microphone is
   exclusive, so
   `WakeWordHandoff` pauses the loop (awaiting the recorder's release) while voice mode or
-  composer dictation captures; that handoff is reactive, so a brief overlap at the instant
-  dictation opens is still possible, and a shared capture arbiter is follow-up work. The app now
+  composer dictation captures. The overlay's own handoff now **awaits the microphone on both
+  edges** through `WakeWord.acquireForOverlay` / `releaseForOverlay` (run on a process-scoped
+  coroutine, not the session, so a release completes even as the session is destroyed): on show it
+  pauses the listener and waits for its recorder to close before resuming the overlay's view tree
+  (which starts capture), and on teardown it waits for the overlay's recorder to close
+  (`OnDeviceDictation.awaitReleased`, which joins the capture job, because `cancel()` flips the
+  state flag before the async release) before resuming the listener. That teardown wait is the
+  important one: resuming the loop while the overlay recorder was still closing reopened the wake
+  mic, threw "microphone unavailable" in `MicrophoneFrameSource`, and made the loop give up and
+  `stopSelf()`, leaving the wake word dead until the next foreground launch. Both waits are bounded
+  by a 2 s timeout and proceed on expiry, so a wedged recorder can never hang the overlay or strand
+  the listener paused (worst case is the old reactive behavior, never worse). The in-app composer
+  reads `WakeWord.overlayActive` too and stands down while it is set. `acquireForOverlay` flips
+  `WakeWord.overlayActive` at once so the in-app `WakeWordHandoff` (if the app is also foreground)
+  stands down instead of resuming the loop back onto the mic the overlay is using; on the overlay
+  path the wake latch is not signalled, so the handoff does not also open a second, in-app voice
+  mode over one phrase. The remaining residual is on-device timing validation (`test:hardware`):
+  the awaits are structurally correct and fail-safe, but the exact recorder open/close latency on
+  real hardware is only observable on device. The app now
   also claims the Android assistant role (#289): a `SottoVoiceInteractionService` (plus its
   session service and the `SottoRecognitionService` the platform descriptor insists on) makes
   Sotto eligible for `ROLE_ASSISTANT`, settings carries the request button and a live status
@@ -290,7 +346,7 @@ the **phone edge** and in **packaging**:
   `AssistHandoff` turns into voice mode, the same one-claim, freshness-bounded path a wake takes.
   Holding the role is also what lets `OnDeviceTts` route replies as `USAGE_ASSISTANT` (it falls
   back to `USAGE_MEDIA` otherwise, since the mixer mutes assistant audio for a non-assistant app)
-  and what lets the wake-word service foreground the app from the background. Note
+  and what lets the wake-word service draw the assistant voice overlay from the background (#388). Note
   `SottoRecognitionService` declines every system recognition request: Sotto recognizes in-app
   through `OnDeviceDictation`, and serving other apps' `SpeechRecognizer` calls is separate work.
   Spotting accuracy against real rooms, the battery cost of always-listening, and the gesture
@@ -343,7 +399,7 @@ the **phone edge** and in **packaging**:
   off-device; config-and-secrets.md section 9 was corrected to say so (it claimed DataStore for
   everything, which the app never matched). The **Mac half of #283 is now closed too (#300)**:
   see the mac-app bullet. Notifications have landed as well (#301): a `notify/` package with
-  three channels (proactive replies, device actions, problems), an `AlertCenter` policy layer,
+  two channels (device actions, problems), an `AlertCenter` policy layer,
   and an `AndroidNotifier`. Four rules define the behavior and are the thing to keep in mind
   before adding a fifth alert source: **nothing posts while the app is on screen** (every alert
   has an on-screen equivalent, and coming to the foreground clears the tray); **a standing alert
@@ -354,10 +410,13 @@ the **phone edge** and in **packaging**:
   a no-op, so a reconnect ladder cannot buzz the phone repeatedly); and **a source resolves its
   own alert** when it stops being true. Sources are decorators over existing seams rather than
   branches inside the ViewModel or the tool handler: `AlertingChatCompletionsClient` (turn
-  failed, reply landed) and `AlertingToolExecutor` (an action that ran and failed), plus
+  failed only, **not** reply landed) and `AlertingToolExecutor` (an action that ran and failed), plus
   `ToolConfirmationController` (a confirmation waiting behind the 120 s budget) and
   `ToolLoopController`'s dial results through `LinkLossWatcher` (five consecutive failed dials,
-  about half a minute on the reconnect ladder, before the link counts as lost). The center holds
+  about half a minute on the reconnect ladder, before the link counts as lost). The original cut
+  also raised a proactive alert on a **finished** reply; that was pure noise (the reply is already
+  spoken or on screen) and is gone, along with its `AlertChannel.PROACTIVE` / `ASSISTANT_REPLY`
+  slot / `SottoAlert.AssistantReplied` case, so a completed turn now notifies nothing. The center holds
   its lock across the `Notifier` call on purpose: posting outside it let a resolve overtake the
   post it was meant to follow and cancel a live alert. Alerts are `VISIBILITY_PRIVATE` with a
   title-only `publicVersion`, which is the redaction hook Android gives an app, not a guarantee:
