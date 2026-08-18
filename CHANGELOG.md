@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.24.0] - 2026-08-17
+
+### Changed
+
+- feat(app): reach a background wake through an assistant voice overlay (#388) (#394) (@doyled-it)
+
 ## [0.23.0] - 2026-08-05
 
 ### Changed
