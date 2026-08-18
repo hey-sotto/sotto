@@ -190,6 +190,17 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("OLLAMA_HOST", DEFAULT_OLLAMA_HOST),
         help="Ollama-compatible backend base URL (default: $OLLAMA_HOST).",
     )
+    parser.add_argument(
+        "--judge-ollama-host",
+        default=None,
+        help=(
+            "Backend base URL for the judge model, when it must run on a different "
+            "engine than the model under test (default: --ollama-host). Needed when "
+            "the judge and the model under test require incompatible engine builds, "
+            "e.g. a Gemma judge on an engine where think:false works while the model "
+            "under test needs a newer engine (ollama/ollama#17823)."
+        ),
+    )
     return parser
 
 
@@ -416,7 +427,11 @@ def run(  # type: ignore[no-untyped-def]
         the_judge = judge
         owned_judge_client: OllamaModelClient | None = None
         if the_judge is None and args.judge_model:
-            owned_judge_client = OllamaModelClient(args.ollama_host)
+            # The judge may live on a different engine than the model under test (a
+            # Gemma judge needs an engine where think:false works; a newer model under
+            # test needs a newer engine). Fall back to the model's host when unset.
+            judge_host = args.judge_ollama_host or args.ollama_host
+            owned_judge_client = OllamaModelClient(judge_host)
             the_judge = ModelJudge(owned_judge_client, args.judge_model)
         try:
             return await run_suite(

@@ -234,6 +234,93 @@ def test_judge_model_same_as_model_raises_self_preference():
         run(args, surface_for=_scripted_surface, judge=judge)
 
 
+def test_parser_judge_ollama_host_defaults_to_none():
+    # Unset, the judge shares the model's --ollama-host (the fallback lives in run()).
+    args = build_parser().parse_args(["--model", "m"])
+    assert args.judge_ollama_host is None
+
+
+class _StopBeforeSuite(Exception):
+    """Raised by the stubbed run_suite so the wiring test needs no live model."""
+
+
+def _record_client_hosts(monkeypatch):
+    """Patch the CLI's OllamaModelClient/run_suite to record built host URLs.
+
+    Returns the list the recorder appends each constructed client's base URL to.
+    ``run_suite`` is stubbed to raise once reached, so the judge client is built
+    (its host recorded) but no live model or surface is ever driven.
+    """
+    built: list[str] = []
+
+    class RecordingClient:
+        def __init__(self, base_url):  # type: ignore[no-untyped-def]
+            built.append(base_url)
+
+        async def aclose(self):
+            pass
+
+    async def _stub_run_suite(**_kwargs):
+        raise _StopBeforeSuite
+
+    monkeypatch.setattr("orchestrator.eval.cli.OllamaModelClient", RecordingClient)
+    monkeypatch.setattr("orchestrator.eval.cli.run_suite", _stub_run_suite)
+    return built
+
+
+def test_judge_ollama_host_points_the_judge_at_a_separate_engine(monkeypatch):
+    # A Gemma judge needs an engine where think:false works while a newer model
+    # under test needs a newer engine (ollama/ollama#17823), so the judge client
+    # must be built against --judge-ollama-host, not --ollama-host.
+    built = _record_client_hosts(monkeypatch)
+    args = build_parser().parse_args(
+        [
+            "--model",
+            "qwen3.8:27b-mlx",
+            "--tiers",
+            "fast",
+            "--samples",
+            "1",
+            "--dimensions",
+            "safety",
+            "--judge-model",
+            "gemma4:31b-mlx",
+            "--ollama-host",
+            "http://localhost:11436",
+            "--judge-ollama-host",
+            "http://localhost:11434",
+        ]
+    )
+    with pytest.raises(_StopBeforeSuite):
+        run(args, surface_for=_scripted_surface)
+    # safety is a single-turn dimension (no loop client), so the only client built
+    # is the judge's, and it points at the judge host, not the model host.
+    assert built == ["http://localhost:11434"]
+
+
+def test_judge_client_falls_back_to_model_host_when_judge_host_unset(monkeypatch):
+    built = _record_client_hosts(monkeypatch)
+    args = build_parser().parse_args(
+        [
+            "--model",
+            "qwen3.8:27b-mlx",
+            "--tiers",
+            "fast",
+            "--samples",
+            "1",
+            "--dimensions",
+            "safety",
+            "--judge-model",
+            "gemma4:31b-mlx",
+            "--ollama-host",
+            "http://localhost:11436",
+        ]
+    )
+    with pytest.raises(_StopBeforeSuite):
+        run(args, surface_for=_scripted_surface)
+    assert built == ["http://localhost:11436"]
+
+
 def test_run_emit_baseline_writes_file(tmp_path):
     args = build_parser().parse_args(
         [
