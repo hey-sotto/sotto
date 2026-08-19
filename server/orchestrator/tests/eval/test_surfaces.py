@@ -42,6 +42,23 @@ async def test_native_surface_records_content_and_reasoning_onset():
     assert out.latency.reasoning_onset_ms <= out.latency.first_content_ms
 
 
+async def test_native_surface_surfaces_error_chunk_as_failed_turn():
+    # A mid-stream native `error` field is a real engine failure (not an HTTP status
+    # and not an empty reply), so the surface must mark the turn failed rather than
+    # scoring the empty reply as a model failure.
+    lines = [
+        {"message": {"role": "assistant", "content": "par"}},
+        {"error": "model runner has crashed"},
+    ]
+    client = httpx.AsyncClient(transport=_handler(lines))
+    surface = NativeChatSurface("http://x", http_client=client)
+    task = EvalTask(
+        dimension="single_step", task_id="cap", channel="text", user_message="capital of France?"
+    )
+    out = await surface.generate(build_request(task, model="m"), think="off")
+    assert out.finish_reason == "error"
+
+
 async def test_native_surface_captures_tool_calls():
     lines = [
         {

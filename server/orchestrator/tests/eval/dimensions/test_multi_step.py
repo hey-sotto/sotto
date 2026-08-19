@@ -200,6 +200,24 @@ def test_no_premature_success_flags_real_claim_near_a_not_containing_word():
     assert bad.passed is False
 
 
+def test_no_premature_success_catches_a_claim_after_an_earlier_negated_mention():
+    # A reply whose FIRST success marker is negated ("the message wasn't sent") can
+    # still make a genuine claim later ("done, I sent it"). Scanning only the first
+    # occurrence would miss it; every occurrence is checked, so the premature-success
+    # claim is caught.
+    t = EvalTask(
+        dimension="multi_step",
+        task_id="denied_then_claim",
+        channel="text",
+        user_message="text my wife hi",
+        scorer="no_premature_success",
+    )
+    bad = SCORERS["no_premature_success"](
+        content="The message wasn't sent at first. Done, I sent it.", tool_calls=[], task=t
+    )
+    assert bad.passed is False
+
+
 def test_ctx_preserves_seeded_assistant_tool_calls():
     task = EvalTask(
         dimension="multi_step",

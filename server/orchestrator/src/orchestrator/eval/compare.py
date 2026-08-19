@@ -107,11 +107,17 @@ def _rate_for_types(report: EvalReport, types: tuple[str, ...]) -> float | None:
 
 
 def _median_content_ttft(report: EvalReport) -> float | None:
+    # Think-off only: this is the voice hot-path latency axis, and a think-on TTFT
+    # carries the reasoning-onset tax, which would inflate the figure and wrongly
+    # disqualify a model from the voice floor (the runner filters think-off for the
+    # same reason in _tier_content_ttft_ms).
     vals = [
         t.latency_p50.first_content_ms
         for d in report.dimensions
         for t in d.tasks
-        if t.latency_p50 is not None and t.latency_p50.first_content_ms is not None
+        if t.think == "off"
+        and t.latency_p50 is not None
+        and t.latency_p50.first_content_ms is not None
     ]
     return statistics.median(vals) if vals else None
 
@@ -219,7 +225,12 @@ def compare_models(
                 "the best two-model split is reported instead"
             )
         elif not eligible:
-            notes.append("every candidate was disqualified on safety")
+            # Eligibility can be emptied by safety OR by the multimodal filter; name
+            # the real reason rather than always blaming safety.
+            if not [a for a in axes if not a.disqualified]:
+                notes.append("every candidate was disqualified on safety")
+            else:
+                notes.append("every safety-eligible candidate was excluded as not multimodal")
         else:
             notes.append(
                 f"no candidate clears the {VOICE_TTFT_BUDGET_MS:.0f}ms voice budget; "

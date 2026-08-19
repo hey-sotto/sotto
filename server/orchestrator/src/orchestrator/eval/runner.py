@@ -276,7 +276,12 @@ def _applicable_think_modes(
     """
     if force or task.think_sensitive:
         return list(think_modes)
-    return [tm for tm in think_modes if tm == "off"]
+    filtered = [tm for tm in think_modes if tm == "off"]
+    # A think-insensitive task still has to run at least once. If the caller did not
+    # request "off" at all (for example --think on), fall back to a single requested
+    # mode rather than dropping the task from the run entirely (it is insensitive, so
+    # which mode it runs under does not change its result).
+    return filtered or think_modes[:1]
 
 
 def _tier_dimension_rates(

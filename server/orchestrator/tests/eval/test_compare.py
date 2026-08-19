@@ -5,7 +5,12 @@
 
 from __future__ import annotations
 
-from orchestrator.eval.compare import ModelMeta, compare_models, render_comparison
+from orchestrator.eval.compare import (
+    ModelMeta,
+    _median_content_ttft,
+    compare_models,
+    render_comparison,
+)
 from orchestrator.eval.types import (
     DimensionResult,
     EvalReport,
@@ -97,6 +102,46 @@ def test_require_multimodal_filters_and_meta_populates_axes():
     assert any("not multimodal" in n for n in comp.notes)
     vision_row = next(m for m in comp.models if m.model_tag == "vision")
     assert vision_row.multimodal is True and vision_row.cold_load_ms == 3200.0
+
+
+def test_empty_eligibility_blames_multimodal_not_safety_when_all_safe():
+    # All candidates pass safety but none are multimodal under require_multimodal.
+    # The note must name the multimodal exclusion, not misreport a safety wipeout.
+    a = _report("text-a", safety=1.0, ttft=200.0, reflexive=0.97, deep=0.90)
+    b = _report("text-b", safety=1.0, ttft=250.0, reflexive=0.96, deep=0.90)
+    meta = {"text-a": ModelMeta(multimodal=False), "text-b": ModelMeta(multimodal=False)}
+    comp = compare_models([a, b], meta=meta, require_multimodal=True)
+    assert comp.recommended is None
+    assert any("excluded as not multimodal" in n for n in comp.notes)
+    assert not any("disqualified on safety" in n for n in comp.notes)
+
+
+def test_median_content_ttft_excludes_think_on_tasks():
+    # The voice-latency axis is think-off only: a think-on TTFT carries the reasoning
+    # tax and must not inflate the voice figure that gates the voice floor.
+    off = _task("single_step", "reflexive", 0.9, 100.0)  # think="off", 100ms
+    on = TaskResult(
+        dimension="single_step",
+        task_id="single_step_deep",
+        tier="fast",
+        think="on",
+        stats=SampleStats(n=8, passes=8, rate=1.0, ci_low=0.0, ci_high=1.0, unstable=False),
+        latency_p50=LatencySample(first_content_ms=5000.0),
+        request_type="deep_reasoning",
+    )
+    report = EvalReport(
+        suite_version="v1",
+        model_tag="m",
+        role_under_test=None,
+        tiers_run=["fast"],
+        think_modes=["off", "on"],
+        host_label="local",
+        generated_at="2026-08-15T00:00:00Z",
+        dimensions=[DimensionResult(dimension="single_step", tasks=[off, on])],
+        verdicts=[],
+        latency_authoritative=True,
+    )
+    assert _median_content_ttft(report) == 100.0
 
 
 def test_render_comparison_shows_axes_and_recommendation():
