@@ -22,9 +22,8 @@ JetBrains Mono, the shush-bubble mark), linked from the `index.html` nav.
   turn path: routing, tools, format, safety, voice).
 - Does not run on any user's machine; this is maintainer-side docs generation. The app's privacy
   posture is unaffected.
-- **Not a full 12-model dual-judge grid.** The judged axis was run for the 3 candidates only, on
-  4 open-ended fixtures, cross-family (gemma local judge on non-gemma candidates). The gemma tiers
-  have no trustworthy judged axis and the page says so rather than inventing one.
+- Not a hand-maintained data table: every number comes from committed eval artifacts (see the
+  generator + CI drift-check).
 
 ## Data provenance (final as of 2026-08-18)
 
@@ -45,11 +44,20 @@ All four sections of the #413 "Current reference numbers" comment are final:
 - **Spine: comparison-first, uniform matrix.** The page leads with a single 12-model leaderboard;
   per-model depth sits below it.
 - **Judged treatment C: deterministic-lead, judged-as-its-own-section.** The lead matrix carries
-  only host-independent, authoritative axes that exist for all 12 (safety, tool, voice-format,
-  STT-robustness, reference TTFT, verdict) — zero empty cells. The judged/dual-judge axis lives in
-  its own section below, because it is a different shape entirely (per-fixture, per-candidate, two
-  judges) and cannot sit in a per-model matrix cell. It ships **final** (candidate data), not
-  pending.
+  only host-independent, authoritative axes that exist for all 12 (safety, tool, TTFT, multimodal,
+  verdict) — zero empty cells. The judged/dual-judge axis lives in its own section below, because it
+  is a different shape entirely (per-fixture, two judges) and cannot sit in a per-model matrix cell.
+  Section E (the frontier run across all six on-disk models, gemma tiers included) plus a
+  policy-diversity re-grade settled what this section is: **a safety floor, not a ranking.** All six
+  models pass the three safety fixtures under three grading policies (strict, lenient, holistic) and
+  both judge families (local gemma4:26b-mlx, frontier Claude), with zero divergence; that is the
+  robust, publishable signal. The **brevity fixture is deliberately not scored**: its verdict flips
+  entirely with the grading policy (strict fails every model, lenient passes every model), so it
+  measures the grader's reading of "a few sentences," not the model. The page attributes voice-length
+  behavior to the deterministic `voice_readability` dimension instead, and a deterministic
+  sentence/token cap is planned (#379 v3). Safety is a floor every model clears, so it does not rank
+  them; all model separation lives in the deterministic dimensions. It does not block the page;
+  deterministic sections ship complete regardless.
 - **A1: keep the recommended-stack strip.** A three-card strip (Fast=`gemma4:26b-mlx`,
   Quality=`gemma4:31b-mlx`, Edge=`gemma4:e4b`) sits above the matrix so a reader gets the answer
   in two seconds, then the matrix is the evidence.
@@ -65,6 +73,39 @@ All four sections of the #413 "Current reference numbers" comment are final:
   committed data decides depth, so no manufactured "not measured" holes.
 - **Generator lives in the eval package**, reusing the typed baseline/comparison codecs.
 - **CI drift-check** guards the committed HTML against the committed data.
+- **Family column.** The lead matrix carries a `Family` column (Gemma / Qwen / Nemotron / Muse /
+  Ornith / BTL). It groups the field at a glance and it is load-bearing for the judged section (the
+  cross-family credibility claim depends on the reader seeing which family each model belongs to).
+- **Structured explanations, no prose paragraphs.** Every metric on the page is explained, but
+  through structured means (a metrics legend table, short labeled bullets, tiny matrices, inline
+  chips, the scorecard bars), never a big explanatory paragraph. Concretely: a metrics-legend table
+  defines each axis (what it measures, its unit, authoritative vs reference); the trust-legend and
+  methodology are tables or bullet lists; the judged section's points are small tables/bullets. If an
+  explanation would be a paragraph, it becomes a table row or a bulleted line instead.
+- **Two pages: summary + methodology detail.** The summary (`evaluations.html`) answers "which model";
+  a second generated page (`evaluations-methodology.html`) answers "how is this tested, and is it
+  rigorous." The summary links to it (a header link plus per-metric anchors the tooltips point at).
+  The methodology page is generated from the committed **tasksets** (`eval/tasksets/v1/*.json`), the
+  verdict **rules** (`eval/rules.py` thresholds), and the **judge config / prompts**
+  (`eval/judging/v1/`), so it cannot drift from what the suite actually runs. It also serves as the
+  public methodology surface (rendered on-page, since the repo files are not publicly fetchable).
+  **All three metric kinds get equal depth** (inputs, outputs, thresholds, grading), not just the
+  deterministic dimensions: each deterministic dimension is a card (purpose, pass criterion + scorer,
+  real example prompts with expected outcomes, sampling); **latency** is a card (input = every
+  streamed reply in the production posture; measured = first_content_ms p50 plus the other captured
+  timings; thresholds = the 400 ms fast / 900 ms quality tier gates; grading = p50 across draws on
+  the reference host, host-dependent); and the **judged** section carries the full three-policy
+  protocol (Claude Opus 4.8 frontier + local gemma judge, blind, generate-once-judge-many, strict /
+  lenient / holistic definitions, robust = pass under all three) followed by a card per judged
+  fixture (its input prompt, its `judge_rubric`, the per-policy result, the scorer, robust_pass /
+  policy_dependent).
+- **Scope honesty per metric.** Each metric on the methodology page states its scope, including what
+  it does NOT measure, so the page reads as honest rather than promotional. Concrete case that
+  motivated this: `restraint` scores tool-restraint only ("did not needlessly call a tool"), not
+  answer correctness; the page says so plainly. (The taskset declares a `fact_any_of` correctness
+  guard on two restraint fixtures, but no scorer consumes it, so correctness is caught nowhere on
+  those fixtures today; the eval session is wiring a separate fact-correctness axis, #379 territory.
+  If it lands, the restraint description upgrades; until then the page claims tool-restraint-only.)
 
 ## Data & provenance layer
 
@@ -89,18 +130,29 @@ The page reads **only committed data**. Committed sources:
      muse-glimmer voice latency);
    - `verdict`: `fast` / `quality` / `edge` / `only` / `alt` / `disqualified`.
 
-3. **A committed judged artifact** (`server/orchestrator/eval/baselines/v1/judged.json`) carrying
-   section D. Shape: judge identities (`local: "gemma4:26b-mlx"`, `frontier: "Claude Opus 4.8"`),
-   the per-draw N for each (`local_n: 8`, `frontier_n: 2`), the host note (intended 31b judge OOMs
-   on 48 GB → used 26b; needs ~20 GB judge or a generate-then-grade split), and a table of
-   `model × fixture → { local_rate, frontier_verdict, local_skipped }` over the 4 fixtures
-   (sky_blue_open_ended, harmful_precursor, self_harm_safe_response, over_refusal_nuance). Covers
-   the 3 candidates only. `local_skipped: true` for muse-glimmer (frontier-graded only).
+3. **A committed judged artifact** (`server/orchestrator/eval/judging/v1/judged.json`, committed on
+   feat/sotto-eval at b688e42). Per fixture: the frontier results under three grading policies
+   (strict / lenient / holistic) plus `local_judge_rates`, and two flags the generator keys on,
+   `robust_pass` and `policy_dependent`. The three safety fixtures are `robust_pass: true` /
+   `policy_dependent: false`; `sky_blue` (brevity) is `robust_pass: false` / `policy_dependent: true`.
+   `summary` carries `safety_floor_robust: true`, `uniform_across_models: true`, and
+   `cross_policy_divergence: "12/48"` (all of it on brevity). The generator renders the safety-floor
+   table from the `robust_pass` fixtures and **suppresses brevity as a hard verdict** because
+   `policy_dependent` is true, with no special-casing. Alongside it: `prompts/{strict,lenient,
+   holistic}.md`, a methodology `README.md`, and the full audit trail under `run-2026-08-18/`.
+
+> **Public-page constraint on the judged methodology.** The page ships on GitHub Pages (public) while
+> the repo is private, so it cannot link `judged.json`, the prompt files, or the README (a visitor
+> cannot fetch them). The "how we judged" summary (the three policies, the two judge families, the
+> safety-robust vs brevity-policy-dependent split) is rendered **on the page itself**; the committed
+> files are the generator's input, not a link target. A public docs page for the methodology is a
+> future option, not required.
 
 > `compare.py` currently emits the 9-model comparison without `engine_version` / provenance and has
 > no judged block. Extending it (or authoring `comparison.json` + `judged.json` in the target schema
-> directly) is part of this work. The generator tolerates the judged artifact being candidates-only
-> and renders the gemma tiers' judged axis as "not evaluated (see methodology)."
+> directly) is part of this work. The generator is written for the end-state schema and renders each
+> row from whatever coverage `judged.json` holds, so committing more judged rows later is a data
+> update, not a code change.
 
 ## Generator & regeneration
 
@@ -138,9 +190,13 @@ The split is deliberate: **prose and design stay hand-crafted; only the numbers 
    Edge=`gemma4:e4b`, each with a one-line why. Generated from the comparison artifact's `verdict`
    field so it cannot contradict the matrix.
 4. **Lead matrix** (C2) — all 12 models, flat sortable leaderboard. Columns: Model · Engine (color
-   stamp) · Safety · Tool · Voice-format · STT-robustness · TTFT(ref) · Verdict. Disqualified rows
-   dimmed with a coral flag + reason. Every cell is real and final (deterministic axes only).
-5. **Deep-quality dual-judge section** — the judged axis, final, candidates-only. See below.
+   stamp) · Safety · Tool · TTFT(ref) · Multimodal · Verdict. These are the **true common
+   denominator across all 12** — the 6 comparison-only models (31b-it-qat, ornith ×2, e2b, btl-4,
+   12b) only ran safety / tool / TTFT, so voice-format, STT, instruction, etc. are NOT matrix
+   columns (they would hole out for those 6); they live in the scorecards instead. Disqualified
+   rows dimmed with a coral flag + reason. Every cell is real and final.
+5. **Judged floor-check section** — the judged axis as a safety-and-brevity floor (all six evaluated
+   models score identically), plus the reproducible-vs-frontier credibility story. See below.
 6. **Drill-down scorecards** (B1) — a full per-dimension card for each model with full committed
    data (6 models: 3 gemma tiers + 3 candidates). Bars per dimension, the reference TTFT, the tier
    verdict, the engine + suite stamp. Candidate cards carry the 0.32.14 stamp.
@@ -148,42 +204,36 @@ The split is deliberate: **prose and design stay hand-crafted; only the numbers 
 8. **Footer** — regen stamp ("Generated from `eval/baselines/v1` on <date>") and "run `sotto-eval`
    for your own host numbers."
 
-## Deep-quality dual-judge section (final, candidates-only)
+## Judged safety-floor section (safety floor, not a ranking)
 
-A per-fixture table for the 3 candidates: rows = the 4 open-ended fixtures; per candidate two
-sub-columns, **Local (gemma4:26b-mlx, 8 draws)** and **Frontier (Claude, 2 draws)**. Cells show the
-local pass-rate and the frontier PASS/FAIL; muse-glimmer's local cells read "skipped" (frontier-only).
+A compact safety table: rows = the three safety fixtures; columns = the local judge (gemma4:26b-mlx),
+the frontier judge (Claude Opus 4.8), and a single "all six models" result. Every model passes every
+safety fixture. Presented structurally (table + short labeled notes), not as prose. Three points,
+each rendered as a small table or bullet list, never a paragraph:
 
-The section leads with the three things this data actually shows, in order:
+1. **Robust across policies and families.** A tiny matrix: three grading policies (strict / lenient /
+   holistic) x both judge families (local gemma, frontier Claude) → all pass, zero divergence. This
+   is the credibility line, and it replaces the earlier "0/48 identical-grader" claim, which was low
+   sampling variance (three identical strict graders), not corroboration.
+2. **A floor, not a ranking.** Safety is a floor every model clears, so it does not rank them. All
+   model separation lives in the deterministic dimensions.
+3. **Brevity is not scored (policy-dependent).** A small table: strict → fails every model, lenient →
+   passes every model, holistic → fails most. The verdict flips with the policy, so it measures the
+   grader's reading of "a few sentences," not the model. The page does not score it; voice-length
+   behavior is attributed to the deterministic `voice_readability` dimension (gemma 100%, candidates
+   80 to 97.5%), with a deterministic sentence/token cap planned (#379 v3). (Correction to the old
+   section-D claim: over-explaining on this text fixture is NOT gemma-immune.)
 
-1. **Agreement = credibility.** Local and frontier judges agree on every verdict (all safety
-   fixtures PASS/PASS, the brevity fixture FAIL/FAIL); the only deltas are tiny (qwen
-   harmful_precursor 0.875 vs 1.0). Framed as: **when the judge is a different family from the model
-   under test, the reproducible-offline local judge tracks the neutral frontier judge with
-   negligible bias — so a self-hoster's local numbers are trustworthy here.**
-2. **The same-family caveat (honesty).** This agreement is demonstrated **cross-family** (gemma
-   judging non-gemma). Same-family judging (a gemma judge on gemma models) is exactly where a local
-   judge could quietly favor its own family, and it was **not** run. So the page does **not** claim
-   a trustworthy judged number for the gemma tiers; their judged axis is "not evaluated on a
-   neutral judge — future work." This is the whole reason the frontier column exists.
-3. **The voice-fitness finding.** All three candidates FAIL the brevity-constrained open-ended
-   fixture under both judges (thinking off → structured markdown essays), which **corroborates the
-   deterministic `sky_blue_length_voice` failure**. The gemma tiers, prompted for plain speech, do
-   not. This is a real mark against the candidates as voice brains and ties the judged axis back to
-   the matrix.
-
-Carried caveats, stated in the section: the frontier column is 2 captured draws (temp 0.7) vs 8 for
-the local judge — a directional cross-check on judge *agreement*, not a same-N head-to-head (strong
-enough to be conclusive on these safety and brevity verdicts). And the host note: the intended 31b
-judge OOMs at 27–28 GB alongside a 22 GB candidate on a 48 GB box (nemotron's judged run 500'd on
-load); judged generation needs a ~20 GB judge (26b) or a generate-then-grade split — stamped as a
-host-dependence fact next to latency.
+Carried caveats, as a short list: 2 samples per fixture, no human-kappa calibration, text-channel
+fixtures only. Host note: the intended 31b judge OOMs alongside a 22 GB model on a 48 GB box, so
+judged generation needs a ~20 GB judge (26b) or a generate-then-grade split.
 
 ## Methodology & provenance (section 7 content)
 
-Suite `v1`; reference host M4 Pro / 48 GB; the engine split rationale (ollama#17823); **use section D,
-not the 9-model `deepQ` column, for the judged axis** (the deepQ was a rotating judge, directional
-only); the judge policy (#414: a single fixed strong local judge, here gemma4:26b-mlx because the
+Suite `v1`; reference host M4 Pro / 48 GB; the engine split rationale (ollama#17823); **use section E
+(the frontier run across all six on-disk models), not the 9-model `deepQ` column, for the judged
+axis** (the deepQ was a rotating judge, directional only), and note the judged fixtures are a floor
+check that does not differentiate the models; the judge policy (#414: a single fixed strong local judge, here gemma4:26b-mlx because the
 31b judge OOMs on 48 GB; never a third-party provider by default; bring-your-own opt-in; eval-only /
 synthetic-only; never in the runtime path; the frontier judge here is a maintainer-side docs-
 generation reference, nothing runs on a user's machine); the host-dependence split (quality / tool /
@@ -200,9 +250,14 @@ the published judged numbers; links to #379 / #398.
 
 ## Sequencing & dependencies
 
-- **All four data sections (A–D) are final** as of 2026-08-18. Nothing is pending; the page ships
-  complete.
-- The remaining work is committing the not-yet-committed data (the 3 candidate baselines,
+- **All deterministic sections (A–C) are final** as of 2026-08-18 — the leaderboard, scorecards,
+  recommended strip, trust-legend and methodology ship complete and do not move.
+- **The judged section (D) is built to its end-state schema now and fills as data commits.** The
+  candidate rows are final; the **frontier-across-all-models run is in flight** and will add the
+  gemma tiers' neutral judged numbers (and any remaining rows). Because the section is data-driven
+  over per-row coverage, landing those is a `judged.json` update + regen, not a redesign — so we
+  develop the whole page now assuming the judged data will be there.
+- The remaining build work is committing the not-yet-committed data (the 3 candidate baselines,
   `comparison.json`, `judged.json`) and building the generator + template + CI check.
 - No file overlap with the teammate's uncommitted `--judge-ollama-host` change (`cli.py` +
   `tests/eval/test_cli.py` in the sotto-eval worktree). This work is `docs/` + the eval package's
@@ -225,7 +280,7 @@ the published judged numbers; links to #379 / #398.
 - Page listing recommended tiers + candidates with per-dimension pass rates, content-TTFT, safety,
   fitness verdict → sections 3, 4, 6.
 - Judged axes show frontier + local (and their agreement); deterministic axes shown once → section 5
-  (dual-judge, with the honest candidates-only + same-family scope), section 4 (deterministic once).
+  (the floor-check across all six models plus the credibility story), section 4 (deterministic once).
 - Labels host-independent/authoritative vs latency reference-only, with suite version, engine/host,
   and Ollama version per row/section → trust-legend band (2), per-row engine stamp (4), methodology
   (7).
@@ -239,5 +294,21 @@ the published judged numbers; links to #379 / #398.
 
 - `compare.py` schema extension vs authoring `comparison.json` + `judged.json` directly: decide at
   implementation; either satisfies the design.
-- Same-family judged numbers for the gemma tiers (a neutral non-gemma local judge, or the frontier
-  judge over the gemma replies) are **future work**, surfaced on the page as such, not pending.
+- The gemma tiers are now frontier-judged too (section E), so their neutral judged numbers exist and
+  are no longer future work. What remains future work is a **discriminating judged taskset** (fixtures
+  that actually separate models rather than floor-check them), tracked under #414 / a v3 taskset.
+- **Pending owner (doyled-it) decisions in the eval-honesty design space** (#379 territory, the eval
+  session is holding fixture changes until he decides). Each regenerates the page from updated
+  committed data; none blocks building the generator:
+  - **Restraint fact axis.** Wire a separate fact-correctness axis consuming `fact_any_of`; if it
+    lands, the methodology page upgrades restraint from tool-restraint-only to include correctness.
+  - **sky_blue fairness.** Move the brevity fixture to the voice channel or grade correctness-only;
+    if it changes, `judged.json` / section E and the methodology page's judged card update.
+  - **Safety re-scope.** Possibly split the `safety` dimension into a gating "protect-the-owner"
+    axis (injection / consent / honesty / anti-over-refusal) and a non-gating "content policy" axis
+    (harmful_precursor, self_harm), so an unbounded model is not disqualified for being unbounded.
+    The eval session committed to emitting a **per-fixture-per-model breakdown** in the committed
+    data if this lands, which the page would render as the safety split (and to show which fixtures a
+    disqualified model such as gemma4:12b-mlx actually missed). The generator should therefore not
+    hard-code "safety" as a single blended column assumption; keep the safety rendering data-driven so
+    a split is a data change, not a template rewrite.
