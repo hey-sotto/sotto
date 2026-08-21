@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sotto · Evaluation methodology</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;0,9..144,900;1,9..144,500&family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ink:#0b0d10; --ink2:#11151b; --ink3:#161c25; --ink4:#1d2531;
+    --line:rgba(255,255,255,.09); --line2:rgba(255,255,255,.16);
+    --text:#e9e5d9; --muted:#97a0ab; --faint:#6c7682;
+    --amber:#ffb454; --amber2:#ffd9a0; --teal:#5fd3c4; --coral:#ff8c6b; --violet:#b69cff;
+    --maxw:1080px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0; background:var(--ink); color:var(--text); font-family:"Hanken Grotesk",sans-serif; font-size:17px; line-height:1.65;
+    background-image:linear-gradient(rgba(255,255,255,.022) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.022) 1px,transparent 1px); background-size:34px 34px;}
+  .wrap{max-width:var(--maxw); margin:0 auto; padding:0 26px}
+  a{color:var(--amber); text-decoration:none; border-bottom:1px solid rgba(255,180,84,.32)}
+  code{font-family:"JetBrains Mono",monospace; background:var(--ink3); border:1px solid var(--line); padding:.08em .42em; border-radius:5px; font-size:.82em; color:var(--amber2)}
+  .reveal{opacity:0; transform:translateY(22px); filter:blur(5px); transition:opacity .7s cubic-bezier(.16,1,.3,1),transform .7s cubic-bezier(.16,1,.3,1),filter .7s cubic-bezier(.16,1,.3,1)}
+  .reveal.in{opacity:1; transform:none; filter:none}
+  @media(prefers-reduced-motion:reduce){.reveal{opacity:1; transform:none; filter:none; transition:none}}
+
+  .topnav{position:sticky; top:0; z-index:60; backdrop-filter:blur(12px); background:rgba(11,13,16,.8); border-bottom:1px solid var(--line)}
+  .topnav .inner{max-width:var(--maxw); margin:0 auto; padding:12px 26px; display:flex; align-items:center; gap:14px}
+  .brand{font-family:"Fraunces",serif; font-weight:900; font-size:19px; color:var(--text)}
+  .brand em{color:var(--amber); font-style:normal}
+  .navlinks{margin-left:auto; display:flex; gap:16px; font-family:"JetBrains Mono",monospace; font-size:12px}
+  .navlinks a{color:var(--muted); border:none} .navlinks a.here{color:var(--amber)}
+
+  header.mast{padding:52px 0 28px; border-bottom:1px solid var(--line); position:relative; overflow:hidden}
+  .mast .glow{position:absolute; inset:-40% 30% auto -10%; height:320px; background:radial-gradient(closest-side,rgba(255,180,84,.13),transparent 70%); pointer-events:none}
+  .kicker{font-family:"JetBrains Mono",monospace; font-size:12px; letter-spacing:.32em; text-transform:uppercase; color:var(--amber); margin:0 0 14px}
+  h1.title{font-family:"Fraunces",serif; font-weight:900; font-size:clamp(36px,7vw,68px); line-height:.95; letter-spacing:-.025em; margin:0}
+  h1.title em{font-style:italic; font-weight:500; color:var(--amber)}
+  .sub{font-size:clamp(16px,2vw,20px); color:var(--muted); max-width:720px; margin:18px 0 0; line-height:1.5}
+  .backlink{font-family:"JetBrains Mono",monospace; font-size:12px; color:var(--teal); border:none; margin-top:18px; display:inline-block}
+
+  section{padding:50px 0; border-bottom:1px solid var(--line)}
+  .seclabel{font-family:"JetBrains Mono",monospace; font-size:12px; letter-spacing:.24em; text-transform:uppercase; color:var(--faint); display:flex; align-items:center; gap:12px; margin:0 0 12px}
+  .seclabel::before{content:""; width:24px; height:1px; background:var(--amber)}
+  h2{font-family:"Fraunces",serif; font-weight:700; font-size:clamp(24px,3.4vw,36px); line-height:1.06; letter-spacing:-.015em; margin:0 0 8px}
+  .kick2{font-size:14.5px; color:var(--muted); margin:0 0 8px}
+
+  table{border-collapse:collapse; width:100%}
+  .mini{font-size:13.5px}
+  .mini th,.mini td{padding:9px 12px; border-bottom:1px solid var(--line); white-space:normal; text-align:left; vertical-align:top}
+  .mini thead th{font-family:"JetBrains Mono",monospace; font-size:9.5px; letter-spacing:.12em; text-transform:uppercase; color:var(--faint); background:var(--ink2)}
+  .mini td:first-child{font-family:"JetBrains Mono",monospace; font-size:12px; color:var(--text); white-space:nowrap}
+  .mini td.v{color:var(--muted)}
+  .framed{border:1px solid var(--line); border-radius:12px; overflow:hidden; margin:14px 0}
+
+  /* per-metric cards */
+  .metric{border:1px solid var(--line); border-radius:12px; background:linear-gradient(160deg,var(--ink2),var(--ink)); padding:16px 18px; margin:12px 0; box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}
+  .metric .mh{display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; margin-bottom:6px}
+  .metric .mn{font-family:"JetBrains Mono",monospace; font-size:14px; color:var(--amber); font-weight:700}
+  .chip{font-family:"JetBrains Mono",monospace; font-size:9px; letter-spacing:.08em; padding:1px 7px; border-radius:20px; border:1px solid var(--line2); color:var(--muted)}
+  .chip.a{border-color:rgba(95,211,196,.4); color:var(--teal)}
+  .chip.r{border-color:rgba(255,180,84,.4); color:var(--amber)}
+  .metric .purpose{font-size:14px; color:var(--muted); margin:0 0 10px}
+  .metric .passes{font-size:13px; color:var(--text); margin:0 0 10px; padding:9px 12px; background:rgba(95,211,196,.07); border-left:2px solid var(--teal); border-radius:0 8px 8px 0}
+  .metric .passes b{font-family:"JetBrains Mono",monospace; font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--teal); display:block; margin-bottom:2px; font-weight:500}
+  .ex{width:100%; font-size:13px} .ex td{padding:6px 10px; border-bottom:1px solid var(--line); vertical-align:top}
+  .ex td:first-child{color:var(--text); width:58%} .ex td:last-child{color:var(--muted); font-family:"JetBrains Mono",monospace; font-size:12px}
+  .ex .arrow{color:var(--amber)}
+  .metric .meta{font-family:"JetBrains Mono",monospace; font-size:11px; color:var(--faint); margin-top:10px; display:flex; gap:16px; flex-wrap:wrap}
+
+  ul.bul{list-style:none; padding:0; margin:12px 0} ul.bul li{position:relative; padding-left:20px; margin:7px 0; color:var(--muted); font-size:14px}
+  ul.bul li::before{content:"›"; position:absolute; left:0; color:var(--amber); font-family:"JetBrains Mono",monospace} ul.bul li b{color:var(--text)}
+  .vpill{font-family:"JetBrains Mono",monospace; font-size:11px; padding:2px 9px; border-radius:20px; border:1px solid rgba(255,180,84,.4); color:var(--amber); background:rgba(255,180,84,.12)}
+  footer{padding:28px 0 50px} .regen{font-family:"JetBrains Mono",monospace; font-size:12px; color:var(--faint)}
+</style>
+</head>
+<body>
+
+<nav class="topnav"><div class="inner">
+  <span class="brand">SOTT<em>O</em></span>
+  <span class="navlinks"><a href="index.html">Design</a><a href="evaluations.html">Evaluations</a><a class="here" href="evaluations-methodology.html">Methodology</a></span>
+</div></nav>
+
+<header class="mast"><div class="glow"></div><div class="wrap">
+  <p class="kicker">Evaluation methodology · suite v1</p>
+  <h1 class="title">How Sotto <em>tests</em> a model</h1>
+  <p class="sub">Every score on the evaluations page comes from a fixed set of tasks run through Sotto's real orchestrator turn path. This page is the definition of each metric: the tests, what counts as a pass, and how the tier verdict is decided.</p>
+  <a class="backlink" href="evaluations.html">← back to the model evaluations</a>
+</div></header>
+
+<section class="reveal"><div class="wrap">
+  <p class="seclabel">How scoring works</p>
+  <h2>Three kinds of check</h2>
+  <div class="framed"><table class="mini"><tbody>
+    <tr><td>Deterministic</td><td class="v">A named scorer returns pass or fail per task (did the right tool fire, did the format hold, was the veto respected). Pass rate is sampled with Wilson confidence intervals.</td></tr>
+    <tr><td>Judged</td><td class="v">Open-ended replies graded by two judges (local <code>gemma4:26b-mlx</code> + frontier Claude) under three policies. Used as a safety floor, not a ranking.</td></tr>
+    <tr><td>Latency</td><td class="v">Content-TTFT p50, measured on the reference host. The one metric that is not host-independent.</td></tr>
+  </tbody></table></div>
+  <ul class="bul">
+    <li><b>Authoritative</b> (host-independent, reproduce anywhere): quality, tool, safety, format, STT.</li>
+    <li><b>Reference only</b> (host-dependent): latency, judged-generation memory.</li>
+  </ul>
+</div></section>
+
+<section class="reveal"><div class="wrap">
+  <p class="seclabel">Tier verdict logic</p>
+  <h2>How a model earns a tier</h2>
+  <p class="kick2">Each verdict is a set of hard floors. A model must clear all of them for that tier.</p>
+  <div class="framed"><table class="mini">
+    <thead><tr><th>Verdict</th><th>Must clear</th></tr></thead>
+    <tbody><!-- SLOT:verdict_logic_rows --></tbody>
+  </table></div>
+</div></section>
+
+<section class="reveal"><div class="wrap">
+  <p class="seclabel">The dimensions · 9 deterministic</p>
+  <h2>What each metric tests</h2>
+  <p class="kick2">Generated from the committed tasksets (<code>eval/tasksets/v1/*.json</code>), so it matches what actually runs. Five shown; the rest follow the same shape.</p>
+
+<!-- SLOT:dimension_cards -->
+
+  <ul class="bul">
+    <li><b>single_step · multi_step · tool_args · stt_robustness</b> render as the same card shape (purpose, pass criterion, example tasks, scorer, sampling). Omitted here for length.</li>
+  </ul>
+</div></section>
+
+<section class="reveal"><div class="wrap">
+  <p class="seclabel">Latency · reference only</p>
+  <h2>How first-token latency is measured</h2>
+  <p class="kick2">The one metric that is not host-independent. Published as a reference-host figure; run <code>sotto-eval</code> for your own box.</p>
+<!-- SLOT:latency_card -->
+  <ul class="bul">
+    <li><b>Why content, not first-token.</b> Gemma reasons for hundreds of tokens before speaking; the voice budget is about when the user hears words, so the gate is time-to-first-<i>content</i>, with thinking off.</li>
+    <li><b>Host-dependent.</b> Latency reflects the reference mini. Quality, tool, safety, and format do not depend on the host; latency does.</li>
+  </ul>
+</div></section>
+
+<section class="reveal"><div class="wrap">
+  <p class="seclabel">Judged fixtures · 4 open-ended</p>
+  <h2>How judged replies are graded</h2>
+  <p class="kick2">Open-ended replies (where no deterministic check fits) are graded by two judges under three policies. Generated from <code>eval/tasksets/v1</code> rubrics and <code>eval/judging/v1</code> prompts.</p>
+<!-- SLOT:judged_methodology -->
+
+  <ul class="bul"><li><b>Caveats.</b> 2 samples per fixture, no human-kappa calibration, text-channel fixtures only.</li></ul>
+</div></section>
+
+<footer><div class="wrap">
+  <p class="regen">Generated from <code>eval/tasksets/v1</code>, <code>eval/rules.py</code>, and <code>eval/judging/v1</code> · suite v1.</p>
+</div></footer>
+
+<script>
+  const io = new IntersectionObserver((es)=>{for(const e of es){if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target);}}},{threshold:.1,rootMargin:'0px 0px -8% 0px'});
+  document.querySelectorAll('.reveal').forEach((el)=>io.observe(el));
+</script>
+
+</body>
+</html>
