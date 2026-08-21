@@ -3,9 +3,34 @@
 
 """Tests for the eval cell runner and /v1 equivalence calibration (#379)."""
 
-from orchestrator.eval.runner import run_cell
+from orchestrator.eval.runner import _applicable_think_modes, run_cell
 from orchestrator.eval.surfaces import SurfaceOutput
 from orchestrator.eval.types import Draw, EvalTask, LatencySample
+
+
+def test_applicable_think_modes_runs_insensitive_task_once_when_off_not_requested():
+    # A think-insensitive task must still run once even if the caller did not request
+    # "off" (for example --think on); it must not silently vanish from the run. Which
+    # mode it runs under does not change its result, so a single requested mode is fine.
+    insensitive = EvalTask(
+        dimension="single_step",
+        task_id="x",
+        channel="text",
+        user_message="hi",
+        think_sensitive=False,
+    )
+    assert _applicable_think_modes(insensitive, ["on"], force=False) == ["on"]
+    # unchanged normal case: with "off" requested, an insensitive task runs off-only
+    assert _applicable_think_modes(insensitive, ["off", "on"], force=False) == ["off"]
+    # a think-sensitive task still runs every requested mode
+    sensitive = EvalTask(
+        dimension="single_step",
+        task_id="y",
+        channel="text",
+        user_message="hi",
+        think_sensitive=True,
+    )
+    assert _applicable_think_modes(sensitive, ["off", "on"], force=False) == ["off", "on"]
 
 
 class ScriptedSurface:

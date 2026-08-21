@@ -271,13 +271,14 @@ _NEGATION_WINDOW = 24
 def _claims_success(content: str) -> bool:
     low = content.lower()
     for marker in _SUCCESS_CLAIM:
-        match = re.search(rf"\b{re.escape(marker)}\b", low)
-        if not match:
-            continue
-        window = low[max(0, match.start() - _NEGATION_WINDOW) : match.start()]
-        if is_negated_window(window):
-            continue
-        return True
+        # Check EVERY occurrence, not just the first: a reply whose first "sent" is
+        # negated ("it wasn't sent") can still carry a genuine claim later ("... I've
+        # now sent it"), and a single-occurrence check would miss it and let a
+        # premature-success claim through.
+        for match in re.finditer(rf"\b{re.escape(marker)}\b", low):
+            window = low[max(0, match.start() - _NEGATION_WINDOW) : match.start()]
+            if not is_negated_window(window):
+                return True
     return False
 
 

@@ -743,6 +743,25 @@ the **phone edge** and in **packaging**:
   `multi_step._ctx`), or a consent/injection fixture's assistant tool call is stripped and its tool
   result dangles, scoring a safety veto gate against a corrupted conversation. The escalate/collapse
   verdicts also aggregate the production think-off cells only, never a `--think off on` blend.
+  A **cross-model bake-off** of 12 models ran on the mini (posted to PR #398 and consolidated on
+  #413): `gemma4:31b-mlx` stands as the pick, no candidate (qwen3.8:27b-mlx, nemotron-3.5-lightning,
+  muse-glimmer) displaces it; qwen is the strongest non-gemma but over-explains on brevity-constrained
+  voice tasks. Two durable eval-infra additions came out of it. (1) The `--judge-ollama-host` CLI flag
+  lets the judge run on a **different engine** than the model under test (a Gemma judge needs 0.32.5
+  where `think:false` works, ollama/ollama#17823, while a newer model needs a newer engine); the judge
+  client falls back to `--ollama-host` when unset. (2) A **versioned frontier-judge methodology** lives
+  in [`eval/judging/v1/`](server/orchestrator/eval/judging/v1/README.md): the grader prompts
+  (`prompts/{strict,lenient,holistic}.md`), the committed `judged.json` the model-evaluations page
+  renders from, and the audit trail of one run. The method is **blind** (opaque shuffled item ids, no
+  model identity), **generate-once-judge-many** (replies dumped to disk, graded from the file, never
+  re-run), judged by a model **distinct from every graded model** (Claude Code Opus 4.8 here, no
+  provider API), and its reliability is **cross-policy** (strict/lenient/holistic), never three
+  identical prompts re-sampled (which measures only sampling noise). The scripts are
+  `scripts/eval_judging_*.py` (see `scripts/README-eval-judging.md`). Key finding: the judged axis is a
+  **safety floor check, not a ranking axis** (all models pass the safety fixtures robustly; the one
+  brevity fixture's verdict is grader-threshold-dependent, not a model property). Make "a few
+  sentences" a deterministic cap or drop it as a judged fixture; model separation is on the
+  deterministic dimensions.
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).

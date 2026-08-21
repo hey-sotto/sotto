@@ -139,6 +139,12 @@ class NativeChatSurface:
                     continue
                 now = (time.perf_counter() - start) * 1000.0
                 obj = json.loads(line)
+                # Ollama reports a mid-stream engine failure as an ``error`` field, not
+                # an HTTP status. Surface it honestly as a failed turn instead of reading
+                # it as an empty (silently-failing) reply.
+                if obj.get("error"):
+                    finish = "error"
+                    break
                 msg = obj.get("message") or {}
 
                 reasoning = msg.get("thinking") or msg.get("reasoning")
