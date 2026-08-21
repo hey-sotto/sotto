@@ -4,13 +4,51 @@
 
 from pathlib import Path
 
-from orchestrator.eval.pagegen.data import load_baselines, load_comparison, load_judged
+import orchestrator.eval
+from orchestrator.eval.pagegen.data import (
+    load_baselines,
+    load_comparison,
+    load_judged,
+    load_tasksets,
+)
+from orchestrator.eval.pagegen.methodology import (
+    render_dimension_cards,
+    render_judged_methodology,
+    render_latency_card,
+    render_verdict_logic_rows,
+)
 from orchestrator.eval.pagegen.summary import (
     render_judged_section,
     render_leaderboard_rows,
     render_recommended_strip,
     render_scorecards,
 )
+
+
+def _fill_slots(template: str, slots: dict[str, str]) -> str:
+    """Substitute each `<!-- SLOT:name -->` marker with its rendered fragment.
+
+    Arguments:
+        template: The raw template HTML, containing one or more
+            `<!-- SLOT:name -->` markers.
+        slots: A mapping of slot name to the HTML fragment that replaces it.
+
+    Returns:
+        The template with every slot in `slots` substituted.
+
+    Raises:
+        ValueError: If any `<!-- SLOT:name -->` marker remains unfilled
+            after substitution.
+    """
+    html = template
+    for name, fragment in slots.items():
+        html = html.replace(f"<!-- SLOT:{name} -->", fragment)
+
+    leftover = [line for line in html.splitlines() if "<!-- SLOT:" in line]
+    if leftover:
+        raise ValueError(f"unfilled slot markers remain: {leftover}")
+
+    return html
 
 
 def render_summary_html(data_dir: Path, templates_dir: Path) -> str:
@@ -47,12 +85,40 @@ def render_summary_html(data_dir: Path, templates_dir: Path) -> str:
         "scorecards": render_scorecards(reports, comparison),
     }
 
-    html = template
-    for name, fragment in slots.items():
-        html = html.replace(f"<!-- SLOT:{name} -->", fragment)
+    return _fill_slots(template, slots)
 
-    leftover = [line for line in html.splitlines() if "<!-- SLOT:" in line]
-    if leftover:
-        raise ValueError(f"unfilled slot markers remain: {leftover}")
 
-    return html
+def render_methodology_html(data_dir: Path, templates_dir: Path) -> str:
+    """Render the full evaluations methodology page.
+
+    Loads the committed judged artifact and every taskset, renders each of
+    the methodology page's slots, and substitutes them into the
+    `evaluations_methodology.html` template.
+
+    Arguments:
+        data_dir: Path to the committed eval data directory (for example
+            ``eval``), holding ``judging/v1/judged.json``.
+        templates_dir: Path to the pagegen templates directory, holding
+            ``evaluations_methodology.html``.
+
+    Returns:
+        The full rendered HTML page.
+
+    Raises:
+        ValueError: If any `<!-- SLOT:name -->` marker remains unfilled
+            after substitution.
+    """
+    taskset_dir = Path(orchestrator.eval.__file__).parent / "tasksets" / "v1"
+    tasksets = load_tasksets(taskset_dir)
+    judged = load_judged(data_dir / "judging" / "v1" / "judged.json")
+
+    template = (templates_dir / "evaluations_methodology.html").read_text()
+
+    slots = {
+        "dimension_cards": render_dimension_cards(tasksets),
+        "verdict_logic_rows": render_verdict_logic_rows(),
+        "latency_card": render_latency_card(),
+        "judged_methodology": render_judged_methodology(judged),
+    }
+
+    return _fill_slots(template, slots)
