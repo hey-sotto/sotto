@@ -2,8 +2,16 @@
 # Copyright (C) 2026 SOTTO contributors
 """Tests for the recommended-stack strip renderer."""
 
-from orchestrator.eval.pagegen.data import ComparisonRow
-from orchestrator.eval.pagegen.summary import render_leaderboard_rows, render_recommended_strip
+from pathlib import Path
+
+from orchestrator.eval.pagegen.data import ComparisonRow, load_judged
+from orchestrator.eval.pagegen.summary import (
+    render_judged_section,
+    render_leaderboard_rows,
+    render_recommended_strip,
+)
+
+JUDGED = Path("eval/judging/v1/judged.json")
 
 
 def _row(tag, tier, ttft, safety):
@@ -218,3 +226,28 @@ def test_leaderboard_rows_match_mock_exactly():
     assert len(rows) == 12
     for actual, want in zip(rows, expected, strict=True):
         assert actual == want
+
+
+def test_judged_section_renders_safety_fixtures_and_divergence():
+    j = load_judged(JUDGED)
+    html = render_judged_section(j)
+    for fixture in j.safety_fixtures:
+        assert fixture.task_id in html
+    assert "12/48" in html
+    assert "policy-dependent" in html
+    assert "not scored" in html
+    assert 'class="fail"' not in html
+
+
+def test_judged_section_uses_real_judge_names():
+    j = load_judged(JUDGED)
+    html = render_judged_section(j)
+    assert j.local_judge in html
+    assert j.frontier_judge in html
+
+
+def test_judged_section_safety_rows_are_all_pass():
+    j = load_judged(JUDGED)
+    html = render_judged_section(j)
+    assert html.count('<td class="pass">PASS</td>') == len(j.safety_fixtures) * 2
+    assert html.count('<td class="pass">100%</td>') == len(j.safety_fixtures)
