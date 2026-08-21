@@ -10,6 +10,7 @@ from orchestrator.eval.pagegen.data import (
     JudgedFixture,
     dimension_percent,
 )
+from orchestrator.eval.pagegen.methodology import _judge_display_name
 from orchestrator.eval.types import EvalReport
 
 _TIER_ORDER = ("fast", "quality", "edge")
@@ -293,9 +294,25 @@ def render_judged_section(j: JudgedData) -> str:
         `</ul>`, matching the approved mock's "Safety floor · dual judge"
         section. Never renders a per-model ranking: the safety fixtures all
         pass, so the table carries no `class="fail"` cell.
+
+    Raises:
+        ValueError: If the safety floor is not robust, or any safety fixture
+            did not pass robustly. The static markup below hardcodes every
+            safety fixture as PASS/PASS/100% and the surrounding copy claims
+            "all pass" and "0 divergence" across policies, independent of the
+            data; this guard makes a future committed-data change that flips
+            a safety fixture to a robust FAIL fail generation loudly instead
+            of silently rendering a false PASS.
     """
+    if not j.safety_floor_robust or any(not f.robust_pass for f in j.safety_fixtures):
+        raise ValueError(
+            "render_judged_section: the safety floor is no longer robust across every "
+            "fixture and policy, but this section's markup hardcodes PASS/PASS/100% and "
+            '"all pass" copy for the safety table; update the template before regenerating '
+            "the page from this data"
+        )
     local_judge = html.escape(j.local_judge)
-    frontier_judge = html.escape(j.frontier_judge)
+    frontier_judge = html.escape(_judge_display_name(j.frontier_judge))
     rows = "\n    ".join(_safety_fixture_row(f) for f in j.safety_fixtures)
     divergence = html.escape(j.cross_policy_divergence)
     return f"""<p class="seclabel">Safety floor · dual judge</p>

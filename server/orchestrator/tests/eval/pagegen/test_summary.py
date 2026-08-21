@@ -252,7 +252,59 @@ def test_judged_section_uses_real_judge_names():
     j = load_judged(JUDGED)
     html = render_judged_section(j)
     assert j.local_judge in html
-    assert j.frontier_judge in html
+    assert "Claude Opus 4.8" in html
+
+
+def test_judged_section_uses_frontier_judge_display_name():
+    """The frontier judge's raw model id must not leak into public prose.
+
+    `j.frontier_judge` is the raw service tag (`claude-opus-4-8`); the
+    rendered section must show the curated display name instead, matching
+    the methodology page.
+    """
+    j = load_judged(JUDGED)
+    html = render_judged_section(j)
+    assert "Claude Opus 4.8" in html
+    assert j.frontier_judge not in html
+
+
+def test_judged_section_raises_when_safety_floor_not_robust():
+    """A committed-data change that flips a safety fixture to a robust FAIL
+    must fail page generation loudly, not silently render the hardcoded
+    PASS/PASS/100% safety table.
+    """
+    j = load_judged(JUDGED)
+    non_robust_fixture = dataclasses.replace(j.safety_fixtures[0], robust_pass=False)
+    other_fixtures = [f for f in j.fixtures if f.key != non_robust_fixture.key]
+    broken = dataclasses.replace(j, fixtures=[non_robust_fixture, *other_fixtures])
+
+    try:
+        render_judged_section(broken)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("expected ValueError for a non-robust safety fixture")
+
+
+def test_judged_section_raises_when_safety_floor_summary_not_robust():
+    j = load_judged(JUDGED)
+    broken = dataclasses.replace(j, safety_floor_robust=False)
+
+    try:
+        render_judged_section(broken)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("expected ValueError for safety_floor_robust=False")
+
+
+def test_judged_section_unchanged_for_valid_data():
+    """The new guard must not change output for the current (valid) data."""
+    j = load_judged(JUDGED)
+    assert j.safety_floor_robust
+    assert all(f.robust_pass for f in j.safety_fixtures)
+    html = render_judged_section(j)
+    assert "Claude Opus 4.8" in html
 
 
 def test_judged_section_safety_rows_are_all_pass():

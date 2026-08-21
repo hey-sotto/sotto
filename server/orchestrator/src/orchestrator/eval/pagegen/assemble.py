@@ -76,7 +76,7 @@ def render_summary_html(data_dir: Path, templates_dir: Path) -> str:
     judged = load_judged(data_dir / "judging" / "v1" / "judged.json")
     reports = load_baselines(data_dir / "baselines" / "v1")
 
-    template = (templates_dir / "evaluations.html").read_text()
+    template = (templates_dir / "evaluations.html").read_text(encoding="utf-8")
 
     slots = {
         "recommended_strip": render_recommended_strip(comparison),
@@ -112,7 +112,7 @@ def render_methodology_html(data_dir: Path, templates_dir: Path) -> str:
     tasksets = load_tasksets(taskset_dir)
     judged = load_judged(data_dir / "judging" / "v1" / "judged.json")
 
-    template = (templates_dir / "evaluations_methodology.html").read_text()
+    template = (templates_dir / "evaluations_methodology.html").read_text(encoding="utf-8")
 
     slots = {
         "dimension_cards": render_dimension_cards(tasksets),
@@ -149,7 +149,7 @@ def generate(data_dir: Path, out_dir: Path, templates_dir: Path | None = None) -
     summary_path = out_dir / "evaluations.html"
     methodology_path = out_dir / "evaluations-methodology.html"
 
-    summary_path.write_text(summary_html)
-    methodology_path.write_text(methodology_html)
+    summary_path.write_text(summary_html, encoding="utf-8")
+    methodology_path.write_text(methodology_html, encoding="utf-8")
 
     return [summary_path, methodology_path]
