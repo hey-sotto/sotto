@@ -26,6 +26,7 @@ def test_summary_page_matches_committed():
 
 
 def test_methodology_page_matches_committed():
-    assert render_methodology_html(DATA, TEMPLATES) == (
-        DOCS / "evaluations-methodology.html"
-    ).read_text()
+    assert (
+        render_methodology_html(DATA, TEMPLATES)
+        == (DOCS / "evaluations-methodology.html").read_text()
+    )

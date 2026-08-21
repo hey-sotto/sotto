@@ -762,6 +762,16 @@ the **phone edge** and in **packaging**:
   brevity fixture's verdict is grader-threshold-dependent, not a model property). Make "a few
   sentences" a deterministic cap or drop it as a judged fixture; model separation is on the
   deterministic dimensions.
+  The public model-evaluations pages are now live too. `docs/evaluations.html` and
+  `docs/evaluations-methodology.html` are generated, not hand-written: `orchestrator.eval.pagegen`
+  (`assemble.py`, `data.py`, `summary.py`, `methodology.py`, and the `templates/` slot markup)
+  renders both from the same committed artifacts the judge session produced (`comparison.json`,
+  `judged.json`, the packaged baselines, the tasksets), via `python -m orchestrator.eval.pagegen
+  --out-dir docs`. The pages cannot drift silently: `tests/eval/pagegen/test_drift.py` regenerates
+  both in memory and asserts byte-equality against the committed files, and it runs as part of the
+  required Python gate (`uv run pytest`), no separate CI job needed. Any change to a committed eval
+  artifact or a pagegen template must be followed by regenerating and re-committing the two HTML
+  files, or the drift test fails the gate.
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).
