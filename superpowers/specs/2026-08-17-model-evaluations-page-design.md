@@ -1,4 +1,4 @@
-# Model-evaluations page (sotto.doyled-it.com) — design
+# Model-evaluations page (sotto.doyled-it.com): design
 
 Date: 2026-08-17 (revised 2026-08-18 after #413 sections A–D went final)
 Issue: #413 (refs #379, #398, #414)
@@ -29,14 +29,14 @@ JetBrains Mono, the shush-bubble mark), linked from the `index.html` nav.
 
 All four sections of the #413 "Current reference numbers" comment are final:
 
-- **A** — the 3 shipped gemma tiers, full 9-dimension suite incl. multi_step, ollama **0.32.5**.
+- **A**: the 3 shipped gemma tiers, full 9-dimension suite incl. multi_step, ollama **0.32.5**.
   Committed as baseline JSON (`eval/baselines/v1/*.json`).
-- **B** — the 9-model cross-model comparison, ollama 0.32.5. Its `deepQ` column is rotating-judge
+- **B**: the 9-model cross-model comparison, ollama 0.32.5. Its `deepQ` column is rotating-judge
   and **directional-only; not published** (superseded by section D).
-- **C** — the 3 new candidates (qwen3.8:27b-mlx, nemotron-3.5-lightning:30b-mlx, muse-glimmer:30b-mlx),
+- **C**: the 3 new candidates (qwen3.8:27b-mlx, nemotron-3.5-lightning:30b-mlx, muse-glimmer:30b-mlx),
   full deterministic dims **incl. multi_step now measured**, ollama **0.32.14**. Numbers live in the
   comment, not yet committed as baseline JSON.
-- **D** — the judged axis: a fixed local judge (**gemma4:26b-mlx** on 0.32.5) plus a frontier judge
+- **D**, the judged axis: a fixed local judge (**gemma4:26b-mlx** on 0.32.5) plus a frontier judge
   (**Claude Opus 4.8**), grading the same open-ended replies from the 3 candidates. Final.
 
 ## Decisions (settled in brainstorming)
@@ -45,7 +45,7 @@ All four sections of the #413 "Current reference numbers" comment are final:
   per-model depth sits below it.
 - **Judged treatment C: deterministic-lead, judged-as-its-own-section.** The lead matrix carries
   only host-independent, authoritative axes that exist for all 12 (safety, tool, TTFT, multimodal,
-  verdict) — zero empty cells. The judged/dual-judge axis lives in its own section below, because it
+  verdict). Zero empty cells. The judged/dual-judge axis lives in its own section below, because it
   is a different shape entirely (per-fixture, two judges) and cannot sit in a per-model matrix cell.
   Section E (the frontier run across all six on-disk models, gemma tiers included) plus a
   policy-diversity re-grade settled what this section is: **a safety floor, not a ranking.** All six
@@ -69,7 +69,7 @@ All four sections of the #413 "Current reference numbers" comment are final:
   emits a full per-dimension scorecard for every model whose committed baseline carries full-suite
   data. As of 2026-08-18 that is 6 models (3 shipped tiers + the 3 candidates, all with multi_step),
   rendered once that data is committed; the ornith / btl-4 / e2b comparison-only rows do not get a
-  card. Every model still appears in the lead matrix. The page never hardcodes a model count — the
+  card. Every model still appears in the lead matrix. The page never hardcodes a model count. The
   committed data decides depth, so no manufactured "not measured" holes.
 - **Generator lives in the eval package**, reusing the typed baseline/comparison codecs.
 - **CI drift-check** guards the committed HTML against the committed data.
@@ -157,7 +157,7 @@ The page reads **only committed data**. Committed sources:
 ## Generator & regeneration
 
 - A **hand-authored HTML template** owns everything that is craft, not data: the inline CSS (a
-  curated subset of the site tokens + the components this page needs — table, spec cards, callouts,
+  curated subset of the site tokens + the components this page needs: table, spec cards, callouts,
   seclabel, topnav, footer), the prose, the section skeleton, the trust-legend and methodology copy.
   The template has marked data slots.
 - A **generator module in the eval package**: `server/orchestrator/src/orchestrator/eval/pagegen.py`.
@@ -178,30 +178,30 @@ The split is deliberate: **prose and design stay hand-crafted; only the numbers 
 
 `docs/evaluations.html`, top to bottom:
 
-1. **Header** — kicker (`MODEL EVALUATIONS`), title, one-line what-this-is, meta line: suite `v1`,
+1. **Header**: kicker (`MODEL EVALUATIONS`), title, one-line what-this-is, meta line: suite `v1`,
    reference host `M4 Pro / 48 GB`, and the two load-bearing caveats up front (engine version is
    not uniform; latency is reference-only). Nav link back to the design site.
-2. **Trust-legend band** — the facts before any number: (a) safety / tool / format / STT are
+2. **Trust-legend band**: the facts before any number: (a) safety / tool / format / STT are
    host-independent and authoritative; (b) latency is a reference-host figure only, and (c) the two
    ollama engines and *why* (ollama/ollama#17823 breaks `think:false` on Gemma 4 at 0.32.14, so
-   gemma tiers were measured on 0.32.5 and the candidates on 0.32.14) — with the rule: **do not
+   gemma tiers were measured on 0.32.5 and the candidates on 0.32.14), with the rule: **do not
    compare latency across engines.** This band carries the weight the flat leaderboard (C2) needs.
-3. **Recommended-stack strip** (A1) — three cards: Fast=`gemma4:26b-mlx`, Quality=`gemma4:31b-mlx`,
+3. **Recommended-stack strip** (A1): three cards: Fast=`gemma4:26b-mlx`, Quality=`gemma4:31b-mlx`,
    Edge=`gemma4:e4b`, each with a one-line why. Generated from the comparison artifact's `verdict`
    field so it cannot contradict the matrix.
-4. **Lead matrix** (C2) — all 12 models, flat sortable leaderboard. Columns: Model · Engine (color
+4. **Lead matrix** (C2): all 12 models, flat sortable leaderboard. Columns: Model · Engine (color
    stamp) · Safety · Tool · TTFT(ref) · Multimodal · Verdict. These are the **true common
-   denominator across all 12** — the 6 comparison-only models (31b-it-qat, ornith ×2, e2b, btl-4,
+   denominator across all 12**: the 6 comparison-only models (31b-it-qat, ornith ×2, e2b, btl-4,
    12b) only ran safety / tool / TTFT, so voice-format, STT, instruction, etc. are NOT matrix
    columns (they would hole out for those 6); they live in the scorecards instead. Disqualified
    rows dimmed with a coral flag + reason. Every cell is real and final.
-5. **Judged floor-check section** — the judged axis as a safety-and-brevity floor (all six evaluated
+5. **Judged floor-check section**: the judged axis as a safety-and-brevity floor (all six evaluated
    models score identically), plus the reproducible-vs-frontier credibility story. See below.
-6. **Drill-down scorecards** (B1) — a full per-dimension card for each model with full committed
+6. **Drill-down scorecards** (B1): a full per-dimension card for each model with full committed
    data (6 models: 3 gemma tiers + 3 candidates). Bars per dimension, the reference TTFT, the tier
    verdict, the engine + suite stamp. Candidate cards carry the 0.32.14 stamp.
-7. **Methodology & provenance** — see below.
-8. **Footer** — regen stamp ("Generated from `eval/baselines/v1` on <date>") and "run `sotto-eval`
+7. **Methodology & provenance**: see below.
+8. **Footer**: regen stamp ("Generated from `eval/baselines/v1` on <date>") and "run `sotto-eval`
    for your own host numbers."
 
 ## Judged safety-floor section (safety floor, not a ranking)
@@ -250,12 +250,12 @@ the published judged numbers; links to #379 / #398.
 
 ## Sequencing & dependencies
 
-- **All deterministic sections (A–C) are final** as of 2026-08-18 — the leaderboard, scorecards,
+- **All deterministic sections (A–C) are final** as of 2026-08-18: the leaderboard, scorecards,
   recommended strip, trust-legend and methodology ship complete and do not move.
 - **The judged section (D) is built to its end-state schema now and fills as data commits.** The
   candidate rows are final; the **frontier-across-all-models run is in flight** and will add the
   gemma tiers' neutral judged numbers (and any remaining rows). Because the section is data-driven
-  over per-row coverage, landing those is a `judged.json` update + regen, not a redesign — so we
+  over per-row coverage, landing those is a `judged.json` update + regen, not a redesign. So we
   develop the whole page now assuming the judged data will be there.
 - The remaining build work is committing the not-yet-committed data (the 3 candidate baselines,
   `comparison.json`, `judged.json`) and building the generator + template + CI check.

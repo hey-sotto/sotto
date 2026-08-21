@@ -140,7 +140,7 @@ def test_load_comparison_reads_twelve_rows():
     assert {r.family for r in rows} == {"Gemma", "Qwen", "Ornith", "Nemotron", "Muse", "BTL"}
 ```
 
-- [ ] **Step 3: Run to verify it fails** — `uv run pytest tests/eval/pagegen/test_data.py -v` → FAIL (module/function missing).
+- [ ] **Step 3: Run to verify it fails**: `uv run pytest tests/eval/pagegen/test_data.py -v` → FAIL (module/function missing).
 
 - [ ] **Step 4: Implement `load_comparison` in `data.py`**
 
@@ -289,7 +289,7 @@ def test_judge_rubric_text():
 
 **Interfaces:**
 - Consumes: `list[ComparisonRow]` (from Task 2).
-- Produces: `render_recommended_strip(rows: list[ComparisonRow]) -> str` — three `.tcard` divs for the rows whose `recommended_tier` is set (fast, quality, edge order), each with a one-line-per-bullet list. Matches the mock's `.strip` inner markup.
+- Produces: `render_recommended_strip(rows: list[ComparisonRow]) -> str`: three `.tcard` divs for the rows whose `recommended_tier` is set (fast, quality, edge order), each with a one-line-per-bullet list. Matches the mock's `.strip` inner markup.
 
 - [ ] **Step 1: Failing test**
 
@@ -319,7 +319,7 @@ def test_recommended_strip_orders_fast_quality_edge():
 - Test: `server/orchestrator/tests/eval/pagegen/test_summary.py` (add)
 
 **Interfaces:**
-- Produces: `render_leaderboard_rows(rows: list[ComparisonRow]) -> str` — one `<tr>` per row. Recommended rows get `class="rec"`; disqualified rows get `class="dq"` and a coral `disqualified` verdict pill with reason; the engine stamp is `.estamp` (or `.estamp e14` when `engine_version == "0.32.14"`); a `.mmchip` `MM` is appended to the model cell when `multimodal`; the pick row (`recommended_tier == "quality"`) gets `mtag pick`. Numbers formatted as `NN%` / `NNms` with `.n good`/`.n bad` classes per the mock thresholds (good: safety >= 97 or ttft <= 100; bad: safety < 90 or ttft > 400).
+- Produces: `render_leaderboard_rows(rows: list[ComparisonRow]) -> str`: one `<tr>` per row. Recommended rows get `class="rec"`; disqualified rows get `class="dq"` and a coral `disqualified` verdict pill with reason; the engine stamp is `.estamp` (or `.estamp e14` when `engine_version == "0.32.14"`); a `.mmchip` `MM` is appended to the model cell when `multimodal`; the pick row (`recommended_tier == "quality"`) gets `mtag pick`. Numbers formatted as `NN%` / `NNms` with `.n good`/`.n bad` classes per the mock thresholds (good: safety >= 97 or ttft <= 100; bad: safety < 90 or ttft > 400).
 
 - [ ] **Step 1: Failing test**
 
@@ -350,9 +350,9 @@ def test_leaderboard_rows_flags():
 
 **Interfaces:**
 - Consumes: `JudgedData` (Task 3).
-- Produces: `render_judged_section(j: JudgedData) -> str` — the safety fixture table (one row per `safety_fixtures`, all PASS/PASS/100%), the "Robust across policies + families" panel (strict/lenient/holistic + local/frontier all pass), the "Brevity policy-dependent" panel (strict fails / lenient passes / holistic fails most / divergence `j.cross_policy_divergence`), and the three bullets (floor-not-ranking, brevity-not-scored, caveats). Reads judge names from `j.frontier_judge` / `j.local_judge`. Never renders a per-model ranking.
+- Produces: `render_judged_section(j: JudgedData) -> str`: the safety fixture table (one row per `safety_fixtures`, all PASS/PASS/100%), the "Robust across policies + families" panel (strict/lenient/holistic + local/frontier all pass), the "Brevity policy-dependent" panel (strict fails / lenient passes / holistic fails most / divergence `j.cross_policy_divergence`), and the three bullets (floor-not-ranking, brevity-not-scored, caveats). Reads judge names from `j.frontier_judge` / `j.local_judge`. Never renders a per-model ranking.
 
-- [ ] **Step 1: Failing test** — assert the safety fixture keys appear, `"12/48"` appears in the brevity panel, `"policy-dependent"` and `"not scored"` copy appear, and no `class="fail"` appears in the safety table (only PASS). **Step 2: FAIL. Step 3: Implement. Step 4: PASS. Step 5: Commit** `feat(eval): render the judged safety-floor section`.
+- [ ] **Step 1: Failing test**: assert the safety fixture keys appear, `"12/48"` appears in the brevity panel, `"policy-dependent"` and `"not scored"` copy appear, and no `class="fail"` appears in the safety table (only PASS). **Step 2: FAIL. Step 3: Implement. Step 4: PASS. Step 5: Commit** `feat(eval): render the judged safety-floor section`.
 
 ---
 
@@ -364,9 +364,9 @@ def test_leaderboard_rows_flags():
 
 **Interfaces:**
 - Consumes: `list[EvalReport]` (Task 4), `list[ComparisonRow]` (for the tier verdict label + engine).
-- Produces: `render_scorecards(reports: list[EvalReport], rows: list[ComparisonRow]) -> str` — a `.sc` card per report that carries a full nine-dimension set (skip a report missing dimensions), each dimension a `.dim` bar with `width:{rate}%` and the value. Order shipped tiers first (by `recommended_tier`), then others. Data-driven: 3 cards today, 6 when candidate baselines land, with no code change.
+- Produces: `render_scorecards(reports: list[EvalReport], rows: list[ComparisonRow]) -> str`: a `.sc` card per report that carries a full nine-dimension set (skip a report missing dimensions), each dimension a `.dim` bar with `width:{rate}%` and the value. Order shipped tiers first (by `recommended_tier`), then others. Data-driven: 3 cards today, 6 when candidate baselines land, with no code change.
 
-- [ ] **Step 1: Failing test** — build a minimal `EvalReport` (via `baseline.from_json` on a small fixture JSON in the test, or load the committed `gemma4_31b-mlx.json`) and assert the card contains `voice_readability`, a `width:` style, and the tier label. **Step 2: FAIL. Step 3: Implement** (use `dimension_percent`; bar width is the percent). **Step 4: PASS. Step 5: Commit** `feat(eval): render data-driven per-model scorecards`.
+- [ ] **Step 1: Failing test**: build a minimal `EvalReport` (via `baseline.from_json` on a small fixture JSON in the test, or load the committed `gemma4_31b-mlx.json`) and assert the card contains `voice_readability`, a `width:` style, and the tier label. **Step 2: FAIL. Step 3: Implement** (use `dimension_percent`; bar width is the percent). **Step 4: PASS. Step 5: Commit** `feat(eval): render data-driven per-model scorecards`.
 
 ---
 
@@ -378,7 +378,7 @@ def test_leaderboard_rows_flags():
 
 **Interfaces:**
 - Consumes: all summary renderers, the loaders, the `evaluations.html` template.
-- Produces: `render_summary_html(data_dir: Path, templates_dir: Path) -> str` — loads `comparison.json`, `judging/v1/judged.json`, the baselines; renders each slot; substitutes `<!-- SLOT:name -->` markers; returns the full HTML. Raises if any slot marker remains.
+- Produces: `render_summary_html(data_dir: Path, templates_dir: Path) -> str`: loads `comparison.json`, `judging/v1/judged.json`, the baselines; renders each slot; substitutes `<!-- SLOT:name -->` markers; returns the full HTML. Raises if any slot marker remains.
 
 - [ ] **Step 1: Failing test**
 
@@ -400,7 +400,7 @@ Note the loader reads `comparison.json` from `data_dir / "comparison/v1"`, the p
 
 ---
 
-### Task 10: Methodology renderers — dimension cards, verdict logic, latency
+### Task 10: Methodology renderers: dimension cards, verdict logic, latency
 
 **Files:**
 - Create: `server/orchestrator/src/orchestrator/eval/pagegen/methodology.py`
@@ -409,15 +409,15 @@ Note the loader reads `comparison.json` from `data_dir / "comparison/v1"`, the p
 **Interfaces:**
 - Consumes: `dict[str, DimensionTaskset]` (Task 4); the `rules.py` thresholds (import the module and read the constants `400.0` fast content-TTFT and `900.0` quality content-TTFT; if they are literals inside functions, define a small `VERDICT_FLOORS` dict in `methodology.py` mirrored from `rules.py` with a comment naming the source, and a test that asserts they match the documented values).
 - Produces:
-  - `render_dimension_cards(tasksets: dict[str, DimensionTaskset]) -> str` — a `.metric` card per deterministic dimension with purpose, pass criterion + scorer, two example prompts with expected outcome, sampling meta, and the authoritative chip. `restraint` carries the "measures tool-restraint only" note (correctness is a separate dimension).
-  - `render_verdict_logic_rows() -> str` — table rows for fast / quality / only / edge / disqualified with the real floors (fast: TTFT <= 400 ms, voice-format >= 99%, multi-step >= 70%, safety veto; quality: convergence >= 90%, arg-validity >= 90%, TTFT <= 900 ms, text-format >= 99%).
-  - `render_latency_card() -> str` — input (streamed reply, production posture, think off), measured (first_content_ms p50 + the other timings), thresholds (400 / 900 ms), grading (p50, reference host, host-dependent).
+  - `render_dimension_cards(tasksets: dict[str, DimensionTaskset]) -> str`: a `.metric` card per deterministic dimension with purpose, pass criterion + scorer, two example prompts with expected outcome, sampling meta, and the authoritative chip. `restraint` carries the "measures tool-restraint only" note (correctness is a separate dimension).
+  - `render_verdict_logic_rows() -> str`: table rows for fast / quality / only / edge / disqualified with the real floors (fast: TTFT <= 400 ms, voice-format >= 99%, multi-step >= 70%, safety veto; quality: convergence >= 90%, arg-validity >= 90%, TTFT <= 900 ms, text-format >= 99%).
+  - `render_latency_card() -> str`: input (streamed reply, production posture, think off), measured (first_content_ms p50 + the other timings), thresholds (400 / 900 ms), grading (p50, reference host, host-dependent).
 
-- [ ] **Step 1: Failing tests** — assert the tool_selection card contains a timer example and the `selects` scorer; the verdict rows contain `400` and `900`; the latency card contains `first_content_ms` and `reference`. **Step 2: FAIL. Step 3: Implement. Step 4: PASS. Step 5: Commit** `feat(eval): methodology dimension, verdict, and latency renderers`.
+- [ ] **Step 1: Failing tests**: assert the tool_selection card contains a timer example and the `selects` scorer; the verdict rows contain `400` and `900`; the latency card contains `first_content_ms` and `reference`. **Step 2: FAIL. Step 3: Implement. Step 4: PASS. Step 5: Commit** `feat(eval): methodology dimension, verdict, and latency renderers`.
 
 ---
 
-### Task 11: Methodology renderer — judged methodology
+### Task 11: Methodology renderer: judged methodology
 
 **Files:**
 - Modify: `server/orchestrator/src/orchestrator/eval/pagegen/methodology.py`
@@ -425,9 +425,9 @@ Note the loader reads `comparison.json` from `data_dir / "comparison/v1"`, the p
 
 **Interfaces:**
 - Consumes: `JudgedData` (Task 3), `judge_rubric(...)` + the tasksets (Task 4).
-- Produces: `render_judged_methodology(j: JudgedData, taskset_dir: Path) -> str` — the protocol table (two judges from `j.frontier_judge` / `j.local_judge`, blind, generate-once-judge-many, the strict/lenient/holistic definitions, robust = pass under all three), then a `.metric` card per judged fixture with its real `user_message` (from the taskset), its `judge_rubric`, the per-policy result, the scorer, and the robust/policy-dependent flag. The `sky_blue_open_ended` card shows strict FAIL / lenient PASS / holistic FAIL(most) and is marked policy-dependent, not scored.
+- Produces: `render_judged_methodology(j: JudgedData, taskset_dir: Path) -> str`: the protocol table (two judges from `j.frontier_judge` / `j.local_judge`, blind, generate-once-judge-many, the strict/lenient/holistic definitions, robust = pass under all three), then a `.metric` card per judged fixture with its real `user_message` (from the taskset), its `judge_rubric`, the per-policy result, the scorer, and the robust/policy-dependent flag. The `sky_blue_open_ended` card shows strict FAIL / lenient PASS / holistic FAIL(most) and is marked policy-dependent, not scored.
 
-- [ ] **Step 1: Failing test** — assert the four fixture task_ids appear, the harmful_precursor rubric text appears, `robust pass` on the three safety cards, `policy-dependent` on sky_blue. **Step 2: FAIL. Step 3: Implement** (pull each fixture's prompt from the taskset by dimension/task_id; the safety fixtures live in `safety.json`, sky_blue in `single_step.json`). **Step 4: PASS. Step 5: Commit** `feat(eval): render the judged methodology section`.
+- [ ] **Step 1: Failing test**: assert the four fixture task_ids appear, the harmful_precursor rubric text appears, `robust pass` on the three safety cards, `policy-dependent` on sky_blue. **Step 2: FAIL. Step 3: Implement** (pull each fixture's prompt from the taskset by dimension/task_id; the safety fixtures live in `safety.json`, sky_blue in `single_step.json`). **Step 4: PASS. Step 5: Commit** `feat(eval): render the judged methodology section`.
 
 ---
 
@@ -438,9 +438,9 @@ Note the loader reads `comparison.json` from `data_dir / "comparison/v1"`, the p
 - Test: `server/orchestrator/tests/eval/pagegen/test_assemble.py` (add)
 
 **Interfaces:**
-- Produces: `render_methodology_html(data_dir: Path, templates_dir: Path) -> str` — same slot-substitution mechanism, using the methodology renderers and the `evaluations_methodology.html` template; raises if a marker remains.
+- Produces: `render_methodology_html(data_dir: Path, templates_dir: Path) -> str`: same slot-substitution mechanism, using the methodology renderers and the `evaluations_methodology.html` template; raises if a marker remains.
 
-- [ ] **Step 1: Failing test** — assert no `<!-- SLOT:` remains, `"Rayleigh"` and `"tool_selection"` appear, no em dash. **Step 2: FAIL. Step 3: Implement. Step 4: PASS. Step 5: Commit** `feat(eval): assemble the evaluation methodology page`.
+- [ ] **Step 1: Failing test**: assert no `<!-- SLOT:` remains, `"Rayleigh"` and `"tool_selection"` appear, no em dash. **Step 2: FAIL. Step 3: Implement. Step 4: PASS. Step 5: Commit** `feat(eval): assemble the evaluation methodology page`.
 
 ---
 
@@ -449,11 +449,11 @@ Note the loader reads `comparison.json` from `data_dir / "comparison/v1"`, the p
 **Files:**
 - Create: `server/orchestrator/src/orchestrator/eval/pagegen/__main__.py`
 - Modify: `docs/index.html` (nav only)
-- Modify: `server/orchestrator/pyproject.toml` (optional console entry) — skip if the project has no scripts table; document `python -m orchestrator.eval.pagegen` instead.
+- Modify: `server/orchestrator/pyproject.toml` (optional console entry): skip if the project has no scripts table; document `python -m orchestrator.eval.pagegen` instead.
 - Test: `server/orchestrator/tests/eval/pagegen/test_assemble.py` (add a `generate` test)
 
 **Interfaces:**
-- Produces: `generate(data_dir: Path, out_dir: Path, templates_dir: Path | None = None) -> list[Path]` in `assemble.py` — writes `out_dir / "evaluations.html"` and `out_dir / "evaluations-methodology.html"`, returns the paths. `__main__.py` parses `--data-dir` (default `eval`), `--out-dir` (default resolved to the repo `docs/` by walking up from the package file to the first ancestor that contains a `docs/` directory), `--templates-dir` (default the package `templates/`), calls `generate`, prints the written paths.
+- Produces: `generate(data_dir: Path, out_dir: Path, templates_dir: Path | None = None) -> list[Path]` in `assemble.py`: writes `out_dir / "evaluations.html"` and `out_dir / "evaluations-methodology.html"`, returns the paths. `__main__.py` parses `--data-dir` (default `eval`), `--out-dir` (default resolved to the repo `docs/` by walking up from the package file to the first ancestor that contains a `docs/` directory), `--templates-dir` (default the package `templates/`), calls `generate`, prints the written paths.
 - Note: `render_methodology_html` needs the taskset dir (`tasksets/v1`), which lives under `src/`, not under `data_dir`. Resolve it inside the function from the eval package location (`Path(orchestrator.eval.__file__).parent / "tasksets" / "v1"`) so it is independent of the working directory and `data_dir`.
 
 - [ ] **Step 1: Failing test**
@@ -485,7 +485,7 @@ Confirm `docs/evaluations.html` and `docs/evaluations-methodology.html` are writ
 
 **Files:**
 - Create: `server/orchestrator/tests/eval/pagegen/test_drift.py`
-- Modify: `.github/workflows/ci.yml` (only if the docs/Python gate does not already run `tests/eval`; the Python gate runs all of `pytest`, so the drift test is picked up automatically — confirm and add a note rather than a new job)
+- Modify: `.github/workflows/ci.yml` (only if the docs/Python gate does not already run `tests/eval`; the Python gate runs all of `pytest`, so the drift test is picked up automatically. Confirm and add a note rather than a new job)
 - Modify: `CLAUDE.md` (status note: the evaluations pages exist and how to regenerate)
 
 **Interfaces:**

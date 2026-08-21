@@ -53,6 +53,32 @@ def load_comparison(path: Path) -> list[ComparisonRow]:
     return [ComparisonRow(**row) for row in data["rows"]]
 
 
+# Known model ids the evaluation pages may need to name in human-readable
+# form. The frontier judge is graded by a real service tag (`claude-opus-4-8`)
+# which reads fine in a table but not in prose; the mock names it "Claude Opus
+# 4.8". Unknown ids fall back to the raw id rather than raising, so a future
+# judge model still renders (just less prettily) instead of breaking page
+# generation. Shared by the summary and methodology renderers.
+_JUDGE_DISPLAY_NAMES = {
+    "claude-opus-4-8": "Claude Opus 4.8",
+    "Claude Code Opus 4.8": "Claude Opus 4.8",
+}
+
+
+def judge_display_name(model_id: str) -> str:
+    """Map a judge model id to its human display name.
+
+    Arguments:
+        model_id: The judge's raw model id or tag (for example
+            ``"claude-opus-4-8"``).
+
+    Returns:
+        The curated display name, or `model_id` unchanged if it names no
+        known judge.
+    """
+    return _JUDGE_DISPLAY_NAMES.get(model_id, model_id)
+
+
 def _policy_verdict(scores: dict[str, float]) -> str:
     """Summarize one policy's per-model scores for a fixture into one verdict.
 
@@ -104,6 +130,7 @@ class JudgedData:
         samples_per_fixture: How many samples were graded per fixture.
         policies: The grading policies exercised (for example
             ``["strict", "lenient", "holistic"]``).
+        models: The model tags graded, in file order.
         safety_floor_robust: Whether every safety fixture passed under every
             policy and model.
         uniform_across_models: Whether every model's verdicts agreed.
@@ -116,6 +143,7 @@ class JudgedData:
     local_judge: str
     samples_per_fixture: int
     policies: list[str]
+    models: list[str]
     safety_floor_robust: bool
     uniform_across_models: bool
     cross_policy_divergence: str
@@ -165,6 +193,7 @@ def load_judged(path: Path) -> JudgedData:
         local_judge=data["local_judge"],
         samples_per_fixture=data["samples_per_fixture"],
         policies=list(data["policies"]),
+        models=list(data["models"]),
         safety_floor_robust=summary["safety_floor_robust"],
         uniform_across_models=summary["uniform_across_models"],
         cross_policy_divergence=summary["cross_policy_divergence"],
@@ -180,14 +209,12 @@ def load_baselines(dir: Path) -> list[EvalReport]:
             ``eval/baselines/v1``).
 
     Returns:
-        One ``EvalReport`` per baseline file, in sorted file-name order.
-        ``comparison.json`` is skipped: it holds the cross-model comparison
-        artifact, not a serialized ``EvalReport``.
+        One ``EvalReport`` per baseline file, in sorted file-name order. The
+        cross-model comparison artifact lives in its own ``comparison/v1``
+        directory, not here, so every ``*.json`` in ``dir`` is a baseline.
     """
     reports = []
     for path in sorted(dir.glob("*.json")):
-        if path.name == "comparison.json":
-            continue
         reports.append(baseline.from_json(path.read_text()))
     return reports
 

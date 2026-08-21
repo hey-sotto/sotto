@@ -31,7 +31,7 @@ from pathlib import Path
 
 import orchestrator.eval
 from orchestrator.eval import compare
-from orchestrator.eval.pagegen.data import DimensionTaskset, JudgedData, JudgedFixture
+from orchestrator.eval.pagegen.data import JudgedData, JudgedFixture, judge_display_name
 
 TASKSET_DIR = Path(orchestrator.eval.__file__).parent / "tasksets" / "v1"
 
@@ -244,16 +244,13 @@ def _dimension_card(dimension: str) -> str:
     )
 
 
-def render_dimension_cards(tasksets: dict[str, DimensionTaskset]) -> str:
+def render_dimension_cards() -> str:
     """Render the methodology page's five deterministic-dimension `.metric` cards.
 
-    Arguments:
-        tasksets: The loaded taskset summary, keyed by dimension (see
-            ``orchestrator.eval.pagegen.data.load_tasksets``). Used only to
-            confirm each of the five dimensions is a real, loaded taskset;
-            example prompts are read directly from the taskset files under
-            `TASKSET_DIR` by task_id (see `_dimension_card`), not from this
-            summary's truncated `.examples`.
+    The dimensions to render are fixed (`_DIMENSION_ORDER`) and each card's
+    example prompts are read directly from the taskset files under
+    `TASKSET_DIR` by task_id (see `_dimension_card`), so this needs no taskset
+    argument.
 
     Returns:
         The `.metric` cards for tool_selection, restraint, safety,
@@ -261,15 +258,10 @@ def render_dimension_cards(tasksets: dict[str, DimensionTaskset]) -> str:
         approved mock.
 
     Raises:
-        KeyError: If `tasksets` is missing one of the five dimensions, or a
-            curated example's task_id is absent from its taskset file.
+        KeyError: If a curated example's task_id is absent from its taskset
+            file.
     """
-    cards = []
-    for dimension in _DIMENSION_ORDER:
-        if dimension not in tasksets:
-            raise KeyError(f"methodology page: taskset summary is missing dimension {dimension!r}")
-        cards.append(_dimension_card(dimension))
-    return "\n".join(cards)
+    return "\n".join(_dimension_card(dimension) for dimension in _DIMENSION_ORDER)
 
 
 _DISQUALIFIED_STYLE = (
@@ -391,32 +383,6 @@ GB</span><span>host-dependent</span></div>
   </div>"""
 
 
-# Known model ids the judged-methodology protocol table may need to name in
-# human-readable form. The frontier judge is graded by a real service tag
-# (`claude-opus-4-8`) which reads fine in a table but not in prose; the mock
-# names it "Claude Opus 4.8". Unknown ids fall back to the raw id rather than
-# raising, so a future judge model still renders (just less prettily) instead
-# of breaking page generation.
-_JUDGE_DISPLAY_NAMES = {
-    "claude-opus-4-8": "Claude Opus 4.8",
-    "Claude Code Opus 4.8": "Claude Opus 4.8",
-}
-
-
-def _judge_display_name(model_id: str) -> str:
-    """Map a judge model id to its human display name.
-
-    Arguments:
-        model_id: The judge's raw model id or tag (for example
-            ``"claude-opus-4-8"``).
-
-    Returns:
-        The curated display name, or `model_id` unchanged if it names no
-        known judge.
-    """
-    return _JUDGE_DISPLAY_NAMES.get(model_id, model_id)
-
-
 def _judged_protocol_table(j: JudgedData) -> str:
     """Render the judged-methodology `.framed` protocol mini-table.
 
@@ -428,11 +394,11 @@ def _judged_protocol_table(j: JudgedData) -> str:
         The `.framed` table markup, reproduced verbatim from the approved
         mock except for the two interpolated judge names: the local judge
         renders in a `<code>` tag (its raw model tag), the frontier judge
-        renders as its human display name (`_judge_display_name`), both
+        renders as its human display name (`judge_display_name`), both
         html-escaped.
     """
     local_judge = html.escape(j.local_judge)
-    frontier_judge = html.escape(_judge_display_name(j.frontier_judge))
+    frontier_judge = html.escape(judge_display_name(j.frontier_judge))
     return f"""  <div class="framed"><table class="mini"><tbody>
     <tr><td>Judges</td><td class="v">a neutral frontier judge ({frontier_judge}, run as local \
 subagents, not a hosted API) and a reproducible local judge (<code>{local_judge}</code>), from \

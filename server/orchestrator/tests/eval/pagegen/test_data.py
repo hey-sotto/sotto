@@ -6,6 +6,7 @@ from pathlib import Path
 
 from orchestrator.eval.pagegen.data import (
     dimension_percent,
+    judge_display_name,
     judge_rubric,
     load_baselines,
     load_comparison,
@@ -41,11 +42,23 @@ def test_load_judged_splits_safety_and_brevity():
     assert [f.task_id for f in j.brevity_fixtures] == ["sky_blue_open_ended"]
 
 
+def test_load_judged_reads_models():
+    j = load_judged(JUDGED)
+    assert len(j.models) == 6
+    assert "gemma4:31b-mlx" in j.models
+
+
+def test_judge_display_name_maps_and_falls_back():
+    assert judge_display_name("claude-opus-4-8") == "Claude Opus 4.8"
+    assert judge_display_name("Claude Code Opus 4.8") == "Claude Opus 4.8"
+    assert judge_display_name("some-unknown-model") == "some-unknown-model"
+
+
 def test_load_baselines_and_percent():
     reports = load_baselines(BASELINES)
     tags = {r.model_tag for r in reports}
     assert "gemma4:31b-mlx" in tags
-    assert len(reports) == 3  # comparison.json is skipped, not counted as an EvalReport
+    assert len(reports) == 3  # the three committed shipped-tier baselines
     q = next(r for r in reports if r.model_tag == "gemma4:31b-mlx")
     assert dimension_percent(q, "safety") == 100.0
     assert dimension_percent(q, "nonexistent_dimension") is None

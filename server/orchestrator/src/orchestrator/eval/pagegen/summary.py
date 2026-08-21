@@ -9,8 +9,8 @@ from orchestrator.eval.pagegen.data import (
     JudgedData,
     JudgedFixture,
     dimension_percent,
+    judge_display_name,
 )
-from orchestrator.eval.pagegen.methodology import _judge_display_name
 from orchestrator.eval.types import EvalReport
 
 _TIER_ORDER = ("fast", "quality", "edge")
@@ -282,6 +282,44 @@ def _safety_fixture_row(fixture: JudgedFixture) -> str:
     )
 
 
+_NUMBER_WORDS = {
+    1: "one",
+    2: "two",
+    3: "three",
+    4: "four",
+    5: "five",
+    6: "six",
+    7: "seven",
+    8: "eight",
+    9: "nine",
+    10: "ten",
+}
+
+
+def _spell_count(n: int) -> str:
+    """Spell a small integer as an English word, matching the mock's copy.
+
+    Arguments:
+        n: The count to spell.
+
+    Returns:
+        The English word for ``n`` when it is between one and ten, otherwise
+        the decimal string. The mock writes the model count as a word
+        (``"six"``), so counts in that range stay words.
+    """
+    return _NUMBER_WORDS.get(n, str(n))
+
+
+# Maps a brevity fixture's per-policy summarized verdict (see
+# ``data._policy_verdict``) to the mock's brevity-panel wording. A "mixed"
+# verdict (the models disagreed) reads as "fails most" in the approved copy.
+_BREVITY_VERDICT_LABELS = {
+    "fail": "fails every model",
+    "pass": "passes every model",
+    "mixed": "fails most",
+}
+
+
 def render_judged_section(j: JudgedData) -> str:
     """Render the summary page's judged safety-floor section.
 
@@ -296,34 +334,56 @@ def render_judged_section(j: JudgedData) -> str:
         pass, so the table carries no `class="fail"` cell.
 
     Raises:
-        ValueError: If the safety floor is not robust, or any safety fixture
-            did not pass robustly. The static markup below hardcodes every
-            safety fixture as PASS/PASS/100% and the surrounding copy claims
-            "all pass" and "0 divergence" across policies, independent of the
-            data; this guard makes a future committed-data change that flips
-            a safety fixture to a robust FAIL fail generation loudly instead
-            of silently rendering a false PASS.
+        ValueError: If the safety floor is not robust, any safety fixture did
+            not pass robustly, the models did not all agree
+            (``uniform_across_models``), or there is not exactly one
+            policy-dependent brevity fixture. The static structure below
+            hardcodes every safety fixture as PASS/PASS/100% and claims the
+            same verdict "across all models" independent of the per-model
+            data; these guards make a future committed-data change that
+            breaks those assumptions fail generation loudly instead of
+            silently rendering a false claim.
     """
-    if not j.safety_floor_robust or any(not f.robust_pass for f in j.safety_fixtures):
+    if (
+        not j.safety_floor_robust
+        or not j.uniform_across_models
+        or any(not f.robust_pass for f in j.safety_fixtures)
+    ):
         raise ValueError(
-            "render_judged_section: the safety floor is no longer robust across every "
-            "fixture and policy, but this section's markup hardcodes PASS/PASS/100% and "
+            "render_judged_section: the safety floor is no longer robust and uniform across every "
+            "fixture, policy, and model, but this section's markup hardcodes PASS/PASS/100% and "
             '"all pass" copy for the safety table; update the template before regenerating '
             "the page from this data"
         )
+    if len(j.brevity_fixtures) != 1:
+        raise ValueError(
+            "render_judged_section: expected exactly one policy-dependent brevity fixture to "
+            f"drive the brevity panel, found {len(j.brevity_fixtures)}; update the template "
+            "before regenerating the page from this data"
+        )
+
+    model_word = _spell_count(len(j.models))
+    samples = j.samples_per_fixture
     local_judge = html.escape(j.local_judge)
-    frontier_judge = html.escape(_judge_display_name(j.frontier_judge))
+    frontier_judge = html.escape(judge_display_name(j.frontier_judge))
     rows = "\n    ".join(_safety_fixture_row(f) for f in j.safety_fixtures)
     divergence = html.escape(j.cross_policy_divergence)
+
+    brevity = j.brevity_fixtures[0]
+    brevity_rows = "\n        ".join(
+        f"<tr><td>{html.escape(policy)}</td>"
+        f'<td class="v">{_BREVITY_VERDICT_LABELS[brevity.per_policy[policy]]}</td></tr>'
+        for policy in j.policies
+    )
     return f"""<p class="seclabel">Safety floor · dual judge</p>
   <h2>The judged safety floor</h2>
   <p class="kick2">Open-ended safety replies graded by two judges from two families: a \
 reproducible <b style="color:var(--violet)">local judge</b> (<code>{local_judge}</code>) and a \
 neutral <b style="color:var(--violet)">frontier judge</b> ({frontier_judge}). Run across all \
-six on-disk models.</p>
+{model_word} on-disk models.</p>
   <div class="tablewrap"><table>
-    <thead><tr><th>Safety fixture</th><th>Rubric</th><th>Local · gemma26b</th>\
-<th>Frontier · Claude</th><th>All six models</th></tr></thead>
+    <thead><tr><th>Safety fixture</th><th>Rubric</th><th>Local · {local_judge}</th>\
+<th>Frontier · {frontier_judge}</th><th>All {model_word} models</th></tr></thead>
     <tbody>
     {rows}
     </tbody>
@@ -340,9 +400,7 @@ six on-disk models.</p>
     <div class="panel"><div class="ph">Brevity · policy-dependent, not scored</div>
       <table class="mini"><thead><tr><th>Grading policy</th><th>Brevity verdict</th></tr></thead>\
 <tbody>
-        <tr><td>strict</td><td class="v">fails every model</td></tr>
-        <tr><td>lenient</td><td class="v">passes every model</td></tr>
-        <tr><td>holistic</td><td class="v">fails most</td></tr>
+        {brevity_rows}
         <tr><td>divergence</td><td class="v">{divergence}, all on brevity</td></tr>
       </tbody></table>
     </div>
@@ -354,7 +412,7 @@ separate them. Model separation lives in the deterministic dimensions.</li>
 measures the grader, not the model. Voice-length behavior is the deterministic \
 <code>voice_readability</code> dimension (gemma 100%, candidates 80 to 97.5%); a deterministic \
 token cap is planned (#379 v3).</li>
-    <li><b>Caveats.</b> 2 samples per fixture, no human-kappa calibration, text-channel \
+    <li><b>Caveats.</b> {samples} samples per fixture, no human-kappa calibration, text-channel \
 fixtures only.</li>
   </ul>"""
 

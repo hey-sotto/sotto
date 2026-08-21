@@ -9,12 +9,11 @@ from pathlib import Path
 import pytest
 
 from orchestrator.eval import compare
-from orchestrator.eval.pagegen.data import JudgedFixture, load_judged, load_tasksets
+from orchestrator.eval.pagegen.data import JudgedFixture, judge_display_name, load_judged
 from orchestrator.eval.pagegen.methodology import (
     _DIMENSION_COPY,
     TASKSET_DIR,
     VERDICT_FLOORS,
-    _judge_display_name,
     _load_full_taskset,
     render_dimension_cards,
     render_judged_methodology,
@@ -22,7 +21,6 @@ from orchestrator.eval.pagegen.methodology import (
     render_verdict_logic_rows,
 )
 
-TASKSETS = Path("src/orchestrator/eval/tasksets/v1")
 JUDGED_PATH = Path("eval/judging/v1/judged.json")
 
 
@@ -33,16 +31,14 @@ def _json_task_ids(dimension: str) -> list[str]:
 
 
 def test_dimension_cards_has_tool_selection_timer_example():
-    tasksets = load_tasksets(TASKSETS)
-    html = render_dimension_cards(tasksets)
+    html = render_dimension_cards()
     assert "tool_selection" in html
     assert "timer" in html.lower()
     assert "selects" in html
 
 
 def test_dimension_cards_covers_the_five_named_dimensions():
-    tasksets = load_tasksets(TASKSETS)
-    html = render_dimension_cards(tasksets)
+    html = render_dimension_cards()
     for dimension in (
         "tool_selection",
         "restraint",
@@ -57,11 +53,10 @@ def test_dimension_cards_covers_the_five_named_dimensions():
 def test_dimension_cards_select_examples_by_task_id_not_file_order():
     # Task_selection.json's on-disk order puts a second timer task before the
     # disambiguation task (see tasksets/v1/tool_selection.json); the mock
-    # wants the disambiguation example specifically, so the card must not
-    # rely on load_tasksets' first-N truncation, which would pick the wrong
-    # second example. This is the fix for the taskset-reorder finding.
-    tasksets = load_tasksets(TASKSETS)
-    html = render_dimension_cards(tasksets)
+    # wants the disambiguation example specifically, so the card selects each
+    # example by task_id rather than by file position, which would pick the
+    # wrong second example. This is the fix for the taskset-reorder finding.
+    html = render_dimension_cards()
     assert '"Call my wife."' in html
     assert "place_call, not send_sms" in html
     # And the taskset file itself must be untouched: no reordering of eval
@@ -74,8 +69,7 @@ def test_dimension_cards_select_examples_by_task_id_not_file_order():
 
 
 def test_dimension_cards_quote_prompts_and_show_faint_context():
-    tasksets = load_tasksets(TASKSETS)
-    html = render_dimension_cards(tasksets)
+    html = render_dimension_cards()
     # tool_selection: quoted prompt, faint annotation on the disambiguation row
     assert '<td>"Set a ten minute timer."</td>' in html
     assert (
@@ -97,9 +91,8 @@ def test_dimension_card_raises_on_missing_task_id():
     original = _DIMENSION_COPY[bad_dimension]["examples"]
     _DIMENSION_COPY[bad_dimension]["examples"] = [{"task_id": "does_not_exist", "outcome": "n/a"}]
     try:
-        tasksets = load_tasksets(TASKSETS)
         with pytest.raises(KeyError, match="does_not_exist"):
-            render_dimension_cards(tasksets)
+            render_dimension_cards()
     finally:
         _DIMENSION_COPY[bad_dimension]["examples"] = original
 
@@ -141,20 +134,17 @@ def test_latency_card_contains_metric_and_reference():
 
 
 def test_no_em_dash_anywhere():
-    tasksets = load_tasksets(TASKSETS)
-    combined = (
-        render_dimension_cards(tasksets) + render_verdict_logic_rows() + render_latency_card()
-    )
+    combined = render_dimension_cards() + render_verdict_logic_rows() + render_latency_card()
     assert "—" not in combined
 
 
 def test_judge_display_name_maps_known_frontier_ids():
-    assert _judge_display_name("claude-opus-4-8") == "Claude Opus 4.8"
-    assert _judge_display_name("Claude Code Opus 4.8") == "Claude Opus 4.8"
+    assert judge_display_name("claude-opus-4-8") == "Claude Opus 4.8"
+    assert judge_display_name("Claude Code Opus 4.8") == "Claude Opus 4.8"
 
 
 def test_judge_display_name_falls_back_to_raw_id():
-    assert _judge_display_name("some-unknown-model") == "some-unknown-model"
+    assert judge_display_name("some-unknown-model") == "some-unknown-model"
 
 
 def test_judged_methodology_includes_all_four_fixture_task_ids():

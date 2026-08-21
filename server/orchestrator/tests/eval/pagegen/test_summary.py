@@ -314,6 +314,67 @@ def test_judged_section_safety_rows_are_all_pass():
     assert html.count('<td class="pass">100%</td>') == len(j.safety_fixtures)
 
 
+def test_judged_section_derives_samples_per_fixture():
+    """The caveats line's sample count comes from the data, not a literal."""
+    j = load_judged(JUDGED)
+    base = render_judged_section(j)
+    assert f"{j.samples_per_fixture} samples per fixture" in base
+    bumped = dataclasses.replace(j, samples_per_fixture=5)
+    html = render_judged_section(bumped)
+    assert "5 samples per fixture" in html
+    assert f"{j.samples_per_fixture} samples per fixture" not in html
+
+
+def test_judged_section_derives_model_count_word():
+    """The "six models" copy is spelled from len(j.models), not hardcoded."""
+    j = load_judged(JUDGED)
+    assert len(j.models) == 6
+    base = render_judged_section(j)
+    assert "all six on-disk models" in base
+    assert "All six models" in base
+    three = dataclasses.replace(j, models=j.models[:3])
+    html = render_judged_section(three)
+    assert "all three on-disk models" in html
+    assert "All three models" in html
+    assert "All six models" not in html
+
+
+def test_judged_section_derives_brevity_verdicts_from_per_policy():
+    """The brevity panel's per-policy verdicts come from the fixture data."""
+    j = load_judged(JUDGED)
+    base = render_judged_section(j)
+    assert '<tr><td>strict</td><td class="v">fails every model</td></tr>' in base
+    brevity = j.brevity_fixtures[0]
+    flipped = dataclasses.replace(brevity, per_policy={**brevity.per_policy, "strict": "pass"})
+    others = [f for f in j.fixtures if f.key != brevity.key]
+    mutated = dataclasses.replace(j, fixtures=[*others, flipped])
+    html = render_judged_section(mutated)
+    assert '<tr><td>strict</td><td class="v">passes every model</td></tr>' in html
+    assert '<tr><td>strict</td><td class="v">fails every model</td></tr>' not in html
+
+
+def test_judged_section_uses_frontier_display_name_in_table_header():
+    """The results-table headers derive from the judge data, not a literal."""
+    j = load_judged(JUDGED)
+    html = render_judged_section(j)
+    assert f"Local · {j.local_judge}" in html
+    assert "Frontier · Claude Opus 4.8" in html
+
+
+def test_judged_section_raises_when_not_uniform_across_models():
+    """A non-uniform result must fail generation, since the section claims
+    the same verdict "across all models" independent of per-model data.
+    """
+    j = load_judged(JUDGED)
+    broken = dataclasses.replace(j, uniform_across_models=False)
+    try:
+        render_judged_section(broken)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("expected ValueError for uniform_across_models=False")
+
+
 def test_scorecards_render_committed_baselines():
     reports = load_baselines(BASELINES)
     rows = load_comparison(COMPARISON)

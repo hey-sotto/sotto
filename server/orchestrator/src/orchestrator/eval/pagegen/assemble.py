@@ -4,12 +4,10 @@
 
 from pathlib import Path
 
-import orchestrator.eval
 from orchestrator.eval.pagegen.data import (
     load_baselines,
     load_comparison,
     load_judged,
-    load_tasksets,
 )
 from orchestrator.eval.pagegen.methodology import (
     render_dimension_cards,
@@ -91,8 +89,9 @@ def render_summary_html(data_dir: Path, templates_dir: Path) -> str:
 def render_methodology_html(data_dir: Path, templates_dir: Path) -> str:
     """Render the full evaluations methodology page.
 
-    Loads the committed judged artifact and every taskset, renders each of
-    the methodology page's slots, and substitutes them into the
+    Loads the committed judged artifact, renders each of the methodology
+    page's slots (the dimension cards read their example prompts directly
+    from the taskset files by task_id), and substitutes them into the
     `evaluations_methodology.html` template.
 
     Arguments:
@@ -108,14 +107,12 @@ def render_methodology_html(data_dir: Path, templates_dir: Path) -> str:
         ValueError: If any `<!-- SLOT:name -->` marker remains unfilled
             after substitution.
     """
-    taskset_dir = Path(orchestrator.eval.__file__).parent / "tasksets" / "v1"
-    tasksets = load_tasksets(taskset_dir)
     judged = load_judged(data_dir / "judging" / "v1" / "judged.json")
 
     template = (templates_dir / "evaluations_methodology.html").read_text(encoding="utf-8")
 
     slots = {
-        "dimension_cards": render_dimension_cards(tasksets),
+        "dimension_cards": render_dimension_cards(),
         "verdict_logic_rows": render_verdict_logic_rows(),
         "latency_card": render_latency_card(),
         "judged_methodology": render_judged_methodology(judged),
