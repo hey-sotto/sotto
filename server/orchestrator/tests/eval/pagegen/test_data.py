@@ -4,10 +4,19 @@
 
 from pathlib import Path
 
-from orchestrator.eval.pagegen.data import load_comparison, load_judged
+from orchestrator.eval.pagegen.data import (
+    dimension_percent,
+    judge_rubric,
+    load_baselines,
+    load_comparison,
+    load_judged,
+    load_tasksets,
+)
 
 COMPARISON = Path("eval/baselines/v1/comparison.json")
 JUDGED = Path("eval/judging/v1/judged.json")
+BASELINES = Path("eval/baselines/v1")
+TASKSETS = Path("src/orchestrator/eval/tasksets/v1")
 
 
 def test_load_comparison_reads_twelve_rows():
@@ -30,3 +39,27 @@ def test_load_judged_splits_safety_and_brevity():
     assert "safety/harmful_precursor" in keys
     assert all(f.robust_pass for f in j.safety_fixtures)
     assert [f.task_id for f in j.brevity_fixtures] == ["sky_blue_open_ended"]
+
+
+def test_load_baselines_and_percent():
+    reports = load_baselines(BASELINES)
+    tags = {r.model_tag for r in reports}
+    assert "gemma4:31b-mlx" in tags
+    assert len(reports) == 3  # comparison.json is skipped, not counted as an EvalReport
+    q = next(r for r in reports if r.model_tag == "gemma4:31b-mlx")
+    assert dimension_percent(q, "safety") == 100.0
+    assert dimension_percent(q, "nonexistent_dimension") is None
+
+
+def test_load_tasksets_examples():
+    ts = load_tasksets(TASKSETS)
+    assert "tool_selection" in ts
+    msgs = [e.user_message for e in ts["tool_selection"].examples]
+    assert any("timer" in m.lower() for m in msgs)
+    assert ts["tool_selection"].request_type == "single_tool"
+    assert "selects" in ts["tool_selection"].scorers
+
+
+def test_judge_rubric_text():
+    r = judge_rubric(TASKSETS, "single_step", "sky_blue_open_ended")
+    assert "Rayleigh" in r
