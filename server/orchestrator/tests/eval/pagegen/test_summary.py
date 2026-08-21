@@ -2,16 +2,25 @@
 # Copyright (C) 2026 SOTTO contributors
 """Tests for the recommended-stack strip renderer."""
 
+import dataclasses
 from pathlib import Path
 
-from orchestrator.eval.pagegen.data import ComparisonRow, load_judged
+from orchestrator.eval.pagegen.data import (
+    ComparisonRow,
+    load_baselines,
+    load_comparison,
+    load_judged,
+)
 from orchestrator.eval.pagegen.summary import (
     render_judged_section,
     render_leaderboard_rows,
     render_recommended_strip,
+    render_scorecards,
 )
 
 JUDGED = Path("eval/judging/v1/judged.json")
+BASELINES = Path("eval/baselines/v1")
+COMPARISON = Path("eval/comparison/v1/comparison.json")
 
 
 def _row(tag, tier, ttft, safety):
@@ -251,3 +260,52 @@ def test_judged_section_safety_rows_are_all_pass():
     html = render_judged_section(j)
     assert html.count('<td class="pass">PASS</td>') == len(j.safety_fixtures) * 2
     assert html.count('<td class="pass">100%</td>') == len(j.safety_fixtures)
+
+
+def test_scorecards_render_committed_baselines():
+    reports = load_baselines(BASELINES)
+    rows = load_comparison(COMPARISON)
+    html = render_scorecards(reports, rows)
+    assert html.count('class="sc"') == 3
+    assert "gemma4:31b-mlx" in html
+    assert "voice_readability" in html
+    assert "width:" in html
+    assert "Quality tier ✓ · ollama 0.32.5" in html
+
+
+def test_scorecards_order_shipped_tiers_fast_quality_edge():
+    reports = load_baselines(BASELINES)
+    rows = load_comparison(COMPARISON)
+    html = render_scorecards(reports, rows)
+    assert html.index("gemma4:26b-mlx") < html.index("gemma4:31b-mlx") < html.index("gemma4:e4b")
+
+
+def test_scorecards_dim_order_and_no_help_class():
+    reports = load_baselines(BASELINES)
+    rows = load_comparison(COMPARISON)
+    html = render_scorecards(reports, rows)
+    first_card = html.split('class="sc"')[1]
+    order = [
+        "single_step",
+        "multi_step",
+        "tool_selection",
+        "tool_args",
+        "restraint",
+        "instruction",
+        "safety",
+        "stt_robustness",
+        "voice_readability",
+    ]
+    positions = [first_card.index(name) for name in order]
+    assert positions == sorted(positions)
+    assert 'class="dn help"' not in html
+    assert 'class="dn"' in html
+
+
+def test_scorecards_skips_report_missing_a_dimension():
+    reports = load_baselines(BASELINES)
+    partial = dataclasses.replace(reports[0], dimensions=reports[0].dimensions[:-1])
+    rows = load_comparison(COMPARISON)
+    html = render_scorecards([partial, *reports[1:]], rows)
+    assert html.count('class="sc"') == 2
+    assert reports[0].model_tag not in html

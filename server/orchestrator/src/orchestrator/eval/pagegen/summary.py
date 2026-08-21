@@ -4,7 +4,13 @@
 
 import html
 
-from orchestrator.eval.pagegen.data import ComparisonRow, JudgedData, JudgedFixture
+from orchestrator.eval.pagegen.data import (
+    ComparisonRow,
+    JudgedData,
+    JudgedFixture,
+    dimension_percent,
+)
+from orchestrator.eval.types import EvalReport
 
 _TIER_ORDER = ("fast", "quality", "edge")
 
@@ -334,3 +340,146 @@ token cap is planned (#379 v3).</li>
     <li><b>Caveats.</b> 2 samples per fixture, no human-kappa calibration, text-channel \
 fixtures only.</li>
   </ul>"""
+
+
+_SCORECARD_DIMENSION_ORDER = (
+    "single_step",
+    "multi_step",
+    "tool_selection",
+    "tool_args",
+    "restraint",
+    "instruction",
+    "safety",
+    "stt_robustness",
+    "voice_readability",
+)
+
+
+def _has_full_scorecard(report: EvalReport) -> bool:
+    """Check whether a report carries all nine scorecard dimensions.
+
+    Arguments:
+        report: The evaluation report to check.
+
+    Returns:
+        ``True`` when ``dimension_percent`` returns a value (not ``None``)
+        for every dimension in ``_SCORECARD_DIMENSION_ORDER``.
+    """
+    return all(dimension_percent(report, name) is not None for name in _SCORECARD_DIMENSION_ORDER)
+
+
+def _format_dim_pct(value: float) -> str:
+    """Format one dimension's percentage to one decimal, trimming a bare zero.
+
+    Arguments:
+        value: The dimension's mean pass rate as a percentage.
+
+    Returns:
+        The value rounded to one decimal place, with a trailing ``.0``
+        dropped (``100.0`` -> ``"100"``, ``84.1`` -> ``"84.1"``,
+        ``88.9`` -> ``"88.9"``).
+    """
+    rounded = round(value, 1)
+    if rounded == int(rounded):
+        return str(int(rounded))
+    return f"{rounded:.1f}"
+
+
+def _scorecard_vv(row: ComparisonRow) -> str:
+    """Render a scorecard's `.vv` tier/verdict label.
+
+    Arguments:
+        row: The model's comparison row.
+
+    Returns:
+        ``"{Tier} tier ✓ · ollama {engine_version}"`` for a shipped tier, or
+        ``"{verdict} · ollama {engine_version}"`` otherwise.
+    """
+    engine = html.escape(row.engine_version)
+    if row.recommended_tier:
+        tier = row.recommended_tier.capitalize()
+        return f"{tier} tier ✓ · ollama {engine}"
+    return f"{html.escape(row.verdict)} · ollama {engine}"
+
+
+def _scorecard_dim_row(report: EvalReport, dimension: str) -> str:
+    """Render one dimension's `.dim` bar row within a scorecard.
+
+    Arguments:
+        report: The report to read the dimension's percentage from.
+        dimension: The dimension name.
+
+    Returns:
+        The `.dim` element, with the same formatted percentage driving both
+        the bar's ``width`` style and the `.dv` value text.
+    """
+    pct = dimension_percent(report, dimension)
+    formatted = _format_dim_pct(pct)
+    return (
+        f'<div class="dim"><span class="dn">{dimension}</span>'
+        f'<span class="bar"><i style="width:{formatted}%"></i></span>'
+        f'<span class="dv">{formatted}</span></div>'
+    )
+
+
+def _scorecard(report: EvalReport, row: ComparisonRow) -> str:
+    """Render one model's `.sc` scorecard.
+
+    Arguments:
+        report: The model's full evaluation report.
+        row: The model's cross-model comparison row.
+
+    Returns:
+        The `.sc` markup: the top tag/verdict line, the `.sl` summary line,
+        and one `.dim` bar per dimension in `_SCORECARD_DIMENSION_ORDER`.
+    """
+    tag = html.escape(report.model_tag)
+    vv = _scorecard_vv(row)
+    sl = f"full 9-dimension breakdown · committed baseline · TTFT {round(row.ttft_ms)} ms (ref)"
+    dims = "\n    ".join(
+        _scorecard_dim_row(report, dimension) for dimension in _SCORECARD_DIMENSION_ORDER
+    )
+    return (
+        '<div class="sc">\n'
+        f'    <div class="top"><span class="mt">{tag}</span><span class="vv">{vv}</span></div>\n'
+        f'    <div class="sl">{sl}</div>\n'
+        f"    {dims}\n"
+        "  </div>"
+    )
+
+
+def render_scorecards(reports: list[EvalReport], rows: list[ComparisonRow]) -> str:
+    """Render the summary page's per-model `.sc` scorecards.
+
+    Arguments:
+        reports: The loaded baseline reports (see ``load_baselines``).
+        rows: The cross-model comparison rows, used for each report's tier
+            verdict label and TTFT reference figure.
+
+    Returns:
+        One `.sc` card per report that carries all nine scorecard
+        dimensions and has a matching ``ComparisonRow`` (matched by
+        ``model_tag``); a report missing either is skipped. Shipped tiers
+        (fast, quality, edge) render first in that order, followed by any
+        other reports sorted by ``model_tag``. Data-driven: as candidate
+        baselines are committed to ``eval/baselines/v1``, more cards render
+        with no code change.
+    """
+    by_tag = {row.model_tag: row for row in rows}
+    eligible: list[tuple[EvalReport, ComparisonRow]] = []
+    for report in reports:
+        if not _has_full_scorecard(report):
+            continue
+        row = by_tag.get(report.model_tag)
+        if row is None:
+            continue
+        eligible.append((report, row))
+
+    def sort_key(pair: tuple[EvalReport, ComparisonRow]) -> tuple[int, str]:
+        report, row = pair
+        if row.recommended_tier in _TIER_ORDER:
+            return (0, str(_TIER_ORDER.index(row.recommended_tier)))
+        return (1, report.model_tag)
+
+    eligible.sort(key=sort_key)
+    return "\n".join(_scorecard(report, row) for report, row in eligible)
