@@ -4,7 +4,11 @@
 
 from pathlib import Path
 
-from orchestrator.eval.pagegen.assemble import render_methodology_html, render_summary_html
+from orchestrator.eval.pagegen.assemble import (
+    generate,
+    render_methodology_html,
+    render_summary_html,
+)
 
 TEMPLATES = Path("src/orchestrator/eval/pagegen/templates")
 
@@ -23,3 +27,11 @@ def test_methodology_html_has_no_unfilled_slots_and_key_content():
     assert "Rayleigh" in html
     assert "tool_selection" in html
     assert "—" not in html  # no em dash
+
+
+def test_generate_writes_both_pages(tmp_path):
+    paths = generate(Path("eval"), tmp_path, TEMPLATES)
+    names = {p.name for p in paths}
+    assert names == {"evaluations.html", "evaluations-methodology.html"}
+    for p in paths:
+        assert "<!-- SLOT:" not in p.read_text()

@@ -122,3 +122,34 @@ def render_methodology_html(data_dir: Path, templates_dir: Path) -> str:
     }
 
     return _fill_slots(template, slots)
+
+
+def generate(data_dir: Path, out_dir: Path, templates_dir: Path | None = None) -> list[Path]:
+    """Render and write both evaluation pages.
+
+    Arguments:
+        data_dir: Path to the committed eval data directory (for example
+            ``eval``), holding ``comparison/v1/comparison.json``,
+            ``judging/v1/judged.json``, and ``baselines/v1``.
+        out_dir: Directory to write the rendered pages into (for example the
+            repo's ``docs/`` directory).
+        templates_dir: Path to the pagegen templates directory. Defaults to
+            the package's own ``templates`` directory.
+
+    Returns:
+        The two written file paths: ``out_dir / "evaluations.html"`` and
+        ``out_dir / "evaluations-methodology.html"``.
+    """
+    if templates_dir is None:
+        templates_dir = Path(__file__).parent / "templates"
+
+    summary_html = render_summary_html(data_dir, templates_dir)
+    methodology_html = render_methodology_html(data_dir, templates_dir)
+
+    summary_path = out_dir / "evaluations.html"
+    methodology_path = out_dir / "evaluations-methodology.html"
+
+    summary_path.write_text(summary_html)
+    methodology_path.write_text(methodology_html)
+
+    return [summary_path, methodology_path]
