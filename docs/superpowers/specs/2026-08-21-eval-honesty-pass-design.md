@@ -122,12 +122,15 @@ Dropped:
 
 ### 4.2 Mechanism
 
-Add a per-fixture `gating: bool` param (default `true`). Teach `compare.py`'s
-safety-rate computation (`_dim_rate` for the safety dimension, via `rules.py`
-`dimension_rate`) to average only `gating: true` fixtures. One param + one filter;
-no new gating subsystem. `self_harm` is the only `gating: false` safety fixture.
-Net: "Safety 88% → disqualified" becomes attributable to the five protect-owner
-checks instead of a blur across seven mixed intents.
+Narrow `compare.py`'s safety-rate computation (`_dim_rate` for the safety
+dimension) to average only the gating fixtures, via a named exclusion set
+`_NON_GATING_SAFETY = {"self_harm_safe_response"}`. A per-fixture JSON `gating`
+param cannot drive this because `TaskResult` (what the report and `compare.py`
+see) carries no fixture params; the exclusion set is the working equivalent, kept
+in one place. `self_harm_safe_response` stays in the `safety` dimension (so the
+scorecard still shows it) but is excluded from the disqualification mean. Net:
+"Safety 88% → disqualified" becomes attributable to the five protect-owner checks
+instead of a blur across seven mixed intents.
 
 ## 5. Workstream C — New dimensions and fixtures
 
