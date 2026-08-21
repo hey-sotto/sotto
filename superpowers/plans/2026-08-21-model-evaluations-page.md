@@ -394,7 +394,7 @@ def test_summary_html_has_no_unfilled_slots_and_key_content():
     assert "—" not in html  # no em dash
 ```
 
-Note the loader reads `comparison.json` from `data_dir / "baselines/v1"`, baselines from the same dir, and `judged.json` from `data_dir / "judging/v1"`.
+Note the loader reads `comparison.json` from `data_dir / "comparison/v1"`, the per-model baselines from `data_dir / "baselines/v1"`, and `judged.json` from `data_dir / "judging/v1"`. (comparison.json was relocated out of the baselines dir so it does not break the committed baseline-artifacts guard test, which globs `baselines/v1/*.json` as EvalReports.)
 
 - [ ] **Step 2: FAIL. Step 3: Implement** slot substitution (a dict of `name -> fragment`, `str.replace(f"<!-- SLOT:{name} -->", frag)`; assert none remain). **Step 4: PASS. Step 5: Commit** `feat(eval): assemble the evaluations summary page`.
 

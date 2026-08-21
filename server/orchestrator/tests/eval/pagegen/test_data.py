@@ -13,7 +13,7 @@ from orchestrator.eval.pagegen.data import (
     load_tasksets,
 )
 
-COMPARISON = Path("eval/baselines/v1/comparison.json")
+COMPARISON = Path("eval/comparison/v1/comparison.json")
 JUDGED = Path("eval/judging/v1/judged.json")
 BASELINES = Path("eval/baselines/v1")
 TASKSETS = Path("src/orchestrator/eval/tasksets/v1")
