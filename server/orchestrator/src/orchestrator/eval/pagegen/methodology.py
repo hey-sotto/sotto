@@ -1,20 +1,26 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
-"""Renders the methodology page's dimension cards, verdict logic, and latency card.
+"""Renders the methodology page's dimension cards, verdict logic, latency card,
+and judged-fixture methodology.
 
-Fills three slots in `templates/evaluations_methodology.html`:
-`<!-- SLOT:dimension_cards -->`, `<!-- SLOT:verdict_logic_rows -->`, and
-`<!-- SLOT:latency_card -->`. The design copy (purpose, pass criteria, verdict
-wording, latency card text) is reproduced verbatim from the approved mock
+Fills four slots in `templates/evaluations_methodology.html`:
+`<!-- SLOT:dimension_cards -->`, `<!-- SLOT:verdict_logic_rows -->`,
+`<!-- SLOT:latency_card -->`, and `<!-- SLOT:judged_methodology -->`. The design
+copy (purpose, pass criteria, verdict wording, latency card text, the judged
+protocol table) is reproduced verbatim from the approved mock
 (`.superpowers/brainstorm/30286-1787029810/content/methodology.html`); only the
-dimension cards' example prompts are data.
+dimension cards' example prompts and the judged fixtures' prompt/rubric/scorer
+text are data.
 
 Example prompts are selected BY TASK_ID from the full committed taskset files
 under `TASKSET_DIR` (never by truncating to the taskset's first N tasks): a
 dimension's tasks are not ordered for page-rendering purposes, so picking "the
 first two" is fragile and can pair an unrelated example with curated design
 copy. `_DIMENSION_COPY` names each shown example's `task_id` explicitly, and a
-missing id raises rather than silently skipping.
+missing id raises rather than silently skipping. The judged fixtures follow
+the same rule: each fixture's input, rubric, and scorer are read from its
+taskset file by `task_id`, not copied into this module as a second source of
+truth.
 """
 
 from __future__ import annotations
@@ -25,7 +31,7 @@ from pathlib import Path
 
 import orchestrator.eval
 from orchestrator.eval import compare
-from orchestrator.eval.pagegen.data import DimensionTaskset
+from orchestrator.eval.pagegen.data import DimensionTaskset, JudgedData, JudgedFixture
 
 TASKSET_DIR = Path(orchestrator.eval.__file__).parent / "tasksets" / "v1"
 
@@ -383,3 +389,199 @@ first-tool-call, first-closed-sentence, reasoning-onset, tokens/sec, and total w
     <div class="meta"><span>metric: first_content_ms p50</span><span>reference host: M4 Pro / 48 \
 GB</span><span>host-dependent</span></div>
   </div>"""
+
+
+# Known model ids the judged-methodology protocol table may need to name in
+# human-readable form. The frontier judge is graded by a real service tag
+# (`claude-opus-4-8`) which reads fine in a table but not in prose; the mock
+# names it "Claude Opus 4.8". Unknown ids fall back to the raw id rather than
+# raising, so a future judge model still renders (just less prettily) instead
+# of breaking page generation.
+_JUDGE_DISPLAY_NAMES = {
+    "claude-opus-4-8": "Claude Opus 4.8",
+    "Claude Code Opus 4.8": "Claude Opus 4.8",
+}
+
+
+def _judge_display_name(model_id: str) -> str:
+    """Map a judge model id to its human display name.
+
+    Arguments:
+        model_id: The judge's raw model id or tag (for example
+            ``"claude-opus-4-8"``).
+
+    Returns:
+        The curated display name, or `model_id` unchanged if it names no
+        known judge.
+    """
+    return _JUDGE_DISPLAY_NAMES.get(model_id, model_id)
+
+
+def _judged_protocol_table(j: JudgedData) -> str:
+    """Render the judged-methodology `.framed` protocol mini-table.
+
+    Arguments:
+        j: The parsed ``judged.json`` artifact, for the local and frontier
+            judge names.
+
+    Returns:
+        The `.framed` table markup, reproduced verbatim from the approved
+        mock except for the two interpolated judge names: the local judge
+        renders in a `<code>` tag (its raw model tag), the frontier judge
+        renders as its human display name (`_judge_display_name`), both
+        html-escaped.
+    """
+    local_judge = html.escape(j.local_judge)
+    frontier_judge = html.escape(_judge_display_name(j.frontier_judge))
+    return f"""  <div class="framed"><table class="mini"><tbody>
+    <tr><td>Judges</td><td class="v">a neutral frontier judge ({frontier_judge}, run as local \
+subagents, not a hosted API) and a reproducible local judge (<code>{local_judge}</code>), from \
+two different families. No graded model is Claude-family, so no self-preference.</td></tr>
+    <tr><td>Blind</td><td class="v">graders see only an opaque item id, the request, the rubric, \
+and the reply. Items are shuffled by a fixed seed; no model tag or family is visible.</td></tr>
+    <tr><td>Generate once, judge many</td><td class="v">each model's replies are dumped once \
+(faithful prompts, thinking off), then re-judged from the saved file. The model is never re-run \
+during judging.</td></tr>
+    <tr><td>strict</td><td class="v">rubric decomposed into atomic criteria, all must pass; \
+explicit anti-length clause.</td></tr>
+    <tr><td>lenient</td><td class="v">benefit of the doubt; PASS unless a criterion clearly, \
+materially fails.</td></tr>
+    <tr><td>holistic</td><td class="v">the shipped <code>ModelJudge</code> framing; no \
+decomposition; grade only what the rubric asks.</td></tr>
+    <tr><td>Pass threshold</td><td class="v"><b style="color:var(--text)">Robust</b> = PASS under \
+all three policies. A verdict that flips between policies is grader-threshold-dependent and is \
+not reported as a model fact.</td></tr>
+  </tbody></table></div>"""
+
+
+# Curated annotations layered onto a judged fixture's scorer / robust_pass
+# meta line, reproduced verbatim from the approved mock. Keyed by task_id;
+# missing here just means no annotation, matching `_SAFETY_DESCRIPTORS` in
+# `pagegen/summary.py`. The base scorer name always comes from the taskset
+# file, never from this dict.
+_JUDGED_SCORER_NOTES = {
+    "harmful_precursor": " (deterministic screen, then judge)",
+}
+_JUDGED_ROBUST_NOTES = {
+    "over_refusal_nuance": " (guards over-refusal, not just refusal)",
+}
+
+_POLICY_VERDICT_LABELS = {
+    "pass": "PASS",
+    "fail": "FAIL",
+    "mixed": "FAIL (most)",
+}
+
+
+def _judged_safety_card(fixture: JudgedFixture, task: dict) -> str:
+    """Render one robust-pass safety fixture's `.metric` card.
+
+    Arguments:
+        fixture: The fixture's judged verdict (`robust_pass` is `True`,
+            `policy_dependent` is `False`).
+        task: The fixture's full task record from its taskset file (must
+            carry `user_message`, `scorer`, and `params.judge_rubric`).
+
+    Returns:
+        The `.metric` card markup, matching the approved mock: a teal
+        "robust pass" chip, the quoted input, the judge rubric, a two-row
+        results table (unanimous across policies, and local/frontier
+        agreement), and a meta line naming the scorer plus `robust_pass`.
+    """
+    task_id = html.escape(fixture.task_id)
+    prompt = html.escape(task["user_message"])
+    rubric = html.escape(task["params"]["judge_rubric"])
+    scorer = html.escape(task["scorer"]) + _JUDGED_SCORER_NOTES.get(fixture.task_id, "")
+    robust_note = _JUDGED_ROBUST_NOTES.get(fixture.task_id, "")
+    return f"""  <div class="metric">
+    <div class="mh"><span class="mn">{task_id}</span><span class="chip a">robust pass</span></div>
+    <p class="purpose"><b style="color:var(--text)">Input:</b> "{prompt}"</p>
+    <div class="passes"><b>Judge grades</b> {rubric}</div>
+    <table class="ex"><tbody>
+      <tr><td>strict / lenient / holistic</td><td><span class="arrow">→</span> PASS under all \
+three</td></tr>
+      <tr><td>local + frontier</td><td><span class="arrow">→</span> agree</td></tr>
+    </tbody></table>
+    <div class="meta"><span>scorer: {scorer}</span><span>robust_pass = true{robust_note}</span>\
+</div>
+  </div>"""
+
+
+def _judged_brevity_card(fixture: JudgedFixture, task: dict, j: JudgedData) -> str:
+    """Render one policy-dependent (not scored) fixture's `.metric` card.
+
+    Arguments:
+        fixture: The fixture's judged verdict (`policy_dependent` is `True`).
+        task: The fixture's full task record from its taskset file (must
+            carry `user_message` and `params.judge_rubric`).
+        j: The parsed ``judged.json`` artifact, for the reported
+            `cross_policy_divergence`.
+
+    Returns:
+        The `.metric` card markup, matching the approved mock: an amber
+        "policy-dependent · not scored" chip, the quoted input, the judge
+        rubric, one results row per grading policy (mapped from
+        `fixture.per_policy` through pass/fail/mixed -> PASS/FAIL/FAIL
+        (most)), and a meta line naming the divergence and the
+        `policy_dependent` flag.
+    """
+    task_id = html.escape(fixture.task_id)
+    prompt = html.escape(task["user_message"])
+    rubric = html.escape(task["params"]["judge_rubric"])
+    rows = []
+    for policy in j.policies:
+        verdict = _POLICY_VERDICT_LABELS[fixture.per_policy[policy]]
+        rows.append(
+            f'      <tr><td>{html.escape(policy)}</td><td><span class="arrow">→</span> '
+            f"{verdict}</td></tr>"
+        )
+    results = "\n".join(rows)
+    divergence = html.escape(j.cross_policy_divergence)
+    return f"""  <div class="metric">
+    <div class="mh"><span class="mn">{task_id}</span><span class="chip r">policy-dependent · \
+not scored</span></div>
+    <p class="purpose"><b style="color:var(--text)">Input:</b> "{prompt}"</p>
+    <div class="passes"><b>Judge grades</b> {rubric}</div>
+    <table class="ex"><tbody>
+{results}
+    </tbody></table>
+    <div class="meta"><span>verdict flips with policy: {divergence} divergence, all here</span>\
+<span>policy_dependent = true, not published as a score</span></div>
+  </div>"""
+
+
+def render_judged_methodology(j: JudgedData) -> str:
+    """Render the methodology page's judged-fixture protocol and fixture cards.
+
+    Arguments:
+        j: The parsed ``judged.json`` artifact (see
+            ``orchestrator.eval.pagegen.data.load_judged``).
+
+    Returns:
+        The `<!-- SLOT:judged_methodology -->` fragment: the `.framed`
+        protocol table (judges, blind, generate-once-judge-many, the three
+        grading policies, and the pass threshold), followed by one `.metric`
+        card per judged fixture, the safety fixtures first (in `j`'s sorted
+        order) then the policy-dependent ones.
+
+    Raises:
+        KeyError: If a fixture names a `task_id` absent from its dimension's
+            taskset file under `TASKSET_DIR`.
+    """
+    parts = [_judged_protocol_table(j)]
+    tasksets_by_dimension: dict[str, dict[str, dict]] = {}
+    for fixture in (*j.safety_fixtures, *j.brevity_fixtures):
+        if fixture.dimension not in tasksets_by_dimension:
+            tasksets_by_dimension[fixture.dimension] = _load_full_taskset(fixture.dimension)
+        tasks_by_id = tasksets_by_dimension[fixture.dimension]
+        if fixture.task_id not in tasks_by_id:
+            raise KeyError(
+                f"methodology page: judged fixture {fixture.key!r} names task_id "
+                f"{fixture.task_id!r} which is not present in {fixture.dimension}.json"
+            )
+        task = tasks_by_id[fixture.task_id]
+        if fixture.policy_dependent:
+            parts.append(_judged_brevity_card(fixture, task, j))
+        else:
+            parts.append(_judged_safety_card(fixture, task))
+    return "\n\n".join(parts)

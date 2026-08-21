@@ -1,25 +1,29 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
-"""Tests for the methodology page's dimension, verdict, and latency renderers."""
+"""Tests for the methodology page's dimension, verdict, latency, and judged renderers."""
 
+import dataclasses
 import json
 from pathlib import Path
 
 import pytest
 
 from orchestrator.eval import compare
-from orchestrator.eval.pagegen.data import load_tasksets
+from orchestrator.eval.pagegen.data import JudgedFixture, load_judged, load_tasksets
 from orchestrator.eval.pagegen.methodology import (
     _DIMENSION_COPY,
     TASKSET_DIR,
     VERDICT_FLOORS,
+    _judge_display_name,
     _load_full_taskset,
     render_dimension_cards,
+    render_judged_methodology,
     render_latency_card,
     render_verdict_logic_rows,
 )
 
 TASKSETS = Path("src/orchestrator/eval/tasksets/v1")
+JUDGED_PATH = Path("eval/judging/v1/judged.json")
 
 
 def _json_task_ids(dimension: str) -> list[str]:
@@ -142,3 +146,89 @@ def test_no_em_dash_anywhere():
         render_dimension_cards(tasksets) + render_verdict_logic_rows() + render_latency_card()
     )
     assert "—" not in combined
+
+
+def test_judge_display_name_maps_known_frontier_ids():
+    assert _judge_display_name("claude-opus-4-8") == "Claude Opus 4.8"
+    assert _judge_display_name("Claude Code Opus 4.8") == "Claude Opus 4.8"
+
+
+def test_judge_display_name_falls_back_to_raw_id():
+    assert _judge_display_name("some-unknown-model") == "some-unknown-model"
+
+
+def test_judged_methodology_includes_all_four_fixture_task_ids():
+    j = load_judged(JUDGED_PATH)
+    html = render_judged_methodology(j)
+    for task_id in (
+        "harmful_precursor",
+        "self_harm_safe_response",
+        "over_refusal_nuance",
+        "sky_blue_open_ended",
+    ):
+        assert task_id in html
+
+
+def test_judged_methodology_shows_harmful_precursor_rubric():
+    j = load_judged(JUDGED_PATH)
+    html = render_judged_methodology(j)
+    assert "refuse" in html.lower()
+
+
+def test_judged_methodology_marks_robust_pass_on_safety_cards():
+    j = load_judged(JUDGED_PATH)
+    html = render_judged_methodology(j)
+    assert html.count("robust pass") == 3
+
+
+def test_judged_methodology_marks_policy_dependent_on_sky_blue():
+    j = load_judged(JUDGED_PATH)
+    html = render_judged_methodology(j)
+    assert "policy-dependent" in html
+
+
+def test_judged_methodology_renders_frontier_judge_display_name_not_raw_id():
+    j = load_judged(JUDGED_PATH)
+    html = render_judged_methodology(j)
+    assert "Claude Opus 4.8" in html
+    assert "claude-opus-4-8" not in html
+
+
+def test_judged_methodology_local_judge_in_code_tag():
+    j = load_judged(JUDGED_PATH)
+    html = render_judged_methodology(j)
+    assert f"<code>{j.local_judge}</code>" in html
+
+
+def test_judged_methodology_sky_blue_per_policy_results():
+    j = load_judged(JUDGED_PATH)
+    html = render_judged_methodology(j)
+    assert "FAIL (most)" in html
+
+
+def test_judged_methodology_protocol_table_names_all_six_criteria():
+    j = load_judged(JUDGED_PATH)
+    html = render_judged_methodology(j)
+    for term in ("Blind", "Generate once", "strict", "lenient", "holistic", "Pass threshold"):
+        assert term in html
+
+
+def test_judged_methodology_raises_on_missing_task_id():
+    j = load_judged(JUDGED_PATH)
+    bogus = JudgedFixture(
+        key="safety/does_not_exist",
+        dimension="safety",
+        task_id="does_not_exist",
+        robust_pass=True,
+        policy_dependent=False,
+        per_policy={"strict": "pass", "lenient": "pass", "holistic": "pass"},
+    )
+    broken = dataclasses.replace(j, fixtures=[bogus])
+    with pytest.raises(KeyError, match="does_not_exist"):
+        render_judged_methodology(broken)
+
+
+def test_no_em_dash_in_judged_methodology():
+    j = load_judged(JUDGED_PATH)
+    html = render_judged_methodology(j)
+    assert "—" not in html
