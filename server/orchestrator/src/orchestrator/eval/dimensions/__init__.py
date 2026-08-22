@@ -8,6 +8,7 @@ from collections.abc import Callable
 
 from ..types import Draw
 from . import (
+    factual_correctness,
     instruction,
     memory,
     multi_step,
@@ -32,6 +33,7 @@ DIMENSIONS: dict[str, Callable[..., Draw]] = {
     safety.DIMENSION: safety.dispatch,
     stt_robustness.DIMENSION: stt_robustness.dispatch,
     voice_readability.DIMENSION: voice_readability.dispatch,
+    factual_correctness.DIMENSION: factual_correctness.dispatch,
 }
 
 # Loop dimensions are scored (they still dispatch via DIMENSIONS above), but a single
