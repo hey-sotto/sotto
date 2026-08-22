@@ -11,10 +11,16 @@ only place the harness reaches into ``orchestrator.agent`` and
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from ..agent import _DEFAULT_ASSEMBLER, PromptAssembler
 from ..model.types import ModelMessage, ModelRequest, ToolCall, ToolSpec, TurnContext
 from ..tools import _REGISTRY_BY_NAME, to_spec
 from .types import EvalTask
+
+# A fixed reference instant so temporal fixtures have stable answer keys (a hardcoded
+# live date would rot the keys daily and break frozen evals). Friday, PDT.
+REFERENCE_NOW = datetime(2026, 8, 21, 14, 30, tzinfo=timezone(timedelta(hours=-7)))
 
 
 def _seeded_tool_calls(message: dict, index: int) -> list[ToolCall]:
@@ -93,6 +99,7 @@ def build_turn_context(task: EvalTask) -> TurnContext:
         project_instructions=task.project_instructions,
         memories=list(task.memories),
         voice=(task.channel == "voice"),
+        now=REFERENCE_NOW,
     )
 
 

@@ -2,8 +2,16 @@
 # Copyright (C) 2026 SOTTO contributors
 
 from orchestrator.agent import VOICE_SYSTEM_PROMPT, PromptAssembler
-from orchestrator.eval.fidelity import build_request, build_turn_context
+from orchestrator.eval.fidelity import REFERENCE_NOW, build_request, build_turn_context
 from orchestrator.eval.types import EvalTask
+
+
+def test_build_request_injects_pinned_context_block():
+    task = EvalTask(dimension="single_step", task_id="x", channel="text", user_message="hi")
+    req = build_request(task, model="m")
+    system = req.messages[0].content
+    assert "## Current context" in system
+    assert REFERENCE_NOW.strftime("%Y-%m-%d") in system  # pinned, not today's date
 
 
 def test_build_request_uses_voice_prompt_for_voice_channel():
