@@ -30,6 +30,7 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Literal
 
 from jsonschema import Draft202012Validator
@@ -93,16 +94,44 @@ VOICE_SYSTEM_PROMPT = (
 BASE_SYSTEM_PROMPT = TEXT_SYSTEM_PROMPT
 
 
+def render_context_block(now: datetime) -> str:
+    """Render the per-turn current-context system section.
+
+    Arguments:
+        now: The timezone-aware wall-clock instant for this turn.
+
+    Returns:
+        The ``## Current context`` section: the datetime line, the real-time
+        access posture, and the lookup-preference policy.
+    """
+    stamp = now.strftime("%A, %Y-%m-%d, %H:%M %Z").strip()
+    return (
+        "## Current context\n"
+        f"{stamp}\n"
+        "You have no live access to the internet, the owner's accounts, or external "
+        "services except through the tools provided this turn. If asked for something "
+        "only knowable live (current prices, unread messages, today's news), say you "
+        "can't see it rather than guessing.\n"
+        "Do not rely on memory for specific facts. Answer common knowledge directly and "
+        "briefly. For anything specific, precise, recent, or that you are not confident "
+        "about (numbers, dates, prices, names, statistics, current events), use a lookup "
+        "tool if one is available instead of guessing. If no lookup tool is available and "
+        "you are not sure, say you are not certain rather than inventing an answer."
+    )
+
+
 class PromptAssembler:
     """Compose the model input from a TurnContext, inside out.
 
     ``build`` returns the message list to send and the enabled tool specs to
     attach to ``ModelRequest.tools``, following the inside-out order in
-    docs/specs/agent-loop.md section 7: base persona, the tool exposure (enabled
-    tools as callable functions plus the disabled tools as a visible-only
-    catalog), project instructions, global memories, and retrieved RAG chunks.
-    Blocks 1 through 5 are folded into a single leading system message as labeled
-    sections; the recent history window (block 6) trails it.
+    docs/specs/agent-loop.md section 7: base persona, the per-turn current-context
+    block (datetime, real-time-access posture, lookup preference; only when
+    ``TurnContext.now`` is set), the tool exposure (enabled tools as callable
+    functions plus the disabled tools as a visible-only catalog), project
+    instructions, global memories, and retrieved RAG chunks. These are folded
+    into a single leading system message as labeled sections; the recent history
+    window trails it.
 
     Each section is emitted only when it has content, so a turn with no tools,
     instructions, memory, or RAG yields a system message that is exactly the base
@@ -140,6 +169,9 @@ class PromptAssembler:
             callable functions.
         """
         sections: list[str] = [self._voice_prompt if ctx.voice else self._base_prompt]
+
+        if ctx.now is not None:
+            sections.append(render_context_block(ctx.now))
 
         if ctx.enabled_tools:
             sections.append(

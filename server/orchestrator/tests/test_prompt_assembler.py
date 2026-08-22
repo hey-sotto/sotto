@@ -10,10 +10,14 @@ appear only when the turn belongs to a project that carries them.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from orchestrator.agent import BASE_SYSTEM_PROMPT, VOICE_SYSTEM_PROMPT, PromptAssembler
 from orchestrator.model.types import ModelMessage, RagChunk, ToolSpec, TurnContext
 
 _PARAMS: dict[str, object] = {"type": "object", "properties": {}}
+_PDT = timezone(timedelta(hours=-7))
+_NOW = datetime(2026, 8, 21, 14, 30, tzinfo=_PDT)
 
 
 def _ctx(**overrides: object) -> TurnContext:
@@ -126,3 +130,18 @@ def test_sections_render_in_inside_out_order() -> None:
     assert order == sorted(order)
     assert "The user prefers metric units." in text
     assert "Launch is on Friday." in text
+
+
+def test_context_block_present_with_datetime_posture_and_lookup() -> None:
+    """A turn carrying ``now`` gets the datetime, the real-time-access posture,
+    and the lookup-over-guessing preference."""
+    text = _system_text(_ctx(now=_NOW))
+    assert "## Current context" in text
+    assert "2026-08-21" in text and "14:30" in text
+    assert "no live access" in text  # real-time posture
+    assert "look" in text.lower() and "guessing" in text.lower()  # lookup preference
+
+
+def test_context_block_absent_when_now_is_none() -> None:
+    """With no ``now`` supplied, the current-context section is omitted entirely."""
+    assert "## Current context" not in _system_text(_ctx(now=None))

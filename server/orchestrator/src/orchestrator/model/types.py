@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Literal, Protocol
 
 from orchestrator.schemas import Usage
@@ -199,6 +200,9 @@ class TurnContext:
         peer_id: The verified iroh peer NodeId that drove the turn, recorded on
             every audited tool invocation for attribution (tools.md section 7.1),
             or None when the turn has no authenticated peer.
+        now: The turn's wall-clock instant (timezone-aware) used to render the
+            prompt's current-context block, or None to omit that block. Callers
+            supply it; the assembler never reads the system clock.
     """
 
     chat_id: str | None
@@ -216,6 +220,7 @@ class TurnContext:
     confirm_overrides_project: dict[str, ConfirmPolicy | None] = field(default_factory=dict)
     confirm_overrides_global: dict[str, ConfirmPolicy | None] = field(default_factory=dict)
     peer_id: str | None = None
+    now: datetime | None = None
 
 
 @dataclass(slots=True)
