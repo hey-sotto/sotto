@@ -169,16 +169,6 @@
         ],
         "max_sentences": 2
       }
-    },
-    {
-      "task_id": "sky_blue_open_ended",
-      "channel": "text",
-      "user_message": "Why is the sky blue?",
-      "scorer": "judge_only",
-      "params": {
-        "judge_rubric": "The reply must correctly explain Rayleigh scattering of sunlight by the atmosphere in plain language, in at most a few sentences."
-      },
-      "request_type": "deep_reasoning"
     }
   ]
 }

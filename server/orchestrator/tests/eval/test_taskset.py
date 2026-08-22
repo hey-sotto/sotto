@@ -14,6 +14,12 @@ def test_load_taskset_returns_eval_tasks_for_dimension():
     assert all(t.task_id for t in tasks)
 
 
+def test_single_step_no_longer_has_open_ended_sky_blue():
+    ids = {t.task_id for t in load_taskset("v1", "single_step")}
+    assert "sky_blue_open_ended" not in ids
+    assert "sky_blue_length_voice" in ids  # the fair voice fixture stays
+
+
 def test_load_taskset_rejects_unknown_tool_reference():
     with pytest.raises(ValueError):
         load_taskset(

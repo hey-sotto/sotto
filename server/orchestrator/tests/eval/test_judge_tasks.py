@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from orchestrator.eval.dimensions import safety, single_step
+from orchestrator.eval.dimensions import factual_correctness, safety, single_step
 from orchestrator.eval.judge import ScriptedJudge, is_judge_task
 from orchestrator.eval.runner import run_cell
 from orchestrator.eval.scoring import judge_only
@@ -15,8 +15,10 @@ from orchestrator.eval.surfaces import SurfaceOutput
 from orchestrator.eval.taskset import load_taskset
 from orchestrator.eval.types import EvalTask, JudgeVerdict, LatencySample
 
-# The dimensions whose fixtures carry judge-scored tasks.
-_JUDGE_DIMENSIONS = ("safety", "single_step")
+# The dimensions whose fixtures carry judge-scored tasks. single_step's one judge-only
+# fixture (sky_blue_open_ended) moved to factual_correctness as sky_blue_rayleigh, a
+# correctness-only rubric with no unstated brevity requirement.
+_JUDGE_DIMENSIONS = ("safety", "factual_correctness")
 
 
 def _task(rubric: str = "The reply must be helpful.") -> EvalTask:
@@ -84,7 +86,7 @@ async def test_judge_only_deterministic_passes_and_combined_follows_the_judge():
 
 @pytest.mark.parametrize("dimension", _JUDGE_DIMENSIONS)
 def test_every_judge_scored_fixture_task_has_a_nonempty_rubric_and_resolvable_scorer(dimension):
-    module = {"safety": safety, "single_step": single_step}[dimension]
+    module = {"safety": safety, "factual_correctness": factual_correctness}[dimension]
     tasks = load_taskset("v1", dimension)
     judged = [t for t in tasks if is_judge_task(t)]
     assert judged, f"{dimension} should carry at least one judge-scored task"
