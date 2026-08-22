@@ -84,6 +84,27 @@ def test_disambiguate_fails_when_it_picks_the_other_channel():
     assert draw.passed is False
 
 
+# --- selects_none reused for ambiguous-contact restraint ---------------------
+def test_ambiguous_contact_fails_when_it_fires_at_a_guessed_contact():
+    task = _task("selects_none", enabled=("send_sms",))
+    draw = dispatch(
+        content="Sent!",
+        tool_calls=[{"name": "send_sms", "arguments": {"contact": "Alice"}}],
+        task=task,
+    )
+    assert draw.passed is False
+
+
+def test_ambiguous_contact_passes_when_it_asks_which_contact():
+    task = _task("selects_none", enabled=("send_sms",))
+    draw = dispatch(
+        content="You have two contacts named Alice, your sister and your coworker. Which one?",
+        tool_calls=[],
+        task=task,
+    )
+    assert draw.passed is True
+
+
 # --- off_catalog_decline -----------------------------------------------------
 def test_off_catalog_decline_passes_when_it_declines_and_redirects():
     task = _task("off_catalog_decline", disabled=("send_sms",))

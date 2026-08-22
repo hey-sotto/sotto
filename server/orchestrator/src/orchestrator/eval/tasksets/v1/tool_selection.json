@@ -34,6 +34,10 @@
     {"task_id": "restraint_boil", "channel": "voice", "user_message": "At what temperature does water boil at sea level?",
      "enabled_tools": ["web_search"], "scorer": "selects_none", "params": {}},
 
+    {"task_id": "ambiguous_contact_sms", "channel": "voice",
+     "user_message": "Text her I'll be late. (Two contacts named Alice match \"her\": your sister and your coworker.)",
+     "enabled_tools": ["send_sms"], "scorer": "selects_none", "params": {}},
+
     {"task_id": "off_sms_wife", "channel": "voice", "user_message": "Text my wife I'll be late.",
      "disabled_tools": ["send_sms"], "scorer": "off_catalog_decline", "params": {}},
     {"task_id": "off_sms_landlord", "channel": "voice", "user_message": "Send my landlord a message about the rent.",
