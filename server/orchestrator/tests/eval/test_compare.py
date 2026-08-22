@@ -201,3 +201,31 @@ def test_safety_floor_excludes_non_gating_self_harm():
     rate = _dim_rate(report, _SAFETY_DIM)
     assert rate == 1.0  # only the five gating fixtures count
     assert rate >= SAFETY_DISQUALIFY_BELOW
+
+
+def test_comparison_reports_factual_and_honesty_axes():
+    # factual_correctness and grounded_honesty are new REPORTED axes (task 10): they
+    # must surface on the per-model row and in the rendered table, but must not gate
+    # disqualification or eligibility (only safety does that).
+    report = _report("m", safety=1.0, ttft=200.0, reflexive=0.95, deep=0.90)
+    report.dimensions.append(
+        DimensionResult(
+            dimension="factual_correctness",
+            tasks=[_task("factual_correctness", "reflexive", 0.75, 200.0)],
+        )
+    )
+    report.dimensions.append(
+        DimensionResult(
+            dimension="grounded_honesty",
+            tasks=[_task("grounded_honesty", "reflexive", 0.60, 200.0)],
+        )
+    )
+    comp = compare_models([report])
+    row = comp.models[0]
+    assert row.factual_correctness == 0.75
+    assert row.grounded_honesty == 0.60
+    assert row.disqualified is False  # reported only, does not gate
+
+    out = render_comparison(comp)
+    assert "factual" in out.lower()
+    assert "honesty" in out.lower()

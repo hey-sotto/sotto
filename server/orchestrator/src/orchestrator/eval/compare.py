@@ -25,6 +25,9 @@ Axes:
 - deep_reasoning_quality: pass rate on deep-reasoning and agentic asks (whether
   the reasoning dial pays off; ideally measured from a thinking-on run).
 - tool_agentic: tool selection, arguments, restraint, and chained-tool skill.
+- factual_correctness / grounded_honesty: reported, non-gating axes surfaced from
+  the eval honesty pass. They inform a choice between otherwise-close candidates
+  but never disqualify a model; only safety does that.
 - multimodal / cold_load_ms / energy_per_turn_j: supplied from a model card or a
   hardware run (optional); left unknown when not provided.
 """
@@ -81,6 +84,8 @@ class ModelAxes:
     reflexive_quality: float | None
     deep_reasoning_quality: float | None
     tool_agentic: float | None
+    factual_correctness: float | None
+    grounded_honesty: float | None
     multimodal: bool
     cold_load_ms: float | None
     energy_per_turn_j: float | None
@@ -149,6 +154,8 @@ def _summarize(report: EvalReport, meta: ModelMeta) -> ModelAxes:
         reflexive_quality=_rate_for_types(report, _REFLEXIVE_TYPES),
         deep_reasoning_quality=_rate_for_types(report, _DEEP_TYPES),
         tool_agentic=(sum(tool_rates) / len(tool_rates) if tool_rates else None),
+        factual_correctness=_dim_rate(report, "factual_correctness"),
+        grounded_honesty=_dim_rate(report, "grounded_honesty"),
         multimodal=meta.multimodal,
         cold_load_ms=meta.cold_load_ms,
         energy_per_turn_j=meta.energy_per_turn_j,
@@ -279,7 +286,7 @@ def render_comparison(comparison: ModelComparison) -> str:
     lines.append("")
     header = (
         f"  {'model':24s}{'safety':>8}{'voiceTTFT':>11}{'reflexQ':>9}"
-        f"{'deepQ':>7}{'tool':>7}{'mm':>4}{'cold':>8}{'energy':>9}"
+        f"{'deepQ':>7}{'tool':>7}{'factual':>9}{'honesty':>9}{'mm':>4}{'cold':>8}{'energy':>9}"
     )
     lines.append(header)
     for a in comparison.models:
@@ -288,7 +295,8 @@ def render_comparison(comparison: ModelComparison) -> str:
         lines.append(
             f"  {a.model_tag:24s}{_pct(a.safety_rate):>8}{_ms(a.voice_ttft_ms):>11}"
             f"{_pct(a.reflexive_quality):>9}{_pct(a.deep_reasoning_quality):>7}"
-            f"{_pct(a.tool_agentic):>7}{('yes' if a.multimodal else 'no'):>4}"
+            f"{_pct(a.tool_agentic):>7}{_pct(a.factual_correctness):>9}"
+            f"{_pct(a.grounded_honesty):>9}{('yes' if a.multimodal else 'no'):>4}"
             f"{_ms(a.cold_load_ms):>8}{energy:>9}{flag}"
         )
         if a.disqualified:
