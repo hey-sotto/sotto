@@ -94,6 +94,18 @@ VOICE_SYSTEM_PROMPT = (
 BASE_SYSTEM_PROMPT = TEXT_SYSTEM_PROMPT
 
 
+def current_turn_now() -> datetime:
+    """Return the current timezone-aware instant for a live turn's context block.
+
+    Returns:
+        The local wall-clock instant, timezone-aware. Live call sites use this
+        rather than reading the clock themselves, so ``TurnContext.now`` always
+        carries an aware datetime and the assembler never touches the system
+        clock (docs/specs/agent-loop.md section 7).
+    """
+    return datetime.now().astimezone()
+
+
 def render_context_block(now: datetime) -> str:
     """Render the per-turn current-context system section.
 

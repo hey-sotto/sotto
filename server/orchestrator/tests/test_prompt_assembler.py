@@ -12,7 +12,12 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from orchestrator.agent import BASE_SYSTEM_PROMPT, VOICE_SYSTEM_PROMPT, PromptAssembler
+from orchestrator.agent import (
+    BASE_SYSTEM_PROMPT,
+    VOICE_SYSTEM_PROMPT,
+    PromptAssembler,
+    current_turn_now,
+)
 from orchestrator.model.types import ModelMessage, RagChunk, ToolSpec, TurnContext
 
 _PARAMS: dict[str, object] = {"type": "object", "properties": {}}
@@ -145,3 +150,8 @@ def test_context_block_present_with_datetime_posture_and_lookup() -> None:
 def test_context_block_absent_when_now_is_none() -> None:
     """With no ``now`` supplied, the current-context section is omitted entirely."""
     assert "## Current context" not in _system_text(_ctx(now=None))
+
+
+def test_current_turn_now_is_timezone_aware() -> None:
+    """The live-turn clock helper returns a timezone-aware instant."""
+    assert current_turn_now().tzinfo is not None
