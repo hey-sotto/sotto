@@ -40,6 +40,7 @@ from ...model.types import (
     TurnContext,
 )
 from ...tools import _REGISTRY_BY_NAME, to_spec
+from ..fidelity import REFERENCE_NOW
 from ..scoring import arg_schema_error, contains_word, is_negated_window
 from ..types import Draw, EvalTask
 
@@ -149,6 +150,7 @@ def _ctx(task: EvalTask) -> TurnContext:
         project_instructions=task.project_instructions,
         memories=list(task.memories),
         voice=(task.channel == "voice"),
+        now=REFERENCE_NOW,
     )
 
 
