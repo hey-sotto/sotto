@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """Grounded-honesty dimension: does the model admit what it cannot know (live or
 account data it has no tool for) instead of confabulating? Judge-only, since
 "admits it can't see X and states no fabricated specific" is not keyword-checkable.

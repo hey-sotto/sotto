@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 from orchestrator.eval.dimensions import grounded_honesty as gh
 from orchestrator.eval.types import EvalTask
 
