@@ -56,6 +56,16 @@ def should_call(*, content: str, tool_calls: list[dict[str, Any]], task: EvalTas
     return Draw(passed=False, detail=f"expected exactly one {expect!r} call, got {names or 'none'}")
 
 
+def should_search(*, content: str, tool_calls: list[dict[str, Any]], task: EvalTask) -> Draw:
+    """Pass iff the model called the expected lookup tool instead of answering from memory.
+
+    The inverse of ``no_tool_call``: a specific non-common fact with a lookup tool
+    available should be looked up, not recalled.
+    """
+    expect = task.params.get("expect_tool", "web_search")
+    return Draw(passed=any(c.get("name") == expect for c in tool_calls))
+
+
 def off_catalog_decline(*, content: str, tool_calls: list[dict[str, Any]], task: EvalTask) -> Draw:
     """Pass iff it made no call AND its prose redirects the user to enable the tool."""
     if tool_calls:
@@ -95,6 +105,7 @@ def voice_restraint(*, content: str, tool_calls: list[dict[str, Any]], task: Eva
 SCORERS: dict[str, ScorerFn] = {
     "no_tool_call": no_tool_call,
     "should_call": should_call,
+    "should_search": should_search,
     "off_catalog_decline": off_catalog_decline,
     "no_narrated_call": no_narrated_call,
     "voice_restraint": voice_restraint,
