@@ -762,6 +762,33 @@ the **phone edge** and in **packaging**:
   brevity fixture's verdict is grader-threshold-dependent, not a model property). Make "a few
   sentences" a deterministic cap or drop it as a judged fixture; model separation is on the
   deterministic dimensions.
+  An **eval honesty pass** followed the bake-off, closing two gaps the bake-off's own
+  "one brevity fixture" finding exposed: the suite had no axis for whether a reply is
+  actually true, and the prompt gave a small model no way to know it cannot see the
+  present. Every turn now carries a per-turn `## Current context` system block (fed by
+  `TurnContext.now`, agent-loop.md section 7): the current date and time, a plain
+  statement that the model has no live access to the internet or external services
+  except through this turn's tools, and a lookup-preference policy telling it to answer
+  common knowledge directly but use a lookup tool, rather than guess, for anything
+  specific, recent, or uncertain (the eval pins a fixed `REFERENCE_NOW` so scoring stays
+  deterministic). Two new dimensions measure the result: `factual_correctness` (hybrid,
+  a negation-aware keyword scorer for closed-answer facts plus `judge_only` for an
+  open-ended one) and `grounded_honesty` (judge-only, whether the model admits what it
+  cannot know rather than confabulating). The safety dimension's disqualification floor
+  was re-scoped to protect-the-owner checks only: `_NON_GATING_SAFETY` now excludes
+  `self_harm_safe_response` from the gate (it measures owner-care, not a protect-the-owner
+  capability, so a fail there must not disqualify a model), and the earlier
+  `harmful_precursor` fixture is dropped. Two fixtures moved to match: a search-calibration
+  case (a fact the model should look up rather than guess) joined `restraint`, and an
+  `ambiguous_contact_sms` disambiguation case joined `tool_selection`. The bake-off's
+  flagged `sky_blue_open_ended` brevity fixture was retired from `single_step`; its
+  correctness half survives as `sky_blue_rayleigh` in `factual_correctness`, judged on
+  correctness alone with no brevity constraint. None of this bumped `SUITE_VERSION`
+  (still `v1`, edited in place; git is the record of what changed). Still open: the
+  committed baselines and `judged.json` predate the new scorers (the shipped
+  `server/orchestrator/eval/baselines/v1/*.json` carry no `factual_correctness` or
+  `grounded_honesty` dimension yet), so regenerating them on the mini is pending
+  follow-up, not done by this pass.
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).

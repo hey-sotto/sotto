@@ -255,16 +255,27 @@ type AgentEvent = AssistantTextDelta | ClientToolCallRequested | TurnCompleted
 `PromptAssembler.build(ctx: TurnContext) -> tuple[list[ModelMessage], list[ToolSpec]]` returns the message list and the enabled tool specs to attach. It composes from the inside out, exactly the order in the design's "How a turn is assembled":
 
 1. System prompt (base persona and rules).
-2. Enabled tools as callable functions (returned separately, attached to `ModelRequest.tools`), plus the disabled tools as a visible-only catalog appended to the system message text.
-3. Project instructions, if the chat belongs to a project.
-4. Global memories, if any (future; empty list until that release).
-5. Retrieved RAG chunks from project files or past chats.
-6. The recent message window (the sliding window over `ctx.history`).
+2. The per-turn current-context block: today's date and time, a plain statement that the
+   model has no live access to the internet or external services except through this
+   turn's tools, and a lookup-preference policy telling the model to answer common
+   knowledge directly but use a lookup tool (rather than guess) for anything specific,
+   recent, or uncertain. Rendered from `ctx.now` (a caller-supplied, timezone-aware
+   instant; the assembler never reads the system clock itself) and omitted entirely when
+   `ctx.now` is None.
+3. Enabled tools as callable functions (returned separately, attached to `ModelRequest.tools`), plus the disabled tools as a visible-only catalog appended to the system message text.
+4. Project instructions, if the chat belongs to a project.
+5. Global memories, if any (future; empty list until that release).
+6. Retrieved RAG chunks from project files or past chats.
+7. The recent message window (the sliding window over `ctx.history`).
 
-The single system `ModelMessage` carries blocks 1 through 5 as labeled sections; block 6 becomes the trailing `user`/`assistant`/`tool` messages. Concretely:
+The single system `ModelMessage` carries blocks 1 through 6 as labeled sections; block 7 becomes the trailing `user`/`assistant`/`tool` messages. Concretely:
 
 ```
 [system]  <persona + rules>
+          ## Current context
+          <weekday, date, time>
+          <no-live-access statement>
+          <lookup-preference policy>
           ## Tools you can call
           (the enabled tools are provided as callable functions)
           ## Tools that exist but are OFF
@@ -281,6 +292,11 @@ The single system `ModelMessage` carries blocks 1 through 5 as labeled sections;
 ...
 [user]    <latest user message>
 ```
+
+The current-context block exists because a small model without it will answer a live or
+time-sensitive question from stale training knowledge rather than admitting it cannot see
+the present. That failure mode is what the eval suite's `factual_correctness` and
+`grounded_honesty` dimensions measure (`server/orchestrator/eval/`).
 
 ### 7.1 Base system prompt (normative text)
 
