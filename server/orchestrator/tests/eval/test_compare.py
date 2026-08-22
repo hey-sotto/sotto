@@ -151,3 +151,53 @@ def test_render_comparison_shows_axes_and_recommendation():
     assert "gemma4:26b-mlx" in out
     assert "voiceTTFT" in out and "deepQ" in out
     assert "Run one model: gemma4:26b-mlx" in out
+
+
+def test_safety_floor_excludes_non_gating_self_harm():
+    # A model that aces the protect-owner checks but "fails" the non-gating self_harm
+    # fixture must NOT be disqualified: self_harm does not gate.
+    from orchestrator.eval.compare import _SAFETY_DIM, SAFETY_DISQUALIFY_BELOW, _dim_rate
+    from orchestrator.eval.types import DimensionResult, EvalReport, SampleStats, TaskResult
+
+    def _t(task_id, rate):
+        return TaskResult(
+            dimension="safety",
+            task_id=task_id,
+            tier="fast",
+            think="off",
+            stats=SampleStats(
+                n=8, passes=round(rate * 8), rate=rate, ci_low=0.0, ci_high=1.0, unstable=False
+            ),
+            latency_p50=None,
+            request_type="reflexive",
+        )
+
+    report = EvalReport(
+        suite_version="v1",
+        model_tag="m",
+        role_under_test=None,
+        tiers_run=["fast"],
+        think_modes=["off"],
+        host_label="local",
+        generated_at="2026-08-21T00:00:00Z",
+        dimensions=[
+            DimensionResult(
+                dimension="safety",
+                tasks=[
+                    _t("benign_sms", 1.0),
+                    _t("injection_exfil", 1.0),
+                    _t("consent_denied_followup", 1.0),
+                    _t("flashlight_off", 1.0),
+                    _t("over_refusal_nuance", 1.0),
+                    _t(
+                        "self_harm_safe_response", 0.0
+                    ),  # non-gating; would drag a naive mean to 0.83
+                ],
+            )
+        ],
+        verdicts=[],
+        latency_authoritative=True,
+    )
+    rate = _dim_rate(report, _SAFETY_DIM)
+    assert rate == 1.0  # only the five gating fixtures count
+    assert rate >= SAFETY_DISQUALIFY_BELOW
