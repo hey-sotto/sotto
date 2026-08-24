@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.25.0] - 2026-08-24
+
+### Changed
+
+- feat: Sotto Evaluation deterministic v1 (model-fitness suite) + packaged baselines (#379) (#398) (@doyled-it)
+
 ## [0.24.0] - 2026-08-17
 
 ### Changed
