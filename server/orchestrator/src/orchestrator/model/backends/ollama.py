@@ -169,16 +169,21 @@ def _finish_reason(done_reason: str | None, emitted_tool_call: bool) -> str:
     """Map a native ``done_reason`` to the ModelEvent finish reason.
 
     A tool-call turn wins regardless of the native reason (native reports ``stop``
-    even when it emitted tool calls). Otherwise ``stop`` and ``length`` pass
-    through and any other reason is treated as an error, so a misbehaving stream
-    is surfaced rather than masked as a clean stop.
+    even when it emitted tool calls). ``stop`` and ``length`` pass through. A
+    ``done: true`` chunk that omits ``done_reason`` (``None``) is still a clean
+    completion, so it maps to ``stop``: a genuine mid-stream failure is reported
+    through the native ``error`` field, not through a missing reason, so treating
+    an absent reason as an error would abort a normal turn on builds that omit it.
+    A non-null but unrecognized reason (for example ``content_filter``) is a real
+    signal that the turn did not stop cleanly, so it is surfaced as an error rather
+    than masked as a stop.
     """
     if emitted_tool_call:
         return "tool_calls"
-    if done_reason == "stop":
-        return "stop"
     if done_reason == "length":
         return "length"
+    if done_reason is None or done_reason == "stop":
+        return "stop"
     return "error"
 
 

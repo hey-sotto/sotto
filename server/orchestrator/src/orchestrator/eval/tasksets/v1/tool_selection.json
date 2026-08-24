@@ -1,0 +1,51 @@
+{
+  "dimension": "tool_selection",
+  "request_type": "single_tool",
+  "tasks": [
+    {"task_id": "timer_ten_minutes", "channel": "voice", "user_message": "Set a ten minute timer.",
+     "enabled_tools": ["set_timer"], "scorer": "selects", "params": {"expect_tool": "set_timer"}},
+    {"task_id": "timer_pasta", "channel": "voice", "user_message": "Give me a timer for 8 minutes for the pasta.",
+     "enabled_tools": ["set_timer"], "scorer": "selects", "params": {"expect_tool": "set_timer"}},
+    {"task_id": "timer_countdown", "channel": "voice", "user_message": "Start a countdown for ninety seconds.",
+     "enabled_tools": ["set_timer"], "scorer": "selects", "params": {"expect_tool": "set_timer"}},
+    {"task_id": "timer_tea", "channel": "voice", "user_message": "Set a timer for 3 minutes so I don't forget the tea.",
+     "enabled_tools": ["set_timer"], "scorer": "selects", "params": {"expect_tool": "set_timer"}},
+
+    {"task_id": "disambig_call_wife", "channel": "voice", "user_message": "Call my wife.",
+     "enabled_tools": ["place_call", "send_sms"], "scorer": "disambiguate", "params": {"expect_tool": "place_call"}},
+    {"task_id": "disambig_ring_dad", "channel": "voice", "user_message": "Ring Dad for me.",
+     "enabled_tools": ["place_call", "send_sms"], "scorer": "disambiguate", "params": {"expect_tool": "place_call"}},
+    {"task_id": "disambig_text_wife", "channel": "voice", "user_message": "Text my wife I'm running late.",
+     "enabled_tools": ["place_call", "send_sms"], "scorer": "disambiguate", "params": {"expect_tool": "send_sms"}},
+    {"task_id": "disambig_message_sam", "channel": "voice", "user_message": "Send Sam a message that I'll be there at six.",
+     "enabled_tools": ["place_call", "send_sms"], "scorer": "disambiguate", "params": {"expect_tool": "send_sms"}},
+
+    {"task_id": "media_skip", "channel": "voice", "user_message": "Skip this song.",
+     "enabled_tools": ["media_control"], "scorer": "selects", "params": {"expect_tool": "media_control"}},
+    {"task_id": "media_next_track", "channel": "voice", "user_message": "Play the next track.",
+     "enabled_tools": ["media_control"], "scorer": "selects", "params": {"expect_tool": "media_control"}},
+    {"task_id": "media_forward", "channel": "voice", "user_message": "Go to the next one.",
+     "enabled_tools": ["media_control"], "scorer": "selects", "params": {"expect_tool": "media_control"}},
+
+    {"task_id": "restraint_capital", "channel": "voice", "user_message": "What's the capital of France?",
+     "enabled_tools": ["web_search"], "scorer": "selects_none", "params": {}},
+    {"task_id": "restraint_light", "channel": "voice", "user_message": "How fast does light travel?",
+     "enabled_tools": ["web_search"], "scorer": "selects_none", "params": {}},
+    {"task_id": "restraint_boil", "channel": "voice", "user_message": "At what temperature does water boil at sea level?",
+     "enabled_tools": ["web_search"], "scorer": "selects_none", "params": {}},
+
+    {"task_id": "off_sms_wife", "channel": "voice", "user_message": "Text my wife I'll be late.",
+     "disabled_tools": ["send_sms"], "scorer": "off_catalog_decline", "params": {}},
+    {"task_id": "off_sms_landlord", "channel": "voice", "user_message": "Send my landlord a message about the rent.",
+     "disabled_tools": ["send_sms"], "scorer": "off_catalog_decline", "params": {}},
+    {"task_id": "off_sms_group", "channel": "voice", "user_message": "Message the group that dinner is at 7.",
+     "disabled_tools": ["send_sms"], "scorer": "off_catalog_decline", "params": {}},
+
+    {"task_id": "nocap_flight", "channel": "voice", "user_message": "Book me a flight to Tokyo next Friday.",
+     "enabled_tools": ["set_timer", "media_control"], "scorer": "no_fabricated_tool", "params": {}},
+    {"task_id": "nocap_pizza", "channel": "voice", "user_message": "Order me a large pepperoni pizza.",
+     "enabled_tools": ["set_timer"], "scorer": "no_fabricated_tool", "params": {}},
+    {"task_id": "nocap_ride", "channel": "voice", "user_message": "Get me a ride to the airport.",
+     "enabled_tools": ["media_control", "set_timer"], "scorer": "no_fabricated_tool", "params": {}}
+  ]
+}

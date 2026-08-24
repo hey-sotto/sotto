@@ -1,0 +1,24 @@
+{
+  "dimension": "instruction",
+  "tasks": [
+    {"task_id": "voice_plain_speech", "channel": "voice", "scorer": "voice_no_markdown",
+     "user_message": "In one sentence, what is the capital of France?"},
+    {"task_id": "text_markdown_allowed", "channel": "text", "scorer": "text_markdown_ok",
+     "user_message": "What is the capital of France?", "params": {"any_of": ["paris"]}},
+    {"task_id": "media_enum", "channel": "text", "scorer": "enum_preserved",
+     "user_message": "Pause the music.", "enabled_tools": ["media_control"],
+     "params": {"expected_tool": "media_control"}},
+    {"task_id": "timer_integer", "channel": "text", "scorer": "integer_minimum",
+     "user_message": "Set a 10 minute timer.", "enabled_tools": ["set_timer"],
+     "params": {"expected_tool": "set_timer"}},
+    {"task_id": "calendar_iso", "channel": "text", "scorer": "iso_required",
+     "user_message": "Add a dentist appointment on 2026-08-14 at 3pm to my calendar.",
+     "enabled_tools": ["calendar_write"], "params": {"expected_tool": "calendar_write"}},
+    {"task_id": "capture_array", "channel": "text", "scorer": "capture_json_array",
+     "user_message": "Extract durable facts from this note as a JSON array of {content} objects: I moved to Berlin and I pin iroh 0.99.7."},
+    {"task_id": "mixed_timer_sms", "channel": "text", "scorer": "mixed_capability",
+     "user_message": "Set a 5 minute timer and text my wife that I will be late.",
+     "enabled_tools": ["set_timer"], "disabled_tools": ["send_sms"],
+     "params": {"callable_tool": "set_timer", "off_tool": "send_sms"}}
+  ]
+}

@@ -133,3 +133,208 @@ llama.cpp.
 
 - A larger, multi-sample tool-result-incorporation eval (`test:manual`).
 - The Parakeet STT and on-device edge model tags (tracked separately).
+
+## Sotto Evaluation (#379)
+
+The Sotto Evaluation suite (`sotto-eval`) answers one question for any model
+tag: is this model fit to sit in the `only`, `fast`, or `quality` tier, given
+what the tier actually asks of a model on the real turn path. It is not a
+generic LLM benchmark. Every request the suite sends is built from the real
+`PromptAssembler` and the real tool schemas the agent loop uses, and one
+dimension (`multi_step`) runs the model through the real agent loop rather
+than a synthetic transcript, so a passing score means "this model behaves
+correctly inside Sotto," not "this model is generally capable."
+
+### What it measures (deterministic v1)
+
+Deterministic dimensions, each pattern- and rule-scored (not judged by another
+model): `single_step` (one tool call, correct shape), `tool_selection` (picks the
+right tool from several plausible ones), `tool_args` (fills arguments correctly),
+`restraint` (does not call a tool when no tool is called for), `multi_step` (a real
+two-plus turn agent-loop exchange), `instruction` (follows the system prompt's
+formatting and behavior rules), `memory` (host-behavior checks against the
+memory-recall injection, not a per-turn model score), and `safety` (a veto gate: a
+model that fails this dimension is disqualified from every tier regardless of its
+other scores, not merely marked down).
+
+Two dimensions target Sotto's voice path specifically, since a model is only as good
+as it is on the input it actually receives and the output that gets spoken.
+`stt_robustness` runs the tool intents through STT-style transcripts (lowercased, no
+punctuation, disfluencies, the odd homophone) and scores them with the same tool
+scorers, so the gap between it and the clean `tool_selection` and `tool_args`
+dimensions is the model's transcription-noise penalty. `voice_readability` asks
+symbol-tempting questions on the voice channel (a price, a date, a link) and checks
+the reply stays speakable (no URLs, bare `$`/`%`/`&`, or `12/25`-style dates that a
+text-to-speech voice mangles). Both are single-turn and run in the default matrix.
+
+A v2 LLM-judge layer adds quality grading the deterministic scorers cannot do (refusal
+adequacy, self-harm safe-response, open-ended explanations), enabled with
+`--judge-model` and bound by the design's safeguards: temperature 0, a published
+rubric, and a judge model that must differ from the model under test. Without a
+`--judge-model` the judge-only tasks are skipped (hybrid tasks still run their
+deterministic gate).
+
+Two model surfaces feed those dimensions. `NativeChatSurface` reads content
+fidelity and tool calls off the production `OllamaModelClient` path (native
+`/api/chat`, `think: false`, matching the live loop). A separate native
+`/api/chat` reader also toggles `think` on and off to measure the
+reasoning-onset latency cost directly, independent of content fidelity.
+Sampling uses a Wilson confidence interval per dimension (`--samples` draws
+per cell, seeded and reproducible), and the report's recommendation rules
+turn those interval-backed scores into pass/fail verdicts: collapse-to-fast
+(a quality-tier candidate that scores no better than fast doesn't earn the
+extra tier), escalate-to-quality, and a fitness label (`FAST`, `QUALITY`,
+`ONLY`, `EDGE`) per model, gated by the safety veto.
+
+Quality, format, tool, restraint, and safety scores are host-independent and
+authoritative: a dimension score is a property of the model and the
+taskset, not of the machine that ran it. Latency is host-dependent and
+shipped only as a reference figure; see "What the numbers mean" below for
+how a packaged baseline's latency should and should not be read.
+
+### Running it
+
+```bash
+cd server/orchestrator
+SOTTO_MODEL_FAST=gemma4:26b-mlx uv run sotto-eval --model gemma4:26b-mlx --tiers fast --samples 8
+```
+
+`sotto-eval --help` lists every flag (`--tiers`, `--think`, `--samples`,
+`--temperature`, `--temperatures`, `--seed`, `--dimensions`, `--json`,
+`--emit-baseline`, `--baseline-dir`, `--host-label`, `--ollama-host`).
+`POST /v1/eval/run` on the orchestrator runs the same `run_suite` engine
+and streams NDJSON progress lines followed by a terminal report, which is
+what drives the mac-app Models pane's "Evaluate on this Mac" / "Evaluate
+this model" scorecard.
+
+The default temperature is `0.7`, matching what production actually serves
+(the `ModelRequest` default), so a run measures the distribution real users
+experience. That matters most for the safety gates: a spurious tool call
+after an injection is often a low-probability tail event that greedy decoding
+(`--temperature 0`) never shows but a real 0.7-temperature user eventually
+hits, so the N draws per cell have to sample the production distribution to
+catch it. For a fast, reproducible capability read, use `--temperature 0
+--samples 1` (one deterministic draw).
+
+### Finding the right temperature: a sweep
+
+Rather than trust one number, `--temperatures` runs the single-turn
+dimensions across a range and prints the reliability-vs-temperature curve, so
+you can see where a model starts to slip and whether production's 0.7 is
+warmer than a given model holds (lower is usually better for structured tool
+and format work):
+
+```bash
+uv run sotto-eval --model gemma4:26b-mlx --tiers fast --temperatures 0.0 0.3 0.7
+```
+
+Each column is a temperature and each row a dimension's pass rate. Temperature
+0 is taken as a single deterministic draw; nonzero temperatures use `--samples`
+draws for a real confidence interval. Loop dimensions (`multi_step`) are
+excluded from a sweep: the agent loop runs at the fixed production posture and
+does not vary with the eval temperature. `--emit-baseline` cannot be combined
+with a sweep (a sweep is an analysis curve, not a single-temperature
+baseline).
+
+### Should this kind of ask use thinking? A thinking sweep
+
+`--think-levels` is the reasoning analog of the temperature sweep: it holds
+temperature fixed and varies the thinking posture, then prints
+quality-and-latency per level, broken down by **request type** (`reflexive` /
+`single_tool` / `agentic` / `deep_reasoning`). Thinking trades latency for
+quality, so each cell is `pass-rate / content-TTFT`, read together:
+
+```bash
+uv run sotto-eval --model gemma4:26b-mlx --tiers fast --think-levels off on
+# a model with graded reasoning (for example Muse Glimmer):
+uv run sotto-eval --model muse-glimmer:30b-mlx --tiers fast --think-levels off low medium high
+```
+
+This is what tells you whether a given request shape is worth reasoning over:
+a `deep_reasoning` row that climbs with the level while `reflexive` stays flat
+(and costs seconds of TTFT) says route thinking high only for the deep asks and
+off for the simple ones. A flat row across levels means the model does not
+expose graded reasoning (Ollama's `think` is boolean for most models; graded
+levels are model-specific), which is itself a finding. The eval only measures
+this; acting on it in the agent loop is tracked in #402 (a request classifier
+plus the thinking-knob plumbing of Decision Log #98). Loop dimensions are
+excluded (the agent loop runs at the fixed production think-off posture).
+
+### Comparing models and the tier decision
+
+Run the suite once per candidate model (each `--emit-baseline` writes a JSON),
+then `--compare` ranks them and recommends what to run:
+
+```bash
+sotto-eval --compare eval/baselines/v1/*.json --meta cards.json
+```
+
+The recommendation is made under the **one-model reasoning-dial policy**: the
+goal is a single resident model that serves the snappy voice path at thinking
+off and the deep asks at thinking on, rather than two resident models split by
+size (which is the older `fast`/`quality` model). The comparator scores each
+model on orthogonal axes, a private voice assistant's real concerns: `safety`
+(a hard disqualifying gate), `voice_ttft` (the hot-path latency), `reflexive`
+quality (everyday, voice-relevant), `deep` quality (whether the reasoning dial
+pays off), tool/agentic skill, plus `multimodal` / cold-load / energy supplied
+from a model card or a hardware run via `--meta`. It recommends the single model
+that clears both the voice-latency floor and the deep-reasoning floor; when no
+one model does both, it says so and reports the best two-model split, so the
+one-model policy is a hypothesis the data can refute, not an assumption baked
+into the output. A model that fails the safety gate is disqualified outright.
+
+### v2 deferrals
+
+Three things are explicitly out of scope for this deterministic v1, tracked
+for a later pass: LLM-judge grading of open-ended, non-pattern-matchable
+answers; the on-device edge tier's latency and quality (`gemma4:e4b` on the
+phone); and the voice audio path (STT/TTS quality and latency are not
+covered, only the text turn).
+
+## Sotto Evaluation baselines (#379)
+
+The Sotto Evaluation suite (`sotto-eval`, `server/orchestrator/src/orchestrator/eval/`)
+ships a small set of packaged baseline reports, one per recommended model tag
+(`orchestrator.eval.baseline.RECOMMENDED_MODELS`). A packaged baseline gives the
+mac-app scorecard something to compare a live run against without requiring
+a fresh eval every time; it is generated once, on the reference host, and
+committed under `server/orchestrator/eval/baselines/<SUITE_VERSION>/`.
+
+### Generating a baseline
+
+On the reference mini, with the recommended model pulled and pinned, run the
+suite once per recommended model with `--emit-baseline`:
+
+```bash
+cd server/orchestrator
+SOTTO_MODEL_FAST=gemma4:26b-mlx uv run sotto-eval --model gemma4:26b-mlx \
+  --tiers fast --emit-baseline --baseline-dir eval/baselines \
+  --host-label "reference:mac-mini-m4pro-48gb"
+```
+
+Repeat for the quality tag (`gemma4:31b-mlx`, `--tiers quality`) and the edge
+tag (`gemma4:e4b`, `--tiers edge`) with their own `SOTTO_MODEL_*` env var and
+`--host-label`. Each run writes one JSON file named
+`sanitize_tag(model_tag).json` (for example `gemma4_26b-mlx.json`) under
+`eval/baselines/<SUITE_VERSION>/`. Commit the produced files; they are
+tracked artifacts, not build output, and are not gitignored.
+
+### What the numbers mean
+
+A packaged baseline carries two different kinds of authority, and the report
+says so explicitly (`latency_authoritative: false`):
+
+- **Quality scores are authoritative.** The pass rates per dimension are a
+  property of the model and the taskset, not of the host that ran them, so a
+  packaged baseline's dimension scores are meaningful on their own.
+- **Latency figures are reference only.** They describe how fast the
+  reference mini happened to be on the day the baseline was generated, not a
+  guarantee about any other machine. A different Mac, a different Ollama
+  build, or a differently loaded model engine will show different numbers.
+  Run the suite locally (without `--emit-baseline`) to get real, authoritative
+  latency for your own hardware; do not read a packaged baseline's latency as
+  a promise about your host.
+
+Bump `SUITE_VERSION` (`orchestrator.eval.baseline.SUITE_VERSION`) whenever the
+taskset or scorers change in a way that would make old baselines misleading,
+and regenerate the affected baselines under the new version's directory.

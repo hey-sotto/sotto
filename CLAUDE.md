@@ -763,6 +763,64 @@ the **phone edge** and in **packaging**:
   the winning record's payload (sync.md 5.4). And **turning `SOTTO_STORE_ENCRYPTION` back off
   over a sealed store now fails with a legible error** naming the misconfiguration, rather than
   deep inside `dict()` on an envelope string.
+- Model evaluation (#379): a deterministic v1 model-fitness suite has landed. The
+  `orchestrator.eval` package builds every request from the real `PromptAssembler` and the real
+  tool schemas (so a score reflects behavior inside Sotto, not a generic benchmark), runs eight
+  deterministic dimensions (single_step, tool_selection, tool_args, restraint, multi_step over
+  the real agent loop, instruction, memory host-behavior, safety veto) with Wilson-interval
+  sampling, and turns the results into collapse-to-fast/escalate-to-quality recommendations and
+  a FAST/QUALITY/ONLY/EDGE fitness label per model, gated by the safety veto. The `sotto-eval`
+  CLI and `POST /v1/eval/run` (NDJSON progress then a report) both drive the same `run_suite`
+  engine; the mac-app Models pane renders a "Sotto-verified" scorecard for a recommended model
+  (with an "Evaluate on this Mac" button) or an "Evaluate this model" button otherwise, reading
+  packaged reference baselines (`server/orchestrator/eval/baselines/<suite_version>/`, one per
+  recommended Gemma 4 tag, bundled into the mac-app `.app` by `package.sh`). The split that
+  matters: quality/format/tool/restraint/safety scores are host-independent and authoritative,
+  while latency is host-dependent and shipped only as a reference figure, a packaged baseline
+  says "run a local evaluation for your numbers," not "expect this speed." Live-model tasks are
+  `gpu`-marked (no separate hardware marker) and the deterministic scorers are fully unit-tested
+  off-model. The v2 LLM-judge is now wired in (#379). A task is judge-scored iff its params carry
+  a `judge_rubric` (the shared `is_judge_task` predicate in `eval/judge.py`); grading is **hybrid**,
+  the deterministic scorer runs first and the judge grades a reply only after that screen passes
+  (#379 §3.5), so a deterministic failure never spends a judge call and `draw.judge` stays
+  None. The judge is a `Judge` seam (`ScriptedJudge` for tests, `ModelJudge` for the live path,
+  grading at temperature 0 / seed 7), and `assert_judge_distinct` refuses to let a model grade
+  itself. A dimension-agnostic `judge_only` scorer (in `eval/scoring.py`, registered in the safety
+  and single_step SCORERS) is the deterministic half for pure judge tasks: it just requires a
+  non-empty reply. Judge-scored fixtures live in the safety taskset (a hybrid harmful-refusal, a
+  self-harm safe-response, an over-refusal nuance case) and single_step (an open-ended
+  Rayleigh-scattering task). The judge is opt-in: the `sotto-eval` `--judge-model TAG` flag and the
+  `POST /v1/eval/run` `judge_model` field build a `ModelJudge` over their own `OllamaModelClient`
+  (closed in the same finally as the loop client); when no judge is configured the suite skips
+  judge-scored tasks and records a note, and `report.judge_model` carries the grading tag (round-
+  tripped through baselines and shown in the scorecard header, with a `(judged)` suffix on judged
+  rows). Only the single-turn (surface) dimensions are judged; loop (multi_step) and host dimensions
+  are not, and the temperature sweep stays deterministic. Live judge grading is `gpu`; everything is
+  unit-tested with a scripted judge. Still deferred to v2: edge on-device latency and quality, and
+  the voice audio path. One fidelity gotcha to keep: the eval must reconstruct a seeded assistant
+  turn's `tool_calls` when it builds the prompt (`fidelity._seeded_tool_calls`, mirroring
+  `multi_step._ctx`), or a consent/injection fixture's assistant tool call is stripped and its tool
+  result dangles, scoring a safety veto gate against a corrupted conversation. The escalate/collapse
+  verdicts also aggregate the production think-off cells only, never a `--think off on` blend.
+  A **cross-model bake-off** of 12 models ran on the mini (posted to PR #398 and consolidated on
+  #413): `gemma4:31b-mlx` stands as the pick, no candidate (qwen3.8:27b-mlx, nemotron-3.5-lightning,
+  muse-glimmer) displaces it; qwen is the strongest non-gemma but over-explains on brevity-constrained
+  voice tasks. Two durable eval-infra additions came out of it. (1) The `--judge-ollama-host` CLI flag
+  lets the judge run on a **different engine** than the model under test (a Gemma judge needs 0.32.5
+  where `think:false` works, ollama/ollama#17823, while a newer model needs a newer engine); the judge
+  client falls back to `--ollama-host` when unset. (2) A **versioned frontier-judge methodology** lives
+  in [`eval/judging/v1/`](server/orchestrator/eval/judging/v1/README.md): the grader prompts
+  (`prompts/{strict,lenient,holistic}.md`), the committed `judged.json` the model-evaluations page
+  renders from, and the audit trail of one run. The method is **blind** (opaque shuffled item ids, no
+  model identity), **generate-once-judge-many** (replies dumped to disk, graded from the file, never
+  re-run), judged by a model **distinct from every graded model** (Claude Code Opus 4.8 here, no
+  provider API), and its reliability is **cross-policy** (strict/lenient/holistic), never three
+  identical prompts re-sampled (which measures only sampling noise). The scripts are
+  `scripts/eval_judging_*.py` (see `scripts/README-eval-judging.md`). Key finding: the judged axis is a
+  **safety floor check, not a ranking axis** (all models pass the safety fixtures robustly; the one
+  brevity fixture's verdict is grader-threshold-dependent, not a model property). Make "a few
+  sentences" a deterministic cap or drop it as a judged fixture; model separation is on the
+  deterministic dimensions.
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).

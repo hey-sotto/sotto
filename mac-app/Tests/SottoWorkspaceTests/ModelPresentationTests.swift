@@ -78,4 +78,53 @@ struct ModelPresentationTests {
         download.state = .cancelled
         #expect(ModelDownloadRow.barValue(download) == 0.25)
     }
+
+    @Test("eval progress advances fraction from done/total")
+    func evalFractionAdvances() throws {
+        var eval = ModelEval(tag: "gemma4:26b-mlx")
+        #expect(eval.fraction == 0)
+
+        try eval.apply(makeEvalProgress(done: 1, total: 4))
+        #expect(eval.fraction == 0.25)
+
+        try eval.apply(makeEvalProgress(done: 4, total: 4))
+        #expect(eval.fraction == 1)
+    }
+
+    @Test("an eval state transitions from running to a terminal state")
+    func evalStateTransitions() throws {
+        var eval = ModelEval(tag: "gemma4:26b-mlx")
+        #expect(eval.state == .running)
+
+        eval.state = .cancelled
+        #expect(eval.state == .cancelled)
+
+        eval.state = .failed("boom")
+        #expect(eval.state == .failed("boom"))
+
+        let report = try makeEvalReport()
+        eval.state = .finished(report)
+        #expect(eval.state == .finished(report))
+    }
+}
+
+/// Decodes a minimal `EvalProgress` line, since the type carries no public
+/// memberwise initializer outside `OrchestratorClient`.
+private func makeEvalProgress(done: Int, total: Int) throws -> EvalProgress {
+    let json = """
+    {"type":"progress","cell":{"dimension":"single_step","task_id":"capital_text",\
+    "tier":"fast","think":"off"},"rate":1.0,"done":\(done),"total":\(total)}
+    """
+    return try JSONDecoder().decode(EvalProgress.self, from: Data(json.utf8))
+}
+
+/// Decodes a minimal `EvalReport`, for the same reason.
+private func makeEvalReport() throws -> EvalReport {
+    let json = """
+    {"suite_version":"v1","model_tag":"gemma4:26b-mlx","role_under_test":"fast",\
+    "tiers_run":["fast"],"think_modes":["off"],"host_label":"local",\
+    "generated_at":"2026-08-13T00:00:00Z","dimensions":[],"verdicts":[],\
+    "latency_authoritative":true,"notes":[]}
+    """
+    return try JSONDecoder().decode(EvalReport.self, from: Data(json.utf8))
 }

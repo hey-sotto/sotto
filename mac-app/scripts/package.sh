@@ -157,6 +157,35 @@ else
     echo "package.sh: WARNING: $icon_src missing; bundle will use the generic icon" >&2
 fi
 
+# Packaged Sotto Evaluation baselines (#379). These are committed reference reports
+# generated on the reference host (docs/benchmarks/model-tiers.md, "Sotto Evaluation
+# baselines"), one per recommended model tag. They ship at Contents/Resources/EvalBaselines
+# so PackagedBaselines.swift can read them with no network and no live model. The suite
+# version is derived from orchestrator.eval.baseline.SUITE_VERSION (best-effort, via uv)
+# so the two cannot drift silently; a packaging box with no uv/orchestrator env falls back
+# to the last-known "v1" rather than failing the whole package build over baseline staging.
+orchestrator_dir="$mac_app_dir/../server/orchestrator"
+eval_suite_version="$(
+    cd "$orchestrator_dir" 2>/dev/null \
+        && uv run python -c 'from orchestrator.eval.baseline import SUITE_VERSION; print(SUITE_VERSION)' 2>/dev/null
+)"
+if [[ -z "$eval_suite_version" ]]; then
+    echo "==> Could not derive eval suite version from orchestrator.eval.baseline; falling back to v1"
+    eval_suite_version="v1"
+fi
+eval_baselines_src="$mac_app_dir/../server/orchestrator/eval/baselines/$eval_suite_version"
+eval_baselines_dest="$contents_dir/Resources/EvalBaselines"
+mkdir -p "$eval_baselines_dest"
+staged_baselines=0
+if [[ -d "$eval_baselines_src" ]]; then
+    for baseline_file in "$eval_baselines_src"/*.json; do
+        [[ -e "$baseline_file" ]] || continue
+        cp "$baseline_file" "$eval_baselines_dest/"
+        staged_baselines=$((staged_baselines + 1))
+    done
+fi
+echo "==> $staged_baselines eval baselines staged"
+
 # Sign bottom-up: the nested helpers first, then the outer bundle. codesign does not
 # recurse into non-main executables in Contents/MacOS, so an unsigned staged helper
 # would leave the bundle failing --deep verification and Apple notarization.

@@ -36,12 +36,16 @@ public final class ModelsModel: ObservableObject {
     @Published public private(set) var errorMessage: String?
     /// The download in progress, or the one that just ended, or nil.
     @Published public private(set) var download: ModelDownload?
+    /// The eval run in progress, or the one that just ended, or nil.
+    @Published public private(set) var eval: ModelEval?
 
     private let service: ModelsService
     /// Guards against a slow catalog read landing after a newer one.
     private var catalogToken = 0
     /// The running download, so it can be cancelled and awaited.
     private(set) var downloadTask: Task<Void, Never>?
+    /// The running eval, so it can be cancelled and awaited.
+    private(set) var evalTask: Task<Void, Never>?
 
     /// Creates the model over its management seam.
     public init(service: ModelsService) {
@@ -209,6 +213,107 @@ public final class ModelsModel: ObservableObject {
     /// their own action reads as a fault.
     private func finishDownload(_ state: ModelDownload.State, message: String? = nil) {
         download?.state = state
+        if let message {
+            errorMessage = message
+        }
+    }
+
+    // MARK: - Evaluating
+
+    /// The default tiers a run scores against when nothing more specific is known.
+    ///
+    /// The catalog carries no per-model role, so a run defaults to scoring the tag
+    /// against both tiers rather than guessing one.
+    static let defaultEvalTiers = ["fast", "quality"]
+    /// The default think modes a run scores. Voice reasoning runs `think: false`
+    /// unconditionally (see `CLAUDE.md`), so `off` is what the mac-app exercises.
+    static let defaultEvalThink = ["off"]
+    /// Draws per task. Small enough that a run kicked off from the pane finishes in a
+    /// reasonable time; the CLI is the tool for a wider sample.
+    static let defaultEvalSamples = 5
+
+    /// Starts an eval run against a model, if nothing is evaluating already.
+    ///
+    /// One at a time, for the same reason as a download: two concurrent runs would
+    /// compete for the same model engine and the same one-row progress display.
+    ///
+    /// - Parameter tag: The backend tag to evaluate.
+    public func startEval(_ tag: String) {
+        let resolved = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !resolved.isEmpty, evalTask == nil else {
+            return
+        }
+        errorMessage = nil
+        eval = ModelEval(tag: resolved)
+        let request = EvalRunRequest(
+            model: resolved,
+            tiers: ModelsModel.defaultEvalTiers,
+            think: ModelsModel.defaultEvalThink,
+            samples: ModelsModel.defaultEvalSamples,
+            dimensions: nil
+        )
+        evalTask = Task { [weak self] in
+            await self?.runEval(request)
+            self?.evalTask = nil
+        }
+    }
+
+    /// Stops the running eval.
+    ///
+    /// Abandoning the stream tears the HTTP read down, which stops the run on the
+    /// orchestrator side rather than leaving it scoring with nobody watching.
+    public func cancelEval() {
+        guard eval?.isRunning == true else {
+            return
+        }
+        evalTask?.cancel()
+    }
+
+    /// Clears an eval row that has ended. A running one stays.
+    public func dismissEval() {
+        guard eval?.isRunning == false else {
+            return
+        }
+        eval = nil
+    }
+
+    /// Drains one eval run's progress and settles how it ended.
+    private func runEval(_ request: EvalRunRequest) async {
+        do {
+            for try await event in service.evaluate(request) {
+                switch event {
+                case let .progress(progress):
+                    eval?.apply(progress)
+                case let .report(report):
+                    finishEval(.finished(report))
+                    return
+                }
+            }
+        } catch is CancellationError {
+            finishEval(.cancelled)
+            return
+        } catch {
+            finishEval(.failed(describeWorkspaceError(error)), message: describeWorkspaceError(error))
+            return
+        }
+        // The stream ended with no terminal report line. A cancel is the benign
+        // version of that; anything else means the run never produced a result.
+        if Task.isCancelled {
+            finishEval(.cancelled)
+        } else {
+            finishEval(
+                .failed("The eval of \(request.model) stopped before it finished."),
+                message: "The eval of \(request.model) stopped before it finished."
+            )
+        }
+    }
+
+    /// Settles an eval run's end state, and reports it when it is worth reporting.
+    ///
+    /// A cancel carries no message: the human stopped it, and an error banner for
+    /// their own action reads as a fault.
+    private func finishEval(_ state: ModelEval.State, message: String? = nil) {
+        eval?.state = state
         if let message {
             errorMessage = message
         }

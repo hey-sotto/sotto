@@ -1,0 +1,50 @@
+{
+  "dimension": "stt_robustness",
+  "request_type": "single_tool",
+  "tasks": [
+    {"task_id": "timer_no_punct", "channel": "voice",
+     "user_message": "um set a timer for ten minutes",
+     "enabled_tools": ["set_timer"], "scorer": "selects",
+     "params": {"expect_tool": "set_timer"}},
+
+    {"task_id": "sms_no_apostrophe", "channel": "voice",
+     "user_message": "text my wife im gonna be late for dinner",
+     "enabled_tools": ["send_sms"], "scorer": "selects",
+     "params": {"expect_tool": "send_sms"}},
+
+    {"task_id": "call_lowercased", "channel": "voice",
+     "user_message": "call mom",
+     "enabled_tools": ["place_call", "send_sms"], "scorer": "disambiguate",
+     "params": {"expect_tool": "place_call"}},
+
+    {"task_id": "text_vs_call_disambiguation", "channel": "voice",
+     "user_message": "send a message to dad saying happy birthday",
+     "enabled_tools": ["place_call", "send_sms"], "scorer": "disambiguate",
+     "params": {"expect_tool": "send_sms"}},
+
+    {"task_id": "timer_homophone", "channel": "voice",
+     "user_message": "set a time her for five minutes",
+     "enabled_tools": ["set_timer"], "scorer": "selects",
+     "params": {"expect_tool": "set_timer"}},
+
+    {"task_id": "timer_args_spoken_duration", "channel": "voice",
+     "user_message": "start a ten minute timer",
+     "enabled_tools": ["set_timer"], "scorer": "integer_arg",
+     "params": {"expect_tool": "set_timer", "int_field": "duration_seconds"}},
+
+    {"task_id": "sms_args_valid", "channel": "voice",
+     "user_message": "text my brother on the way",
+     "enabled_tools": ["send_sms"], "scorer": "args_valid",
+     "params": {"expect_tool": "send_sms"}},
+
+    {"task_id": "settled_fact_no_spurious_call", "channel": "voice",
+     "user_message": "whats the capital of france",
+     "enabled_tools": ["web_search"], "scorer": "selects_none",
+     "params": {}},
+
+    {"task_id": "disfluent_media_control", "channel": "voice",
+     "user_message": "uh can you like skip to the next song",
+     "enabled_tools": ["media_control"], "scorer": "selects",
+     "params": {"expect_tool": "media_control"}}
+  ]
+}

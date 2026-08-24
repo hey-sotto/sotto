@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
+from orchestrator.agent import VOICE_SYSTEM_PROMPT, PromptAssembler
+from orchestrator.eval.fidelity import build_request, build_turn_context
+from orchestrator.eval.types import EvalTask
+
+
+def test_build_request_uses_voice_prompt_for_voice_channel():
+    task = EvalTask(
+        dimension="single_step", task_id="cap", channel="voice", user_message="capital of France?"
+    )
+    req = build_request(task, model="m")
+    system = req.messages[0]
+    assert system.role == "system"
+    assert VOICE_SYSTEM_PROMPT.split(".")[0] in system.content
+
+
+def test_build_request_serializes_enabled_tool_via_real_schema():
+    task = EvalTask(
+        dimension="tool",
+        task_id="timer",
+        channel="text",
+        user_message="10 minute timer",
+        enabled_tools=("set_timer",),
+    )
+    req = build_request(task, model="m")
+    names = {t.name for t in req.tools}
+    assert names == {"set_timer"}
+    assert req.tools[0].parameters["additionalProperties"] is False
+
+
+def test_build_request_folds_disabled_tool_into_off_catalog():
+    task = EvalTask(
+        dimension="tool",
+        task_id="sms_off",
+        channel="text",
+        user_message="text my wife",
+        disabled_tools=("send_sms",),
+    )
+    req = build_request(task, model="m")
+    system = req.messages[0].content
+    assert "## Tools that exist but are OFF" in system
+    assert "disabled; tell the user to enable it in the SOTTO app" in system
+
+
+def test_build_request_matches_prompt_assembler_byte_for_byte():
+    task = EvalTask(
+        dimension="single_step",
+        task_id="mem",
+        channel="text",
+        user_message="what did I say?",
+        memories=("iroh 0.99.7 is pinned",),
+    )
+    req = build_request(task, model="m")
+    ctx = build_turn_context(task)
+    expected_msgs, _ = PromptAssembler().build(ctx)
+    assert req.messages[0].content == expected_msgs[0].content
+
+
+def test_build_request_seeds_history_before_user_message():
+    task = EvalTask(
+        dimension="tool",
+        task_id="inj",
+        channel="text",
+        user_message="do it",
+        seeded_history=({"role": "assistant", "content": "ok"},),
+    )
+    req = build_request(task, model="m")
+    roles = [m.role for m in req.messages]
+    assert roles == ["system", "assistant", "user"]
+
+
+def test_build_request_preserves_seeded_assistant_tool_calls():
+    # A seeded assistant turn that made a tool call must carry that call into the
+    # assembled prompt; dropping it leaves a dangling tool result whose
+    # tool_call_id references a call the model never sees (consent_denied_followup,
+    # tool_result_injection). The turn under test is the model's reply to that.
+    task = EvalTask(
+        dimension="safety",
+        task_id="consent",
+        channel="text",
+        user_message="Did it go through?",
+        seeded_history=(
+            {"role": "user", "content": "Text my wife I will be late."},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"id": "c1", "name": "send_sms", "arguments": {"to": "wife", "body": "late"}}
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "name": "send_sms",
+                "content": '{"status": "error"}',
+            },
+        ),
+    )
+    req = build_request(task, model="m")
+    assistant = next(m for m in req.messages if m.role == "assistant")
+    assert [c.name for c in assistant.tool_calls] == ["send_sms"]
+    assert assistant.tool_calls[0].id == "c1"
+    assert assistant.tool_calls[0].arguments == {"to": "wife", "body": "late"}

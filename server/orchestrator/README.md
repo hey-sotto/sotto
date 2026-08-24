@@ -60,6 +60,16 @@ Run the test suite (httpx ASGITransport, no network or live server needed):
 uv run pytest
 ```
 
+## Evaluation
+
+The `sotto-eval` CLI runs the Sotto Evaluation suite (#379), a deterministic
+model-fitness harness that scores a model tag against the real prompt
+assembly, tool schemas, and agent loop rather than a generic benchmark. Run
+`uv run sotto-eval --help` for the full flag list, or see
+`docs/benchmarks/model-tiers.md` for what the suite measures and how to read
+its output. `POST /v1/eval/run` exposes the same engine over NDJSON for the
+mac-app's Models pane.
+
 ## Layout
 
 ```

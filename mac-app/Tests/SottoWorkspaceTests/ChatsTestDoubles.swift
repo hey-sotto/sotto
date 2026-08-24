@@ -167,6 +167,9 @@ func makeMessage(
 /// which REST route a call actually reached.
 final class ScriptedTransport: HTTPTransport, @unchecked Sendable {
     private var bodies: [Data]
+    /// Lines a `stream` call replays, in order. Empty by default: most callers only
+    /// exercise `send`.
+    var streamLines: [String] = []
     private(set) var urls: [URL] = []
     private(set) var methods: [String] = []
 
@@ -191,7 +194,17 @@ final class ScriptedTransport: HTTPTransport, @unchecked Sendable {
         return HTTPBodyResponse(status: 200, body: bodies.removeFirst())
     }
 
-    func stream(_: URLRequest) async throws -> HTTPLineStream {
-        HTTPLineStream(status: 200, lines: AsyncThrowingStream { $0.finish() })
+    func stream(_ request: URLRequest) async throws -> HTTPLineStream {
+        if let url = request.url {
+            urls.append(url)
+        }
+        methods.append(request.httpMethod ?? "")
+        let lines = streamLines
+        return HTTPLineStream(status: 200, lines: AsyncThrowingStream { continuation in
+            for line in lines {
+                continuation.yield(line)
+            }
+            continuation.finish()
+        })
     }
 }

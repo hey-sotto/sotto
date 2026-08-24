@@ -42,4 +42,39 @@ struct OrchestratorModelsServiceTests {
         #expect(transport.urls.map(\.path) == ["/v1/models/active"])
         #expect(transport.methods == ["POST"])
     }
+
+    @Test("evaluate forwards the request and surfaces the client's stream")
+    func evaluateForwards() async throws {
+        let transport = ScriptedTransport(bodies: [])
+        transport.streamLines = [
+            #"{"type":"progress","cell":{"dimension":"single_step","task_id":"capital_text","#
+                + #""tier":"fast","think":"off"},"rate":1.0,"done":1,"total":1}"#,
+            #"{"type":"report","report":{"suite_version":"v1","model_tag":"gemma4:26b-mlx","#
+                + #""role_under_test":"fast","tiers_run":["fast"],"think_modes":["off"],"#
+                + #""host_label":"local","generated_at":"2026-08-13T00:00:00Z","dimensions":[],"#
+                + #""verdicts":[],"latency_authoritative":true,"notes":[]}}"#,
+        ]
+        let service = OrchestratorModelsService(client: makeClient(transport))
+        let request = EvalRunRequest(
+            model: "gemma4:26b-mlx",
+            tiers: ["fast"],
+            think: ["off"],
+            samples: 8,
+            dimensions: ["single_step"]
+        )
+
+        var events: [EvalEvent] = []
+        for try await event in service.evaluate(request) {
+            events.append(event)
+        }
+
+        #expect(events.count == 2)
+        if case let .report(report) = events[1] {
+            #expect(report.modelTag == "gemma4:26b-mlx")
+        } else {
+            Issue.record("expected a terminal report event, got \(events[1])")
+        }
+        #expect(transport.urls.map(\.path) == ["/v1/eval/run"])
+        #expect(transport.methods == ["POST"])
+    }
 }

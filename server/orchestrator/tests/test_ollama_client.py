@@ -274,6 +274,20 @@ async def test_unknown_done_reason_is_error_not_stop() -> None:
     assert events[-1].finish_reason == "error"
 
 
+async def test_missing_done_reason_maps_to_stop() -> None:
+    # A `done: true` chunk that omits done_reason is a clean completion, not a
+    # failure: genuine mid-stream errors arrive via the native `error` field, so an
+    # absent reason must not abort the turn (a build that omits it would otherwise
+    # fail every normal completion). A non-null unrecognized reason still errors.
+    client = _client_with_ndjson(
+        '{"message":{"content":"hi"},"done":true}',
+    )
+
+    events = [ev async for ev in client.stream(_request())]
+
+    assert events[-1].finish_reason == "stop"
+
+
 async def test_clean_eof_without_done_is_error_not_stop() -> None:
     """A stream that ends without a ``done: true`` chunk was truncated.
 
