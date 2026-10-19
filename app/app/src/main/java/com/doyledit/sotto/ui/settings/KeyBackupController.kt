@@ -134,10 +134,14 @@ sealed interface KeyBackupEffect {
  * Arguments:
  *     backup: The seal and install seam.
  *     scope: Where an attempt runs; the owning ViewModel's scope in production.
+ *     onRestored: Called once per key actually installed, including one that lands after the
+ *         user left its prompt, since the vault changed either way. Onboarding uses it to move
+ *         on to pairing.
  */
 class KeyBackupController(
     private val backup: StoreKeyBackup,
     private val scope: CoroutineScope,
+    private val onRestored: () -> Unit = {},
 ) {
     private val _state = MutableStateFlow(KeyBackupUiState())
 
@@ -222,6 +226,7 @@ class KeyBackupController(
         running =
             scope.launch {
                 val outcome = attempt(prompt)
+                if (outcome == Outcome.Installed) onRestored()
                 // The user has since dismissed this prompt or opened another one. The work is
                 // done either way, but its result belongs to a prompt that is no longer there.
                 if (mine == generation) finish(outcome)

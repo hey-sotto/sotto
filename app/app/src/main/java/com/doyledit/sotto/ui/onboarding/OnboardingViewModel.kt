@@ -12,7 +12,11 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.doyledit.sotto.storekey.AndroidStoreKeyVault
+import com.doyledit.sotto.storekey.StoreKeyBackup
+import com.doyledit.sotto.storekey.VaultStoreKeyBackup
 import com.doyledit.sotto.tools.ShizukuGrantState
+import com.doyledit.sotto.ui.settings.KeyBackupController
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,8 +26,9 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 
 /**
- * Drives first-run onboarding (issue #298): the welcome, the four primed grants (microphone,
- * notifications, the notification listener, Shizuku), and guided pairing.
+ * Drives first-run onboarding (issue #298): the welcome, the primed grants (microphone, the
+ * wake word, notifications, the notification listener, Shizuku), the optional store-key restore
+ * (#371), and guided pairing.
  *
  * Two rules shape the machine. **Nothing is mandatory**: [onSkip] moves past any step without
  * asking, matching the design's "a fresh install can talk and answer, nothing more". And **a
@@ -44,6 +49,7 @@ import kotlinx.coroutines.launch
  *     completion: Where "the user finished onboarding" is recorded, written once at the end.
  *     probe: The live grant read.
  *     shizuku: The Shizuku grant prompt (it has no activity-result path of its own).
+ *     storeKeyBackup: Opens a backup file and installs its key, for the restore step.
  *     savedState: Survives process death; holds the step reached.
  *     sdkInt: The device API level, which decides whether the notifications step exists.
  */
@@ -51,6 +57,7 @@ class OnboardingViewModel(
     private val completion: OnboardingCompletion,
     private val probe: OnboardingGrantProbe,
     private val shizuku: ShizukuGrantRequest,
+    storeKeyBackup: StoreKeyBackup,
     private val savedState: SavedStateHandle = SavedStateHandle(),
     sdkInt: Int = Build.VERSION.SDK_INT,
 ) : ViewModel() {
@@ -70,6 +77,18 @@ class OnboardingViewModel(
 
     /** The one-shot effects the screen acts on (launch a dialog, leave the flow). */
     val effects: Flow<OnboardingEffect> = _effects.receiveAsFlow()
+
+    /**
+     * The restore step's file pick and passphrase prompt: the same flow as the Settings
+     * restore, so the two cannot drift. Its answer arrives through the controller's restore
+     * callback, not a resume, because the prompt lives on this screen rather than in another
+     * activity. The callback re-probes so the step reads as satisfied, then moves on to pairing.
+     */
+    val keyBackup =
+        KeyBackupController(storeKeyBackup, viewModelScope) {
+            _state.value = _state.value.copy(grants = probe.read())
+            if (_state.value.step == OnboardingStep.RestoreKey) advance()
+        }
 
     /**
      * Re-read the grants. Called on every resume, and after each prompt resolves. When it
@@ -121,6 +140,13 @@ class OnboardingViewModel(
                 emit(OnboardingEffect.RequestPermission(OnboardingPermissions.NOTIFICATIONS))
             OnboardingStep.NotificationListener -> emit(OnboardingEffect.OpenNotificationListenerSettings)
             OnboardingStep.Shizuku -> askShizuku()
+            // Not an ask in the refresh() sense: the file picker is another activity, so coming
+            // back from it is an ordinary resume, and with `asking` set that resume would read as
+            // a refusal while the passphrase prompt is still waiting to be filled in.
+            OnboardingStep.RestoreKey -> {
+                _state.value = _state.value.copy(asking = false)
+                keyBackup.startRestore()
+            }
             OnboardingStep.Pairing -> emit(OnboardingEffect.OpenPairing)
             // Welcome and Done are always satisfied, so they never reach here.
             OnboardingStep.Welcome, OnboardingStep.Done -> advance()
@@ -188,6 +214,9 @@ class OnboardingViewModel(
                         completion = OnboardingCompletionStore(app),
                         probe = deviceGrantProbe(app),
                         shizuku = deviceShizukuGrantRequest(),
+                        // The same process-wide vault the deliverer reads, so the restored key is
+                        // the one pairing's first connect hands the Mac.
+                        storeKeyBackup = VaultStoreKeyBackup(AndroidStoreKeyVault.forContext(app)),
                         savedState = createSavedStateHandle(),
                     )
                 }

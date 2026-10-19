@@ -188,6 +188,56 @@ class KeyBackupControllerTest {
         }
 
     @Test
+    fun anInstalledKeyIsReportedToTheOwner() =
+        runTest {
+            var restored = 0
+            val controller = KeyBackupController(FakeBackup(), this, onRestored = { restored++ })
+
+            controller.startRestore()
+            controller.onFileChosen(FakeBackup.ENVELOPE)
+            controller.onPassphraseChange(passphrase)
+            controller.submit()
+            advanceUntilIdle()
+
+            assertEquals(1, restored)
+        }
+
+    @Test
+    fun aRefusedRestoreIsNotReportedAsInstalled() =
+        runTest {
+            var restored = 0
+            val backup = FakeBackup(restoreResult = RestoreResult.Failed(RestoreFailure.WRONG_PASSPHRASE))
+            val controller = KeyBackupController(backup, this, onRestored = { restored++ })
+
+            controller.startRestore()
+            controller.onFileChosen(FakeBackup.ENVELOPE)
+            controller.onPassphraseChange("not the passphrase at all")
+            controller.submit()
+            advanceUntilIdle()
+
+            assertEquals(0, restored)
+        }
+
+    @Test
+    fun aKeyInstalledAfterTheUserMovedOnIsStillReported() =
+        runTest {
+            // The prompt is gone, but the vault really did change, so whoever is watching for a
+            // restore (onboarding) has to hear about it rather than go on believing nothing moved.
+            var restored = 0
+            val controller = KeyBackupController(FakeBackup(), this, onRestored = { restored++ })
+
+            controller.startRestore()
+            controller.onFileChosen(FakeBackup.ENVELOPE)
+            controller.onPassphraseChange(passphrase)
+            controller.submit()
+            controller.startExport()
+            advanceUntilIdle()
+
+            assertEquals(1, restored)
+            assertEquals(KeyBackupMode.EXPORT, controller.state.value.prompt?.mode)
+        }
+
+    @Test
     fun aWrongPassphraseOnRestoreKeepsThePromptOpenWithTheReason() =
         runTest {
             val backup = FakeBackup(restoreResult = RestoreResult.Failed(RestoreFailure.WRONG_PASSPHRASE))

@@ -35,6 +35,14 @@ enum class OnboardingStep {
     /** The optional Shizuku bridge behind the elevated tool tier (docs/specs/tools.md 6.2). */
     Shizuku,
 
+    /**
+     * Optional: restore the store-encryption key from a backup (issue #371). It sits before
+     * pairing on purpose. Once paired, the phone sends a locked Mac whatever key it holds,
+     * minting a fresh one if it has none, and the Mac cannot yet tell a wrong key (#372), so a
+     * returning user who paired first would unlock their Mac with a key that opens nothing.
+     */
+    RestoreKey,
+
     /** The QR + SAS ceremony that gives the phone a Mac to dial (docs/specs/transport.md 4). */
     Pairing,
 
@@ -63,6 +71,7 @@ object OnboardingPermissions {
  *     notificationListener: Whether the Sotto notification listener is enabled and bound.
  *     shizuku: The elevated bridge's grant state.
  *     paired: Whether a Mac has been paired, so the phone has a peer to dial.
+ *     storeKey: Whether this phone already holds a store-encryption key (restored, or minted).
  */
 data class OnboardingGrants(
     val microphone: Boolean = false,
@@ -71,6 +80,7 @@ data class OnboardingGrants(
     val notificationListener: Boolean = false,
     val shizuku: ShizukuGrantState = ShizukuGrantState.Unavailable,
     val paired: Boolean = false,
+    val storeKey: Boolean = false,
 )
 
 /** Reads the live [OnboardingGrants] off the device; unit tests supply a fake. */
@@ -147,6 +157,9 @@ fun OnboardingStep.isSatisfiedBy(grants: OnboardingGrants): Boolean =
         OnboardingStep.NotificationListener -> grants.notificationListener
         OnboardingStep.Shizuku -> grants.shizuku == ShizukuGrantState.Granted
         OnboardingStep.Pairing -> grants.paired
+        // A key already here means there is nothing to restore into, and restoring would replace
+        // it, so the step continues rather than inviting an overwrite.
+        OnboardingStep.RestoreKey -> grants.storeKey
     }
 
 /**

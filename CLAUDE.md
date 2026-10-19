@@ -367,8 +367,9 @@ the **phone edge** and in **packaging**:
 - Onboarding: the phone half of epic #283 has landed (#298). A fresh install now starts in
   `ui/onboarding/` rather than on a bare conversation: a welcome, priming for the microphone,
   `POST_NOTIFICATIONS` (dropped below Android 13, where it does not exist), the
-  notification-listener special access, and the optional Shizuku bridge, then guided pairing
-  into the existing `PairingScreen`. Priming explains before the system dialog fires, and every
+  notification-listener special access, the optional Shizuku bridge, and an optional store-key
+  restore (#371, see the data-at-rest bullet), then guided pairing into the existing
+  `PairingScreen`. Priming explains before the system dialog fires, and every
   grant step is skippable, matching the default-deny posture (a fresh install talks and answers,
   nothing more). `OnboardingViewModel` is a plain JVM state machine with every OS read behind
   `OnboardingGrantProbe` / `ShizukuGrantRequest` / `OnboardingCompletion`, so the flow is fully
@@ -747,10 +748,23 @@ the **phone edge** and in **packaging**:
   keys off the transport's `orchestrator_locked` failure code, re-delivers and retries a turn
   that hit a locked Mac mid-session. Settings "erase everything" drops the wrapped key blob,
   which is also the recovery path if the Keystore state ever changes and the old blob can no
-  longer be unwrapped (the vault fails loud rather than silently minting a new key). Still open
+  longer be unwrapped (the vault fails loud rather than silently minting a new key). The key can
+  now be backed up and restored in-app (#371), since the phone is its sole durable custodian and
+  losing it orphaned the Mac's ciphertext. Settings -> "Store key" seals it into a one-line
+  passphrase envelope (`Pbkdf2GcmEnvelope`: PBKDF2-HMAC-SHA256 at 600k rounds, AES-256-GCM, the
+  salt and work factor bound in as associated data and range-checked before any derivation, so a
+  hostile file can neither cheapen nor stall the derivation) written through the Storage Access
+  Framework, and restores from one through a new `KeyVault.install` (32 bytes only, persisted
+  atomically under the vault mutex). `KeyBackupController` owns the flow and is shared by Settings
+  and by an optional onboarding step, `OnboardingStep.RestoreKey`, which sits **before pairing on
+  purpose**: once paired, the deliverer hands a locked Mac whatever key the phone holds, minting
+  one if it has none, and the Mac cannot yet tell a wrong key (#372), so a returning user who
+  paired first would unlock their Mac with a key that opens nothing. For the same reason a
+  restore only reaches a Mac the next time it is locked (the deliverer never sends to an unlocked
+  Mac), which the Settings notice tells the user, pointing at the Mac's "Lock now". A recovery
+  phrase (BIP39-style words instead of a file) was considered and left as a follow-up. Still open
   on #311 and its siblings: key rotation and mismatch-recovery (the Mac has no unlock-time
-  mismatch report and no re-encrypt path), in-app key backup (the phone is the sole durable
-  custodian, so losing it orphans the ciphertext), the `SOTTO_STORE_KEY` local/dev path, and spec
+  mismatch report and no re-encrypt path), the `SOTTO_STORE_KEY` local/dev path, and spec
   reconciliation (#314). The sync change log is sealed now too (#370): `sync_records.fields`
   carries `EncryptedJSON` behind the same flag, so the change log no longer keeps a plaintext
   copy of the message, project, and memory values the entity tables encrypt. Two things that

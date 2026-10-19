@@ -32,9 +32,10 @@ import com.doyledit.sotto.storekey.ExportFailure
 import com.doyledit.sotto.storekey.RestoreFailure
 import com.doyledit.sotto.storekey.VaultStoreKeyBackup
 
-// The settings key-backup section (issue #371). The controller owns every decision; this file
-// owns only the two things that need a live Android screen, the Storage Access Framework
-// round trips and the passphrase dialog.
+// The key-backup UI (issue #371): the Settings section, plus the file and passphrase host that
+// onboarding's restore step reuses. The controller owns every decision; this file owns only the
+// two things that need a live Android screen, the Storage Access Framework round trips and the
+// passphrase dialog.
 
 /** What the create-document dialog is told the backup is: opaque bytes, not a document. */
 private const val BACKUP_MIME = "application/octet-stream"
@@ -57,6 +58,54 @@ private const val MAX_BACKUP_BYTES = 8 * 1024
  */
 @Composable
 internal fun KeyBackupSection(controller: KeyBackupController) {
+    val state by controller.state.collectAsStateWithLifecycle()
+    KeyBackupHost(controller)
+    SectionCard("Store key") {
+        Text(
+            "This phone holds the only lasting copy of the key that unlocks your Mac's encrypted " +
+                "store. Back it up so a reinstall or a new phone does not lock you out. The file " +
+                "is sealed with a passphrase you choose, and the key is never written in the clear.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(onClick = controller::startExport) { Text("Back up key") }
+            OutlinedButton(onClick = controller::startRestore) { Text("Restore key") }
+        }
+        state.notice?.let { KeyBackupNoticeText(it) }
+    }
+}
+
+/**
+ * Report a finished backup or restore, in the success color or the error color.
+ *
+ * Arguments:
+ *     notice: The outcome to report.
+ */
+@Composable
+internal fun KeyBackupNoticeText(notice: KeyBackupNotice) {
+    Text(
+        noticeText(notice),
+        style = MaterialTheme.typography.bodySmall,
+        color =
+            if (notice == KeyBackupNotice.EXPORTED || notice == KeyBackupNotice.RESTORED) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.error
+            },
+    )
+}
+
+/**
+ * The screen half of [KeyBackupController]: carries out its file effects through the Storage
+ * Access Framework and shows its passphrase prompt. It draws nothing until the controller asks
+ * for a file or opens a prompt, so a screen hosts it once and keeps its own buttons.
+ *
+ * Arguments:
+ *     controller: The flow's state holder.
+ */
+@Composable
+internal fun KeyBackupHost(controller: KeyBackupController) {
     val state by controller.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     // The sealed envelope waits here between the effect and the picker's callback: the create
@@ -89,31 +138,6 @@ internal fun KeyBackupSection(controller: KeyBackupController) {
                 // a filter that hides the user's own backup is worse than one that shows too much.
                 KeyBackupEffect.PickFile -> pick.launch(arrayOf("*/*"))
             }
-        }
-    }
-    SectionCard("Store key") {
-        Text(
-            "This phone holds the only lasting copy of the key that unlocks your Mac's encrypted " +
-                "store. Back it up so a reinstall or a new phone does not lock you out. The file " +
-                "is sealed with a passphrase you choose, and the key is never written in the clear.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(onClick = controller::startExport) { Text("Back up key") }
-            OutlinedButton(onClick = controller::startRestore) { Text("Restore key") }
-        }
-        state.notice?.let { notice ->
-            Text(
-                noticeText(notice),
-                style = MaterialTheme.typography.bodySmall,
-                color =
-                    if (notice == KeyBackupNotice.EXPORTED || notice == KeyBackupNotice.RESTORED) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.error
-                    },
-            )
         }
     }
     KeyBackupDialog(
@@ -208,7 +232,12 @@ private fun noticeText(notice: KeyBackupNotice): String =
         KeyBackupNotice.EXPORTED -> "Backed up. Keep the file and its passphrase somewhere you will still have both."
         KeyBackupNotice.SAVE_FAILED -> "The file could not be written, so nothing was backed up."
         KeyBackupNotice.UNREADABLE_FILE -> "That file could not be read."
-        KeyBackupNotice.RESTORED -> "Restored. Your Mac gets this key on the next connection."
+        // The phone only sends the key to a locked Mac (StoreKeyDeliverer), and the Mac does not
+        // yet notice a wrong key (#372). A Mac already unlocked under another key keeps it until
+        // it locks, so the notice has to say how to make the restore take effect.
+        KeyBackupNotice.RESTORED ->
+            "Restored. Your Mac picks up this key the next time it is locked and you use Sotto. " +
+                "If it is unlocked right now, choose Lock now in Sotto's menu bar on the Mac."
     }
 
 private fun problemText(problem: KeyBackupProblem): String =

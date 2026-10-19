@@ -9,10 +9,12 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.doyledit.sotto.storekey.AndroidStoreKeyVault
 import com.doyledit.sotto.tools.RealShizukuBridge
 import com.doyledit.sotto.tools.shizukuGrantState
 import com.doyledit.sotto.transport.MacPeerStore
 import com.doyledit.sotto.voice.VoicePreferencesStore
+import java.io.File
 
 // The on-device reads behind the first-run flow: what the phone has been granted, and how the
 // Shizuku prompt is raised. Kept apart from OnboardingViewModel so the state machine stays a
@@ -47,6 +49,8 @@ fun deviceGrantProbe(context: Context): OnboardingGrantProbe {
                 app.packageName in NotificationManagerCompat.getEnabledListenerPackages(app),
             shizuku = shizukuGrantState(RealShizukuBridge.getInstance().binderStatus.value),
             paired = MacPeerStore.forContext(app).load() != null,
+            // The blob's presence, not an unwrap: the question is only whether a key is here.
+            storeKey = File(app.filesDir, AndroidStoreKeyVault.BLOB_FILE).exists(),
         )
     }
 }
