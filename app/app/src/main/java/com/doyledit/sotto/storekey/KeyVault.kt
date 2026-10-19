@@ -27,6 +27,20 @@ interface KeyVault {
      * section 8.2). This phone is the only durable holder; the Mac keeps it in RAM only.
      */
     suspend fun loadOrCreateStoreKey(): ByteArray
+
+    /**
+     * Replace the stored key with [key], the restore half of the backup path (issue #371).
+     *
+     * This is the one sanctioned way the key changes, and it is destructive: whatever the Mac
+     * sealed under the previous key becomes unreadable. It exists so a reinstall or a new phone
+     * can take over as custodian rather than orphaning the Mac's ciphertext, so the caller is
+     * always a user who chose to restore a backup.
+     *
+     * Arguments:
+     *     key: Exactly 32 bytes. A shorter or longer payload is rejected rather than persisted,
+     *         since it could never be the key the Mac's store was sealed with.
+     */
+    suspend fun install(key: ByteArray)
 }
 
 /**
@@ -65,8 +79,16 @@ class WrappedFileKeyVault(
         return key
     }
 
-    private fun generateAndPersist(): ByteArray {
-        val key = ByteArray(KEY_LEN).also(random::nextBytes)
+    override suspend fun install(key: ByteArray) {
+        require(key.size == KEY_LEN) { "the store key must be exactly $KEY_LEN bytes" }
+        // Under the same mutex as generation: a restore landing while a first turn is minting
+        // a key must not leave the file holding one key and the caller holding another.
+        withContext(ioDispatcher) { mutex.withLock { persist(key.copyOf()) } }
+    }
+
+    private fun generateAndPersist(): ByteArray = persist(ByteArray(KEY_LEN).also(random::nextBytes))
+
+    private fun persist(key: ByteArray): ByteArray {
         // The temp file must live in the SAME directory as the target so the rename is an
         // atomic same-filesystem move. A null parent would put the temp in the system temp
         // dir and the cross-filesystem rename could fail, so the invariant is explicit here.

@@ -9,6 +9,10 @@ import com.doyledit.sotto.settings.FakePreferenceBackend
 import com.doyledit.sotto.settings.LocalDataEraser
 import com.doyledit.sotto.settings.TextSizeOption
 import com.doyledit.sotto.settings.ThemeMode
+import com.doyledit.sotto.storekey.IdentityKeyWrapper
+import com.doyledit.sotto.storekey.Pbkdf2GcmEnvelope
+import com.doyledit.sotto.storekey.VaultStoreKeyBackup
+import com.doyledit.sotto.storekey.WrappedFileKeyVault
 import com.doyledit.sotto.transport.MacPeerStore
 import com.doyledit.sotto.voice.VoiceInputMode
 import com.doyledit.sotto.voice.VoicePreferencesStore
@@ -82,6 +86,13 @@ class SettingsViewModelTest {
                 ),
             pairedPeer = { MacPeerStore(peerFile).load() },
             about = AboutInfo(versionName = "0.9.1", versionCode = 12, packageName = "com.doyledit.sotto"),
+            // The key-backup flow is its own state holder with its own test; settings only has
+            // to hand it one, so this stands in for the vault-backed seam.
+            storeKeyBackup =
+                VaultStoreKeyBackup(
+                    WrappedFileKeyVault(File(filesDir, "store-key.enc"), IdentityKeyWrapper),
+                    Pbkdf2GcmEnvelope(iterations = 1_000),
+                ),
         )
     }
 

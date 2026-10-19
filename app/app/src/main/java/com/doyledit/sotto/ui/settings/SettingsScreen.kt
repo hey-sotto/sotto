@@ -115,6 +115,7 @@ fun SettingsScreen(
             }
             AssistantRoleCard(modifier = Modifier.fillMaxWidth())
             RelaySection(state, viewModel::onRelayInputChange, viewModel::saveRelay)
+            KeyBackupSection(viewModel.keyBackup)
             AboutSection(state)
             DataSection(viewModel::ask)
         }

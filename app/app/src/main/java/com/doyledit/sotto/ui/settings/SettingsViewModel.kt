@@ -17,6 +17,9 @@ import com.doyledit.sotto.settings.RelayOverrideResult
 import com.doyledit.sotto.settings.TextSizeOption
 import com.doyledit.sotto.settings.ThemeMode
 import com.doyledit.sotto.settings.parseRelayOverride
+import com.doyledit.sotto.storekey.AndroidStoreKeyVault
+import com.doyledit.sotto.storekey.StoreKeyBackup
+import com.doyledit.sotto.storekey.VaultStoreKeyBackup
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.MacPeerStore
 import com.doyledit.sotto.voice.VoicePreferences
@@ -50,6 +53,7 @@ import java.io.File
  *     eraser: The unpair and erase actions, as file and preference deletes.
  *     pairedPeer: Reads the paired Mac; re-read on every resume, since pairing happens elsewhere.
  *     about: The installed build's identity.
+ *     storeKeyBackup: Seals and installs the store-encryption key for the key-backup section.
  */
 class SettingsViewModel(
     private val preferences: AppPreferencesStore,
@@ -57,7 +61,16 @@ class SettingsViewModel(
     private val eraser: LocalDataEraser,
     private val pairedPeer: () -> MacPeer?,
     about: AboutInfo,
+    storeKeyBackup: StoreKeyBackup,
 ) : ViewModel() {
+    /**
+     * The key-backup flow (issue #371). It is its own state holder rather than more fields here:
+     * its prompt, effects, and refusals have nothing to do with the rest of settings, and the
+     * separation is what keeps it unit-testable without an Android context. Its work runs in
+     * [viewModelScope], so a passphrase derivation survives a rotation mid-export.
+     */
+    val keyBackup = KeyBackupController(storeKeyBackup, viewModelScope)
+
     private val _state =
         MutableStateFlow(
             SettingsUiState(
@@ -195,6 +208,9 @@ class SettingsViewModel(
                         // the Mac itself advertised so clearing the override means something.
                         pairedPeer = { MacPeerStore(File(app.filesDir, MacPeerStore.FILE_NAME)).load() },
                         about = installedAboutInfo(app),
+                        // The same process-wide vault the deliverer reads, so a restored key is
+                        // the one the next connect hands the Mac.
+                        storeKeyBackup = VaultStoreKeyBackup(AndroidStoreKeyVault.forContext(app)),
                     )
                 }
             }

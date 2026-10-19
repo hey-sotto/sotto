@@ -27,6 +27,8 @@ class StoreKeyDelivererTest {
             if (fail) error("store key file is unreadable")
             return key
         }
+
+        override suspend fun install(key: ByteArray) = error("delivery never installs a key")
     }
 
     private class FakeUnlockClient(
