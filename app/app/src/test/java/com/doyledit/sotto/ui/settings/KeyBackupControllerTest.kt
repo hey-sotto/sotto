@@ -62,7 +62,7 @@ class KeyBackupControllerTest {
         runTest {
             val controller = KeyBackupController(FakeBackup(), this)
 
-            controller.startExport()
+            controller.handle(KeyBackupIntent.StartExport)
 
             val prompt = controller.state.value.prompt
             assertEquals(KeyBackupMode.EXPORT, prompt?.mode)
@@ -77,10 +77,10 @@ class KeyBackupControllerTest {
             val controller = KeyBackupController(backup, this)
 
             controller.effects.test {
-                controller.startExport()
-                controller.onPassphraseChange(passphrase)
-                controller.onConfirmationChange(passphrase)
-                controller.submit()
+                controller.handle(KeyBackupIntent.StartExport)
+                controller.handle(KeyBackupIntent.PassphraseChanged(passphrase))
+                controller.handle(KeyBackupIntent.ConfirmationChanged(passphrase))
+                controller.handle(KeyBackupIntent.Submit)
                 advanceUntilIdle()
 
                 assertEquals(
@@ -99,9 +99,9 @@ class KeyBackupControllerTest {
             val controller = KeyBackupController(backup, this)
 
             controller.effects.test {
-                controller.startExport()
-                controller.onPassphraseChange("short")
-                controller.submit()
+                controller.handle(KeyBackupIntent.StartExport)
+                controller.handle(KeyBackupIntent.PassphraseChanged("short"))
+                controller.handle(KeyBackupIntent.Submit)
                 advanceUntilIdle()
 
                 expectNoEvents()
@@ -117,14 +117,14 @@ class KeyBackupControllerTest {
         runTest {
             val controller = KeyBackupController(FakeBackup(), this)
 
-            controller.startExport()
-            controller.onPassphraseChange(passphrase)
-            controller.onConfirmationChange(passphrase)
-            controller.submit()
+            controller.handle(KeyBackupIntent.StartExport)
+            controller.handle(KeyBackupIntent.PassphraseChanged(passphrase))
+            controller.handle(KeyBackupIntent.ConfirmationChanged(passphrase))
+            controller.handle(KeyBackupIntent.Submit)
             advanceUntilIdle()
             assertNull("sealing alone is not a saved file", controller.state.value.notice)
 
-            controller.onSaveResult(saved = true)
+            controller.handle(KeyBackupIntent.SaveResult(saved = true))
 
             assertEquals(KeyBackupNotice.EXPORTED, controller.state.value.notice)
         }
@@ -134,7 +134,7 @@ class KeyBackupControllerTest {
         runTest {
             val controller = KeyBackupController(FakeBackup(), this)
 
-            controller.onSaveResult(saved = false)
+            controller.handle(KeyBackupIntent.SaveResult(saved = false))
 
             assertEquals(KeyBackupNotice.SAVE_FAILED, controller.state.value.notice)
         }
@@ -145,7 +145,7 @@ class KeyBackupControllerTest {
             val controller = KeyBackupController(FakeBackup(), this)
 
             controller.effects.test {
-                controller.startRestore()
+                controller.handle(KeyBackupIntent.StartRestore)
                 advanceUntilIdle()
 
                 assertEquals(KeyBackupEffect.PickFile, awaitItem())
@@ -159,8 +159,8 @@ class KeyBackupControllerTest {
             val backup = FakeBackup()
             val controller = KeyBackupController(backup, this)
 
-            controller.startRestore()
-            controller.onFileChosen(null)
+            controller.handle(KeyBackupIntent.StartRestore)
+            controller.handle(KeyBackupIntent.FileChosen(null))
             advanceUntilIdle()
 
             assertEquals(KeyBackupNotice.UNREADABLE_FILE, controller.state.value.notice)
@@ -174,12 +174,12 @@ class KeyBackupControllerTest {
             val backup = FakeBackup()
             val controller = KeyBackupController(backup, this)
 
-            controller.startRestore()
-            controller.onFileChosen(FakeBackup.ENVELOPE)
+            controller.handle(KeyBackupIntent.StartRestore)
+            controller.handle(KeyBackupIntent.FileChosen(FakeBackup.ENVELOPE))
             assertEquals(KeyBackupMode.RESTORE, controller.state.value.prompt?.mode)
 
-            controller.onPassphraseChange(passphrase)
-            controller.submit()
+            controller.handle(KeyBackupIntent.PassphraseChanged(passphrase))
+            controller.handle(KeyBackupIntent.Submit)
             advanceUntilIdle()
 
             assertEquals(listOf(FakeBackup.ENVELOPE to passphrase), backup.restores)
@@ -193,10 +193,10 @@ class KeyBackupControllerTest {
             var restored = 0
             val controller = KeyBackupController(FakeBackup(), this, onRestored = { restored++ })
 
-            controller.startRestore()
-            controller.onFileChosen(FakeBackup.ENVELOPE)
-            controller.onPassphraseChange(passphrase)
-            controller.submit()
+            controller.handle(KeyBackupIntent.StartRestore)
+            controller.handle(KeyBackupIntent.FileChosen(FakeBackup.ENVELOPE))
+            controller.handle(KeyBackupIntent.PassphraseChanged(passphrase))
+            controller.handle(KeyBackupIntent.Submit)
             advanceUntilIdle()
 
             assertEquals(1, restored)
@@ -209,10 +209,10 @@ class KeyBackupControllerTest {
             val backup = FakeBackup(restoreResult = RestoreResult.Failed(RestoreFailure.WRONG_PASSPHRASE))
             val controller = KeyBackupController(backup, this, onRestored = { restored++ })
 
-            controller.startRestore()
-            controller.onFileChosen(FakeBackup.ENVELOPE)
-            controller.onPassphraseChange("not the passphrase at all")
-            controller.submit()
+            controller.handle(KeyBackupIntent.StartRestore)
+            controller.handle(KeyBackupIntent.FileChosen(FakeBackup.ENVELOPE))
+            controller.handle(KeyBackupIntent.PassphraseChanged("not the passphrase at all"))
+            controller.handle(KeyBackupIntent.Submit)
             advanceUntilIdle()
 
             assertEquals(0, restored)
@@ -226,11 +226,11 @@ class KeyBackupControllerTest {
             var restored = 0
             val controller = KeyBackupController(FakeBackup(), this, onRestored = { restored++ })
 
-            controller.startRestore()
-            controller.onFileChosen(FakeBackup.ENVELOPE)
-            controller.onPassphraseChange(passphrase)
-            controller.submit()
-            controller.startExport()
+            controller.handle(KeyBackupIntent.StartRestore)
+            controller.handle(KeyBackupIntent.FileChosen(FakeBackup.ENVELOPE))
+            controller.handle(KeyBackupIntent.PassphraseChanged(passphrase))
+            controller.handle(KeyBackupIntent.Submit)
+            controller.handle(KeyBackupIntent.StartExport)
             advanceUntilIdle()
 
             assertEquals(1, restored)
@@ -243,10 +243,10 @@ class KeyBackupControllerTest {
             val backup = FakeBackup(restoreResult = RestoreResult.Failed(RestoreFailure.WRONG_PASSPHRASE))
             val controller = KeyBackupController(backup, this)
 
-            controller.startRestore()
-            controller.onFileChosen(FakeBackup.ENVELOPE)
-            controller.onPassphraseChange("not the passphrase at all")
-            controller.submit()
+            controller.handle(KeyBackupIntent.StartRestore)
+            controller.handle(KeyBackupIntent.FileChosen(FakeBackup.ENVELOPE))
+            controller.handle(KeyBackupIntent.PassphraseChanged("not the passphrase at all"))
+            controller.handle(KeyBackupIntent.Submit)
             advanceUntilIdle()
 
             val prompt = controller.state.value.prompt
@@ -265,11 +265,11 @@ class KeyBackupControllerTest {
             val backup = FakeBackup(exportResult = ExportResult.Failed(ExportFailure.PASSPHRASE_MISMATCH))
             val controller = KeyBackupController(backup, this)
 
-            controller.startExport()
-            controller.onPassphraseChange(passphrase)
-            controller.submit()
+            controller.handle(KeyBackupIntent.StartExport)
+            controller.handle(KeyBackupIntent.PassphraseChanged(passphrase))
+            controller.handle(KeyBackupIntent.Submit)
             advanceUntilIdle()
-            controller.onConfirmationChange(passphrase)
+            controller.handle(KeyBackupIntent.ConfirmationChanged(passphrase))
 
             assertNull(controller.state.value.prompt?.problem)
         }
@@ -283,12 +283,12 @@ class KeyBackupControllerTest {
             val backup = FakeBackup(restoreResult = RestoreResult.Failed(RestoreFailure.WRONG_PASSPHRASE))
             val controller = KeyBackupController(backup, this)
 
-            controller.startRestore()
-            controller.onFileChosen(FakeBackup.ENVELOPE)
-            controller.onPassphraseChange("not the passphrase at all")
-            controller.submit()
-            controller.dismiss()
-            controller.startExport()
+            controller.handle(KeyBackupIntent.StartRestore)
+            controller.handle(KeyBackupIntent.FileChosen(FakeBackup.ENVELOPE))
+            controller.handle(KeyBackupIntent.PassphraseChanged("not the passphrase at all"))
+            controller.handle(KeyBackupIntent.Submit)
+            controller.handle(KeyBackupIntent.Dismiss)
+            controller.handle(KeyBackupIntent.StartExport)
             advanceUntilIdle()
 
             val prompt = controller.state.value.prompt
@@ -297,17 +297,75 @@ class KeyBackupControllerTest {
         }
 
     @Test
+    fun aRefusalThatOutlivesItsPromptDoesNotLandOnTheNextOne() =
+        runTest {
+            // Unlike the dismiss case above, nothing cancels this attempt, so it is the
+            // generation check alone that keeps its refusal off the prompt opened after it.
+            val backup = FakeBackup(restoreResult = RestoreResult.Failed(RestoreFailure.WRONG_PASSPHRASE))
+            val controller = KeyBackupController(backup, this)
+
+            controller.handle(KeyBackupIntent.StartRestore)
+            controller.handle(KeyBackupIntent.FileChosen(FakeBackup.ENVELOPE))
+            controller.handle(KeyBackupIntent.PassphraseChanged("not the passphrase at all"))
+            controller.handle(KeyBackupIntent.Submit)
+            controller.handle(KeyBackupIntent.StartExport)
+            advanceUntilIdle()
+
+            assertEquals("the attempt did run", 1, backup.restores.size)
+            val prompt = controller.state.value.prompt
+            assertEquals(KeyBackupMode.EXPORT, prompt?.mode)
+            assertNull(prompt?.problem)
+            assertTrue("the new prompt's busy guard is untouched", prompt?.busy == false)
+        }
+
+    @Test
+    fun aKeyInstalledAfterTheUserMovedOnStillSaysSo() =
+        runTest {
+            val controller = KeyBackupController(FakeBackup(), this)
+
+            controller.handle(KeyBackupIntent.StartRestore)
+            controller.handle(KeyBackupIntent.FileChosen(FakeBackup.ENVELOPE))
+            controller.handle(KeyBackupIntent.PassphraseChanged(passphrase))
+            controller.handle(KeyBackupIntent.Submit)
+            controller.handle(KeyBackupIntent.StartExport)
+            advanceUntilIdle()
+
+            assertEquals(KeyBackupNotice.RESTORED, controller.state.value.notice)
+            val prompt = controller.state.value.prompt
+            assertEquals("the prompt opened since is left alone", KeyBackupMode.EXPORT, prompt?.mode)
+        }
+
+    @Test
+    fun thePromptNeverPrintsThePassphrase() {
+        val prompt = KeyBackupPrompt(KeyBackupMode.EXPORT, passphrase = passphrase, confirmation = passphrase)
+
+        assertTrue(prompt.toString(), passphrase !in prompt.toString())
+    }
+
+    @Test
+    fun theTypingIntentsNeverPrintThePassphrase() {
+        // Intents pass through the ViewModel and anything that logs them, exactly as state does.
+        val typed =
+            listOf(
+                KeyBackupIntent.PassphraseChanged(passphrase),
+                KeyBackupIntent.ConfirmationChanged(passphrase),
+            )
+
+        typed.forEach { assertTrue(it.toString(), passphrase !in it.toString()) }
+    }
+
+    @Test
     fun anAttemptThatSucceedsAfterTheUserMovedOnDoesNotCloseTheNextPrompt() =
         runTest {
             val controller = KeyBackupController(FakeBackup(), this)
 
-            controller.startExport()
-            controller.onPassphraseChange(passphrase)
-            controller.onConfirmationChange(passphrase)
-            controller.submit()
-            controller.dismiss()
-            controller.startRestore()
-            controller.onFileChosen(FakeBackup.ENVELOPE)
+            controller.handle(KeyBackupIntent.StartExport)
+            controller.handle(KeyBackupIntent.PassphraseChanged(passphrase))
+            controller.handle(KeyBackupIntent.ConfirmationChanged(passphrase))
+            controller.handle(KeyBackupIntent.Submit)
+            controller.handle(KeyBackupIntent.Dismiss)
+            controller.handle(KeyBackupIntent.StartRestore)
+            controller.handle(KeyBackupIntent.FileChosen(FakeBackup.ENVELOPE))
             advanceUntilIdle()
 
             assertEquals(KeyBackupMode.RESTORE, controller.state.value.prompt?.mode)
@@ -319,9 +377,9 @@ class KeyBackupControllerTest {
             val backup = FakeBackup()
             val controller = KeyBackupController(backup, this)
 
-            controller.startExport()
-            controller.onPassphraseChange(passphrase)
-            controller.dismiss()
+            controller.handle(KeyBackupIntent.StartExport)
+            controller.handle(KeyBackupIntent.PassphraseChanged(passphrase))
+            controller.handle(KeyBackupIntent.Dismiss)
             advanceUntilIdle()
 
             assertNull(controller.state.value.prompt)

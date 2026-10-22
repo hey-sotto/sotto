@@ -755,8 +755,11 @@ the **phone edge** and in **packaging**:
   salt and work factor bound in as associated data and range-checked before any derivation, so a
   hostile file can neither cheapen nor stall the derivation) written through the Storage Access
   Framework, and restores from one through a new `KeyVault.install` (32 bytes only, persisted
-  atomically under the vault mutex). `KeyBackupController` owns the flow and is shared by Settings
-  and by an optional onboarding step, `OnboardingStep.RestoreKey`, which sits **before pairing on
+  atomically under the vault mutex). `KeyBackupController` owns the flow's rules (driven by one
+  `KeyBackupIntent` entry point); Settings and an optional onboarding step each hold one privately
+  and fold its state into their own UiState and its file effects into their own effect channel, so
+  each screen still reads one state and one effect stream. The onboarding step,
+  `OnboardingStep.RestoreKey`, sits **before pairing on
   purpose**: once paired, the deliverer hands a locked Mac whatever key the phone holds, minting
   one if it has none, and the Mac cannot yet tell a wrong key (#372), so a returning user who
   paired first would unlock their Mac with a key that opens nothing. For the same reason a
@@ -767,12 +770,17 @@ the **phone edge** and in **packaging**:
   Keystore KEK was generated in the default randomized-IV mode, which refuses the caller-supplied
   nonce `AesGcmKeyWrapper` passes (`CALLER_NONCE_PROHIBITED`), so every wrap threw while the JVM
   tests, on a software key, passed. The KEK now sets `setRandomizedEncryptionRequired(false)` (the
-  fix `VoiceprintVault` already carried), the wrapper is proven by a round trip at build time, a
-  stale KEK is replaced only when no blob exists (`selectStoreKeyWrapper`: a refusing KEK can never
-  have sealed one, while with a blob present its KEK must be kept), a Keystore failure with a
+  fix `VoiceprintVault` already carried), the wrapper is proven by a round trip at build time
+  (deferred to the first key operation, off the main thread, by `DeferredKeyVault`), a stale KEK
+  is replaced only when no wrapped blob exists (`selectStoreKeyWrapper`: a refusing KEK can never
+  have sealed one, while with a wrapped blob present its KEK must be kept; a bare 32-byte blob is
+  the old plaintext fallback, read as the key under a working Keystore and rewrapped by the next
+  install, so one bad launch cannot strand a key the Mac already uses), a Keystore failure with a
   wrapped blob on disk **fails closed** (`RefusingKeyWrapper`) instead of falling back to the
   plaintext wrapper, since otherwise a restore would write the key over the wrapped blob
-  unencrypted, and a failed write no longer strands a zero-byte temp file. Any new Keystore-backed wrapper needs the same flag, and a JVM
+  unencrypted (that refusal lifts in the same process once the blob is erased: `DeferredKeyVault`
+  rebuilds a refusing vault whose blob is gone, and never rebuilds a working one, which owns the
+  blob's mutex), and a failed write no longer strands a zero-byte temp file. Any new Keystore-backed wrapper needs the same flag, and a JVM
   test cannot catch its absence. Still open
   on #311 and its siblings: key rotation and mismatch-recovery (the Mac has no unlock-time
   mismatch report and no re-encrypt path), the `SOTTO_STORE_KEY` local/dev path, and spec

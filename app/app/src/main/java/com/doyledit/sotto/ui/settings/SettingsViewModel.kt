@@ -63,13 +63,12 @@ class SettingsViewModel(
     about: AboutInfo,
     storeKeyBackup: StoreKeyBackup,
 ) : ViewModel() {
-    /**
-     * The key-backup flow (issue #371). It is its own state holder rather than more fields here:
-     * its prompt, effects, and refusals have nothing to do with the rest of settings, and the
-     * separation is what keeps it unit-testable without an Android context. Its work runs in
-     * [viewModelScope], so a passphrase derivation survives a rotation mid-export.
-     */
-    val keyBackup = KeyBackupController(storeKeyBackup, viewModelScope)
+    // The key-backup flow (issue #371). Its own state holder rather than more fields here: its
+    // prompt, effects, and refusals have nothing to do with the rest of settings, and the split
+    // keeps its rules testable on their own. Private, folded into [state] and [effects] below, so
+    // the screen still reads one of each. Its work runs in [viewModelScope], so a passphrase
+    // derivation survives a rotation mid-export.
+    private val keyBackup = KeyBackupController(storeKeyBackup, viewModelScope)
 
     private val _state =
         MutableStateFlow(
@@ -98,6 +97,22 @@ class SettingsViewModel(
         viewModelScope.launch {
             voice.state.collect { current -> _state.value = _state.value.copy(voice = current) }
         }
+        viewModelScope.launch {
+            keyBackup.state.collect { current -> _state.value = _state.value.copy(keyBackup = current) }
+        }
+        viewModelScope.launch {
+            keyBackup.effects.collect { effect -> _effects.send(SettingsEffect.KeyBackup(effect)) }
+        }
+    }
+
+    /**
+     * Apply a user action in the key-backup section.
+     *
+     * Arguments:
+     *     intent: What the user did.
+     */
+    fun onKeyBackup(intent: KeyBackupIntent) {
+        keyBackup.handle(intent)
     }
 
     /** Re-read the paired Mac. Called on resume, since pairing happens on another screen. */
@@ -166,31 +181,30 @@ class SettingsViewModel(
     fun confirm() {
         val action = _state.value.confirming ?: return
         _state.value = _state.value.copy(confirming = null)
-        viewModelScope.launch { run(action) }
-    }
-
-    private suspend fun run(action: DestructiveAction) {
-        val wakeWordWas = voice.state.value.wakeWord
-        when (action) {
-            DestructiveAction.UNPAIR -> eraser.unpair()
-            DestructiveAction.ERASE -> eraser.eraseEverything()
+        viewModelScope.launch {
+            val wakeWordWas = voice.state.value.wakeWord
+            when (action) {
+                DestructiveAction.UNPAIR -> eraser.unpair()
+                DestructiveAction.ERASE -> eraser.eraseEverything()
+            }
+            if (action == DestructiveAction.ERASE) {
+                // The preference stores are process singletons holding their values in memory;
+                // the files they read are now gone, so they have to be told before the state is
+                // rebuilt.
+                preferences.reload()
+                voice.reload()
+            }
+            _state.value =
+                _state.value
+                    .let { if (action == DestructiveAction.ERASE) it.copy(relayInput = "") else it }
+                    .copy(relayInvalid = false, relaySaved = false)
+                    .withPeer(pairedPeer())
+            if (action != DestructiveAction.ERASE) return@launch
+            // The erase cleared the wake-word preference, so the service holding the microphone
+            // has to be stopped as well; nothing else would.
+            if (wakeWordWas) _effects.trySend(SettingsEffect.WakeWordChanged(false))
+            _effects.trySend(SettingsEffect.Erased)
         }
-        if (action == DestructiveAction.ERASE) {
-            // The preference stores are process singletons holding their values in memory; the
-            // files they read are now gone, so they have to be told before the state is rebuilt.
-            preferences.reload()
-            voice.reload()
-        }
-        _state.value =
-            _state.value
-                .let { if (action == DestructiveAction.ERASE) it.copy(relayInput = "") else it }
-                .copy(relayInvalid = false, relaySaved = false)
-                .withPeer(pairedPeer())
-        if (action != DestructiveAction.ERASE) return
-        // The erase cleared the wake-word preference, so the service holding the microphone has
-        // to be stopped as well; nothing else would.
-        if (wakeWordWas) _effects.trySend(SettingsEffect.WakeWordChanged(false))
-        _effects.trySend(SettingsEffect.Erased)
     }
 
     companion object {

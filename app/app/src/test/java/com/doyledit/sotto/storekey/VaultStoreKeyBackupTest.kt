@@ -3,6 +3,9 @@
 
 package com.doyledit.sotto.storekey
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -126,6 +129,40 @@ class VaultStoreKeyBackupTest {
             assertEquals(RestoreResult.Failed(RestoreFailure.NOT_INSTALLED), result)
         }
 
+    @Test
+    fun anInstallAlreadyUnderwayWhenTheAttemptIsCancelledFinishesAndIsReported() =
+        runTest {
+            // The vault write is atomic and cannot be taken back, so a cancel that lands during it
+            // must not also swallow the news that the phone's key changed.
+            val vault = GatedVault()
+            val envelope = codec.seal(ByteArray(32) { 7 }, passphrase)
+            val backup = VaultStoreKeyBackup(vault, codec, StandardTestDispatcher(testScheduler))
+            var result: RestoreResult? = null
+            val job = launch { result = backup.restore(envelope, passphrase) }
+
+            vault.entered.await()
+            job.cancel()
+            vault.gate.complete(Unit)
+            job.join()
+
+            assertArrayEquals(ByteArray(32) { 7 }, vault.installed)
+            assertEquals(RestoreResult.Restored, result)
+        }
+
+    private class GatedVault : KeyVault {
+        val entered = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        var installed: ByteArray? = null
+
+        override suspend fun loadOrCreateStoreKey(): ByteArray = error("restore never reads the key")
+
+        override suspend fun install(key: ByteArray) {
+            entered.complete(Unit)
+            gate.await()
+            installed = key.copyOf()
+        }
+    }
+
     private class RecordingVault(
         private val failRead: Boolean = false,
         private val failInstall: Boolean = false,
@@ -141,7 +178,8 @@ class VaultStoreKeyBackupTest {
 
         override suspend fun install(key: ByteArray) {
             if (failInstall) error("the key could not be persisted")
-            installed = key
+            // A copy, per the KeyVault contract: the caller wipes its array once this returns.
+            installed = key.copyOf()
         }
     }
 }

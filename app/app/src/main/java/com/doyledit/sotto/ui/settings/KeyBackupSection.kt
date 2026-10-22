@@ -6,11 +6,13 @@ package com.doyledit.sotto.ui.settings
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -18,24 +20,30 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.doyledit.sotto.storekey.ExportFailure
 import com.doyledit.sotto.storekey.RestoreFailure
 import com.doyledit.sotto.storekey.VaultStoreKeyBackup
+import com.doyledit.sotto.ui.a11y.announces
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-// The key-backup UI (issue #371): the Settings section, plus the file and passphrase host that
-// onboarding's restore step reuses. The controller owns every decision; this file owns only the
-// two things that need a live Android screen, the Storage Access Framework round trips and the
-// passphrase dialog.
+// The key-backup UI (issue #371): the Settings section, plus the file actions and passphrase
+// dialog that onboarding's restore step reuses. The controller owns every decision and reaches
+// these only through the owning ViewModel's state and effects; this file owns only the two things
+// that need a live Android screen, the Storage Access Framework round trips and the dialog.
 
 /** What the create-document dialog is told the backup is: opaque bytes, not a document. */
 private const val BACKUP_MIME = "application/octet-stream"
@@ -47,6 +55,12 @@ private const val BACKUP_MIME = "application/octet-stream"
 private const val MAX_BACKUP_BYTES = 8 * 1024
 
 /**
+ * The passphrase fields' keyboard: a password field, so the IME neither suggests, autocorrects,
+ * nor learns what is typed into its dictionary. The visual mask alone does none of that.
+ */
+private val PASSPHRASE_KEYBOARD = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
+
+/**
  * The "Store key" section: back the key up to a passphrase-sealed file, or restore it from one.
  *
  * This exists because the phone is the sole durable custodian of the store-encryption key. The
@@ -54,12 +68,14 @@ private const val MAX_BACKUP_BYTES = 8 * 1024
  * encrypted store permanently.
  *
  * Arguments:
- *     controller: The flow's state holder.
+ *     state: The flow's state, as folded into the screen's UiState.
+ *     onIntent: Sends a user action to the owning ViewModel.
  */
 @Composable
-internal fun KeyBackupSection(controller: KeyBackupController) {
-    val state by controller.state.collectAsStateWithLifecycle()
-    KeyBackupHost(controller)
+internal fun KeyBackupSection(
+    state: KeyBackupUiState,
+    onIntent: (KeyBackupIntent) -> Unit,
+) {
     SectionCard("Store key") {
         Text(
             "This phone holds the only lasting copy of the key that unlocks your Mac's encrypted " +
@@ -69,8 +85,8 @@ internal fun KeyBackupSection(controller: KeyBackupController) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(onClick = controller::startExport) { Text("Back up key") }
-            OutlinedButton(onClick = controller::startRestore) { Text("Restore key") }
+            OutlinedButton(onClick = { onIntent(KeyBackupIntent.StartExport) }) { Text("Back up key") }
+            OutlinedButton(onClick = { onIntent(KeyBackupIntent.StartRestore) }) { Text("Restore key") }
         }
         state.notice?.let { KeyBackupNoticeText(it) }
     }
@@ -84,8 +100,11 @@ internal fun KeyBackupSection(controller: KeyBackupController) {
  */
 @Composable
 internal fun KeyBackupNoticeText(notice: KeyBackupNotice) {
+    val text = noticeText(notice)
     Text(
-        noticeText(notice),
+        text,
+        // Announced: it lands after an asynchronous attempt, with the reader's focus elsewhere.
+        modifier = Modifier.announces(text),
         style = MaterialTheme.typography.bodySmall,
         color =
             if (notice == KeyBackupNotice.EXPORTED || notice == KeyBackupNotice.RESTORED) {
@@ -97,17 +116,50 @@ internal fun KeyBackupNoticeText(notice: KeyBackupNotice) {
 }
 
 /**
- * The screen half of [KeyBackupController]: carries out its file effects through the Storage
- * Access Framework and shows its passphrase prompt. It draws nothing until the controller asks
- * for a file or opens a prompt, so a screen hosts it once and keeps its own buttons.
+ * The key-backup file actions a screen carries out, through the Storage Access Framework. The
+ * screen's single effect collector hands each forwarded [KeyBackupEffect] to [handle]; the results
+ * come back to the ViewModel as intents.
  *
  * Arguments:
- *     controller: The flow's state holder.
+ *     pending: The sealed envelope waiting for the create-document result.
+ *     save: The create-document launcher.
+ *     pick: The open-document launcher.
+ */
+internal class KeyBackupFiles(
+    private val pending: MutableState<String?>,
+    private val save: ActivityResultLauncher<String>,
+    private val pick: ActivityResultLauncher<Array<String>>,
+) {
+    /**
+     * Run one file action.
+     *
+     * Arguments:
+     *     effect: The save or pick the controller asked for.
+     */
+    fun handle(effect: KeyBackupEffect) {
+        when (effect) {
+            is KeyBackupEffect.SaveFile -> {
+                pending.value = effect.content
+                save.launch(effect.fileName)
+            }
+
+            // Any type: some providers hand a custom extension an unexpected MIME type, and
+            // a filter that hides the user's own backup is worse than one that shows too much.
+            KeyBackupEffect.PickFile -> pick.launch(arrayOf("*/*"))
+        }
+    }
+}
+
+/**
+ * Register the key-backup file launchers for this screen. It draws nothing.
+ *
+ * Arguments:
+ *     onIntent: Where the read file and the write's outcome are reported.
  */
 @Composable
-internal fun KeyBackupHost(controller: KeyBackupController) {
-    val state by controller.state.collectAsStateWithLifecycle()
+internal fun rememberKeyBackupFiles(onIntent: (KeyBackupIntent) -> Unit): KeyBackupFiles {
     val context = LocalContext.current
+    val report by rememberUpdatedState(onIntent)
     // The sealed envelope waits here between the effect and the picker's callback: the create
     // document contract carries a file name out and a location back, never the contents. It is
     // saveable because the launcher is: the system picker is another task, so the app can be
@@ -115,38 +167,31 @@ internal fun KeyBackupHost(controller: KeyBackupController) {
     // forgotten envelope would report a failed backup while leaving an empty file behind. What
     // is held is the passphrase-sealed envelope, never the raw key, and it is the same artifact
     // that is about to be written to storage the user chose.
-    var pending by rememberSaveable { mutableStateOf<String?>(null) }
+    val pending = rememberSaveable { mutableStateOf<String?>(null) }
+    // The provider behind a picked URI may be a network-backed cloud folder, so the read and the
+    // write run off the main thread rather than inside the result callback.
+    val io = rememberCoroutineScope()
     val save =
         rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(BACKUP_MIME)) { uri ->
-            val content = pending
-            pending = null
-            controller.onSaveResult(uri != null && content != null && writeBackup(context, uri, content))
+            val content = pending.value
+            pending.value = null
+            // Backing out of the save dialog wrote nothing and failed at nothing, so it reports
+            // nothing: "could not be written" would be a false alarm.
+            if (uri == null) return@rememberLauncherForActivityResult
+            io.launch {
+                val saved = content != null && withContext(Dispatchers.IO) { writeBackup(context, uri, content) }
+                report(KeyBackupIntent.SaveResult(saved))
+            }
         }
     val pick =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            controller.onFileChosen(uri?.let { readBackup(context, it) })
-        }
-    LaunchedEffect(controller) {
-        controller.effects.collect { effect ->
-            when (effect) {
-                is KeyBackupEffect.SaveFile -> {
-                    pending = effect.content
-                    save.launch(effect.fileName)
-                }
-
-                // Any type: some providers hand a custom extension an unexpected MIME type, and
-                // a filter that hides the user's own backup is worse than one that shows too much.
-                KeyBackupEffect.PickFile -> pick.launch(arrayOf("*/*"))
+            // Backing out of the picker chose no file, so there is no unreadable file to report.
+            if (uri == null) return@rememberLauncherForActivityResult
+            io.launch {
+                report(KeyBackupIntent.FileChosen(withContext(Dispatchers.IO) { readBackup(context, uri) }))
             }
         }
-    }
-    KeyBackupDialog(
-        prompt = state.prompt,
-        onPassphrase = controller::onPassphraseChange,
-        onConfirmation = controller::onConfirmationChange,
-        onSubmit = controller::submit,
-        onDismiss = controller::dismiss,
-    )
+    return remember(pending, save, pick) { KeyBackupFiles(pending, save, pick) }
 }
 
 /**
@@ -154,23 +199,17 @@ internal fun KeyBackupHost(controller: KeyBackupController) {
  *
  * Arguments:
  *     prompt: The open prompt, or null to show nothing.
- *     onPassphrase: The passphrase field changed.
- *     onConfirmation: The confirmation field changed (export only).
- *     onSubmit: Run the prompted action.
- *     onDismiss: Close, changing nothing.
+ *     onIntent: Sends a user action to the owning ViewModel.
  */
 @Composable
-private fun KeyBackupDialog(
+internal fun KeyBackupDialog(
     prompt: KeyBackupPrompt?,
-    onPassphrase: (String) -> Unit,
-    onConfirmation: (String) -> Unit,
-    onSubmit: () -> Unit,
-    onDismiss: () -> Unit,
+    onIntent: (KeyBackupIntent) -> Unit,
 ) {
     if (prompt == null) return
     val exporting = prompt.mode == KeyBackupMode.EXPORT
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { onIntent(KeyBackupIntent.Dismiss) },
         title = { Text(if (exporting) "Back up your store key" else "Restore your store key") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -185,31 +224,25 @@ private fun KeyBackupDialog(
                     },
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                OutlinedTextField(
-                    value = prompt.passphrase,
-                    onValueChange = onPassphrase,
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    enabled = !prompt.busy,
-                    label = { Text("Passphrase") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    isError = prompt.problem != null,
+                PassphraseField(
+                    "Passphrase",
+                    prompt.passphrase,
+                    { onIntent(KeyBackupIntent.PassphraseChanged(it)) },
+                    prompt,
                 )
                 if (exporting) {
-                    OutlinedTextField(
-                        value = prompt.confirmation,
-                        onValueChange = onConfirmation,
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        enabled = !prompt.busy,
-                        label = { Text("Confirm passphrase") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        isError = prompt.problem != null,
+                    PassphraseField(
+                        "Confirm passphrase",
+                        prompt.confirmation,
+                        { onIntent(KeyBackupIntent.ConfirmationChanged(it)) },
+                        prompt,
                     )
                 }
                 prompt.problem?.let {
+                    val text = problemText(it)
                     Text(
-                        problemText(it),
+                        text,
+                        modifier = Modifier.announces(text),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
@@ -217,13 +250,42 @@ private fun KeyBackupDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onSubmit, enabled = !prompt.busy) {
+            TextButton(onClick = { onIntent(KeyBackupIntent.Submit) }, enabled = !prompt.busy) {
                 Text(if (exporting) "Back up" else "Restore")
             }
         },
         // Cancel stays live while an attempt runs: the controller cancels the work, and a
         // disabled Cancel next to a dismissible dialog scrim would only be inconsistent.
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = { onIntent(KeyBackupIntent.Dismiss) }) { Text("Cancel") } },
+    )
+}
+
+/**
+ * One masked passphrase field, disabled while an attempt runs and marked when it was refused.
+ *
+ * Arguments:
+ *     label: The field's label.
+ *     value: The text as typed.
+ *     onValueChange: The text changed.
+ *     prompt: The prompt the field belongs to, for its busy and refused states.
+ */
+@Composable
+private fun PassphraseField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    prompt: KeyBackupPrompt,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        enabled = !prompt.busy,
+        label = { Text(label) },
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = PASSPHRASE_KEYBOARD,
+        isError = prompt.problem != null,
     )
 }
 

@@ -60,9 +60,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.doyledit.sotto.tools.ShizukuGrantState
 import com.doyledit.sotto.ui.a11y.announces
 import com.doyledit.sotto.ui.a11y.sottoHeading
-import com.doyledit.sotto.ui.settings.KeyBackupHost
+import com.doyledit.sotto.ui.settings.KeyBackupDialog
 import com.doyledit.sotto.ui.settings.KeyBackupNotice
 import com.doyledit.sotto.ui.settings.KeyBackupNoticeText
+import com.doyledit.sotto.ui.settings.rememberKeyBackupFiles
 
 /**
  * The static copy and button labels for one onboarding step.
@@ -114,9 +115,8 @@ fun OnboardingScreen(
     viewModel: OnboardingViewModel = viewModel(factory = OnboardingViewModel.factory(LocalContext.current)),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val keyBackup by viewModel.keyBackup.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    KeyBackupHost(viewModel.keyBackup)
+    val keyBackupFiles = rememberKeyBackupFiles(viewModel::onKeyBackup)
     val permissionLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
             viewModel.refresh()
@@ -149,6 +149,7 @@ fun OnboardingScreen(
                 OnboardingEffect.OpenPairing -> onPair()
                 OnboardingEffect.OpenEnrollment -> onEnroll()
                 OnboardingEffect.Finished -> onFinished()
+                is OnboardingEffect.KeyBackup -> keyBackupFiles.handle(effect.effect)
             }
         }
     }
@@ -173,12 +174,13 @@ fun OnboardingScreen(
                 verticalArrangement = Arrangement.Center,
             ) {
                 StepBody(state, copy)
-                RestoreProblem(state.step, keyBackup.notice)
+                RestoreProblem(state.step, state.keyBackup.notice)
             }
             StepActions(state, copy, onPrimary = viewModel::onPrimary, onSkip = viewModel::onSkip)
             Spacer(Modifier.height(24.dp))
         }
     }
+    KeyBackupDialog(state.keyBackup.prompt, viewModel::onKeyBackup)
 }
 
 /**

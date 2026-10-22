@@ -80,7 +80,14 @@ data class KeyBackupPrompt(
     val envelope: String? = null,
     val problem: KeyBackupProblem? = null,
     val busy: Boolean = false,
-)
+) {
+    // The generated toString would print the passphrase in the clear into any log, crash report,
+    // or assertion message that ever renders this state.
+    override fun toString(): String =
+        "KeyBackupPrompt(mode=$mode, passphrase=<redacted>, confirmation=<redacted>, " +
+            "envelope=${if (envelope == null) "null" else "<${envelope.length} chars>"}, " +
+            "problem=$problem, busy=$busy)"
+}
 
 /**
  * The key-backup section's state.
@@ -109,9 +116,67 @@ sealed interface KeyBackupEffect {
     data object PickFile : KeyBackupEffect
 }
 
+/** What the user did, the one way a screen drives [KeyBackupController.handle]. */
+sealed interface KeyBackupIntent {
+    /** Begin a backup by asking for a passphrase. Nothing is read from the vault yet. */
+    data object StartExport : KeyBackupIntent
+
+    /** Begin a restore by asking for a file. The passphrase is asked for once there is one. */
+    data object StartRestore : KeyBackupIntent
+
+    /**
+     * The picked file's contents arrived.
+     *
+     * Arguments:
+     *     envelope: The file's text, or null when the screen could not read the file it was
+     *         handed. Null is reported and stops there: there is nothing to try. Backing out of
+     *         the picker is not a file at all, so the screen sends nothing for it.
+     */
+    data class FileChosen(val envelope: String?) : KeyBackupIntent {
+        override fun toString(): String = "FileChosen(envelope=${envelope?.let { "<${it.length} chars>" }})"
+    }
+
+    /**
+     * The passphrase field changed. Clears the last refusal.
+     *
+     * Arguments:
+     *     value: The passphrase as typed.
+     */
+    data class PassphraseChanged(val value: String) : KeyBackupIntent {
+        // Redacted like KeyBackupPrompt: an intent is as likely to reach a log as state is.
+        override fun toString(): String = "PassphraseChanged(value=<redacted>)"
+    }
+
+    /**
+     * The confirmation field changed (export only). Clears the last refusal.
+     *
+     * Arguments:
+     *     value: The second copy as typed.
+     */
+    data class ConfirmationChanged(val value: String) : KeyBackupIntent {
+        override fun toString(): String = "ConfirmationChanged(value=<redacted>)"
+    }
+
+    /** Run the prompted action. A second tap while one is running is ignored. */
+    data object Submit : KeyBackupIntent
+
+    /** Close the prompt, stopping any attempt it started. */
+    data object Dismiss : KeyBackupIntent
+
+    /**
+     * The screen's write of a sealed envelope finished.
+     *
+     * Arguments:
+     *     saved: True only when the bytes reached the chosen location.
+     */
+    data class SaveResult(val saved: Boolean) : KeyBackupIntent
+}
+
 /**
- * Drives the settings key-backup flow (issue #371): back the store key up to a passphrase-sealed
- * file, or restore it from one.
+ * Drives the key-backup flow (issue #371): back the store key up to a passphrase-sealed file, or
+ * restore it from one. Settings and onboarding's restore step each own one privately and fold its
+ * [state] into their own UiState and its [effects] into their own effects, so a screen still
+ * reads one state and one effect stream (the MVI rule in CLAUDE.md).
  *
  * The phone is the sole durable custodian of the store key, so both directions of this flow are
  * consequential and the rules here are about not leaving the user worse off than before:
@@ -126,7 +191,9 @@ sealed interface KeyBackupEffect {
  * - An attempt only writes back into the prompt it was started from. A derivation takes about a
  *   second, and the dialog can be dismissed inside that window, so a finishing attempt is dropped
  *   unless the prompt it belongs to is still the one on screen; otherwise a refused restore would
- *   land its message on a freshly opened export and clear that prompt's busy guard.
+ *   land its message on a freshly opened export and clear that prompt's busy guard. The one
+ *   result that still lands is an installed key, as a notice only: the user must hear that the
+ *   phone's key changed even when they left the prompt that asked for it.
  *
  * The file I/O itself belongs to the screen: the Storage Access Framework needs an activity, and
  * keeping it out here is what makes the whole flow a JVM unit test.
@@ -145,12 +212,12 @@ class KeyBackupController(
 ) {
     private val _state = MutableStateFlow(KeyBackupUiState())
 
-    /** The section's single source of truth. */
+    /** The flow's state, for the owning ViewModel to fold into its own. */
     val state: StateFlow<KeyBackupUiState> = _state.asStateFlow()
 
     private val _effects = Channel<KeyBackupEffect>(Channel.BUFFERED)
 
-    /** The one-shot file actions the screen carries out. */
+    /** The one-shot file actions, for the owning ViewModel to forward to its screen. */
     val effects: Flow<KeyBackupEffect> = _effects.receiveAsFlow()
 
     // Which prompt the screen is on. Bumped by everything that opens, replaces, or closes one, so
@@ -160,65 +227,73 @@ class KeyBackupController(
     // The running attempt, so backing out of the dialog stops the work rather than only hiding it.
     private var running: Job? = null
 
-    /** Begin a backup by asking for a passphrase. Nothing is read from the vault yet. */
-    fun startExport() {
-        generation++
-        _state.value = KeyBackupUiState(prompt = KeyBackupPrompt(KeyBackupMode.EXPORT))
-    }
-
-    /** Begin a restore by asking for a file. The passphrase is asked for once there is one. */
-    fun startRestore() {
-        generation++
-        _state.value = KeyBackupUiState()
-        _effects.trySend(KeyBackupEffect.PickFile)
-    }
-
     /**
-     * Take the picked file's contents.
+     * Apply one user action.
      *
      * Arguments:
-     *     envelope: The file's text, or null when the screen could not read it (no pick, an
-     *         unreadable URI). Null is reported and stops there: there is nothing to try.
+     *     intent: What the user did.
      */
-    fun onFileChosen(envelope: String?) {
-        generation++
-        _state.value =
-            if (envelope == null) {
-                KeyBackupUiState(notice = KeyBackupNotice.UNREADABLE_FILE)
-            } else {
-                KeyBackupUiState(prompt = KeyBackupPrompt(KeyBackupMode.RESTORE, envelope = envelope))
+    fun handle(intent: KeyBackupIntent) {
+        when (intent) {
+            KeyBackupIntent.StartExport -> open(KeyBackupUiState(prompt = KeyBackupPrompt(KeyBackupMode.EXPORT)))
+
+            KeyBackupIntent.StartRestore -> {
+                open(KeyBackupUiState())
+                _effects.trySend(KeyBackupEffect.PickFile)
             }
+
+            is KeyBackupIntent.FileChosen ->
+                open(
+                    if (intent.envelope == null) {
+                        KeyBackupUiState(notice = KeyBackupNotice.UNREADABLE_FILE)
+                    } else {
+                        KeyBackupUiState(prompt = KeyBackupPrompt(KeyBackupMode.RESTORE, envelope = intent.envelope))
+                    },
+                )
+
+            is KeyBackupIntent.PassphraseChanged -> edit { it.copy(passphrase = intent.value, problem = null) }
+            is KeyBackupIntent.ConfirmationChanged -> edit { it.copy(confirmation = intent.value, problem = null) }
+            KeyBackupIntent.Submit -> submit()
+            KeyBackupIntent.Dismiss -> dismiss()
+            // Only the screen confirming the write counts as a backup (see the class rules).
+            is KeyBackupIntent.SaveResult ->
+                _state.value =
+                    _state.value.copy(
+                        notice = if (intent.saved) KeyBackupNotice.EXPORTED else KeyBackupNotice.SAVE_FAILED,
+                    )
+        }
     }
 
-    /** Record the passphrase as typed, clearing the last refusal. */
-    fun onPassphraseChange(value: String) {
-        val prompt = _state.value.prompt ?: return
-        _state.value = _state.value.copy(prompt = prompt.copy(passphrase = value, problem = null))
+    // Replace the whole section state with a new prompt (or none), as a new generation.
+    private fun open(next: KeyBackupUiState) {
+        generation++
+        _state.value = next
     }
 
-    /** Record the confirmation as typed, clearing the last refusal. */
-    fun onConfirmationChange(value: String) {
+    // Edit the open prompt's fields in place; with no prompt open there is nothing to edit.
+    private fun edit(change: (KeyBackupPrompt) -> KeyBackupPrompt) {
         val prompt = _state.value.prompt ?: return
-        _state.value = _state.value.copy(prompt = prompt.copy(confirmation = value, problem = null))
+        _state.value = _state.value.copy(prompt = change(prompt))
     }
 
     /**
      * Close the prompt, stopping any attempt it started.
      *
-     * The cancel is what makes backing out mean something: the derivation is the slow part and is
-     * cancellable, and the vault write is the last step, so a dismissal during the wait almost
-     * always stops before anything is installed. The install itself is atomic, so the rare late
-     * cancel still leaves the vault holding one whole key rather than a half-written one.
+     * The cancel is what makes backing out mean something: the derivation is the slow part, its
+     * result is discarded when the attempt is cancelled during it, and the vault write is the
+     * last step, so a dismissal during the wait almost always stops before anything is installed.
+     * An install that had already begun is left to finish (it is atomic, so the vault holds one
+     * whole key either way) and is still reported, since the phone's key did change.
      */
-    fun dismiss() {
+    private fun dismiss() {
         generation++
         running?.cancel()
         running = null
         _state.value = _state.value.copy(prompt = null)
     }
 
-    /** Run the prompted action. A second tap while one is running is ignored. */
-    fun submit() {
+    // A second tap while an attempt is running is ignored.
+    private fun submit() {
         val prompt = _state.value.prompt ?: return
         if (prompt.busy) return
         val mine = ++generation
@@ -227,23 +302,16 @@ class KeyBackupController(
             scope.launch {
                 val outcome = attempt(prompt)
                 if (outcome == Outcome.Installed) onRestored()
-                // The user has since dismissed this prompt or opened another one. The work is
-                // done either way, but its result belongs to a prompt that is no longer there.
-                if (mine == generation) finish(outcome)
+                when {
+                    mine == generation -> finish(outcome)
+                    // The user has moved on, but the vault changed under them, so the notice is
+                    // set anyway. Whatever prompt they opened since is left as it is.
+                    outcome == Outcome.Installed ->
+                        _state.value = _state.value.copy(notice = KeyBackupNotice.RESTORED)
+                    // Any other result belongs to a prompt that is no longer there.
+                    else -> Unit
+                }
             }
-    }
-
-    /**
-     * Report what the screen's write actually did.
-     *
-     * Arguments:
-     *     saved: True only when the bytes reached the chosen location.
-     */
-    fun onSaveResult(saved: Boolean) {
-        _state.value =
-            _state.value.copy(
-                notice = if (saved) KeyBackupNotice.EXPORTED else KeyBackupNotice.SAVE_FAILED,
-            )
     }
 
     /**

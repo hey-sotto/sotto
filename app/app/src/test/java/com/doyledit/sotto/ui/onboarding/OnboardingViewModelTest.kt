@@ -10,6 +10,9 @@ import com.doyledit.sotto.storekey.RestoreResult
 import com.doyledit.sotto.storekey.StoreKeyBackup
 import com.doyledit.sotto.tools.ShizukuGrantState
 import com.doyledit.sotto.ui.settings.KeyBackupEffect
+import com.doyledit.sotto.ui.settings.KeyBackupIntent
+import com.doyledit.sotto.ui.settings.KeyBackupMode
+import com.doyledit.sotto.ui.settings.KeyBackupNotice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -324,9 +327,9 @@ class OnboardingViewModelTest {
             repeat(5) { model.onSkip() }
             assertEquals(OnboardingStep.RestoreKey, model.state.value.step)
 
-            model.keyBackup.effects.test {
+            model.effects.test {
                 model.onPrimary()
-                assertEquals(KeyBackupEffect.PickFile, awaitItem())
+                assertEquals(OnboardingEffect.KeyBackup(KeyBackupEffect.PickFile), awaitItem())
             }
             // The file picker is another activity, so coming back from it is an ordinary resume.
             // The answer arrives through the restore flow, so that resume must not read as a no.
@@ -343,10 +346,10 @@ class OnboardingViewModelTest {
             repeat(5) { model.onSkip() }
 
             model.onPrimary()
-            model.keyBackup.onFileChosen(FakeBackup.ENVELOPE)
-            model.keyBackup.onPassphraseChange("correct horse battery staple")
+            model.onKeyBackup(KeyBackupIntent.FileChosen(FakeBackup.ENVELOPE))
+            model.onKeyBackup(KeyBackupIntent.PassphraseChanged("correct horse battery staple"))
             probe.grants = OnboardingGrants(storeKey = true)
-            model.keyBackup.submit()
+            model.onKeyBackup(KeyBackupIntent.Submit)
             advanceUntilIdle()
 
             assertEquals(listOf(FakeBackup.ENVELOPE), backup.restores)
@@ -362,11 +365,41 @@ class OnboardingViewModelTest {
             val (model, _) = viewModel(grants = OnboardingGrants(storeKey = true), sdkInt = OREO)
             repeat(5) { model.onSkip() }
 
-            model.keyBackup.effects.test {
+            model.effects.test {
                 model.onPrimary()
                 expectNoEvents()
             }
             assertEquals(OnboardingStep.Pairing, model.state.value.step)
+        }
+
+    @Test
+    fun theRestorePromptLandsInTheFlowsOwnState() =
+        runTest(dispatcher) {
+            // The screen reads one state, so the restore prompt has to arrive in it rather than in
+            // a second state holder the screen would have to collect on the side.
+            val (model, _) = viewModel(sdkInt = OREO)
+            repeat(5) { model.onSkip() }
+
+            model.onPrimary()
+            model.onKeyBackup(KeyBackupIntent.FileChosen(FakeBackup.ENVELOPE))
+            advanceUntilIdle()
+
+            assertEquals(KeyBackupMode.RESTORE, model.state.value.keyBackup.prompt?.mode)
+            assertEquals(OnboardingStep.RestoreKey, model.state.value.step)
+        }
+
+    @Test
+    fun anUnreadableBackupFileIsReportedInTheFlowsState() =
+        runTest(dispatcher) {
+            val (model, _) = viewModel(sdkInt = OREO)
+            repeat(5) { model.onSkip() }
+
+            model.onPrimary()
+            model.onKeyBackup(KeyBackupIntent.FileChosen(null))
+            advanceUntilIdle()
+
+            assertEquals(KeyBackupNotice.UNREADABLE_FILE, model.state.value.keyBackup.notice)
+            assertTrue(backup.restores.isEmpty())
         }
 
     @Test

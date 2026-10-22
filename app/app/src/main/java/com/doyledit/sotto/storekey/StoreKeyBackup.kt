@@ -6,6 +6,7 @@ package com.doyledit.sotto.storekey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
 /** Why a backup file could not be produced. */
@@ -41,7 +42,10 @@ sealed interface ExportResult {
 
 /** The outcome of a restore attempt. */
 sealed interface RestoreResult {
-    /** The key from the file is now the vault's key, and the Mac gets it on the next connect. */
+    /**
+     * The key from the file is now the vault's key. The Mac gets it the next time it is locked
+     * when the phone connects, since the deliverer never sends a key to an unlocked Mac.
+     */
     data object Restored : RestoreResult
 
     /**
@@ -127,7 +131,11 @@ class VaultStoreKeyBackup(
         return if (key == null) {
             ExportResult.Failed(ExportFailure.KEY_UNAVAILABLE)
         } else {
-            ExportResult.Ready(withContext(dispatcher) { codec.seal(key, passphrase) })
+            try {
+                ExportResult.Ready(withContext(dispatcher) { codec.seal(key, passphrase) })
+            } finally {
+                key.fill(0)
+            }
         }
     }
 
@@ -138,9 +146,15 @@ class VaultStoreKeyBackup(
         when (val opened = withContext(dispatcher) { codec.open(envelope, passphrase) }) {
             is OpenedEnvelope.Failed -> RestoreResult.Failed(opened.reason)
             is OpenedEnvelope.Opened ->
-                runCatching { vault.install(opened.key) }
-                    .onFailure { if (it is CancellationException) throw it }
-                    .fold({ RestoreResult.Restored }, { RestoreResult.Failed(RestoreFailure.NOT_INSTALLED) })
+                try {
+                    // Once the derivation is done the install is allowed to finish and be reported:
+                    // a cancel that landed after the file was replaced would otherwise swallow the
+                    // news that this phone's key changed.
+                    runCatching { withContext(NonCancellable) { vault.install(opened.key) } }
+                        .fold({ RestoreResult.Restored }, { RestoreResult.Failed(RestoreFailure.NOT_INSTALLED) })
+                } finally {
+                    opened.key.fill(0)
+                }
         }
 
     companion object {

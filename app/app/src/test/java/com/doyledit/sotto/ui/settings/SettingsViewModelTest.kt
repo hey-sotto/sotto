@@ -86,8 +86,8 @@ class SettingsViewModelTest {
                 ),
             pairedPeer = { MacPeerStore(peerFile).load() },
             about = AboutInfo(versionName = "0.9.1", versionCode = 12, packageName = "com.doyledit.sotto"),
-            // The key-backup flow is its own state holder with its own test; settings only has
-            // to hand it one, so this stands in for the vault-backed seam.
+            // The key-backup flow's rules have their own test; settings only folds its state in
+            // and forwards its effects, so this is the vault-backed seam over a temp file.
             storeKeyBackup =
                 VaultStoreKeyBackup(
                     WrappedFileKeyVault(File(filesDir, "store-key.enc"), IdentityKeyWrapper),
@@ -95,6 +95,44 @@ class SettingsViewModelTest {
                 ),
         )
     }
+
+    @Test
+    fun theKeyBackupPromptLandsInTheSettingsState() =
+        runTest(dispatcher) {
+            // The screen reads one state, so the backup prompt has to arrive in it rather than in
+            // a second state holder the screen would have to collect on the side.
+            val subject = viewModel()
+
+            subject.onKeyBackup(KeyBackupIntent.StartExport)
+            subject.onKeyBackup(KeyBackupIntent.PassphraseChanged("correct horse battery staple"))
+            advanceUntilIdle()
+
+            val prompt = subject.state.value.keyBackup.prompt
+            assertEquals(KeyBackupMode.EXPORT, prompt?.mode)
+            assertEquals("correct horse battery staple", prompt?.passphrase)
+        }
+
+    @Test
+    fun theKeyBackupFileActionsArriveOnTheSettingsEffects() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+
+            subject.effects.test {
+                subject.onKeyBackup(KeyBackupIntent.StartRestore)
+                assertEquals(SettingsEffect.KeyBackup(KeyBackupEffect.PickFile), awaitItem())
+            }
+        }
+
+    @Test
+    fun aConfirmedWriteIsReportedInTheSettingsState() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+
+            subject.onKeyBackup(KeyBackupIntent.SaveResult(saved = true))
+            advanceUntilIdle()
+
+            assertEquals(KeyBackupNotice.EXPORTED, subject.state.value.keyBackup.notice)
+        }
 
     @Test
     fun openingSettingsShowsThePairedMacAndTheStoredPreferences() =

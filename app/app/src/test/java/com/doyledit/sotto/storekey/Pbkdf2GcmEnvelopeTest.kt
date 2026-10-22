@@ -7,6 +7,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Base64
@@ -100,6 +101,21 @@ class Pbkdf2GcmEnvelopeTest {
         fields[2] = "v2"
 
         assertEquals(OpenedEnvelope.Failed(RestoreFailure.UNSUPPORTED_VERSION), opened(fields.joinToString(":")))
+    }
+
+    @Test
+    fun aNewerVersionWithADifferentLayoutStillSaysItIsNewer() {
+        // A later format may well add a field; it must not read as "not a backup at all".
+        val newer = "sotto:storekey-backup:v2:alg:c2FsdA==:600000:c2VhbGVk"
+
+        assertEquals(OpenedEnvelope.Failed(RestoreFailure.UNSUPPORTED_VERSION), opened(newer))
+    }
+
+    @Test
+    fun aCodecCannotSealWithAWorkFactorItWouldRefuseToOpen() {
+        for (iterations in listOf(0, 5_000_001)) {
+            assertThrows(IllegalArgumentException::class.java) { Pbkdf2GcmEnvelope(iterations = iterations) }
+        }
     }
 
     @Test

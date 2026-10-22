@@ -84,6 +84,13 @@ class Pbkdf2GcmEnvelope(
     private val iterations: Int = DEFAULT_ITERATIONS,
     private val random: SecureRandom = SecureRandom(),
 ) {
+    init {
+        // A work factor [open] would refuse would seal a file nobody can restore from.
+        require(iterations in MIN_ITERATIONS..MAX_ITERATIONS) {
+            "iterations must be in $MIN_ITERATIONS..$MAX_ITERATIONS"
+        }
+    }
+
     /**
      * Seal [key] under [passphrase], returning the one-line envelope to write to a file.
      *
@@ -139,9 +146,12 @@ class Pbkdf2GcmEnvelope(
         val rounds = fields.getOrNull(ROUNDS_FIELD)?.toIntOrNull()?.takeIf { it in MIN_ITERATIONS..MAX_ITERATIONS }
         val sealed = fields.getOrNull(SEALED_FIELD)?.let(::decode)?.takeIf { it.size > NONCE_LEN }
         return when {
-            fields.size != FIELD_COUNT -> Parsed.Unreadable(RestoreFailure.NOT_A_BACKUP)
+            fields.size <= VERSION_FIELD -> Parsed.Unreadable(RestoreFailure.NOT_A_BACKUP)
             "${fields[0]}$SEPARATOR${fields[1]}" != MAGIC -> Parsed.Unreadable(RestoreFailure.NOT_A_BACKUP)
+            // The version is judged before the field count: a newer format is free to add fields,
+            // and it should read as "written by a newer Sotto", not as "not a backup".
             fields[VERSION_FIELD] != VERSION -> Parsed.Unreadable(RestoreFailure.UNSUPPORTED_VERSION)
+            fields.size != FIELD_COUNT -> Parsed.Unreadable(RestoreFailure.NOT_A_BACKUP)
             salt == null || rounds == null || sealed == null -> Parsed.Unreadable(RestoreFailure.NOT_A_BACKUP)
             // The header is rebuilt from the file's own fields, never from this object's
             // settings, so an edited salt or work factor shows up as an authentication failure.
@@ -179,7 +189,13 @@ class Pbkdf2GcmEnvelope(
         val hex = passphrase.toByteArray(Charsets.UTF_8).joinToString("") { "%02x".format(it) }
         val spec = PBEKeySpec(hex.toCharArray(), salt, rounds, KEK_BITS)
         return try {
-            SecretKeySpec(SecretKeyFactory.getInstance(PBKDF2).generateSecret(spec).encoded, "AES")
+            val kek = SecretKeyFactory.getInstance(PBKDF2).generateSecret(spec).encoded
+            // SecretKeySpec keeps its own copy, so this one is wiped rather than left to the GC.
+            try {
+                SecretKeySpec(kek, "AES")
+            } finally {
+                kek.fill(0)
+            }
         } finally {
             spec.clearPassword()
         }
@@ -220,9 +236,6 @@ class Pbkdf2GcmEnvelope(
          * second on a phone, which is paid once per backup and once per restore.
          */
         const val DEFAULT_ITERATIONS = 600_000
-
-        /** The store key's only valid length, in bytes. */
-        const val STORE_KEY_LEN = 32
 
         private const val MAGIC = "sotto:storekey-backup"
         private const val VERSION = "v1"

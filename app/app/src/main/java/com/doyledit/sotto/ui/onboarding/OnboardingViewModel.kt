@@ -17,6 +17,7 @@ import com.doyledit.sotto.storekey.StoreKeyBackup
 import com.doyledit.sotto.storekey.VaultStoreKeyBackup
 import com.doyledit.sotto.tools.ShizukuGrantState
 import com.doyledit.sotto.ui.settings.KeyBackupController
+import com.doyledit.sotto.ui.settings.KeyBackupIntent
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,17 +79,35 @@ class OnboardingViewModel(
     /** The one-shot effects the screen acts on (launch a dialog, leave the flow). */
     val effects: Flow<OnboardingEffect> = _effects.receiveAsFlow()
 
-    /**
-     * The restore step's file pick and passphrase prompt: the same flow as the Settings
-     * restore, so the two cannot drift. Its answer arrives through the controller's restore
-     * callback, not a resume, because the prompt lives on this screen rather than in another
-     * activity. The callback re-probes so the step reads as satisfied, then moves on to pairing.
-     */
-    val keyBackup =
+    // The restore step's file pick and passphrase prompt: the same flow as the Settings restore,
+    // so the two cannot drift. Private, folded into [state] and [effects] in init, so the screen
+    // reads one of each. Its answer arrives through the restore callback, not a resume, because
+    // the prompt lives on this screen rather than in another activity. The callback re-probes so
+    // the step reads as satisfied, then moves on to pairing.
+    private val keyBackup =
         KeyBackupController(storeKeyBackup, viewModelScope) {
             _state.value = _state.value.copy(grants = probe.read())
             if (_state.value.step == OnboardingStep.RestoreKey) advance()
         }
+
+    init {
+        viewModelScope.launch {
+            keyBackup.state.collect { current -> _state.value = _state.value.copy(keyBackup = current) }
+        }
+        viewModelScope.launch {
+            keyBackup.effects.collect { effect -> _effects.send(OnboardingEffect.KeyBackup(effect)) }
+        }
+    }
+
+    /**
+     * Apply a user action on the restore step's prompt.
+     *
+     * Arguments:
+     *     intent: What the user did.
+     */
+    fun onKeyBackup(intent: KeyBackupIntent) {
+        keyBackup.handle(intent)
+    }
 
     /**
      * Re-read the grants. Called on every resume, and after each prompt resolves. When it
@@ -112,7 +131,10 @@ class OnboardingViewModel(
     fun onPrimary() {
         val current = _state.value
         when {
-            current.step == OnboardingStep.Done -> finish()
+            current.step == OnboardingStep.Done -> {
+                completion.markComplete()
+                emit(OnboardingEffect.Finished)
+            }
             current.satisfied -> advance()
             else -> ask(current.step)
         }
@@ -145,7 +167,7 @@ class OnboardingViewModel(
             // a refusal while the passphrase prompt is still waiting to be filled in.
             OnboardingStep.RestoreKey -> {
                 _state.value = _state.value.copy(asking = false)
-                keyBackup.startRestore()
+                keyBackup.handle(KeyBackupIntent.StartRestore)
             }
             OnboardingStep.Pairing -> emit(OnboardingEffect.OpenPairing)
             // Welcome and Done are always satisfied, so they never reach here.
@@ -180,11 +202,6 @@ class OnboardingViewModel(
     private fun moveTo(step: OnboardingStep) {
         savedState[KEY_STEP] = step.name
         _state.value = _state.value.copy(step = step, asking = false, declined = false)
-    }
-
-    private fun finish() {
-        completion.markComplete()
-        emit(OnboardingEffect.Finished)
     }
 
     private fun emit(effect: OnboardingEffect) {

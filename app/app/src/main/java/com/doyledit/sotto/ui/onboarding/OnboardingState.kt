@@ -6,6 +6,8 @@ package com.doyledit.sotto.ui.onboarding
 import android.Manifest
 import android.os.Build
 import com.doyledit.sotto.tools.ShizukuGrantState
+import com.doyledit.sotto.ui.settings.KeyBackupEffect
+import com.doyledit.sotto.ui.settings.KeyBackupUiState
 
 /**
  * One step of the first-run flow (issue #298). The order here is the order the user walks:
@@ -117,6 +119,7 @@ interface OnboardingCompletion {
  *     asking: True while a prompt this flow launched is unanswered.
  *     declined: True when the last prompt came back without the grant. Copy only: the flow
  *         still moves on when the user chooses to, since nothing here is mandatory.
+ *     keyBackup: The restore step's passphrase prompt and last outcome.
  */
 data class OnboardingUiState(
     val step: OnboardingStep = OnboardingStep.Welcome,
@@ -124,6 +127,7 @@ data class OnboardingUiState(
     val grants: OnboardingGrants = OnboardingGrants(),
     val asking: Boolean = false,
     val declined: Boolean = false,
+    val keyBackup: KeyBackupUiState = KeyBackupUiState(),
 ) {
     /** True when the current step needs nothing more from the user. */
     val satisfied: Boolean
@@ -196,4 +200,12 @@ sealed interface OnboardingEffect {
 
     /** Onboarding is done; leave for the conversation. */
     data object Finished : OnboardingEffect
+
+    /**
+     * A file action from the restore step, which only a live screen can carry out.
+     *
+     * Arguments:
+     *     effect: The pick (or save) to run.
+     */
+    data class KeyBackup(val effect: KeyBackupEffect) : OnboardingEffect
 }
