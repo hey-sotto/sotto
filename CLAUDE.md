@@ -769,8 +769,10 @@ the **phone edge** and in **packaging**:
   tests, on a software key, passed. The KEK now sets `setRandomizedEncryptionRequired(false)` (the
   fix `VoiceprintVault` already carried), the wrapper is proven by a round trip at build time, a
   stale KEK is replaced only when no blob exists (`selectStoreKeyWrapper`: a refusing KEK can never
-  have sealed one, while with a blob present its KEK must be kept), and a failed write no longer
-  strands a zero-byte temp file. Any new Keystore-backed wrapper needs the same flag, and a JVM
+  have sealed one, while with a blob present its KEK must be kept), a Keystore failure with a
+  wrapped blob on disk **fails closed** (`RefusingKeyWrapper`) instead of falling back to the
+  plaintext wrapper, since otherwise a restore would write the key over the wrapped blob
+  unencrypted, and a failed write no longer strands a zero-byte temp file. Any new Keystore-backed wrapper needs the same flag, and a JVM
   test cannot catch its absence. Still open
   on #311 and its siblings: key rotation and mismatch-recovery (the Mac has no unlock-time
   mismatch report and no re-encrypt path), the `SOTTO_STORE_KEY` local/dev path, and spec

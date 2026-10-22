@@ -94,7 +94,7 @@ class WrappedFileKeyVaultTest {
         val resets = mutableListOf<Boolean>()
         val working = wrapper()
 
-        val chosen = selectStoreKeyWrapper(blobExists = false) { reset -> working.also { resets += reset } }
+        val chosen = selectStoreKeyWrapper(blobLength = null) { reset -> working.also { resets += reset } }
 
         assertSame(working, chosen)
         assertEquals(listOf(false), resets)
@@ -108,7 +108,7 @@ class WrappedFileKeyVaultTest {
         val fresh = wrapper()
 
         val chosen =
-            selectStoreKeyWrapper(blobExists = false) { reset ->
+            selectStoreKeyWrapper(blobLength = null) { reset ->
                 resets += reset
                 if (reset) fresh else error("caller nonce prohibited")
             }
@@ -118,24 +118,35 @@ class WrappedFileKeyVaultTest {
     }
 
     @Test
-    fun aKekIsNeverReplacedWhileAKeyFileExists() {
-        // With a blob on disk the KEK may be what sealed it, and deleting it would orphan the
-        // Mac's ciphertext. Fall back instead; a blob the fallback cannot read fails loud later.
+    fun aWrappedKeyFileIsNeitherReadNorOverwrittenWhenTheKeystoreFails() {
+        // With a wrapped blob on disk the KEK is what sealed it: deleting it would orphan the
+        // Mac's ciphertext, and falling back to plaintext would let a restore write the key
+        // over the wrapped blob unencrypted. So the vault refuses both directions instead.
         val resets = mutableListOf<Boolean>()
 
         val chosen =
-            selectStoreKeyWrapper(blobExists = true) { reset ->
+            selectStoreKeyWrapper(blobLength = WRAPPED_BLOB_LEN) { reset ->
                 resets += reset
-                error("caller nonce prohibited")
+                error("keystore unavailable")
             }
 
-        assertSame(IdentityKeyWrapper, chosen)
         assertEquals(listOf(false), resets)
+        assertThrows(IllegalStateException::class.java) { chosen.wrap(ByteArray(32)) }
+        assertThrows(IllegalStateException::class.java) { chosen.unwrap(ByteArray(WRAPPED_BLOB_LEN.toInt())) }
+    }
+
+    @Test
+    fun aKeyStoredUnwrappedByTheOldFallbackStaysReadable() {
+        // A phone whose Keystore was never usable kept its key as the bare 32 bytes. That blob
+        // is already plaintext, so reading it the same way downgrades nothing.
+        val chosen = selectStoreKeyWrapper(blobLength = 32L) { error("keystore unavailable") }
+
+        assertSame(IdentityKeyWrapper, chosen)
     }
 
     @Test
     fun anUnusableKeystoreFallsBackToTheUnwrappedBlob() {
-        val chosen = selectStoreKeyWrapper(blobExists = false) { error("no keystore") }
+        val chosen = selectStoreKeyWrapper(blobLength = null) { error("no keystore") }
 
         assertSame(IdentityKeyWrapper, chosen)
     }
@@ -166,4 +177,9 @@ class WrappedFileKeyVaultTest {
             }
             Unit
         }
+
+    private companion object {
+        // nonce (12) + key (32) + GCM tag (16)
+        const val WRAPPED_BLOB_LEN = 60L
+    }
 }

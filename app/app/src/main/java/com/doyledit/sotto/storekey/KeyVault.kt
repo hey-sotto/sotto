@@ -117,26 +117,52 @@ class WrappedFileKeyVault(
  * The Keystore wrapper is tried as found first. If it fails, it is rebuilt once over a fresh KEK,
  * but only when no blob exists: a KEK minted before [AndroidStoreKeyVault] allowed a
  * caller-provided nonce refused every wrap, so nothing was ever sealed under it and replacing it
- * loses nothing, whereas with a blob on disk that KEK may be the one that sealed it. Anything
- * else falls back to [IdentityKeyWrapper], and a blob that fallback cannot read fails loud in
- * [WrappedFileKeyVault] rather than being replaced.
+ * loses nothing, whereas with a blob on disk that KEK may be the one that sealed it.
+ *
+ * When the Keystore stays unusable, the result depends on what is on disk. With no blob, or a
+ * bare 32-byte blob the old fallback wrote, the key is (or already was) kept unwrapped, the
+ * documented [IdentityKeyWrapper] fallback. With a wrapped blob it **fails closed**: falling back
+ * to plaintext there would let a restore write the key over the wrapped blob unencrypted, so the
+ * vault refuses to read or write until a later launch finds the Keystore working again.
  *
  * Arguments:
- *     blobExists: Whether a store-key blob is already on disk.
+ *     blobLength: The store-key blob's size in bytes, or null when there is none.
  *     onFallback: Told why the Keystore was given up on, for the log.
  *     keystoreWrapper: Builds a proven Keystore wrapper, deleting the KEK first when `reset`.
  */
 internal fun selectStoreKeyWrapper(
-    blobExists: Boolean,
+    blobLength: Long?,
     onFallback: (Throwable) -> Unit = {},
     keystoreWrapper: (reset: Boolean) -> KeyWrapper,
 ): KeyWrapper =
     runCatching { keystoreWrapper(false) }
-        .recoverCatching { cause -> if (blobExists) throw cause else keystoreWrapper(true) }
-        .getOrElse {
-            onFallback(it)
-            IdentityKeyWrapper
+        .recoverCatching { cause -> if (blobLength != null) throw cause else keystoreWrapper(true) }
+        .getOrElse { cause ->
+            if (blobLength == null || blobLength == Pbkdf2GcmEnvelope.STORE_KEY_LEN.toLong()) {
+                onFallback(cause)
+                IdentityKeyWrapper
+            } else {
+                RefusingKeyWrapper(cause)
+            }
         }
+
+/**
+ * Stands in for the Keystore wrapper when a wrapped blob exists but the Keystore cannot open it.
+ * Every call throws, so the key is neither read as garbage nor overwritten in the clear.
+ *
+ * Arguments:
+ *     cause: Why the Keystore wrapper could not be built, carried on every refusal.
+ */
+private class RefusingKeyWrapper(private val cause: Throwable) : KeyWrapper {
+    override fun wrap(plaintext: ByteArray): ByteArray = throw IllegalStateException(REFUSAL, cause)
+
+    override fun unwrap(blob: ByteArray): ByteArray = throw IllegalStateException(REFUSAL, cause)
+
+    private companion object {
+        const val REFUSAL =
+            "the Keystore cannot open the wrapped store key; refusing to read it or replace it unwrapped"
+    }
+}
 
 /**
  * Builds the production [KeyVault]: a hardware-backed AES-256-GCM key-encryption key in the
@@ -170,7 +196,7 @@ object AndroidStoreKeyVault {
         val file = File(app.filesDir, BLOB_FILE)
         val wrapper =
             selectStoreKeyWrapper(
-                blobExists = file.exists(),
+                blobLength = file.takeIf { it.exists() }?.length(),
                 onFallback = { Log.w(TAG, "Keystore unavailable; storing the store key unwrapped", it) },
             ) { reset -> keystoreWrapper(reset) }
         return WrappedFileKeyVault(file, wrapper)
