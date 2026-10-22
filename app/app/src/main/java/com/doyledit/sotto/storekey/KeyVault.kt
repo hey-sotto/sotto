@@ -95,8 +95,14 @@ class WrappedFileKeyVault(
         val dir = requireNotNull(file.parentFile) { "the store key file must have a parent directory" }
         dir.mkdirs()
         val temp = File.createTempFile("store-key", ".tmp", dir)
-        temp.writeBytes(wrapper.wrap(key))
-        check(temp.renameTo(file)) { "could not move the new store key into place" }
+        runCatching {
+            temp.writeBytes(wrapper.wrap(key))
+            check(temp.renameTo(file)) { "could not move the new store key into place" }
+        }
+            // A refused wrap (the Keystore can refuse outright) must not strand a zero-byte temp
+            // file per attempt in the app's files dir.
+            .onFailure { temp.delete() }
+            .getOrThrow()
         return key
     }
 
@@ -104,6 +110,33 @@ class WrappedFileKeyVault(
         const val KEY_LEN = 32
     }
 }
+
+/**
+ * Pick the wrapper the store-key blob is sealed with.
+ *
+ * The Keystore wrapper is tried as found first. If it fails, it is rebuilt once over a fresh KEK,
+ * but only when no blob exists: a KEK minted before [AndroidStoreKeyVault] allowed a
+ * caller-provided nonce refused every wrap, so nothing was ever sealed under it and replacing it
+ * loses nothing, whereas with a blob on disk that KEK may be the one that sealed it. Anything
+ * else falls back to [IdentityKeyWrapper], and a blob that fallback cannot read fails loud in
+ * [WrappedFileKeyVault] rather than being replaced.
+ *
+ * Arguments:
+ *     blobExists: Whether a store-key blob is already on disk.
+ *     onFallback: Told why the Keystore was given up on, for the log.
+ *     keystoreWrapper: Builds a proven Keystore wrapper, deleting the KEK first when `reset`.
+ */
+internal fun selectStoreKeyWrapper(
+    blobExists: Boolean,
+    onFallback: (Throwable) -> Unit = {},
+    keystoreWrapper: (reset: Boolean) -> KeyWrapper,
+): KeyWrapper =
+    runCatching { keystoreWrapper(false) }
+        .recoverCatching { cause -> if (blobExists) throw cause else keystoreWrapper(true) }
+        .getOrElse {
+            onFallback(it)
+            IdentityKeyWrapper
+        }
 
 /**
  * Builds the production [KeyVault]: a hardware-backed AES-256-GCM key-encryption key in the
@@ -124,6 +157,7 @@ object AndroidStoreKeyVault {
     private const val TAG = "StoreKeyVault"
     private const val KEK_ALIAS = "sotto_store_key_kek"
     private const val KEYSTORE = "AndroidKeyStore"
+    private val PROBE = "sotto-store-key-probe".toByteArray()
 
     @Volatile private var instance: KeyVault? = null
 
@@ -135,12 +169,20 @@ object AndroidStoreKeyVault {
     private fun build(app: Context): KeyVault {
         val file = File(app.filesDir, BLOB_FILE)
         val wrapper =
-            runCatching { AesGcmKeyWrapper(loadOrCreateKek()) as KeyWrapper }
-                .getOrElse {
-                    Log.w(TAG, "Keystore unavailable; storing the store key unwrapped", it)
-                    IdentityKeyWrapper
-                }
+            selectStoreKeyWrapper(
+                blobExists = file.exists(),
+                onFallback = { Log.w(TAG, "Keystore unavailable; storing the store key unwrapped", it) },
+            ) { reset -> keystoreWrapper(reset) }
         return WrappedFileKeyVault(file, wrapper)
+    }
+
+    // Proven by a round trip rather than trusted, because the Keystore accepts a KEK it will
+    // later refuse to encrypt with: the refusal only surfaces on the first wrap.
+    private fun keystoreWrapper(reset: Boolean): KeyWrapper {
+        if (reset) KeyStore.getInstance(KEYSTORE).apply { load(null) }.deleteEntry(KEK_ALIAS)
+        val wrapper = AesGcmKeyWrapper(loadOrCreateKek())
+        check(wrapper.unwrap(wrapper.wrap(PROBE)).contentEquals(PROBE)) { "the store key KEK failed a round trip" }
+        return wrapper
     }
 
     private fun loadOrCreateKek(): SecretKey {
@@ -155,6 +197,11 @@ object AndroidStoreKeyVault {
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(256)
+                // AesGcmKeyWrapper supplies its own random 96-bit nonce per wrap, and the
+                // Keystore's default randomized-IV mode refuses a caller nonce
+                // (CALLER_NONCE_PROHIBITED), so without this every wrap failed on a real phone
+                // while the JVM tests, on a software key, passed (#371).
+                .setRandomizedEncryptionRequired(false)
                 .build(),
         )
         return generator.generateKey()

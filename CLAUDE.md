@@ -762,7 +762,16 @@ the **phone edge** and in **packaging**:
   paired first would unlock their Mac with a key that opens nothing. For the same reason a
   restore only reaches a Mac the next time it is locked (the deliverer never sends to an unlocked
   Mac), which the Settings notice tells the user, pointing at the Mac's "Lock now". A recovery
-  phrase (BIP39-style words instead of a file) was considered and left as a follow-up. Still open
+  phrase (BIP39-style words instead of a file) was considered and left as a follow-up. Testing
+  #371 on a real phone also found that **the #363 vault had never minted a key on a device**: its
+  Keystore KEK was generated in the default randomized-IV mode, which refuses the caller-supplied
+  nonce `AesGcmKeyWrapper` passes (`CALLER_NONCE_PROHIBITED`), so every wrap threw while the JVM
+  tests, on a software key, passed. The KEK now sets `setRandomizedEncryptionRequired(false)` (the
+  fix `VoiceprintVault` already carried), the wrapper is proven by a round trip at build time, a
+  stale KEK is replaced only when no blob exists (`selectStoreKeyWrapper`: a refusing KEK can never
+  have sealed one, while with a blob present its KEK must be kept), and a failed write no longer
+  strands a zero-byte temp file. Any new Keystore-backed wrapper needs the same flag, and a JVM
+  test cannot catch its absence. Still open
   on #311 and its siblings: key rotation and mismatch-recovery (the Mac has no unlock-time
   mismatch report and no re-encrypt path), the `SOTTO_STORE_KEY` local/dev path, and spec
   reconciliation (#314). The sync change log is sealed now too (#370): `sync_records.fields`

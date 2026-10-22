@@ -6,11 +6,13 @@ package com.doyledit.sotto.storekey
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 import javax.crypto.KeyGenerator
 
 class WrappedFileKeyVaultTest {
@@ -65,6 +67,78 @@ class WrappedFileKeyVaultTest {
             val onDisk = file.readBytes()
             assertTrue("wrapped blob differs from the raw key", !onDisk.contentEquals(key))
         }
+
+    @Test
+    fun aWrapThatFailsLeavesNoKeyFileAndNoTempFileBehind() =
+        runBlocking {
+            // The Keystore can refuse the wrap outright (it did on a real phone, #371). A half
+            // done write must not leave a zero-byte temp file to accumulate on every retry.
+            val dir = tmp.newFolder("vault")
+            val file = File(dir, "store-key.enc")
+            val refusing =
+                object : KeyWrapper {
+                    override fun wrap(plaintext: ByteArray): ByteArray = error("refused")
+
+                    override fun unwrap(blob: ByteArray): ByteArray = blob
+                }
+
+            assertThrows(IllegalStateException::class.java) {
+                runBlocking { WrappedFileKeyVault(file, refusing).loadOrCreateStoreKey() }
+            }
+
+            assertEquals(emptyList<String>(), dir.list()!!.toList())
+        }
+
+    @Test
+    fun aWorkingKeystoreWrapperIsUsedAsIs() {
+        val resets = mutableListOf<Boolean>()
+        val working = wrapper()
+
+        val chosen = selectStoreKeyWrapper(blobExists = false) { reset -> working.also { resets += reset } }
+
+        assertSame(working, chosen)
+        assertEquals(listOf(false), resets)
+    }
+
+    @Test
+    fun aStaleKekIsReplacedWhenNoKeyWasEverSealedUnderIt() {
+        // A KEK minted before the caller-nonce fix refuses every wrap, so nothing was ever
+        // sealed under it and replacing it loses nothing.
+        val resets = mutableListOf<Boolean>()
+        val fresh = wrapper()
+
+        val chosen =
+            selectStoreKeyWrapper(blobExists = false) { reset ->
+                resets += reset
+                if (reset) fresh else error("caller nonce prohibited")
+            }
+
+        assertSame(fresh, chosen)
+        assertEquals(listOf(false, true), resets)
+    }
+
+    @Test
+    fun aKekIsNeverReplacedWhileAKeyFileExists() {
+        // With a blob on disk the KEK may be what sealed it, and deleting it would orphan the
+        // Mac's ciphertext. Fall back instead; a blob the fallback cannot read fails loud later.
+        val resets = mutableListOf<Boolean>()
+
+        val chosen =
+            selectStoreKeyWrapper(blobExists = true) { reset ->
+                resets += reset
+                error("caller nonce prohibited")
+            }
+
+        assertSame(IdentityKeyWrapper, chosen)
+        assertEquals(listOf(false), resets)
+    }
+
+    @Test
+    fun anUnusableKeystoreFallsBackToTheUnwrappedBlob() {
+        val chosen = selectStoreKeyWrapper(blobExists = false) { error("no keystore") }
+
+        assertSame(IdentityKeyWrapper, chosen)
+    }
 
     @Test
     fun anUnreadableExistingFileFailsLoudRatherThanRegenerating() =
