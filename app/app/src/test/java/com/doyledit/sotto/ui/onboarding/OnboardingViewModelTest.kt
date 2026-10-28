@@ -5,7 +5,14 @@ package com.doyledit.sotto.ui.onboarding
 
 import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
+import com.doyledit.sotto.storekey.ExportResult
+import com.doyledit.sotto.storekey.RestoreResult
+import com.doyledit.sotto.storekey.StoreKeyBackup
 import com.doyledit.sotto.tools.ShizukuGrantState
+import com.doyledit.sotto.ui.settings.KeyBackupEffect
+import com.doyledit.sotto.ui.settings.KeyBackupIntent
+import com.doyledit.sotto.ui.settings.KeyBackupMode
+import com.doyledit.sotto.ui.settings.KeyBackupNotice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -23,7 +30,7 @@ import org.junit.Test
 /**
  * The first-run flow's state machine (issue #298): welcome, permission priming for the
  * microphone, the optional wake-word enrollment (#390), notifications, the notification listener,
- * and Shizuku, then guided pairing.
+ * and Shizuku, then the optional store-key restore (#371) and guided pairing.
  *
  * The load-bearing rules under test: every step is skippable (the design's default-deny
  * posture means priming explains and offers, it never walls the user in), a grant the phone
@@ -62,6 +69,30 @@ class OnboardingViewModelTest {
         }
     }
 
+    private class FakeBackup : StoreKeyBackup {
+        val restores = mutableListOf<String>()
+
+        override suspend fun export(
+            passphrase: String,
+            confirmation: String,
+        ): ExportResult = ExportResult.Ready(ENVELOPE)
+
+        override suspend fun restore(
+            envelope: String,
+            passphrase: String,
+        ): RestoreResult {
+            restores += envelope
+            return RestoreResult.Restored
+        }
+
+        companion object {
+            const val ENVELOPE = "sotto:storekey-backup:v1:c2FsdA==:600000:c2VhbGVk"
+        }
+    }
+
+    // Fresh per test (JUnit builds a new instance for each), so restores never leak between tests.
+    private val backup = FakeBackup()
+
     private fun viewModel(
         grants: OnboardingGrants = OnboardingGrants(),
         completion: OnboardingCompletion = RecordingCompletion(),
@@ -70,7 +101,7 @@ class OnboardingViewModelTest {
         sdkInt: Int = TIRAMISU,
     ): Pair<OnboardingViewModel, MutableGrants> {
         val mutable = MutableGrants(grants)
-        return OnboardingViewModel(completion, mutable, shizuku, savedState, sdkInt) to mutable
+        return OnboardingViewModel(completion, mutable, shizuku, backup, savedState, sdkInt) to mutable
     }
 
     private class MutableGrants(var grants: OnboardingGrants) : OnboardingGrantProbe {
@@ -90,6 +121,7 @@ class OnboardingViewModelTest {
                 OnboardingStep.Notifications,
                 OnboardingStep.NotificationListener,
                 OnboardingStep.Shizuku,
+                OnboardingStep.RestoreKey,
                 OnboardingStep.Pairing,
                 OnboardingStep.Done,
             ),
@@ -265,7 +297,7 @@ class OnboardingViewModelTest {
             advanceUntilIdle()
 
             assertEquals(0, shizuku.requests)
-            assertEquals(OnboardingStep.Pairing, model.state.value.step)
+            assertEquals(OnboardingStep.RestoreKey, model.state.value.step)
         }
 
     @Test
@@ -285,14 +317,96 @@ class OnboardingViewModelTest {
             advanceUntilIdle()
 
             assertEquals(1, shizuku.requests)
+            assertEquals(OnboardingStep.RestoreKey, model.state.value.step)
+        }
+
+    @Test
+    fun theRestoreStepAsksForABackupFileBeforePairing() =
+        runTest(dispatcher) {
+            val (model, _) = viewModel(sdkInt = OREO)
+            repeat(5) { model.onSkip() }
+            assertEquals(OnboardingStep.RestoreKey, model.state.value.step)
+
+            model.effects.test {
+                model.onPrimary()
+                assertEquals(OnboardingEffect.KeyBackup(KeyBackupEffect.PickFile), awaitItem())
+            }
+            // The file picker is another activity, so coming back from it is an ordinary resume.
+            // The answer arrives through the restore flow, so that resume must not read as a no.
+            model.refresh()
+            assertEquals(OnboardingStep.RestoreKey, model.state.value.step)
+            assertFalse(model.state.value.asking)
+            assertFalse(model.state.value.declined)
+        }
+
+    @Test
+    fun aRestoredKeyCarriesTheFlowOnToPairing() =
+        runTest(dispatcher) {
+            val (model, probe) = viewModel(sdkInt = OREO)
+            repeat(5) { model.onSkip() }
+
+            model.onPrimary()
+            model.onKeyBackup(KeyBackupIntent.FileChosen(FakeBackup.ENVELOPE))
+            model.onKeyBackup(KeyBackupIntent.PassphraseChanged("correct horse battery staple"))
+            probe.grants = OnboardingGrants(storeKey = true)
+            model.onKeyBackup(KeyBackupIntent.Submit)
+            advanceUntilIdle()
+
+            assertEquals(listOf(FakeBackup.ENVELOPE), backup.restores)
             assertEquals(OnboardingStep.Pairing, model.state.value.step)
+            assertTrue(model.state.value.grants.storeKey)
+        }
+
+    @Test
+    fun aPhoneThatAlreadyHoldsAKeyIsNotPromptedToRestoreOverIt() =
+        runTest(dispatcher) {
+            // A restore replaces the key, so with one already here the button continues rather
+            // than inviting the user to overwrite it on the way past.
+            val (model, _) = viewModel(grants = OnboardingGrants(storeKey = true), sdkInt = OREO)
+            repeat(5) { model.onSkip() }
+
+            model.effects.test {
+                model.onPrimary()
+                expectNoEvents()
+            }
+            assertEquals(OnboardingStep.Pairing, model.state.value.step)
+        }
+
+    @Test
+    fun theRestorePromptLandsInTheFlowsOwnState() =
+        runTest(dispatcher) {
+            // The screen reads one state, so the restore prompt has to arrive in it rather than in
+            // a second state holder the screen would have to collect on the side.
+            val (model, _) = viewModel(sdkInt = OREO)
+            repeat(5) { model.onSkip() }
+
+            model.onPrimary()
+            model.onKeyBackup(KeyBackupIntent.FileChosen(FakeBackup.ENVELOPE))
+            advanceUntilIdle()
+
+            assertEquals(KeyBackupMode.RESTORE, model.state.value.keyBackup.prompt?.mode)
+            assertEquals(OnboardingStep.RestoreKey, model.state.value.step)
+        }
+
+    @Test
+    fun anUnreadableBackupFileIsReportedInTheFlowsState() =
+        runTest(dispatcher) {
+            val (model, _) = viewModel(sdkInt = OREO)
+            repeat(5) { model.onSkip() }
+
+            model.onPrimary()
+            model.onKeyBackup(KeyBackupIntent.FileChosen(null))
+            advanceUntilIdle()
+
+            assertEquals(KeyBackupNotice.UNREADABLE_FILE, model.state.value.keyBackup.notice)
+            assertTrue(backup.restores.isEmpty())
         }
 
     @Test
     fun thePairingStepOpensPairingAndAPairedMacCompletesIt() =
         runTest(dispatcher) {
             val (model, probe) = viewModel(sdkInt = OREO)
-            repeat(5) { model.onSkip() }
+            repeat(6) { model.onSkip() }
             assertEquals(OnboardingStep.Pairing, model.state.value.step)
 
             model.effects.test {
@@ -310,7 +424,7 @@ class OnboardingViewModelTest {
         runTest(dispatcher) {
             val completion = RecordingCompletion()
             val (model, _) = viewModel(completion = completion, sdkInt = OREO)
-            repeat(6) { model.onSkip() }
+            repeat(7) { model.onSkip() }
             assertEquals(OnboardingStep.Done, model.state.value.step)
 
             model.effects.test {

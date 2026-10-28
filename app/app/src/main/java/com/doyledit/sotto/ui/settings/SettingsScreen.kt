@@ -70,6 +70,7 @@ fun SettingsScreen(
         onPauseOrDispose {}
     }
     val context = LocalContext.current
+    val keyBackupFiles = rememberKeyBackupFiles(viewModel::onKeyBackup)
     LaunchedEffect(viewModel) {
         viewModel.effects.collect { effect ->
             when (effect) {
@@ -79,6 +80,7 @@ fun SettingsScreen(
                     if (effect.enabled) WakeWordService.start(context) else WakeWordService.stop(context)
 
                 SettingsEffect.Erased -> onErased()
+                is SettingsEffect.KeyBackup -> keyBackupFiles.handle(effect.effect)
             }
         }
     }
@@ -115,11 +117,13 @@ fun SettingsScreen(
             }
             AssistantRoleCard(modifier = Modifier.fillMaxWidth())
             RelaySection(state, viewModel::onRelayInputChange, viewModel::saveRelay)
+            KeyBackupSection(state.keyBackup, viewModel::onKeyBackup)
             AboutSection(state)
             DataSection(viewModel::ask)
         }
     }
     ConfirmDialog(state.confirming, viewModel::confirm, viewModel::dismiss)
+    KeyBackupDialog(state.keyBackup.prompt, viewModel::onKeyBackup)
 }
 
 @Composable

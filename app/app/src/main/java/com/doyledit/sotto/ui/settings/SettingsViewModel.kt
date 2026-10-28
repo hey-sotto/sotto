@@ -17,6 +17,9 @@ import com.doyledit.sotto.settings.RelayOverrideResult
 import com.doyledit.sotto.settings.TextSizeOption
 import com.doyledit.sotto.settings.ThemeMode
 import com.doyledit.sotto.settings.parseRelayOverride
+import com.doyledit.sotto.storekey.AndroidStoreKeyVault
+import com.doyledit.sotto.storekey.StoreKeyBackup
+import com.doyledit.sotto.storekey.VaultStoreKeyBackup
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.MacPeerStore
 import com.doyledit.sotto.voice.VoicePreferences
@@ -50,6 +53,7 @@ import java.io.File
  *     eraser: The unpair and erase actions, as file and preference deletes.
  *     pairedPeer: Reads the paired Mac; re-read on every resume, since pairing happens elsewhere.
  *     about: The installed build's identity.
+ *     storeKeyBackup: Seals and installs the store-encryption key for the key-backup section.
  */
 class SettingsViewModel(
     private val preferences: AppPreferencesStore,
@@ -57,7 +61,15 @@ class SettingsViewModel(
     private val eraser: LocalDataEraser,
     private val pairedPeer: () -> MacPeer?,
     about: AboutInfo,
+    storeKeyBackup: StoreKeyBackup,
 ) : ViewModel() {
+    // The key-backup flow (issue #371). Its own state holder rather than more fields here: its
+    // prompt, effects, and refusals have nothing to do with the rest of settings, and the split
+    // keeps its rules testable on their own. Private, folded into [state] and [effects] below, so
+    // the screen still reads one of each. Its work runs in [viewModelScope], so a passphrase
+    // derivation survives a rotation mid-export.
+    private val keyBackup = KeyBackupController(storeKeyBackup, viewModelScope)
+
     private val _state =
         MutableStateFlow(
             SettingsUiState(
@@ -85,6 +97,22 @@ class SettingsViewModel(
         viewModelScope.launch {
             voice.state.collect { current -> _state.value = _state.value.copy(voice = current) }
         }
+        viewModelScope.launch {
+            keyBackup.state.collect { current -> _state.value = _state.value.copy(keyBackup = current) }
+        }
+        viewModelScope.launch {
+            keyBackup.effects.collect { effect -> _effects.send(SettingsEffect.KeyBackup(effect)) }
+        }
+    }
+
+    /**
+     * Apply a user action in the key-backup section.
+     *
+     * Arguments:
+     *     intent: What the user did.
+     */
+    fun onKeyBackup(intent: KeyBackupIntent) {
+        keyBackup.handle(intent)
     }
 
     /** Re-read the paired Mac. Called on resume, since pairing happens on another screen. */
@@ -153,31 +181,30 @@ class SettingsViewModel(
     fun confirm() {
         val action = _state.value.confirming ?: return
         _state.value = _state.value.copy(confirming = null)
-        viewModelScope.launch { run(action) }
-    }
-
-    private suspend fun run(action: DestructiveAction) {
-        val wakeWordWas = voice.state.value.wakeWord
-        when (action) {
-            DestructiveAction.UNPAIR -> eraser.unpair()
-            DestructiveAction.ERASE -> eraser.eraseEverything()
+        viewModelScope.launch {
+            val wakeWordWas = voice.state.value.wakeWord
+            when (action) {
+                DestructiveAction.UNPAIR -> eraser.unpair()
+                DestructiveAction.ERASE -> eraser.eraseEverything()
+            }
+            if (action == DestructiveAction.ERASE) {
+                // The preference stores are process singletons holding their values in memory;
+                // the files they read are now gone, so they have to be told before the state is
+                // rebuilt.
+                preferences.reload()
+                voice.reload()
+            }
+            _state.value =
+                _state.value
+                    .let { if (action == DestructiveAction.ERASE) it.copy(relayInput = "") else it }
+                    .copy(relayInvalid = false, relaySaved = false)
+                    .withPeer(pairedPeer())
+            if (action != DestructiveAction.ERASE) return@launch
+            // The erase cleared the wake-word preference, so the service holding the microphone
+            // has to be stopped as well; nothing else would.
+            if (wakeWordWas) _effects.trySend(SettingsEffect.WakeWordChanged(false))
+            _effects.trySend(SettingsEffect.Erased)
         }
-        if (action == DestructiveAction.ERASE) {
-            // The preference stores are process singletons holding their values in memory; the
-            // files they read are now gone, so they have to be told before the state is rebuilt.
-            preferences.reload()
-            voice.reload()
-        }
-        _state.value =
-            _state.value
-                .let { if (action == DestructiveAction.ERASE) it.copy(relayInput = "") else it }
-                .copy(relayInvalid = false, relaySaved = false)
-                .withPeer(pairedPeer())
-        if (action != DestructiveAction.ERASE) return
-        // The erase cleared the wake-word preference, so the service holding the microphone has
-        // to be stopped as well; nothing else would.
-        if (wakeWordWas) _effects.trySend(SettingsEffect.WakeWordChanged(false))
-        _effects.trySend(SettingsEffect.Erased)
     }
 
     companion object {
@@ -195,6 +222,9 @@ class SettingsViewModel(
                         // the Mac itself advertised so clearing the override means something.
                         pairedPeer = { MacPeerStore(File(app.filesDir, MacPeerStore.FILE_NAME)).load() },
                         about = installedAboutInfo(app),
+                        // The same process-wide vault the deliverer reads, so a restored key is
+                        // the one the next connect hands the Mac.
+                        storeKeyBackup = VaultStoreKeyBackup(AndroidStoreKeyVault.forContext(app)),
                     )
                 }
             }
