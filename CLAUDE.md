@@ -756,7 +756,9 @@ the **phone edge** and in **packaging**:
   salt and work factor bound in as associated data and range-checked before any derivation, so a
   hostile file can neither cheapen nor stall the derivation) written through the Storage Access
   Framework (the passphrase fields carry autofill content types, new password on backup and
-  password on restore, so a password manager can keep the passphrase), and restores from one through a new `KeyVault.install` (32 bytes only, persisted
+  password on restore, so a password manager can keep the passphrase, and backing out of the
+  prompt cancels the autofill session so an abandoned or refused passphrase is never offered for
+  saving), and restores from one through a new `KeyVault.install` (32 bytes only, persisted
   atomically under the vault mutex). `KeyBackupController` owns the flow's rules (driven by one
   `KeyBackupIntent` entry point); Settings and an optional onboarding step each hold one privately
   and fold its state into their own UiState and its file effects into their own effect channel, so

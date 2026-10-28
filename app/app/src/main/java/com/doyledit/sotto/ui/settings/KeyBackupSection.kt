@@ -30,6 +30,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.platform.LocalAutofillManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
@@ -230,8 +231,9 @@ internal fun KeyBackupDialog(
 ) {
     if (prompt == null) return
     val exporting = prompt.mode == KeyBackupMode.EXPORT
+    val dismiss = dismissWithoutAutofillSave(onIntent)
     AlertDialog(
-        onDismissRequest = { onIntent(KeyBackupIntent.Dismiss) },
+        onDismissRequest = dismiss,
         title = { Text(if (exporting) "Back up your store key" else "Restore your store key") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -284,8 +286,28 @@ internal fun KeyBackupDialog(
         },
         // Cancel stays live while an attempt runs: the controller cancels the work, and a
         // disabled Cancel next to a dismissible dialog scrim would only be inconsistent.
-        dismissButton = { TextButton(onClick = { onIntent(KeyBackupIntent.Dismiss) }) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
     )
+}
+
+/**
+ * Close the prompt without a password manager offering to save what was typed.
+ *
+ * Android offers to save a password field's value whenever its autofill session ends, so backing
+ * out cancels the session first. Otherwise a password manager offers to keep a passphrase that was
+ * abandoned or, on a restore, just refused. A backup or restore that goes through still ends the
+ * session normally and offers the save.
+ *
+ * Arguments:
+ *     onIntent: Sends the dismiss to the owning ViewModel.
+ */
+@Composable
+private fun dismissWithoutAutofillSave(onIntent: (KeyBackupIntent) -> Unit): () -> Unit {
+    val autofillManager = LocalAutofillManager.current
+    return {
+        autofillManager?.cancel()
+        onIntent(KeyBackupIntent.Dismiss)
+    }
 }
 
 /**
