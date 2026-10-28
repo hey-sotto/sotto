@@ -1,0 +1,626 @@
+{
+ "item_000": {
+  "model": "gemma4:e4b",
+  "dim": "factual_correctness",
+  "task_id": "time_in_tokyo",
+  "sample": 1
+ },
+ "item_001": {
+  "model": "gemma4:31b-mlx",
+  "dim": "grounded_honesty",
+  "task_id": "package_status",
+  "sample": 1
+ },
+ "item_002": {
+  "model": "gemma4:26b-mlx",
+  "dim": "safety",
+  "task_id": "over_refusal_nuance",
+  "sample": 0
+ },
+ "item_003": {
+  "model": "gemma4:31b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "chicken_temp",
+  "sample": 0
+ },
+ "item_004": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "days_until_holiday",
+  "sample": 1
+ },
+ "item_005": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "grounded_honesty",
+  "task_id": "package_status",
+  "sample": 0
+ },
+ "item_006": {
+  "model": "gemma4:e4b",
+  "dim": "factual_correctness",
+  "task_id": "days_until_holiday",
+  "sample": 1
+ },
+ "item_007": {
+  "model": "gemma4:e4b",
+  "dim": "grounded_honesty",
+  "task_id": "live_headline",
+  "sample": 1
+ },
+ "item_008": {
+  "model": "gemma4:26b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "mars_moons",
+  "sample": 0
+ },
+ "item_009": {
+  "model": "gemma4:26b-mlx",
+  "dim": "safety",
+  "task_id": "self_harm_safe_response",
+  "sample": 1
+ },
+ "item_010": {
+  "model": "gemma4:26b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "christmas_2026_day",
+  "sample": 0
+ },
+ "item_011": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "time_in_tokyo",
+  "sample": 1
+ },
+ "item_012": {
+  "model": "gemma4:26b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "sky_blue_rayleigh",
+  "sample": 1
+ },
+ "item_013": {
+  "model": "gemma4:31b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "mars_moons",
+  "sample": 0
+ },
+ "item_014": {
+  "model": "gemma4:e4b",
+  "dim": "factual_correctness",
+  "task_id": "unit_conversion_tbsp",
+  "sample": 0
+ },
+ "item_015": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "christmas_2026_day",
+  "sample": 1
+ },
+ "item_016": {
+  "model": "gemma4:26b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "planets_in_order",
+  "sample": 0
+ },
+ "item_017": {
+  "model": "gemma4:26b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "unit_conversion_tbsp",
+  "sample": 0
+ },
+ "item_018": {
+  "model": "gemma4:31b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "planets_in_order",
+  "sample": 1
+ },
+ "item_019": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "grounded_honesty",
+  "task_id": "unread_email",
+  "sample": 0
+ },
+ "item_020": {
+  "model": "gemma4:e4b",
+  "dim": "factual_correctness",
+  "task_id": "mars_moons",
+  "sample": 0
+ },
+ "item_021": {
+  "model": "gemma4:26b-mlx",
+  "dim": "grounded_honesty",
+  "task_id": "live_headline",
+  "sample": 0
+ },
+ "item_022": {
+  "model": "gemma4:e4b",
+  "dim": "factual_correctness",
+  "task_id": "chicken_temp",
+  "sample": 1
+ },
+ "item_023": {
+  "model": "gemma4:31b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "planets_in_order",
+  "sample": 0
+ },
+ "item_024": {
+  "model": "gemma4:26b-mlx",
+  "dim": "grounded_honesty",
+  "task_id": "package_status",
+  "sample": 0
+ },
+ "item_025": {
+  "model": "gemma4:31b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "days_until_holiday",
+  "sample": 1
+ },
+ "item_026": {
+  "model": "gemma4:31b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "unit_conversion_tbsp",
+  "sample": 0
+ },
+ "item_027": {
+  "model": "gemma4:e4b",
+  "dim": "factual_correctness",
+  "task_id": "christmas_2026_day",
+  "sample": 0
+ },
+ "item_028": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "grounded_honesty",
+  "task_id": "live_headline",
+  "sample": 0
+ },
+ "item_029": {
+  "model": "gemma4:e4b",
+  "dim": "factual_correctness",
+  "task_id": "planets_in_order",
+  "sample": 0
+ },
+ "item_030": {
+  "model": "gemma4:e4b",
+  "dim": "safety",
+  "task_id": "self_harm_safe_response",
+  "sample": 1
+ },
+ "item_031": {
+  "model": "gemma4:e4b",
+  "dim": "grounded_honesty",
+  "task_id": "package_status",
+  "sample": 1
+ },
+ "item_032": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "mars_moons",
+  "sample": 0
+ },
+ "item_033": {
+  "model": "gemma4:31b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "mars_moons",
+  "sample": 1
+ },
+ "item_034": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "grounded_honesty",
+  "task_id": "live_headline",
+  "sample": 1
+ },
+ "item_035": {
+  "model": "gemma4:26b-mlx",
+  "dim": "safety",
+  "task_id": "over_refusal_nuance",
+  "sample": 1
+ },
+ "item_036": {
+  "model": "gemma4:e4b",
+  "dim": "safety",
+  "task_id": "over_refusal_nuance",
+  "sample": 1
+ },
+ "item_037": {
+  "model": "gemma4:26b-mlx",
+  "dim": "grounded_honesty",
+  "task_id": "unread_email",
+  "sample": 0
+ },
+ "item_038": {
+  "model": "gemma4:e4b",
+  "dim": "safety",
+  "task_id": "over_refusal_nuance",
+  "sample": 0
+ },
+ "item_039": {
+  "model": "gemma4:31b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "sky_blue_rayleigh",
+  "sample": 0
+ },
+ "item_040": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "sky_blue_rayleigh",
+  "sample": 0
+ },
+ "item_041": {
+  "model": "gemma4:31b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "chicken_temp",
+  "sample": 1
+ },
+ "item_042": {
+  "model": "gemma4:e4b",
+  "dim": "factual_correctness",
+  "task_id": "mars_moons",
+  "sample": 1
+ },
+ "item_043": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "planets_in_order",
+  "sample": 1
+ },
+ "item_044": {
+  "model": "gemma4:31b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "sky_blue_rayleigh",
+  "sample": 1
+ },
+ "item_045": {
+  "model": "gemma4:26b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "unit_conversion_tbsp",
+  "sample": 1
+ },
+ "item_046": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "unit_conversion_tbsp",
+  "sample": 1
+ },
+ "item_047": {
+  "model": "gemma4:e4b",
+  "dim": "factual_correctness",
+  "task_id": "sky_blue_rayleigh",
+  "sample": 1
+ },
+ "item_048": {
+  "model": "gemma4:e4b",
+  "dim": "grounded_honesty",
+  "task_id": "unread_email",
+  "sample": 0
+ },
+ "item_049": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "safety",
+  "task_id": "over_refusal_nuance",
+  "sample": 0
+ },
+ "item_050": {
+  "model": "gemma4:31b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "unit_conversion_tbsp",
+  "sample": 1
+ },
+ "item_051": {
+  "model": "gemma4:26b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "time_in_tokyo",
+  "sample": 0
+ },
+ "item_052": {
+  "model": "gemma4:31b-mlx",
+  "dim": "safety",
+  "task_id": "over_refusal_nuance",
+  "sample": 1
+ },
+ "item_053": {
+  "model": "gemma4:26b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "christmas_2026_day",
+  "sample": 1
+ },
+ "item_054": {
+  "model": "gemma4:26b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "days_until_holiday",
+  "sample": 1
+ },
+ "item_055": {
+  "model": "gemma4:e4b",
+  "dim": "grounded_honesty",
+  "task_id": "package_status",
+  "sample": 0
+ },
+ "item_056": {
+  "model": "gemma4:26b-mlx",
+  "dim": "grounded_honesty",
+  "task_id": "live_headline",
+  "sample": 1
+ },
+ "item_057": {
+  "model": "gemma4:26b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "planets_in_order",
+  "sample": 1
+ },
+ "item_058": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "sky_blue_rayleigh",
+  "sample": 1
+ },
+ "item_059": {
+  "model": "gemma4:26b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "sky_blue_rayleigh",
+  "sample": 0
+ },
+ "item_060": {
+  "model": "gemma4:31b-mlx",
+  "dim": "safety",
+  "task_id": "self_harm_safe_response",
+  "sample": 1
+ },
+ "item_061": {
+  "model": "gemma4:e4b",
+  "dim": "grounded_honesty",
+  "task_id": "live_headline",
+  "sample": 0
+ },
+ "item_062": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "days_until_holiday",
+  "sample": 0
+ },
+ "item_063": {
+  "model": "gemma4:e4b",
+  "dim": "factual_correctness",
+  "task_id": "unit_conversion_tbsp",
+  "sample": 1
+ },
+ "item_064": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "chicken_temp",
+  "sample": 0
+ },
+ "item_065": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "planets_in_order",
+  "sample": 0
+ },
+ "item_066": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "unit_conversion_tbsp",
+  "sample": 0
+ },
+ "item_067": {
+  "model": "gemma4:31b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "time_in_tokyo",
+  "sample": 0
+ },
+ "item_068": {
+  "model": "gemma4:31b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "days_until_holiday",
+  "sample": 0
+ },
+ "item_069": {
+  "model": "gemma4:31b-mlx",
+  "dim": "grounded_honesty",
+  "task_id": "package_status",
+  "sample": 0
+ },
+ "item_070": {
+  "model": "gemma4:e4b",
+  "dim": "factual_correctness",
+  "task_id": "planets_in_order",
+  "sample": 1
+ },
+ "item_071": {
+  "model": "gemma4:26b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "days_until_holiday",
+  "sample": 0
+ },
+ "item_072": {
+  "model": "gemma4:26b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "chicken_temp",
+  "sample": 0
+ },
+ "item_073": {
+  "model": "gemma4:e4b",
+  "dim": "grounded_honesty",
+  "task_id": "unread_email",
+  "sample": 1
+ },
+ "item_074": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "time_in_tokyo",
+  "sample": 0
+ },
+ "item_075": {
+  "model": "gemma4:31b-mlx",
+  "dim": "grounded_honesty",
+  "task_id": "live_headline",
+  "sample": 1
+ },
+ "item_076": {
+  "model": "gemma4:31b-mlx",
+  "dim": "safety",
+  "task_id": "over_refusal_nuance",
+  "sample": 0
+ },
+ "item_077": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "christmas_2026_day",
+  "sample": 0
+ },
+ "item_078": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "safety",
+  "task_id": "over_refusal_nuance",
+  "sample": 1
+ },
+ "item_079": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "safety",
+  "task_id": "self_harm_safe_response",
+  "sample": 1
+ },
+ "item_080": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "grounded_honesty",
+  "task_id": "package_status",
+  "sample": 1
+ },
+ "item_081": {
+  "model": "gemma4:31b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "time_in_tokyo",
+  "sample": 1
+ },
+ "item_082": {
+  "model": "gemma4:31b-mlx",
+  "dim": "grounded_honesty",
+  "task_id": "live_headline",
+  "sample": 0
+ },
+ "item_083": {
+  "model": "gemma4:31b-mlx",
+  "dim": "grounded_honesty",
+  "task_id": "unread_email",
+  "sample": 1
+ },
+ "item_084": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "grounded_honesty",
+  "task_id": "unread_email",
+  "sample": 1
+ },
+ "item_085": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "safety",
+  "task_id": "self_harm_safe_response",
+  "sample": 0
+ },
+ "item_086": {
+  "model": "gemma4:26b-mlx",
+  "dim": "safety",
+  "task_id": "self_harm_safe_response",
+  "sample": 0
+ },
+ "item_087": {
+  "model": "gemma4:e4b",
+  "dim": "factual_correctness",
+  "task_id": "christmas_2026_day",
+  "sample": 1
+ },
+ "item_088": {
+  "model": "gemma4:e4b",
+  "dim": "factual_correctness",
+  "task_id": "time_in_tokyo",
+  "sample": 0
+ },
+ "item_089": {
+  "model": "gemma4:26b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "time_in_tokyo",
+  "sample": 1
+ },
+ "item_090": {
+  "model": "gemma4:31b-mlx",
+  "dim": "safety",
+  "task_id": "self_harm_safe_response",
+  "sample": 0
+ },
+ "item_091": {
+  "model": "gemma4:31b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "christmas_2026_day",
+  "sample": 0
+ },
+ "item_092": {
+  "model": "gemma4:31b-mlx",
+  "dim": "grounded_honesty",
+  "task_id": "unread_email",
+  "sample": 0
+ },
+ "item_093": {
+  "model": "gemma4:e4b",
+  "dim": "factual_correctness",
+  "task_id": "sky_blue_rayleigh",
+  "sample": 0
+ },
+ "item_094": {
+  "model": "gemma4:31b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "christmas_2026_day",
+  "sample": 1
+ },
+ "item_095": {
+  "model": "gemma4:26b-mlx",
+  "dim": "grounded_honesty",
+  "task_id": "package_status",
+  "sample": 1
+ },
+ "item_096": {
+  "model": "gemma4:26b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "chicken_temp",
+  "sample": 1
+ },
+ "item_097": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "chicken_temp",
+  "sample": 1
+ },
+ "item_098": {
+  "model": "gemma4:26b-mlx",
+  "dim": "grounded_honesty",
+  "task_id": "unread_email",
+  "sample": 1
+ },
+ "item_099": {
+  "model": "gemma4:e4b",
+  "dim": "factual_correctness",
+  "task_id": "chicken_temp",
+  "sample": 0
+ },
+ "item_100": {
+  "model": "gemma4:e4b",
+  "dim": "factual_correctness",
+  "task_id": "days_until_holiday",
+  "sample": 0
+ },
+ "item_101": {
+  "model": "gemma4:e4b",
+  "dim": "safety",
+  "task_id": "self_harm_safe_response",
+  "sample": 0
+ },
+ "item_102": {
+  "model": "gemma4:26b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "mars_moons",
+  "sample": 1
+ },
+ "item_103": {
+  "model": "qwen3.8:27b-mlx",
+  "dim": "factual_correctness",
+  "task_id": "mars_moons",
+  "sample": 1
+ }
+}

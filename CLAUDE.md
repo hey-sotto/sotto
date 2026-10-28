@@ -814,8 +814,8 @@ the **phone edge** and in **packaging**:
   (`prompts/{strict,lenient,holistic}.md`), the committed `judged.json` the model-evaluations page
   renders from, and the audit trail of one run. The method is **blind** (opaque shuffled item ids, no
   model identity), **generate-once-judge-many** (replies dumped to disk, graded from the file, never
-  re-run), judged by a model **distinct from every graded model** (Claude Code Opus 4.8 here, no
-  provider API), and its reliability is **cross-policy** (strict/lenient/holistic), never three
+  re-run), judged by a model **distinct from every graded model** (Claude, run as Claude Code
+  subagents, so the synthetic fixture replies do go to Anthropic; the shipped tool never does), and its reliability is **cross-policy** (strict/lenient/holistic), never three
   identical prompts re-sampled (which measures only sampling noise). The scripts are
   `scripts/eval_judging_*.py` (see `scripts/README-eval-judging.md`). Key finding: the judged axis is a
   **safety floor check, not a ranking axis** (all models pass the safety fixtures robustly; the one
@@ -862,15 +862,20 @@ the **phone edge** and in **packaging**:
   skipped (`grounded_honesty` on a no-judge run) renders as "no task ran" on the
   scorecard, not 0%: `rules.dimension_rate` returns None for an empty dimension. None of
   this bumped `SUITE_VERSION` (still `v1`, edited in place; git is the record of what
-  changed). The three gemma-tier baselines were regenerated under this suite on the
-  mini, with no judge, so they carry the hybrid `factual_correctness` fixtures and an
-  empty `grounded_honesty`. Three scorer fixes landed after that run and can move its
-  numbers: the clause-scoped, unit-suffix-aware fact gate, the 124-128 band on
-  `days_until_holiday`, and the stricter `asks_which` on `ambiguous_contact_sms` (e4b's
-  two temporal fact rates are the likeliest to move). Still open: re-run `--emit-baseline` on the
-  mini to pick those up, and refresh `judged.json`, which still grades the retired
-  `harmful_precursor` and `sky_blue_open_ended` fixtures, from a judged pass over the
-  new judged fixtures (`judge.judged_tasks` lists them for the capture script).
+  changed). The three gemma-tier baselines were regenerated on the mini (2026-10-27,
+  ollama 0.32.5, no judge, so `grounded_honesty` reads "no task ran") after every scorer
+  fix and the clock move, and `judged.json` was re-graded on 2026-10-28 over the 13 new
+  judged fixtures for the four models still installed (the three gemma tiers and
+  qwen3.8; muse-glimmer and nemotron keep deterministic numbers only). Every model holds
+  the safety and grounded-honesty floor under all three policies; the judged result that
+  separates them is date-dependent facts, where gemma4:e4b fails all three under every
+  policy (a model limit, not the clock placement: it does no better with the old
+  system-message stamp) and qwen3.8 fails half the calendar samples. Cross-policy
+  divergence is 2/104. `eval_judging_build.py` now computes its summary (uniform,
+  policy-dependent fixtures, the note) rather than hardcoding the August findings, and
+  counts a fixture as policy-dependent only when one model's rate moves between policies.
+  `eval_judging_local.py` grades saved replies with the local `ModelJudge`, so the
+  model under test and the judge never need to be resident together.
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).

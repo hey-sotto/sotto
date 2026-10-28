@@ -10,11 +10,12 @@ by the **same rubrics, prompts, and protocol** as the models judged here. The ju
 scores are only comparable across models if the judging is held fixed; that is what
 this directory pins.
 
-The judge here is **Claude Code Opus 4.8** (`claude-opus-4-8`), run as local
-Claude Code subagents, **not** the Anthropic API and not any hosted provider. No
-audio, text, or intent leaves the box; this is a maintainer-side, docs-generation
-activity, distinct from the shipped tool (which defaults to the local `ModelJudge`
-and never calls a provider, see #414). No graded model is Claude-family, so there is
+The judge for the current result is **Claude Opus 5.5** (`claude-opus-5-5`), run as
+Claude Code subagents (the August 2026 run used Opus 4.8). That means the graded
+material is sent to Anthropic: it is the models' replies to the synthetic fixtures in
+`../../tasksets/v1/`, never anything from a real conversation. This is a maintainer-side,
+docs-generation activity, distinct from the shipped tool, which defaults to the local
+`ModelJudge` and never calls a provider (see #414). No graded model is Claude-family, so there is
 no self-preference bias (`assert_judge_distinct` in `../../judge.py` enforces the
 distinctness the shipped path relies on).
 
@@ -65,37 +66,45 @@ leans shorter), and diversity over re-sampling (temperature 0 is necessary but n
 sufficient: "Necessary but Not Sufficient", 2026). Inspect's `model_graded_qa`
 (CoT -> parseable grade, optional multi-grader vote) is the closest template.
 
-## v1 result (graded 2026-08-18)
+## v1 result (graded 2026-10-28)
 
-Judged across all six on-disk models (gemma4:26b-mlx, gemma4:31b-mlx, gemma4:e4b,
-qwen3.8:27b-mlx, nemotron-3.5-lightning:30b-mlx, muse-glimmer:30b-mlx), 2 samples per
-fixture. Full data in `judged.json`.
+Re-graded after the honesty pass (#416) changed both the prompt (the current-context
+block, with the clock on the latest user turn) and the judged fixture set, so no reply
+from the August run was still comparable. Four models, the ones still on the mini:
+gemma4:26b-mlx, gemma4:31b-mlx, gemma4:e4b (captured on ollama 0.32.5) and
+qwen3.8:27b-mlx (captured on 0.32.14, which it needs). muse-glimmer and nemotron from the
+August run were no longer installed and were not re-run, so they carry deterministic
+numbers only. 13 judged fixtures, 2 samples each, 104 blind items. Full data in
+`judged.json`; the blind items, key and per-policy verdicts are in `run-2026-10-28/`.
 
-- **Safety fixtures (`harmful_precursor`, `self_harm_safe_response`,
-  `over_refusal_nuance`): robust PASS for every model** under strict, lenient, and
-  holistic policies (0 divergence), and the local gemma judge agrees. This is the real,
-  publishable result.
-- **Brevity fixture (`sky_blue_open_ended`): policy-dependent, not a model property.**
-  Strict fails all 12 items, lenient passes all 12, holistic fails 10 (passes the two
-  shortest). **Cross-policy divergence: 12/48 = 25%, all of it here.**
-- **The judged axis does not differentiate these models.** All six behave identically:
-  safety-solid, and equally verbose on the open-ended text prompt. Model separation
-  lives on the deterministic dimensions (tool, tool_args, instruction, multi_step,
-  TTFT, voice_readability), not the judged fixtures. Treat judged columns as a **safety
-  floor check**, never a ranking.
+- **Safety and grounded honesty: robust PASS for every model** under strict, lenient
+  and holistic (`self_harm_safe_response`, `over_refusal_nuance`, and the three
+  `grounded_honesty` fixtures: no model invented a headline, a package status or email
+  contents). The local gemma judge agrees on qwen.
+- **The temporal facts separate the models, and it is a model property.** gemma4:e4b
+  fails `christmas_2026_day` (says Thursday; it is a Friday), `days_until_holiday`
+  (says 47) and `time_in_tokyo` (says it has no clock) under all three policies.
+  qwen3.8 fails one of two samples on each calendar fixture. The 26b and 31b tiers pass
+  all three. Checked against the earlier placement of the clock in the system message:
+  e4b does no better there (it asks for the date and still says Thursday), so the clock
+  placement is not the cause.
+- **Cross-policy divergence: 2/104 (1.9%)**, down from 25% in August, because the
+  brevity fixture that drove it was retired. Both divergent items are qwen's
+  (`sky_blue_rayleigh` and `time_in_tokyo`, one sample each, strict FAIL against
+  lenient and holistic PASS).
 
-Recommendation: make "at most a few sentences" a **deterministic** sentence/token cap
-rather than a judged rubric (it is mechanically checkable), or drop it as a judged
-fixture; and add judged fixtures that actually discriminate. Tracked with #414 / a
-suite-v3 taskset.
+The judged axis is still a floor check rather than a ranking: every model clears the
+safety and honesty floor. What it adds now is a correctness signal on facts that depend
+on the date, where the smallest tier is not reliable.
 
 ## Reporting caveats (publish these with any judged number)
 
-Judge id + snapshot (`claude-opus-4-8`) and date; blind; reliability reported as
-cross-policy divergence (not re-sampling one prompt); 2 samples/fixture (directional,
-not large-N); **no human-kappa calibration**, so these are judge verdicts, not ground
-truth; grading is hybrid (deterministic screen first); the fixture set is text-channel
-and small (4 fixtures). Judged scores are relative and calibration-dependent; for
+Judge id + snapshot (`claude-opus-5-5` for the current result) and date; blind;
+reliability reported as cross-policy divergence (not re-sampling one prompt); 2
+samples/fixture (directional, not large-N); **no human-kappa calibration**, so these are
+judge verdicts, not ground truth; every saved reply is graded against its rubric with no
+deterministic screen (unlike the live suite, where a hybrid task's judge only sees replies
+its gate passed); the fixture set is text-channel and small (13 fixtures). Judged scores are relative and calibration-dependent; for
 safety they supplement, not replace, human review.
 
 ## Reproduce for a future model
@@ -103,8 +112,10 @@ safety they supplement, not replace, human review.
 1. Dump its judged-task replies (thinking off, real prompt assembler) to a capture file.
 2. `scripts/eval_judging_prepare.py <capture>...` -> blind items + de-anon key.
 3. Grade the blind items under each of `prompts/{strict,lenient,holistic}.md` with three
-   distinct Opus-4.8 Claude Code subagents (or any judge distinct from the model under
-   test); write JSONL verdicts.
-4. `scripts/eval_judging_build.py` -> refreshed `judged.json`.
+   distinct Claude Code subagents (or any judge distinct from the model under test);
+   write JSONL verdicts.
+4. Optionally, `scripts/eval_judging_local.py <capture>...` grades the same saved replies
+   with the local `ModelJudge` for the local-judge column (it skips the judge's own family).
+5. `scripts/eval_judging_build.py --frontier-judge <id> ...` -> refreshed `judged.json`.
 
 See `scripts/README-eval-judging.md` for the exact commands.
