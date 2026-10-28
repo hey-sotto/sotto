@@ -17,6 +17,10 @@ import java.security.KeyStore
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
+// The name a voiceprint write is staged under before it is renamed over the blob.
+private const val TEMP_PREFIX = "voiceprint"
+private const val TEMP_SUFFIX = ".tmp"
+
 /**
  * The phone's protected store for the enrolled voiceprint (issue #390). A voiceprint is
  * biometric-adjacent, so it is sealed at rest with the same [KeyWrapper] scheme the store key
@@ -67,9 +71,15 @@ class WrappedFileVoiceprintVault(
         require(set.all { it.size == dim }) { "voiceprint set members differ in length" }
         val dir = requireNotNull(file.parentFile) { "the voiceprint file must have a parent directory" }
         dir.mkdirs()
-        val temp = File.createTempFile("voiceprint", ".tmp", dir)
-        temp.writeBytes(wrapper.wrap(serialize(set)))
-        check(temp.renameTo(file)) { "could not move the new voiceprint into place" }
+        val temp = File.createTempFile(TEMP_PREFIX, TEMP_SUFFIX, dir)
+        runCatching {
+            temp.writeBytes(wrapper.wrap(serialize(set)))
+            check(temp.renameTo(file)) { "could not move the new voiceprint into place" }
+        }
+            // A refused wrap (the Keystore can refuse outright) must not strand a zero-byte temp
+            // file per attempt in the app's files dir.
+            .onFailure { temp.delete() }
+            .getOrThrow()
     }
 
     override fun clear() {
@@ -132,8 +142,17 @@ object AndroidVoiceprintVault {
         }
 
     private fun build(app: Context): VoiceprintVault {
+        // Before the first vault exists, so no live write in this process can own a temp file yet.
+        sweepLeftoverTemps(app.filesDir)
         val file = File(app.filesDir, BLOB_FILE)
         return WrappedFileVoiceprintVault(file, usableWrapper())
+    }
+
+    // A voiceprint KEK that refused the caller nonce left a zero-byte temp file behind on every
+    // save. Nothing in this process has written one yet when this runs, so any here are leftovers.
+    private fun sweepLeftoverTemps(dir: File) {
+        dir.listFiles { f -> f.name.startsWith(TEMP_PREFIX) && f.name.endsWith(TEMP_SUFFIX) }
+            ?.forEach(File::delete)
     }
 
     // A Keystore-backed wrapper proven to round-trip. AesGcmKeyWrapper supplies its own random

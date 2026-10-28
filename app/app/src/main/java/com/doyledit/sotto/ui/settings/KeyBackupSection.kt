@@ -28,7 +28,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -224,11 +227,16 @@ internal fun KeyBackupDialog(
                     },
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                // A password manager is a good place to keep this passphrase, so each field tells
+                // autofill what it holds. A backup offers to save a new one, and a restore offers
+                // to fill the saved one.
+                val autofill = if (exporting) ContentType.NewPassword else ContentType.Password
                 PassphraseField(
                     "Passphrase",
                     prompt.passphrase,
                     { onIntent(KeyBackupIntent.PassphraseChanged(it)) },
                     prompt,
+                    autofill,
                 )
                 if (exporting) {
                     PassphraseField(
@@ -236,6 +244,7 @@ internal fun KeyBackupDialog(
                         prompt.confirmation,
                         { onIntent(KeyBackupIntent.ConfirmationChanged(it)) },
                         prompt,
+                        autofill,
                     )
                 }
                 prompt.problem?.let {
@@ -268,6 +277,7 @@ internal fun KeyBackupDialog(
  *     value: The text as typed.
  *     onValueChange: The text changed.
  *     prompt: The prompt the field belongs to, for its busy and refused states.
+ *     autofill: What the field holds, as an autofill service should treat it.
  */
 @Composable
 private fun PassphraseField(
@@ -275,11 +285,12 @@ private fun PassphraseField(
     value: String,
     onValueChange: (String) -> Unit,
     prompt: KeyBackupPrompt,
+    autofill: ContentType,
 ) {
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().semantics { contentType = autofill },
         singleLine = true,
         enabled = !prompt.busy,
         label = { Text(label) },

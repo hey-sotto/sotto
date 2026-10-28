@@ -244,7 +244,8 @@ the **phone edge** and in **packaging**:
   utterance is embedded clean **plus two cheap augmented variants** (`EnrollmentAugmenter`: a
   synthetic decaying-IR reverb + white noise + low-pass, no bundled datasets), and the whole set is
   sealed on-device with the storekey `KeyWrapper` scheme (`VoiceprintVault`, now a versioned VPS1
-  set blob, biometric-ish so wrapped, never sent to the Mac). `VoicePreferences` gains
+  set blob, biometric-ish so wrapped, never sent to the Mac; a refused wrap deletes its temp file,
+  and leftovers from before that fix are swept once per process). `VoicePreferences` gains
   `voiceMatchEnabled` + `speakerThreshold` + `voiceMatchSelfConsistency`. Enrollment reads a bundled
   reference bank (`voicematch_refs.bin`, gitignored, `ReferenceBank`) to show a **voice match
   strength** readout (`VoiceDistinctivenessAssessor`, max-cosine over the set: the owner vs the
@@ -754,7 +755,8 @@ the **phone edge** and in **packaging**:
   passphrase envelope (`Pbkdf2GcmEnvelope`: PBKDF2-HMAC-SHA256 at 600k rounds, AES-256-GCM, the
   salt and work factor bound in as associated data and range-checked before any derivation, so a
   hostile file can neither cheapen nor stall the derivation) written through the Storage Access
-  Framework, and restores from one through a new `KeyVault.install` (32 bytes only, persisted
+  Framework (the passphrase fields carry autofill content types, new password on backup and
+  password on restore, so a password manager can keep the passphrase), and restores from one through a new `KeyVault.install` (32 bytes only, persisted
   atomically under the vault mutex). `KeyBackupController` owns the flow's rules (driven by one
   `KeyBackupIntent` entry point); Settings and an optional onboarding step each hold one privately
   and fold its state into their own UiState and its file effects into their own effect channel, so
