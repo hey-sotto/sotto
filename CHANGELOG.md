@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.26.0] - 2026-10-28
+
+### Changed
+
+- feat(app): back up and restore the store-encryption key (#371) (#417) (@doyled-it)
+
 ## [0.25.0] - 2026-08-24
 
 ### Changed
