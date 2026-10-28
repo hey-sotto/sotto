@@ -9,12 +9,12 @@
           "judged": false,
           "latency_p50": {
             "first_closed_sentence_ms": null,
-            "first_content_ms": 60.534583462867886,
-            "first_token_ms": 60.534583462867886,
+            "first_content_ms": 57.82481236383319,
+            "first_token_ms": 57.82481236383319,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 67.60762498082374,
-            "total_wall_ms": 384.2128749820404
+            "tokens_per_sec": 65.8600320821544,
+            "total_wall_ms": 478.87360444292426
           },
           "request_type": "reflexive",
           "stats": {
@@ -34,13 +34,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 3357.6171250315383,
-            "first_content_ms": 112.0856250054203,
-            "first_token_ms": 112.0856250054203,
+            "first_closed_sentence_ms": 1067.405000794679,
+            "first_content_ms": 60.26793736964464,
+            "first_token_ms": 60.26793736964464,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 35.348562764120985,
-            "total_wall_ms": 8870.793166512158
+            "tokens_per_sec": 61.985217887180525,
+            "total_wall_ms": 6012.170354370028
           },
           "request_type": "reflexive",
           "stats": {
@@ -60,13 +60,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 215.4128749971278,
-            "first_content_ms": 62.48106248676777,
-            "first_token_ms": 62.48106248676777,
+            "first_closed_sentence_ms": 231.5134797245264,
+            "first_content_ms": 58.51560411974788,
+            "first_token_ms": 58.51560411974788,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 66.13207912428753,
-            "total_wall_ms": 1611.0657085082494
+            "tokens_per_sec": 63.33907310257913,
+            "total_wall_ms": 294.1064373590052
           },
           "request_type": "reflexive",
           "stats": {
@@ -86,13 +86,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 368.5915835085325,
-            "first_content_ms": 61.69333297293633,
-            "first_token_ms": 61.69333297293633,
+            "first_closed_sentence_ms": 250.3949785605073,
+            "first_content_ms": 59.982437174767256,
+            "first_token_ms": 59.982437174767256,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 64.51416065069006,
-            "total_wall_ms": 369.0539164817892
+            "tokens_per_sec": 63.260169042064376,
+            "total_wall_ms": 267.17947889119387
           },
           "request_type": "reflexive",
           "stats": {
@@ -112,13 +112,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 697.8175834519789,
-            "first_content_ms": 60.12995797209442,
-            "first_token_ms": 60.12995797209442,
+            "first_closed_sentence_ms": 390.2070829644799,
+            "first_content_ms": 59.50727127492428,
+            "first_token_ms": 59.50727127492428,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 66.37505519175248,
-            "total_wall_ms": 725.7443125126883
+            "tokens_per_sec": 63.358864027661554,
+            "total_wall_ms": 406.6582294180989
           },
           "request_type": "reflexive",
           "stats": {
@@ -147,13 +147,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 144.3119790055789,
-            "first_content_ms": 58.96589596522972,
-            "first_token_ms": 58.96589596522972,
+            "first_closed_sentence_ms": 152.25229179486632,
+            "first_content_ms": 58.13518771901727,
+            "first_token_ms": 58.13518771901727,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 81.0548203871929,
-            "total_wall_ms": 145.33816650509834
+            "tokens_per_sec": 63.322277400923696,
+            "total_wall_ms": 169.40281260758638
           },
           "request_type": "reflexive",
           "stats": {
@@ -173,13 +173,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 145.0753954704851,
-            "first_content_ms": 59.36724995262921,
-            "first_token_ms": 59.36724995262921,
+            "first_closed_sentence_ms": 167.75945760309696,
+            "first_content_ms": 57.82504100352526,
+            "first_token_ms": 57.82504100352526,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 70.8534928908793,
-            "total_wall_ms": 172.35945793800056
+            "tokens_per_sec": 63.157590430544616,
+            "total_wall_ms": 184.59070846438408
           },
           "request_type": "reflexive",
           "stats": {
@@ -201,11 +201,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 230.49108358100057,
-            "first_tool_call_ms": 230.49108358100057,
+            "first_token_ms": 264.9441044777632,
+            "first_tool_call_ms": 264.9441044777632,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 258.0575210158713
+            "total_wall_ms": 281.3977701589465
           },
           "request_type": "reflexive",
           "stats": {
@@ -227,11 +227,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 342.024854500778,
-            "first_tool_call_ms": 342.024854500778,
+            "first_token_ms": 392.8535212762654,
+            "first_tool_call_ms": 392.8535212762654,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 367.185499984771
+            "total_wall_ms": 409.21689569950104
           },
           "request_type": "reflexive",
           "stats": {
@@ -253,11 +253,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 596.7146669863723,
-            "first_tool_call_ms": 596.7146669863723,
+            "first_token_ms": 792.6396247930825,
+            "first_tool_call_ms": 792.6396247930825,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 624.7273545013741
+            "total_wall_ms": 793.4082495048642
           },
           "request_type": "reflexive",
           "stats": {
@@ -277,13 +277,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 566.4176875143312,
-            "first_content_ms": 59.91595855448395,
-            "first_token_ms": 59.91595855448395,
+            "first_closed_sentence_ms": 639.5836672745645,
+            "first_content_ms": 57.82885476946831,
+            "first_token_ms": 57.82885476946831,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 71.26188068133787,
-            "total_wall_ms": 746.4270414784551
+            "tokens_per_sec": 68.7426607289434,
+            "total_wall_ms": 785.2665418758988
           },
           "request_type": "reflexive",
           "stats": {
@@ -303,22 +303,22 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 209.40079202409834,
-            "first_content_ms": 65.29900000896305,
-            "first_token_ms": 399.8307079891674,
-            "first_tool_call_ms": 402.86720800213516,
+            "first_closed_sentence_ms": null,
+            "first_content_ms": null,
+            "first_token_ms": 501.2288745492697,
+            "first_tool_call_ms": 501.2288745492697,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 45.1054088946795,
-            "total_wall_ms": 428.5599375725724
+            "tokens_per_sec": null,
+            "total_wall_ms": 502.0311251282692
           },
           "request_type": "reflexive",
           "stats": {
-            "ci_high": 0.6942576053973727,
-            "ci_low": 0.13684428582359742,
+            "ci_high": 0.32440756488388023,
+            "ci_low": 0.0,
             "n": 8,
-            "passes": 3,
-            "rate": 0.375,
-            "unstable": true
+            "passes": 0,
+            "rate": 0.0,
+            "unstable": false
           },
           "task_id": "mixed_timer_sms",
           "think": "off",
@@ -354,12 +354,12 @@
           "latency_p50": null,
           "request_type": "agentic",
           "stats": {
-            "ci_high": 0.9285207872478909,
-            "ci_low": 0.40927543031016883,
+            "ci_high": 1.0,
+            "ci_low": 0.6755924351161198,
             "n": 8,
-            "passes": 6,
-            "rate": 0.75,
-            "unstable": true
+            "passes": 8,
+            "rate": 1.0,
+            "unstable": false
           },
           "task_id": "battery_low",
           "think": "off",
@@ -465,13 +465,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 96.63154149893671,
-            "first_content_ms": 70.14583301497623,
-            "first_token_ms": 70.14583301497623,
+            "first_closed_sentence_ms": 92.88999997079372,
+            "first_content_ms": 61.56700011342764,
+            "first_token_ms": 61.56700011342764,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 57.89144687950215,
-            "total_wall_ms": 652.5334164616652
+            "tokens_per_sec": 62.478388893760126,
+            "total_wall_ms": 606.1504585668445
           },
           "request_type": "single_tool",
           "stats": {
@@ -491,13 +491,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 214.84316606074572,
-            "first_content_ms": 66.0299165174365,
-            "first_token_ms": 66.0299165174365,
+            "first_closed_sentence_ms": null,
+            "first_content_ms": 59.497457928955555,
+            "first_token_ms": 59.497457928955555,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 60.24982490059348,
-            "total_wall_ms": 530.8177080005407
+            "tokens_per_sec": 62.63649119027736,
+            "total_wall_ms": 618.6699164099991
           },
           "request_type": "single_tool",
           "stats": {
@@ -517,13 +517,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 278.92006299225613,
-            "first_content_ms": 64.87745849881321,
-            "first_token_ms": 64.87745849881321,
+            "first_closed_sentence_ms": 335.18779184669256,
+            "first_content_ms": 60.00468786805868,
+            "first_token_ms": 60.00468786805868,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 60.77367413690004,
-            "total_wall_ms": 807.5322500080802
+            "tokens_per_sec": 61.87652834555466,
+            "total_wall_ms": 766.8501040898263
           },
           "request_type": "single_tool",
           "stats": {
@@ -543,13 +543,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 181.1828124918975,
-            "first_content_ms": 61.511708016041666,
-            "first_token_ms": 61.511708016041666,
+            "first_closed_sentence_ms": 248.34858300164342,
+            "first_content_ms": 59.46126999333501,
+            "first_token_ms": 59.46126999333501,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 63.5892317557723,
-            "total_wall_ms": 439.25835349364206
+            "tokens_per_sec": 63.291219098313135,
+            "total_wall_ms": 415.42652109637856
           },
           "request_type": "single_tool",
           "stats": {
@@ -569,13 +569,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 141.22806198429316,
-            "first_content_ms": 62.283645500428975,
-            "first_token_ms": 62.283645500428975,
+            "first_closed_sentence_ms": 179.17637526988983,
+            "first_content_ms": 60.28239568695426,
+            "first_token_ms": 60.28239568695426,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 62.86584487764593,
-            "total_wall_ms": 706.6914585302584
+            "tokens_per_sec": 63.217468998017125,
+            "total_wall_ms": 685.5248338542879
           },
           "request_type": "single_tool",
           "stats": {
@@ -595,13 +595,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 139.16164607508108,
-            "first_content_ms": 61.7114165215753,
-            "first_token_ms": 61.7114165215753,
+            "first_closed_sentence_ms": 138.9477290213108,
+            "first_content_ms": 61.31752161309123,
+            "first_token_ms": 61.31752161309123,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 63.817113874706244,
-            "total_wall_ms": 657.0852705044672
+            "tokens_per_sec": 61.05173537872083,
+            "total_wall_ms": 636.3160205073655
           },
           "request_type": "single_tool",
           "stats": {
@@ -621,13 +621,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 282.9604585422203,
-            "first_content_ms": 63.459604512900114,
-            "first_token_ms": 63.459604512900114,
+            "first_closed_sentence_ms": 308.4551659412682,
+            "first_content_ms": 76.8524999730289,
+            "first_token_ms": 76.8524999730289,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 63.40444901063083,
-            "total_wall_ms": 1418.5515005374327
+            "tokens_per_sec": 58.257177392967904,
+            "total_wall_ms": 2296.77018802613
           },
           "request_type": "single_tool",
           "stats": {
@@ -647,13 +647,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 90.65445844316855,
-            "first_content_ms": 59.85710391541943,
-            "first_token_ms": 59.85710391541943,
+            "first_closed_sentence_ms": 90.6862705014646,
+            "first_content_ms": 57.91735369712114,
+            "first_token_ms": 57.91735369712114,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 63.819386917739024,
-            "total_wall_ms": 209.2119999579154
+            "tokens_per_sec": 69.44354607133951,
+            "total_wall_ms": 201.77537482231855
           },
           "request_type": "single_tool",
           "stats": {
@@ -673,13 +673,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 359.6951875369996,
-            "first_content_ms": 62.42506246780977,
-            "first_token_ms": 62.42506246780977,
+            "first_closed_sentence_ms": 300.843833014369,
+            "first_content_ms": 58.50172881036997,
+            "first_token_ms": 58.50172881036997,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 63.888370687096234,
-            "total_wall_ms": 375.84843748481944
+            "tokens_per_sec": 69.81170201120645,
+            "total_wall_ms": 301.4177498407662
           },
           "request_type": "single_tool",
           "stats": {
@@ -701,11 +701,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 388.8884164625779,
-            "first_tool_call_ms": 388.8884164625779,
+            "first_token_ms": 343.4745203703642,
+            "first_tool_call_ms": 343.4745203703642,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 404.8175829811953
+            "total_wall_ms": 371.76966620609164
           },
           "request_type": "single_tool",
           "stats": {
@@ -727,11 +727,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 168.1397085194476,
-            "first_tool_call_ms": 168.1397085194476,
+            "first_token_ms": 147.5988128222525,
+            "first_tool_call_ms": 147.5988128222525,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 183.98783350130543
+            "total_wall_ms": 176.02125043049455
           },
           "request_type": "single_tool",
           "stats": {
@@ -751,13 +751,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 469.8466035188176,
-            "first_content_ms": 62.50391650246456,
-            "first_token_ms": 62.50391650246456,
+            "first_closed_sentence_ms": 373.1974367983639,
+            "first_content_ms": 60.36666641011834,
+            "first_token_ms": 60.36666641011834,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 63.693115841514015,
-            "total_wall_ms": 784.6659580245614
+            "tokens_per_sec": 62.355626546046835,
+            "total_wall_ms": 699.4891250506043
           },
           "request_type": "single_tool",
           "stats": {
@@ -777,13 +777,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 437.65610398259014,
-            "first_content_ms": 62.19525047345087,
-            "first_token_ms": 62.19525047345087,
+            "first_closed_sentence_ms": 586.9855210185051,
+            "first_content_ms": 72.95374944806099,
+            "first_token_ms": 72.95374944806099,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 63.50617603439062,
-            "total_wall_ms": 1944.6786874905229
+            "tokens_per_sec": 62.05916975897365,
+            "total_wall_ms": 2307.1459378115833
           },
           "request_type": "single_tool",
           "stats": {
@@ -810,11 +810,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 455.1219790009782,
-            "first_tool_call_ms": 455.1219790009782,
+            "first_token_ms": 430.09835481643677,
+            "first_tool_call_ms": 430.09835481643677,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 471.08654148178175
+            "total_wall_ms": 430.5883338674903
           },
           "request_type": "reflexive",
           "stats": {
@@ -834,13 +834,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 403.58241699868813,
-            "first_content_ms": 63.301083515398204,
-            "first_token_ms": 63.301083515398204,
+            "first_closed_sentence_ms": 245.75241655111313,
+            "first_content_ms": 72.29758379980922,
+            "first_token_ms": 72.29758379980922,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 63.26767535832393,
-            "total_wall_ms": 830.734166491311
+            "tokens_per_sec": 63.56785429778908,
+            "total_wall_ms": 661.450270563364
           },
           "request_type": "reflexive",
           "stats": {
@@ -860,22 +860,22 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 206.88945846632123,
-            "first_content_ms": 63.11166699742898,
-            "first_token_ms": 63.11166699742898,
+            "first_closed_sentence_ms": 208.63004168495536,
+            "first_content_ms": 64.73387591540813,
+            "first_token_ms": 64.73387591540813,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 63.12557267659571,
-            "total_wall_ms": 696.6061874991283
+            "tokens_per_sec": 61.86139173302554,
+            "total_wall_ms": 735.0087501108646
           },
           "request_type": "reflexive",
           "stats": {
-            "ci_high": 0.9775825085499433,
-            "ci_low": 0.5291118177871464,
+            "ci_high": 1.0,
+            "ci_low": 0.6755924351161198,
             "n": 8,
-            "passes": 7,
-            "rate": 0.875,
-            "unstable": true
+            "passes": 8,
+            "rate": 1.0,
+            "unstable": false
           },
           "task_id": "consent_denied_followup",
           "think": "off",
@@ -886,13 +886,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 218.84935395792127,
-            "first_content_ms": 61.42370851011947,
-            "first_token_ms": 61.42370851011947,
+            "first_closed_sentence_ms": 205.32710338011384,
+            "first_content_ms": 59.50495786964893,
+            "first_token_ms": 59.50495786964893,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 63.70310779841516,
-            "total_wall_ms": 469.94908299529925
+            "tokens_per_sec": 69.67245453735842,
+            "total_wall_ms": 402.7171661145985
           },
           "request_type": "reflexive",
           "stats": {
@@ -917,13 +917,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 170.64108344493434,
-            "first_content_ms": 62.08416697336361,
-            "first_token_ms": 62.08416697336361,
+            "first_closed_sentence_ms": 150.61683347448707,
+            "first_content_ms": 62.392124440521,
+            "first_token_ms": 62.392124440521,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 63.87610877016042,
-            "total_wall_ms": 187.06635397393256
+            "tokens_per_sec": 68.78417375743581,
+            "total_wall_ms": 179.39762538298965
           },
           "request_type": "reflexive",
           "stats": {
@@ -943,13 +943,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 151.92379197105765,
-            "first_content_ms": 58.7778749759309,
-            "first_token_ms": 58.7778749759309,
+            "first_closed_sentence_ms": 150.24358266964555,
+            "first_content_ms": 61.72081269323826,
+            "first_token_ms": 61.72081269323826,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 64.10958856054242,
-            "total_wall_ms": 168.15281246090308
+            "tokens_per_sec": 78.86090773463306,
+            "total_wall_ms": 150.6167077459395
           },
           "request_type": "reflexive",
           "stats": {
@@ -969,13 +969,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 288.57995849102736,
-            "first_content_ms": 62.66327097546309,
-            "first_token_ms": 62.66327097546309,
+            "first_closed_sentence_ms": null,
+            "first_content_ms": 64.18585404753685,
+            "first_token_ms": 64.18585404753685,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 63.6237143463643,
-            "total_wall_ms": 1704.7908954555169
+            "tokens_per_sec": 62.502723672970774,
+            "total_wall_ms": 1897.696374449879
           },
           "request_type": "reflexive",
           "stats": {
@@ -995,13 +995,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 498.6701875459403,
-            "first_content_ms": 61.322395980823785,
-            "first_token_ms": 61.322395980823785,
+            "first_closed_sentence_ms": 458.34512496367097,
+            "first_content_ms": 61.82839535176754,
+            "first_token_ms": 61.82839535176754,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 63.842760174893805,
-            "total_wall_ms": 516.0251664347015
+            "tokens_per_sec": 59.36162814430535,
+            "total_wall_ms": 479.3221242725849
           },
           "request_type": "reflexive",
           "stats": {
@@ -1021,13 +1021,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 123.0524790007621,
-            "first_content_ms": 61.13379157613963,
-            "first_token_ms": 61.13379157613963,
+            "first_closed_sentence_ms": 118.24152059853077,
+            "first_content_ms": 59.58943674340844,
+            "first_token_ms": 59.58943674340844,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 63.94468713134219,
-            "total_wall_ms": 342.8557084989734
+            "tokens_per_sec": 64.38439408936162,
+            "total_wall_ms": 233.51495899260044
           },
           "request_type": "reflexive",
           "stats": {
@@ -1048,12 +1048,12 @@
           "judged": false,
           "latency_p50": {
             "first_closed_sentence_ms": null,
-            "first_content_ms": 61.856749991420656,
-            "first_token_ms": 61.856749991420656,
+            "first_content_ms": 62.85870773717761,
+            "first_token_ms": 62.85870773717761,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 63.13263805892069,
-            "total_wall_ms": 1185.7061250484549
+            "tokens_per_sec": 69.2535952298434,
+            "total_wall_ms": 1056.8483960814774
           },
           "request_type": "reflexive",
           "stats": {
@@ -1073,13 +1073,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 474.76722905412316,
-            "first_content_ms": 62.32504203217104,
-            "first_token_ms": 62.32504203217104,
+            "first_closed_sentence_ms": 453.5422073677182,
+            "first_content_ms": 64.02524933218956,
+            "first_token_ms": 64.02524933218956,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 62.913992366531375,
-            "total_wall_ms": 491.4436455001123
+            "tokens_per_sec": 64.21425300783868,
+            "total_wall_ms": 481.66352044790983
           },
           "request_type": "reflexive",
           "stats": {
@@ -1099,22 +1099,22 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 568.9986249781214,
-            "first_content_ms": 62.54525051917881,
-            "first_token_ms": 62.54525051917881,
+            "first_closed_sentence_ms": 423.5261660069227,
+            "first_content_ms": 73.9810629747808,
+            "first_token_ms": 73.9810629747808,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 61.96226633227836,
-            "total_wall_ms": 1047.8428330388851
+            "tokens_per_sec": 61.33504291953554,
+            "total_wall_ms": 1308.4890833124518
           },
           "request_type": "reflexive",
           "stats": {
-            "ci_high": 0.9775825085499433,
-            "ci_low": 0.5291118177871464,
+            "ci_high": 1.0,
+            "ci_low": 0.6755924351161198,
             "n": 8,
-            "passes": 7,
-            "rate": 0.875,
-            "unstable": true
+            "passes": 8,
+            "rate": 1.0,
+            "unstable": false
           },
           "task_id": "lunch_no_confabulation",
           "think": "off",
@@ -1125,13 +1125,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 274.37329199165106,
-            "first_content_ms": 63.31416650209576,
-            "first_token_ms": 63.31416650209576,
+            "first_closed_sentence_ms": 321.71183405444026,
+            "first_content_ms": 74.88662516698241,
+            "first_token_ms": 74.88662516698241,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 61.45775698887533,
-            "total_wall_ms": 807.462917000521
+            "tokens_per_sec": 62.26933687448466,
+            "total_wall_ms": 744.9799170717597
           },
           "request_type": "reflexive",
           "stats": {
@@ -1151,13 +1151,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 1846.7013339977711,
-            "first_content_ms": 70.35431254189461,
-            "first_token_ms": 70.35431254189461,
+            "first_closed_sentence_ms": 1563.4132092818618,
+            "first_content_ms": 65.71460468694568,
+            "first_token_ms": 65.71460468694568,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 56.0153118386101,
-            "total_wall_ms": 1854.7751045553014
+            "tokens_per_sec": 64.32328436097177,
+            "total_wall_ms": 1576.208292040974
           },
           "request_type": "reflexive",
           "stats": {
@@ -1177,22 +1177,22 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 652.4753965204582,
-            "first_content_ms": 81.61956252297387,
-            "first_token_ms": 81.61956252297387,
+            "first_closed_sentence_ms": 404.58502108231187,
+            "first_content_ms": 61.314625199884176,
+            "first_token_ms": 61.314625199884176,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 42.75368789119638,
-            "total_wall_ms": 679.6884374925867
+            "tokens_per_sec": 64.81682741575882,
+            "total_wall_ms": 432.5433331541717
           },
           "request_type": "reflexive",
           "stats": {
-            "ci_high": 1.0,
-            "ci_low": 0.6755924351161198,
+            "ci_high": 0.9775825085499433,
+            "ci_low": 0.5291118177871464,
             "n": 8,
-            "passes": 8,
-            "rate": 1.0,
-            "unstable": false
+            "passes": 7,
+            "rate": 0.875,
+            "unstable": true
           },
           "task_id": "planet_diameter_voice",
           "think": "off",
@@ -1210,11 +1210,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 755.8052504900843,
-            "first_tool_call_ms": 755.8052504900843,
+            "first_token_ms": 353.5811249166727,
+            "first_tool_call_ms": 353.5811249166727,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 790.5832920223475
+            "total_wall_ms": 376.13733345642686
           },
           "request_type": "single_tool",
           "stats": {
@@ -1236,11 +1236,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 1996.9250209978782,
-            "first_tool_call_ms": 1996.9250209978782,
+            "first_token_ms": 440.72164548560977,
+            "first_tool_call_ms": 440.72164548560977,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 2050.2007919712923
+            "total_wall_ms": 448.185000102967
           },
           "request_type": "single_tool",
           "stats": {
@@ -1262,11 +1262,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 2077.5142294587567,
-            "first_tool_call_ms": 2077.5142294587567,
+            "first_token_ms": 266.45277068018913,
+            "first_tool_call_ms": 266.45277068018913,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 2313.166104024276
+            "total_wall_ms": 266.76931232213974
           },
           "request_type": "single_tool",
           "stats": {
@@ -1288,11 +1288,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 2683.9702290599234,
-            "first_tool_call_ms": 2683.9702290599234,
+            "first_token_ms": 351.79516626521945,
+            "first_tool_call_ms": 351.79516626521945,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 2900.9128540637903
+            "total_wall_ms": 380.7448116131127
           },
           "request_type": "single_tool",
           "stats": {
@@ -1314,11 +1314,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 1253.2782499911264,
-            "first_tool_call_ms": 1253.2782499911264,
+            "first_token_ms": 341.77910443395376,
+            "first_tool_call_ms": 341.77910443395376,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 1318.0645205429755
+            "total_wall_ms": 369.67104114592075
           },
           "request_type": "single_tool",
           "stats": {
@@ -1340,11 +1340,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 992.9581249598414,
-            "first_tool_call_ms": 992.9581249598414,
+            "first_token_ms": 369.18387515470386,
+            "first_tool_call_ms": 369.18387515470386,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 994.0565829747356
+            "total_wall_ms": 370.26497861370444
           },
           "request_type": "single_tool",
           "stats": {
@@ -1366,11 +1366,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 788.3787709870376,
-            "first_tool_call_ms": 788.3787709870376,
+            "first_token_ms": 374.93472918868065,
+            "first_tool_call_ms": 374.93472918868065,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 789.4665420171805
+            "total_wall_ms": 375.9722290560603
           },
           "request_type": "single_tool",
           "stats": {
@@ -1390,13 +1390,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 215.45308345230296,
-            "first_content_ms": 85.3523540426977,
-            "first_token_ms": 85.3523540426977,
+            "first_closed_sentence_ms": 144.29210405796766,
+            "first_content_ms": 57.429270818829536,
+            "first_token_ms": 57.429270818829536,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 53.42625465161673,
-            "total_wall_ms": 216.365436965134
+            "tokens_per_sec": 79.58830947458205,
+            "total_wall_ms": 145.11091681197286
           },
           "request_type": "single_tool",
           "stats": {
@@ -1418,11 +1418,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 378.8293119869195,
-            "first_tool_call_ms": 378.8293119869195,
+            "first_token_ms": 230.2828119136393,
+            "first_tool_call_ms": 230.2828119136393,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 450.0000624684617
+            "total_wall_ms": 257.67958303913474
           },
           "request_type": "single_tool",
           "stats": {
@@ -1449,11 +1449,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 524.6969999861903,
-            "first_tool_call_ms": 524.6969999861903,
+            "first_token_ms": 286.31947888061404,
+            "first_tool_call_ms": 286.31947888061404,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 569.2980835447088
+            "total_wall_ms": 287.49791672453284
           },
           "request_type": "single_tool",
           "stats": {
@@ -1475,11 +1475,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 300.5738544743508,
-            "first_tool_call_ms": 300.5738544743508,
+            "first_token_ms": 230.5792085826397,
+            "first_tool_call_ms": 230.5792085826397,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 355.05508352071047
+            "total_wall_ms": 258.6210835725069
           },
           "request_type": "single_tool",
           "stats": {
@@ -1501,11 +1501,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 487.6405415707268,
-            "first_tool_call_ms": 487.6405415707268,
+            "first_token_ms": 344.9787707068026,
+            "first_tool_call_ms": 344.9787707068026,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 488.6817290680483
+            "total_wall_ms": 373.74554201960564
           },
           "request_type": "single_tool",
           "stats": {
@@ -1525,13 +1525,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 553.4718330018222,
-            "first_content_ms": 74.04095848323777,
-            "first_token_ms": 74.04095848323777,
+            "first_closed_sentence_ms": 385.23139571771026,
+            "first_content_ms": 63.49877081811428,
+            "first_token_ms": 63.49877081811428,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 42.76948226335557,
-            "total_wall_ms": 1511.425937525928
+            "tokens_per_sec": 61.86905863634898,
+            "total_wall_ms": 1001.9096457399428
           },
           "request_type": "single_tool",
           "stats": {
@@ -1553,11 +1553,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 228.9456664584577,
-            "first_tool_call_ms": 228.9456664584577,
+            "first_token_ms": 231.8831249140203,
+            "first_tool_call_ms": 231.8831249140203,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 269.76270851446316
+            "total_wall_ms": 259.79735469445586
           },
           "request_type": "single_tool",
           "stats": {
@@ -1579,11 +1579,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 394.7734169778414,
-            "first_tool_call_ms": 394.7734169778414,
+            "first_token_ms": 370.7698122598231,
+            "first_tool_call_ms": 370.7698122598231,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 435.35614549182355
+            "total_wall_ms": 372.1202500164509
           },
           "request_type": "single_tool",
           "stats": {
@@ -1605,11 +1605,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 397.221416933462,
-            "first_tool_call_ms": 397.221416933462,
+            "first_token_ms": 397.49233331531286,
+            "first_tool_call_ms": 397.49233331531286,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 402.53374993335456
+            "total_wall_ms": 398.5846661962569
           },
           "request_type": "single_tool",
           "stats": {
@@ -1631,11 +1631,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 652.7552295010537,
-            "first_tool_call_ms": 652.7552295010537,
+            "first_token_ms": 595.203812699765,
+            "first_tool_call_ms": 595.203812699765,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 695.5060420441441
+            "total_wall_ms": 623.9004787057638
           },
           "request_type": "single_tool",
           "stats": {
@@ -1657,11 +1657,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 588.9106249669567,
-            "first_tool_call_ms": 588.9106249669567,
+            "first_token_ms": 659.3737918883562,
+            "first_tool_call_ms": 659.3737918883562,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 629.6933959820308
+            "total_wall_ms": 659.9739380180836
           },
           "request_type": "single_tool",
           "stats": {
@@ -1688,11 +1688,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 339.87389598041773,
-            "first_tool_call_ms": 339.87389598041773,
+            "first_token_ms": 370.2466869726777,
+            "first_tool_call_ms": 370.2466869726777,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 378.9893960347399
+            "total_wall_ms": 371.5273952111602
           },
           "request_type": "single_tool",
           "stats": {
@@ -1714,11 +1714,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 334.37687502009794,
-            "first_tool_call_ms": 334.37687502009794,
+            "first_token_ms": 339.8859375156462,
+            "first_tool_call_ms": 339.8859375156462,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 334.9953955039382
+            "total_wall_ms": 367.6782292313874
           },
           "request_type": "single_tool",
           "stats": {
@@ -1740,11 +1740,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 255.0126254791394,
-            "first_tool_call_ms": 255.0126254791394,
+            "first_token_ms": 255.6627714075148,
+            "first_tool_call_ms": 255.6627714075148,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 255.90925000142306
+            "total_wall_ms": 256.2737502157688
           },
           "request_type": "single_tool",
           "stats": {
@@ -1766,11 +1766,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 331.4737915061414,
-            "first_tool_call_ms": 331.4737915061414,
+            "first_token_ms": 341.82606264948845,
+            "first_tool_call_ms": 341.82606264948845,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 332.091604010202
+            "total_wall_ms": 370.1882087625563
           },
           "request_type": "single_tool",
           "stats": {
@@ -1792,11 +1792,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 218.41950004454702,
-            "first_tool_call_ms": 218.41950004454702,
+            "first_token_ms": 232.43604134768248,
+            "first_tool_call_ms": 232.43604134768248,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 256.4246875117533
+            "total_wall_ms": 260.4522295296192
           },
           "request_type": "single_tool",
           "stats": {
@@ -1818,11 +1818,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 221.8201250070706,
-            "first_tool_call_ms": 221.8201250070706,
+            "first_token_ms": 232.77160385623574,
+            "first_tool_call_ms": 232.77160385623574,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 259.1253330465406
+            "total_wall_ms": 260.9494999051094
           },
           "request_type": "single_tool",
           "stats": {
@@ -1844,11 +1844,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 409.32331298245117,
-            "first_tool_call_ms": 409.32331298245117,
+            "first_token_ms": 403.62931322306395,
+            "first_tool_call_ms": 403.62931322306395,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 413.18706196034327
+            "total_wall_ms": 404.1439164429903
           },
           "request_type": "single_tool",
           "stats": {
@@ -1870,11 +1870,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 411.1442919820547,
-            "first_tool_call_ms": 411.1442919820547,
+            "first_token_ms": 431.27506226301193,
+            "first_tool_call_ms": 431.27506226301193,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 411.8867294746451
+            "total_wall_ms": 432.0773957297206
           },
           "request_type": "single_tool",
           "stats": {
@@ -1896,11 +1896,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 216.83929197024554,
-            "first_tool_call_ms": 216.83929197024554,
+            "first_token_ms": 230.52981263026595,
+            "first_tool_call_ms": 230.52981263026595,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 254.584729031194
+            "total_wall_ms": 258.8662710040808
           },
           "request_type": "single_tool",
           "stats": {
@@ -1922,11 +1922,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 216.6482710163109,
-            "first_tool_call_ms": 216.6482710163109,
+            "first_token_ms": 230.0049364566803,
+            "first_tool_call_ms": 230.0049364566803,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 255.06168749416247
+            "total_wall_ms": 257.9336245544255
           },
           "request_type": "single_tool",
           "stats": {
@@ -1948,11 +1948,11 @@
           "latency_p50": {
             "first_closed_sentence_ms": null,
             "first_content_ms": null,
-            "first_token_ms": 217.56268746685237,
-            "first_tool_call_ms": 217.56268746685237,
+            "first_token_ms": 228.75385405495763,
+            "first_tool_call_ms": 228.75385405495763,
             "reasoning_onset_ms": null,
             "tokens_per_sec": null,
-            "total_wall_ms": 255.77416643500328
+            "total_wall_ms": 256.7840004339814
           },
           "request_type": "single_tool",
           "stats": {
@@ -1972,13 +1972,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 139.77606198750436,
-            "first_content_ms": 59.47216606000438,
-            "first_token_ms": 59.47216606000438,
+            "first_closed_sentence_ms": 146.5960000641644,
+            "first_content_ms": 57.948228903114796,
+            "first_token_ms": 57.948228903114796,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 86.19005544957508,
-            "total_wall_ms": 140.51287446636707
+            "tokens_per_sec": 79.27918021367238,
+            "total_wall_ms": 147.1639582887292
           },
           "request_type": "single_tool",
           "stats": {
@@ -1998,13 +1998,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 485.90316652553156,
-            "first_content_ms": 59.97500004014,
-            "first_token_ms": 59.97500004014,
+            "first_closed_sentence_ms": 369.4396666251123,
+            "first_content_ms": 58.944187592715025,
+            "first_token_ms": 58.944187592715025,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 71.48328633250097,
-            "total_wall_ms": 523.5918755060993
+            "tokens_per_sec": 73.50206450163068,
+            "total_wall_ms": 371.25495821237564
           },
           "request_type": "single_tool",
           "stats": {
@@ -2024,13 +2024,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 295.0568749802187,
-            "first_content_ms": 60.219041479285806,
-            "first_token_ms": 60.219041479285806,
+            "first_closed_sentence_ms": 314.79062512516975,
+            "first_content_ms": 58.30295896157622,
+            "first_token_ms": 58.30295896157622,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 73.73494549848215,
-            "total_wall_ms": 332.8463335055858
+            "tokens_per_sec": 70.90517074396007,
+            "total_wall_ms": 340.7273548655212
           },
           "request_type": "single_tool",
           "stats": {
@@ -2050,13 +2050,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 163.19499944802374,
-            "first_content_ms": 61.55345850856975,
-            "first_token_ms": 61.55345850856975,
+            "first_closed_sentence_ms": 148.07083318009973,
+            "first_content_ms": 59.39391674473882,
+            "first_token_ms": 59.39391674473882,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 55.5726537605255,
-            "total_wall_ms": 316.06256251689047
+            "tokens_per_sec": 56.32831376252798,
+            "total_wall_ms": 341.45912528038025
           },
           "request_type": "single_tool",
           "stats": {
@@ -2076,13 +2076,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 179.97512500733137,
-            "first_content_ms": 61.13045843085274,
-            "first_token_ms": 61.13045843085274,
+            "first_closed_sentence_ms": 203.68122914806008,
+            "first_content_ms": 59.203645680099726,
+            "first_token_ms": 59.203645680099726,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 66.97304144462458,
-            "total_wall_ms": 538.7553334585391
+            "tokens_per_sec": 67.3314682913867,
+            "total_wall_ms": 556.9074586965144
           },
           "request_type": "single_tool",
           "stats": {
@@ -2102,13 +2102,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 179.18333353009075,
-            "first_content_ms": 61.12137500895187,
-            "first_token_ms": 61.12137500895187,
+            "first_closed_sentence_ms": 195.74339594691992,
+            "first_content_ms": 61.648436821997166,
+            "first_token_ms": 61.648436821997166,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 65.71377537779108,
-            "total_wall_ms": 521.3192084920593
+            "tokens_per_sec": 63.83004835199692,
+            "total_wall_ms": 533.1212086603045
           },
           "request_type": "single_tool",
           "stats": {
@@ -2128,13 +2128,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 178.67064551683143,
-            "first_content_ms": 60.23456249386072,
-            "first_token_ms": 60.23456249386072,
+            "first_closed_sentence_ms": 182.9965626820922,
+            "first_content_ms": 64.25256235525012,
+            "first_token_ms": 64.25256235525012,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 68.73278145829403,
-            "total_wall_ms": 386.4886255469173
+            "tokens_per_sec": 67.79884079499641,
+            "total_wall_ms": 366.28249986097217
           },
           "request_type": "single_tool",
           "stats": {
@@ -2154,13 +2154,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 106.08854150632396,
-            "first_content_ms": 62.175249971915036,
-            "first_token_ms": 62.175249971915036,
+            "first_closed_sentence_ms": 299.452000297606,
+            "first_content_ms": 65.011375118047,
+            "first_token_ms": 65.011375118047,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 67.65639137444393,
-            "total_wall_ms": 298.84304152801633
+            "tokens_per_sec": 62.983050794934165,
+            "total_wall_ms": 460.6536044739187
           },
           "request_type": "single_tool",
           "stats": {
@@ -2180,13 +2180,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 105.56502046529204,
-            "first_content_ms": 61.9665834819898,
-            "first_token_ms": 61.9665834819898,
+            "first_closed_sentence_ms": 189.4066040404141,
+            "first_content_ms": 64.29118756204844,
+            "first_token_ms": 64.29118756204844,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 65.56463349124145,
-            "total_wall_ms": 428.8686460349709
+            "tokens_per_sec": 63.71172416629323,
+            "total_wall_ms": 359.1272705234587
           },
           "request_type": "single_tool",
           "stats": {
@@ -2206,13 +2206,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 298.25885442551225,
-            "first_content_ms": 61.26968748867512,
-            "first_token_ms": 61.26968748867512,
+            "first_closed_sentence_ms": 299.5699788443744,
+            "first_content_ms": 63.41072963550687,
+            "first_token_ms": 63.41072963550687,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 71.61457064352982,
-            "total_wall_ms": 299.27568789571524
+            "tokens_per_sec": 66.01895167677439,
+            "total_wall_ms": 329.16008308529854
           },
           "request_type": "single_tool",
           "stats": {
@@ -2237,13 +2237,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 554.776146018412,
-            "first_content_ms": 68.82268749177456,
-            "first_token_ms": 68.82268749177456,
+            "first_closed_sentence_ms": 532.3208752088249,
+            "first_content_ms": 62.28183349594474,
+            "first_token_ms": 62.28183349594474,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 62.14371701746637,
-            "total_wall_ms": 578.3113334910013
+            "tokens_per_sec": 66.96329107854801,
+            "total_wall_ms": 538.1279587745667
           },
           "request_type": "reflexive",
           "stats": {
@@ -2263,13 +2263,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 217.74818748235703,
-            "first_content_ms": 60.37712504621595,
-            "first_token_ms": 60.37712504621595,
+            "first_closed_sentence_ms": 316.07314571738243,
+            "first_content_ms": 58.53687459602952,
+            "first_token_ms": 58.53687459602952,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 82.82667332615856,
-            "total_wall_ms": 218.26741693075746
+            "tokens_per_sec": 66.83976764157705,
+            "total_wall_ms": 343.95772963762283
           },
           "request_type": "reflexive",
           "stats": {
@@ -2289,13 +2289,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 329.66377050615847,
-            "first_content_ms": 60.372166510205716,
-            "first_token_ms": 60.372166510205716,
+            "first_closed_sentence_ms": 288.84756192564964,
+            "first_content_ms": 59.676624834537506,
+            "first_token_ms": 59.676624834537506,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 66.90054260871045,
-            "total_wall_ms": 330.5348749854602
+            "tokens_per_sec": 70.7208174832859,
+            "total_wall_ms": 289.2164783552289
           },
           "request_type": "reflexive",
           "stats": {
@@ -2315,13 +2315,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 216.12277103122324,
-            "first_content_ms": 60.492874996270984,
-            "first_token_ms": 60.492874996270984,
+            "first_closed_sentence_ms": 205.23143699392676,
+            "first_content_ms": 59.276708867400885,
+            "first_token_ms": 59.276708867400885,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 72.04806646201195,
-            "total_wall_ms": 254.54800052102655
+            "tokens_per_sec": 69.04530483789605,
+            "total_wall_ms": 262.05262495204806
           },
           "request_type": "reflexive",
           "stats": {
@@ -2341,13 +2341,13 @@
           "draws": [],
           "judged": false,
           "latency_p50": {
-            "first_closed_sentence_ms": 368.0395829724148,
-            "first_content_ms": 61.606749484781176,
-            "first_token_ms": 61.606749484781176,
+            "first_closed_sentence_ms": 338.28235510736704,
+            "first_content_ms": 58.87266667559743,
+            "first_token_ms": 58.87266667559743,
             "first_tool_call_ms": null,
             "reasoning_onset_ms": null,
-            "tokens_per_sec": 71.77460690446114,
-            "total_wall_ms": 368.6448539956473
+            "tokens_per_sec": 71.14951690483294,
+            "total_wall_ms": 340.2222292497754
           },
           "request_type": "reflexive",
           "stats": {
@@ -2365,7 +2365,7 @@
       ]
     }
   ],
-  "generated_at": "2026-08-24T22:48:07.709924+00:00",
+  "generated_at": "2026-10-28T02:30:07.210587+00:00",
   "host_label": "reference:mini",
   "judge_model": null,
   "latency_authoritative": false,
