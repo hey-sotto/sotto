@@ -244,7 +244,8 @@ the **phone edge** and in **packaging**:
   utterance is embedded clean **plus two cheap augmented variants** (`EnrollmentAugmenter`: a
   synthetic decaying-IR reverb + white noise + low-pass, no bundled datasets), and the whole set is
   sealed on-device with the storekey `KeyWrapper` scheme (`VoiceprintVault`, now a versioned VPS1
-  set blob, biometric-ish so wrapped, never sent to the Mac). `VoicePreferences` gains
+  set blob, biometric-ish so wrapped, never sent to the Mac; a refused wrap no longer leaves a temp
+  file, and leftovers from before that fix are swept once per process). `VoicePreferences` gains
   `voiceMatchEnabled` + `speakerThreshold` + `voiceMatchSelfConsistency`. Enrollment reads a bundled
   reference bank (`voicematch_refs.bin`, gitignored, `ReferenceBank`) to show a **voice match
   strength** readout (`VoiceDistinctivenessAssessor`, max-cosine over the set: the owner vs the
@@ -367,8 +368,9 @@ the **phone edge** and in **packaging**:
 - Onboarding: the phone half of epic #283 has landed (#298). A fresh install now starts in
   `ui/onboarding/` rather than on a bare conversation: a welcome, priming for the microphone,
   `POST_NOTIFICATIONS` (dropped below Android 13, where it does not exist), the
-  notification-listener special access, and the optional Shizuku bridge, then guided pairing
-  into the existing `PairingScreen`. Priming explains before the system dialog fires, and every
+  notification-listener special access, the optional Shizuku bridge, and an optional store-key
+  restore (#371, see the data-at-rest bullet), then guided pairing into the existing
+  `PairingScreen`. Priming explains before the system dialog fires, and every
   grant step is skippable, matching the default-deny posture (a fresh install talks and answers,
   nothing more). `OnboardingViewModel` is a plain JVM state machine with every OS read behind
   `OnboardingGrantProbe` / `ShizukuGrantRequest` / `OnboardingCompletion`, so the flow is fully
@@ -747,10 +749,51 @@ the **phone edge** and in **packaging**:
   keys off the transport's `orchestrator_locked` failure code, re-delivers and retries a turn
   that hit a locked Mac mid-session. Settings "erase everything" drops the wrapped key blob,
   which is also the recovery path if the Keystore state ever changes and the old blob can no
-  longer be unwrapped (the vault fails loud rather than silently minting a new key). Still open
+  longer be unwrapped (the vault fails loud rather than silently minting a new key). The key can
+  now be backed up and restored in-app (#371), since the phone is its sole durable custodian and
+  losing it orphaned the Mac's ciphertext. Settings -> "Store key" seals it into a one-line
+  passphrase envelope (`Pbkdf2GcmEnvelope`: PBKDF2-HMAC-SHA256 at 600k rounds, AES-256-GCM, the
+  salt and work factor bound in as associated data and range-checked before any derivation, so a
+  hostile file can neither cheapen nor stall the derivation) written through the Storage Access
+  Framework (the passphrase fields carry autofill content types, new password on backup and
+  password on restore, so a password manager can keep the passphrase, and backing out of the
+  prompt cancels the autofill session so an abandoned or refused passphrase is never offered for
+  saving), and restores from one through a new `KeyVault.install` (32 bytes only, persisted
+  atomically under the vault mutex). `KeyBackupController` owns the flow's rules (driven by one
+  `KeyBackupIntent` entry point); Settings and an optional onboarding step each hold one privately
+  and fold its state into their own UiState and its file effects into their own effect channel, so
+  each screen still reads one state and one effect stream. The onboarding step,
+  `OnboardingStep.RestoreKey`, sits **before pairing on
+  purpose**: once paired, the deliverer hands a locked Mac whatever key the phone holds, minting
+  one if it has none, and the Mac cannot yet tell a wrong key (#372), so a returning user who
+  paired first would unlock their Mac with a key that opens nothing. For the same reason a
+  restore only reaches a Mac the next time it is locked (the deliverer never sends to an unlocked
+  Mac), which the Settings notice tells the user, pointing at the Mac's "Lock now". A recovery
+  phrase (BIP39-style words instead of a file) was considered and left as a follow-up. Testing
+  #371 on a real phone also found that **the #363 vault had never minted a key on a device**: its
+  Keystore KEK was generated in the default randomized-IV mode, which refuses the caller-supplied
+  nonce `AesGcmKeyWrapper` passes (`CALLER_NONCE_PROHIBITED`), so every wrap threw while the JVM
+  tests, on a software key, passed. The KEK now sets `setRandomizedEncryptionRequired(false)` (the
+  fix `VoiceprintVault` already carried), the wrapper is proven by a round trip at build time
+  (deferred to the first key operation, off the main thread, by `DeferredKeyVault`), a stale KEK
+  is replaced only when no wrapped blob exists (`selectStoreKeyWrapper`: a refusing KEK can never
+  have sealed one, while with a wrapped blob present its KEK must be kept; a bare 32-byte blob is
+  the old plaintext fallback, read as the key under a working Keystore and rewrapped by the next
+  install, so one bad launch cannot strand a key the Mac already uses), a Keystore failure with a
+  wrapped blob on disk **fails closed** (`RefusingKeyWrapper`) instead of falling back to the
+  plaintext wrapper, since otherwise a restore would write the key over the wrapped blob
+  unencrypted (that refusal lifts in the same process: `DeferredKeyVault` rebuilds a refusing
+  vault before every key operation, since it never writes, so a Keystore that answers again or an
+  erased blob clears it without waiting for a process restart the foreground services can put off
+  for days; a working vault, which owns the blob's mutex, is never rebuilt), and a refused wrap no
+  longer strands a zero-byte temp file. Both vaults now share one `writeAtomically` (the blob is
+  sealed before the temp file exists, and the temp is `fsync`ed before the rename, since without
+  it a power cut can leave a zero-length blob in place of the phone's only copy of the key) and one
+  `AndroidKeystoreKek.provenWrapper`, which always sets the caller-nonce flag: build any new
+  Keystore-backed blob on it rather than on a hand-rolled KEK, because a JVM test cannot catch the
+  flag's absence. Still open
   on #311 and its siblings: key rotation and mismatch-recovery (the Mac has no unlock-time
-  mismatch report and no re-encrypt path), in-app key backup (the phone is the sole durable
-  custodian, so losing it orphans the ciphertext), the `SOTTO_STORE_KEY` local/dev path, and spec
+  mismatch report and no re-encrypt path), the `SOTTO_STORE_KEY` local/dev path, and spec
   reconciliation (#314). The sync change log is sealed now too (#370): `sync_records.fields`
   carries `EncryptedJSON` behind the same flag, so the change log no longer keeps a plaintext
   copy of the message, project, and memory values the entity tables encrypt. Two things that
@@ -947,7 +990,13 @@ the aggregate's `needs` (in #272); #274 fixed the probe and re-added it.
 
 - **Docker on macOS cannot access the Apple GPU.** This is a Hypervisor.framework limitation, not an Ollama bug, and it shapes the whole deployment. The model engine runs natively (Metal); only the non-GPU services are containerized. On a Mac, containers reach host-native Ollama via `OLLAMA_HOST=http://host.docker.internal:11434`. On Linux + NVIDIA, everything runs in-container with GPU. That is why there are two deploy paths.
 - **CI compose stacks must publish no host ports.** The self-hosted Linux runner drives the host Docker daemon over a mounted socket and shares the host network namespace, so a published port is a host-wide lock: two jobs (or one leftover container from a cancelled run) both wanting 8000/8880/8001 fail the bring-up with `port is already allocated`, which reads like a flake but is not. `server/docker-compose.ci.yml` therefore clears the base file's `ports` with `ports: !reset []` and the golden path probes every service from inside the compose network (`$COMPOSE exec -T orchestrator python -`, dialing siblings by service name). Do not reintroduce a `ports:` mapping or a `curl 127.0.0.1:<port>` probe on the runner in any CI compose path.
-- **CI runs on self-hosted runners, and two of them are special.** `ci.yml` selects runners by the `CI_RUNNER_LINUX` / `CI_RUNNER_MACOS` label vars; if none are online a PR's jobs queue and look like a hang. Only two checks gate `main`: the aggregate `CI gate` (passes only when every triggered component gate passed or was skipped) and `CLAUDE.md updated`. The `Mac app (Swift)` gate needs a **native macOS** runner (a Linux container has no Xcode/Swift), so it cannot share the Linux runner. And the containerized Linux runner **must** run with `network_mode: host`: the Orchestrator Python gate's `[postgres]` tests hit `localhost:5432` against a `services:` Postgres sibling container, which on the default bridge network is refused (reads like a flake, is not). The runner is built from [`deploy/ci-runners/Dockerfile`](deploy/ci-runners/), a pinned `myoung34/github-runner:ubuntu-noble` (24.04) base plus `lsof` (some CI steps probe ports with it, issue #275). It is pinned to noble, not `:latest`: `:latest` is a focal (20.04) base where `actions/setup-python` cannot provision Python 3.13 on arm64, so a focal runner fails any `setup-python` job (for example the Docs gate) it is routed to. Bring the runner up with `--build` so the Dockerfile's extra tools are present. Both runners and the fix are captured in [`deploy/ci-runners/`](deploy/ci-runners/).
+- **CI runs on self-hosted runners, and two of them are special.** `ci.yml` selects runners by the `CI_RUNNER_LINUX` / `CI_RUNNER_MACOS` label vars; if none are online a PR's jobs queue and look like a hang. Only two checks gate `main`: the aggregate `CI gate` (passes only when every triggered component gate passed or was skipped) and `CLAUDE.md updated`. The `Mac app (Swift)` gate needs a **native macOS** runner (a Linux container has no Xcode/Swift), so it cannot share the Linux runner. And the containerized Linux runner **must** run with `network_mode: host`: the Orchestrator Python gate's `[postgres]` tests hit `localhost:5432` against a `services:` Postgres sibling container, which on the default bridge network is refused (reads like a flake, is not). The runner is built from [`deploy/ci-runners/Dockerfile`](deploy/ci-runners/), a pinned `myoung34/github-runner:ubuntu-noble` (24.04) base plus `lsof` (some CI steps probe ports with it, issue #275). It is pinned to noble, not `:latest`: `:latest` is a focal (20.04) base where `actions/setup-python` cannot provision Python 3.13 on arm64, so a focal runner fails any `setup-python` job (for example the Docs gate) it is routed to. Bring the runner up with `--build` so the Dockerfile's extra tools are present. As of
+  2026-10-27 the Linux runner is `sotto-ci-mini`, a container on the Mac mini (the laptop one was gone and CI
+  had not run since August). It was registered with a one-hour registration token instead of a stored PAT, its
+  registration kept in the `sotto-ci-mini-data` volume so a restart needs no token (see the runner README). The
+  `App (Android)` gate runs on the native macOS runners and passes `packages: platform-tools` to
+  `android-actions/setup-android`: the action's default also asks for the legacy `tools` package, which the SDK
+  repository no longer serves, so `sdkmanager` fails the gate before any Kotlin runs. Both runners and the fix are captured in [`deploy/ci-runners/`](deploy/ci-runners/).
 - **The transport is iroh, app-level, not a VPN.** The link runs inside the app over QUIC, dialed by the Mac's public key, so it consumes no Android system VPN slot and needs no TUN device or elevated networking. The user can run any commercial VPN (or none) for general traffic and split-tunnel-exclude the Sotto app to keep the path direct. Anonymizing general internet traffic is a separate, optional concern, not part of the link. Do not reintroduce a system-VPN dependency (no Tailscale, no mandatory exit node); that was an earlier design that iroh replaced.
 - **No public attack surface.** Peers authenticate each other directly by public key; there is no hosted control plane brokering keys (you hold them). The only optional infrastructure is a relay used when two peers cannot punch a direct path, and it forwards ciphertext only. The Mac exposes no internet-facing endpoint. Do not add one.
 - **Audio is ephemeral.** Transcribe, act, discard. Only the rolling text context is kept. Do not add audio persistence.

@@ -6,6 +6,8 @@ package com.doyledit.sotto.ui.onboarding
 import android.Manifest
 import android.os.Build
 import com.doyledit.sotto.tools.ShizukuGrantState
+import com.doyledit.sotto.ui.settings.KeyBackupEffect
+import com.doyledit.sotto.ui.settings.KeyBackupUiState
 
 /**
  * One step of the first-run flow (issue #298). The order here is the order the user walks:
@@ -35,6 +37,14 @@ enum class OnboardingStep {
     /** The optional Shizuku bridge behind the elevated tool tier (docs/specs/tools.md 6.2). */
     Shizuku,
 
+    /**
+     * Optional: restore the store-encryption key from a backup (issue #371). It sits before
+     * pairing on purpose. Once paired, the phone sends a locked Mac whatever key it holds,
+     * minting a fresh one if it has none, and the Mac cannot yet tell a wrong key (#372), so a
+     * returning user who paired first would unlock their Mac with a key that opens nothing.
+     */
+    RestoreKey,
+
     /** The QR + SAS ceremony that gives the phone a Mac to dial (docs/specs/transport.md 4). */
     Pairing,
 
@@ -63,6 +73,7 @@ object OnboardingPermissions {
  *     notificationListener: Whether the Sotto notification listener is enabled and bound.
  *     shizuku: The elevated bridge's grant state.
  *     paired: Whether a Mac has been paired, so the phone has a peer to dial.
+ *     storeKey: Whether this phone already holds a store-encryption key (restored, or minted).
  */
 data class OnboardingGrants(
     val microphone: Boolean = false,
@@ -71,6 +82,7 @@ data class OnboardingGrants(
     val notificationListener: Boolean = false,
     val shizuku: ShizukuGrantState = ShizukuGrantState.Unavailable,
     val paired: Boolean = false,
+    val storeKey: Boolean = false,
 )
 
 /** Reads the live [OnboardingGrants] off the device; unit tests supply a fake. */
@@ -107,6 +119,7 @@ interface OnboardingCompletion {
  *     asking: True while a prompt this flow launched is unanswered.
  *     declined: True when the last prompt came back without the grant. Copy only: the flow
  *         still moves on when the user chooses to, since nothing here is mandatory.
+ *     keyBackup: The restore step's passphrase prompt and last outcome.
  */
 data class OnboardingUiState(
     val step: OnboardingStep = OnboardingStep.Welcome,
@@ -114,6 +127,7 @@ data class OnboardingUiState(
     val grants: OnboardingGrants = OnboardingGrants(),
     val asking: Boolean = false,
     val declined: Boolean = false,
+    val keyBackup: KeyBackupUiState = KeyBackupUiState(),
 ) {
     /** True when the current step needs nothing more from the user. */
     val satisfied: Boolean
@@ -147,6 +161,9 @@ fun OnboardingStep.isSatisfiedBy(grants: OnboardingGrants): Boolean =
         OnboardingStep.NotificationListener -> grants.notificationListener
         OnboardingStep.Shizuku -> grants.shizuku == ShizukuGrantState.Granted
         OnboardingStep.Pairing -> grants.paired
+        // A key already here means there is nothing to restore into, and restoring would replace
+        // it, so the step continues rather than inviting an overwrite.
+        OnboardingStep.RestoreKey -> grants.storeKey
     }
 
 /**
@@ -183,4 +200,12 @@ sealed interface OnboardingEffect {
 
     /** Onboarding is done; leave for the conversation. */
     data object Finished : OnboardingEffect
+
+    /**
+     * A file action from the restore step, which only a live screen can carry out.
+     *
+     * Arguments:
+     *     effect: The pick (or save) to run.
+     */
+    data class KeyBackup(val effect: KeyBackupEffect) : OnboardingEffect
 }

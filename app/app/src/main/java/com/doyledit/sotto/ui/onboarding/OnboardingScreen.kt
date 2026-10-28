@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,6 +60,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.doyledit.sotto.tools.ShizukuGrantState
 import com.doyledit.sotto.ui.a11y.announces
 import com.doyledit.sotto.ui.a11y.sottoHeading
+import com.doyledit.sotto.ui.settings.KeyBackupDialog
+import com.doyledit.sotto.ui.settings.KeyBackupNotice
+import com.doyledit.sotto.ui.settings.KeyBackupNoticeText
+import com.doyledit.sotto.ui.settings.rememberKeyBackupFiles
 
 /**
  * The static copy and button labels for one onboarding step.
@@ -71,6 +76,7 @@ import com.doyledit.sotto.ui.a11y.sottoHeading
  *     secondary: The skip label, or null on a step that asks for nothing.
  *     declined: What to say when the prompt came back without the grant, which has to name the
  *         screen that step's grant actually lives on.
+ *     satisfiedNote: What the status note says once the step needs nothing more.
  */
 private data class StepCopy(
     val icon: ImageVector,
@@ -79,14 +85,16 @@ private data class StepCopy(
     val primary: String,
     val secondary: String?,
     val declined: String = "Not granted. You can turn this on later in Tools & permissions.",
+    val satisfiedNote: String = "Granted",
 ) {
     /** On a satisfied step the primary never re-prompts, so it reads as a plain continue. */
     val satisfiedPrimary: String get() = if (secondary == null) primary else "Continue"
 }
 
 /**
- * The first-run flow (issue #298): a welcome, the four primed grants (microphone,
- * notifications, the notification listener, Shizuku), and guided pairing.
+ * The first-run flow (issue #298): a welcome, the primed grants (microphone, the wake word,
+ * notifications, the notification listener, Shizuku), the optional store-key restore (#371), and
+ * guided pairing.
  *
  * Priming means explaining before the system dialog appears, so the user meets each prompt
  * already knowing what it buys them. Nothing here is mandatory: every grant step carries a
@@ -108,6 +116,7 @@ fun OnboardingScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val keyBackupFiles = rememberKeyBackupFiles(viewModel::onKeyBackup)
     val permissionLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
             viewModel.refresh()
@@ -140,6 +149,7 @@ fun OnboardingScreen(
                 OnboardingEffect.OpenPairing -> onPair()
                 OnboardingEffect.OpenEnrollment -> onEnroll()
                 OnboardingEffect.Finished -> onFinished()
+                is OnboardingEffect.KeyBackup -> keyBackupFiles.handle(effect.effect)
             }
         }
     }
@@ -164,11 +174,27 @@ fun OnboardingScreen(
                 verticalArrangement = Arrangement.Center,
             ) {
                 StepBody(state, copy)
+                RestoreProblem(state.step, state.keyBackup.notice)
             }
             StepActions(state, copy, onPrimary = viewModel::onPrimary, onSkip = viewModel::onSkip)
             Spacer(Modifier.height(24.dp))
         }
     }
+    KeyBackupDialog(state.keyBackup.prompt, viewModel::onKeyBackup)
+}
+
+/**
+ * A restore that worked moves straight on to pairing, so the only restore outcome left on the
+ * step to report is a problem, such as a file that could not be read.
+ */
+@Composable
+private fun RestoreProblem(
+    step: OnboardingStep,
+    notice: KeyBackupNotice?,
+) {
+    if (step != OnboardingStep.RestoreKey || notice == null || notice == KeyBackupNotice.RESTORED) return
+    Spacer(Modifier.height(16.dp))
+    KeyBackupNoticeText(notice)
 }
 
 @Composable
@@ -237,7 +263,7 @@ private fun StepBody(
     when {
         state.step.primesAGrant && state.satisfied -> {
             Spacer(Modifier.height(20.dp))
-            StatusNote(Icons.Filled.CheckCircle, "Granted", MaterialTheme.colorScheme.secondary)
+            StatusNote(Icons.Filled.CheckCircle, copy.satisfiedNote, MaterialTheme.colorScheme.secondary)
         }
         state.declined -> {
             Spacer(Modifier.height(20.dp))
@@ -357,6 +383,18 @@ private val STEP_COPY: Map<OnboardingStep, StepCopy> =
                         "itself stays off until you switch it on in Tools & permissions.",
                 primary = "Open settings",
                 secondary = "Skip",
+            ),
+        OnboardingStep.RestoreKey to
+            StepCopy(
+                icon = Icons.Filled.VpnKey,
+                title = "Coming from another phone?",
+                body =
+                    "If your Mac's store is encrypted, its key lives on your phone. Restore it " +
+                        "from the backup file you saved, before pairing, so this phone unlocks " +
+                        "your Mac with the right key. New to Sotto? Skip this.",
+                primary = "Restore from a backup",
+                secondary = "Skip",
+                satisfiedNote = "This phone has a store key",
             ),
         OnboardingStep.Pairing to
             StepCopy(
