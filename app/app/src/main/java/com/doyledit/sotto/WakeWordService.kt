@@ -14,6 +14,8 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import com.doyledit.sotto.assist.SottoVoiceInteractionService
+import com.doyledit.sotto.voice.VoiceEngines
 import com.doyledit.sotto.voice.WakeWord
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,11 +57,14 @@ class WakeWordService : Service() {
             stopSelf()
             return
         }
+        // Warm the shared recognizer while we listen for the wake, so a spotted "Hey Sotto" meets
+        // an already-loaded STT model instead of a multi-second cold load before it can hear the
+        // user (issue #388 follow-up). The mic is opened only per turn, so this holds no recorder.
+        VoiceEngines.prewarm(this)
         val wakeWord = WakeWord.getInstance(this)
         scope.launch {
             wakeWord.listener.detections.collect {
-                wakeWord.events.signal()
-                openVoiceMode()
+                openVoiceMode(wakeWord)
             }
         }
         // run() returns only when the loop gives up (no model, or capture denied). Holding a
@@ -86,12 +91,24 @@ class WakeWordService : Service() {
     }
 
     /**
-     * Bring the conversation to the front so the pending wake becomes a voice turn. Since
-     * Android 10 a background activity start is silently refused (not thrown) unless the app is
-     * exempt, which the assistant role would make it; until then this lands only when the app
-     * is already visible, and the latched wake covers the rest.
+     * Turn a spotted wake into a voice turn. The primary path is the assistant session overlay
+     * ([SottoVoiceInteractionService.showSession]): as the bound assistant Sotto may draw that
+     * window over the current app from the background, which the background-activity-start rules
+     * exempt (issue #388), so a wake reaches a voice turn wherever the phone is.
+     *
+     * The fallback (Sotto is not the active assistant, so no session is bound) is the older path:
+     * latch the wake and try to bring the app forward. A bare background `startActivity` is
+     * silently refused on Android 10+, so that leg lands only when the app is already visible, and
+     * the latch lets the wake be honored the moment a screen next composes. On the overlay path the
+     * latch is deliberately not signalled, so the in-app [WakeWordHandoff] does not also open voice
+     * mode over the same phrase.
+     *
+     * Arguments:
+     *     wakeWord: The process hotword graph, whose latch backs the fallback path.
      */
-    private fun openVoiceMode() {
+    private fun openVoiceMode(wakeWord: WakeWord) {
+        if (SottoVoiceInteractionService.showSession()) return
+        wakeWord.events.signal()
         startActivity(voiceModeIntent(this))
     }
 
@@ -112,6 +129,11 @@ class WakeWordService : Service() {
 
     private fun startForegroundListening() {
         val manager = getSystemService(NotificationManager::class.java)
+        // We are (re-)arming and about to show the ongoing listening notification, so clear any
+        // stale "tap to resume" prompt left by the boot/update re-arm. Otherwise, resuming through
+        // any other foreground path (opening the app from the launcher) leaves that prompt sitting
+        // in the shade next to the live "Listening" notification, contradicting it.
+        manager.cancel(RESUME_NOTIFICATION_ID)
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ID,
@@ -145,6 +167,11 @@ class WakeWordService : Service() {
         private const val TAG = "SottoWakeWord"
         private const val CHANNEL_ID = "sotto_wake_word"
         private const val NOTIFICATION_ID = 1002
+
+        // The dismissible "tap to resume" prompt after a reboot/update (see [postReArmPrompt]).
+        // Distinct from the ongoing listening notification (1002) so the two never overwrite one
+        // another, and clear of the alert slots (2002+) so nothing collides.
+        private const val RESUME_NOTIFICATION_ID = 1003
 
         private fun voiceModeIntent(context: Context): Intent =
             Intent(context, MainActivity::class.java)
@@ -181,6 +208,51 @@ class WakeWordService : Service() {
          */
         fun stop(context: Context) {
             context.stopService(Intent(context, WakeWordService::class.java))
+        }
+
+        /**
+         * Post a dismissible "tap to resume" notification after a reboot or app update. On
+         * Android 14+ a `microphone` foreground service started from the background is denied the
+         * microphone (the start is allowed, then the mic is stripped and the service crash-loops),
+         * and the assistant role does not exempt it, so [WakeWordReArmReceiver] cannot silently
+         * restart the loop there. This gives the user a one-tap path instead: tapping opens
+         * [MainActivity], which re-arms the wake word from the foreground.
+         *
+         * A no-op when the wake word is off or the microphone is not granted ([WakeWord.isArmed]),
+         * since there is nothing to resume, and the post is silently dropped without
+         * `POST_NOTIFICATIONS`. It rides the wake-word channel (quiet, no heads-up): a reboot must
+         * not ding the phone, it just waits in the shade. Idempotent under one notification id.
+         *
+         * Arguments:
+         *     context: The context to post from (an application context is fine).
+         */
+        fun postReArmPrompt(context: Context) {
+            if (!WakeWord.isArmed(context)) return
+            val manager = context.getSystemService(NotificationManager::class.java)
+            if (!manager.areNotificationsEnabled()) return
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    context.getString(R.string.wake_word_channel_name),
+                    NotificationManager.IMPORTANCE_LOW,
+                ),
+            )
+            val notification: Notification =
+                Notification.Builder(context, CHANNEL_ID)
+                    .setContentTitle(context.getString(R.string.wake_resume_notification_title))
+                    .setContentText(context.getString(R.string.wake_resume_notification_text))
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setContentIntent(
+                        PendingIntent.getActivity(
+                            context,
+                            0,
+                            voiceModeIntent(context),
+                            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                        ),
+                    )
+                    .setAutoCancel(true)
+                    .build()
+            manager.notify(RESUME_NOTIFICATION_ID, notification)
         }
     }
 }

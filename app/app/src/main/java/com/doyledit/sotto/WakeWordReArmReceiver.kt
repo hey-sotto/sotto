@@ -6,27 +6,34 @@ package com.doyledit.sotto
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 
 /**
  * Re-arms the hotword loop after the process is torn down by something other than the user:
  * an app update ([Intent.ACTION_MY_PACKAGE_REPLACED]) or a device reboot
  * ([Intent.ACTION_BOOT_COMPLETED]). The [WakeWordService] is `START_NOT_STICKY` and the
  * process does not survive either event, so without this the wake word stays dead until the
- * user next opens the app (which is the only other place [WakeWordService.start] is called).
+ * user next opens the app.
  *
- * The receiver just forwards to [WakeWordService.start], which is a no-op unless the wake word
- * is on and the microphone is granted ([WakeWord.isArmed]), and which swallows the platform's
- * background-start refusal. That refusal matters here: starting a `microphone`-type foreground
- * service from a background broadcast is restricted on modern Android, so this fully re-arms
- * only where Sotto is exempt (it holds the assistant role, issue #289); otherwise it is a
- * best-effort attempt that the next foreground launch completes.
+ * How it re-arms depends on the platform, because Android 14+ (`UPSIDE_DOWN_CAKE`) denies
+ * microphone access to any foreground service started from the background, and holding the
+ * assistant role (issue #289) does not lift that (verified on device: the boot-time start is
+ * allowed but the mic is stripped and the service crash-loops). So on 14+ this posts a
+ * dismissible "tap to resume" notification ([WakeWordService.postReArmPrompt]) whose tap opens
+ * the app and re-arms from the foreground, rather than starting a service that cannot listen.
+ * On older releases a background `microphone` foreground service can still start from a boot
+ * broadcast, so there it takes the silent path ([WakeWordService.start]). Both are gated on
+ * [WakeWord.isArmed], so nothing happens when the wake word is off or the mic is not granted.
  */
 class WakeWordReArmReceiver : BroadcastReceiver() {
     override fun onReceive(
         context: Context,
         intent: Intent,
     ) {
-        if (isReArmAction(intent.action)) {
+        if (!isReArmAction(intent.action)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            WakeWordService.postReArmPrompt(context)
+        } else {
             WakeWordService.start(context)
         }
     }

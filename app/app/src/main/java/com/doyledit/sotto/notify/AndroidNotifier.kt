@@ -15,9 +15,9 @@ import com.doyledit.sotto.R
 /**
  * The on-device [Notifier]: it renders a [SottoAlert] as a system notification (issue #301).
  *
- * The three [AlertChannel]s are registered up front, so they appear in the app's notification
- * settings before the first alert is raised and the user can silence a category (say, proactive
- * replies) without silencing a waiting confirmation. Channel importance is fixed by the platform
+ * The [AlertChannel]s are registered up front, so they appear in the app's notification
+ * settings before the first alert is raised and the user can silence a category (say, errors)
+ * without silencing a waiting confirmation. Channel importance is fixed by the platform
  * once created; the ids are stable so a user's later change to a channel is not reset by an
  * upgrade.
  *
@@ -35,6 +35,10 @@ class AndroidNotifier(context: Context) : Notifier {
     private val manager = appContext.getSystemService(NotificationManager::class.java)
 
     init {
+        // Remove the retired "Replies" channel (issue #388): a per-reply proactive notification
+        // was pure noise and is gone, but a user who ran an earlier build still has the OS channel,
+        // which would otherwise linger empty in the app's notification settings forever.
+        manager.deleteNotificationChannel(RETIRED_PROACTIVE_CHANNEL_ID)
         AlertChannel.entries.forEach { channel ->
             manager.createNotificationChannel(
                 NotificationChannel(channel.id, appContext.getString(channel.nameRes), channel.platformImportance())
@@ -86,11 +90,13 @@ class AndroidNotifier(context: Context) : Notifier {
         )
 }
 
+/** The id of the removed proactive-replies channel, deleted on upgrade so it stops lingering. */
+private const val RETIRED_PROACTIVE_CHANNEL_ID = "sotto_proactive"
+
 /** The channel's user-visible name in the system notification settings. */
 private val AlertChannel.nameRes: Int
     get() =
         when (this) {
-            AlertChannel.PROACTIVE -> R.string.alert_channel_proactive_name
             AlertChannel.ACTIONS -> R.string.alert_channel_actions_name
             AlertChannel.ERRORS -> R.string.alert_channel_errors_name
         }
@@ -99,7 +105,6 @@ private val AlertChannel.nameRes: Int
 private val AlertChannel.descriptionRes: Int
     get() =
         when (this) {
-            AlertChannel.PROACTIVE -> R.string.alert_channel_proactive_description
             AlertChannel.ACTIONS -> R.string.alert_channel_actions_description
             AlertChannel.ERRORS -> R.string.alert_channel_errors_description
         }

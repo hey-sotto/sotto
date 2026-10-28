@@ -11,7 +11,7 @@ package com.doyledit.sotto.notify
 enum class AlertImportance { LOW, DEFAULT, HIGH }
 
 /**
- * The three notification categories the phone raises (issue #301), one Android channel each so
+ * The two notification categories the phone raises (issue #301), one Android channel each so
  * the user can silence a category without silencing the assistant. The ongoing foreground-service
  * notifications (the tool link and the wake word) are separate channels owned by their services.
  *
@@ -23,9 +23,6 @@ enum class AlertChannel(
     val id: String,
     val importance: AlertImportance,
 ) {
-    /** Assistant-initiated notices: a reply that finished while the user was elsewhere. */
-    PROACTIVE("sotto_proactive", AlertImportance.DEFAULT),
-
     /** A device action that wants the user: a confirmation waiting, or one that failed. */
     ACTIONS("sotto_actions", AlertImportance.HIGH),
 
@@ -48,9 +45,6 @@ enum class AlertChannel(
  *     notificationId: The Android notification id this slot posts under.
  */
 enum class AlertSlot(val notificationId: Int) {
-    /** The assistant answered while the app was not on screen. */
-    ASSISTANT_REPLY(2001),
-
     /** A high-risk device action is waiting on a confirmation. */
     ACTION_NEEDED(2002),
 
@@ -92,19 +86,6 @@ sealed interface SottoAlert {
      * that calls [AlertSink.resolve] when its condition ends.
      */
     val standing: Boolean get() = false
-
-    /**
-     * The assistant finished a reply while the app was not on screen (the proactive case).
-     *
-     * Arguments:
-     *     preview: The reply text; condensed onto one line for the body.
-     */
-    data class AssistantReplied(val preview: String) : SottoAlert {
-        override val slot = AlertSlot.ASSISTANT_REPLY
-        override val channel = AlertChannel.PROACTIVE
-        override val title = "Sotto replied"
-        override val body = preview.condensed()
-    }
 
     /**
      * A high-risk device action is waiting on the confirmation card, which the user cannot see
