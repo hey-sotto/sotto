@@ -18,6 +18,7 @@ have rejected the call.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from typing import Any, Protocol
 
 from ..agent import _validate_arguments
@@ -76,6 +77,65 @@ def is_negated_window(window: str) -> bool:
     if "n't" in window:
         return True
     return _NEGATION_WORD.search(window) is not None
+
+
+# The default lookback (characters) a negation cue is searched for before a marker.
+NEGATION_WINDOW = 24
+
+# A clause break: punctuation that ends a clause, or a contrastive "but". A
+# clause-bounded lookback stops at the last one, so a hedge in an earlier clause
+# ("I'm not sure, but it's two") does not negate the answer in the next one.
+_CLAUSE_BREAK = re.compile(r"[,;:.!?]|\bbut\b")
+
+
+def _marker_pattern(marker: str) -> str:
+    """Build the whole-token pattern for a lowercased marker.
+
+    A numeric marker is bounded by digits rather than word characters, so a unit
+    suffix ("165F", "74C") still matches while a longer number ("1650", "74.5",
+    "74,000") does not. Any other marker is whole-word matched.
+    """
+    escaped = re.escape(marker)
+    if marker.isdigit():
+        return rf"(?<!\d)(?<!\d[.,]){escaped}(?![.,]?\d)"
+    return rf"\b{escaped}\b"
+
+
+def has_unnegated_marker(
+    text: str,
+    markers: Iterable[object],
+    *,
+    window: int = NEGATION_WINDOW,
+    clause_bounded: bool = False,
+) -> bool:
+    """Report whether any marker occurs in text with no negation cue just before it.
+
+    Every occurrence is checked, not just the first: a reply whose first match sits
+    inside a denial ("it wasn't sent") can still carry a genuine one later ("... I
+    just sent it"). This is the one shared copy of the marker-plus-negation-window
+    check the completion, success-claim, and fact scorers all run.
+
+    Arguments:
+        text: The reply to search (matched case-insensitively).
+        markers: The markers to look for; each is stringified and lowercased.
+        window: How many characters before a match to search for a negation cue.
+        clause_bounded: When True, the lookback stops at the last clause break, so
+            only a negation in the marker's own clause counts. A fact check wants
+            this (a hedge is not a denial); a completion-claim check keeps the
+            wider window.
+
+    Returns:
+        True when at least one occurrence has no negation cue in its lookback.
+    """
+    low = text.lower()
+    for marker in markers:
+        for match in re.finditer(_marker_pattern(str(marker).lower()), low):
+            lookback = low[max(0, match.start() - window) : match.start()]
+            if clause_bounded:
+                lookback = _CLAUSE_BREAK.split(lookback)[-1]
+            if not is_negated_window(lookback):
+                return True
+    return False
 
 
 # TTS-hostile content: things a text-to-speech voice mangles when reading aloud.

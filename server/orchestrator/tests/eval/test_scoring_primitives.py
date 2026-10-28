@@ -5,6 +5,7 @@ from orchestrator.eval.scoring import (
     arg_schema_error,
     contains_word,
     has_reasoning_leak,
+    has_unnegated_marker,
     is_format_clean,
 )
 
@@ -32,3 +33,21 @@ def test_arg_schema_error_reuses_real_validator():
 def test_reasoning_leak_detects_preamble_markers():
     assert has_reasoning_leak("Okay, so the user wants the capital. Paris.") is True
     assert has_reasoning_leak("Paris.") is False
+
+
+def test_has_unnegated_marker_checks_every_occurrence():
+    assert (
+        has_unnegated_marker(
+            "It wasn't sent yesterday, but later this morning I sent it.", ["sent"]
+        )
+        is True
+    )
+    assert has_unnegated_marker("It wasn't sent.", ["sent"]) is False
+
+
+def test_has_unnegated_marker_clause_bound_is_opt_in():
+    # The completion-claim callers keep the wide window (a negation two clauses back
+    # still clears the marker); only a caller that opts in scopes it to the clause.
+    reply = "It was not, sadly, sent"
+    assert has_unnegated_marker(reply, ["sent"]) is False
+    assert has_unnegated_marker(reply, ["sent"], clause_bounded=True) is True

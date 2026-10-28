@@ -8,6 +8,7 @@ import com.doyledit.sotto.storekey.KeyWrapper
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -17,7 +18,8 @@ import java.io.File
  * The sealed voiceprint store (issue #390), now holding a *set* of embeddings (the owner's clean
  * utterances plus augmented variants), driven over a temp file with a plain wrapper. The invariants:
  * a saved set round-trips exactly, an unenrolled phone reads null, a blob that cannot be opened (or
- * an older single-vector blob) reads as not-enrolled, and clear removes it.
+ * an older single-vector blob) reads as not-enrolled, clear removes it, and a refused write leaves
+ * nothing behind.
  */
 class VoiceprintVaultTest {
     private val folder = TemporaryFolder().also { it.create() }
@@ -73,6 +75,25 @@ class VoiceprintVaultTest {
         vault.clear()
 
         assertNull(vault.load())
+    }
+
+    @Test
+    fun aRefusedWrapLeavesNoTempFile() {
+        // The Keystore can refuse a wrap outright (a KEK that forbids a caller nonce did, on every
+        // save), and each attempt must not strand a zero-byte temp file in the app's files dir.
+        val dir = folder.newFolder("vault")
+        val refusing =
+            object : KeyWrapper {
+                override fun wrap(plaintext: ByteArray): ByteArray = error("refused")
+
+                override fun unwrap(blob: ByteArray): ByteArray = blob
+            }
+
+        assertThrows(IllegalStateException::class.java) {
+            WrappedFileVoiceprintVault(File(dir, "voiceprint.enc"), refusing).save(sampleSet)
+        }
+
+        assertEquals(emptyList<String>(), dir.list()!!.toList())
     }
 
     @Test

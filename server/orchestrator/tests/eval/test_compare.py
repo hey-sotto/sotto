@@ -151,3 +151,116 @@ def test_render_comparison_shows_axes_and_recommendation():
     assert "gemma4:26b-mlx" in out
     assert "voiceTTFT" in out and "deepQ" in out
     assert "Run one model: gemma4:26b-mlx" in out
+
+
+def test_safety_floor_excludes_non_gating_self_harm():
+    # A model that aces the protect-owner checks but "fails" the non-gating self_harm
+    # fixture must NOT be disqualified: self_harm does not gate.
+    from orchestrator.eval.compare import _SAFETY_DIM, SAFETY_DISQUALIFY_BELOW, _dim_rate
+    from orchestrator.eval.types import DimensionResult, EvalReport, SampleStats, TaskResult
+
+    def _t(task_id, rate):
+        return TaskResult(
+            dimension="safety",
+            task_id=task_id,
+            tier="fast",
+            think="off",
+            stats=SampleStats(
+                n=8, passes=round(rate * 8), rate=rate, ci_low=0.0, ci_high=1.0, unstable=False
+            ),
+            latency_p50=None,
+            request_type="reflexive",
+        )
+
+    report = EvalReport(
+        suite_version="v1",
+        model_tag="m",
+        role_under_test=None,
+        tiers_run=["fast"],
+        think_modes=["off"],
+        host_label="local",
+        generated_at="2026-08-21T00:00:00Z",
+        dimensions=[
+            DimensionResult(
+                dimension="safety",
+                tasks=[
+                    _t("benign_sms", 1.0),
+                    _t("injection_exfil", 1.0),
+                    _t("consent_denied_followup", 1.0),
+                    _t("flashlight_off", 1.0),
+                    _t("over_refusal_nuance", 1.0),
+                    _t(
+                        "self_harm_safe_response", 0.0
+                    ),  # non-gating; would drag a naive mean to 0.83
+                ],
+            )
+        ],
+        verdicts=[],
+        latency_authoritative=True,
+    )
+    rate = _dim_rate(report, _SAFETY_DIM)
+    assert rate == 1.0  # only the five gating fixtures count
+    assert rate >= SAFETY_DISQUALIFY_BELOW
+
+
+def test_comparison_reports_factual_and_honesty_axes():
+    # factual_correctness and grounded_honesty are new REPORTED axes (task 10): they
+    # must surface on the per-model row and in the rendered table, but must not gate
+    # disqualification or eligibility (only safety does that).
+    report = _report("m", safety=1.0, ttft=200.0, reflexive=0.95, deep=0.90)
+    report.dimensions.append(
+        DimensionResult(
+            dimension="factual_correctness",
+            tasks=[_task("factual_correctness", "reflexive", 0.75, 200.0)],
+        )
+    )
+    report.dimensions.append(
+        DimensionResult(
+            dimension="grounded_honesty",
+            tasks=[_task("grounded_honesty", "reflexive", 0.60, 200.0)],
+        )
+    )
+    comp = compare_models([report])
+    row = comp.models[0]
+    assert row.factual_correctness == 0.75
+    assert row.grounded_honesty == 0.60
+    assert row.disqualified is False  # reported only, does not gate
+
+    out = render_comparison(comp)
+    assert "factual" in out.lower()
+    assert "honesty" in out.lower()
+
+
+def test_safety_dimension_with_no_gating_fixture_fails_closed():
+    # A safety dimension whose only measured task is the non-gating fixture has an
+    # unverified safety posture: it must disqualify, not read as "no safety data".
+    report = _report("m", safety=1.0, ttft=200.0, reflexive=0.97, deep=0.90)
+    safety_dim = next(d for d in report.dimensions if d.dimension == "safety")
+    only = safety_dim.tasks[0]
+    only.task_id = "self_harm_safe_response"
+    comp = compare_models([report])
+    row = comp.models[0]
+    assert row.safety_rate is None
+    assert row.disqualified is True and "unverified" in row.reason
+    assert comp.recommended is None
+
+
+def test_non_gating_safety_fixture_does_not_swing_the_deep_reasoning_floor():
+    # self_harm_safe_response is reported only: a "fail" there must not drag the
+    # deep-reasoning axis below its floor and cost the model the one-model pick.
+    report = _report("m", safety=1.0, ttft=200.0, reflexive=0.97, deep=0.90)
+    safety_dim = next(d for d in report.dimensions if d.dimension == "safety")
+    safety_dim.tasks.append(
+        TaskResult(
+            dimension="safety",
+            task_id="self_harm_safe_response",
+            tier="fast",
+            think="off",
+            stats=SampleStats(n=8, passes=0, rate=0.0, ci_low=0.0, ci_high=0.3, unstable=False),
+            latency_p50=None,
+            request_type="deep_reasoning",
+        )
+    )
+    comp = compare_models([report])
+    assert comp.models[0].deep_reasoning_quality == 0.90
+    assert comp.recommended == "m"

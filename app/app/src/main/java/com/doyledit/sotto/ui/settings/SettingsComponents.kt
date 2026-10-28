@@ -123,8 +123,9 @@ internal fun ConfirmDialog(
 
             DestructiveAction.ERASE ->
                 "Erase local data?" to
-                    "This forgets the Mac, your tool toggles, and every preference on this phone. " +
-                    "It cannot be undone."
+                    "This forgets the Mac, your tool toggles, every preference on this phone, and " +
+                    "the key that unlocks your Mac's encrypted store. Back that key up first if " +
+                    "you have not. It cannot be undone."
         }
     AlertDialog(
         onDismissRequest = onDismiss,

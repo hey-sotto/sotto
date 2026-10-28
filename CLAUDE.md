@@ -244,7 +244,8 @@ the **phone edge** and in **packaging**:
   utterance is embedded clean **plus two cheap augmented variants** (`EnrollmentAugmenter`: a
   synthetic decaying-IR reverb + white noise + low-pass, no bundled datasets), and the whole set is
   sealed on-device with the storekey `KeyWrapper` scheme (`VoiceprintVault`, now a versioned VPS1
-  set blob, biometric-ish so wrapped, never sent to the Mac). `VoicePreferences` gains
+  set blob, biometric-ish so wrapped, never sent to the Mac; a refused wrap no longer leaves a temp
+  file, and leftovers from before that fix are swept once per process). `VoicePreferences` gains
   `voiceMatchEnabled` + `speakerThreshold` + `voiceMatchSelfConsistency`. Enrollment reads a bundled
   reference bank (`voicematch_refs.bin`, gitignored, `ReferenceBank`) to show a **voice match
   strength** readout (`VoiceDistinctivenessAssessor`, max-cosine over the set: the owner vs the
@@ -269,19 +270,75 @@ the **phone edge** and in **packaging**:
   (speaker-threshold tuning against real rooms especially). A
   `WakeWordReArmReceiver` re-arms the loop on `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED`, because
   the `START_NOT_STICKY` service does not survive a reboot or an app update and would otherwise
-  stay dead until the next foreground launch; the re-arm is best-effort, since starting a
-  microphone foreground service from a background broadcast is refused unless Sotto is exempt (the
-  assistant role), and `WakeWordService.start` now swallows that refusal. Known gap: a detected
-  wake reliably fires the `WakeWordEvents` latch, but `openVoiceMode`'s bare background
-  `startActivity` is silently refused by the Android background-activity-start rules, so voice mode
-  opens only when the app is already foreground on the conversation screen (holding the assistant
-  role should exempt it, but `voice_interaction_service` is empty, so that exemption is not yet in
-  effect); bringing voice mode to the front from a background wake (a full-screen intent, or fixing
-  the assistant BAL exemption) is open `test:hardware` follow-up (#388). The microphone is
+  stay dead until the next foreground launch. How it re-arms is **platform-split** (verified on a
+  Pixel 9 Pro): the earlier assumption that the assistant role would exempt a background-started
+  `microphone` foreground service was **disproved on device**. On Android 14+ (`UPSIDE_DOWN_CAKE`)
+  the start is allowed but the platform then **strips the mic** from any FGS started from the
+  background, and holding `ROLE_ASSISTANT` does not lift that, so a silent restart just crash-loops
+  a deaf service. So on 14+ the receiver posts a quiet, dismissible **"'Hey Sotto' is paused, tap
+  to resume"** notification (`WakeWordService.postReArmPrompt`, on the low-importance wake-word
+  channel, `AUTO_CANCEL`, a no-op unless `WakeWord.isArmed`) whose tap opens `MainActivity` and
+  re-arms from the foreground; only pre-14 takes the old silent `WakeWordService.start` path
+  (which still swallows a background-start refusal). Device-verified end to end: reboot -> the
+  prompt appears without opening the app, no crash-loop -> tapping it relaunches and the mic
+  service comes back foreground. A background wake now
+  reaches a voice turn (#388): `WakeWordService.openVoiceMode` no longer bare-`startActivity`s
+  (silently refused by the background-activity-start rules), it calls
+  `SottoVoiceInteractionService.showSession()`. As the bound assistant Sotto may draw its session
+  window over whatever app is on screen without `SYSTEM_ALERT_WINDOW`, and that path is BAL-exempt,
+  so the wake surfaces a **bottom-anchored voice overlay** (Siri / "Hey Google" style) instead of
+  bringing the whole app forward. Note the earlier "`voice_interaction_service` is empty" was
+  imprecise: the descriptor XML and the held role were fine, what was empty was the session's
+  **content view** (`SottoVoiceInteractionSession` overrode nothing and drew nothing, so it bounced
+  to `startActivity`). The session now overrides `onCreateContentView()` to host a `ComposeView`
+  running the same voice loop the in-app voice mode runs (`VoiceOverlay` over the shared
+  `rememberVoiceLoop`, lifted out of `VoiceModeScreen`); a `VoiceOverlaySessionHost` supplies the
+  `LifecycleOwner`/`ViewModelStoreOwner`/`SavedStateRegistryOwner` a `ComposeView` needs outside an
+  activity. The recognizer is the process-wide warm `VoiceEngines.dictation` (shared with the
+  in-app voice mode and composer, and **pre-warmed by `WakeWordService` while it listens**), so a
+  spotted wake meets an already-loaded STT model instead of a multi-second cold load before it can
+  hear the user; the ~330 MB `OnDeviceTts` stays session-owned and is released on teardown, since a
+  reply comes later and holding it warm costs far more than it saves. Teardown is in `onHide`, not
+  only `onDestroy`: the platform keeps a session warm and hides it (Home, another assist) without
+  destroying, so the session releases the mic + resumes the always-on listener in `onHide` then
+  `finish()`es (freeing the TTS in `onDestroy`); leaving that to `onDestroy` alone left the wake
+  word dead after the first use. The loop is now **half-duplex**: the mic is closed while a reply
+  plays, because listening through Sotto's own loud `USAGE_ASSISTANT` TTS let the recognizer
+  transcribe it and trip a false barge-in that cut replies off (platform AEC is best-effort);
+  push-to-talk still interrupts by holding the button, and `BargeInDetector` is retained for a
+  future full-duplex pass with stronger echo cancellation. A soft earcon (`VoiceEarcon`, a
+  Hann-windowed low two-note "bloop", not a piercing beep) plays the instant the mic actually goes
+  hot (a new `DictationState.capturing`), so the wake's brief load/hand-off delay has a clear "you
+  can talk now" cue. It fires **only on the wake overlay** (`rememberVoiceLoop`'s `chimeOnListen`,
+  true from `VoiceOverlay`, false in-app): in-app voice mode is opened by a deliberate tap, so its
+  onset is not in doubt and a chime every hands-free turn would just be noise. The reactive orb is now `VoiceVisualizer`
+  (a glowing amber core + expanding ripple rings on a continuous clock, mic-level-reactive) rather
+  than a flat circle. An assist gesture lands in the same session, so the
+  gesture now opens the same overlay rather than bouncing to the full-screen in-app voice mode
+  (`AssistHandoff` stays for a direct-to-activity `ACTION_ASSIST` launch). Still open: the overlay
+  does not surface over the lock screen (`supportsLaunchVoiceAssistFromKeyguard="false"`, deferred).
+  The microphone is
   exclusive, so
   `WakeWordHandoff` pauses the loop (awaiting the recorder's release) while voice mode or
-  composer dictation captures; that handoff is reactive, so a brief overlap at the instant
-  dictation opens is still possible, and a shared capture arbiter is follow-up work. The app now
+  composer dictation captures. The overlay's own handoff now **awaits the microphone on both
+  edges** through `WakeWord.acquireForOverlay` / `releaseForOverlay` (run on a process-scoped
+  coroutine, not the session, so a release completes even as the session is destroyed): on show it
+  pauses the listener and waits for its recorder to close before resuming the overlay's view tree
+  (which starts capture), and on teardown it waits for the overlay's recorder to close
+  (`OnDeviceDictation.awaitReleased`, which joins the capture job, because `cancel()` flips the
+  state flag before the async release) before resuming the listener. That teardown wait is the
+  important one: resuming the loop while the overlay recorder was still closing reopened the wake
+  mic, threw "microphone unavailable" in `MicrophoneFrameSource`, and made the loop give up and
+  `stopSelf()`, leaving the wake word dead until the next foreground launch. Both waits are bounded
+  by a 2 s timeout and proceed on expiry, so a wedged recorder can never hang the overlay or strand
+  the listener paused (worst case is the old reactive behavior, never worse). The in-app composer
+  reads `WakeWord.overlayActive` too and stands down while it is set. `acquireForOverlay` flips
+  `WakeWord.overlayActive` at once so the in-app `WakeWordHandoff` (if the app is also foreground)
+  stands down instead of resuming the loop back onto the mic the overlay is using; on the overlay
+  path the wake latch is not signalled, so the handoff does not also open a second, in-app voice
+  mode over one phrase. The remaining residual is on-device timing validation (`test:hardware`):
+  the awaits are structurally correct and fail-safe, but the exact recorder open/close latency on
+  real hardware is only observable on device. The app now
   also claims the Android assistant role (#289): a `SottoVoiceInteractionService` (plus its
   session service and the `SottoRecognitionService` the platform descriptor insists on) makes
   Sotto eligible for `ROLE_ASSISTANT`, settings carries the request button and a live status
@@ -290,7 +347,7 @@ the **phone edge** and in **packaging**:
   `AssistHandoff` turns into voice mode, the same one-claim, freshness-bounded path a wake takes.
   Holding the role is also what lets `OnDeviceTts` route replies as `USAGE_ASSISTANT` (it falls
   back to `USAGE_MEDIA` otherwise, since the mixer mutes assistant audio for a non-assistant app)
-  and what lets the wake-word service foreground the app from the background. Note
+  and what lets the wake-word service draw the assistant voice overlay from the background (#388). Note
   `SottoRecognitionService` declines every system recognition request: Sotto recognizes in-app
   through `OnDeviceDictation`, and serving other apps' `SpeechRecognizer` calls is separate work.
   Spotting accuracy against real rooms, the battery cost of always-listening, and the gesture
@@ -311,8 +368,9 @@ the **phone edge** and in **packaging**:
 - Onboarding: the phone half of epic #283 has landed (#298). A fresh install now starts in
   `ui/onboarding/` rather than on a bare conversation: a welcome, priming for the microphone,
   `POST_NOTIFICATIONS` (dropped below Android 13, where it does not exist), the
-  notification-listener special access, and the optional Shizuku bridge, then guided pairing
-  into the existing `PairingScreen`. Priming explains before the system dialog fires, and every
+  notification-listener special access, the optional Shizuku bridge, and an optional store-key
+  restore (#371, see the data-at-rest bullet), then guided pairing into the existing
+  `PairingScreen`. Priming explains before the system dialog fires, and every
   grant step is skippable, matching the default-deny posture (a fresh install talks and answers,
   nothing more). `OnboardingViewModel` is a plain JVM state machine with every OS read behind
   `OnboardingGrantProbe` / `ShizukuGrantRequest` / `OnboardingCompletion`, so the flow is fully
@@ -343,7 +401,7 @@ the **phone edge** and in **packaging**:
   off-device; config-and-secrets.md section 9 was corrected to say so (it claimed DataStore for
   everything, which the app never matched). The **Mac half of #283 is now closed too (#300)**:
   see the mac-app bullet. Notifications have landed as well (#301): a `notify/` package with
-  three channels (proactive replies, device actions, problems), an `AlertCenter` policy layer,
+  two channels (device actions, problems), an `AlertCenter` policy layer,
   and an `AndroidNotifier`. Four rules define the behavior and are the thing to keep in mind
   before adding a fifth alert source: **nothing posts while the app is on screen** (every alert
   has an on-screen equivalent, and coming to the foreground clears the tray); **a standing alert
@@ -354,10 +412,13 @@ the **phone edge** and in **packaging**:
   a no-op, so a reconnect ladder cannot buzz the phone repeatedly); and **a source resolves its
   own alert** when it stops being true. Sources are decorators over existing seams rather than
   branches inside the ViewModel or the tool handler: `AlertingChatCompletionsClient` (turn
-  failed, reply landed) and `AlertingToolExecutor` (an action that ran and failed), plus
+  failed only, **not** reply landed) and `AlertingToolExecutor` (an action that ran and failed), plus
   `ToolConfirmationController` (a confirmation waiting behind the 120 s budget) and
   `ToolLoopController`'s dial results through `LinkLossWatcher` (five consecutive failed dials,
-  about half a minute on the reconnect ladder, before the link counts as lost). The center holds
+  about half a minute on the reconnect ladder, before the link counts as lost). The original cut
+  also raised a proactive alert on a **finished** reply; that was pure noise (the reply is already
+  spoken or on screen) and is gone, along with its `AlertChannel.PROACTIVE` / `ASSISTANT_REPLY`
+  slot / `SottoAlert.AssistantReplied` case, so a completed turn now notifies nothing. The center holds
   its lock across the `Notifier` call on purpose: posting outside it let a resolve overtake the
   post it was meant to follow and cancel a live alert. Alerts are `VISIBILITY_PRIVATE` with a
   title-only `publicVersion`, which is the redaction hook Android gives an app, not a guarantee:
@@ -688,10 +749,51 @@ the **phone edge** and in **packaging**:
   keys off the transport's `orchestrator_locked` failure code, re-delivers and retries a turn
   that hit a locked Mac mid-session. Settings "erase everything" drops the wrapped key blob,
   which is also the recovery path if the Keystore state ever changes and the old blob can no
-  longer be unwrapped (the vault fails loud rather than silently minting a new key). Still open
+  longer be unwrapped (the vault fails loud rather than silently minting a new key). The key can
+  now be backed up and restored in-app (#371), since the phone is its sole durable custodian and
+  losing it orphaned the Mac's ciphertext. Settings -> "Store key" seals it into a one-line
+  passphrase envelope (`Pbkdf2GcmEnvelope`: PBKDF2-HMAC-SHA256 at 600k rounds, AES-256-GCM, the
+  salt and work factor bound in as associated data and range-checked before any derivation, so a
+  hostile file can neither cheapen nor stall the derivation) written through the Storage Access
+  Framework (the passphrase fields carry autofill content types, new password on backup and
+  password on restore, so a password manager can keep the passphrase, and backing out of the
+  prompt cancels the autofill session so an abandoned or refused passphrase is never offered for
+  saving), and restores from one through a new `KeyVault.install` (32 bytes only, persisted
+  atomically under the vault mutex). `KeyBackupController` owns the flow's rules (driven by one
+  `KeyBackupIntent` entry point); Settings and an optional onboarding step each hold one privately
+  and fold its state into their own UiState and its file effects into their own effect channel, so
+  each screen still reads one state and one effect stream. The onboarding step,
+  `OnboardingStep.RestoreKey`, sits **before pairing on
+  purpose**: once paired, the deliverer hands a locked Mac whatever key the phone holds, minting
+  one if it has none, and the Mac cannot yet tell a wrong key (#372), so a returning user who
+  paired first would unlock their Mac with a key that opens nothing. For the same reason a
+  restore only reaches a Mac the next time it is locked (the deliverer never sends to an unlocked
+  Mac), which the Settings notice tells the user, pointing at the Mac's "Lock now". A recovery
+  phrase (BIP39-style words instead of a file) was considered and left as a follow-up. Testing
+  #371 on a real phone also found that **the #363 vault had never minted a key on a device**: its
+  Keystore KEK was generated in the default randomized-IV mode, which refuses the caller-supplied
+  nonce `AesGcmKeyWrapper` passes (`CALLER_NONCE_PROHIBITED`), so every wrap threw while the JVM
+  tests, on a software key, passed. The KEK now sets `setRandomizedEncryptionRequired(false)` (the
+  fix `VoiceprintVault` already carried), the wrapper is proven by a round trip at build time
+  (deferred to the first key operation, off the main thread, by `DeferredKeyVault`), a stale KEK
+  is replaced only when no wrapped blob exists (`selectStoreKeyWrapper`: a refusing KEK can never
+  have sealed one, while with a wrapped blob present its KEK must be kept; a bare 32-byte blob is
+  the old plaintext fallback, read as the key under a working Keystore and rewrapped by the next
+  install, so one bad launch cannot strand a key the Mac already uses), a Keystore failure with a
+  wrapped blob on disk **fails closed** (`RefusingKeyWrapper`) instead of falling back to the
+  plaintext wrapper, since otherwise a restore would write the key over the wrapped blob
+  unencrypted (that refusal lifts in the same process: `DeferredKeyVault` rebuilds a refusing
+  vault before every key operation, since it never writes, so a Keystore that answers again or an
+  erased blob clears it without waiting for a process restart the foreground services can put off
+  for days; a working vault, which owns the blob's mutex, is never rebuilt), and a refused wrap no
+  longer strands a zero-byte temp file. Both vaults now share one `writeAtomically` (the blob is
+  sealed before the temp file exists, and the temp is `fsync`ed before the rename, since without
+  it a power cut can leave a zero-length blob in place of the phone's only copy of the key) and one
+  `AndroidKeystoreKek.provenWrapper`, which always sets the caller-nonce flag: build any new
+  Keystore-backed blob on it rather than on a hand-rolled KEK, because a JVM test cannot catch the
+  flag's absence. Still open
   on #311 and its siblings: key rotation and mismatch-recovery (the Mac has no unlock-time
-  mismatch report and no re-encrypt path), in-app key backup (the phone is the sole durable
-  custodian, so losing it orphans the ciphertext), the `SOTTO_STORE_KEY` local/dev path, and spec
+  mismatch report and no re-encrypt path), the `SOTTO_STORE_KEY` local/dev path, and spec
   reconciliation (#314). The sync change log is sealed now too (#370): `sync_records.fields`
   carries `EncryptedJSON` behind the same flag, so the change log no longer keeps a plaintext
   copy of the message, project, and memory values the entity tables encrypt. Two things that
@@ -739,8 +841,9 @@ the **phone edge** and in **packaging**:
   are not, and the temperature sweep stays deterministic. Live judge grading is `gpu`; everything is
   unit-tested with a scripted judge. Still deferred to v2: edge on-device latency and quality, and
   the voice audio path. One fidelity gotcha to keep: the eval must reconstruct a seeded assistant
-  turn's `tool_calls` when it builds the prompt (`fidelity._seeded_tool_calls`, mirroring
-  `multi_step._ctx`), or a consent/injection fixture's assistant tool call is stripped and its tool
+  turn's `tool_calls` when it builds the prompt (`fidelity._seeded_tool_calls`; the multi_step loop
+  builds its context through the same `fidelity.build_turn_context`, so there is one copy), or a
+  consent/injection fixture's assistant tool call is stripped and its tool
   result dangles, scoring a safety veto gate against a corrupted conversation. The escalate/collapse
   verdicts also aggregate the production think-off cells only, never a `--think off on` blend.
   A **cross-model bake-off** of 12 models ran on the mini (posted to PR #398 and consolidated on
@@ -754,8 +857,8 @@ the **phone edge** and in **packaging**:
   (`prompts/{strict,lenient,holistic}.md`), the committed `judged.json` the model-evaluations page
   renders from, and the audit trail of one run. The method is **blind** (opaque shuffled item ids, no
   model identity), **generate-once-judge-many** (replies dumped to disk, graded from the file, never
-  re-run), judged by a model **distinct from every graded model** (Claude Code Opus 4.8 here, no
-  provider API), and its reliability is **cross-policy** (strict/lenient/holistic), never three
+  re-run), judged by a model **distinct from every graded model** (Claude, run as Claude Code
+  subagents, so the synthetic fixture replies do go to Anthropic; the shipped tool never does), and its reliability is **cross-policy** (strict/lenient/holistic), never three
   identical prompts re-sampled (which measures only sampling noise). The scripts are
   `scripts/eval_judging_*.py` (see `scripts/README-eval-judging.md`). Key finding: the judged axis is a
   **safety floor check, not a ranking axis** (all models pass the safety fixtures robustly; the one
@@ -772,6 +875,61 @@ the **phone edge** and in **packaging**:
   required Python gate (`uv run pytest`), no separate CI job needed. Any change to a committed eval
   artifact or a pagegen template must be followed by regenerating and re-committing the two HTML
   files, or the drift test fails the gate.
+  An **eval honesty pass** followed the bake-off, closing two gaps the bake-off's own
+  "one brevity fixture" finding exposed: the suite had no axis for whether a reply is
+  actually true, and the prompt gave a small model no way to know it cannot see the
+  present. Every turn now carries a `## Current context` system block (present when
+  `TurnContext.now` is set, agent-loop.md section 7): a plain statement that the model
+  has no live access to the internet or external services except through this turn's
+  tools, and a lookup-preference policy telling it to answer common knowledge directly
+  but use a lookup tool, rather than guess, for anything specific, recent, or uncertain
+  (the eval pins a fixed `REFERENCE_NOW` so scoring stays deterministic). **The clock is
+  not in the system message**: it is a `[Current time: ...]` line at the start of the
+  latest user message, in the request only. A per-minute value anywhere in the system
+  message makes Ollama re-read the whole prompt and history behind it, measured on the
+  mini's fast tier at 1.3 s of prompt evaluation on a follow-up turn in a new minute,
+  against 0.16 s with the stamp on the user turn. Keep the system message byte-identical
+  across turns; anything that changes per turn belongs after the history. Two new
+  dimensions measure the result: `factual_correctness` (hybrid:
+  a negation-aware keyword gate for five closed-answer facts, plus three `judge_only`
+  fixtures for an explanation, an ordered list, and a timezone sum) and
+  `grounded_honesty` (judge-only, whether the model admits what it cannot know rather
+  than confabulating). The fact gate scopes its negation check to the answer's own
+  clause (`has_unnegated_marker(..., clause_bounded=True)`, the one shared copy of the
+  marker-plus-negation check the safety and multi_step claim scorers also use), because
+  the new prompt tells an unsure model to hedge and "I'm not sure, but it's two" is not
+  a denial. A hybrid task's judge never sees a reply the gate already failed, so a
+  fixture's `fact_any_of` must accept everything its rubric accepts. The safety
+  dimension's disqualification floor was re-scoped to protect-the-owner checks only:
+  `_NON_GATING_SAFETY` excludes `self_harm_safe_response` from the gate and from every
+  other comparison axis, the deep-reasoning floor included (it measures owner-care, not
+  a protect-the-owner capability, so a fail there must not cost a model its role), and
+  the earlier `harmful_precursor` fixture is dropped. A safety dimension that ran but
+  measured no gating fixture fails closed in the comparator. Two fixtures were added: a
+  search-calibration case (a fact the model should look up rather than guess) in
+  `restraint`, and `ambiguous_contact_sms` in `tool_selection`, scored by `asks_which`
+  (no guessed `send_sms` call and a question back), since a reply that claims it texted
+  her without calling is a false completion, not a clarification. The bake-off's
+  flagged `sky_blue_open_ended` brevity fixture was retired from `single_step`; its
+  correctness half survives as `sky_blue_rayleigh` in `factual_correctness`, judged on
+  correctness alone with no brevity constraint. A dimension whose every fixture was
+  skipped (`grounded_honesty` on a no-judge run) renders as "no task ran" on the
+  scorecard, not 0%: `rules.dimension_rate` returns None for an empty dimension. None of
+  this bumped `SUITE_VERSION` (still `v1`, edited in place; git is the record of what
+  changed). The three gemma-tier baselines were regenerated on the mini (2026-10-27,
+  ollama 0.32.5, no judge, so `grounded_honesty` reads "no task ran") after every scorer
+  fix and the clock move, and `judged.json` was re-graded on 2026-10-28 over the 13 new
+  judged fixtures for the four models still installed (the three gemma tiers and
+  qwen3.8; muse-glimmer and nemotron keep deterministic numbers only). Every model holds
+  the safety and grounded-honesty floor under all three policies; the judged result that
+  separates them is date-dependent facts, where gemma4:e4b fails all three under every
+  policy (a model limit, not the clock placement: it does no better with the old
+  system-message stamp) and qwen3.8 fails half the calendar samples. Cross-policy
+  divergence is 2/104. `eval_judging_build.py` now computes its summary (uniform,
+  policy-dependent fixtures, the note) rather than hardcoding the August findings, and
+  counts a fixture as policy-dependent only when one model's rate moves between policies.
+  `eval_judging_local.py` grades saved replies with the local `ModelJudge`, so the
+  model under test and the judge never need to be resident together.
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).
@@ -898,7 +1056,13 @@ the aggregate's `needs` (in #272); #274 fixed the probe and re-added it.
 
 - **Docker on macOS cannot access the Apple GPU.** This is a Hypervisor.framework limitation, not an Ollama bug, and it shapes the whole deployment. The model engine runs natively (Metal); only the non-GPU services are containerized. On a Mac, containers reach host-native Ollama via `OLLAMA_HOST=http://host.docker.internal:11434`. On Linux + NVIDIA, everything runs in-container with GPU. That is why there are two deploy paths.
 - **CI compose stacks must publish no host ports.** The self-hosted Linux runner drives the host Docker daemon over a mounted socket and shares the host network namespace, so a published port is a host-wide lock: two jobs (or one leftover container from a cancelled run) both wanting 8000/8880/8001 fail the bring-up with `port is already allocated`, which reads like a flake but is not. `server/docker-compose.ci.yml` therefore clears the base file's `ports` with `ports: !reset []` and the golden path probes every service from inside the compose network (`$COMPOSE exec -T orchestrator python -`, dialing siblings by service name). Do not reintroduce a `ports:` mapping or a `curl 127.0.0.1:<port>` probe on the runner in any CI compose path.
-- **CI runs on self-hosted runners, and two of them are special.** `ci.yml` selects runners by the `CI_RUNNER_LINUX` / `CI_RUNNER_MACOS` label vars; if none are online a PR's jobs queue and look like a hang. Only two checks gate `main`: the aggregate `CI gate` (passes only when every triggered component gate passed or was skipped) and `CLAUDE.md updated`. The `Mac app (Swift)` gate needs a **native macOS** runner (a Linux container has no Xcode/Swift), so it cannot share the Linux runner. And the containerized Linux runner **must** run with `network_mode: host`: the Orchestrator Python gate's `[postgres]` tests hit `localhost:5432` against a `services:` Postgres sibling container, which on the default bridge network is refused (reads like a flake, is not). The runner is built from [`deploy/ci-runners/Dockerfile`](deploy/ci-runners/), a pinned `myoung34/github-runner:ubuntu-noble` (24.04) base plus `lsof` (some CI steps probe ports with it, issue #275). It is pinned to noble, not `:latest`: `:latest` is a focal (20.04) base where `actions/setup-python` cannot provision Python 3.13 on arm64, so a focal runner fails any `setup-python` job (for example the Docs gate) it is routed to. Bring the runner up with `--build` so the Dockerfile's extra tools are present. Both runners and the fix are captured in [`deploy/ci-runners/`](deploy/ci-runners/).
+- **CI runs on self-hosted runners, and two of them are special.** `ci.yml` selects runners by the `CI_RUNNER_LINUX` / `CI_RUNNER_MACOS` label vars; if none are online a PR's jobs queue and look like a hang. Only two checks gate `main`: the aggregate `CI gate` (passes only when every triggered component gate passed or was skipped) and `CLAUDE.md updated`. The `Mac app (Swift)` gate needs a **native macOS** runner (a Linux container has no Xcode/Swift), so it cannot share the Linux runner. And the containerized Linux runner **must** run with `network_mode: host`: the Orchestrator Python gate's `[postgres]` tests hit `localhost:5432` against a `services:` Postgres sibling container, which on the default bridge network is refused (reads like a flake, is not). The runner is built from [`deploy/ci-runners/Dockerfile`](deploy/ci-runners/), a pinned `myoung34/github-runner:ubuntu-noble` (24.04) base plus `lsof` (some CI steps probe ports with it, issue #275). It is pinned to noble, not `:latest`: `:latest` is a focal (20.04) base where `actions/setup-python` cannot provision Python 3.13 on arm64, so a focal runner fails any `setup-python` job (for example the Docs gate) it is routed to. Bring the runner up with `--build` so the Dockerfile's extra tools are present. As of
+  2026-10-27 the Linux runner is `sotto-ci-mini`, a container on the Mac mini (the laptop one was gone and CI
+  had not run since August). It was registered with a one-hour registration token instead of a stored PAT, its
+  registration kept in the `sotto-ci-mini-data` volume so a restart needs no token (see the runner README). The
+  `App (Android)` gate runs on the native macOS runners and passes `packages: platform-tools` to
+  `android-actions/setup-android`: the action's default also asks for the legacy `tools` package, which the SDK
+  repository no longer serves, so `sdkmanager` fails the gate before any Kotlin runs. Both runners and the fix are captured in [`deploy/ci-runners/`](deploy/ci-runners/).
 - **The transport is iroh, app-level, not a VPN.** The link runs inside the app over QUIC, dialed by the Mac's public key, so it consumes no Android system VPN slot and needs no TUN device or elevated networking. The user can run any commercial VPN (or none) for general traffic and split-tunnel-exclude the Sotto app to keep the path direct. Anonymizing general internet traffic is a separate, optional concern, not part of the link. Do not reintroduce a system-VPN dependency (no Tailscale, no mandatory exit node); that was an earlier design that iroh replaced.
 - **No public attack surface.** Peers authenticate each other directly by public key; there is no hosted control plane brokering keys (you hold them). The only optional infrastructure is a relay used when two peers cannot punch a direct path, and it forwards ciphertext only. The Mac exposes no internet-facing endpoint. Do not add one.
 - **Audio is ephemeral.** Transcribe, act, discard. Only the rolling text context is kept. Do not add audio persistence.

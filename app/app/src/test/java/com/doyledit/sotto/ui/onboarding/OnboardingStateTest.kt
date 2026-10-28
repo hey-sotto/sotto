@@ -47,6 +47,7 @@ class OnboardingStateTest {
                 OnboardingStep.Notifications to OnboardingGrants(notifications = true),
                 OnboardingStep.NotificationListener to OnboardingGrants(notificationListener = true),
                 OnboardingStep.Shizuku to OnboardingGrants(shizuku = ShizukuGrantState.Granted),
+                OnboardingStep.RestoreKey to OnboardingGrants(storeKey = true),
                 OnboardingStep.Pairing to OnboardingGrants(paired = true),
             )
 

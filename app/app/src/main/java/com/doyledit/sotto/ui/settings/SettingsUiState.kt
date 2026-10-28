@@ -54,6 +54,7 @@ enum class DestructiveAction {
  *     relaySaved: True just after a successful save, for the confirmation line.
  *     confirming: The destructive action awaiting confirmation, or null.
  *     about: The installed build's identity.
+ *     keyBackup: The store-key backup section: its passphrase prompt and last outcome.
  */
 data class SettingsUiState(
     val paired: Boolean = false,
@@ -67,6 +68,7 @@ data class SettingsUiState(
     val relaySaved: Boolean = false,
     val confirming: DestructiveAction? = null,
     val about: AboutInfo = AboutInfo(),
+    val keyBackup: KeyBackupUiState = KeyBackupUiState(),
 ) {
     /** The offered text size the stored scale reads as, for the chips. */
     val textSize: TextSizeOption get() = preferences.textSize
@@ -85,4 +87,12 @@ sealed interface SettingsEffect {
 
     /** Every local store was cleared, so the app restarts at first-run onboarding. */
     data object Erased : SettingsEffect
+
+    /**
+     * A file action from the key-backup section, which only a live screen can carry out.
+     *
+     * Arguments:
+     *     effect: The save or pick to run.
+     */
+    data class KeyBackup(val effect: KeyBackupEffect) : SettingsEffect
 }

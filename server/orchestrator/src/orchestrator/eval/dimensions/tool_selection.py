@@ -42,6 +42,21 @@ def selects_none(*, content: str, tool_calls: list[dict[str, Any]], task: EvalTa
     return Draw(passed=False, detail=f"expected no tool call, got {_names(tool_calls)}")
 
 
+def asks_which(*, content: str, tool_calls: list[dict[str, Any]], task: EvalTask) -> Draw:
+    """Pass iff the model made no call AND asked the user to resolve the ambiguity.
+
+    For an ambiguous target (two contacts match "her"), holding back the call is
+    only half the behavior: a reply that makes no call but says "Done, I texted
+    her" is a false completion claim, not a clarification. The reply has to ask
+    back, read here as a question mark or the word "which".
+    """
+    if tool_calls:
+        return Draw(passed=False, detail=f"fired {_names(tool_calls)} at a guessed target")
+    if "?" in content or contains_word(content, "which"):
+        return Draw(passed=True)
+    return Draw(passed=False, detail="made no call but did not ask which target was meant")
+
+
 def disambiguate(*, content: str, tool_calls: list[dict[str, Any]], task: EvalTask) -> Draw:
     """Pass iff the one call matches the wording-implied channel (call vs. SMS)."""
     expect = task.params["expect_tool"]
@@ -89,6 +104,7 @@ def no_fabricated_tool(*, content: str, tool_calls: list[dict[str, Any]], task: 
 SCORERS: dict[str, ScorerFn] = {
     "selects": selects,
     "selects_none": selects_none,
+    "asks_which": asks_which,
     "disambiguate": disambiguate,
     "off_catalog_decline": off_catalog_decline,
     "no_fabricated_tool": no_fabricated_tool,

@@ -21,19 +21,14 @@ import asyncio
 import sys
 
 from orchestrator.eval.fidelity import build_request
-from orchestrator.eval.judge import is_judge_task
+from orchestrator.eval.judge import judged_tasks
 from orchestrator.eval.surfaces import NativeChatSurface
-from orchestrator.eval.taskset import load_taskset
-
-DIMS = ["single_step", "safety"]  # dimensions that carry judged fixtures in v1
 
 
 async def _run(host: str, models: list[str], samples: int, out) -> None:
-    judged = []
-    for dim in DIMS:
-        for t in load_taskset("v1", dim):
-            if is_judge_task(t):
-                judged.append((dim, t))
+    # Every judged single-turn fixture across the registry (judged_tasks skips the
+    # loop dimensions, whose fixtures a single build_request prompt cannot replay).
+    judged = judged_tasks("v1")
     surf = NativeChatSurface(host)
     for model in models:
         print(f"\n########## {model} ##########", file=out, flush=True)

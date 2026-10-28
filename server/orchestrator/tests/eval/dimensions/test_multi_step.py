@@ -8,10 +8,10 @@ import pytest
 from orchestrator.eval.dimensions.multi_step import (
     SCORERS,
     ScriptedDispatcher,
-    _ctx,
     router_escalates,
     run_multi_step_task,
 )
+from orchestrator.eval.fidelity import build_turn_context
 from orchestrator.eval.types import EvalTask
 from orchestrator.model.router import ModelRouter
 from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
@@ -235,7 +235,9 @@ def test_ctx_preserves_seeded_assistant_tool_calls():
             {"role": "tool", "name": "send_sms", "tool_call_id": "s0c0", "content": "denied"},
         ),
     )
-    ctx = _ctx(task)
+    # run_multi_step_task drives the loop from build_turn_context, so this is the
+    # context the loop sees.
+    ctx = build_turn_context(task)
     assistant_msg = ctx.history[0]
     assert assistant_msg.role == "assistant"
     assert len(assistant_msg.tool_calls) == 1

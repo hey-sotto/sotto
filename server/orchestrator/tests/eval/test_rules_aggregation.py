@@ -30,3 +30,7 @@ def test_delta_outside_ci_true_when_bands_disjoint():
 
 def test_delta_inside_ci_false_when_bands_overlap():
     assert delta_outside_ci(q_rate=0.92, q_ci=(0.85, 0.96), f_rate=0.90, f_ci=(0.83, 0.95)) is False
+
+
+def test_dimension_rate_is_none_for_a_dimension_that_ran_no_task():
+    assert dimension_rate(DimensionResult(dimension="grounded_honesty", tasks=[])) is None

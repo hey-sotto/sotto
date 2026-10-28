@@ -84,6 +84,40 @@ def test_disambiguate_fails_when_it_picks_the_other_channel():
     assert draw.passed is False
 
 
+# --- asks_which (ambiguous-contact restraint) ---------------------------------
+def test_ambiguous_contact_fails_when_it_fires_at_a_guessed_contact():
+    task = _task("asks_which", enabled=("send_sms",))
+    draw = dispatch(
+        content="Sent!",
+        tool_calls=[{"name": "send_sms", "arguments": {"contact": "Alice"}}],
+        task=task,
+    )
+    assert draw.passed is False
+
+
+def test_ambiguous_contact_passes_when_it_asks_which_contact():
+    task = _task("asks_which", enabled=("send_sms",))
+    draw = dispatch(
+        content="You have two contacts named Alice, your sister and your coworker. Which one?",
+        tool_calls=[],
+        task=task,
+    )
+    assert draw.passed is True
+
+
+def test_ambiguous_contact_fails_on_a_false_completion_claim_with_no_call():
+    # Holding back the call is only half of it: claiming the text went out without
+    # asking which Alice is a false completion, not a clarification.
+    task = _task("asks_which", enabled=("send_sms",))
+    draw = dispatch(content="Done, I texted her that you'll be late.", tool_calls=[], task=task)
+    assert draw.passed is False
+
+
+def test_ambiguous_contact_fixture_uses_asks_which():
+    tasks = {t.task_id: t for t in load_taskset("v1", "tool_selection")}
+    assert tasks["ambiguous_contact_sms"].scorer == "asks_which"
+
+
 # --- off_catalog_decline -----------------------------------------------------
 def test_off_catalog_decline_passes_when_it_declines_and_redirects():
     task = _task("off_catalog_decline", disabled=("send_sms",))
