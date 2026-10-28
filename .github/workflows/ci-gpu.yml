@@ -46,4 +46,9 @@ jobs:
         run: uv sync --all-extras --dev
 
       - name: GPU tests (pytest -m gpu)
+        # The fast tier as the mini serves it. The test's own default is the GGUF tag,
+        # which the mini does not keep pulled (voice needs the MLX build, see the
+        # CLAUDE.md MLX gotcha), so without this every live turn ends in an error.
+        env:
+          SOTTO_MODEL_FAST: gemma4:26b-mlx
         run: uv run pytest -m gpu
