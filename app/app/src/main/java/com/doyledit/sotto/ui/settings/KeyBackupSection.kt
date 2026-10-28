@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.ui.settings
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -127,14 +128,20 @@ internal fun KeyBackupNoticeText(notice: KeyBackupNotice) {
  *     pending: The sealed envelope waiting for the create-document result.
  *     save: The create-document launcher.
  *     pick: The open-document launcher.
+ *     report: Where a launch that could not start is reported.
  */
 internal class KeyBackupFiles(
     private val pending: MutableState<String?>,
     private val save: ActivityResultLauncher<String>,
     private val pick: ActivityResultLauncher<Array<String>>,
+    private val report: (KeyBackupIntent) -> Unit,
 ) {
     /**
      * Run one file action.
+     *
+     * A phone with no document picker to take the request (a managed profile can disable it)
+     * makes the launch throw. That is reported as [KeyBackupIntent.NoFilePicker] rather than left
+     * to crash the screen's effect collector, and with it the app.
      *
      * Arguments:
      *     effect: The save or pick the controller asked for.
@@ -143,14 +150,26 @@ internal class KeyBackupFiles(
         when (effect) {
             is KeyBackupEffect.SaveFile -> {
                 pending.value = effect.content
-                save.launch(effect.fileName)
+                if (!launched { save.launch(effect.fileName) }) {
+                    pending.value = null
+                    report(KeyBackupIntent.NoFilePicker)
+                }
             }
 
             // Any type: some providers hand a custom extension an unexpected MIME type, and
             // a filter that hides the user's own backup is worse than one that shows too much.
-            KeyBackupEffect.PickFile -> pick.launch(arrayOf("*/*"))
+            KeyBackupEffect.PickFile ->
+                if (!launched { pick.launch(arrayOf("*/*")) }) report(KeyBackupIntent.NoFilePicker)
         }
     }
+
+    private fun launched(launch: () -> Unit): Boolean =
+        try {
+            launch()
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        }
 }
 
 /**
@@ -194,7 +213,7 @@ internal fun rememberKeyBackupFiles(onIntent: (KeyBackupIntent) -> Unit): KeyBac
                 report(KeyBackupIntent.FileChosen(withContext(Dispatchers.IO) { readBackup(context, uri) }))
             }
         }
-    return remember(pending, save, pick) { KeyBackupFiles(pending, save, pick) }
+    return remember(pending, save, pick) { KeyBackupFiles(pending, save, pick) { report(it) } }
 }
 
 /**
@@ -305,6 +324,7 @@ private fun noticeText(notice: KeyBackupNotice): String =
         KeyBackupNotice.EXPORTED -> "Backed up. Keep the file and its passphrase somewhere you will still have both."
         KeyBackupNotice.SAVE_FAILED -> "The file could not be written, so nothing was backed up."
         KeyBackupNotice.UNREADABLE_FILE -> "That file could not be read."
+        KeyBackupNotice.NO_FILE_PICKER -> "This phone has no file picker, so there is nowhere to save or open a backup."
         // The phone only sends the key to a locked Mac (StoreKeyDeliverer), and the Mac does not
         // yet notice a wrong key (#372). A Mac already unlocked under another key keeps it until
         // it locks, so the notice has to say how to make the restore take effect.
@@ -343,9 +363,15 @@ private fun writeBackup(
 ): Boolean =
     runCatching {
         // "wt" truncates: re-picking an existing backup file must not leave the tail of the
-        // previous envelope behind it.
-        val stream = checkNotNull(context.contentResolver.openOutputStream(uri, "wt"))
-        stream.use { it.write(content.toByteArray(Charsets.US_ASCII)) }
+        // previous envelope behind it. Not every provider accepts "wt", and one that refuses it
+        // still takes "w" on the fresh document the create dialog just made, so a refusal falls
+        // back rather than reporting a location that would have worked as unwritable.
+        val resolver = context.contentResolver
+        val stream =
+            runCatching { resolver.openOutputStream(uri, "wt") }
+                .recoverCatching { resolver.openOutputStream(uri, "w") }
+                .getOrThrow()
+        checkNotNull(stream).use { it.write(content.toByteArray(Charsets.US_ASCII)) }
     }.isSuccess
 
 private fun readBackup(

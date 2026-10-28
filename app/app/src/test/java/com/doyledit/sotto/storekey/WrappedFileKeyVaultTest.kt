@@ -230,30 +230,53 @@ class WrappedFileKeyVaultTest {
         }
 
     @Test
-    fun theDeferredVaultRebuildsOnceTheRebuildPredicateTurnsTrue() =
+    fun theDeferredVaultRetriesARefusingVaultUntilABuildWorks() =
         runBlocking {
-            // The Keystore-refused case: the first vault refuses everything, and once its blob is
-            // erased the next operation must get a fresh vault rather than the same refusal.
+            // The Keystore-refused case, wired the way AndroidStoreKeyVault wires it: a refusing
+            // vault holds nothing and never writes, so each operation builds again rather than
+            // repeating one refusal until the process dies. The first build that works is kept.
             var builds = 0
             var refused = true
-            val file = tmp.newFile("store-key.enc").also { it.delete() }
-            val vault =
-                DeferredKeyVault(rebuildWhen = { refused && !file.exists() }) {
-                    builds++
-                    if (builds == 1) RefusingVault else WrappedFileKeyVault(file, wrapper()).also { refused = false }
-                }
+            val file = tmp.newFile("store-key.enc")
             file.writeBytes(ByteArray(60))
+            val vault =
+                DeferredKeyVault(rebuildWhen = { refused }) {
+                    builds++
+                    if (builds <= 2) RefusingVault else WrappedFileKeyVault(file, wrapper()).also { refused = false }
+                }
             assertThrows(IllegalStateException::class.java) { runBlocking { vault.loadOrCreateStoreKey() } }
             assertThrows(IllegalStateException::class.java) { runBlocking { vault.install(ByteArray(32)) } }
-            assertEquals("a refusal with the blob still there is not rebuilt", 1, builds)
+            assertEquals("each refused operation built again", 2, builds)
 
-            file.delete()
             vault.install(ByteArray(32) { 8 })
 
-            assertEquals(2, builds)
+            assertEquals(3, builds)
             assertArrayEquals(ByteArray(32) { 8 }, vault.loadOrCreateStoreKey())
-            assertEquals("the rebuilt vault is kept", 2, builds)
+            assertEquals("the working vault is kept", 3, builds)
         }
+
+    @Test
+    fun anAtomicWriteReplacesTheBlobAndLeavesNoStagedFile() {
+        val dir = tmp.newFolder("blobs")
+        val file = File(dir, "store-key.enc")
+
+        writeAtomically(file, "store-key", byteArrayOf(1, 2, 3))
+        writeAtomically(file, "store-key", byteArrayOf(4))
+
+        assertArrayEquals(byteArrayOf(4), file.readBytes())
+        assertEquals(listOf("store-key.enc"), dir.list()!!.toList())
+    }
+
+    @Test
+    fun theSweepTakesOnlyTheStagedFilesUnderItsOwnPrefix() {
+        val dir = tmp.newFolder("sweep")
+        listOf("store-key123.tmp", "store-key.enc", "voiceprint9.tmp", "other.tmp")
+            .forEach { File(dir, it).writeText("x") }
+
+        sweepTempFiles(dir, "store-key")
+
+        assertEquals(setOf("store-key.enc", "voiceprint9.tmp", "other.tmp"), dir.list()!!.toSet())
+    }
 
     private object RefusingVault : KeyVault {
         override suspend fun loadOrCreateStoreKey(): ByteArray = error("refused")

@@ -244,8 +244,8 @@ the **phone edge** and in **packaging**:
   utterance is embedded clean **plus two cheap augmented variants** (`EnrollmentAugmenter`: a
   synthetic decaying-IR reverb + white noise + low-pass, no bundled datasets), and the whole set is
   sealed on-device with the storekey `KeyWrapper` scheme (`VoiceprintVault`, now a versioned VPS1
-  set blob, biometric-ish so wrapped, never sent to the Mac; a refused wrap deletes its temp file,
-  and leftovers from before that fix are swept once per process). `VoicePreferences` gains
+  set blob, biometric-ish so wrapped, never sent to the Mac; a refused wrap no longer leaves a temp
+  file, and leftovers from before that fix are swept once per process). `VoicePreferences` gains
   `voiceMatchEnabled` + `speakerThreshold` + `voiceMatchSelfConsistency`. Enrollment reads a bundled
   reference bank (`voicematch_refs.bin`, gitignored, `ReferenceBank`) to show a **voice match
   strength** readout (`VoiceDistinctivenessAssessor`, max-cosine over the set: the owner vs the
@@ -780,10 +780,16 @@ the **phone edge** and in **packaging**:
   install, so one bad launch cannot strand a key the Mac already uses), a Keystore failure with a
   wrapped blob on disk **fails closed** (`RefusingKeyWrapper`) instead of falling back to the
   plaintext wrapper, since otherwise a restore would write the key over the wrapped blob
-  unencrypted (that refusal lifts in the same process once the blob is erased: `DeferredKeyVault`
-  rebuilds a refusing vault whose blob is gone, and never rebuilds a working one, which owns the
-  blob's mutex), and a failed write no longer strands a zero-byte temp file. Any new Keystore-backed wrapper needs the same flag, and a JVM
-  test cannot catch its absence. Still open
+  unencrypted (that refusal lifts in the same process: `DeferredKeyVault` rebuilds a refusing
+  vault before every key operation, since it never writes, so a Keystore that answers again or an
+  erased blob clears it without waiting for a process restart the foreground services can put off
+  for days; a working vault, which owns the blob's mutex, is never rebuilt), and a refused wrap no
+  longer strands a zero-byte temp file. Both vaults now share one `writeAtomically` (the blob is
+  sealed before the temp file exists, and the temp is `fsync`ed before the rename, since without
+  it a power cut can leave a zero-length blob in place of the phone's only copy of the key) and one
+  `AndroidKeystoreKek.provenWrapper`, which always sets the caller-nonce flag: build any new
+  Keystore-backed blob on it rather than on a hand-rolled KEK, because a JVM test cannot catch the
+  flag's absence. Still open
   on #311 and its siblings: key rotation and mismatch-recovery (the Mac has no unlock-time
   mismatch report and no re-encrypt path), the `SOTTO_STORE_KEY` local/dev path, and spec
   reconciliation (#314). The sync change log is sealed now too (#370): `sync_records.fields`

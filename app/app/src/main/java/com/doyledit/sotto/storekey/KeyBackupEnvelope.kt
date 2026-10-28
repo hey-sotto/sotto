@@ -186,8 +186,21 @@ class Pbkdf2GcmEnvelope(
         salt: ByteArray,
         rounds: Int,
     ): SecretKeySpec {
-        val hex = passphrase.toByteArray(Charsets.UTF_8).joinToString("") { "%02x".format(it) }
-        val spec = PBEKeySpec(hex.toCharArray(), salt, rounds, KEK_BITS)
+        // Built straight into arrays rather than through a String, so both copies of the
+        // passphrase can be wiped once PBEKeySpec has taken its own.
+        val utf8 = passphrase.toByteArray(Charsets.UTF_8)
+        val hex = CharArray(utf8.size * 2)
+        utf8.forEachIndexed { i, byte ->
+            hex[2 * i] = HEX_DIGITS[(byte.toInt() shr 4) and 0xF]
+            hex[2 * i + 1] = HEX_DIGITS[byte.toInt() and 0xF]
+        }
+        val spec =
+            try {
+                PBEKeySpec(hex, salt, rounds, KEK_BITS)
+            } finally {
+                utf8.fill(0)
+                hex.fill('\u0000')
+            }
         return try {
             val kek = SecretKeyFactory.getInstance(PBKDF2).generateSecret(spec).encoded
             // SecretKeySpec keeps its own copy, so this one is wiped rather than left to the GC.
@@ -255,6 +268,9 @@ class Pbkdf2GcmEnvelope(
         private const val TAG_BITS = 128
         private const val KEK_BITS = 256
         private const val MIN_ITERATIONS = 1
+
+        // Lowercase, as the format is defined: an uppercase digit derives a different KEK.
+        private const val HEX_DIGITS = "0123456789abcdef"
 
         // A ceiling on what this phone will agree to compute for a file it did not write.
         private const val MAX_ITERATIONS = 5_000_000

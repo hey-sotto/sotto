@@ -4,22 +4,18 @@
 package com.doyledit.sotto.voice.enroll
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import android.util.Log
-import com.doyledit.sotto.storekey.AesGcmKeyWrapper
+import com.doyledit.sotto.storekey.AndroidKeystoreKek
 import com.doyledit.sotto.storekey.IdentityKeyWrapper
 import com.doyledit.sotto.storekey.KeyWrapper
+import com.doyledit.sotto.storekey.sweepTempFiles
+import com.doyledit.sotto.storekey.writeAtomically
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.security.KeyStore
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
 
 // The name a voiceprint write is staged under before it is renamed over the blob.
 private const val TEMP_PREFIX = "voiceprint"
-private const val TEMP_SUFFIX = ".tmp"
 
 /**
  * The phone's protected store for the enrolled voiceprint (issue #390). A voiceprint is
@@ -69,17 +65,9 @@ class WrappedFileVoiceprintVault(
         require(set.isNotEmpty() && set[0].isNotEmpty()) { "refusing to persist an empty voiceprint set" }
         val dim = set[0].size
         require(set.all { it.size == dim }) { "voiceprint set members differ in length" }
-        val dir = requireNotNull(file.parentFile) { "the voiceprint file must have a parent directory" }
-        dir.mkdirs()
-        val temp = File.createTempFile(TEMP_PREFIX, TEMP_SUFFIX, dir)
-        runCatching {
-            temp.writeBytes(wrapper.wrap(serialize(set)))
-            check(temp.renameTo(file)) { "could not move the new voiceprint into place" }
-        }
-            // A refused wrap (the Keystore can refuse outright) must not strand a zero-byte temp
-            // file per attempt in the app's files dir.
-            .onFailure { temp.delete() }
-            .getOrThrow()
+        // Sealed before the temp file exists, so a refused wrap (the Keystore can refuse outright)
+        // leaves nothing behind in the app's files dir.
+        writeAtomically(file, TEMP_PREFIX, wrapper.wrap(serialize(set)))
     }
 
     override fun clear() {
@@ -129,10 +117,6 @@ object AndroidVoiceprintVault {
 
     private const val TAG = "SottoVoiceprint"
     private const val KEK_ALIAS = "sotto_voiceprint_kek"
-    private const val KEYSTORE = "AndroidKeyStore"
-
-    /** A tiny value round-tripped to prove the wrapper actually works before it is trusted. */
-    private val PROBE = byteArrayOf(0x53, 0x6f, 0x74, 0x74, 0x6f)
 
     @Volatile private var instance: VoiceprintVault? = null
 
@@ -143,61 +127,23 @@ object AndroidVoiceprintVault {
 
     private fun build(app: Context): VoiceprintVault {
         // Before the first vault exists, so no live write in this process can own a temp file yet.
-        sweepLeftoverTemps(app.filesDir)
+        // A voiceprint KEK that refused the caller nonce left a zero-byte temp file behind on every
+        // save, so any here are leftovers.
+        sweepTempFiles(app.filesDir, TEMP_PREFIX)
         val file = File(app.filesDir, BLOB_FILE)
         return WrappedFileVoiceprintVault(file, usableWrapper())
     }
 
-    // A voiceprint KEK that refused the caller nonce left a zero-byte temp file behind on every
-    // save. Nothing in this process has written one yet when this runs, so any here are leftovers.
-    private fun sweepLeftoverTemps(dir: File) {
-        dir.listFiles { f -> f.name.startsWith(TEMP_PREFIX) && f.name.endsWith(TEMP_SUFFIX) }
-            ?.forEach(File::delete)
-    }
-
-    // A Keystore-backed wrapper proven to round-trip. AesGcmKeyWrapper supplies its own random
-    // nonce, so the KEK must permit a caller-provided IV; a KEK left by an older build without that
-    // (its wrap throws "Caller-provided IV not permitted") is deleted and regenerated once. If the
-    // Keystore is unusable entirely, the voiceprint is stored unwrapped, mirroring the store key's
-    // fallback (acceptable for a casual on-device gate that never leaves the phone).
+    // A Keystore-backed wrapper proven to round-trip. A KEK left by an older build without the
+    // caller-nonce flag (its wrap throws "Caller-provided IV not permitted") is deleted and
+    // regenerated once. If the Keystore is unusable entirely, the voiceprint is stored unwrapped,
+    // mirroring the store key's fallback (acceptable for a casual on-device gate that never
+    // leaves the phone).
     private fun usableWrapper(): KeyWrapper =
-        runCatching { keystoreWrapper(reset = false) }
-            .recoverCatching { keystoreWrapper(reset = true) }
+        runCatching { AndroidKeystoreKek.provenWrapper(KEK_ALIAS, reset = false) }
+            .recoverCatching { AndroidKeystoreKek.provenWrapper(KEK_ALIAS, reset = true) }
             .getOrElse {
                 Log.w(TAG, "Keystore unusable for the voiceprint; storing it unwrapped", it)
                 IdentityKeyWrapper
             }
-
-    private fun keystoreWrapper(reset: Boolean): KeyWrapper {
-        if (reset) deleteKek()
-        val wrapper = AesGcmKeyWrapper(loadOrCreateKek())
-        check(wrapper.unwrap(wrapper.wrap(PROBE)).contentEquals(PROBE)) { "wrapper round-trip failed" }
-        return wrapper
-    }
-
-    private fun deleteKek() {
-        runCatching { KeyStore.getInstance(KEYSTORE).apply { load(null) }.deleteEntry(KEK_ALIAS) }
-            .onFailure { Log.w(TAG, "could not delete the stale voiceprint KEK", it) }
-    }
-
-    private fun loadOrCreateKek(): SecretKey {
-        val keystore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        (keystore.getEntry(KEK_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
-        generator.init(
-            KeyGenParameterSpec.Builder(
-                KEK_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                // AesGcmKeyWrapper provides its own random 96-bit nonce per wrap, so the Keystore
-                // must allow a caller-provided IV; the default randomized-IV mode forbids it and
-                // throws "Caller-provided IV not permitted" on encrypt.
-                .setRandomizedEncryptionRequired(false)
-                .build(),
-        )
-        return generator.generateKey()
-    }
 }

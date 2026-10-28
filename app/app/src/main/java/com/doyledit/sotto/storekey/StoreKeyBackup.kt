@@ -143,7 +143,7 @@ class VaultStoreKeyBackup(
         envelope: String,
         passphrase: String,
     ): RestoreResult =
-        when (val opened = withContext(dispatcher) { codec.open(envelope, passphrase) }) {
+        when (val opened = open(envelope, passphrase)) {
             is OpenedEnvelope.Failed -> RestoreResult.Failed(opened.reason)
             is OpenedEnvelope.Opened ->
                 try {
@@ -156,6 +156,22 @@ class VaultStoreKeyBackup(
                     opened.key.fill(0)
                 }
         }
+
+    // The derivation cannot be interrupted, so a cancel that lands during it surfaces only as
+    // withContext returns, and withContext then throws away the block's result. The key that
+    // block opened is caught on the way out and wiped, rather than left whole in the heap.
+    private suspend fun open(
+        envelope: String,
+        passphrase: String,
+    ): OpenedEnvelope {
+        var opened: OpenedEnvelope? = null
+        try {
+            return withContext(dispatcher) { codec.open(envelope, passphrase).also { opened = it } }
+        } catch (cancelled: CancellationException) {
+            (opened as? OpenedEnvelope.Opened)?.key?.fill(0)
+            throw cancelled
+        }
+    }
 
     companion object {
         /**

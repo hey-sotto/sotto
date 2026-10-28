@@ -154,6 +154,14 @@ class OnboardingViewModel(
     }
 
     private fun ask(step: OnboardingStep) {
+        // Not an ask in the refresh() sense, so `asking` is never set for it: the file picker is
+        // another activity, coming back from it is an ordinary resume, and with `asking` set that
+        // resume would read as a refusal while the passphrase prompt is still waiting.
+        if (step == OnboardingStep.RestoreKey) {
+            _state.value = _state.value.copy(declined = false)
+            keyBackup.handle(KeyBackupIntent.StartRestore)
+            return
+        }
         _state.value = _state.value.copy(asking = true, declined = false)
         when (step) {
             OnboardingStep.Microphone -> emit(OnboardingEffect.RequestPermission(OnboardingPermissions.MICROPHONE))
@@ -162,16 +170,10 @@ class OnboardingViewModel(
                 emit(OnboardingEffect.RequestPermission(OnboardingPermissions.NOTIFICATIONS))
             OnboardingStep.NotificationListener -> emit(OnboardingEffect.OpenNotificationListenerSettings)
             OnboardingStep.Shizuku -> askShizuku()
-            // Not an ask in the refresh() sense: the file picker is another activity, so coming
-            // back from it is an ordinary resume, and with `asking` set that resume would read as
-            // a refusal while the passphrase prompt is still waiting to be filled in.
-            OnboardingStep.RestoreKey -> {
-                _state.value = _state.value.copy(asking = false)
-                keyBackup.handle(KeyBackupIntent.StartRestore)
-            }
             OnboardingStep.Pairing -> emit(OnboardingEffect.OpenPairing)
-            // Welcome and Done are always satisfied, so they never reach here.
-            OnboardingStep.Welcome, OnboardingStep.Done -> advance()
+            // Welcome and Done are always satisfied, and RestoreKey returned above, so none of
+            // them reach here.
+            OnboardingStep.Welcome, OnboardingStep.Done, OnboardingStep.RestoreKey -> advance()
         }
     }
 

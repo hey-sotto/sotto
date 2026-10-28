@@ -57,6 +57,9 @@ enum class KeyBackupNotice {
     /** The picked file could not be read at all, so nothing was attempted. */
     UNREADABLE_FILE,
 
+    /** The phone had no document picker to save or open a file with, so nothing was attempted. */
+    NO_FILE_PICKER,
+
     /** The key from the file is now this phone's key. */
     RESTORED,
 }
@@ -170,6 +173,13 @@ sealed interface KeyBackupIntent {
      *     saved: True only when the bytes reached the chosen location.
      */
     data class SaveResult(val saved: Boolean) : KeyBackupIntent
+
+    /**
+     * The screen could not start a save or a pick because no app takes the request (a managed
+     * profile can disable the document picker). Reported on its own, since blaming a file the
+     * user never got to choose would send them looking for the wrong problem.
+     */
+    data object NoFilePicker : KeyBackupIntent
 }
 
 /**
@@ -255,6 +265,7 @@ class KeyBackupController(
             is KeyBackupIntent.ConfirmationChanged -> edit { it.copy(confirmation = intent.value, problem = null) }
             KeyBackupIntent.Submit -> submit()
             KeyBackupIntent.Dismiss -> dismiss()
+            KeyBackupIntent.NoFilePicker -> open(KeyBackupUiState(notice = KeyBackupNotice.NO_FILE_PICKER))
             // Only the screen confirming the write counts as a backup (see the class rules).
             is KeyBackupIntent.SaveResult ->
                 _state.value =

@@ -169,6 +169,21 @@ class KeyBackupControllerTest {
         }
 
     @Test
+    fun aPhoneWithNoFilePickerSaysSoRatherThanBlamingAFile() =
+        runTest {
+            val backup = FakeBackup()
+            val controller = KeyBackupController(backup, this)
+
+            controller.handle(KeyBackupIntent.StartRestore)
+            controller.handle(KeyBackupIntent.NoFilePicker)
+            advanceUntilIdle()
+
+            assertEquals(KeyBackupNotice.NO_FILE_PICKER, controller.state.value.notice)
+            assertNull(controller.state.value.prompt)
+            assertTrue(backup.restores.isEmpty())
+        }
+
+    @Test
     fun aChosenFileOpensThePromptAndSubmittingInstallsTheKey() =
         runTest {
             val backup = FakeBackup()

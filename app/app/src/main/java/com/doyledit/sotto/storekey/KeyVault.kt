@@ -13,6 +13,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.KeyGenerator
@@ -23,7 +24,109 @@ const val STORE_KEY_LEN = 32
 
 // The name a key write is staged under before it is renamed over the blob.
 private const val TEMP_PREFIX = "store-key"
+
+// What every staged blob write ends in, so a sweep can find the ones a crash left behind.
 private const val TEMP_SUFFIX = ".tmp"
+
+/**
+ * Replace [file] with [contents] atomically: staged in a temp file beside it, synced to disk, then
+ * renamed over it. A crash or a power cut leaves the old blob or the new one, never an empty one,
+ * which matters most for the store key, whose blob is the phone's only copy.
+ *
+ * Arguments:
+ *     file: The blob to replace. Its directory is created if missing.
+ *     tempPrefix: The staged file's name prefix, the one [sweepTempFiles] is given.
+ *     contents: The bytes to persist, already sealed, so a wrapper that refuses has thrown before
+ *         anything touches the disk. A failed write deletes its temp file rather than stranding it.
+ */
+internal fun writeAtomically(
+    file: File,
+    tempPrefix: String,
+    contents: ByteArray,
+) {
+    // The temp file must live in the SAME directory as the target so the rename is an atomic
+    // same-filesystem move. A null parent would put the temp in the system temp dir and the
+    // cross-filesystem rename could fail, so the invariant is explicit here.
+    val dir = requireNotNull(file.parentFile) { "${file.name} must have a parent directory" }
+    dir.mkdirs()
+    val temp = File.createTempFile(tempPrefix, TEMP_SUFFIX, dir)
+    runCatching {
+        FileOutputStream(temp).use { out ->
+            out.write(contents)
+            // Without the sync the rename can reach the disk before the data does, and a power cut
+            // then leaves a zero-length blob where the old one was.
+            out.fd.sync()
+        }
+        check(temp.renameTo(file)) { "could not move the new ${file.name} into place" }
+    }
+        .onFailure { temp.delete() }
+        .getOrThrow()
+}
+
+/**
+ * Delete the temp files an interrupted [writeAtomically] left in [dir]. Only safe before anything
+ * in this process has started a write under [tempPrefix], or it could take a live write's file.
+ *
+ * Arguments:
+ *     dir: The directory the blobs live in.
+ *     tempPrefix: The prefix the writes were staged under.
+ */
+internal fun sweepTempFiles(
+    dir: File,
+    tempPrefix: String,
+) {
+    dir.listFiles { f -> f.name.startsWith(tempPrefix) && f.name.endsWith(TEMP_SUFFIX) }?.forEach(File::delete)
+}
+
+/**
+ * The Android Keystore key-encryption keys that seal the phone's at-rest blobs (the store key here,
+ * the voiceprint in `voice/enroll`). One builder, so every KEK carries the caller-nonce flag
+ * [AesGcmKeyWrapper] needs: without it every wrap fails on a real phone while the JVM tests, on a
+ * software key, pass (#371), and a second hand-rolled copy is how that slips back in.
+ */
+internal object AndroidKeystoreKek {
+    private const val KEYSTORE = "AndroidKeyStore"
+    private val PROBE = "sotto-kek-probe".toByteArray()
+
+    /**
+     * A wrapper over the KEK named [alias], proven by a round trip rather than trusted, because the
+     * Keystore hands back a KEK it will later refuse to encrypt with: the refusal only surfaces on
+     * the first wrap.
+     *
+     * Arguments:
+     *     alias: The KEK's Keystore alias.
+     *     reset: Delete the KEK first so a fresh one is minted. Only for a KEK nothing was sealed
+     *         under, since whatever it sealed is unreadable once it is gone.
+     */
+    fun provenWrapper(
+        alias: String,
+        reset: Boolean,
+    ): KeyWrapper {
+        if (reset) keystore().deleteEntry(alias)
+        val wrapper = AesGcmKeyWrapper(loadOrCreate(alias))
+        check(wrapper.unwrap(wrapper.wrap(PROBE)).contentEquals(PROBE)) { "the $alias KEK failed a round trip" }
+        return wrapper
+    }
+
+    private fun keystore(): KeyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+
+    private fun loadOrCreate(alias: String): SecretKey {
+        (keystore().getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
+        generator.init(
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                // AesGcmKeyWrapper supplies its own random 96-bit nonce per wrap, and the
+                // Keystore's default randomized-IV mode refuses a caller nonce
+                // (CALLER_NONCE_PROHIBITED).
+                .setRandomizedEncryptionRequired(false)
+                .build(),
+        )
+        return generator.generateKey()
+    }
+}
 
 /** The phone's durable custodian of the 32-byte client-side store-encryption key. */
 interface KeyVault {
@@ -90,27 +193,18 @@ class WrappedFileKeyVault(
     override suspend fun install(key: ByteArray) {
         require(key.size == STORE_KEY_LEN) { "the store key must be exactly $STORE_KEY_LEN bytes" }
         // Under the same mutex as generation: a restore landing while a first turn is minting
-        // a key must not leave the file holding one key and the caller holding another.
-        withContext(ioDispatcher) { mutex.withLock { persist(key.copyOf()) } }
+        // a key must not leave the file holding one key and the caller holding another. The
+        // array is used in place: nothing keeps it past the write, so a copy would only be one
+        // more unwiped key in the heap after the caller wipes its own.
+        withContext(ioDispatcher) { mutex.withLock { persist(key) } }
     }
 
     private fun generateAndPersist(): ByteArray = persist(ByteArray(STORE_KEY_LEN).also(random::nextBytes))
 
     private fun persist(key: ByteArray): ByteArray {
-        // The temp file must live in the SAME directory as the target so the rename is an
-        // atomic same-filesystem move. A null parent would put the temp in the system temp
-        // dir and the cross-filesystem rename could fail, so the invariant is explicit here.
-        val dir = requireNotNull(file.parentFile) { "the store key file must have a parent directory" }
-        dir.mkdirs()
-        val temp = File.createTempFile(TEMP_PREFIX, TEMP_SUFFIX, dir)
-        runCatching {
-            temp.writeBytes(wrapper.wrap(key))
-            check(temp.renameTo(file)) { "could not move the new store key into place" }
-        }
-            // A refused wrap (the Keystore can refuse outright) must not strand a zero-byte temp
-            // file per attempt in the app's files dir.
-            .onFailure { temp.delete() }
-            .getOrThrow()
+        // Sealed before the temp file exists, so a refused wrap (the Keystore can refuse
+        // outright) leaves nothing behind in the app's files dir.
+        writeAtomically(file, TEMP_PREFIX, wrapper.wrap(key))
         return key
     }
 }
@@ -134,9 +228,10 @@ class WrappedFileKeyVault(
  * When the Keystore stays unusable, the result depends on what is on disk. With no blob, or a
  * bare one, the key is (or already was) kept unwrapped, the documented [IdentityKeyWrapper]
  * fallback. With a wrapped blob it **fails closed**: falling back to plaintext there would let a
- * restore write the key over the wrapped blob unencrypted, so the vault refuses to read or write
- * until a later launch finds the Keystore working again, or until the blob is deleted (Settings
- * "erase everything"), at which point [AndroidStoreKeyVault] selects again with nothing sealed.
+ * restore write the key over the wrapped blob unencrypted, so the vault refuses to read or write.
+ * [AndroidStoreKeyVault] selects again before every key operation while it refuses, so the
+ * refusal lifts as soon as the Keystore answers again, or once the blob is deleted (Settings
+ * "erase everything") and nothing is sealed any more.
  *
  * Arguments:
  *     blobLength: The store-key blob's size in bytes, or null when there is none.
@@ -203,7 +298,7 @@ private class RefusingKeyWrapper(private val cause: Throwable) : KeyWrapper {
  *
  * The built vault is kept, because it is the one mutex every write to the blob goes through, and
  * a second vault beside it would let two writers race on the same file. The one exception is a
- * vault [rebuildWhen] says is stale, such as one that refused a blob which has since been erased.
+ * vault [rebuildWhen] says is stale, such as one that refuses every operation and so never writes.
  *
  * Arguments:
  *     ioDispatcher: Where the build, and the [rebuildWhen] check before each operation, run.
@@ -246,15 +341,14 @@ object AndroidStoreKeyVault {
      * so a file delete is enough and the next call regenerates, which is also the recovery
      * path if the Keystore state ever changes and an existing blob can no longer be unwrapped.
      * That holds for a Keystore that fails outright with a wrapped blob on disk too: the vault
-     * refuses both directions while the blob is there (see [selectStoreKeyWrapper]), and once it
-     * is deleted the next key operation selects a wrapper again, in the same process.
+     * refuses both directions while the blob is there (see [selectStoreKeyWrapper]), and every
+     * key operation selects a wrapper again, so the refusal lifts in the same process once the
+     * Keystore answers or the blob is deleted.
      */
     const val BLOB_FILE = "store-key.enc"
 
     private const val TAG = "StoreKeyVault"
     private const val KEK_ALIAS = "sotto_store_key_kek"
-    private const val KEYSTORE = "AndroidKeyStore"
-    private val PROBE = "sotto-store-key-probe".toByteArray()
 
     @Volatile private var instance: KeyVault? = null
 
@@ -273,14 +367,17 @@ object AndroidStoreKeyVault {
                 val file = File(app.filesDir, BLOB_FILE)
                 var swept = false
                 DeferredKeyVault(
-                    // A refusing vault is rebuilt once its blob is gone, so an erase lifts the
-                    // refusal now rather than at the next launch. A working vault never is.
-                    rebuildWhen = { refused && !file.exists() },
+                    // A refusing vault holds nothing and never writes, so it is rebuilt before
+                    // every operation: a Keystore that failed once (a transient error, an erased
+                    // blob) is not left refusing until the process dies, which the foreground
+                    // services can put off for days. A working vault is never rebuilt.
+                    rebuildWhen = { refused },
                 ) {
                     // Once per process, before the first vault exists: a rebuild could otherwise
-                    // delete a temp file a live write had just created.
+                    // delete a temp file a live write had just created. The #363 vault left a
+                    // zero-byte temp file behind on every refused wrap, so any here are leftovers.
                     if (!swept) {
-                        sweepLeftoverTemps(app.filesDir)
+                        sweepTempFiles(app.filesDir, TEMP_PREFIX)
                         swept = true
                     }
                     build(file)
@@ -288,51 +385,13 @@ object AndroidStoreKeyVault {
             }.also { instance = it }
         }
 
-    // The #363 vault left a zero-byte temp file behind on every refused wrap. Nothing in this
-    // process has written one yet when this runs, so any that are here are leftovers.
-    private fun sweepLeftoverTemps(dir: File) {
-        dir.listFiles { f -> f.name.startsWith(TEMP_PREFIX) && f.name.endsWith(TEMP_SUFFIX) }
-            ?.forEach(File::delete)
-    }
-
     private fun build(file: File): KeyVault {
         val wrapper =
             selectStoreKeyWrapper(
                 blobLength = file.takeIf { it.exists() }?.length(),
                 onFallback = { Log.w(TAG, "Keystore unavailable; storing the store key unwrapped", it) },
-            ) { reset -> keystoreWrapper(reset) }
+            ) { reset -> AndroidKeystoreKek.provenWrapper(KEK_ALIAS, reset) }
         refused = wrapper is RefusingKeyWrapper
         return WrappedFileKeyVault(file, wrapper)
-    }
-
-    // Proven by a round trip rather than trusted, because the Keystore accepts a KEK it will
-    // later refuse to encrypt with: the refusal only surfaces on the first wrap.
-    private fun keystoreWrapper(reset: Boolean): KeyWrapper {
-        if (reset) KeyStore.getInstance(KEYSTORE).apply { load(null) }.deleteEntry(KEK_ALIAS)
-        val wrapper = AesGcmKeyWrapper(loadOrCreateKek())
-        check(wrapper.unwrap(wrapper.wrap(PROBE)).contentEquals(PROBE)) { "the store key KEK failed a round trip" }
-        return wrapper
-    }
-
-    private fun loadOrCreateKek(): SecretKey {
-        val keystore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        (keystore.getEntry(KEK_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
-        generator.init(
-            KeyGenParameterSpec.Builder(
-                KEK_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                // AesGcmKeyWrapper supplies its own random 96-bit nonce per wrap, and the
-                // Keystore's default randomized-IV mode refuses a caller nonce
-                // (CALLER_NONCE_PROHIBITED), so without this every wrap failed on a real phone
-                // while the JVM tests, on a software key, passed (#371).
-                .setRandomizedEncryptionRequired(false)
-                .build(),
-        )
-        return generator.generateKey()
     }
 }
