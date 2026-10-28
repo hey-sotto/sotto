@@ -825,13 +825,18 @@ the **phone edge** and in **packaging**:
   An **eval honesty pass** followed the bake-off, closing two gaps the bake-off's own
   "one brevity fixture" finding exposed: the suite had no axis for whether a reply is
   actually true, and the prompt gave a small model no way to know it cannot see the
-  present. Every turn now carries a per-turn `## Current context` system block (fed by
-  `TurnContext.now`, agent-loop.md section 7): the current date and time, a plain
-  statement that the model has no live access to the internet or external services
-  except through this turn's tools, and a lookup-preference policy telling it to answer
-  common knowledge directly but use a lookup tool, rather than guess, for anything
-  specific, recent, or uncertain (the eval pins a fixed `REFERENCE_NOW` so scoring stays
-  deterministic). Two new dimensions measure the result: `factual_correctness` (hybrid:
+  present. Every turn now carries a `## Current context` system block (present when
+  `TurnContext.now` is set, agent-loop.md section 7): a plain statement that the model
+  has no live access to the internet or external services except through this turn's
+  tools, and a lookup-preference policy telling it to answer common knowledge directly
+  but use a lookup tool, rather than guess, for anything specific, recent, or uncertain
+  (the eval pins a fixed `REFERENCE_NOW` so scoring stays deterministic). **The clock is
+  not in the system message**: it is a `[Current time: ...]` line at the start of the
+  latest user message, in the request only. A per-minute value anywhere in the system
+  message makes Ollama re-read the whole prompt and history behind it, measured on the
+  mini's fast tier at 1.3 s of prompt evaluation on a follow-up turn in a new minute,
+  against 0.16 s with the stamp on the user turn. Keep the system message byte-identical
+  across turns; anything that changes per turn belongs after the history. Two new dimensions measure the result: `factual_correctness` (hybrid:
   a negation-aware keyword gate for five closed-answer facts, plus three `judge_only`
   fixtures for an explanation, an ordered list, and a timezone sum) and
   `grounded_honesty` (judge-only, whether the model admits what it cannot know rather

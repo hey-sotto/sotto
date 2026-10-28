@@ -137,19 +137,55 @@ def test_sections_render_in_inside_out_order() -> None:
     assert "Launch is on Friday." in text
 
 
-def test_context_block_present_with_datetime_posture_and_lookup() -> None:
-    """A turn carrying ``now`` gets the datetime, the real-time-access posture,
-    and the lookup-over-guessing preference."""
+def test_context_block_present_with_posture_and_lookup() -> None:
+    """A turn carrying ``now`` gets the real-time-access posture and the
+    lookup-over-guessing preference in the system message."""
     text = _system_text(_ctx(now=_NOW))
     assert "## Current context" in text
-    assert "2026-08-21" in text and "14:30" in text
     assert "no live access" in text  # real-time posture
     assert "look" in text.lower() and "guessing" in text.lower()  # lookup preference
 
 
+def test_the_clock_rides_the_latest_user_message_not_the_system_message() -> None:
+    """The per-minute stamp sits on the latest user turn, so a changed minute does not
+    invalidate the cached system prompt and history in front of it."""
+    history = [
+        ModelMessage(role="user", content="earlier"),
+        ModelMessage(role="assistant", content="sure"),
+        ModelMessage(role="user", content="what time is it?"),
+    ]
+    messages, _ = PromptAssembler().build(_ctx(now=_NOW, history=history))
+    assert "14:30" not in messages[0].content
+    assert messages[1].content == "earlier"
+    assert messages[-1].content.startswith("[Current time: Friday, 2026-08-21, 14:30")
+    assert messages[-1].content.endswith("what time is it?")
+    assert history[-1].content == "what time is it?"  # the caller's history is not rewritten
+
+
+def test_the_system_message_is_identical_across_minutes() -> None:
+    """Prompt caching depends on this: two turns a minute apart share a system message."""
+    one, _ = PromptAssembler().build(_ctx(now=_NOW))
+    two, _ = PromptAssembler().build(_ctx(now=_NOW + timedelta(minutes=1)))
+    assert one[0].content == two[0].content
+
+
+def test_the_stamp_follows_the_user_message_through_a_tool_round() -> None:
+    """Mid-turn the history ends in tool traffic; the stamp stays on the user message."""
+    history = [
+        ModelMessage(role="user", content="set a timer"),
+        ModelMessage(role="assistant", content=None),
+        ModelMessage(role="tool", content="ok", tool_call_id="1", name="set_timer"),
+    ]
+    messages, _ = PromptAssembler().build(_ctx(now=_NOW, history=history))
+    assert messages[1].content.startswith("[Current time: ")
+    assert messages[-1].content == "ok"
+
+
 def test_context_block_absent_when_now_is_none() -> None:
-    """With no ``now`` supplied, the current-context section is omitted entirely."""
-    assert "## Current context" not in _system_text(_ctx(now=None))
+    """With no ``now`` supplied, the current-context section and the stamp are omitted."""
+    messages, _ = PromptAssembler().build(_ctx(now=None))
+    assert "## Current context" not in messages[0].content
+    assert messages[-1].content == "hi"
 
 
 def test_current_turn_now_is_timezone_aware() -> None:

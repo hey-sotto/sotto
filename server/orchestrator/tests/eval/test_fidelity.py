@@ -11,7 +11,8 @@ def test_build_request_injects_pinned_context_block():
     req = build_request(task, model="m")
     system = req.messages[0].content
     assert "## Current context" in system
-    assert REFERENCE_NOW.strftime("%Y-%m-%d") in system  # pinned, not today's date
+    # Pinned, not today's date, and on the user turn so the system prompt stays cacheable.
+    assert REFERENCE_NOW.strftime("%Y-%m-%d") in req.messages[-1].content
 
 
 def test_build_request_uses_voice_prompt_for_voice_channel():

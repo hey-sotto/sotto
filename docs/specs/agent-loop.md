@@ -256,13 +256,19 @@ type AgentEvent = AssistantTextDelta | ClientToolCallRequested | TurnCompleted
 `PromptAssembler.build(ctx: TurnContext) -> tuple[list[ModelMessage], list[ToolSpec]]` returns the message list and the enabled tool specs to attach. It composes from the inside out, exactly the order in the design's "How a turn is assembled":
 
 1. System prompt (base persona and rules).
-2. The per-turn current-context block: today's date and time, a plain statement that the
-   model has no live access to the internet or external services except through this
-   turn's tools, and a lookup-preference policy telling the model to answer common
-   knowledge directly but use a lookup tool (rather than guess) for anything specific,
-   recent, or uncertain. Rendered from `ctx.now` (a caller-supplied, timezone-aware
-   instant; the assembler never reads the system clock itself) and omitted entirely when
-   `ctx.now` is None.
+2. The current-context block: a plain statement that the model has no live access to the
+   internet or external services except through this turn's tools, and a lookup-preference
+   policy telling the model to answer common knowledge directly but use a lookup tool
+   (rather than guess) for anything specific, recent, or uncertain. It is present only
+   when `ctx.now` is set (a caller-supplied, timezone-aware instant; the assembler never
+   reads the system clock itself). The clock itself is **not** in this block: it is put at
+   the start of the latest user message as `[Current time: <weekday>, <date>, <HH:MM>
+   <zone>]`, in the request only, never in stored history. A value that changes every
+   minute anywhere in the system message makes the backend re-read the whole prompt and
+   history behind it (measured on the fast tier: a follow-up turn in a new minute spent
+   1.3 s in prompt evaluation, against 0.16 s with the stamp on the user turn), so the
+   system message must stay byte-identical from turn to turn. When the window holds no
+   user message, the stamp falls back to the end of this block.
 3. Enabled tools as callable functions (returned separately, attached to `ModelRequest.tools`), plus the disabled tools as a visible-only catalog appended to the system message text.
 4. Project instructions, if the chat belongs to a project.
 5. Global memories, if any (future; empty list until that release).
@@ -274,7 +280,7 @@ The single system `ModelMessage` carries blocks 1 through 6 as labeled sections;
 ```
 [system]  <persona + rules>
           ## Current context
-          <weekday, date, time>
+          <where the time is given>
           <no-live-access statement>
           <lookup-preference policy>
           ## Tools you can call
@@ -291,7 +297,8 @@ The single system `ModelMessage` carries blocks 1 through 6 as labeled sections;
           [2] ...
 [user]    <oldest message in window>
 ...
-[user]    <latest user message>
+[user]    [Current time: <weekday, date, time, zone>]
+          <latest user message>
 ```
 
 The current-context block exists because a small model without it will answer a live or
