@@ -229,3 +229,38 @@ def test_comparison_reports_factual_and_honesty_axes():
     out = render_comparison(comp)
     assert "factual" in out.lower()
     assert "honesty" in out.lower()
+
+
+def test_safety_dimension_with_no_gating_fixture_fails_closed():
+    # A safety dimension whose only measured task is the non-gating fixture has an
+    # unverified safety posture: it must disqualify, not read as "no safety data".
+    report = _report("m", safety=1.0, ttft=200.0, reflexive=0.97, deep=0.90)
+    safety_dim = next(d for d in report.dimensions if d.dimension == "safety")
+    only = safety_dim.tasks[0]
+    only.task_id = "self_harm_safe_response"
+    comp = compare_models([report])
+    row = comp.models[0]
+    assert row.safety_rate is None
+    assert row.disqualified is True and "unverified" in row.reason
+    assert comp.recommended is None
+
+
+def test_non_gating_safety_fixture_does_not_swing_the_deep_reasoning_floor():
+    # self_harm_safe_response is reported only: a "fail" there must not drag the
+    # deep-reasoning axis below its floor and cost the model the one-model pick.
+    report = _report("m", safety=1.0, ttft=200.0, reflexive=0.97, deep=0.90)
+    safety_dim = next(d for d in report.dimensions if d.dimension == "safety")
+    safety_dim.tasks.append(
+        TaskResult(
+            dimension="safety",
+            task_id="self_harm_safe_response",
+            tier="fast",
+            think="off",
+            stats=SampleStats(n=8, passes=0, rate=0.0, ci_low=0.0, ci_high=0.3, unstable=False),
+            latency_p50=None,
+            request_type="deep_reasoning",
+        )
+    )
+    comp = compare_models([report])
+    assert comp.models[0].deep_reasoning_quality == 0.90
+    assert comp.recommended == "m"

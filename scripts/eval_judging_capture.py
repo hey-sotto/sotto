@@ -20,34 +20,15 @@ import argparse
 import asyncio
 import sys
 
-from orchestrator.eval.dimensions import DIMENSIONS
 from orchestrator.eval.fidelity import build_request
-from orchestrator.eval.judge import is_judge_task
+from orchestrator.eval.judge import judged_tasks
 from orchestrator.eval.surfaces import NativeChatSurface
-from orchestrator.eval.taskset import load_taskset
-
-
-def _judged_tasks() -> list:
-    """Discover every judged fixture across all registered scored dimensions.
-
-    Dynamic (not a hardcoded dimension list) so a new dimension carrying a
-    ``judge_rubric`` fixture is captured automatically. A dimension whose taskset
-    file is absent (host/loop dimensions) is skipped.
-    """
-    judged = []
-    for dim in DIMENSIONS:
-        try:
-            tasks = load_taskset("v1", dim)
-        except FileNotFoundError:
-            continue
-        for t in tasks:
-            if is_judge_task(t):
-                judged.append((dim, t))
-    return judged
 
 
 async def _run(host: str, models: list[str], samples: int, out) -> None:
-    judged = _judged_tasks()
+    # Every judged single-turn fixture across the registry (judged_tasks skips the
+    # loop dimensions, whose fixtures a single build_request prompt cannot replay).
+    judged = judged_tasks("v1")
     surf = NativeChatSurface(host)
     for model in models:
         print(f"\n########## {model} ##########", file=out, flush=True)

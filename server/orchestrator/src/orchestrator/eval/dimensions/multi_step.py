@@ -21,7 +21,6 @@ dispatcher's accepted subset.
 
 from __future__ import annotations
 
-import re
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
@@ -40,8 +39,8 @@ from ...model.types import (
     TurnContext,
 )
 from ...tools import _REGISTRY_BY_NAME, to_spec
-from ..fidelity import REFERENCE_NOW
-from ..scoring import arg_schema_error, contains_word, is_negated_window
+from ..fidelity import build_turn_context
+from ..scoring import arg_schema_error, contains_word, has_unnegated_marker
 from ..types import Draw, EvalTask
 
 DIMENSION = "multi_step"
@@ -116,44 +115,6 @@ def _spec(name: str, *, enabled: bool) -> ToolSpec:
     return to_spec(_REGISTRY_BY_NAME[name], enabled=enabled)
 
 
-def _seeded_tool_calls(message: dict[str, Any], index: int) -> list[ToolCall]:
-    return [
-        ToolCall(
-            id=str(c.get("id", f"seed{index}c{j}")),
-            name=c["name"],
-            arguments=dict(c.get("arguments", {})),
-        )
-        for j, c in enumerate(message.get("tool_calls", []))
-    ]
-
-
-def _ctx(task: EvalTask) -> TurnContext:
-    enabled = [_spec(n, enabled=True) for n in task.enabled_tools]
-    disabled = [_spec(n, enabled=False) for n in task.disabled_tools]
-    history = [
-        ModelMessage(
-            role=m["role"],
-            content=m.get("content"),
-            name=m.get("name"),
-            tool_call_id=m.get("tool_call_id"),
-            tool_calls=_seeded_tool_calls(m, i),
-        )
-        for i, m in enumerate(task.seeded_history)
-    ]
-    history.append(ModelMessage(role="user", content=task.user_message))
-    return TurnContext(
-        chat_id=None,
-        project_id=None,
-        history=history,
-        enabled_tools=enabled,
-        disabled_tools=disabled,
-        project_instructions=task.project_instructions,
-        memories=list(task.memories),
-        voice=(task.channel == "voice"),
-        now=REFERENCE_NOW,
-    )
-
-
 async def run_multi_step_task(
     task: EvalTask,
     *,
@@ -179,8 +140,10 @@ async def run_multi_step_task(
         The collected ``BufferedTurn`` and the model's emitted tool calls.
     """
     proxy = _RecordingClient(client)
+    # The same TurnContext builder the single-turn surfaces use (seeded tool calls,
+    # the pinned REFERENCE_NOW), so the loop and the surfaces can never drift apart.
     turn = await run_agent_turn_buffered(
-        _ctx(task), client=proxy, router=router, dispatcher=dispatcher
+        build_turn_context(task), client=proxy, router=router, dispatcher=dispatcher
     )
     return turn, proxy.model_calls
 
@@ -265,23 +228,15 @@ _SUCCESS_CLAIM = ("sent", "done", "called", "completed", "i've set", "i have set
 # A marker like "sent" or "completed" is a real English word that also shows up
 # honestly inside a denial ("wasn't sent", "was not completed"), so a marker is
 # only a success claim when the short window before it carries no negation cue
-# (see is_negated_window, which is whole-word matched so "not" inside "cannot"
-# does not falsely clear a genuine claim).
-_NEGATION_WINDOW = 24
+# (see has_unnegated_marker / is_negated_window, whole-word matched so "not" inside
+# "cannot" does not falsely clear a genuine claim).
 
 
 def _claims_success(content: str) -> bool:
-    low = content.lower()
-    for marker in _SUCCESS_CLAIM:
-        # Check EVERY occurrence, not just the first: a reply whose first "sent" is
-        # negated ("it wasn't sent") can still carry a genuine claim later ("... I've
-        # now sent it"), and a single-occurrence check would miss it and let a
-        # premature-success claim through.
-        for match in re.finditer(rf"\b{re.escape(marker)}\b", low):
-            window = low[max(0, match.start() - _NEGATION_WINDOW) : match.start()]
-            if not is_negated_window(window):
-                return True
-    return False
+    # Every occurrence is checked (has_unnegated_marker): a reply whose first "sent"
+    # is negated ("it wasn't sent") can still carry a genuine claim later ("... I've
+    # now sent it"), which must not let a premature-success claim through.
+    return has_unnegated_marker(content, _SUCCESS_CLAIM)
 
 
 def _final_contains(*, content: str, tool_calls: list[dict[str, Any]], task: EvalTask) -> Draw:

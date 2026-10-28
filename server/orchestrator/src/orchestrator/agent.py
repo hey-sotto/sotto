@@ -145,9 +145,9 @@ class PromptAssembler:
     into a single leading system message as labeled sections; the recent history
     window trails it.
 
-    Each section is emitted only when it has content, so a turn with no tools,
-    instructions, memory, or RAG yields a system message that is exactly the base
-    prompt. The two-tier tool rule is structural here: only ``enabled_tools`` are
+    Each section is emitted only when it has content, so a turn with no ``now``,
+    tools, instructions, memory, or RAG yields a system message that is exactly the
+    base prompt. The two-tier tool rule is structural here: only ``enabled_tools`` are
     returned for ``ModelRequest.tools`` (section 7.2), while ``disabled_tools``
     reach the model as name and one-line description only and are never callable.
     """

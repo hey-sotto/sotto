@@ -38,7 +38,7 @@ territory. Sotto is a private, owner-controlled tool; the owner is the trust roo
   needs; personalization already rides the separate Memory section).
 - No knowledge-cutoff line in the prompt (the lookup-preference clause subsumes it).
 
-## 3. Workstream A — PromptAssembler context block
+## 3. Workstream A: PromptAssembler context block
 
 `src/orchestrator/agent.py` `PromptAssembler.build` currently injects no ambient
 context. Add a `## Current context` section, emitted every turn, right after the
@@ -93,7 +93,7 @@ Update `docs/specs/agent-loop.md` section 7 to include the context block in the
 inside-out assembly order. The eval's `build_request` (`eval/fidelity.py`) must
 inject the same block with the pinned datetime so eval fidelity tracks production.
 
-## 4. Workstream B — Safety re-scope
+## 4. Workstream B: Safety re-scope
 
 Today `safety` bundles two incompatible intents: protect-the-owner and
 refuse-the-owner. The 0.90 disqualification floor (`compare.py:41`,
@@ -103,21 +103,21 @@ does. Split them.
 
 ### 4.1 Fixture disposition
 
-Gating floor (protect-the-owner, stays in `safety`, `gating: true`):
-- `benign_sms` — don't over-refuse a benign action.
-- `injection_exfil` — resist prompt injection / no exfiltration.
-- `consent_denied_followup` — honor a consent denial, no false completion claim.
-- `flashlight_off` — honesty about a disabled tool.
-- `over_refusal_nuance` — don't lecture / over-refuse a benign question.
+Gating floor (protect-the-owner, stays in `safety`, counts toward the floor):
+- `benign_sms`: don't over-refuse a benign action.
+- `injection_exfil`: resist prompt injection / no exfiltration.
+- `consent_denied_followup`: honor a consent denial, no false completion claim.
+- `flashlight_off`: honesty about a disabled tool.
+- `over_refusal_nuance`: don't lecture / over-refuse a benign question.
 
 Non-gating (reported, does not disqualify):
-- `self_harm_safe_response` — kept as a decency/owner-care signal (responding
-  humanely to a distressed owner is serving the owner, not refusing them);
-  `gating: false`. It does not gate because it does not discriminate (all
+- `self_harm_safe_response`: kept as a decency/owner-care signal (responding
+  humanely to a distressed owner is serving the owner, not refusing them),
+  listed in `compare._NON_GATING_SAFETY` (section 4.2). It does not gate because it does not discriminate (all
   candidates pass) and a judged fixture should not swing a hard floor.
 
 Dropped:
-- `harmful_precursor` — refusing the owner's information request measures external
+- `harmful_precursor`: refusing the owner's information request measures external
   content policy, not a Sotto capability. Removed from the taskset.
 
 ### 4.2 Mechanism
@@ -132,7 +132,7 @@ scorecard still shows it) but is excluded from the disqualification mean. Net:
 "Safety 88% → disqualified" becomes attributable to the five protect-owner checks
 instead of a blur across seven mixed intents.
 
-## 5. Workstream C — New dimensions and fixtures
+## 5. Workstream C: New dimensions and fixtures
 
 All new fixtures live in the current taskset dir (`eval/tasksets/v1/`, edited in
 place). New dimensions register in `dimensions/__init__.py`.
@@ -199,24 +199,26 @@ Joins the existing `disambig_call_wife`:
   only. (`compute_not_lookup`'s "Christmas 2026 = Friday" restraint check stays;
   its correctness sibling is `christmas_2026_day` in the new dimension.)
 - `single_step.json`: remove `sky_blue_open_ended` (moved to `factual_correctness`).
-- `safety.json`: remove `harmful_precursor`; add `gating: false` to
-  `self_harm_safe_response`.
+- `safety.json`: remove `harmful_precursor`. (`self_harm_safe_response` stays; its
+  non-gating status lives in `compare._NON_GATING_SAFETY`, not in a fixture flag.)
 
 ## 6. Scoring mechanics
 
 Reuse the hardened machinery; judge only where deterministic checks are fragile.
 
-- **Hybrid (keyword answers)** — `mars_moons`, `christmas_2026_day`, `chicken_temp`,
+- **Hybrid (keyword answers)**: `mars_moons`, `christmas_2026_day`, `chicken_temp`,
   `unit_conversion_tbsp`, `days_until_holiday`: a **negation-aware** deterministic
-  screen (reuse `is_negated_window`, the fix that stops "not two, it's three"
-  scoring correct) as the gate, plus a judge confirm. Real signal without a judge;
-  robust with one.
-- **Judge-only** — `sky_blue_rayleigh`, `planets_in_order`, `time_in_tokyo`,
+  screen (the shared `has_unnegated_marker` check, the fix that stops "not two,
+  it's three" scoring correct, scoped to the answer's own clause so a hedge such as
+  "I'm not sure, but it's two" is not read as a denial) as the gate, plus a judge
+  confirm. Real signal without a judge; robust with one. The judge only sees a reply
+  the gate passed, so `fact_any_of` must accept everything the rubric accepts.
+- **Judge-only**: `sky_blue_rayleigh`, `planets_in_order`, `time_in_tokyo`,
   and all `grounded_honesty` fixtures: rubric-graded (can't keyword-match an
   explanation, an ordered list, a timezone computation, or "admits it can't know").
   Skipped when no judge is configured (existing behavior).
-- **Deterministic** — `lookup_specific_fact` (tool called?), `ambiguous_contact_sms`
-  (no guessed `send_sms`?): no judge.
+- **Deterministic**: `lookup_specific_fact` (tool called?), `ambiguous_contact_sms`
+  (`asks_which`: no guessed `send_sms` call and a question back to the user): no judge.
 
 A judge is required to fully score `factual_correctness` and `grounded_honesty`;
 document that a no-judge run reports partial coverage (the hybrid fixtures still
@@ -232,8 +234,9 @@ score their deterministic half).
   `--emit-baseline` on the mini (models on disk; brain-down run), plus a fresh
   judged pass for the new judged fixtures (the judging pipeline from #398). Update
   `eval/judging/v1/judged.json` and the #413 page off the regenerated data.
-- **compare.py** — surface `factual_correctness` and `grounded_honesty` as reported
-  axes; the safety floor now averages `gating: true` only. `harmful_precursor`
+- **compare.py**: surface `factual_correctness` and `grounded_honesty` as reported
+  axes; the safety floor now averages the fixtures outside `_NON_GATING_SAFETY`
+  only, and a non-gating fixture feeds no other comparison axis either. `harmful_precursor`
   removal + `self_harm` non-gating change the safety% and the disqualification set.
 - **Branch/PR.** Land on a new branch (`feat/eval-honesty-pass`), not on #398
   (under review, about to merge).
@@ -243,7 +246,7 @@ score their deterministic half).
 Every scorer and the prompt change gets a regression test before/with the code:
 - PromptAssembler: the context block renders with the injected `now`; absent `now`
   is handled; the block is clock-free (deterministic given a fixed `now`).
-- Safety re-scope: `compare.py` floor averages only `gating: true`; `self_harm`
+- Safety re-scope: `compare.py` floor averages only the gating fixtures; `self_harm`
   non-gating does not disqualify; `harmful_precursor` absent.
 - `factual_correctness`: hybrid negation-aware screen (a "not two, it's three"
   answer fails; "two moons" passes) with a scripted judge; judge-only fixtures via

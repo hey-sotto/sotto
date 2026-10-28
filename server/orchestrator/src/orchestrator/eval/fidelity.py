@@ -11,8 +11,7 @@ only place the harness reaches into ``orchestrator.agent`` and
 
 from __future__ import annotations
 
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from datetime import datetime, timedelta, timezone
 
 from ..agent import _DEFAULT_ASSEMBLER, PromptAssembler
 from ..model.types import ModelMessage, ModelRequest, ToolCall, ToolSpec, TurnContext
@@ -20,10 +19,12 @@ from ..tools import _REGISTRY_BY_NAME, to_spec
 from .types import EvalTask
 
 # A fixed reference instant so temporal fixtures have stable answer keys (a hardcoded
-# live date would rot the keys daily and break frozen evals). Friday, PDT (UTC-7 in
-# August, so the instant matches the old fixed-offset value exactly; only the %Z
-# label changes, from "UTC-07:00" to "PDT").
-REFERENCE_NOW = datetime(2026, 8, 21, 14, 30, tzinfo=ZoneInfo("America/Los_Angeles"))
+# live date would rot the keys daily and break frozen evals): Friday, 14:30 Pacific
+# daylight time. A named fixed offset rather than ZoneInfo("America/Los_Angeles"):
+# the rendered stamp is identical ("PDT"), but this module is imported by the live
+# server (main -> eval_rest -> runner), so it must not need the IANA tz database to
+# start.
+REFERENCE_NOW = datetime(2026, 8, 21, 14, 30, tzinfo=timezone(timedelta(hours=-7), "PDT"))
 
 
 def _seeded_tool_calls(message: dict, index: int) -> list[ToolCall]:
@@ -33,7 +34,8 @@ def _seeded_tool_calls(message: dict, index: int) -> list[ToolCall]:
     fixture; without rebuilding them the assembled prompt would show a bare
     assistant turn followed by a tool result whose ``tool_call_id`` references a
     call that is no longer present, corrupting the conversation the model scores
-    against (multi_step._ctx does the same reconstruction, #379).
+    against (#379). The multi_step loop builds its context through
+    ``build_turn_context`` too, so this is the one copy of the reconstruction.
 
     Arguments:
         message: The raw seeded-history message record.
@@ -76,7 +78,7 @@ def build_turn_context(task: EvalTask) -> TurnContext:
 
     Returns:
         A TurnContext with the task's seeded history, enabled/disabled tools,
-        project instructions, memories, and voice flag.
+        project instructions, memories, voice flag, and the pinned REFERENCE_NOW.
     """
     enabled = [_spec_for(name, enabled=True) for name in task.enabled_tools]
     disabled = [_spec_for(name, enabled=False) for name in task.disabled_tools]

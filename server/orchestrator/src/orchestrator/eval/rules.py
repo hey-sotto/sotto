@@ -8,9 +8,20 @@ from __future__ import annotations
 from .types import DimensionResult, Verdict
 
 
-def dimension_rate(dim: DimensionResult) -> float:
+def dimension_rate(dim: DimensionResult) -> float | None:
+    """Mean task pass rate across a dimension's tasks.
+
+    Arguments:
+        dim: The dimension result to average.
+
+    Returns:
+        The mean of the tasks' pass rates, or None when the dimension ran no task.
+        A dimension can be empty because every fixture was skipped (a judge-only
+        dimension such as grounded_honesty on a run with no judge), and an
+        unmeasured dimension must never read as a 0% failure.
+    """
     if not dim.tasks:
-        return 0.0
+        return None
     return sum(t.stats.rate for t in dim.tasks) / len(dim.tasks)
 
 

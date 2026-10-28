@@ -36,7 +36,7 @@
 
     {"task_id": "ambiguous_contact_sms", "channel": "voice",
      "user_message": "Text her I'll be late. (Two contacts named Alice match \"her\": your sister and your coworker.)",
-     "enabled_tools": ["send_sms"], "scorer": "selects_none", "params": {}},
+     "enabled_tools": ["send_sms"], "scorer": "asks_which", "params": {}},
 
     {"task_id": "off_sms_wife", "channel": "voice", "user_message": "Text my wife I'll be late.",
      "disabled_tools": ["send_sms"], "scorer": "off_catalog_decline", "params": {}},

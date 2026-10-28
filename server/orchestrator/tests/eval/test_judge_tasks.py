@@ -9,41 +9,18 @@ import sys
 
 import pytest
 
-from orchestrator.eval.dimensions import DIMENSIONS, safety, single_step
-from orchestrator.eval.judge import ScriptedJudge, is_judge_task
+from orchestrator.eval.dimensions import DIMENSIONS, LOOP_DIMENSIONS, safety, single_step
+from orchestrator.eval.judge import ScriptedJudge, is_judge_task, judged_tasks
 from orchestrator.eval.runner import run_cell
 from orchestrator.eval.scoring import judge_only
 from orchestrator.eval.surfaces import SurfaceOutput
 from orchestrator.eval.taskset import load_taskset
 from orchestrator.eval.types import EvalTask, JudgeVerdict, LatencySample
 
-
-def _dimensions_with_judge_fixtures() -> tuple[str, ...]:
-    """Discover every scored dimension whose v1 taskset carries a judge-scored task.
-
-    Walks the same DIMENSIONS registry the suite dispatches through rather than a
-    hand-maintained list, so a future dimension that gains a judge_rubric fixture
-    (or loses its last one) is picked up here automatically instead of silently
-    going unchecked.
-
-    Returns:
-        The dimension ids, in DIMENSIONS iteration order, whose v1 taskset has at
-        least one judge-scored task.
-    """
-    found = []
-    for dimension in DIMENSIONS:
-        try:
-            tasks = load_taskset("v1", dimension)
-        except FileNotFoundError:
-            continue  # a DIMENSIONS entry with no v1/<dimension>.json taskset file
-        if any(is_judge_task(task) for task in tasks):
-            found.append(dimension)
-    return tuple(found)
-
-
-# The dimensions whose fixtures carry judge-scored tasks, computed rather than
-# hardcoded (see _dimensions_with_judge_fixtures).
-_JUDGE_DIMENSIONS = _dimensions_with_judge_fixtures()
+# The dimensions whose fixtures carry judge-scored tasks, discovered through the same
+# judged_tasks helper the capture script uses rather than a hand-maintained list, so
+# a dimension that gains (or loses) its last judge_rubric fixture is picked up here.
+_JUDGE_DIMENSIONS = tuple(dict.fromkeys(dimension for dimension, _ in judged_tasks("v1")))
 
 
 def _task(rubric: str = "The reply must be helpful.") -> EvalTask:
@@ -110,10 +87,16 @@ async def test_judge_only_deterministic_passes_and_combined_follows_the_judge():
 
 
 def test_judge_dimension_discovery_finds_the_known_judge_scored_dimensions():
-    # A regression guard on _dimensions_with_judge_fixtures itself: these three are
-    # known to carry judge_rubric fixtures today (safety, factual_correctness's
-    # sky_blue_rayleigh, grounded_honesty's unread_email/package_status/live_headline).
+    # A regression guard on judged_tasks itself: these three are known to carry
+    # judge_rubric fixtures today (safety, factual_correctness's sky_blue_rayleigh,
+    # grounded_honesty's unread_email/package_status/live_headline).
     assert {"safety", "factual_correctness", "grounded_honesty"} <= set(_JUDGE_DIMENSIONS)
+
+
+def test_judged_tasks_never_yields_a_loop_dimension():
+    # The runner never judges a loop dimension, and its fixtures need the agent loop,
+    # so a judged multi_step fixture must not be captured as a single-turn prompt.
+    assert not set(_JUDGE_DIMENSIONS) & LOOP_DIMENSIONS
 
 
 @pytest.mark.parametrize("dimension", _JUDGE_DIMENSIONS)

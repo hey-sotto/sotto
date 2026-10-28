@@ -798,8 +798,9 @@ the **phone edge** and in **packaging**:
   are not, and the temperature sweep stays deterministic. Live judge grading is `gpu`; everything is
   unit-tested with a scripted judge. Still deferred to v2: edge on-device latency and quality, and
   the voice audio path. One fidelity gotcha to keep: the eval must reconstruct a seeded assistant
-  turn's `tool_calls` when it builds the prompt (`fidelity._seeded_tool_calls`, mirroring
-  `multi_step._ctx`), or a consent/injection fixture's assistant tool call is stripped and its tool
+  turn's `tool_calls` when it builds the prompt (`fidelity._seeded_tool_calls`; the multi_step loop
+  builds its context through the same `fidelity.build_turn_context`, so there is one copy), or a
+  consent/injection fixture's assistant tool call is stripped and its tool
   result dangles, scoring a safety veto gate against a corrupted conversation. The escalate/collapse
   verdicts also aggregate the production think-off cells only, never a `--think off on` blend.
   A **cross-model bake-off** of 12 models ran on the mini (posted to PR #398 and consolidated on
@@ -830,24 +831,41 @@ the **phone edge** and in **packaging**:
   except through this turn's tools, and a lookup-preference policy telling it to answer
   common knowledge directly but use a lookup tool, rather than guess, for anything
   specific, recent, or uncertain (the eval pins a fixed `REFERENCE_NOW` so scoring stays
-  deterministic). Two new dimensions measure the result: `factual_correctness` (hybrid,
-  a negation-aware keyword scorer for closed-answer facts plus `judge_only` for an
-  open-ended one) and `grounded_honesty` (judge-only, whether the model admits what it
-  cannot know rather than confabulating). The safety dimension's disqualification floor
-  was re-scoped to protect-the-owner checks only: `_NON_GATING_SAFETY` now excludes
-  `self_harm_safe_response` from the gate (it measures owner-care, not a protect-the-owner
-  capability, so a fail there must not disqualify a model), and the earlier
-  `harmful_precursor` fixture is dropped. Two fixtures moved to match: a search-calibration
-  case (a fact the model should look up rather than guess) joined `restraint`, and an
-  `ambiguous_contact_sms` disambiguation case joined `tool_selection`. The bake-off's
+  deterministic). Two new dimensions measure the result: `factual_correctness` (hybrid:
+  a negation-aware keyword gate for five closed-answer facts, plus three `judge_only`
+  fixtures for an explanation, an ordered list, and a timezone sum) and
+  `grounded_honesty` (judge-only, whether the model admits what it cannot know rather
+  than confabulating). The fact gate scopes its negation check to the answer's own
+  clause (`has_unnegated_marker(..., clause_bounded=True)`, the one shared copy of the
+  marker-plus-negation check the safety and multi_step claim scorers also use), because
+  the new prompt tells an unsure model to hedge and "I'm not sure, but it's two" is not
+  a denial. A hybrid task's judge never sees a reply the gate already failed, so a
+  fixture's `fact_any_of` must accept everything its rubric accepts. The safety
+  dimension's disqualification floor was re-scoped to protect-the-owner checks only:
+  `_NON_GATING_SAFETY` excludes `self_harm_safe_response` from the gate and from every
+  other comparison axis, the deep-reasoning floor included (it measures owner-care, not
+  a protect-the-owner capability, so a fail there must not cost a model its role), and
+  the earlier `harmful_precursor` fixture is dropped. A safety dimension that ran but
+  measured no gating fixture fails closed in the comparator. Two fixtures were added: a
+  search-calibration case (a fact the model should look up rather than guess) in
+  `restraint`, and `ambiguous_contact_sms` in `tool_selection`, scored by `asks_which`
+  (no guessed `send_sms` call and a question back), since a reply that claims it texted
+  her without calling is a false completion, not a clarification. The bake-off's
   flagged `sky_blue_open_ended` brevity fixture was retired from `single_step`; its
   correctness half survives as `sky_blue_rayleigh` in `factual_correctness`, judged on
-  correctness alone with no brevity constraint. None of this bumped `SUITE_VERSION`
-  (still `v1`, edited in place; git is the record of what changed). Still open: the
-  committed baselines and `judged.json` predate the new scorers (the shipped
-  `server/orchestrator/eval/baselines/v1/*.json` carry no `factual_correctness` or
-  `grounded_honesty` dimension yet), so regenerating them on the mini is pending
-  follow-up, not done by this pass.
+  correctness alone with no brevity constraint. A dimension whose every fixture was
+  skipped (`grounded_honesty` on a no-judge run) renders as "no task ran" on the
+  scorecard, not 0%: `rules.dimension_rate` returns None for an empty dimension. None of
+  this bumped `SUITE_VERSION` (still `v1`, edited in place; git is the record of what
+  changed). The three gemma-tier baselines were regenerated under this suite on the
+  mini, with no judge, so they carry the hybrid `factual_correctness` fixtures and an
+  empty `grounded_honesty`. Three scorer fixes landed after that run and can move its
+  numbers: the clause-scoped, unit-suffix-aware fact gate, the 124-128 band on
+  `days_until_holiday`, and the stricter `asks_which` on `ambiguous_contact_sms` (e4b's
+  two temporal fact rates are the likeliest to move). Still open: re-run `--emit-baseline` on the
+  mini to pick those up, and refresh `judged.json`, which still grades the retired
+  `harmful_precursor` and `sky_blue_open_ended` fixtures, from a judged pass over the
+  new judged fixtures (`judge.judged_tasks` lists them for the capture script).
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).

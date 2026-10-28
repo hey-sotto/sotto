@@ -214,6 +214,7 @@ class TurnContext:
     rag_chunks: list["RagChunk"] = field(default_factory=list)
     tier_override: ModelTier | None = None
     max_tool_iterations: int = 8         # guards the server-side inner loop
+    now: datetime | None = None          # tz-aware turn instant for the current-context block (section 7)
 
 async def run_agent_turn(
     ctx: TurnContext,
