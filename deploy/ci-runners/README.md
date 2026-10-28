@@ -23,6 +23,27 @@ docker compose -f deploy/ci-runners/compose.yml down   # to stop
 docker logs -f sotto-ci-laptop                          # to watch
 ```
 
+### Registering without a stored PAT
+
+The compose file wants a long-lived PAT in `runner.env`. The image can instead register once
+with a short-lived registration token and keep its registration in a volume, so no secret is
+written to disk and a restart reuses the registration. This is how `sotto-ci-mini` runs on the
+Mac mini:
+
+```bash
+docker build -t sotto-ci-linux-runner:noble deploy/ci-runners
+TOKEN=$(gh api -X POST repos/doyled-it/sotto/actions/runners/registration-token -q .token)
+docker run -d --name sotto-ci-mini --network host --restart unless-stopped \
+  -e REPO_URL=https://github.com/doyled-it/sotto -e RUNNER_SCOPE=repo -e RUNNER_NAME=sotto-ci-mini \
+  -e LABELS=sotto-ci -e RUNNER_WORKDIR=/tmp/runner/work -e RUNNER_TOKEN="$TOKEN" \
+  -e CONFIGURED_ACTIONS_RUNNER_FILES_DIR=/runner-data -e DISABLE_AUTOMATIC_DEREGISTRATION=true \
+  -v sotto-ci-mini-data:/runner-data -v /var/run/docker.sock:/var/run/docker.sock \
+  sotto-ci-linux-runner:noble
+```
+
+Removing it for good takes both `docker rm -f sotto-ci-mini` and deleting the runner under the
+repo's Settings, Actions, Runners, since automatic deregistration is off.
+
 ### Why `network_mode: host` is mandatory
 
 The Orchestrator Python gate starts a Postgres `services:` container and its
