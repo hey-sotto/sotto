@@ -18,7 +18,6 @@ from pathlib import Path
 import pytest
 
 from orchestrator.agent import run_agent_turn, run_agent_turn_buffered
-from orchestrator.config import DEFAULT_EDGE_TAG, load_router_config
 from orchestrator.model.router import ModelRouter
 from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
 from orchestrator.model.types import (
@@ -63,17 +62,6 @@ def _tool(name: str, risk: str = "low") -> ToolSpec:
 def test_router_resolves_edge_to_the_configured_tag() -> None:
     """resolve returns the injected edge tag, never a hardcoded literal."""
     assert _router().resolve("edge") == EDGE_TAG
-
-
-def test_config_loads_the_edge_placeholder_tag() -> None:
-    """load_router_config carries the placeholder edge tag with no env set."""
-    assert load_router_config().tags["edge"] == DEFAULT_EDGE_TAG
-
-
-def test_config_edge_tag_overridable_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """SOTTO_MODEL_EDGE overrides the edge placeholder, so it stays a config change."""
-    monkeypatch.setenv("SOTTO_MODEL_EDGE", "edge-from-env")
-    assert load_router_config().tags["edge"] == "edge-from-env"
 
 
 def test_loop_and_router_have_no_hardcoded_model_tag() -> None:

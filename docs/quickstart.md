@@ -99,18 +99,19 @@ permissions; you never place it in `.env` or in `docs/`.
 
 ## 3. Pull the models
 
-The served tiers are the verified Gemma 4 tags from
-[`server/.env.example`](../server/.env.example). Pull them once into whichever
-Ollama you are using.
+Sotto runs one model. Pull the recommended one (the `recommended` tag in
+[`server/orchestrator/eval/comparison/v1/comparison.json`](../server/orchestrator/eval/comparison/v1/comparison.json))
+and the embedding model once into whichever Ollama you are using. To run a different
+model, pick it in either app, or set `SOTTO_MODEL` in
+[`server/.env.example`](../server/.env.example).
 
 Path A (native Ollama on the Mac):
 
 ```bash
 ollama serve                      # if not already running as a service
-ollama pull gemma4:26b            # SOTTO_MODEL_FAST, the everyday low-latency turn
-ollama pull gemma4:31b-it-qat     # SOTTO_MODEL_QUALITY, the escalation tier
+ollama pull gemma4:31b-mlx        # the recommended model
 ollama pull nomic-embed-text      # SOTTO_EMBED_MODEL, embeddings for RAG
-ollama list                       # confirm the three tags are present
+ollama list                       # confirm both tags are present
 ```
 
 Path B (the in-container engine): bring the stack up first (step 4) so the `ollama`
@@ -120,13 +121,14 @@ service exists, then pull into it:
 docker compose -f deploy/compose.linux-nvidia.yml exec ollama \
   ollama pull gemma4:26b
 docker compose -f deploy/compose.linux-nvidia.yml exec ollama \
-  ollama pull gemma4:31b-it-qat
-docker compose -f deploy/compose.linux-nvidia.yml exec ollama \
   ollama pull nomic-embed-text
 ```
 
-The orchestrator treats an unpullable tag as a startup error with a clear message,
-not a silent fallback, so pull all three before starting it.
+The in-container engine runs GGUF tags, not the MLX recommendation, so on this path
+set `SOTTO_MODEL=gemma4:26b` for the orchestrator.
+
+If the selected model is not pulled, the orchestrator still starts. It logs a warning
+naming the `ollama pull` command, and turns fail until the model is there.
 
 ## 4. Bring up the services
 

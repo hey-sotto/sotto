@@ -66,14 +66,14 @@ from orchestrator.config import (
     load_memory_retrieval_config,
     load_model_config,
     load_model_prefs_path,
-    load_router_config,
     load_server_config,
     load_tools_config,
     require_peer_header,
+    warn_removed_model_env_vars,
 )
 from orchestrator.embedding import OllamaEmbedder
 from orchestrator.errors import APIError, error_body, install_error_handlers
-from orchestrator.eval.packaged import PackagedComparison, load_comparison
+from orchestrator.eval.packaged import PackagedComparison, load_comparison, recommended_tag
 from orchestrator.eval_rest import router as eval_router
 from orchestrator.memory import MemoryStore, RetentionConfig
 from orchestrator.memory_capture import (
@@ -88,7 +88,8 @@ from orchestrator.memory_retrieval import MemoryRetriever
 from orchestrator.model.backends.ollama import ModelBackendError, OllamaModelClient
 from orchestrator.model.router import ModelRouter, UnknownModelAliasError
 from orchestrator.model.types import ModelClient, ModelMessage, TurnContext
-from orchestrator.model_prefs import ModelPrefs
+from orchestrator.model_prefs import ModelPrefs, resolve_selected_model
+from orchestrator.models_rest import ModelManagementClient
 from orchestrator.models_rest import router as models_router
 from orchestrator.rest import router as rest_router
 from orchestrator.schemas import (
@@ -164,27 +165,42 @@ async def _retention_sweep_loop(interval_seconds: float) -> None:
             logger.warning("memory retention sweep failed, will retry next cycle", exc_info=True)
 
 
-async def _pin_active_model_on_startup() -> None:
-    """Re-pin the persisted active model resident on startup (issue #226).
+def _startup_pin_client() -> ModelManagementClient | None:
+    """Return the client that pins the selected model at startup, if it can pin.
 
-    Picking a single active model pins it loaded to kill cold-load latency; that
-    residency does not survive an orchestrator restart, so the persisted choice is
-    re-pinned here. Best-effort: with no active model this is a no-op (so a
-    GPU-free test run touches no backend), and a failure to reach the backend is
-    logged and swallowed rather than blocking startup. The routing override itself
-    is applied per turn in ``request_router``, so persistence holds even if the
-    warm-up pin fails.
+    Tests replace this so a lifespan run never reaches a real backend.
+
+    Returns:
+        The process model client when it has a ``pin`` method, else None.
     """
-    active = model_prefs.get_active()
-    if active is None:
+    return _model_client if hasattr(_model_client, "pin") else None  # type: ignore[return-value]
+
+
+async def _pin_selected_model_on_startup() -> None:
+    """Load the selected model and keep it resident from the moment the server starts.
+
+    A model that is already loaded answers the first turn at once, where a model
+    loaded on demand makes that turn wait. The pin (Ollama ``keep_alive: -1``,
+    residency verified) is applied to the resolved model whatever its source: an
+    app pick, ``SOTTO_MODEL``, or the packaged recommendation. A model that will not
+    load (not pulled, not resident afterwards, engine unreachable) is a warning
+    naming the pull command, and startup continues; turns then fail with the
+    backend error until the model is pulled.
+    """
+    client = _startup_pin_client()
+    if client is None:
         return
-    pin = getattr(_model_client, "pin", None)
-    if pin is None:
-        return
+    tag = selected_model()
     try:
-        await pin(active)
-    except ModelBackendError:
-        logger.warning("could not re-pin active model '%s' on startup", active, exc_info=True)
+        await client.pin(tag)
+    except ModelBackendError as error:
+        logger.warning(
+            "could not load the selected model '%s' at startup: %s; "
+            "turns will fail until it is pulled (ollama pull %s)",
+            tag,
+            error,
+            tag,
+        )
 
 
 def _audit_sweep_interval(window_seconds: float) -> float:
@@ -240,9 +256,10 @@ async def _audit_sweep_loop(interval_seconds: float, window_seconds: float) -> N
 
 @contextlib.asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Warm the model pin and run the background sweepers (memory.md 3, tools.md 7.4).
+    """Pin the selected model and run the background sweepers (memory.md 3, tools.md 7.4).
 
-    On startup the persisted active model is re-pinned resident (issue #226).
+    On startup a removed model setting that is still in the environment is named in
+    a warning, and the selected model is pinned resident (#226, #418).
     Without this hook the memory retention model never runs in the service either:
     the store grows without bound, tombstones never hard-purge, and the per-scope
     cap is never enforced. When a finite audit retention window is configured, a
@@ -256,7 +273,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     Arguments:
         _app: The FastAPI application (unused; the sweepers read the module state).
     """
-    await _pin_active_model_on_startup()
+    warn_removed_model_env_vars()
+    await _pin_selected_model_on_startup()
     if _recording_argument_content():
         logger.warning(
             "audit debug mode is ON: the audit trail is recording tool argument "
@@ -459,10 +477,9 @@ store = build_store()
 model_config = load_model_config()
 _model_client: ModelClient = OllamaModelClient(model_config.base_url, api_key=model_config.api_key)
 
-# The persisted single active-model preference (issue #226). Picking a model pins
-# it resident and overrides the fast/quality routing; the choice is written here so
-# it survives a restart. request_router() reads it each turn, so the transient
-# per-request router honors the pinned model; the lifespan re-pins it on startup.
+# The persisted model pick (issue #226). Picking a model pins it resident; the choice
+# is written here so it survives a restart. selected_model() reads it each turn, and
+# the lifespan pins the resolved model on startup.
 model_prefs = ModelPrefs(load_model_prefs_path())
 
 # The packaged cross-model comparison (#418), read once at import. None when the
@@ -824,64 +841,35 @@ def _pick_id(header: str | None, body: str | None, *, field: str) -> str | None:
     return header if header is not None else body
 
 
-def create_router() -> ModelRouter:
-    """Build the tier router from configuration, validating tags at startup.
+def selected_model() -> str:
+    """Return the model Sotto runs, resolved on every call.
 
-    The tags are injected from config (``SOTTO_MODEL_FAST`` / ``SOTTO_MODEL_QUALITY``)
-    and never hardcoded in the router or the loop. Construction raises
-    ``MissingModelTagError`` when a served tier's tag is unset, so the process
-    fails loudly at launch rather than silently substituting a model. This runs in
-    ``run()`` (real startup), not at import, so the GPU-free test suite need not
-    set the tags.
+    The model picked in an app wins, then ``SOTTO_MODEL``, then the recommended
+    model from the packaged evaluation data.
 
     Returns:
-        The configured ModelRouter.
+        The backend tag every turn is sent to.
     """
-    config = load_router_config()
-    return ModelRouter(
-        config.tags,
-        token_budget=config.token_budget,
-        hard_task_min_chars=config.hard_task_min_chars,
-        hard_task_keywords=config.hard_task_keywords,
+    return resolve_selected_model(
+        persisted=model_prefs.get_active(),
+        configured=load_model_config().model,
+        recommended=recommended_tag(packaged_comparison),
     )
 
 
 def request_router() -> ModelRouter:
-    """Build the tier router used on the live request path.
+    """Build the router used on the live request path, from the selected model.
 
-    The router is the only place that maps a tier to a backend tag, so the loop
-    never hardcodes one. Strict per-tier validation belongs to startup wiring
-    (``create_router`` in ``run``); on the request path, until the per-tier tags
-    and the OpenAI alias surface land (api.md section 6), both served tiers fall
-    back to the single configured ``SOTTO_MODEL_TAG`` so a dev or test run with
-    only that tag set still serves. The edge tag comes from config and is never
-    served live (the router downgrades an edge request to fast).
+    Both served tiers resolve to the one selected model, so the router only
+    survives to keep the alias echo and the edge downgrade working until it is
+    removed.
 
     Returns:
-        A ModelRouter built from the configured tags and routing knobs.
+        A ModelRouter whose every tier is the selected model.
     """
-    config = load_router_config()
-    tags = dict(config.tags)
-    for tier in ("fast", "quality"):
-        if not tags.get(tier):
-            logger.warning(
-                "served tier '%s' has no tag; backfilling from SOTTO_MODEL_TAG "
-                "for the dev/test request path (quality turns are served from the "
-                "single configured model). Set SOTTO_MODEL_%s to silence this.",
-                tier,
-                tier.upper(),
-            )
-            tags[tier] = model_config.model
-    router = ModelRouter(
-        tags,
-        token_budget=config.token_budget,
-        hard_task_min_chars=config.hard_task_min_chars,
-        hard_task_keywords=config.hard_task_keywords,
-    )
-    # Apply the persisted single active-model override (issue #226): when a model
-    # is pinned, every tier resolves to it, so the transient per-request router
-    # honors the user's pick. choose() still runs, so the echoed alias stays honest.
-    router.set_active(model_prefs.get_active())
+    model = selected_model()
+    router = ModelRouter({"fast": model, "quality": model})
+    router.set_active(model)
     return router
 
 
@@ -1399,10 +1387,6 @@ def run() -> None:
     the environment.
     """
     import uvicorn
-
-    # Validate the model tags at startup: an unset SOTTO_MODEL_FAST / _QUALITY
-    # fails loudly here rather than silently substituting a model mid-turn.
-    create_router()
 
     config = load_server_config()
     uvicorn.run("orchestrator.main:app", host=config.host, port=config.port, reload=False)

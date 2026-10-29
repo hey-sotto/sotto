@@ -15,7 +15,7 @@ backend.
 
 The backend URL and model tag come from the environment, never hardcoded, so the
 same test runs against any reachable Ollama: ``OLLAMA_HOST`` (default loopback)
-and ``SOTTO_MODEL_FAST`` (default the verified fast tag, see Decision Log #98).
+and ``SOTTO_MODEL`` (default the verified recommended tag, see Decision Log #98).
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from orchestrator.model.types import (
 pytestmark = pytest.mark.gpu
 
 OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
-FAST_TAG = os.environ.get("SOTTO_MODEL_FAST", "gemma4:26b")
+MODEL_TAG = os.environ.get("SOTTO_MODEL", "gemma4:26b-mlx")
 
 # Gemma 4 emits reasoning tokens before visible content, so a trivial turn needs
 # enough headroom to finish reasoning and still produce content under the cap.
@@ -49,7 +49,7 @@ _MAX_TOKENS = 512
 def _trivial_request() -> ModelRequest:
     """A short, no-tool completion request used by the live checks."""
     return ModelRequest(
-        model=FAST_TAG,
+        model=MODEL_TAG,
         messages=[
             ModelMessage(
                 role="user", content="In one short sentence, what is the capital of France?"

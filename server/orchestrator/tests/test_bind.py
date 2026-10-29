@@ -22,9 +22,6 @@ def test_run_binds_loopback_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     """With no env override, ``run()`` binds uvicorn to ``127.0.0.1:8000``."""
     monkeypatch.delenv("SOTTO_ORCH_HOST", raising=False)
     monkeypatch.delenv("SOTTO_ORCH_PORT", raising=False)
-    # run() validates the model tags at startup, so they must be set.
-    monkeypatch.setenv("SOTTO_MODEL_FAST", "tag-fast")
-    monkeypatch.setenv("SOTTO_MODEL_QUALITY", "tag-quality")
 
     captured: dict[str, Any] = {}
 
@@ -45,8 +42,6 @@ def test_run_honors_public_bind_override(monkeypatch: pytest.MonkeyPatch) -> Non
     """A container sets ``SOTTO_ORCH_HOST=0.0.0.0`` and ``run()`` honors it."""
     monkeypatch.setenv("SOTTO_ORCH_HOST", "0.0.0.0")
     monkeypatch.setenv("SOTTO_ORCH_PORT", "8000")
-    monkeypatch.setenv("SOTTO_MODEL_FAST", "tag-fast")
-    monkeypatch.setenv("SOTTO_MODEL_QUALITY", "tag-quality")
 
     captured: dict[str, Any] = {}
 

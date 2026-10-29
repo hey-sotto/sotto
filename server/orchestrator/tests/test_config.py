@@ -5,28 +5,31 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from orchestrator.config import (
-    DEFAULT_MODEL_TAG,
     DEFAULT_OLLAMA_HOST,
     DEFAULT_ORCH_HOST,
     DEFAULT_ORCH_PORT,
     load_model_config,
     load_server_config,
+    removed_model_env_vars,
+    warn_removed_model_env_vars,
 )
 
 
 def test_defaults_when_env_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     """With no env vars set, the documented placeholder defaults are used."""
     monkeypatch.delenv("OLLAMA_HOST", raising=False)
-    monkeypatch.delenv("SOTTO_MODEL_TAG", raising=False)
+    monkeypatch.delenv("SOTTO_MODEL", raising=False)
     monkeypatch.delenv("SOTTO_OLLAMA_API_KEY", raising=False)
 
     config = load_model_config()
 
     assert config.base_url == DEFAULT_OLLAMA_HOST
-    assert config.model == DEFAULT_MODEL_TAG
+    assert config.model is None
     assert config.api_key == ""
 
 
@@ -40,12 +43,43 @@ def test_ollama_api_key_loaded_from_env(monkeypatch: pytest.MonkeyPatch) -> None
 def test_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     """Environment variables override the defaults so tags are a config change."""
     monkeypatch.setenv("OLLAMA_HOST", "http://host.docker.internal:11434")
-    monkeypatch.setenv("SOTTO_MODEL_TAG", "gemma4:31b")
-
     config = load_model_config()
 
     assert config.base_url == "http://host.docker.internal:11434"
-    assert config.model == "gemma4:31b"
+
+
+def test_load_model_config_reads_sotto_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SOTTO_MODEL names the model the server runs when nothing is picked in an app."""
+    monkeypatch.setenv("SOTTO_MODEL", "gemma4:31b-mlx")
+    assert load_model_config().model == "gemma4:31b-mlx"
+
+
+def test_blank_sotto_model_is_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A blank SOTTO_MODEL is the same as an unset one."""
+    monkeypatch.setenv("SOTTO_MODEL", "  ")
+    assert load_model_config().model is None
+
+
+def test_removed_model_env_vars_lists_only_set_ones() -> None:
+    """Only the removed variables that are set, in the documented order, are listed."""
+    environ = {"SOTTO_MODEL_QUALITY": "x", "SOTTO_MODEL_FAST": "y", "SOTTO_MODEL": "z"}
+    assert removed_model_env_vars(environ) == ["SOTTO_MODEL_FAST", "SOTTO_MODEL_QUALITY"]
+
+
+def test_warn_removed_model_env_vars_logs_one_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Every removed variable that is set is named in a single warning."""
+    warn_removed_model_env_vars({"SOTTO_MODEL_FAST": "a", "SOTTO_ROUTER_TOKEN_BUDGET": "9"})
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "SOTTO_MODEL_FAST, SOTTO_ROUTER_TOKEN_BUDGET" in warnings[0].getMessage()
+
+
+def test_no_warning_when_nothing_removed_is_set(caplog: pytest.LogCaptureFixture) -> None:
+    """A clean environment logs nothing."""
+    warn_removed_model_env_vars({"SOTTO_MODEL": "a"})
+    assert not caplog.records
 
 
 def test_server_bind_defaults_to_loopback(monkeypatch: pytest.MonkeyPatch) -> None:

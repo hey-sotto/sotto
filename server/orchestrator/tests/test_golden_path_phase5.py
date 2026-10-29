@@ -197,9 +197,8 @@ def test_override_points_the_orchestrator_at_the_fake_model(override: dict[str, 
     env = override["services"]["orchestrator"]["environment"]
     # The one production knob the golden path repoints: OLLAMA_HOST at the stand-in.
     assert env["OLLAMA_HOST"] == "http://fake-model:11434"
-    # The router fails loud on an unset tag, so the served tiers get placeholder tags.
-    assert env["SOTTO_MODEL_FAST"]
-    assert env["SOTTO_MODEL_QUALITY"]
+    # The stand-in ignores the tag, but the orchestrator reports it, so pin one.
+    assert env["SOTTO_MODEL"]
 
 
 def test_override_stands_in_the_speech_services(override: dict[str, Any]) -> None:

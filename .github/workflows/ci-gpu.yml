@@ -28,9 +28,9 @@ jobs:
         working-directory: server/orchestrator
     env:
       # The runner is the inference host, so the live backend is loopback. The
-      # fast tag is read from the environment, never hardcoded in a module.
+      # model tag is read from the environment, never hardcoded in a module.
       OLLAMA_HOST: http://127.0.0.1:11434
-      SOTTO_MODEL_FAST: gemma4:26b
+      SOTTO_MODEL: gemma4:26b-mlx
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -46,9 +46,9 @@ jobs:
         run: uv sync --all-extras --dev
 
       - name: GPU tests (pytest -m gpu)
-        # The fast tier as the mini serves it. The test's own default is the GGUF tag,
-        # which the mini does not keep pulled (voice needs the MLX build, see the
-        # CLAUDE.md MLX gotcha), so without this every live turn ends in an error.
+        # The model the mini serves. The MLX build is what voice needs (see the
+        # CLAUDE.md MLX gotcha), and the mini does not keep a GGUF tag pulled, so
+        # without this every live turn ends in an error.
         env:
-          SOTTO_MODEL_FAST: gemma4:26b-mlx
+          SOTTO_MODEL: gemma4:26b-mlx
         run: uv run pytest -m gpu

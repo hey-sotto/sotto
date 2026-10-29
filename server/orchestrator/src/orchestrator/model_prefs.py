@@ -6,10 +6,9 @@
 Picking a single active model must survive an orchestrator restart, so the
 choice is persisted outside the process. This is a deliberately tiny JSON file
 (``{"active": "<tag>" | null}``) rather than a new database table: it holds one
-scalar preference, is read once per request to seed the transient
-:class:`~orchestrator.model.router.ModelRouter`, and never needs a migration or a
-query. The path is configured (``SOTTO_MODEL_PREFS_FILE``); a missing file simply
-means no active model is pinned.
+scalar preference, is read once per request to resolve the selected model, and never
+needs a migration or a query. The path is configured (``SOTTO_MODEL_PREFS_FILE``);
+a missing file simply means nothing has been picked.
 """
 
 from __future__ import annotations
@@ -22,6 +21,22 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 _ACTIVE_KEY = "active"
+
+
+def resolve_selected_model(
+    *, persisted: str | None, configured: str | None, recommended: str
+) -> str:
+    """Choose the model Sotto runs, from its three possible sources.
+
+    Arguments:
+        persisted: The model picked in an app, saved in the preferences file.
+        configured: The model named by ``SOTTO_MODEL``.
+        recommended: The recommended model from the packaged evaluation data.
+
+    Returns:
+        The first non-empty of persisted, configured and recommended.
+    """
+    return persisted or configured or recommended
 
 
 class ModelPrefs:
@@ -43,7 +58,7 @@ class ModelPrefs:
         self._active = self._read_active()
 
     def get_active(self) -> str | None:
-        """Return the pinned active model tag, or None when tier routing is on."""
+        """Return the picked model tag, or None when nothing has been picked."""
         return self._active
 
     def set_active(self, model: str | None) -> None:
@@ -51,7 +66,7 @@ class ModelPrefs:
 
         Arguments:
             model: The backend tag to pin as the single active model, or None to
-                restore per-tier routing.
+                clear the pick.
         """
         self._active = model or None
         self._write()

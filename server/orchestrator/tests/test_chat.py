@@ -5,16 +5,18 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import httpx
 import pytest
 
 from orchestrator import main
-from orchestrator.main import app, get_model_client, request_router
+from orchestrator.eval.verdict import DEFAULT_RECOMMENDED
+from orchestrator.main import app, get_model_client
 from orchestrator.model.testing import EchoModelClient, ScriptedModelClient, ScriptedStep
 from orchestrator.model.types import TurnContext
+from orchestrator.model_prefs import ModelPrefs
 from orchestrator.store import InMemoryChatStore
 
 
@@ -292,41 +294,14 @@ async def test_blank_routing_header_falls_back_to_default(client: httpx.AsyncCli
     assert response.json()["project_id"]
 
 
-def test_request_router_warns_when_backfilling_unset_served_tags(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+def test_selected_model_falls_back_to_the_packaged_recommendation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Backfilling a served tier from SOTTO_MODEL_TAG logs a visible warning.
-
-    The request-path router tolerates unset per-tier tags in dev and test, but
-    the silent substitution the strict startup wiring forbids must at least be
-    observable so a quality-routed turn served from the fast model is not silent.
-    """
-    monkeypatch.delenv("SOTTO_MODEL_FAST", raising=False)
-    monkeypatch.delenv("SOTTO_MODEL_QUALITY", raising=False)
-
-    with caplog.at_level(logging.WARNING):
-        request_router()
-
-    backfill_warnings = [
-        r
-        for r in caplog.records
-        if r.levelno == logging.WARNING and "backfilling" in r.getMessage()
-    ]
-    assert len(backfill_warnings) == 2
-
-
-def test_request_router_silent_when_served_tags_set(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """With both served tags set, the router builds with no backfill warning."""
-    monkeypatch.setenv("SOTTO_MODEL_FAST", "fast-tag")
-    monkeypatch.setenv("SOTTO_MODEL_QUALITY", "quality-tag")
-
-    with caplog.at_level(logging.WARNING):
-        router = request_router()
-
-    assert router.resolve("fast") == "fast-tag"
-    assert not [r for r in caplog.records if "backfilling" in r.getMessage()]
+    """With no pick and no SOTTO_MODEL, the packaged recommendation is the model."""
+    monkeypatch.delenv("SOTTO_MODEL", raising=False)
+    monkeypatch.setattr(main, "model_prefs", ModelPrefs(tmp_path / "p.json"))
+    monkeypatch.setattr(main, "packaged_comparison", None)
+    assert main.selected_model() == DEFAULT_RECOMMENDED
 
 
 # --- the model alias selects the dispatched backend tag (issue #26) ----------
@@ -352,9 +327,8 @@ def _capture_scripted(reply: str = "ok") -> ScriptedModelClient:
 async def test_quality_alias_dispatches_quality_tag(
     client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """model: sotto-quality dispatches the configured SOTTO_MODEL_QUALITY tag (api.md 6)."""
-    monkeypatch.setenv("SOTTO_MODEL_FAST", "fast-26b")
-    monkeypatch.setenv("SOTTO_MODEL_QUALITY", "quality-31b")
+    """model: sotto-quality dispatches the one selected model (api.md 6)."""
+    monkeypatch.setenv("SOTTO_MODEL", "model-26b")
     scripted = _capture_scripted()
 
     response = await client.post(
@@ -363,7 +337,7 @@ async def test_quality_alias_dispatches_quality_tag(
     )
 
     assert response.status_code == 200
-    assert scripted.calls[0].model == "quality-31b"
+    assert scripted.calls[0].model == "model-26b"
     assert response.json()["model"] == "sotto-quality"
 
 
@@ -377,8 +351,7 @@ async def test_quality_alias_dispatches_quality_tag_when_streaming(
     closes the gap where the echoed alias and the dispatched tag could diverge on
     the SSE path.
     """
-    monkeypatch.setenv("SOTTO_MODEL_FAST", "fast-26b")
-    monkeypatch.setenv("SOTTO_MODEL_QUALITY", "quality-31b")
+    monkeypatch.setenv("SOTTO_MODEL", "model-26b")
     scripted = _capture_scripted()
 
     response = await client.post(
@@ -393,15 +366,14 @@ async def test_quality_alias_dispatches_quality_tag_when_streaming(
     assert response.status_code == 200
     # Reading the body drives the SSE generator, which dispatches the turn.
     assert response.text
-    assert scripted.calls[0].model == "quality-31b"
+    assert scripted.calls[0].model == "model-26b"
 
 
 async def test_fast_alias_dispatches_fast_tag(
     client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """model: sotto-fast dispatches the configured SOTTO_MODEL_FAST tag, not quality."""
-    monkeypatch.setenv("SOTTO_MODEL_FAST", "fast-26b")
-    monkeypatch.setenv("SOTTO_MODEL_QUALITY", "quality-31b")
+    """model: sotto-fast dispatches the one selected model."""
+    monkeypatch.setenv("SOTTO_MODEL", "model-26b")
     scripted = _capture_scripted()
 
     response = await client.post(
@@ -410,7 +382,7 @@ async def test_fast_alias_dispatches_fast_tag(
     )
 
     assert response.status_code == 200
-    assert scripted.calls[0].model == "fast-26b"
+    assert scripted.calls[0].model == "model-26b"
 
 
 async def test_quality_alias_overrides_routing_policy(
@@ -422,8 +394,7 @@ async def test_quality_alias_overrides_routing_policy(
     would route ``fast``. Sending ``sotto-quality`` must override that and dispatch
     the quality tag (first-match-wins rule 1, explicit override).
     """
-    monkeypatch.setenv("SOTTO_MODEL_FAST", "fast-26b")
-    monkeypatch.setenv("SOTTO_MODEL_QUALITY", "quality-31b")
+    monkeypatch.setenv("SOTTO_MODEL", "model-26b")
     scripted = _capture_scripted()
 
     response = await client.post(
@@ -433,7 +404,7 @@ async def test_quality_alias_overrides_routing_policy(
 
     assert response.status_code == 200
     # A bare "hello" would route fast; the alias override forces quality.
-    assert scripted.calls[0].model == "quality-31b"
+    assert scripted.calls[0].model == "model-26b"
     assert response.json()["model"] == "sotto-quality"
 
 
@@ -441,8 +412,7 @@ async def test_auto_alias_dispatches_routed_tag(
     client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """sotto-auto leaves routing to choose: a benign turn dispatches the fast tag."""
-    monkeypatch.setenv("SOTTO_MODEL_FAST", "fast-26b")
-    monkeypatch.setenv("SOTTO_MODEL_QUALITY", "quality-31b")
+    monkeypatch.setenv("SOTTO_MODEL", "model-26b")
     scripted = _capture_scripted()
 
     response = await client.post(
@@ -451,7 +421,7 @@ async def test_auto_alias_dispatches_routed_tag(
     )
 
     assert response.status_code == 200
-    assert scripted.calls[0].model == "fast-26b"
+    assert scripted.calls[0].model == "model-26b"
     assert response.json()["model"] == "sotto-fast"
 
 

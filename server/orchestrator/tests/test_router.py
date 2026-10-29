@@ -56,17 +56,6 @@ def test_resolve_returns_injected_tags() -> None:
     assert router.resolve("quality") == "beta:quality"
 
 
-def test_resolve_reads_env_loaded_tags(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The tags dict is loaded from SOTTO_MODEL_FAST / SOTTO_MODEL_QUALITY."""
-    from orchestrator.config import load_router_config
-
-    monkeypatch.setenv("SOTTO_MODEL_FAST", "fast-from-env")
-    monkeypatch.setenv("SOTTO_MODEL_QUALITY", "quality-from-env")
-    router = ModelRouter(load_router_config().tags)
-    assert router.resolve("fast") == "fast-from-env"
-    assert router.resolve("quality") == "quality-from-env"
-
-
 @pytest.mark.parametrize(
     ("missing", "variable"),
     [("fast", "SOTTO_MODEL_FAST"), ("quality", "SOTTO_MODEL_QUALITY")],
@@ -211,31 +200,6 @@ def test_router_source_has_no_literal_model_tag() -> None:
     """router.py must not embed a concrete model tag; tags are injected."""
     source = Path(__file__).resolve().parents[1] / "src" / "orchestrator" / "model" / "router.py"
     assert "gemma" not in source.read_text().lower()
-
-
-# --- main.py wiring (criterion 1: tags read from config in main wiring) -------
-
-
-def test_create_router_reads_tags_from_config(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The main.py builder injects the env-loaded tags into the router."""
-    from orchestrator.main import create_router
-
-    monkeypatch.setenv("SOTTO_MODEL_FAST", "wired-fast")
-    monkeypatch.setenv("SOTTO_MODEL_QUALITY", "wired-quality")
-    router = create_router()
-    assert router.resolve("fast") == "wired-fast"
-    assert router.resolve("quality") == "wired-quality"
-
-
-def test_create_router_raises_on_unset_tag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Startup wiring fails loudly when a served tier's tag is unset."""
-    from orchestrator.main import create_router
-
-    monkeypatch.delenv("SOTTO_MODEL_FAST", raising=False)
-    monkeypatch.setenv("SOTTO_MODEL_QUALITY", "wired-quality")
-    with pytest.raises(MissingModelTagError) as excinfo:
-        create_router()
-    assert "SOTTO_MODEL_FAST" in str(excinfo.value)
 
 
 # --- single active-model override (issue #226) -------------------------------

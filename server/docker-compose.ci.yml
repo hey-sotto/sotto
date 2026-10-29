@@ -47,10 +47,8 @@ services:
       # The one production knob the golden path repoints: dial the stand-in model
       # engine instead of host-native Ollama (config-and-secrets.md section 4.1).
       OLLAMA_HOST: http://fake-model:11434
-      # The router fails loud on an unset served tier, so supply placeholder tags.
-      # The stand-in ignores them; they only satisfy the fail-loud tier validation.
-      SOTTO_MODEL_FAST: gemma4:26b
-      SOTTO_MODEL_QUALITY: gemma4:31b-it-qat
+      # The stand-in ignores the model tag; this pins the tag the golden path reports.
+      SOTTO_MODEL: gemma4:26b-mlx
       # This CI stack has no iroh sidecar to stamp X-Sotto-Peer, so the golden path
       # curls the orchestrator directly. Open the documented sidecar-less escape
       # hatch (config-and-secrets.md) so the peer-header backstop does not 403 the

@@ -43,6 +43,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Now the source, then install the project itself into the same venv.
 COPY src ./src
 COPY migrations ./migrations
+# The packaged evaluation data the server reads for its recommended model.
+COPY eval ./eval
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --extra postgres
 
