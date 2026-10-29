@@ -303,3 +303,19 @@ async def test_run_suite_accepts_a_loop_router_spelling_the_model_canonically():
         router=router,
     )
     assert report.dimensions
+
+
+async def test_a_two_tier_run_emits_no_tier_verdicts():
+    report = await run_suite(
+        model="m",
+        tiers=["fast", "quality"],
+        think_modes=["off"],
+        samples=2,
+        dimensions=["single_step"],
+        suite_version="v1",
+        surface_for=lambda tier, think: _surface_factory(["Paris.", "Paris."]),
+        on_progress=lambda ev: None,
+        host_label="local",
+    )
+    assert {t.tier for d in report.dimensions for t in d.tasks} == {"fast", "quality"}
+    assert report.verdicts == []

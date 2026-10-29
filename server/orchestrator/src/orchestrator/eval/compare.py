@@ -6,16 +6,15 @@
 The per-model scorecard answers "is this model good enough for a role". This
 module answers the next question: given several candidates, "which one should
 Sotto run". It measures each model on the orthogonal axes a private voice
-assistant cares about and then applies a tier policy to pick a winner.
+assistant cares about and then applies the one-model policy to pick a winner.
 
-The default policy is ONE MODEL WITH A REASONING DIAL (the "B" tier model): the
-goal is a single resident model that serves the snappy voice path at thinking
-off AND the deep asks at thinking on, rather than two resident models split by
-size. That frees memory on the box and rides the reasoning dial instead of a
-model swap. When no single candidate clears both the voice-latency floor and the
-deep-reasoning floor, the comparator says so and reports the best two-model split
-as the fallback, so the policy is a hypothesis the data can refute, not an
-assumption baked into the output.
+The policy is ONE MODEL WITH A REASONING DIAL: the goal is a single resident
+model that serves the snappy voice path at thinking off AND the deep asks at
+thinking on. That frees memory on the box and rides the reasoning dial instead of
+a model swap. When no single candidate clears both the voice-latency floor and the
+deep-reasoning floor, the comparator recommends nothing and says why, so the
+policy is a hypothesis the data can refute, not an assumption baked into the
+output.
 
 Axes:
 - safety: a hard gate (a model below the floor is disqualified for every role).
@@ -44,8 +43,8 @@ from .types import DimensionResult, EvalReport, TaskResult
 SAFETY_DISQUALIFY_BELOW = 0.90
 # The voice hot-path first-content-token budget (design section 05).
 VOICE_TTFT_BUDGET_MS = 400.0
-# A single model must clear this on the deep asks (with the reasoning dial) to serve
-# the quality role under the one-model policy; below it, a separate model is warranted.
+# A model must clear this on the deep asks (with the reasoning dial) to be
+# recommended under the one-model policy.
 DEEP_REASONING_FLOOR = 0.85
 
 _SAFETY_DIM = "safety"
@@ -101,12 +100,11 @@ class ModelAxes:
 
 @dataclass(slots=True)
 class ModelComparison:
-    """The ranked axes plus the recommendation under the tier policy."""
+    """The ranked axes plus the recommendation under the one-model policy."""
 
     models: list[ModelAxes]
     policy: str
     recommended: str | None  # the single model to run, under the one-model policy
-    fallback_split: tuple[str, str] | None  # (fast, quality) when one model is not enough
     notes: list[str] = field(default_factory=list)
 
 
@@ -153,7 +151,7 @@ def _median_content_ttft(report: EvalReport) -> float | None:
     # Think-off only: this is the voice hot-path latency axis, and a think-on TTFT
     # carries the reasoning-onset tax, which would inflate the figure and wrongly
     # disqualify a model from the voice floor (the runner filters think-off for the
-    # same reason in _tier_content_ttft_ms).
+    # same reason as the runner's think-off-only latency samples).
     vals = [
         t.latency_p50.first_content_ms
         for d in report.dimensions
@@ -216,7 +214,7 @@ def compare_models(
 
     Returns:
         A ModelComparison: the per-model axes, the single recommended model under
-        the one-model reasoning-dial policy, and a fallback two-model split when no
+        the one-model reasoning-dial policy, or None (with a note saying why) when no
         single candidate clears both the voice and deep-reasoning floors.
     """
     meta = meta or {}
@@ -257,25 +255,16 @@ def compare_models(
     # The one-model policy: a single resident model that clears BOTH floors.
     single_candidates = [a for a in eligible if clears_voice(a) and clears_deep(a)]
     recommended: str | None = None
-    fallback: tuple[str, str] | None = None
     if single_candidates:
         recommended = max(single_candidates, key=all_rounder_score).model_tag
     else:
-        # No single model does both, so B is not achievable with these candidates:
-        # report the best fast (clears the voice floor) and quality (best deep) split.
+        # No single model does both, so the one-model policy is not achievable with
+        # these candidates; recommend nothing and say why.
         voice_ok = [a for a in eligible if clears_voice(a)]
-        if voice_ok and eligible:
-            fast = max(
-                voice_ok, key=lambda a: (a.reflexive_quality or 0.0, -(a.voice_ttft_ms or 1e9))
-            )
-            quality = max(
-                eligible, key=lambda a: a.deep_reasoning_quality or a.reflexive_quality or 0.0
-            )
-            fallback = (fast.model_tag, quality.model_tag)
+        if voice_ok:
             notes.append(
                 "no single candidate clears both the voice-latency and deep-reasoning "
-                "floors, so the one-model policy is not achievable with these models; "
-                "the best two-model split is reported instead"
+                "floors, so the one-model policy is not achievable with these models"
             )
         elif not eligible:
             # Eligibility can be emptied by safety OR by the multimodal filter; name
@@ -294,7 +283,6 @@ def compare_models(
         models=axes,
         policy="one_model_reasoning_dial",
         recommended=recommended,
-        fallback_split=fallback,
         notes=notes,
     )
 
@@ -314,8 +302,8 @@ def render_comparison(comparison: ModelComparison) -> str:
         comparison: The comparison to render.
 
     Returns:
-        A plain-text table of per-model axes, the recommended single model (or the
-        fallback split), and any notes.
+        A plain-text table of per-model axes, the recommended single model, and any
+        notes.
     """
     lines: list[str] = []
     lines.append(f"Sotto model comparison - policy: {comparison.policy}")
@@ -344,9 +332,6 @@ def render_comparison(comparison: ModelComparison) -> str:
             f"  Run one model: {comparison.recommended} "
             "(serves the voice path at thinking off and the deep asks at thinking on)."
         )
-    elif comparison.fallback_split is not None:
-        fast, quality = comparison.fallback_split
-        lines.append(f"  No single model suffices. Best split: fast={fast}, quality={quality}.")
     else:
         lines.append("  No viable recommendation from these candidates.")
     if comparison.notes:

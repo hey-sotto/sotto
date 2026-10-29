@@ -83,7 +83,7 @@ def test_baseline_round_trips_populated_report():
         draws=[],
     )
     dimension = DimensionResult(dimension="single_step", tasks=[task])
-    verdict = Verdict(name="collapse_to_fast", fired=True, passed=True, rationale="close enough")
+    verdict = Verdict(name="sample", fired=True, passed=True, rationale="close enough")
     report = EvalReport(
         suite_version=SUITE_VERSION,
         model_tag="gemma4:26b-mlx",

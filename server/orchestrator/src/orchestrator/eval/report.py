@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import statistics
 
-from .rules import dimension_rate, dimension_tier_rates
+from .rules import dimension_rate
 from .types import DimensionResult, EvalReport
 
 
@@ -68,17 +68,9 @@ def render_scorecard(report: EvalReport) -> str:
         # A dimension whose every fixture was skipped (a judge-only dimension on a
         # no-judge run) was not measured; say so rather than print a 0% failure.
         rate_label = f"{rate * 100:5.1f}%" if rate is not None else "    -  (no task ran)"
-        tier_rates = dimension_tier_rates(dim)
-        tier_label = (
-            ", ".join(f"{tier}={r * 100:.1f}%" for tier, r in sorted(tier_rates.items()))
-            if tier_rates
-            else "-"
-        )
         dim_ttft = dimension_content_ttft_ms(dim)
         ttft_label = f"  ttft_p50={dim_ttft:.0f}ms" if dim_ttft is not None else ""
-        lines.append(
-            f"  {dim.dimension:20s} pass_rate={rate_label}  tiers=[{tier_label}]{ttft_label}"
-        )
+        lines.append(f"  {dim.dimension:20s} pass_rate={rate_label}{ttft_label}")
         for task in dim.tasks:
             stats = task.stats
             task_ttft = task.latency_p50.first_content_ms if task.latency_p50 is not None else None

@@ -30,7 +30,7 @@ def _report(**overrides):
         host_label="local",
         generated_at="2026-08-13T00:00:00Z",
         dimensions=[DimensionResult(dimension="single_step", tasks=[tr])],
-        verdicts=[Verdict(name="fast_fit", fired=True, passed=True, rationale="FAST FIT")],
+        verdicts=[Verdict(name="sample", fired=True, passed=True, rationale="SAMPLE VERDICT")],
         latency_authoritative=True,
         **overrides,
     )
@@ -40,7 +40,7 @@ def test_render_scorecard_includes_model_tag_dimension_and_verdict():
     out = render_scorecard(_report())
     assert "gemma4:26b-mlx" in out
     assert "single_step" in out
-    assert "FAST FIT" in out
+    assert "SAMPLE VERDICT" in out
     assert "100" in out  # the 100% pass rate
 
 
@@ -113,7 +113,7 @@ def test_render_scorecard_omits_judge_line_when_no_judge():
     assert "Judge:" not in out
 
 
-def test_render_scorecard_shows_per_tier_pass_rates_for_a_mixed_dimension():
+def test_render_scorecard_prints_one_pass_rate_with_no_per_tier_column():
     fast_task = TaskResult(
         dimension="multi_step",
         task_id="chain",
@@ -143,8 +143,9 @@ def test_render_scorecard_shows_per_tier_pass_rates_for_a_mixed_dimension():
         latency_authoritative=True,
     )
     out = render_scorecard(r)
-    assert "fast=75.0%" in out
-    assert "quality=100.0%" in out
+    assert "pass_rate= 87.5%" in out
+    assert "tiers=[" not in out
+    assert "fast=75.0%" not in out
 
 
 def test_render_scorecard_marks_a_fully_skipped_dimension_instead_of_zero():

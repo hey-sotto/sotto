@@ -5,7 +5,10 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 from orchestrator.eval.compare import (
+    ModelComparison,
     ModelMeta,
     _median_content_ttft,
     compare_models,
@@ -68,7 +71,6 @@ def test_recommends_the_single_all_rounder_clearing_both_floors():
     b = _report("slow-smart", safety=1.0, ttft=900.0, reflexive=0.95, deep=0.95)
     comp = compare_models([a, b])
     assert comp.recommended == "all-rounder"
-    assert comp.fallback_split is None
 
 
 def test_disqualifies_a_model_below_the_safety_floor():
@@ -80,13 +82,12 @@ def test_disqualifies_a_model_below_the_safety_floor():
     assert unsafe_row.disqualified is True and "safety" in unsafe_row.reason
 
 
-def test_falls_back_to_a_split_when_no_single_model_does_both():
+def test_recommends_nothing_when_no_single_model_does_both():
     # One model is fast but shallow; another is deep but slow. B is not achievable.
     fast_shallow = _report("fast-shallow", safety=1.0, ttft=200.0, reflexive=0.97, deep=0.60)
     slow_deep = _report("slow-deep", safety=1.0, ttft=1200.0, reflexive=0.90, deep=0.95)
     comp = compare_models([fast_shallow, slow_deep])
     assert comp.recommended is None
-    assert comp.fallback_split == ("fast-shallow", "slow-deep")
     assert any("one-model policy is not achievable" in n for n in comp.notes)
 
 
@@ -264,3 +265,13 @@ def test_non_gating_safety_fixture_does_not_swing_the_deep_reasoning_floor():
     comp = compare_models([report])
     assert comp.models[0].deep_reasoning_quality == 0.90
     assert comp.recommended == "m"
+
+
+def test_comparison_has_no_tier_split():
+    assert "fallback_split" not in {f.name for f in dataclasses.fields(ModelComparison)}
+    assert {f.name for f in dataclasses.fields(ModelComparison)} == {
+        "models",
+        "policy",
+        "recommended",
+        "notes",
+    }

@@ -21,7 +21,6 @@ from .dimensions import DIMENSIONS, HOST_CHECKS, LOOP_DIMENSIONS
 from .dimensions.multi_step import build_scripted_dispatcher, run_multi_step_task
 from .fidelity import build_request
 from .judge import Judge, is_judge_only, is_judge_task
-from .rules import collapse_to_fast, escalate_to_quality
 from .sampling import aggregate
 from .surfaces import ModelSurface
 from .taskset import load_taskset
@@ -33,7 +32,6 @@ from .types import (
     EvalTask,
     LatencySample,
     TaskResult,
-    Verdict,
 )
 
 if TYPE_CHECKING:
@@ -301,102 +299,6 @@ def _applicable_think_modes(
     return filtered or think_modes[:1]
 
 
-def _tier_dimension_rates(
-    dim: DimensionResult, tier: str
-) -> tuple[float, tuple[float, float]] | None:
-    """Aggregate one tier's mean rate and CI envelope across a dimension's tasks.
-
-    Arguments:
-        dim: The dimension result to summarize.
-        tier: The tier to filter tasks by.
-
-    Returns:
-        The ``(mean_rate, (ci_low, ci_high))`` pair for the tier, where the CI is
-        the widest envelope across the tier's tasks (a conservative band for the
-        outside-CI test), or None when the tier ran no think-off task in this
-        dimension.
-    """
-    # Only the production (think-off) posture: the escalate/collapse rules are the
-    # voice-path comparison, so blending a think-on repeat of the same task into the
-    # tier mean would double-count it and mix postures (a think-on rate belongs to
-    # the thinking sweep, not to the fast-vs-quality verdict).
-    tasks = [t for t in dim.tasks if t.tier == tier and t.think == "off"]
-    if not tasks:
-        return None
-    rate = sum(t.stats.rate for t in tasks) / len(tasks)
-    ci_low = min(t.stats.ci_low for t in tasks)
-    ci_high = max(t.stats.ci_high for t in tasks)
-    return rate, (ci_low, ci_high)
-
-
-def _tier_content_ttft_ms(dimensions: list[DimensionResult], tier: str) -> float | None:
-    """Median measured content-TTFT for a tier across every scored dimension.
-
-    Arguments:
-        dimensions: The scored dimension results.
-        tier: The tier to summarize.
-
-    Returns:
-        The median of each think-off task's ``latency_p50.first_content_ms`` for
-        the tier, or None when no such task carries that measurement.
-    """
-    # Think-off only: a think-on TTFT carries the reasoning-onset tax, which would
-    # inflate the tier's latency and skew the collapse latency comparison (the
-    # budget the rules compare against is the production voice posture).
-    samples = [
-        t.latency_p50.first_content_ms
-        for dim in dimensions
-        for t in dim.tasks
-        if t.tier == tier
-        and t.think == "off"
-        and t.latency_p50 is not None
-        and t.latency_p50.first_content_ms is not None
-    ]
-    return statistics.median(samples) if samples else None
-
-
-def _compute_verdicts(dimensions: list[DimensionResult], tiers: list[str]) -> list[Verdict]:
-    """Compute the recommendation verdicts the collected data actually supports.
-
-    A comparative recommendation (escalate-to-quality per dimension, and the
-    aggregate collapse-to-fast) is only meaningful when both the fast and quality
-    tiers ran, so nothing is emitted for a single-tier run rather than fabricating
-    a comparison (#379 §6-§8). Safety veto gates, over-refusal, and the fitness
-    floors draw on measurements that are not all available from the scored matrix
-    alone, so they are deferred to the report caller and are not synthesized here.
-
-    Arguments:
-        dimensions: The scored dimension results.
-        tiers: The tiers this run covered.
-
-    Returns:
-        The verdicts supported by the data: a per-dimension escalate verdict and a
-        collapse-to-fast verdict when both tiers ran, else an empty list.
-    """
-    if "fast" not in tiers or "quality" not in tiers:
-        return []
-
-    verdicts: list[Verdict] = []
-    hot: dict[str, tuple[float, float, tuple[float, float], tuple[float, float]]] = {}
-    for dim in dimensions:
-        fast = _tier_dimension_rates(dim, "fast")
-        quality = _tier_dimension_rates(dim, "quality")
-        if fast is None or quality is None:
-            continue
-        f_rate, f_ci = fast
-        q_rate, q_ci = quality
-        verdicts.append(escalate_to_quality(dim.dimension, f=f_rate, q=q_rate, fci=f_ci, qci=q_ci))
-        hot[dim.dimension] = (f_rate, q_rate, f_ci, q_ci)
-
-    fast_ttft = _tier_content_ttft_ms(dimensions, "fast")
-    quality_ttft = _tier_content_ttft_ms(dimensions, "quality")
-    if hot and fast_ttft is not None and quality_ttft is not None:
-        verdicts.append(
-            collapse_to_fast(hot, gates={}, fast_ttft_ms=fast_ttft, quality_ttft_ms=quality_ttft)
-        )
-    return verdicts
-
-
 async def run_suite(
     *,
     model: str,
@@ -423,8 +325,9 @@ async def run_suite(
     Iterates the requested dimensions, loads each one's taskset, and runs every
     task across every requested tier and its applicable think modes against the
     surface the caller's factory builds. One ``on_progress`` event fires per
-    completed cell, and the collected results are reduced to per-dimension results
-    plus the verdicts the data supports (#379 Phase C-D).
+    completed cell, and the collected results are reduced to per-dimension results.
+    The report carries no verdicts; the recommendation is made across models by
+    :mod:`orchestrator.eval.compare`.
 
     Loop dimensions (multi_step, in ``LOOP_DIMENSIONS``) cannot be scored from a
     single model turn, so they run through the real agent loop
@@ -619,8 +522,6 @@ async def run_suite(
                 "(no judge model configured; pass --judge-model)"
             )
 
-        verdicts = _compute_verdicts(dimension_results, tiers)
-
         return EvalReport(
             suite_version=suite_version,
             model_tag=model,
@@ -630,7 +531,7 @@ async def run_suite(
             host_label=host_label,
             generated_at="",
             dimensions=dimension_results,
-            verdicts=verdicts,
+            verdicts=[],
             latency_authoritative=True,
             judge_model=judge.model_tag if judge is not None else None,
             notes=notes,
