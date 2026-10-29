@@ -47,7 +47,13 @@ def test_methodology_html_has_no_unfilled_slots_and_key_content():
     assert "<!-- SLOT:" not in html
     assert "Rayleigh" in html
     assert "tool_selection" in html
+    assert 'id="verdict-rules"' in html
     assert "—" not in html  # no em dash
+
+
+def test_methodology_page_has_no_tier_vocabulary():
+    page = render_methodology_html(Path("eval"), TEMPLATES)
+    assert [p.pattern for p in FORBIDDEN if p.search(page)] == []
 
 
 def test_generate_writes_both_pages(tmp_path):

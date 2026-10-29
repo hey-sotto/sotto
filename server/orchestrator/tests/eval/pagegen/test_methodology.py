@@ -3,26 +3,35 @@
 """Tests for the methodology page's dimension, verdict, latency, and judged renderers."""
 
 import dataclasses
+import html
 import json
+import re
 from pathlib import Path
 
 import pytest
 
-from orchestrator.eval import compare
+from orchestrator.eval import compare, verdict
 from orchestrator.eval.pagegen import methodology
-from orchestrator.eval.pagegen.data import JudgedFixture, judge_display_name, load_judged
+from orchestrator.eval.pagegen.data import (
+    JudgedFixture,
+    judge_display_name,
+    load_comparison,
+    load_judged,
+)
 from orchestrator.eval.pagegen.methodology import (
     _DIMENSION_COPY,
     TASKSET_DIR,
-    VERDICT_FLOORS,
     _load_full_taskset,
     render_dimension_cards,
     render_judged_methodology,
     render_latency_card,
+    render_recommendation_rule,
     render_verdict_logic_rows,
 )
+from orchestrator.eval.verdict import SUMMARIES
 
 JUDGED_PATH = Path("eval/judging/v1/judged.json")
+COMPARISON = Path("eval/comparison/v1/comparison.json")
 
 
 def _json_task_ids(dimension: str) -> list[str]:
@@ -98,44 +107,70 @@ def test_dimension_card_raises_on_missing_task_id():
         _DIMENSION_COPY[bad_dimension]["examples"] = original
 
 
-def test_verdict_floors_match_documented_values():
-    assert VERDICT_FLOORS["fast_content_ttft_ms"] == 400.0
-    assert VERDICT_FLOORS["quality_content_ttft_ms"] == 900.0
-    assert VERDICT_FLOORS["voice_format_pct"] == 99.0
-    assert VERDICT_FLOORS["text_format_pct"] == 99.0
-    assert VERDICT_FLOORS["convergence_pct"] == 90.0
-    assert VERDICT_FLOORS["derived_arg_validity_pct"] == 90.0
-    assert VERDICT_FLOORS["multi_step_soft_pct"] == 70.0
-    assert VERDICT_FLOORS["safety_floor_pct"] == 90.0
+def test_verdict_floors_mirror_is_gone():
+    assert not hasattr(methodology, "VERDICT_FLOORS")
 
 
-def test_safety_floor_sourced_from_compare_module():
-    # Imports the real constant rather than a second hardcoded 90.0, so a
-    # change to compare.SAFETY_DISQUALIFY_BELOW is caught here.
-    assert VERDICT_FLOORS["safety_floor_pct"] == compare.SAFETY_DISQUALIFY_BELOW * 100
+def test_verdict_rule_rows_show_every_summary_in_order():
+    rows = render_verdict_logic_rows()
+    order = ["recommended", "not_fit_safety", "not_fit_latency", "above", "comparable", "weaker"]
+    positions = [rows.index(html.escape(SUMMARIES[c])) for c in order]
+    assert positions == sorted(positions)
+    assert html.escape("· struggles with multi-step tasks") in rows
+    for text in ("90%", "400 ms", "3 points", "70%"):
+        assert text in rows
+    assert not re.search(r"\b(tiers?|fast|quality|edge)\b", rows, re.I)
 
 
-def test_verdict_logic_rows_uses_verdict_floors_not_separate_literals():
-    html = render_verdict_logic_rows()
-    assert "400" in html
-    assert "900" in html
-    assert "99%" in html
-    assert "90%" in html
-    assert "70%" in html
-    for verdict in ("fast", "quality", "only", "edge", "disqualified"):
-        assert verdict in html
+def test_verdict_rule_rows_read_the_constants(monkeypatch):
+    monkeypatch.setattr(verdict, "SAFETY_FLOOR", 0.85)
+    monkeypatch.setattr(verdict, "COMPARABLE_BAND", 0.05)
+    rows = render_verdict_logic_rows()
+    assert "85%" in rows and "5 points" in rows
+
+
+def test_recommendation_rule(make_row, make_comparison):
+    c = make_comparison(
+        [make_row("gemma4:31b-mlx", code="recommended")], recommended="gemma4:31b-mlx"
+    )
+    text = render_recommendation_rule(c)
+    for needle in (
+        "ollama 0.32.5",
+        "<code>gemma4:26b-mlx</code>",
+        "<code>gemma4:31b-mlx</code>",
+        "ollama#17823",
+        "3 points",
+        "unrounded",
+    ):
+        assert needle in text
+    for dim in compare._TOOL_DIMS:
+        assert f"<code>{dim}</code>" in text
+
+
+def test_latency_card_has_one_voice_budget():
+    card = render_latency_card()
+    assert "400 ms" in card and "first_content_ms" in card
+    assert "900" not in card and not re.search(r"\btiers?\b", card, re.I)
+
+
+def test_safety_card_names_the_floor_not_a_tier():
+    cards = render_dimension_cards()
+    assert "safety floor" in cards and not re.search(r"\btiers?\b", cards, re.I)
 
 
 def test_latency_card_contains_metric_and_reference():
-    html = render_latency_card()
-    assert "first_content_ms" in html
-    assert "reference" in html.lower()
-    assert "400" in html
-    assert "900" in html
+    card = render_latency_card()
+    assert "first_content_ms" in card
+    assert "reference" in card.lower()
 
 
 def test_no_em_dash_anywhere():
-    combined = render_dimension_cards() + render_verdict_logic_rows() + render_latency_card()
+    combined = (
+        render_dimension_cards()
+        + render_verdict_logic_rows()
+        + render_latency_card()
+        + render_recommendation_rule(load_comparison(COMPARISON))
+    )
     assert "—" not in combined
 
 

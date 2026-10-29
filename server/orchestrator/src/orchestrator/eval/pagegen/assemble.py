@@ -13,6 +13,7 @@ from orchestrator.eval.pagegen.methodology import (
     render_dimension_cards,
     render_judged_methodology,
     render_latency_card,
+    render_recommendation_rule,
     render_verdict_logic_rows,
 )
 from orchestrator.eval.pagegen.summary import (
@@ -98,14 +99,15 @@ def render_summary_html(data_dir: Path, templates_dir: Path) -> str:
 def render_methodology_html(data_dir: Path, templates_dir: Path) -> str:
     """Render the full evaluations methodology page.
 
-    Loads the committed judged artifact, renders each of the methodology
+    Loads the committed judged artifact and comparison, renders each of the methodology
     page's slots (the dimension cards read their example prompts directly
     from the taskset files by task_id), and substitutes them into the
     `evaluations_methodology.html` template.
 
     Arguments:
         data_dir: Path to the committed eval data directory (for example
-            ``eval``), holding ``judging/v1/judged.json``.
+            ``eval``), holding ``judging/v1/judged.json`` and
+            ``comparison/v1/comparison.json``.
         templates_dir: Path to the pagegen templates directory, holding
             ``evaluations_methodology.html``.
 
@@ -117,12 +119,14 @@ def render_methodology_html(data_dir: Path, templates_dir: Path) -> str:
             after substitution.
     """
     judged = load_judged(data_dir / "judging" / "v1" / "judged.json")
+    comparison = load_comparison(data_dir / "comparison" / "v1" / "comparison.json")
 
     template = (templates_dir / "evaluations_methodology.html").read_text(encoding="utf-8")
 
     slots = {
         "dimension_cards": render_dimension_cards(),
         "verdict_logic_rows": render_verdict_logic_rows(),
+        "recommendation_rule": render_recommendation_rule(comparison),
         "latency_card": render_latency_card(),
         "judged_methodology": render_judged_methodology(judged),
     }

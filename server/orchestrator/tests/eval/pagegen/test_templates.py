@@ -18,7 +18,13 @@ SUMMARY_SLOTS = [
     "judged_section",
     "scorecards",
 ]
-METHOD_SLOTS = ["dimension_cards", "verdict_logic_rows", "latency_card", "judged_methodology"]
+METHOD_SLOTS = [
+    "dimension_cards",
+    "verdict_logic_rows",
+    "recommendation_rule",
+    "latency_card",
+    "judged_methodology",
+]
 
 
 def test_summary_template_has_all_slots_and_no_em_dash():
@@ -34,3 +40,4 @@ def test_methodology_template_has_all_slots():
     for name in METHOD_SLOTS:
         assert f"<!-- SLOT:{name} -->" in html
     assert "—" not in html
+    assert not re.search(r"\btiers?\b", html, re.IGNORECASE)
