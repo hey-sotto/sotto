@@ -15,8 +15,8 @@ docstring note.
 
 import dataclasses
 import json
-import re
 
+from ..model.tags import sanitize_tag as sanitize_tag
 from .types import (
     DimensionResult,
     Draw,
@@ -58,18 +58,6 @@ RECOMMENDED_MODELS: tuple[RecommendedModel, ...] = (
     ),
     RecommendedModel("SOTTO_MODEL_EDGE", "gemma4:e4b", "edge", "Edge (E4B, phone fallback)"),
 )
-
-
-def sanitize_tag(tag: str) -> str:
-    """Turn a model tag into a filesystem-safe baseline file stem.
-
-    Arguments:
-        tag: The raw model tag, e.g. "gemma4:26b-mlx".
-
-    Returns:
-        The tag with ':' and '/' replaced by '_', hyphens preserved.
-    """
-    return re.sub(r"[:/]", "_", tag)
 
 
 def to_json(report: EvalReport) -> str:
