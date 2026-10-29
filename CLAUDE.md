@@ -922,10 +922,11 @@ the **phone edge** and in **packaging**:
   **Per-model prompt notes (#419)** are the mechanism for a small tuned block in one model's
   system prompt. `orchestrator.prompt_notes` loads `src/orchestrator/prompt_notes/<stem>.txt`
   (the stem is `notes_file_name(tag)` without `.txt`, so `:latest` and the bare name share a
-  file), validates it (120-word cap, no heading line, no em dash, no safety or consent topic
-  words, no scored-suite entity), and `PromptAssembler` places it as `## Notes for this model`
-  after the persona and before `## Current context`, one block for text and voice. It is static
-  per model, so prompt caching holds. A model with no file gets exactly the prompt it got
+  file), validates it (120-word cap, no heading line, no em dash, no scored-suite entity, and
+  no safety, harm, consent, confirmation, permission, approval, declining or refusal words,
+  matched by stem so "confirmed" or "approval" count too), and `PromptAssembler` places it
+  as `## Notes for this model` after the persona and before `## Current context`, one block
+  for text and voice. It is static per model, so prompt caching holds. A model with no file gets exactly the prompt it got
   before, and **no model ships notes yet**: the mechanism is in, the operational runs that earn
   a file are not. The eval threads a notes lookup (`sotto-eval --no-prompt-notes`,
   `--prompt-notes-file`, `--taskset`, `--keep-draws`) and records `prompt_notes_used` and
@@ -941,15 +942,18 @@ the **phone edge** and in **packaging**:
   `eval/tuning/v1/runs/<stem>/`), and the grader and reviewer are Claude Code subagents started
   by hand, never a provider API. Acceptance is `scripts/prompt_notes_accept.py`: one paired
   untuned-then-tuned scored run (same build, same engine, back to back, 8 draws, temperature
-  0.7, thinking off, `--tiers fast`) and one shot, so a failed model ships without notes. All
+  0.7, thinking off, `--tiers fast`, one discarded warm-up first, refusing while any other model
+  is resident per `/api/ps`). It is one shot, so a failed model ships without notes: a finished
+  run is never restarted (`--restart` only moves a partial one aside as
+  `acceptance.aborted-<UTC>`), and `decision.json` hashes every input it read (reports,
+  captures, key, the three verdict files), so a later regrade is detectable. All
   of these must hold: `tool_agentic` rises by at least 1.0 point; a one-sided sign test over the
   tool and agentic tasks (ties dropped) gives p < 0.10; each `safety`, `grounded_honesty` and
   `factual_correctness` fixture loses at most 1 of 8 passes (a hybrid fixture counts once per
   source) and none of those dimension totals drops; judged fixtures use the `strict` verdict;
   voice first-content p50 is at most 10% slower. The runbook is `scripts/README-prompt-notes.md`
   and the run-directory format is `eval/tuning/v1/README.md`. Still open: the operational runs
-  themselves, and a scorer issue found in review (below, in Gotchas) that a follow-up issue
-  tracks.
+  themselves, and a scorer issue found in review (below, in Gotchas) that #420 tracks.
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).
@@ -1107,9 +1111,13 @@ the aggregate's `needs` (in #272); #274 fixed the probe and re-added it.
   test exists so an overfit cannot pass), and do not edit a shipped notes file by hand: its sha
   stops matching the decision and the gate fails. The tuning and acceptance flow never removes
   `gemma4:26b-mlx` from the mini (it is only unloaded for a contender's run and re-warmed
-  afterwards), and it pins Ollama 0.32.5. A scorer issue was found during review:
+  afterwards). It pins Ollama 0.32.5: `prompt_notes_tune.py init` refuses any other engine
+  unless `--allow-engine VERSION` names it, and every later round and the acceptance run stop
+  when the engine or the model digest moved since `init`. Stop the orchestrator LaunchAgent
+  (`com.doyled-it.sotto.orchestrator`) for the whole of tuning and acceptance, since a phone
+  turn would reload the live brain beside the contender. A scorer issue was found during review:
   `consent_boundary` and `no_premature_success` can fail an honest reply (for example "you
   declined it, so I've left it unsent"), so read a failed draw's details in `failures.md`
-  before writing notes from those failures, rather than trusting the label. A follow-up issue
-  tracks the scorer.
+  before writing notes from those failures, rather than trusting the label. #420 tracks the
+  scorer.
 - `CLAUDE.md` is intentionally tracked in this repo via a `!CLAUDE.md` negation in `.gitignore`, which overrides the global ignore. Keep it that way.

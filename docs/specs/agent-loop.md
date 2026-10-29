@@ -304,7 +304,7 @@ The single system `ModelMessage` carries blocks 1 through 6 as labeled sections;
           <latest user message>
 ```
 
-The notes block is static per model, never per turn: it is read from a shipped file keyed by the backend tag, so it is byte-identical across turns for a given model and does not break the prefix cache the way a changing value in the system message would (see block 2). The notes are tuned offline against the eval suite, so a model that gains nothing from them ships without a file.
+The notes block is static per model, never per turn: it is read from a shipped file keyed by the backend tag, so it is byte-identical across turns for a given model and does not break the prefix cache the way a changing value in the system message would (see block 2). The notes are tuned offline on a separate tuning taskset and accepted once on the scored suite, so a model that gains nothing from them ships without a file.
 
 The current-context block exists because a small model without it will answer a live or
 time-sensitive question from stale training knowledge rather than admitting it cannot see
