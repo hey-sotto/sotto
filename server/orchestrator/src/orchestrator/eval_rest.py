@@ -68,7 +68,6 @@ class EvalRunRequest(BaseModel):
 
     Arguments:
         model: The backend model tag to evaluate.
-        tiers: Tier labels to run.
         think: Think postures to run.
         samples: Draws per cell.
         temperature: Sampling temperature. Defaults to 0.7, matching production; the
@@ -82,7 +81,6 @@ class EvalRunRequest(BaseModel):
     """
 
     model: str
-    tiers: list[str] = Field(default_factory=lambda: ["fast", "quality"])
     think: list[str] = Field(default_factory=lambda: ["off"])
     samples: int = Field(default=8, gt=0)
     temperature: float = 0.7
@@ -92,8 +90,8 @@ class EvalRunRequest(BaseModel):
     judge_model: str | None = None
 
 
-def surface_for_request(body: EvalRunRequest, tier: str, think: str) -> NativeChatSurface:
-    """Build the model surface a request runs one (tier, think) cell group against.
+def surface_for_request(body: EvalRunRequest, think: str) -> NativeChatSurface:
+    """Build the model surface a request runs one think mode's cells against.
 
     A module-level function so tests can monkeypatch it with a scripted surface,
     running the endpoint end to end with no live model.
@@ -101,7 +99,6 @@ def surface_for_request(body: EvalRunRequest, tier: str, think: str) -> NativeCh
     Arguments:
         body: The parsed request body (unused today; the backend is configured
             process-wide, but it is threaded through for future per-request hosts).
-        tier: The tier the surface serves.
         think: The think posture the surface serves.
 
     Returns:
@@ -180,13 +177,12 @@ async def _run_suite_worker(body: EvalRunRequest, queue: asyncio.Queue) -> None:
 
         report = await run_suite(
             model=body.model,
-            tiers=body.tiers,
             think_modes=body.think,
             samples=body.samples,
             dimensions=body.dimensions,
             suite_version=SUITE_VERSION,
-            surface_for=lambda tier, think: surface_for_request(body, tier, think),
-            client_for=(None if owned_client is None else (lambda _t, _k, _task: owned_client)),
+            surface_for=lambda think: surface_for_request(body, think),
+            client_for=(None if owned_client is None else (lambda _task: owned_client)),
             router=loop_router,
             on_progress=queue.put_nowait,
             host_label=body.host_label,

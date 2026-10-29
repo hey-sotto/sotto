@@ -47,12 +47,11 @@ async def test_run_think_sweep_forces_every_level_on_every_task():
     ]
     sweep = await run_think_sweep(
         model="m",
-        tiers=["fast"],
         think_levels=["off", "on", "high"],
         samples=1,
         dimensions=["single_step"],
         suite_version="v1",
-        surface_for=lambda t, k: _surface_factory("Paris."),
+        surface_for=lambda think: _surface_factory("Paris."),
         taskset_override={"single_step": override},
     )
     assert [level for level, _ in sweep] == ["off", "on", "high"]
@@ -65,24 +64,22 @@ async def test_run_think_sweep_requires_a_single_turn_dimension():
     with pytest.raises(ValueError, match="single-turn dimension"):
         await run_think_sweep(
             model="m",
-            tiers=["fast"],
             think_levels=["off", "on"],
             samples=1,
             dimensions=["multi_step"],
             suite_version="v1",
-            surface_for=lambda t, k: _surface_factory("x"),
+            surface_for=lambda think: _surface_factory("x"),
         )
 
 
 async def test_render_think_sweep_shows_levels_quality_latency_and_request_types():
     sweep = await run_think_sweep(
         model="gemma4:26b-mlx",
-        tiers=["fast"],
         think_levels=["off", "high"],
         samples=1,
         dimensions=["single_step", "tool_selection"],
         suite_version="v1",
-        surface_for=lambda t, k: _surface_factory("Paris."),
+        surface_for=lambda think: _surface_factory("Paris."),
     )
     out = render_think_sweep(sweep)
     assert "thinking sweep" in out

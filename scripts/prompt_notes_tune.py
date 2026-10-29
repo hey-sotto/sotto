@@ -191,7 +191,6 @@ def _eval_args(args: argparse.Namespace, notes_flag: list[str]) -> argparse.Name
     flags = [
         ("--model", args.model),
         ("--taskset", TUNING_TASKSET),
-        ("--tiers", "fast"),
         ("--think", "off"),
         ("--samples", str(TUNING_SAMPLES)),
         ("--temperature", str(TUNING_TEMPERATURE)),

@@ -49,14 +49,13 @@ def test_eval_run_rejects_self_preference_judge_with_a_clean_400():
 def test_eval_run_streams_progress_then_report(monkeypatch):
     import orchestrator.eval_rest as er
 
-    monkeypatch.setattr(er, "surface_for_request", lambda body, tier, think: _ScriptedSurface())
+    monkeypatch.setattr(er, "surface_for_request", lambda body, think: _ScriptedSurface())
     client = TestClient(app)
     with client.stream(
         "POST",
         "/v1/eval/run",
         json={
             "model": "m",
-            "tiers": ["fast"],
             "think": ["off"],
             "samples": 1,
             "dimensions": ["single_step"],
@@ -65,9 +64,15 @@ def test_eval_run_streams_progress_then_report(monkeypatch):
     ) as r:
         assert r.status_code == 200
         lines = [json.loads(line) for line in r.iter_lines() if line.strip()]
-    assert any(line.get("type") == "progress" for line in lines)
+    progress = [line for line in lines if line.get("type") == "progress"]
+    assert progress
+    assert set(progress[0]["cell"]) == {"dimension", "task_id", "think"}
     assert lines[-1]["type"] == "report"
-    assert lines[-1]["report"]["model_tag"] == "m"
+    report = lines[-1]["report"]
+    assert report["model_tag"] == "m"
+    assert report["verdict"] is None
+    assert {"role_under_test", "tiers_run", "verdicts"}.isdisjoint(report)
+    assert all("tier" not in t for d in report["dimensions"] for t in d["tasks"])
 
 
 def test_eval_run_releases_guard_after_completion(monkeypatch):
@@ -79,11 +84,10 @@ def test_eval_run_releases_guard_after_completion(monkeypatch):
     """
     import orchestrator.eval_rest as er
 
-    monkeypatch.setattr(er, "surface_for_request", lambda body, tier, think: _ScriptedSurface())
+    monkeypatch.setattr(er, "surface_for_request", lambda body, think: _ScriptedSurface())
     client = TestClient(app)
     body = {
         "model": "m",
-        "tiers": ["fast"],
         "think": ["off"],
         "samples": 1,
         "dimensions": ["single_step"],
@@ -116,7 +120,7 @@ def test_eval_run_rejects_concurrent_run(monkeypatch):
     client = TestClient(app)
     r = client.post(
         "/v1/eval/run",
-        json={"model": "m", "dimensions": ["single_step"], "samples": 1, "tiers": ["fast"]},
+        json={"model": "m", "dimensions": ["single_step"], "samples": 1},
         headers={"X-Sotto-Peer": "test"},
     )
     assert r.status_code == 409
@@ -132,15 +136,21 @@ def test_eval_run_not_wedged_by_a_finished_guard_task(monkeypatch):
     """
     import orchestrator.eval_rest as er
 
-    monkeypatch.setattr(er, "surface_for_request", lambda body, tier, think: _ScriptedSurface())
+    monkeypatch.setattr(er, "surface_for_request", lambda body, think: _ScriptedSurface())
     monkeypatch.setattr(er, "_eval_task", _FakeTask(done=True))
     client = TestClient(app)
     with client.stream(
         "POST",
         "/v1/eval/run",
-        json={"model": "m", "dimensions": ["single_step"], "samples": 1, "tiers": ["fast"]},
+        json={"model": "m", "dimensions": ["single_step"], "samples": 1},
         headers={"X-Sotto-Peer": "test"},
     ) as r:
         assert r.status_code == 200
         lines = [json.loads(line) for line in r.iter_lines() if line.strip()]
     assert lines[-1]["type"] == "report"
+
+
+def test_eval_request_has_no_tiers():
+    from orchestrator.eval_rest import EvalRunRequest
+
+    assert "tiers" not in EvalRunRequest.model_fields

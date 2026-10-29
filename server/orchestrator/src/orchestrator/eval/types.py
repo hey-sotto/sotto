@@ -8,10 +8,15 @@ report renderer. They are intentionally simple dataclasses with fixed field
 names and shapes so downstream modules can depend on them without churn.
 """
 
-from dataclasses import dataclass, field
-from typing import Literal
+from __future__ import annotations
 
-ModelTier = Literal["fast", "quality", "edge"]
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    # verdict imports compare, which imports this module, so this is type-only.
+    from .verdict import ModelVerdict
+
 # "off"/"on" are the uniform binary the main matrix uses (Ollama's native think flag).
 # The graded levels are for a thinking-effort sweep against models that expose them
 # (for example Muse Glimmer's low/medium/high/xhigh); a model that only supports the
@@ -29,18 +34,16 @@ RequestType = Literal["reflexive", "single_tool", "agentic", "deep_reasoning"]
 
 @dataclass(frozen=True, slots=True)
 class CellKey:
-    """Identifies one evaluation cell: a task run under one tier/think mode.
+    """Identifies one evaluation cell: a task run under one think mode.
 
     Arguments:
         dimension: The evaluation dimension the task belongs to.
         task_id: The task's identifier within its dimension.
-        tier: The model tier the cell was run under.
         think: Whether reasoning ("thinking") was on or off for the cell.
     """
 
     dimension: str
     task_id: str
-    tier: ModelTier
     think: ThinkMode
 
 
@@ -150,12 +153,11 @@ class SampleStats:
 
 @dataclass(slots=True)
 class TaskResult:
-    """The full result of running one task under one tier/think mode.
+    """The full result of running one task under one think mode.
 
     Arguments:
         dimension: The evaluation dimension the task belongs to.
         task_id: The task's identifier within its dimension.
-        tier: The model tier the task was run under.
         think: Whether reasoning was on or off for the run.
         stats: The aggregate pass statistics across draws.
         latency_p50: The median latency sample across draws, if latency was
@@ -168,7 +170,6 @@ class TaskResult:
 
     dimension: str
     task_id: str
-    tier: ModelTier
     think: ThinkMode
     stats: SampleStats
     latency_p50: LatencySample | None
@@ -191,42 +192,27 @@ class DimensionResult:
 
 
 @dataclass(slots=True)
-class Verdict:
-    """One gating verdict computed from the report's results.
-
-    Arguments:
-        name: The verdict's identifier.
-        fired: Whether the verdict's condition was evaluated at all.
-        passed: Whether the verdict passed, or None when it did not fire.
-        rationale: A short human-readable explanation of the verdict.
-    """
-
-    name: str
-    fired: bool
-    passed: bool | None
-    rationale: str
-
-
-@dataclass(slots=True)
 class EvalReport:
     """The top-level output of a full evaluation run.
 
     Arguments:
         suite_version: The version of the eval suite that produced the
             report.
-        model_tag: The model tag under test.
-        role_under_test: The single tier under test, or None when the run
-            covers multiple tiers.
-        tiers_run: The tiers actually exercised by the run.
+        model_tag: The model tag under test. A run evaluates exactly one model.
         think_modes: The think modes actually exercised by the run.
         host_label: A label identifying the host the run executed on.
         generated_at: An ISO-8601 timestamp of when the report was
             generated.
         dimensions: The per-dimension results.
-        verdicts: The gating verdicts computed from the results.
         latency_authoritative: Whether the recorded latencies are
             authoritative (measured on dedicated hardware) rather than
             informational.
+        judge_model: The tag of the model that graded judge-scored tasks, or
+            None when no judge ran.
+        verdict: The model's verdict from the cross-model comparison
+            (``orchestrator.eval.verdict``), or None when none was computed. A
+            single run cannot compute it: the committed reports carry the verdict
+            their ``comparison.json`` row gives them.
         notes: Free-form notes about the run.
         prompt_notes_used: Whether the model's prompt notes were in the system
             prompt for this run (see ``orchestrator.prompt_notes``).
@@ -237,15 +223,13 @@ class EvalReport:
 
     suite_version: str
     model_tag: str
-    role_under_test: ModelTier | None
-    tiers_run: list[ModelTier]
     think_modes: list[ThinkMode]
     host_label: str
     generated_at: str
     dimensions: list[DimensionResult]
-    verdicts: list[Verdict]
     latency_authoritative: bool
     judge_model: str | None = None
+    verdict: ModelVerdict | None = None
     notes: list[str] = field(default_factory=list)
     prompt_notes_used: bool = False
     prompt_notes_sha256: str | None = None

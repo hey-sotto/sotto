@@ -45,7 +45,6 @@ def _task(
     return TaskResult(
         dimension=dim,
         task_id=task_id,
-        tier="fast",
         think="off",
         stats=SampleStats(n=n, passes=passes, rate=r, ci_low=r, ci_high=r, unstable=False),
         latency_p50=LatencySample(first_content_ms=ttft) if ttft is not None else None,
@@ -59,13 +58,10 @@ def _report(tasks: list[TaskResult], *, tuned: bool, tag: str = TAG) -> EvalRepo
     return EvalReport(
         suite_version=SUITE_VERSION,
         model_tag=tag,
-        role_under_test="fast",
-        tiers_run=["fast"],
         think_modes=["off"],
         host_label="mini",
         generated_at="2026-10-29T00:00:00Z",
         dimensions=[DimensionResult(dimension=d, tasks=ts) for d, ts in by_dim.items()],
-        verdicts=[],
         latency_authoritative=False,
         prompt_notes_used=tuned,
         prompt_notes_sha256=notes_sha256(NOTES) if tuned else None,

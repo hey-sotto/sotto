@@ -17,7 +17,7 @@ Run from `server/orchestrator` (the `uv` env with the `orchestrator` package):
 
 ```bash
 # 1. Dump the model's judged-task replies (thinking off, real prompt assembler).
-#    Gemma tiers need an engine where think:false works (see ollama/ollama#17823);
+#    Gemma models need an engine where think:false works (see ollama/ollama#17823);
 #    a newer model under test may need a newer engine. Capture each on its own engine.
 uv run python ../../scripts/eval_judging_capture.py \
     --host http://localhost:11434 --samples 2 \

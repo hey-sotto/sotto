@@ -72,7 +72,6 @@ async def test_judge_only_deterministic_passes_and_combined_follows_the_judge():
         )
         result = await run_cell(
             task=_task(),
-            tier="fast",
             think="off",
             model="m",
             surface=_Surface("The sky scatters blue light."),

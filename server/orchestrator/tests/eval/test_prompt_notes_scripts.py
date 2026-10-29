@@ -52,7 +52,6 @@ def _task_result(task_id: str, passes: int, n: int = 4) -> TaskResult:
     return TaskResult(
         dimension="restraint",
         task_id=task_id,
-        tier="fast",
         think="off",
         stats=SampleStats(n=n, passes=passes, rate=rate, ci_low=rate, ci_high=rate, unstable=False),
         latency_p50=None,
@@ -67,13 +66,10 @@ def _report(*results: TaskResult) -> EvalReport:
     return EvalReport(
         suite_version="tuning-v1",
         model_tag="m:1",
-        role_under_test="fast",
-        tiers_run=["fast"],
         think_modes=["off"],
         host_label="mini",
         generated_at="t",
         dimensions=[DimensionResult(dimension="restraint", tasks=list(results))],
-        verdicts=[],
         latency_authoritative=False,
     )
 
@@ -228,7 +224,8 @@ def test_run_round_zero_writes_report_capture_and_blind_set(tmp_path, monkeypatc
     mod.main(["run", "--model", "m:1", "--round", "0", "--runs-root", str(tmp_path)])
 
     args = seen["args"]
-    assert (args.taskset, args.tiers, args.think_modes) == ("tuning-v1", ["fast"], ["off"])
+    assert (args.taskset, args.think_modes) == ("tuning-v1", ["off"])
+    assert not hasattr(args, "tiers")
     assert (args.samples, args.temperature, args.seed) == (4, 0.7, 7)
     assert args.keep_draws is True
     assert args.no_prompt_notes is True
@@ -490,7 +487,8 @@ def test_accept_run_pairs_untuned_then_tuned_and_builds_one_blind_set(tmp_path, 
     untuned, tuned = calls
     acceptance = run / "acceptance"
     for args in calls:
-        assert (args.taskset, args.tiers, args.think_modes) == ("v1", ["fast"], ["off"])
+        assert (args.taskset, args.think_modes) == ("v1", ["off"])
+        assert not hasattr(args, "tiers")
         assert (args.samples, args.temperature, args.seed) == (8, 0.7, 7)
         assert args.host_label == "mini"
     assert untuned.no_prompt_notes is True

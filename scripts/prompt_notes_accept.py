@@ -71,7 +71,6 @@ def _untuned_label(tag: str) -> str:
 def _eval_args(args: argparse.Namespace, notes_flag: list[str]) -> argparse.Namespace:
     flags = [
         ("--model", args.model),
-        ("--tiers", "fast"),
         ("--think", "off"),
         ("--samples", str(ACCEPTANCE_SAMPLES)),
         ("--temperature", str(TUNING_TEMPERATURE)),

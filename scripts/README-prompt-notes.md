@@ -69,7 +69,7 @@ number. Round 0 has no notes; its `notes.txt` is empty.
 
 ```bash
 # 1. Run the round: the deterministic tasks, then capture the judged fixtures.
-#    (4 draws, temperature 0.7, seed 7, thinking off, --tiers fast.)
+#    (4 draws, temperature 0.7, seed 7, thinking off.)
 #    Round N >= 1 first validates RUN/round-N/notes.txt and stops before any model call.
 uv run python ../../scripts/prompt_notes_tune.py run --model TAG --round N
 
@@ -134,7 +134,7 @@ ships untuned and skips acceptance.
 
 `prompt_notes_accept.py` tests the best round's notes once against the same model
 without notes: same downloaded build, same engine, untuned side first and back to
-back, 8 draws, temperature 0.7, seed 7, thinking off, `--tiers fast`, Ollama 0.32.5 on
+back, 8 draws, temperature 0.7, seed 7, thinking off, Ollama 0.32.5 on
 `:11434`. The orchestrator LaunchAgent must be stopped and the live brain unloaded for
 the run (see above). Let `ACC` be `RUN/acceptance`.
 

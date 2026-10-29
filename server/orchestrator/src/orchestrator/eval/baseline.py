@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
 
-"""Recommended-models manifest and the packaged-baseline JSON codec (#379).
+"""The packaged-baseline JSON codec (#379).
 
-`RECOMMENDED_MODELS` names the tag Sotto ships per tier so a baseline can be
-generated and displayed consistently. `to_json`/`from_json` round-trip a full
-`EvalReport`, including every nested dataclass, so a packaged baseline file
-can be read back exactly as it was written.
+`to_json`/`from_json` round-trip a full `EvalReport`, including every nested
+dataclass and its verdict, so a packaged baseline file can be read back exactly
+as it was written. `from_json` reads only the current one-model shape: a report
+written before #418 (with `tiers_run` and no `verdict`) is refused, and
+`scripts/eval_convert_reports.py` converts one.
 
 `SUITE_VERSION` is defined here and re-exported from `orchestrator.eval` so
 there is a single source of truth for it; see the `orchestrator.eval`
@@ -23,41 +24,13 @@ from .types import (
     EvalReport,
     JudgeVerdict,
     LatencySample,
-    ModelTier,
     SampleStats,
     TaskResult,
-    Verdict,
 )
+from .verdict import ModelVerdict
 
 # Bump when the taskset or scorers change in a way that invalidates baselines.
 SUITE_VERSION = "v1"
-
-
-@dataclasses.dataclass(frozen=True, slots=True)
-class RecommendedModel:
-    """One recommended model tag for a tier, as shipped by Sotto.
-
-    Arguments:
-        tag_env: The env var holding the tag, e.g. "SOTTO_MODEL_FAST".
-        default_tag: The tag used when the env var is unset, for baseline
-            file naming and display.
-        role: The tier the model is intended for.
-        label: A human-readable label, e.g. "Fast (26B MoE, MLX)".
-    """
-
-    tag_env: str
-    default_tag: str
-    role: ModelTier
-    label: str
-
-
-RECOMMENDED_MODELS: tuple[RecommendedModel, ...] = (
-    RecommendedModel("SOTTO_MODEL_FAST", "gemma4:26b-mlx", "fast", "Fast (26B MoE, MLX)"),
-    RecommendedModel(
-        "SOTTO_MODEL_QUALITY", "gemma4:31b-mlx", "quality", "Quality (31B Dense, MLX)"
-    ),
-    RecommendedModel("SOTTO_MODEL_EDGE", "gemma4:e4b", "edge", "Edge (E4B, phone fallback)"),
-)
 
 
 def to_json(report: EvalReport) -> str:
@@ -80,7 +53,11 @@ def from_json(blob: str) -> EvalReport:
 
     Returns:
         The fully reconstructed EvalReport, including every nested
-        dataclass (dimensions, tasks, stats, latency samples, verdicts).
+        dataclass (dimensions, tasks, stats, latency samples, verdict).
+
+    Raises:
+        KeyError: When a required field is missing, naming the field. A report
+            in the pre-#418 shape has no ``verdict`` key and fails here.
     """
     data = json.loads(blob)
 
@@ -92,26 +69,24 @@ def from_json(blob: str) -> EvalReport:
             )
             for dim in data["dimensions"]
         ]
-        verdicts = [Verdict(**v) for v in data["verdicts"]]
+        verdict = data["verdict"]
 
         return EvalReport(
             suite_version=data["suite_version"],
             model_tag=data["model_tag"],
-            role_under_test=data["role_under_test"],
-            tiers_run=list(data["tiers_run"]),
             think_modes=list(data["think_modes"]),
             host_label=data["host_label"],
             generated_at=data["generated_at"],
             dimensions=dimensions,
-            verdicts=verdicts,
             latency_authoritative=data["latency_authoritative"],
             judge_model=data.get("judge_model"),
+            verdict=ModelVerdict(**verdict) if verdict is not None else None,
             notes=list(data.get("notes", [])),
             prompt_notes_used=bool(data.get("prompt_notes_used", False)),
             prompt_notes_sha256=data.get("prompt_notes_sha256"),
         )
     except KeyError as exc:
-        raise ValueError(f"baseline missing field: {exc}") from exc
+        raise KeyError(f"baseline missing field: {exc}") from exc
 
 
 def _draw_from_dict(d: dict) -> Draw:
@@ -136,7 +111,6 @@ def _task_result_from_dict(t: dict) -> TaskResult:
     return TaskResult(
         dimension=t["dimension"],
         task_id=t["task_id"],
-        tier=t["tier"],
         think=t["think"],
         stats=stats,
         latency_p50=latency_p50,

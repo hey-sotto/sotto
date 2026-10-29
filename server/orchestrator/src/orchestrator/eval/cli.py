@@ -110,12 +110,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="In --compare mode, only consider models that accept image input.",
     )
     parser.add_argument(
-        "--tiers",
-        nargs="+",
-        default=["fast", "quality"],
-        help="Tier labels to run (default: fast quality).",
-    )
-    parser.add_argument(
         "--think",
         dest="think_modes",
         nargs="+",
@@ -318,7 +312,6 @@ def _run_sweep(args: argparse.Namespace, factory, notes_for: NotesLookup) -> lis
     sweep = asyncio.run(
         run_sweep(
             model=args.model,
-            tiers=args.tiers,
             temperatures=args.temperatures,
             samples=args.samples,
             dimensions=args.dimensions,
@@ -390,7 +383,6 @@ def _run_think_sweep(args: argparse.Namespace, factory, notes_for: NotesLookup) 
     sweep = asyncio.run(
         run_think_sweep(
             model=args.model,
-            tiers=args.tiers,
             think_levels=args.think_levels,
             samples=args.samples,
             dimensions=args.dimensions,
@@ -422,7 +414,7 @@ def run(  # type: ignore[no-untyped-def]
 ) -> EvalReport | list | None:
     """Run the suite for parsed arguments, print output, and return the result.
 
-    Builds a :class:`NativeChatSurface` per (tier, think) pair from
+    Builds a :class:`NativeChatSurface` per think mode from
     ``--ollama-host`` for single-turn dimensions, and a real
     :class:`OllamaModelClient` plus a model-pinned :class:`ModelRouter` for the
     loop dimensions' agent loop, unless a ``surface_for`` / ``client_for`` /
@@ -435,10 +427,10 @@ def run(  # type: ignore[no-untyped-def]
 
     Arguments:
         args: The parsed CLI arguments.
-        surface_for: Optional surface factory ``(tier, think) -> ModelSurface``
+        surface_for: Optional surface factory ``(think) -> ModelSurface``
             overriding the default native surface (for tests).
-        client_for: Optional model-client factory ``(tier, think, task) ->
-            ModelClient`` for the loop dimensions (for tests).
+        client_for: Optional model-client factory ``(task) -> ModelClient`` for
+            the loop dimensions (for tests).
         router: Optional ModelRouter for the loop dimensions (for tests).
         judge: Optional Judge overriding the default ModelJudge (for tests, so a
             live judge model is not needed).
@@ -477,7 +469,7 @@ def run(  # type: ignore[no-untyped-def]
     factory = surface_for
     if factory is None:
 
-        def factory(_tier: str, _think: str) -> NativeChatSurface:
+        def factory(_think: str) -> NativeChatSurface:
             return NativeChatSurface(args.ollama_host)
 
     if args.temperatures:
@@ -499,7 +491,7 @@ def run(  # type: ignore[no-untyped-def]
         if client_factory is None and needs_loop:
             owned_client = OllamaModelClient(args.ollama_host)
 
-            def client_factory(_tier, _think, _task):  # type: ignore[no-untyped-def]
+            def client_factory(_task):  # type: ignore[no-untyped-def]
                 return owned_client
 
         if loop_router is None and needs_loop:
@@ -520,7 +512,6 @@ def run(  # type: ignore[no-untyped-def]
         try:
             return await run_suite(
                 model=args.model,
-                tiers=args.tiers,
                 think_modes=args.think_modes,
                 samples=args.samples,
                 dimensions=args.dimensions,

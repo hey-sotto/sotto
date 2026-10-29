@@ -38,19 +38,18 @@ def render_scorecard(report: EvalReport) -> str:
         report: The evaluation report to render.
 
     Returns:
-        A plain-text table: a header with the model tag, suite version, and
-        host, one row per dimension with its per-tier pass rate and CI, a
-        verdicts block, and, when the report's latencies are not
+        A plain-text table: a header with the model tag, host, and think
+        modes, one row per dimension with its pass rate and each task's CI,
+        the verdict line, and, when the report's latencies are not
         authoritative, a banner noting they are a reference-host figure.
     """
     lines: list[str] = []
     lines.append(f"Sotto eval scorecard - suite {report.suite_version}")
     lines.append(
-        f"Model: {report.model_tag}  Host: {report.host_label}  Generated: {report.generated_at}"
+        f"Model: {report.model_tag}  Host: {report.host_label}  "
+        f"Think modes: {', '.join(report.think_modes)}"
     )
-    lines.append(
-        f"Tiers run: {', '.join(report.tiers_run)}  Think modes: {', '.join(report.think_modes)}"
-    )
+    lines.append(f"Generated: {report.generated_at}")
     if report.judge_model is not None:
         lines.append(f"Judge: {report.judge_model}")
     if report.prompt_notes_used and report.prompt_notes_sha256:
@@ -80,17 +79,16 @@ def render_scorecard(report: EvalReport) -> str:
             # flag, not on draws, since a normal run does not keep individual draws.
             judged_label = " (judged)" if task.judged else ""
             lines.append(
-                f"    - {task.task_id}{judged_label} ({task.tier}/{task.think}): "
+                f"    - {task.task_id}{judged_label} ({task.think}): "
                 f"{stats.rate * 100:.1f}% (n={stats.n}, "
                 f"ci=[{stats.ci_low * 100:.1f}%, {stats.ci_high * 100:.1f}%]{task_ttft_label})"
                 f"{' UNSTABLE' if stats.unstable else ''}"
             )
     lines.append("")
-    lines.append("Verdicts:")
-    for verdict in report.verdicts:
-        status = "fired" if verdict.fired else "not fired"
-        passed = "n/a" if verdict.passed is None else ("PASS" if verdict.passed else "FAIL")
-        lines.append(f"  [{passed}] {verdict.name} ({status}): {verdict.rationale}")
+    # The verdict is relative to the other evaluated models, so a single run has none;
+    # a committed report carries the one its comparison row gives it.
+    verdict = report.verdict.summary if report.verdict is not None else "not computed"
+    lines.append(f"Verdict: {verdict}")
     if report.notes:
         lines.append("")
         lines.append("Notes:")

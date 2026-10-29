@@ -10,7 +10,6 @@ def _tr(rate, low, high, n=8):
     return TaskResult(
         dimension="d",
         task_id="t",
-        tier="fast",
         think="off",
         stats=SampleStats(
             n=n, passes=round(rate * n), rate=rate, ci_low=low, ci_high=high, unstable=False

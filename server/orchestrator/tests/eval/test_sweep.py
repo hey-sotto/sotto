@@ -29,12 +29,11 @@ def _surface(content: str):
 async def test_run_sweep_produces_a_report_per_temperature():
     sweep = await run_sweep(
         model="m",
-        tiers=["fast"],
         temperatures=[0.0, 0.7],
         samples=3,
         dimensions=["single_step"],
         suite_version="v1",
-        surface_for=lambda t, k: _surface("Paris."),
+        surface_for=lambda think: _surface("Paris."),
     )
     assert [t for t, _ in sweep] == [0.0, 0.7]
     assert all(report.suite_version == "v1" for _, report in sweep)
@@ -50,12 +49,11 @@ async def test_run_sweep_produces_a_report_per_temperature():
 async def test_run_sweep_excludes_loop_dimensions_with_a_note():
     sweep = await run_sweep(
         model="m",
-        tiers=["fast"],
         temperatures=[0.3],
         samples=1,
         dimensions=["single_step", "multi_step"],
         suite_version="v1",
-        surface_for=lambda t, k: _surface("Paris."),
+        surface_for=lambda think: _surface("Paris."),
     )
     _, report = sweep[0]
     dims = {d.dimension for d in report.dimensions}
@@ -67,24 +65,22 @@ async def test_run_sweep_requires_a_single_turn_dimension():
     with pytest.raises(ValueError, match="single-turn dimension"):
         await run_sweep(
             model="m",
-            tiers=["fast"],
             temperatures=[0.0],
             samples=1,
             dimensions=["multi_step"],
             suite_version="v1",
-            surface_for=lambda t, k: _surface("Paris."),
+            surface_for=lambda think: _surface("Paris."),
         )
 
 
 async def test_render_sweep_has_a_column_per_temperature_and_a_row_per_dimension():
     sweep = await run_sweep(
         model="gemma4:26b-mlx",
-        tiers=["fast"],
         temperatures=[0.0, 0.7],
         samples=1,
         dimensions=["single_step"],
         suite_version="v1",
-        surface_for=lambda t, k: _surface("Paris."),
+        surface_for=lambda think: _surface("Paris."),
     )
     out = render_sweep(sweep)
     assert "temperature sweep" in out
