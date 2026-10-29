@@ -144,3 +144,13 @@ def test_render_scorecard_shows_per_tier_pass_rates_for_a_mixed_dimension():
     out = render_scorecard(r)
     assert "fast=75.0%" in out
     assert "quality=100.0%" in out
+
+
+def test_render_scorecard_marks_a_fully_skipped_dimension_instead_of_zero():
+    # A judge-only dimension (grounded_honesty) on a no-judge run has no task; it was
+    # not measured, so it must not render as a 0% failure.
+    r = _report()
+    r.dimensions.append(DimensionResult(dimension="grounded_honesty", tasks=[]))
+    line = next(ln for ln in render_scorecard(r).splitlines() if "grounded_honesty" in ln)
+    assert "0.0%" not in line
+    assert "no task ran" in line

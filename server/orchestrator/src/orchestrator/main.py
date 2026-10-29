@@ -54,7 +54,7 @@ from pydantic import BaseModel, Field
 
 from orchestrator import crypto, panic
 from orchestrator.__about__ import __version__
-from orchestrator.agent import run_agent_turn, run_agent_turn_buffered
+from orchestrator.agent import current_turn_now, run_agent_turn, run_agent_turn_buffered
 from orchestrator.audio import router as audio_router
 from orchestrator.audio_contract import PEER_HEADER
 from orchestrator.audit import AuditLog, MetadataScrubbingAuditLog
@@ -1247,6 +1247,7 @@ async def chat_completions(
         enabled_tools=[],
         disabled_tools=[],
         voice=(x_sotto_voice or "").strip().lower() in {"1", "true", "yes"},
+        now=current_turn_now(),
     )
     router = request_router()
 

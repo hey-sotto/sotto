@@ -214,6 +214,7 @@ class TurnContext:
     rag_chunks: list["RagChunk"] = field(default_factory=list)
     tier_override: ModelTier | None = None
     max_tool_iterations: int = 8         # guards the server-side inner loop
+    now: datetime | None = None          # tz-aware turn instant for the current-context block (section 7)
 
 async def run_agent_turn(
     ctx: TurnContext,
@@ -255,16 +256,33 @@ type AgentEvent = AssistantTextDelta | ClientToolCallRequested | TurnCompleted
 `PromptAssembler.build(ctx: TurnContext) -> tuple[list[ModelMessage], list[ToolSpec]]` returns the message list and the enabled tool specs to attach. It composes from the inside out, exactly the order in the design's "How a turn is assembled":
 
 1. System prompt (base persona and rules).
-2. Enabled tools as callable functions (returned separately, attached to `ModelRequest.tools`), plus the disabled tools as a visible-only catalog appended to the system message text.
-3. Project instructions, if the chat belongs to a project.
-4. Global memories, if any (future; empty list until that release).
-5. Retrieved RAG chunks from project files or past chats.
-6. The recent message window (the sliding window over `ctx.history`).
+2. The current-context block: a plain statement that the model has no live access to the
+   internet or external services except through this turn's tools, and a lookup-preference
+   policy telling the model to answer common knowledge directly but use a lookup tool
+   (rather than guess) for anything specific, recent, or uncertain. It is present only
+   when `ctx.now` is set (a caller-supplied, timezone-aware instant; the assembler never
+   reads the system clock itself). The clock itself is **not** in this block: it is put at
+   the start of the latest user message as `[Current time: <weekday>, <date>, <HH:MM>
+   <zone>]`, in the request only, never in stored history. A value that changes every
+   minute anywhere in the system message makes the backend re-read the whole prompt and
+   history behind it (measured on the fast tier: a follow-up turn in a new minute spent
+   1.3 s in prompt evaluation, against 0.16 s with the stamp on the user turn), so the
+   system message must stay byte-identical from turn to turn. When the window holds no
+   user message, the stamp falls back to the end of this block.
+3. Enabled tools as callable functions (returned separately, attached to `ModelRequest.tools`), plus the disabled tools as a visible-only catalog appended to the system message text.
+4. Project instructions, if the chat belongs to a project.
+5. Global memories, if any (future; empty list until that release).
+6. Retrieved RAG chunks from project files or past chats.
+7. The recent message window (the sliding window over `ctx.history`).
 
-The single system `ModelMessage` carries blocks 1 through 5 as labeled sections; block 6 becomes the trailing `user`/`assistant`/`tool` messages. Concretely:
+The single system `ModelMessage` carries blocks 1 through 6 as labeled sections; block 7 becomes the trailing `user`/`assistant`/`tool` messages. Concretely:
 
 ```
 [system]  <persona + rules>
+          ## Current context
+          <where the time is given>
+          <no-live-access statement>
+          <lookup-preference policy>
           ## Tools you can call
           (the enabled tools are provided as callable functions)
           ## Tools that exist but are OFF
@@ -279,8 +297,14 @@ The single system `ModelMessage` carries blocks 1 through 5 as labeled sections;
           [2] ...
 [user]    <oldest message in window>
 ...
-[user]    <latest user message>
+[user]    [Current time: <weekday, date, time, zone>]
+          <latest user message>
 ```
+
+The current-context block exists because a small model without it will answer a live or
+time-sensitive question from stale training knowledge rather than admitting it cannot see
+the present. That failure mode is what the eval suite's `factual_correctness` and
+`grounded_honesty` dimensions measure (`server/orchestrator/eval/`).
 
 ### 7.1 Base system prompt (normative text)
 

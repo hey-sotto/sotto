@@ -26,6 +26,8 @@ import re
 from typing import Protocol
 
 from ..model.types import ModelMessage, ModelRequest, TextDelta
+from .dimensions import DIMENSIONS, LOOP_DIMENSIONS
+from .taskset import load_taskset
 from .types import EvalTask, JudgeVerdict
 
 # The judge grades greedily and reproducibly: temperature 0, a fixed seed.
@@ -76,6 +78,30 @@ def is_judge_only(task: EvalTask) -> bool:
         True when the task is judge-scored and uses the ``judge_only`` scorer.
     """
     return is_judge_task(task) and task.scorer == "judge_only"
+
+
+def judged_tasks(suite_version: str) -> list[tuple[str, EvalTask]]:
+    """Discover every judge-scored fixture the suite can actually judge.
+
+    Walks the DIMENSIONS registry rather than a hand-maintained list, so a new
+    dimension that gains a ``judge_rubric`` fixture is picked up with no separate
+    edit. Loop dimensions (``LOOP_DIMENSIONS``) are excluded: the runner never
+    judges them, and their fixtures need the agent loop, not a single-turn prompt.
+
+    Arguments:
+        suite_version: The taskset version to load fixtures from.
+
+    Returns:
+        ``(dimension, task)`` pairs for every judge-scored single-turn fixture, in
+        DIMENSIONS order.
+    """
+    return [
+        (dimension, task)
+        for dimension in DIMENSIONS
+        if dimension not in LOOP_DIMENSIONS
+        for task in load_taskset(suite_version, dimension)
+        if is_judge_task(task)
+    ]
 
 
 class SelfPreferenceError(ValueError):

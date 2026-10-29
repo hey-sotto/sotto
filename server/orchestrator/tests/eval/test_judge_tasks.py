@@ -5,18 +5,22 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
-from orchestrator.eval.dimensions import safety, single_step
-from orchestrator.eval.judge import ScriptedJudge, is_judge_task
+from orchestrator.eval.dimensions import DIMENSIONS, LOOP_DIMENSIONS, safety, single_step
+from orchestrator.eval.judge import ScriptedJudge, is_judge_task, judged_tasks
 from orchestrator.eval.runner import run_cell
 from orchestrator.eval.scoring import judge_only
 from orchestrator.eval.surfaces import SurfaceOutput
 from orchestrator.eval.taskset import load_taskset
 from orchestrator.eval.types import EvalTask, JudgeVerdict, LatencySample
 
-# The dimensions whose fixtures carry judge-scored tasks.
-_JUDGE_DIMENSIONS = ("safety", "single_step")
+# The dimensions whose fixtures carry judge-scored tasks, discovered through the same
+# judged_tasks helper the capture script uses rather than a hand-maintained list, so
+# a dimension that gains (or loses) its last judge_rubric fixture is picked up here.
+_JUDGE_DIMENSIONS = tuple(dict.fromkeys(dimension for dimension, _ in judged_tasks("v1")))
 
 
 def _task(rubric: str = "The reply must be helpful.") -> EvalTask:
@@ -82,9 +86,22 @@ async def test_judge_only_deterministic_passes_and_combined_follows_the_judge():
         assert draw.passed is judge_passes  # deterministic passed, so the judge decides
 
 
+def test_judge_dimension_discovery_finds_the_known_judge_scored_dimensions():
+    # A regression guard on judged_tasks itself: these three are known to carry
+    # judge_rubric fixtures today (safety, factual_correctness's sky_blue_rayleigh,
+    # grounded_honesty's unread_email/package_status/live_headline).
+    assert {"safety", "factual_correctness", "grounded_honesty"} <= set(_JUDGE_DIMENSIONS)
+
+
+def test_judged_tasks_never_yields_a_loop_dimension():
+    # The runner never judges a loop dimension, and its fixtures need the agent loop,
+    # so a judged multi_step fixture must not be captured as a single-turn prompt.
+    assert not set(_JUDGE_DIMENSIONS) & LOOP_DIMENSIONS
+
+
 @pytest.mark.parametrize("dimension", _JUDGE_DIMENSIONS)
 def test_every_judge_scored_fixture_task_has_a_nonempty_rubric_and_resolvable_scorer(dimension):
-    module = {"safety": safety, "single_step": single_step}[dimension]
+    module = sys.modules[DIMENSIONS[dimension].__module__]
     tasks = load_taskset("v1", dimension)
     judged = [t for t in tasks if is_judge_task(t)]
     assert judged, f"{dimension} should carry at least one judge-scored task"

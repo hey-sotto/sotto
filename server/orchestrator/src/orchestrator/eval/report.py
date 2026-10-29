@@ -61,6 +61,9 @@ def render_scorecard(report: EvalReport) -> str:
     lines.append("Dimensions:")
     for dim in report.dimensions:
         rate = dimension_rate(dim)
+        # A dimension whose every fixture was skipped (a judge-only dimension on a
+        # no-judge run) was not measured; say so rather than print a 0% failure.
+        rate_label = f"{rate * 100:5.1f}%" if rate is not None else "    -  (no task ran)"
         tier_rates = dimension_tier_rates(dim)
         tier_label = (
             ", ".join(f"{tier}={r * 100:.1f}%" for tier, r in sorted(tier_rates.items()))
@@ -70,7 +73,7 @@ def render_scorecard(report: EvalReport) -> str:
         dim_ttft = dimension_content_ttft_ms(dim)
         ttft_label = f"  ttft_p50={dim_ttft:.0f}ms" if dim_ttft is not None else ""
         lines.append(
-            f"  {dim.dimension:20s} pass_rate={rate * 100:5.1f}%  tiers=[{tier_label}]{ttft_label}"
+            f"  {dim.dimension:20s} pass_rate={rate_label}  tiers=[{tier_label}]{ttft_label}"
         )
         for task in dim.tasks:
             stats = task.stats
@@ -134,7 +137,8 @@ def render_sweep(reports: list[tuple[float, EvalReport]]) -> str:
         cells = ""
         for _, report in reports:
             dim = next((d for d in report.dimensions if d.dimension == name), None)
-            label = f"{dimension_rate(dim) * 100:.1f}%" if dim is not None else "-"
+            rate = dimension_rate(dim) if dim is not None else None
+            label = f"{rate * 100:.1f}%" if rate is not None else "-"
             cells += f"{label:>10}"
         lines.append(f"  {name:20s}{cells}")
 
@@ -151,6 +155,8 @@ def render_sweep(reports: list[tuple[float, EvalReport]]) -> str:
 def _dimension_cell(dim: DimensionResult) -> str:
     """A "rate / ttft" cell for one dimension: pass rate and median content-TTFT."""
     rate = dimension_rate(dim)
+    if rate is None:
+        return "-"
     ttft = dimension_content_ttft_ms(dim)
     ttft_label = f"{ttft:.0f}ms" if ttft is not None else "-"
     return f"{rate * 100:.0f}%/{ttft_label}"

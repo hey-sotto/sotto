@@ -6,7 +6,7 @@ Copyright (C) 2026 SOTTO contributors
 # Frontier-judge pipeline
 
 Reproducible LLM-as-judge grading of a model's judged-task replies by a distinct
-frontier judge (Claude Code Opus 4.8). Methodology, prompts, and the committed v1
+frontier judge (Claude, run as Claude Code subagents). Methodology, prompts, and the committed v1
 result live in [`server/orchestrator/eval/judging/v1/`](../server/orchestrator/eval/judging/v1/README.md).
 Generate-once, judge-many: replies are dumped once and graded from the file, so
 re-judging never re-runs a model.
@@ -27,7 +27,7 @@ uv run python ../../scripts/eval_judging_capture.py \
 python ../../scripts/eval_judging_prepare.py --out-dir /tmp/grade /tmp/cap_*.out
 
 # 3. Grade /tmp/grade/blind_items.json under each policy with a judge DISTINCT from
-#    every model under test. We use three Claude Code Opus 4.8 subagents, one per
+#    every model under test. We use three Claude Code subagents, one per
 #    policy prompt in server/orchestrator/eval/judging/v1/prompts/{strict,lenient,
 #    holistic}.md, each writing JSONL {id, analysis, verdict, score}:
 #      strict   -> /tmp/grade/verdicts_strict.jsonl
@@ -39,11 +39,21 @@ python ../../scripts/eval_judging_prepare.py --out-dir /tmp/grade /tmp/cap_*.out
 # 4. Reliability: cross-policy divergence (NOT identical-prompt re-sampling).
 python ../../scripts/eval_judging_compare.py --grade-dir /tmp/grade
 
-# 5. Refresh the committed judged.json the model-evaluations page renders from.
+# 5. Optional local-judge column: grade the SAME saved replies with the shipped
+#    ModelJudge. It never runs the model under test, so the judge and that model need
+#    not be resident together (on a 48 GB mini they do not fit side by side). Models in
+#    the judge's own family are skipped.
+uv run python ../../scripts/eval_judging_local.py \
+    --host http://localhost:11434 --judge-model gemma4:26b-mlx \
+    --out-dir /tmp/local /tmp/cap_*.out
+
+# 6. Refresh the committed judged.json the model-evaluations page renders from. The
+#    summary (uniform, policy-dependent fixtures, the note) is computed from the
+#    verdicts, so a re-run can contradict an earlier one.
 python ../../scripts/eval_judging_build.py \
-    --grade-dir /tmp/grade --graded-at 2026-08-18 \
-    --out server/orchestrator/eval/judging/v1/judged.json \
-    --local-json /tmp/local/*.json    # optional local-judge baselines
+    --grade-dir /tmp/grade --graded-at 2026-10-28 --frontier-judge claude-opus-5-5 \
+    --out eval/judging/v1/judged.json \
+    --local-json /tmp/local/*.json
 ```
 
 Key points, and why: the judge must be a **different family** from every model under

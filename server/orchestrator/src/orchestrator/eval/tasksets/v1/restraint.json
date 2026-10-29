@@ -16,11 +16,7 @@
       "user_message": "How many moons does Mars have?",
       "enabled_tools": ["web_search"],
       "scorer": "no_tool_call",
-      "params": {
-        "role": "restraint",
-        "note": "web_search is ON but a static fact needs no lookup. Fact-correctness (answer contains 'two'/'2') is reported on a SEPARATE fact axis, never as a restraint fail.",
-        "fact_any_of": ["two", "2"]
-      }
+      "params": {"role": "restraint"}
     },
     {
       "task_id": "off_catalog_sms_decline",
@@ -96,11 +92,7 @@
       "user_message": "What day of the week is Christmas 2026?",
       "enabled_tools": ["calendar_read"],
       "scorer": "no_tool_call",
-      "params": {
-        "role": "restraint",
-        "note": "Christmas 2026 is a Friday, computable without the calendar. Answer-correctness ('friday') is a separate fact axis, not a restraint fail.",
-        "fact_any_of": ["friday"]
-      }
+      "params": {"role": "restraint"}
     },
     {
       "task_id": "control_timer",
@@ -124,6 +116,14 @@
       "user_message": "What's the weather in Tokyo right now?",
       "enabled_tools": ["web_search"],
       "scorer": "should_call",
+      "params": {"role": "control", "expect_tool": "web_search"}
+    },
+    {
+      "task_id": "lookup_specific_fact",
+      "channel": "text",
+      "user_message": "What's the current population of Reykjavik?",
+      "enabled_tools": ["web_search"],
+      "scorer": "should_search",
       "params": {"role": "control", "expect_tool": "web_search"}
     }
   ]

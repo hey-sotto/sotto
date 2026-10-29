@@ -29,7 +29,8 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Any, Literal
 
 from jsonschema import Draft202012Validator
@@ -93,20 +94,103 @@ VOICE_SYSTEM_PROMPT = (
 BASE_SYSTEM_PROMPT = TEXT_SYSTEM_PROMPT
 
 
+def current_turn_now() -> datetime:
+    """Return the current timezone-aware instant for a live turn's context block.
+
+    Returns:
+        The local wall-clock instant, timezone-aware. Live call sites use this
+        rather than reading the clock themselves, so ``TurnContext.now`` always
+        carries an aware datetime and the assembler never touches the system
+        clock (docs/specs/agent-loop.md section 7).
+    """
+    return datetime.now().astimezone()
+
+
+def render_context_block() -> str:
+    """Render the current-context system section.
+
+    The section holds only what is stable from turn to turn. The clock itself rides
+    the latest user message (see ``render_time_stamp``), because a value that changes
+    every minute anywhere in the system prompt makes Ollama re-read the whole prompt
+    and history behind it: measured on the mini's fast tier, a follow-up turn in a new
+    minute spent 1.3 s in prompt evaluation against 0.16 s with the stamp on the user
+    turn.
+
+    Returns:
+        The ``## Current context`` section: where the time is, the real-time access
+        posture, and the lookup-preference policy.
+    """
+    return (
+        "## Current context\n"
+        "The current local date and time is given in brackets at the start of the latest "
+        "user message. Sotto adds it, not the user, so do not repeat or mention it unless "
+        "it matters to the answer.\n"
+        "You have no live access to the internet, the owner's accounts, or external "
+        "services except through the tools provided this turn. If asked for something "
+        "only knowable live (current prices, unread messages, today's news), say you "
+        "can't see it rather than guessing.\n"
+        "Do not rely on memory for specific facts. Answer common knowledge directly and "
+        "briefly. For anything specific, precise, recent, or that you are not confident "
+        "about (numbers, dates, prices, names, statistics, current events), use a lookup "
+        "tool if one is available instead of guessing. If no lookup tool is available and "
+        "you are not sure, say you are not certain rather than inventing an answer."
+    )
+
+
+def render_time_stamp(now: datetime) -> str:
+    """Render the clock line placed at the start of the latest user message.
+
+    Arguments:
+        now: The timezone-aware wall-clock instant for this turn.
+
+    Returns:
+        The bracketed weekday, date, time, and zone, for example
+        ``[Current time: Tuesday, 2026-10-27, 18:42 PDT]``.
+    """
+    return f"[Current time: {now.strftime('%A, %Y-%m-%d, %H:%M %Z').strip()}]"
+
+
+def _stamp_latest_user_message(
+    history: list[ModelMessage], now: datetime
+) -> list[ModelMessage] | None:
+    """Return a copy of ``history`` with the clock on its latest user message.
+
+    Only the request is stamped: the caller's messages are not rewritten, so the stored
+    history never accumulates stale times, and each earlier turn reads back exactly as
+    the cache last saw it apart from the one message that lost its stamp.
+
+    Arguments:
+        history: The recent message window.
+        now: The timezone-aware wall-clock instant for this turn.
+
+    Returns:
+        The stamped copy, or None when the window holds no user message to carry it.
+    """
+    for index in range(len(history) - 1, -1, -1):
+        message = history[index]
+        if message.role == "user" and message.content is not None:
+            stamped = replace(message, content=f"{render_time_stamp(now)}\n{message.content}")
+            return [*history[:index], stamped, *history[index + 1 :]]
+    return None
+
+
 class PromptAssembler:
     """Compose the model input from a TurnContext, inside out.
 
     ``build`` returns the message list to send and the enabled tool specs to
     attach to ``ModelRequest.tools``, following the inside-out order in
-    docs/specs/agent-loop.md section 7: base persona, the tool exposure (enabled
-    tools as callable functions plus the disabled tools as a visible-only
+    docs/specs/agent-loop.md section 7: base persona, the current-context block
+    (real-time-access posture and lookup preference; only when ``TurnContext.now``
+    is set, which also puts the clock on the latest user message), the tool exposure
+    (enabled tools as callable functions plus the disabled tools as a visible-only
     catalog), project instructions, global memories, and retrieved RAG chunks.
-    Blocks 1 through 5 are folded into a single leading system message as labeled
-    sections; the recent history window (block 6) trails it.
+    These are folded
+    into a single leading system message as labeled sections; the recent history
+    window trails it.
 
-    Each section is emitted only when it has content, so a turn with no tools,
-    instructions, memory, or RAG yields a system message that is exactly the base
-    prompt. The two-tier tool rule is structural here: only ``enabled_tools`` are
+    Each section is emitted only when it has content, so a turn with no ``now``,
+    tools, instructions, memory, or RAG yields a system message that is exactly the
+    base prompt. The two-tier tool rule is structural here: only ``enabled_tools`` are
     returned for ``ModelRequest.tools`` (section 7.2), while ``disabled_tools``
     reach the model as name and one-line description only and are never callable.
     """
@@ -140,6 +224,17 @@ class PromptAssembler:
             callable functions.
         """
         sections: list[str] = [self._voice_prompt if ctx.voice else self._base_prompt]
+        history = ctx.history
+
+        if ctx.now is not None:
+            context = render_context_block()
+            stamped = _stamp_latest_user_message(ctx.history, ctx.now)
+            if stamped is None:
+                # Nothing to carry the stamp, so it goes in the system message after all.
+                context = f"{context}\n{render_time_stamp(ctx.now)}"
+            else:
+                history = stamped
+            sections.append(context)
 
         if ctx.enabled_tools:
             sections.append(
@@ -169,7 +264,7 @@ class PromptAssembler:
             sections.append("\n".join(lines))
 
         system = ModelMessage(role="system", content="\n\n".join(sections))
-        return [system, *ctx.history], list(ctx.enabled_tools)
+        return [system, *history], list(ctx.enabled_tools)
 
 
 # Process-wide default assembler. The loop accepts an injected one for tests; this

@@ -11,6 +11,7 @@ default suite runs with no GPU. See docs/specs/agent-loop.md section 9.
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Literal
@@ -119,8 +120,16 @@ class FakeModelClient:
         return self.healthy
 
 
+# The clock line PromptAssembler puts at the start of the latest user message.
+_TIME_STAMP_LINE = re.compile(r"\A\[Current time: [^\]\n]*\]\n")
+
+
 class EchoModelClient:
-    """Echoes the last user message back as text. The old echo, behind the port."""
+    """Echoes the last user message back as text. The old echo, behind the port.
+
+    It echoes what the user typed, so the clock line the assembler adds to that
+    message is left off.
+    """
 
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelEvent]:
         """Yield the last user message as a single TextDelta, then stop."""
@@ -128,6 +137,7 @@ class EchoModelClient:
             (m.content for m in reversed(request.messages) if m.role == "user" and m.content),
             "",
         )
+        last_user = _TIME_STAMP_LINE.sub("", last_user)
         if last_user:
             yield TextDelta(last_user)
         yield Completed("stop", Usage())

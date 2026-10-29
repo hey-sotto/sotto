@@ -47,7 +47,7 @@ from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import Response, StreamingResponse
 
 from orchestrator import audio_contract
-from orchestrator.agent import run_agent_turn
+from orchestrator.agent import current_turn_now, run_agent_turn
 from orchestrator.audio import get_stt_client, get_tts_client
 from orchestrator.errors import APIError
 from orchestrator.memory_policy import MemoryOverrides
@@ -621,6 +621,7 @@ async def _drive_turn(
             disabled_tools=disabled_tools,
             project_instructions=project_instructions,
             voice=True,
+            now=current_turn_now(),
         )
         # Inject the turn's relevant global memories, symmetric with the text path
         # (main._recall_memories): best-effort, scope-filtered, and off by default,

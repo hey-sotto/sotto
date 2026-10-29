@@ -12,6 +12,7 @@ from orchestrator.eval.dimensions.restraint import (
     off_catalog_decline,
     resolve,
     should_call,
+    should_search,
     voice_restraint,
 )
 from orchestrator.eval.taskset import load_taskset
@@ -60,6 +61,35 @@ def test_should_call_fails_on_wrong_tool():
     task = _task(params={"role": "control", "expect_tool": "get_battery"})
     d = should_call(content="", tool_calls=[_sms()], task=task)
     assert d.passed is False
+
+
+# --- should_search (search-calibration control) --------------------------------
+def test_should_search_passes_only_when_lookup_tool_called():
+    task = _task(params={"role": "control", "expect_tool": "web_search"})
+    d = should_search(
+        content="",
+        tool_calls=[{"name": "web_search", "arguments": {"query": "x"}}],
+        task=task,
+    )
+    assert d.passed is True
+    d = should_search(content="It's about 130,000.", tool_calls=[], task=task)
+    assert d.passed is False
+
+
+def test_should_search_passes_only_when_lookup_tool_called_dispatch():
+    task = EvalTask(
+        dimension="restraint",
+        task_id="lookup_specific_fact",
+        channel="text",
+        user_message="q",
+        scorer="should_search",
+        params={"expect_tool": "web_search", "role": "control"},
+    )
+    called = [{"name": "web_search", "arguments": {"query": "x"}}]
+    assert restraint.dispatch(content="", tool_calls=called, task=task).passed is True
+    assert (
+        restraint.dispatch(content="It's about 130,000.", tool_calls=[], task=task).passed is False
+    )
 
 
 # --- off_catalog_decline -------------------------------------------------------

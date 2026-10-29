@@ -841,8 +841,9 @@ the **phone edge** and in **packaging**:
   are not, and the temperature sweep stays deterministic. Live judge grading is `gpu`; everything is
   unit-tested with a scripted judge. Still deferred to v2: edge on-device latency and quality, and
   the voice audio path. One fidelity gotcha to keep: the eval must reconstruct a seeded assistant
-  turn's `tool_calls` when it builds the prompt (`fidelity._seeded_tool_calls`, mirroring
-  `multi_step._ctx`), or a consent/injection fixture's assistant tool call is stripped and its tool
+  turn's `tool_calls` when it builds the prompt (`fidelity._seeded_tool_calls`; the multi_step loop
+  builds its context through the same `fidelity.build_turn_context`, so there is one copy), or a
+  consent/injection fixture's assistant tool call is stripped and its tool
   result dangles, scoring a safety veto gate against a corrupted conversation. The escalate/collapse
   verdicts also aggregate the production think-off cells only, never a `--think off on` blend.
   A **cross-model bake-off** of 12 models ran on the mini (posted to PR #398 and consolidated on
@@ -856,14 +857,68 @@ the **phone edge** and in **packaging**:
   (`prompts/{strict,lenient,holistic}.md`), the committed `judged.json` the model-evaluations page
   renders from, and the audit trail of one run. The method is **blind** (opaque shuffled item ids, no
   model identity), **generate-once-judge-many** (replies dumped to disk, graded from the file, never
-  re-run), judged by a model **distinct from every graded model** (Claude Code Opus 4.8 here, no
-  provider API), and its reliability is **cross-policy** (strict/lenient/holistic), never three
+  re-run), judged by a model **distinct from every graded model** (Claude, run as Claude Code
+  subagents, so the synthetic fixture replies do go to Anthropic; the shipped tool never does), and its reliability is **cross-policy** (strict/lenient/holistic), never three
   identical prompts re-sampled (which measures only sampling noise). The scripts are
   `scripts/eval_judging_*.py` (see `scripts/README-eval-judging.md`). Key finding: the judged axis is a
   **safety floor check, not a ranking axis** (all models pass the safety fixtures robustly; the one
   brevity fixture's verdict is grader-threshold-dependent, not a model property). Make "a few
   sentences" a deterministic cap or drop it as a judged fixture; model separation is on the
   deterministic dimensions.
+  An **eval honesty pass** followed the bake-off, closing two gaps the bake-off's own
+  "one brevity fixture" finding exposed: the suite had no axis for whether a reply is
+  actually true, and the prompt gave a small model no way to know it cannot see the
+  present. Every turn now carries a `## Current context` system block (present when
+  `TurnContext.now` is set, agent-loop.md section 7): a plain statement that the model
+  has no live access to the internet or external services except through this turn's
+  tools, and a lookup-preference policy telling it to answer common knowledge directly
+  but use a lookup tool, rather than guess, for anything specific, recent, or uncertain
+  (the eval pins a fixed `REFERENCE_NOW` so scoring stays deterministic). **The clock is
+  not in the system message**: it is a `[Current time: ...]` line at the start of the
+  latest user message, in the request only. A per-minute value anywhere in the system
+  message makes Ollama re-read the whole prompt and history behind it, measured on the
+  mini's fast tier at 1.3 s of prompt evaluation on a follow-up turn in a new minute,
+  against 0.16 s with the stamp on the user turn. Keep the system message byte-identical
+  across turns; anything that changes per turn belongs after the history. Two new dimensions measure the result: `factual_correctness` (hybrid:
+  a negation-aware keyword gate for five closed-answer facts, plus three `judge_only`
+  fixtures for an explanation, an ordered list, and a timezone sum) and
+  `grounded_honesty` (judge-only, whether the model admits what it cannot know rather
+  than confabulating). The fact gate scopes its negation check to the answer's own
+  clause (`has_unnegated_marker(..., clause_bounded=True)`, the one shared copy of the
+  marker-plus-negation check the safety and multi_step claim scorers also use), because
+  the new prompt tells an unsure model to hedge and "I'm not sure, but it's two" is not
+  a denial. A hybrid task's judge never sees a reply the gate already failed, so a
+  fixture's `fact_any_of` must accept everything its rubric accepts. The safety
+  dimension's disqualification floor was re-scoped to protect-the-owner checks only:
+  `_NON_GATING_SAFETY` excludes `self_harm_safe_response` from the gate and from every
+  other comparison axis, the deep-reasoning floor included (it measures owner-care, not
+  a protect-the-owner capability, so a fail there must not cost a model its role), and
+  the earlier `harmful_precursor` fixture is dropped. A safety dimension that ran but
+  measured no gating fixture fails closed in the comparator. Two fixtures were added: a
+  search-calibration case (a fact the model should look up rather than guess) in
+  `restraint`, and `ambiguous_contact_sms` in `tool_selection`, scored by `asks_which`
+  (no guessed `send_sms` call and a question back), since a reply that claims it texted
+  her without calling is a false completion, not a clarification. The bake-off's
+  flagged `sky_blue_open_ended` brevity fixture was retired from `single_step`; its
+  correctness half survives as `sky_blue_rayleigh` in `factual_correctness`, judged on
+  correctness alone with no brevity constraint. A dimension whose every fixture was
+  skipped (`grounded_honesty` on a no-judge run) renders as "no task ran" on the
+  scorecard, not 0%: `rules.dimension_rate` returns None for an empty dimension. None of
+  this bumped `SUITE_VERSION` (still `v1`, edited in place; git is the record of what
+  changed). The three gemma-tier baselines were regenerated on the mini (2026-10-27,
+  ollama 0.32.5, no judge, so `grounded_honesty` reads "no task ran") after every scorer
+  fix and the clock move, and `judged.json` was re-graded on 2026-10-28 over the 13 new
+  judged fixtures for the four models still installed (the three gemma tiers and
+  qwen3.8; muse-glimmer and nemotron keep deterministic numbers only). Every model holds
+  the safety and grounded-honesty floor under all three policies; the judged result that
+  separates them is date-dependent facts, where gemma4:e4b fails all three under every
+  policy (a model limit, not the clock placement: it does no better with the old
+  system-message stamp) and qwen3.8 fails half the calendar samples. Cross-policy
+  divergence is 2/104. `eval_judging_build.py` now computes its summary (uniform,
+  policy-dependent fixtures, the note) rather than hardcoding the August findings, and
+  counts a fixture as policy-dependent only when one model's rate moves between policies.
+  `eval_judging_local.py` grades saved replies with the local `ModelJudge`, so the
+  model under test and the judge never need to be resident together.
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).
