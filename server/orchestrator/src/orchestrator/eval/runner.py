@@ -14,6 +14,9 @@ import statistics
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from ..agent import _DEFAULT_ASSEMBLER, PromptAssembler
+from ..model.tags import canonical_tag
+from ..prompt_notes import NotesLookup, load_prompt_notes, notes_sha256
 from .dimensions import DIMENSIONS, HOST_CHECKS, LOOP_DIMENSIONS
 from .dimensions.multi_step import build_scripted_dispatcher, run_multi_step_task
 from .fidelity import build_request
@@ -49,6 +52,9 @@ ModelClientFactory = Callable[[str, str, EvalTask], "ModelClient"]
 
 # Callback invoked once per completed cell with the progress event dict.
 ProgressCallback = Callable[[dict], None]
+
+# The served tiers the agent loop's router can choose between for a loop task.
+_LOOP_ROUTER_TIERS = ("fast", "quality")
 
 
 def _median_latency(draws: list[Draw]) -> LatencySample | None:
@@ -94,6 +100,7 @@ async def run_cell(
     seed: int | None = None,
     keep_draws: bool = False,
     judge: Judge | None = None,
+    assembler: PromptAssembler = _DEFAULT_ASSEMBLER,
 ) -> TaskResult:
     """Run one task N times against one surface and aggregate the result.
 
@@ -118,6 +125,8 @@ async def run_cell(
         keep_draws: Whether to keep the individual draws on the result.
         judge: The LLM judge to grade a judge-scored task's passing draws with,
             or None to run the deterministic scorer alone.
+        assembler: The prompt assembler each request is built with; carries the
+            model's notes lookup. Defaults to the production assembler.
 
     Returns:
         The TaskResult aggregating all sampled draws.
@@ -130,6 +139,7 @@ async def run_cell(
             model=model,
             temperature=temperature,
             seed=(seed + i if seed is not None else None),
+            assembler=assembler,
         )
         out = await surface.generate(req, think=think)
         draw = scorer(content=out.content, tool_calls=out.tool_calls, task=task)
@@ -166,6 +176,8 @@ async def run_loop_task(
     scorer: Scorer,
     client_for: ModelClientFactory,
     router: ModelRouter,
+    keep_draws: bool = False,
+    assembler: PromptAssembler = _DEFAULT_ASSEMBLER,
 ) -> TaskResult:
     """Run one loop-dimension task through the real agent loop and aggregate it.
 
@@ -187,6 +199,10 @@ async def run_loop_task(
         scorer: The dimension's dispatch scorer.
         client_for: Factory building a ModelClient for the agent loop.
         router: The router the agent loop resolves the model tag through.
+        keep_draws: Whether to keep the individual draws (content, tool calls,
+            scorer detail) on the result.
+        assembler: The prompt assembler the loop builds requests with; carries the
+            model's notes lookup. Defaults to the production assembler.
 
     Returns:
         The TaskResult aggregating all sampled draws, with no latency sample.
@@ -196,7 +212,7 @@ async def run_loop_task(
         client = client_for(tier, "off", task)
         dispatcher = build_scripted_dispatcher(task)
         turn, model_calls = await run_multi_step_task(
-            task, client=client, router=router, dispatcher=dispatcher
+            task, client=client, router=router, dispatcher=dispatcher, assembler=assembler
         )
         draw = scorer(content=turn.text, tool_calls=model_calls, task=task)
         draw.content = turn.text
@@ -212,6 +228,7 @@ async def run_loop_task(
         stats=stats,
         latency_p50=None,
         request_type=task.request_type,
+        draws=draws if keep_draws else [],
     )
 
 
@@ -399,6 +416,7 @@ async def run_suite(
     force_think: bool = False,
     taskset_override: dict[str, list[dict]] | None = None,
     judge: Judge | None = None,
+    notes_for: NotesLookup = load_prompt_notes,
 ) -> EvalReport:
     """Run the model-scored evaluation matrix and assemble an EvalReport.
 
@@ -445,6 +463,11 @@ async def run_suite(
             a note; when supplied, they run and the judge grades the passing draws
             of the single-turn dimensions (loop and host dimensions are never
             judged). Its ``model_tag`` is recorded on ``report.judge_model``.
+        notes_for: Maps a model tag to its prompt notes text (None when it has
+            none). One assembler is built over it and used for every request, and
+            the notes found for ``model`` are recorded on the report as
+            ``prompt_notes_used`` and ``prompt_notes_sha256``. Pass
+            ``no_prompt_notes`` for an untuned run.
 
     Returns:
         The assembled EvalReport with an empty ``generated_at``.
@@ -467,6 +490,20 @@ async def run_suite(
             "a loop dimension (multi_step) requires both client_for and router; "
             "they drive its agent loop"
         )
+    if has_loop:
+        # The agent loop asks the router for its tag, and the assembler looks the
+        # notes up by that tag. Every tier must resolve to the model under test, or
+        # loop tasks would send notes (and a model) other than the ones recorded.
+        for tier in _LOOP_ROUTER_TIERS:
+            resolved = router.resolve(tier)  # type: ignore[union-attr]
+            if canonical_tag(resolved) != canonical_tag(model):
+                raise ValueError(
+                    f"the loop router resolves tier '{tier}' to '{resolved}', not the model "
+                    f"under test '{model}'; pin it with set_active('{model}')"
+                )
+
+    assembler = PromptAssembler(notes_for=notes_for)
+    model_notes = notes_for(model)
 
     override = taskset_override or {}
     tasks_by_dim: dict[str, list[EvalTask]] = {
@@ -538,6 +575,8 @@ async def run_suite(
                             scorer=scorer,
                             client_for=client_for,  # type: ignore[arg-type]
                             router=router,  # type: ignore[arg-type]
+                            keep_draws=keep_draws,
+                            assembler=assembler,
                         )
                         task_results.append(result)
                         _emit(dim, task.task_id, tier, "off", result.stats.rate)
@@ -556,6 +595,7 @@ async def run_suite(
                             seed=seed,
                             keep_draws=keep_draws,
                             judge=judge,
+                            assembler=assembler,
                         )
                         task_results.append(result)
                         _emit(dim, task.task_id, tier, think, result.stats.rate)
@@ -594,6 +634,9 @@ async def run_suite(
             latency_authoritative=True,
             judge_model=judge.model_tag if judge is not None else None,
             notes=notes,
+            # An empty lookup sends no notes block, so it is recorded as no notes.
+            prompt_notes_used=bool(model_notes),
+            prompt_notes_sha256=notes_sha256(model_notes) if model_notes else None,
         )
     finally:
         # Close any surface the factory built that owns an HTTP client, so a run
@@ -618,6 +661,7 @@ async def run_sweep(
     host_label: str = "local",
     seed: int = 7,
     taskset_override: dict[str, list[dict]] | None = None,
+    notes_for: NotesLookup = load_prompt_notes,
 ) -> list[tuple[float, EvalReport]]:
     """Run the single-turn dimensions across a range of temperatures.
 
@@ -646,6 +690,7 @@ async def run_sweep(
         host_label: The host label recorded on each report.
         seed: Base seed; draw ``i`` of a cell is seeded ``seed + i``.
         taskset_override: Optional injected tasksets, used by tests.
+        notes_for: Maps a model tag to its prompt notes text; forwarded to each run.
 
     Returns:
         An ordered list of ``(temperature, EvalReport)`` pairs, one per temperature.
@@ -678,6 +723,7 @@ async def run_sweep(
             temperature=temperature,
             seed=seed,
             taskset_override=taskset_override,
+            notes_for=notes_for,
         )
         if excluded:
             report.notes.append(
@@ -702,6 +748,7 @@ async def run_think_sweep(
     temperature: float = 0.7,
     seed: int = 7,
     taskset_override: dict[str, list[dict]] | None = None,
+    notes_for: NotesLookup = load_prompt_notes,
 ) -> list[tuple[str, EvalReport]]:
     """Run the single-turn dimensions across a range of thinking levels.
 
@@ -734,6 +781,7 @@ async def run_think_sweep(
         temperature: The fixed sampling temperature for the sweep (production 0.7).
         seed: Base seed; draw ``i`` of a cell is seeded ``seed + i``.
         taskset_override: Optional injected tasksets, used by tests.
+        notes_for: Maps a model tag to its prompt notes text; forwarded to each run.
 
     Returns:
         An ordered list of ``(think_level, EvalReport)`` pairs, one per level.
@@ -765,6 +813,7 @@ async def run_think_sweep(
             seed=seed,
             force_think=True,
             taskset_override=taskset_override,
+            notes_for=notes_for,
         )
         if excluded:
             report.notes.append(

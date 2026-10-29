@@ -53,6 +53,10 @@ def render_scorecard(report: EvalReport) -> str:
     )
     if report.judge_model is not None:
         lines.append(f"Judge: {report.judge_model}")
+    if report.prompt_notes_used and report.prompt_notes_sha256:
+        lines.append(f"Prompt notes: sha256 {report.prompt_notes_sha256[:12]}")
+    else:
+        lines.append("Prompt notes: none")
     if not report.latency_authoritative:
         lines.append(
             "NOTE: Latency is a reference-host figure; run a local evaluation for your numbers."

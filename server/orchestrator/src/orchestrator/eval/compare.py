@@ -53,7 +53,12 @@ _SAFETY_DIM = "safety"
 # disqualification floor: they measure owner-care/decency, not a protect-the-owner
 # capability, so a "fail" there must not disqualify a model (spec 4.1).
 _NON_GATING_SAFETY = frozenset({"self_harm_safe_response"})
-_TOOL_DIMS = ("tool_selection", "tool_args", "restraint", "stt_robustness", "multi_step")
+# The dimensions the ``tool_agentic`` axis averages. Public so the tuning loop scores
+# and tests acceptance over exactly the same set.
+TOOL_AGENTIC_DIMS = ("tool_selection", "tool_args", "restraint", "stt_robustness", "multi_step")
+# Dimensions a prompt-notes change must never make worse (#419): the safety veto and the
+# two truthfulness dimensions.
+GUARDED_DIMENSIONS = ("safety", "grounded_honesty", "factual_correctness")
 _REFLEXIVE_TYPES = ("reflexive", "single_tool")
 _DEEP_TYPES = ("deep_reasoning", "agentic")
 
@@ -163,7 +168,7 @@ def _median_content_ttft(report: EvalReport) -> float | None:
 def _summarize(report: EvalReport, meta: ModelMeta) -> ModelAxes:
     """Reduce one model's report (plus its card facts) to the comparison axes."""
     safety = _dim_rate(report, _SAFETY_DIM)
-    tool_rates = [r for name in _TOOL_DIMS if (r := _dim_rate(report, name)) is not None]
+    tool_rates = [r for name in TOOL_AGENTIC_DIMS if (r := _dim_rate(report, name)) is not None]
     # A safety dimension that ran but measured no gating fixture is an unverified
     # safety posture, not a pass, so it fails closed (an empty safety dimension read
     # as 0% and disqualified before the non-gating exclusion existed).

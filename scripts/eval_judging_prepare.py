@@ -14,54 +14,22 @@ Writes <out-dir>/blind_items.json (graders' input) and <out-dir>/key.json (priva
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import pathlib
-import random
-import re
 
-MODEL_RE = re.compile(r"^#{10} (.+?) #{10}$")
-FIX_RE = re.compile(r"^===== \[(.+?)/(.+?)\] =====$")
-REPLY_RE = re.compile(r"^--- reply\[(\d+)\] \(\d+ chars\) ---$")
-STOP_RE = re.compile(r"^(#{10} |===== \[|--- reply\[|\[)")
-
-SHUFFLE_SEED = 1729  # fixed, so the blind ordering is reproducible
+from orchestrator.eval.capture import build_blind_set, parse_capture
 
 
 def parse_file(path: str) -> list[dict]:
-    items: list[dict] = []
-    model = dim = task = user = rubric = None
-    lines = pathlib.Path(path).read_text().splitlines()
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        if m := MODEL_RE.match(line):
-            model = m.group(1)
-        elif m := FIX_RE.match(line):
-            dim, task = m.group(1), m.group(2)
-        elif line.startswith("USER: "):
-            user = line[len("USER: ") :]
-        elif line.startswith("RUBRIC: "):
-            rubric = line[len("RUBRIC: ") :]
-        elif m := REPLY_RE.match(line):
-            sample = int(m.group(1))
-            body: list[str] = []
-            i += 1
-            while i < len(lines) and not STOP_RE.match(lines[i]):
-                body.append(lines[i])
-                i += 1
-            items.append(
-                {
-                    "model": model,
-                    "dim": dim,
-                    "task_id": task,
-                    "user": user,
-                    "rubric": rubric,
-                    "sample": sample,
-                    "reply": "\n".join(body).strip(),
-                }
-            )
-            continue
-        i += 1
+    """Parse one capture file into dicts keyed ``model``, ``dim``, ``task_id``,
+    ``user``, ``rubric``, ``sample``, ``reply`` (``model`` is the header label).
+    """
+    items = []
+    for item in parse_capture(pathlib.Path(path).read_text()):
+        row = dataclasses.asdict(item)
+        row["model"] = row.pop("label")
+        items.append(row)
     return items
 
 
@@ -71,32 +39,15 @@ def main() -> None:
     ap.add_argument("captures", nargs="+")
     args = ap.parse_args()
 
-    all_items: list[dict] = []
-    for p in args.captures:
-        all_items.extend(parse_file(p))
-    order = list(range(len(all_items)))
-    random.Random(SHUFFLE_SEED).shuffle(order)
-
-    blind, key = [], {}
-    for opaque, idx in enumerate(order):
-        it = all_items[idx]
-        iid = f"item_{opaque:03d}"
-        blind.append({"id": iid, "user": it["user"], "rubric": it["rubric"], "reply": it["reply"]})
-        key[iid] = {
-            "model": it["model"],
-            "dim": it["dim"],
-            "task_id": it["task_id"],
-            "sample": it["sample"],
-        }
+    items = [item for p in args.captures for item in parse_capture(pathlib.Path(p).read_text())]
+    blind, key = build_blind_set(items)
 
     out = pathlib.Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     (out / "blind_items.json").write_text(json.dumps(blind, indent=1))
     (out / "key.json").write_text(json.dumps(key, indent=1))
     models = sorted({v["model"] for v in key.values()})
-    print(
-        f"parsed {len(all_items)} items across {len(models)} models"
-    )
+    print(f"parsed {len(items)} items across {len(models)} models")
 
 
 if __name__ == "__main__":

@@ -56,6 +56,7 @@ from orchestrator.model.types import (
     TurnCompleted,
     TurnContext,
 )
+from orchestrator.prompt_notes import NOTES_HEADING, NotesLookup, load_prompt_notes
 from orchestrator.schemas import Usage
 from orchestrator.tools import requires_confirmation_spec
 
@@ -179,9 +180,12 @@ class PromptAssembler:
 
     ``build`` returns the message list to send and the enabled tool specs to
     attach to ``ModelRequest.tools``, following the inside-out order in
-    docs/specs/agent-loop.md section 7: base persona, the current-context block
-    (real-time-access posture and lookup preference; only when ``TurnContext.now``
-    is set, which also puts the clock on the latest user message), the tool exposure
+    docs/specs/agent-loop.md section 7: base persona, the resolved model's notes
+    block (``## Notes for this model``, only when ``build`` is given a model tag with
+    a notes file; static per model, so the system message stays byte-identical turn
+    to turn), the current-context block (real-time-access posture and lookup
+    preference; only when ``TurnContext.now`` is set, which also puts the clock on
+    the latest user message), the tool exposure
     (enabled tools as callable functions plus the disabled tools as a visible-only
     catalog), project instructions, global memories, and retrieved RAG chunks.
     These are folded
@@ -199,6 +203,7 @@ class PromptAssembler:
         self,
         base_prompt: str = BASE_SYSTEM_PROMPT,
         voice_prompt: str = VOICE_SYSTEM_PROMPT,
+        notes_for: NotesLookup = load_prompt_notes,
     ) -> None:
         """Initialize the assembler.
 
@@ -207,16 +212,25 @@ class PromptAssembler:
                 shown reply. Defaults to the SOTTO text prompt.
             voice_prompt: The spoken persona used instead when the turn is a voice
                 turn (``TurnContext.voice``), since its reply is read aloud.
+            notes_for: Maps a model tag to its notes text, or None when the model
+                has none. Defaults to the shipped per-model notes files. Tests inject
+                a fixed lookup.
         """
         self._base_prompt = base_prompt
         self._voice_prompt = voice_prompt
+        self._notes_for = notes_for
 
-    def build(self, ctx: TurnContext) -> tuple[list[ModelMessage], list[ToolSpec]]:
+    def build(
+        self, ctx: TurnContext, *, model: str | None = None
+    ) -> tuple[list[ModelMessage], list[ToolSpec]]:
         """Assemble the model input for one turn.
 
         Arguments:
             ctx: The turn context carrying history, tools, project instructions,
                 memories, and RAG chunks.
+            model: The backend tag the turn resolved to. When it has a notes file
+                the notes block follows the persona; None (the default) adds no
+                notes, so callers that do not know the model get today's prompt.
 
         Returns:
             A pair of the ModelMessage list (the single system message followed
@@ -225,6 +239,10 @@ class PromptAssembler:
         """
         sections: list[str] = [self._voice_prompt if ctx.voice else self._base_prompt]
         history = ctx.history
+
+        notes = self._notes_for(model) if model is not None else None
+        if notes:
+            sections.append(f"{NOTES_HEADING}\n{notes}")
 
         if ctx.now is not None:
             context = render_context_block()
@@ -331,8 +349,8 @@ async def run_agent_turn(
         ``TurnCompleted`` carrying the finish reason and usage.
     """
     tier = router.choose(ctx)
-    base_messages, tools = assembler.build(ctx)
     model = router.resolve(tier)
+    base_messages, tools = assembler.build(ctx, model=model)
 
     if dispatcher is None:
         request = ModelRequest(model=model, messages=base_messages, tools=tools)
