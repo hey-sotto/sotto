@@ -10,14 +10,17 @@ import pytest
 from orchestrator.eval.runner import run_suite
 from orchestrator.eval.surfaces import SurfaceOutput
 from orchestrator.eval.types import CellKey, LatencySample
+from orchestrator.prompt_notes import fixed_prompt_notes, no_prompt_notes, notes_sha256
 
 
-def _surface_factory(outputs):
+def _surface_factory(outputs, requests=None):
     class S:
         def __init__(self):
             self.i = 0
 
         async def generate(self, request, *, think):
+            if requests is not None:
+                requests.append(request)
             o = outputs[self.i % len(outputs)]
             self.i += 1
             return SurfaceOutput(
@@ -154,3 +157,92 @@ async def test_run_suite_requires_client_and_router_for_a_loop_dimension():
             suite_version="v1",
             surface_for=lambda tier, think: None,
         )
+
+
+async def test_run_suite_records_notes_hash_and_sends_notes():
+    requests = []
+    report = await run_suite(
+        model="m",
+        tiers=["fast"],
+        think_modes=["off"],
+        samples=1,
+        dimensions=["single_step"],
+        suite_version="v1",
+        surface_for=lambda tier, think: _surface_factory(["Paris."], requests),
+        notes_for=fixed_prompt_notes("Be terse."),
+    )
+    assert report.prompt_notes_used is True
+    assert report.prompt_notes_sha256 == notes_sha256("Be terse.")
+    assert requests
+    assert all("## Notes for this model" in r.messages[0].content for r in requests)
+
+
+async def test_run_suite_without_notes_records_none():
+    requests = []
+    report = await run_suite(
+        model="m",
+        tiers=["fast"],
+        think_modes=["off"],
+        samples=1,
+        dimensions=["single_step"],
+        suite_version="v1",
+        surface_for=lambda tier, think: _surface_factory(["Paris."], requests),
+        notes_for=no_prompt_notes,
+    )
+    assert report.prompt_notes_used is False
+    assert report.prompt_notes_sha256 is None
+    assert all("## Notes for this model" not in r.messages[0].content for r in requests)
+
+
+async def test_loop_task_uses_the_notes_and_keeps_draws():
+    from orchestrator.eval.dimensions.multi_step import build_scripted_model
+    from orchestrator.model.router import ModelRouter
+
+    router = ModelRouter({"fast": "m", "quality": "m"})
+    router.set_active("m")
+    clients = []
+
+    def client_for(tier, think, task):
+        client = build_scripted_model(task)
+        clients.append(client)
+        return client
+
+    report = await run_suite(
+        model="m",
+        tiers=["fast"],
+        think_modes=["off"],
+        samples=2,
+        dimensions=["multi_step"],
+        suite_version="v1",
+        surface_for=lambda tier, think: None,
+        client_for=client_for,
+        router=router,
+        keep_draws=True,
+        notes_for=fixed_prompt_notes("Be terse."),
+    )
+    task = report.dimensions[0].tasks[0]
+    assert len(task.draws) == 2
+    assert task.draws[0].content is not None
+    assert task.draws[0].tool_calls is not None
+    assert clients
+    assert all("Be terse." in c.calls[0].messages[0].content for c in clients)
+
+
+async def test_loop_task_drops_draws_by_default():
+    from orchestrator.eval.dimensions.multi_step import build_scripted_model
+    from orchestrator.model.router import ModelRouter
+
+    router = ModelRouter({"fast": "m", "quality": "m"})
+    router.set_active("m")
+    report = await run_suite(
+        model="m",
+        tiers=["fast"],
+        think_modes=["off"],
+        samples=1,
+        dimensions=["multi_step"],
+        suite_version="v1",
+        surface_for=lambda tier, think: None,
+        client_for=lambda tier, think, task: build_scripted_model(task),
+        router=router,
+    )
+    assert all(t.draws == [] for d in report.dimensions for t in d.tasks)

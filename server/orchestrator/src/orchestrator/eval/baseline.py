@@ -107,6 +107,8 @@ def from_json(blob: str) -> EvalReport:
             latency_authoritative=data["latency_authoritative"],
             judge_model=data.get("judge_model"),
             notes=list(data.get("notes", [])),
+            prompt_notes_used=bool(data.get("prompt_notes_used", False)),
+            prompt_notes_sha256=data.get("prompt_notes_sha256"),
         )
     except KeyError as exc:
         raise ValueError(f"baseline missing field: {exc}") from exc
