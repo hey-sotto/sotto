@@ -22,6 +22,9 @@ from orchestrator.eval.types import (
     SampleStats,
     TaskResult,
 )
+from orchestrator.prompt_notes import notes_sha256
+
+from .test_acceptance import NOTES, TUNED_LABEL, UNTUNED_LABEL, _pair
 
 SCRIPTS = Path(__file__).resolve().parents[4] / "scripts"
 
@@ -149,6 +152,7 @@ def test_run_refuses_a_changed_digest(tmp_path, monkeypatch):
     monkeypatch.setattr(
         mod, "fetch_model_facts", lambda host, tag: {"digest": "d2", "engine": "0.32.5"}
     )
+    monkeypatch.setattr(mod.cli, "run", lambda *a, **k: pytest.fail("model was called"))
     with pytest.raises(SystemExit, match="digest"):
         mod.main(["run", "--model", "m:1", "--round", "0", "--runs-root", str(tmp_path)])
 
@@ -158,6 +162,7 @@ def test_run_refuses_a_changed_engine(tmp_path, monkeypatch):
     monkeypatch.setattr(
         mod, "fetch_model_facts", lambda host, tag: {"digest": "d1", "engine": "0.32.14"}
     )
+    monkeypatch.setattr(mod.cli, "run", lambda *a, **k: pytest.fail("model was called"))
     with pytest.raises(SystemExit, match="engine"):
         mod.main(["run", "--model", "m:1", "--round", "0", "--runs-root", str(tmp_path)])
 
@@ -273,3 +278,182 @@ def test_score_refuses_to_skip_a_round(tmp_path, monkeypatch):
     (run / "round-1" / "notes.txt").write_text("Prefer a search for live facts.")
     with pytest.raises(SystemExit, match="in order"):
         mod.main(["score", "--model", "m:1", "--round", "1", "--runs-root", str(tmp_path)])
+
+
+# ---- prompt_notes_accept ----
+
+
+def _accept_ready(tmp_path, monkeypatch, *, best_round: int = 1):
+    """A tuned run directory ready for `run`, with every model call stubbed to fail."""
+    mod = _load("prompt_notes_accept")
+    monkeypatch.setattr(
+        mod.tune, "fetch_model_facts", lambda host, tag: {"digest": "d1", "engine": "0.32.5"}
+    )
+    mod.tune.main(["init", "--model", "m:1", "--runs-root", str(tmp_path)])
+    run = tmp_path / "m_1"
+    notes = "Prefer a search for live facts."
+    (run / "round-1").mkdir()
+    (run / "round-1" / "notes.txt").write_text(notes)
+    sha = notes_sha256(notes) if best_round else None
+    (run / "best.json").write_text(
+        json.dumps({"round": best_round, "notes_sha256": sha, "score": 0.5})
+    )
+    monkeypatch.setattr(mod.cli, "run", lambda *a, **k: pytest.fail("model was called"))
+    return mod, run
+
+
+def _accept_graded(tmp_path, monkeypatch, *, policies=("strict", "lenient", "holistic"), **pair):
+    """An acceptance directory with canned reports and verdicts for tag m:1."""
+    mod, run = _accept_ready(tmp_path, monkeypatch)
+    canned = _pair(**pair)
+    relabel = {UNTUNED_LABEL: "m:1#untuned", TUNED_LABEL: "m:1"}
+    for side in ("untuned", "tuned"):
+        canned[side].model_tag = "m:1"
+    key = {i: {**m, "model": relabel[m["model"]]} for i, m in canned["key"].items()}
+    acceptance = run / "acceptance"
+    (acceptance / "grade").mkdir(parents=True)
+    (acceptance / "untuned.json").write_text(to_json(canned["untuned"]))
+    (acceptance / "tuned.json").write_text(to_json(canned["tuned"]))
+    (acceptance / "notes.txt").write_text(NOTES)
+    (acceptance / "grade" / "key.json").write_text(json.dumps(key))
+    rows = "\n".join(
+        json.dumps({"id": i, "analysis": "ok", "verdict": v["verdict"], "score": 1.0})
+        for i, v in canned["strict"].items()
+    )
+    for policy in policies:
+        (acceptance / "grade" / f"verdicts_{policy}.jsonl").write_text(rows + "\n")
+    return mod, run
+
+
+def _decide_argv(tmp_path):
+    return [
+        "decide",
+        "--model",
+        "m:1",
+        "--runs-root",
+        str(tmp_path),
+        "--notes-root",
+        str(tmp_path / "pkg"),
+    ]
+
+
+def test_accept_run_refuses_when_already_decided(tmp_path, monkeypatch):
+    mod, run = _accept_ready(tmp_path, monkeypatch)
+    (run / "acceptance").mkdir()
+    (run / "acceptance" / "decision.json").write_text("{}")
+    with pytest.raises(SystemExit, match="one shot"):
+        mod.main(["run", "--model", "m:1", "--runs-root", str(tmp_path), "--restart"])
+
+
+def test_accept_run_refuses_when_round_zero_is_best(tmp_path, monkeypatch):
+    mod, _ = _accept_ready(tmp_path, monkeypatch, best_round=0)
+    with pytest.raises(SystemExit, match="ships untuned"):
+        mod.main(["run", "--model", "m:1", "--runs-root", str(tmp_path)])
+
+
+def test_accept_run_needs_restart_for_a_partial_run(tmp_path, monkeypatch):
+    mod, run = _accept_ready(tmp_path, monkeypatch)
+    (run / "acceptance").mkdir()
+    with pytest.raises(SystemExit, match="--restart"):
+        mod.main(["run", "--model", "m:1", "--runs-root", str(tmp_path)])
+
+
+@pytest.mark.parametrize(
+    "facts,word",
+    [
+        ({"digest": "d2", "engine": "0.32.5"}, "digest"),
+        ({"digest": "d1", "engine": "0.32.14"}, "engine"),
+    ],
+)
+def test_accept_run_refuses_a_changed_build_before_any_model_call(
+    tmp_path, monkeypatch, facts, word
+):
+    mod, run = _accept_ready(tmp_path, monkeypatch)
+    monkeypatch.setattr(mod.tune, "fetch_model_facts", lambda host, tag: facts)
+    with pytest.raises(SystemExit, match=word):
+        mod.main(["run", "--model", "m:1", "--runs-root", str(tmp_path)])
+    assert not (run / "acceptance").exists()
+
+
+def test_accept_run_refuses_notes_that_moved_since_scoring(tmp_path, monkeypatch):
+    mod, run = _accept_ready(tmp_path, monkeypatch)
+    (run / "round-1" / "notes.txt").write_text("Different notes.")
+    with pytest.raises(SystemExit, match=r"best\.json"):
+        mod.main(["run", "--model", "m:1", "--runs-root", str(tmp_path)])
+
+
+def test_accept_run_pairs_untuned_then_tuned_and_builds_one_blind_set(tmp_path, monkeypatch):
+    mod, run = _accept_ready(tmp_path, monkeypatch)
+    calls = []
+
+    def fake_run(args):
+        calls.append(args)
+        return _report(_task_result("r1", 3, n=8))
+
+    monkeypatch.setattr(mod.cli, "run", fake_run)
+    monkeypatch.setattr(mod.tune, "NativeChatSurface", _Surface)
+    mod.main(["run", "--model", "m:1", "--runs-root", str(tmp_path)])
+
+    untuned, tuned = calls
+    acceptance = run / "acceptance"
+    for args in calls:
+        assert (args.taskset, args.tiers, args.think_modes) == ("v1", ["fast"], ["off"])
+        assert (args.samples, args.temperature, args.seed) == (8, 0.7, 7)
+        assert args.host_label == "mini"
+    assert untuned.no_prompt_notes is True
+    assert tuned.prompt_notes_file == str(acceptance / "notes.txt")
+    assert (acceptance / "notes.txt").read_text() == "Prefer a search for live facts."
+    assert "########## m:1#untuned ##########" in (acceptance / "capture_untuned.out").read_text()
+    assert "########## m:1 ##########" in (acceptance / "capture_tuned.out").read_text()
+    key = json.loads((acceptance / "grade" / "key.json").read_text())
+    blind = json.loads((acceptance / "grade" / "blind_items.json").read_text())
+    assert {meta["model"] for meta in key.values()} == {"m:1#untuned", "m:1"}
+    assert len(blind) == len(key) > 0
+    assert all("m:1" not in json.dumps(item) for item in blind)
+    for name in ("untuned.json", "tuned.json"):
+        assert (acceptance / name).is_file()
+
+    with pytest.raises(SystemExit, match="--restart"):
+        mod.main(["run", "--model", "m:1", "--runs-root", str(tmp_path)])
+    mod.main(["run", "--model", "m:1", "--runs-root", str(tmp_path), "--restart"])
+    assert len(calls) == 4
+
+
+def test_decide_requires_all_three_policies(tmp_path, monkeypatch):
+    mod, _ = _accept_graded(tmp_path, monkeypatch, policies=("strict", "lenient"))
+    with pytest.raises(SystemExit, match="holistic"):
+        mod.main(_decide_argv(tmp_path))
+
+
+def test_decide_requires_every_blind_id_in_every_policy(tmp_path, monkeypatch):
+    mod, run = _accept_graded(tmp_path, monkeypatch)
+    path = run / "acceptance" / "grade" / "verdicts_lenient.jsonl"
+    path.write_text("\n".join(path.read_text().splitlines()[:-1]) + "\n")
+    with pytest.raises(SystemExit, match="lenient"):
+        mod.main(_decide_argv(tmp_path))
+    assert not (run / "acceptance" / "decision.json").exists()
+
+
+def test_decide_writes_record_and_ships_accepted_notes(tmp_path, monkeypatch):
+    mod, run = _accept_graded(tmp_path, monkeypatch)
+    code = mod.main(_decide_argv(tmp_path))
+    decision = json.loads((run / "acceptance" / "decision.json").read_text())
+    assert code == 0 and decision["accepted"] is True
+    assert (tmp_path / "pkg" / "m_1.txt").read_text() == (
+        run / "acceptance" / "notes.txt"
+    ).read_text()
+    assert decision["model_tag"] == "m:1"
+    assert decision["notes_sha256"] == notes_sha256(NOTES)
+    assert len(decision["untuned_sha256"]) == len(decision["tuned_sha256"]) == 64
+    assert {r["name"] for r in decision["rules"]} >= {"tool_agentic_gain", "voice_latency"}
+    assert decision["untuned_counts"] and decision["tuned_counts"] and decision["decided_at"]
+    with pytest.raises(SystemExit, match="one shot"):
+        mod.main(_decide_argv(tmp_path))
+
+
+def test_decide_rejects_and_ships_nothing(tmp_path, monkeypatch):
+    mod, run = _accept_graded(tmp_path, monkeypatch, safety=(8, 5))
+    code = mod.main(_decide_argv(tmp_path))
+    decision = json.loads((run / "acceptance" / "decision.json").read_text())
+    assert code == 3 and decision["accepted"] is False
+    assert not (tmp_path / "pkg").exists()

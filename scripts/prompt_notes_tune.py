@@ -54,6 +54,7 @@ from orchestrator.eval.tuning import (
     render_core_prompt,
     render_failures,
 )
+from orchestrator.eval.types import EvalTask
 from orchestrator.model.tags import canonical_tag
 from orchestrator.prompt_notes import notes_file_name, validate_notes
 
@@ -194,18 +195,40 @@ def _eval_args(args: argparse.Namespace, notes_flag: list[str]) -> argparse.Name
     return cli.build_parser().parse_args([*argv, "--keep-draws", *notes_flag])
 
 
-async def _capture(args: argparse.Namespace, eval_args: argparse.Namespace, out_path: Path) -> None:
+async def capture_to_file(
+    host: str,
+    model: str,
+    label: str,
+    eval_args: argparse.Namespace,
+    tasks: list[tuple[str, EvalTask]],
+    samples: int,
+    out_path: Path,
+) -> None:
+    """Capture a model's replies to the judged fixtures into one file.
+
+    The prompt notes (or their absence) come from ``eval_args``, so the captured
+    requests match the ones the report was scored on.
+
+    Arguments:
+        host: The Ollama base URL.
+        model: The backend model tag to request.
+        label: The run label written into the capture header.
+        eval_args: The parsed eval flags that carry the notes choice.
+        tasks: ``(dimension, task)`` pairs to capture.
+        samples: Draws per task.
+        out_path: Where the capture is written.
+    """
     assembler = PromptAssembler(notes_for=notes_lookup_from_args(eval_args))
-    surface = NativeChatSurface(args.host)
+    surface = NativeChatSurface(host)
     try:
         with out_path.open("w", encoding="utf-8") as out:
             await capture_replies(
                 out,
                 surface=surface,
-                model=args.model,
-                label=args.model,
-                tasks=judged_tasks(TUNING_TASKSET),
-                samples=TUNING_SAMPLES,
+                model=model,
+                label=label,
+                tasks=tasks,
+                samples=samples,
                 assembler=assembler,
                 temperature=TUNING_TEMPERATURE,
                 seed=TUNING_SEED,
@@ -236,7 +259,17 @@ def _cmd_run(args: argparse.Namespace) -> int:
     (round_dir / "report.json").write_text(to_json(report), encoding="utf-8")  # type: ignore[arg-type]
 
     capture_path = round_dir / "capture.out"
-    asyncio.run(_capture(args, eval_args, capture_path))
+    asyncio.run(
+        capture_to_file(
+            args.host,
+            args.model,
+            args.model,
+            eval_args,
+            judged_tasks(TUNING_TASKSET),
+            TUNING_SAMPLES,
+            capture_path,
+        )
+    )
     blind, key = build_blind_set(parse_capture(capture_path.read_text(encoding="utf-8")))
     _write_json(round_dir / "grade" / "blind_items.json", blind)
     _write_json(round_dir / "grade" / "key.json", key)

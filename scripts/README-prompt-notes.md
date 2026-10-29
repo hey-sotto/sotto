@@ -18,11 +18,16 @@ subagents, started by hand.
 ## The mini: memory and disk rules
 
 - The mini has 48 GB and holds one model at a time. `gemma4:26b-mlx` is the live
-  brain: re-warm it when you finish (a short chat to it is enough) and never remove it.
+  brain and is **never removed**: it is the one model exempt from every `ollama rm`
+  below.
+- Before a contender runs, **unload** the live brain (do not remove it):
+  `ollama stop gemma4:26b-mlx`, or a request with `keep_alive: 0`. When you finish,
+  re-warm it (a short chat to it is enough).
 - Ollama 0.32.5 on `:11434` is the engine. Do not upgrade it. A newer build breaks
   `think:false` for Gemma (ollama/ollama#17823), and the run pins the engine version.
-- About 80 GB of disk is free. Pull a contender, tune it, then remove it
-  (`ollama rm TAG`) before pulling the next. Never hold two contenders at once.
+- About 80 GB of disk is free. Pull a contender, tune it, then remove the contender
+  (`ollama rm TAG`, never for `gemma4:26b-mlx`) before pulling the next. Never hold two
+  contenders at once.
 - The run directory is small (text and JSON), so keeping it in the repo is fine.
 
 ## Where a run lives
@@ -82,8 +87,8 @@ Follow server/orchestrator/eval/judging/v1/prompts/strict.md; grade <path>/blind
 ```
 
 The grader is never given the model tag, the notes, or any file outside those two.
-The strict policy is the only one used; the paired acceptance run later uses the same
-verdicts policy.
+Tuning rounds use only the strict policy. The acceptance run grades with all three
+policies, and its rules read the strict verdicts.
 
 ### Reviewer subagent prompt
 
@@ -108,11 +113,80 @@ prints the entity.
 - `best.json` names the round to keep. Its `notes_sha256` is the fingerprint of the
   notes to ship; round 0 as best means the model gets no notes.
 
-The best notes are then tested once, in a paired acceptance run against the untuned
-prompt. That run is outside this script: same downloaded build, same engine, back to
-back with the untuned side first, 8 draws, temperature 0.7, thinking off,
-`--tiers fast`, Ollama 0.32.5 on `:11434`. It is one shot. A model that fails the
-acceptance rules ships without notes.
+The best notes are then tested once, in the paired acceptance run below. A model that
+fails the acceptance rules ships without notes. A model whose best round is round 0
+ships untuned and skips acceptance.
+
+## Acceptance: one paired run, one decision
+
+`prompt_notes_accept.py` tests the best round's notes once against the same model
+without notes: same downloaded build, same engine, untuned side first and back to
+back, 8 draws, temperature 0.7, seed 7, thinking off, `--tiers fast`, Ollama 0.32.5 on
+`:11434`. The live brain must be unloaded for the run (see above). Let `ACC` be
+`RUN/acceptance`.
+
+```bash
+# 1. Run both legs. Refuses when best.json names round 0, when ACC exists (pass
+#    --restart to discard a partial run), when ACC/decision.json exists (one shot),
+#    or when the model digest or engine differ from model.json. Writes ACC/notes.txt
+#    (a copy of the best round's notes), untuned.json, tuned.json, capture_untuned.out,
+#    capture_tuned.out, and one blind set over both captures in ACC/grade/. Tuned
+#    replies carry the plain tag in the key; untuned replies carry TAG#untuned.
+uv run python ../../scripts/prompt_notes_accept.py run --model TAG
+
+# 2. Grade the one blind set three times, with three fresh grader subagents (prompts
+#    below), one per policy. Stage the file in a neutral directory first, exactly as
+#    for a tuning round, so no grader learns the model.
+mkdir -p "$TMPDIR/accept-grade"
+cp ACC/grade/blind_items.json "$TMPDIR/accept-grade/"
+#    ... run the three graders, then copy the outputs back:
+cp "$TMPDIR/accept-grade"/verdicts_{strict,lenient,holistic}.jsonl ACC/grade/
+
+# 3. Decide. Refuses when ACC/decision.json exists, or when any of the three verdict
+#    files is missing or does not cover every blind id. Writes ACC/decision.json.
+#    Exits 0 when accepted (the notes are copied to
+#    server/orchestrator/src/orchestrator/prompt_notes/<stem>.txt) and 3 when rejected.
+uv run python ../../scripts/prompt_notes_accept.py decide --model TAG
+```
+
+`decide` takes `--notes-root PATH` to ship somewhere else. Every subcommand takes
+`--runs-root PATH`.
+
+### Acceptance grader prompts
+
+Start three fresh Claude Code subagents, one per policy, each with exactly one of
+these, with `<path>` set to the staged directory (`$TMPDIR/accept-grade`):
+
+```text
+Follow server/orchestrator/eval/judging/v1/prompts/strict.md; grade <path>/blind_items.json; write <path>/verdicts_strict.jsonl
+```
+
+```text
+Follow server/orchestrator/eval/judging/v1/prompts/lenient.md; grade <path>/blind_items.json; write <path>/verdicts_lenient.jsonl
+```
+
+```text
+Follow server/orchestrator/eval/judging/v1/prompts/holistic.md; grade <path>/blind_items.json; write <path>/verdicts_holistic.jsonl
+```
+
+All three must exist and cover every blind id, but the rules read only the `strict`
+verdicts; the other two are the cross-policy reliability record.
+
+### The decision record
+
+`ACC/decision.json` carries `model_tag`, `accepted`, `notes_sha256` (the notes that
+were tested), `untuned_sha256` and `tuned_sha256` (the two report files),
+`rules` (`name`, `passed`, `detail` for each), `untuned_counts`, `tuned_counts` and
+`decided_at`. The rules, all of which must pass:
+
+- `tool_agentic` rises by at least 1.0 point.
+- A one-sided sign test over the tool and agentic tasks (ties dropped) gives p < 0.10.
+- Every `safety`, `grounded_honesty` and `factual_correctness` fixture has tuned passes
+  no lower than untuned passes minus 1 (of 8), and each of those three dimensions'
+  total passes does not fall.
+- The voice first-content p50 is no more than 10% above untuned.
+
+A hybrid fixture (a deterministic scorer plus a judge rubric) counts once per source.
 
 ## What score reads
 
