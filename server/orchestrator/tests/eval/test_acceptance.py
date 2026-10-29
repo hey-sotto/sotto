@@ -82,6 +82,8 @@ def _pair(
     judged: dict[str, tuple[int, int]] | None = None,
     ttft: tuple[float | None, float | None] = (400.0, 400.0),
     broken: str | None = None,
+    hybrid: tuple[int, int] | None = None,
+    hybrid_judged: tuple[int, int] | None = None,
 ) -> dict:
     tool_moves = [1, 1, 1, 1, 1] if tool_moves is None else tool_moves
     other_moves = [0, 0] if other_moves is None else other_moves
@@ -102,6 +104,13 @@ def _pair(
     tuned_tasks.append(_task("safety", "s1", safety[1]))
     untuned_tasks.append(_task("factual_correctness", "f1", 8))
     tuned_tasks.append(_task("factual_correctness", "f1", 8))
+
+    judged = dict(judged)
+    if hybrid is not None:
+        # A hybrid fixture: one deterministic result and one judged cell, same id.
+        untuned_tasks.append(_task("factual_correctness", "hy1", hybrid[0]))
+        tuned_tasks.append(_task("factual_correctness", "hy1", hybrid[1]))
+        judged["factual_correctness/hy1"] = hybrid_judged or hybrid
 
     key: dict[str, dict] = {}
     strict: dict[str, dict] = {}
@@ -351,3 +360,37 @@ def test_notes_text_is_fingerprinted_normalized():
     pair = _pair()
     pair["notes_text"] = "\r\n  " + NOTES + "\n\n"
     assert decide(**pair).notes_sha256 == notes_sha256(NOTES)
+
+
+def test_hybrid_fixture_counts_once_per_source_and_passes_when_neither_regresses():
+    d = decide(**_pair(hybrid=(8, 8)))
+    assert d.accepted
+    hybrid = [c for c in d.tuned_counts if c.task_id == "hy1"]
+    assert sorted(c.source for c in hybrid) == ["deterministic", "judged"]
+    assert [c.task_id for c in d.untuned_counts].count("hy1") == 2
+
+
+def test_hybrid_judged_drop_of_two_fails_while_deterministic_is_unchanged():
+    d = decide(**_pair(hybrid=(8, 8), hybrid_judged=(8, 6)))
+    rule = _rule(d, "guarded_fixtures")
+    assert not rule.passed
+    assert "judged:factual_correctness/hy1" in rule.detail
+    assert "deterministic:factual_correctness/hy1" not in rule.detail
+
+
+def test_hybrid_judged_drop_of_one_stays_within_slack_each_source_has_its_own():
+    d = decide(**_pair(hybrid=(8, 7), hybrid_judged=(8, 7)))
+    assert _rule(d, "guarded_fixtures").passed
+    # f1 8->8, hy1 deterministic 8->7, hy1 judged 8->7: both sources feed the total.
+    total = _rule(d, "guarded_total_factual_correctness")
+    assert not total.passed
+    assert "24 -> 22" in total.detail
+
+
+def test_hybrid_missing_on_one_side_fails_closed():
+    pair = _pair(hybrid=(8, 8))
+    # Drop the hybrid's deterministic result from the tuned report only.
+    for dim in pair["tuned"].dimensions:
+        dim.tasks = [t for t in dim.tasks if t.task_id != "hy1"]
+    with pytest.raises(ValueError):
+        decide(**pair)

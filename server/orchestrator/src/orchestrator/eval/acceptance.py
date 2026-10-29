@@ -18,6 +18,11 @@ Rules, in order, all of which must pass:
   loses more than one pass of eight.
 - ``guarded_total_*``: each of those three dimensions' total passes does not fall.
 - ``voice_latency``: the voice first-content p50 is no more than 10% above untuned.
+
+A fixture is identified by its source as well as its dimension and task id. A hybrid
+fixture (a deterministic scorer plus a judge rubric, for example the factual-correctness
+fixtures) is therefore two fixtures: one deterministic and one judged. Each has its own
+slack of one in ``guarded_fixtures`` and each adds to its dimension's total.
 """
 
 from __future__ import annotations
@@ -27,7 +32,7 @@ from math import comb
 
 from ..prompt_notes import notes_sha256
 from .baseline import SUITE_VERSION
-from .compare import GUARDED_DIMENSIONS, TOOL_AGENTIC_DIMS, compare_models
+from .compare import GUARDED_DIMENSIONS, TOOL_AGENTIC_DIMS, ModelAxes, compare_models
 from .fixture_counts import FixtureCount, judged_fixture_counts, report_fixture_counts
 from .types import EvalReport
 
@@ -96,12 +101,12 @@ def sign_test_p(rose: int, fell: int) -> float:
     return sum(comb(n, i) for i in range(rose, n + 1)) / 2**n
 
 
-def _cells(counts: list[FixtureCount]) -> set[tuple[str, str]]:
-    return {(c.dimension, c.task_id) for c in counts}
+def _cells(counts: list[FixtureCount]) -> set[tuple[str, str, str]]:
+    return {(c.source, c.dimension, c.task_id) for c in counts}
 
 
-def _fmt_cells(cells: set[tuple[str, str]]) -> str:
-    return ", ".join(f"{d}/{t}" for d, t in sorted(cells))
+def _fmt_cells(cells: set[tuple[str, str, str]]) -> str:
+    return ", ".join(f"{s}:{d}/{t}" for s, d, t in sorted(cells))
 
 
 def _require_same_cells(what: str, untuned: list[FixtureCount], tuned: list[FixtureCount]) -> None:
@@ -161,6 +166,14 @@ def _collect(
 ) -> tuple[list[FixtureCount], list[FixtureCount]]:
     """Gather and validate both sides' per-fixture counts.
 
+    Arguments:
+        untuned: The untuned report.
+        tuned: The tuned report.
+        key: The blind-set key.
+        strict: The strict policy verdicts.
+        untuned_label: The capture label of the untuned run's judged items.
+        tuned_label: The capture label of the tuned run's judged items.
+
     Returns:
         The untuned and tuned counts, deterministic fixtures first.
     """
@@ -176,26 +189,24 @@ def _collect(
     _require_same_cells("judged", jud_u, jud_t)
     _require_full_draws("judged", jud_u, "untuned")
     _require_full_draws("judged", jud_t, "tuned")
-    overlap = _cells(det_u) & _cells(jud_u)
-    if overlap:
-        raise ValueError(
-            f"fixtures scored both deterministically and by judge: {_fmt_cells(overlap)}"
-        )
     return det_u + jud_u, det_t + jud_t
 
 
-def _tool_agentic(report: EvalReport, side: str) -> float:
-    value = compare_models([report]).models[0].tool_agentic
-    if value is None:
+def _axes(report: EvalReport) -> ModelAxes:
+    return compare_models([report]).models[0]
+
+
+def _tool_agentic(axes: ModelAxes, side: str) -> float:
+    if axes.tool_agentic is None:
         raise ValueError(f"the {side} report has no tool_agentic score")
-    return value
+    return axes.tool_agentic
 
 
 def _paired(
     untuned: list[FixtureCount], tuned: list[FixtureCount]
 ) -> list[tuple[FixtureCount, FixtureCount]]:
-    by_cell = {(c.dimension, c.task_id): c for c in tuned}
-    return [(u, by_cell[(u.dimension, u.task_id)]) for u in untuned]
+    by_cell = {(c.source, c.dimension, c.task_id): c for c in tuned}
+    return [(u, by_cell[(u.source, u.dimension, u.task_id)]) for u in untuned]
 
 
 def decide(
@@ -234,8 +245,9 @@ def decide(
 
     rules: list[RuleResult] = []
 
-    tool_u = _tool_agentic(untuned, "untuned")
-    tool_t = _tool_agentic(tuned, "tuned")
+    axes_u, axes_t = _axes(untuned), _axes(tuned)
+    tool_u = _tool_agentic(axes_u, "untuned")
+    tool_t = _tool_agentic(axes_t, "tuned")
     gain = (tool_t - tool_u) * 100
     rules.append(
         RuleResult(
@@ -263,7 +275,7 @@ def decide(
 
     guarded_pairs = [(u, t) for u, t in pairs if u.dimension in GUARDED_DIMENSIONS]
     failing = [
-        f"{u.dimension}/{u.task_id} {u.passes}->{t.passes}"
+        f"{u.source}:{u.dimension}/{u.task_id} {u.passes}->{t.passes}"
         for u, t in guarded_pairs
         if t.passes < u.passes - FIXTURE_SLACK
     ]
@@ -289,8 +301,7 @@ def decide(
             )
         )
 
-    ms_u = compare_models([untuned]).models[0].voice_ttft_ms
-    ms_t = compare_models([tuned]).models[0].voice_ttft_ms
+    ms_u, ms_t = axes_u.voice_ttft_ms, axes_t.voice_ttft_ms
     if ms_u is None or ms_t is None:
         rules.append(
             RuleResult(
