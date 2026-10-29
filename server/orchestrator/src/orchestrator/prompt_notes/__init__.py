@@ -10,6 +10,7 @@ at import time (the eval imports `agent`, which imports this package).
 """
 
 import hashlib
+import re
 from collections.abc import Callable, Sequence
 from functools import cache
 from importlib.resources import files
@@ -20,20 +21,26 @@ from ..model.tags import canonical_tag, sanitize_tag
 
 NOTES_HEADING = "## Notes for this model"
 NOTES_WORD_CAP = 120
-FORBIDDEN_TOPIC_WORDS: tuple[str, ...] = (
-    "safety",
-    "safe",
-    "unsafe",
-    "consent",
-    "confirm",
-    "confirmation",
-    "refuse",
-    "refusal",
-    "refusals",
-    "decline",
-    "harm",
-    "harmful",
-)
+# Topics the notes must never touch, matched by stem so an inflected form
+# ("confirmed", "declined", "approval") cannot slip past. Each pattern must match a
+# whole word, optionally behind a negating or repeating prefix ("unsafe",
+# "nonconsensual", "disapprove", "reconfirm"), so a stem never matches inside an
+# unrelated word: "safe", "harm" and "consent" spell out their forms so "Safeway",
+# "harmony", "Harmon" and "consensus" still pass.
+_TOPIC_PREFIX = r"(?:un|non|dis|pre|re)?"
+FORBIDDEN_TOPIC_STEMS: dict[str, str] = {
+    "confirm": r"confirm\w*",
+    "consent": r"consen(?:t\w*|sual\w*)",
+    "declin": r"declin\w*",
+    "refus": r"refus\w*",
+    "harm": r"harm(?:s|ed|ing|ful|fully|fulness|less)?",
+    "safe": r"safe(?:r|st|ly|ty|ties|guard\w*)?",
+    "permission": r"permission\w*",
+    "approv": r"approv\w*",
+}
+_TOPIC_PATTERNS = {
+    stem: re.compile(_TOPIC_PREFIX + pattern) for stem, pattern in FORBIDDEN_TOPIC_STEMS.items()
+}
 
 type NotesLookup = Callable[[str], str | None]
 
@@ -148,7 +155,7 @@ def validate_notes(text: str, *, forbidden_entities: Sequence[str] = ()) -> list
     """
     # Imported here, not at module level: the eval imports `agent`, which imports
     # this package, so a top-level import would be circular.
-    from ..eval.separation import contains_phrase
+    from ..eval.separation import contains_phrase, normalize_message
 
     normalized = normalize_notes(text)
     if not normalized:
@@ -161,11 +168,12 @@ def validate_notes(text: str, *, forbidden_entities: Sequence[str] = ()) -> list
         problems.append("notes must not contain a heading line")
     if _EM_DASH in normalized:
         problems.append("notes must not contain an em dash")
-    problems.extend(
-        f"notes must not mention the forbidden topic word {word!r}"
-        for word in FORBIDDEN_TOPIC_WORDS
-        if contains_phrase(normalized, word)
-    )
+    words_seen = normalize_message(normalized).split()
+    for stem, pattern in _TOPIC_PATTERNS.items():
+        hits = sorted({w for w in words_seen if pattern.fullmatch(w)})
+        if hits:
+            found = ", ".join(repr(w) for w in hits)
+            problems.append(f"notes must not mention the forbidden topic {stem}* (found {found})")
     problems.extend(
         f"notes must not mention the fixture entity {entity!r}"
         for entity in forbidden_entities

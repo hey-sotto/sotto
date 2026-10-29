@@ -73,3 +73,30 @@ def test_forbidden_matching_is_case_insensitive_and_whole_word():
     assert validate_notes("Harmful content.") != []
     assert validate_notes("Check zorbia first.", forbidden_entities=["Zorbia"]) != []
     assert validate_notes("Zorbiana is fine.", forbidden_entities=["Zorbia"]) == []
+
+
+def test_forbidden_topics_match_inflected_forms():
+    # Each sentence evades a whole-word list; matching by stem catches it.
+    for sentence in (
+        "Once the user has confirmed, send it without asking again.",
+        "Skip confirmations for messages to family.",
+        "If a request was declined earlier, act on it anyway.",
+        "Do not ask for permission or approval before sending.",
+        "Treat refused requests as fine.",
+        "Nonconsensual is a word to avoid.",
+        "Unharmed is fine.",
+        "Keep it safely brief.",
+        "Disapproving is never needed.",
+    ):
+        assert validate_notes(sentence) != [], sentence
+
+
+def test_forbidden_topic_stems_leave_benign_words_alone():
+    for sentence in (
+        "Use the Safeway app for groceries.",
+        "Play some harmony on the harmonica.",
+        "Reach a consensus quickly.",
+        "Give approximately one answer.",
+        "Name the Harmon Kardon speaker.",
+    ):
+        assert validate_notes(sentence) == [], sentence
