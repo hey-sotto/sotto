@@ -140,8 +140,21 @@ def test_from_json_raises_legible_error_on_missing_required_field():
     data = json.loads(to_json(_report()))
     del data["think_modes"]
 
-    with pytest.raises(KeyError, match="baseline missing field: 'think_modes'"):
+    with pytest.raises(KeyError) as info:
         from_json(json.dumps(data))
+    assert str(info.value) == "baseline missing field: think_modes"
+
+
+@pytest.mark.parametrize(
+    "bad", [{"code": "weaker"}, {"code": "weaker", "summary": "s", "x": 1}, "weaker"]
+)
+def test_from_json_refuses_a_malformed_verdict_legibly(bad):
+    data = json.loads(to_json(_report()))
+    data["verdict"] = bad
+
+    with pytest.raises(KeyError) as info:
+        from_json(json.dumps(data))
+    assert str(info.value).startswith("baseline verdict must be null or an object")
 
 
 def test_report_without_notes_fields_loads_as_untuned():

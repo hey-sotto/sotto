@@ -32,6 +32,43 @@ from .verdict import ModelVerdict
 # Bump when the taskset or scorers change in a way that invalidates baselines.
 SUITE_VERSION = "v1"
 
+_VERDICT_KEYS = frozenset({"code", "summary"})
+
+
+class BaselineFormatError(KeyError):
+    """A report file that is missing a field or carries a malformed one.
+
+    A ``KeyError`` because the usual cause is a missing key (a report in the
+    pre-#418 shape has no ``verdict``), but printed as plain text: a bare
+    ``KeyError`` would quote its message a second time.
+    """
+
+    def __str__(self) -> str:
+        return str(self.args[0]) if self.args else ""
+
+
+def _verdict_from_dict(raw: object) -> ModelVerdict | None:
+    """Rebuild a report's verdict, refusing anything but ``{code, summary}``.
+
+    Arguments:
+        raw: The ``verdict`` value from the report JSON.
+
+    Returns:
+        The verdict, or None when the report has none.
+
+    Raises:
+        BaselineFormatError: When the value is neither null nor an object with
+            exactly the keys ``code`` and ``summary``.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) != _VERDICT_KEYS:
+        shape = sorted(raw) if isinstance(raw, dict) else type(raw).__name__
+        raise BaselineFormatError(
+            f"baseline verdict must be null or an object with code and summary, got {shape}"
+        )
+    return ModelVerdict(code=raw["code"], summary=raw["summary"])
+
 
 def to_json(report: EvalReport) -> str:
     """Serialize an EvalReport to a JSON string.
@@ -56,8 +93,9 @@ def from_json(blob: str) -> EvalReport:
         dataclass (dimensions, tasks, stats, latency samples, verdict).
 
     Raises:
-        KeyError: When a required field is missing, naming the field. A report
-            in the pre-#418 shape has no ``verdict`` key and fails here.
+        BaselineFormatError: When a required field is missing, naming the field
+            (a report in the pre-#418 shape has no ``verdict`` key and fails
+            here), or when the verdict is malformed.
     """
     data = json.loads(blob)
 
@@ -69,7 +107,7 @@ def from_json(blob: str) -> EvalReport:
             )
             for dim in data["dimensions"]
         ]
-        verdict = data["verdict"]
+        verdict = _verdict_from_dict(data["verdict"])
 
         return EvalReport(
             suite_version=data["suite_version"],
@@ -80,13 +118,15 @@ def from_json(blob: str) -> EvalReport:
             dimensions=dimensions,
             latency_authoritative=data["latency_authoritative"],
             judge_model=data.get("judge_model"),
-            verdict=ModelVerdict(**verdict) if verdict is not None else None,
+            verdict=verdict,
             notes=list(data.get("notes", [])),
             prompt_notes_used=bool(data.get("prompt_notes_used", False)),
             prompt_notes_sha256=data.get("prompt_notes_sha256"),
         )
+    except BaselineFormatError:
+        raise
     except KeyError as exc:
-        raise KeyError(f"baseline missing field: {exc}") from exc
+        raise BaselineFormatError(f"baseline missing field: {exc.args[0]}") from exc
 
 
 def _draw_from_dict(d: dict) -> Draw:

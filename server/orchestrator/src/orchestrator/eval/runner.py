@@ -89,7 +89,7 @@ def _median_latency(draws: list[Draw]) -> LatencySample | None:
 async def run_cell(
     *,
     task: EvalTask,
-    think: str,
+    think: ThinkMode,
     model: str,
     surface: ModelSurface,
     scorer: Scorer,
@@ -266,8 +266,8 @@ async def equivalence_delta(
 
 
 def _applicable_think_modes(
-    task: EvalTask, think_modes: list[str], *, force: bool = False
-) -> list[str]:
+    task: EvalTask, think_modes: list[ThinkMode], *, force: bool = False
+) -> list[ThinkMode]:
     """Filter the requested think modes down to those the task supports.
 
     A think-insensitive task (``think_sensitive is False``) runs only with
@@ -297,7 +297,7 @@ def _applicable_think_modes(
 async def run_suite(
     *,
     model: str,
-    think_modes: list[str],
+    think_modes: list[ThinkMode],
     samples: int,
     dimensions: list[str],
     suite_version: str,
@@ -429,23 +429,23 @@ async def run_suite(
             else:
                 total += len(_applicable_think_modes(task, think_modes, force=force_think))
 
-    surfaces: dict[str, ModelSurface] = {}
+    surfaces: dict[ThinkMode, ModelSurface] = {}
 
-    def _surface(think: str) -> ModelSurface:
+    def _surface(think: ThinkMode) -> ModelSurface:
         if think not in surfaces:
-            surfaces[think] = surface_for(think)  # type: ignore[arg-type]
+            surfaces[think] = surface_for(think)
         return surfaces[think]
 
     done = 0
     dimension_results: list[DimensionResult] = []
 
-    def _emit(dim: str, task_id: str, think: str, rate: float) -> None:
+    def _emit(dim: str, task_id: str, think: ThinkMode, rate: float) -> None:
         nonlocal done
         done += 1
         if on_progress is not None:
             on_progress(
                 {
-                    "cell": CellKey(dimension=dim, task_id=task_id, think=think),  # type: ignore[arg-type]
+                    "cell": CellKey(dimension=dim, task_id=task_id, think=think),
                     "rate": rate,
                     "done": done,
                     "total": total,
@@ -618,7 +618,7 @@ async def run_sweep(
 async def run_think_sweep(
     *,
     model: str,
-    think_levels: list[str],
+    think_levels: list[ThinkMode],
     samples: int,
     dimensions: list[str],
     suite_version: str,
@@ -629,7 +629,7 @@ async def run_think_sweep(
     seed: int = 7,
     taskset_override: dict[str, list[dict]] | None = None,
     notes_for: NotesLookup = load_prompt_notes,
-) -> list[tuple[str, EvalReport]]:
+) -> list[tuple[ThinkMode, EvalReport]]:
     """Run the single-turn dimensions across a range of thinking levels.
 
     The reasoning analog of run_sweep: it holds temperature fixed and varies the
@@ -676,7 +676,7 @@ async def run_think_sweep(
             "dimensions run at the fixed production think-off posture"
         )
 
-    results: list[tuple[str, EvalReport]] = []
+    results: list[tuple[ThinkMode, EvalReport]] = []
     for level in think_levels:
         report = await run_suite(
             model=model,
