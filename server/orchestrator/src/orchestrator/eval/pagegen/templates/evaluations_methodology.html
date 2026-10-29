@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sotto · Evaluation methodology</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;0,9..144,900;1,9..144,500&family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ink:#0b0d10; --ink2:#11151b; --ink3:#161c25; --ink4:#1d2531;
+    --line:rgba(255,255,255,.09); --line2:rgba(255,255,255,.16);
+    --text:#e9e5d9; --muted:#97a0ab; --faint:#6c7682;
+    --amber:#ffb454; --amber2:#ffd9a0; --teal:#5fd3c4; --coral:#ff8c6b; --violet:#b69cff;
+    --maxw:1080px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0; background:var(--ink); color:var(--text); font-family:"Hanken Grotesk",sans-serif; font-size:17px; line-height:1.65;
+    background-image:linear-gradient(rgba(255,255,255,.022) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.022) 1px,transparent 1px); background-size:34px 34px;}
+  .wrap{max-width:var(--maxw); margin:0 auto; padding:0 26px}
+  a{color:var(--amber); text-decoration:none; border-bottom:1px solid rgba(255,180,84,.32)}
+  code{font-family:"JetBrains Mono",monospace; background:var(--ink3); border:1px solid var(--line); padding:.08em .42em; border-radius:5px; font-size:.82em; color:var(--amber2)}
+  .reveal{opacity:0; transform:translateY(22px); filter:blur(5px); transition:opacity .7s cubic-bezier(.16,1,.3,1),transform .7s cubic-bezier(.16,1,.3,1),filter .7s cubic-bezier(.16,1,.3,1)}
+  .reveal.in{opacity:1; transform:none; filter:none}
+  @media(prefers-reduced-motion:reduce){.reveal{opacity:1; transform:none; filter:none; transition:none}}
+
+  .topnav{position:sticky; top:0; z-index:60; backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); background:rgba(11,13,16,.8); border-bottom:1px solid var(--line)}
+  .topnav .inner{max-width:var(--maxw); margin:0 auto; padding:12px 26px; display:flex; align-items:center; gap:14px}
+  .brand{font-family:"Fraunces",serif; font-weight:900; font-size:19px; letter-spacing:-.01em; color:var(--text); border:none; display:inline-flex; align-items:center; gap:9px}
+  .brandmark{width:24px; height:23px; display:block}
+  .brand em{color:var(--amber); font-style:normal}
+  .tag{font-family:"JetBrains Mono",monospace; font-size:9.5px; letter-spacing:.2em; text-transform:uppercase; color:var(--faint); border:1px solid var(--line); padding:2px 8px; border-radius:20px}
+  .navlinks{margin-left:auto; display:flex; gap:16px; font-family:"JetBrains Mono",monospace; font-size:12px; overflow-x:auto; white-space:nowrap}
+  .navlinks a{color:var(--muted); border:none}
+  .navlinks a:hover{color:var(--amber)}
+  .navlinks .site{color:var(--faint)}
+  @media(max-width:680px){ .navlinks{gap:13px; font-size:11px} .tag{display:none} }
+
+  header.mast{padding:52px 0 28px; border-bottom:1px solid var(--line); position:relative; overflow:hidden}
+  .mast .glow{position:absolute; inset:-40% 30% auto -10%; height:320px; background:radial-gradient(closest-side,rgba(255,180,84,.13),transparent 70%); pointer-events:none}
+  .kicker{font-family:"JetBrains Mono",monospace; font-size:12px; letter-spacing:.32em; text-transform:uppercase; color:var(--amber); margin:0 0 14px}
+  h1.title{font-family:"Fraunces",serif; font-weight:900; font-size:clamp(36px,7vw,68px); line-height:.95; letter-spacing:-.025em; margin:0}
+  h1.title em{font-style:italic; font-weight:500; color:var(--amber)}
+  .sub{font-size:clamp(16px,2vw,20px); color:var(--muted); max-width:720px; margin:18px 0 0; line-height:1.5}
+  .backlink{font-family:"JetBrains Mono",monospace; font-size:12px; color:var(--teal); border:none; margin-top:18px; display:inline-block}
+
+  section{padding:50px 0; border-bottom:1px solid var(--line)}
+  .seclabel{font-family:"JetBrains Mono",monospace; font-size:12px; letter-spacing:.24em; text-transform:uppercase; color:var(--faint); display:flex; align-items:center; gap:12px; margin:0 0 12px}
+  .seclabel::before{content:""; width:24px; height:1px; background:var(--amber)}
+  h2{font-family:"Fraunces",serif; font-weight:700; font-size:clamp(24px,3.4vw,36px); line-height:1.06; letter-spacing:-.015em; margin:0 0 8px}
+  .kick2{font-size:14.5px; color:var(--muted); margin:0 0 8px}
+
+  table{border-collapse:collapse; width:100%}
+  .mini{font-size:13.5px}
+  .mini th,.mini td{padding:9px 12px; border-bottom:1px solid var(--line); white-space:normal; text-align:left; vertical-align:top}
+  .mini thead th{font-family:"JetBrains Mono",monospace; font-size:9.5px; letter-spacing:.12em; text-transform:uppercase; color:var(--faint); background:var(--ink2)}
+  .mini td:first-child{font-family:"JetBrains Mono",monospace; font-size:12px; color:var(--text); white-space:nowrap}
+  .mini td.v{color:var(--muted)}
+  .framed{border:1px solid var(--line); border-radius:12px; overflow:hidden; margin:14px 0}
+
+  /* per-metric cards */
+  .metric{border:1px solid var(--line); border-radius:12px; background:linear-gradient(160deg,var(--ink2),var(--ink)); padding:16px 18px; margin:12px 0; box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}
+  .metric .mh{display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; margin-bottom:6px}
+  .metric .mn{font-family:"JetBrains Mono",monospace; font-size:14px; color:var(--amber); font-weight:700}
+  .chip{font-family:"JetBrains Mono",monospace; font-size:9px; letter-spacing:.08em; padding:1px 7px; border-radius:20px; border:1px solid var(--line2); color:var(--muted)}
+  .chip.a{border-color:rgba(95,211,196,.4); color:var(--teal)}
+  .chip.r{border-color:rgba(255,180,84,.4); color:var(--amber)}
+  .metric .purpose{font-size:14px; color:var(--muted); margin:0 0 10px}
+  .metric .passes{font-size:13px; color:var(--text); margin:0 0 10px; padding:9px 12px; background:rgba(95,211,196,.07); border-left:2px solid var(--teal); border-radius:0 8px 8px 0}
+  .metric .passes b{font-family:"JetBrains Mono",monospace; font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--teal); display:block; margin-bottom:2px; font-weight:500}
+  .ex{width:100%; font-size:13px} .ex td{padding:6px 10px; border-bottom:1px solid var(--line); vertical-align:top}
+  .ex td:first-child{color:var(--text); width:58%} .ex td:last-child{color:var(--muted); font-family:"JetBrains Mono",monospace; font-size:12px}
+  .ex .arrow{color:var(--amber)}
+  .metric .meta{font-family:"JetBrains Mono",monospace; font-size:11px; color:var(--faint); margin-top:10px; display:flex; gap:16px; flex-wrap:wrap}
+
+  ul.bul{list-style:none; padding:0; margin:12px 0} ul.bul li{position:relative; padding-left:20px; margin:7px 0; color:var(--muted); font-size:14px}
+  ul.bul li::before{content:"›"; position:absolute; left:0; color:var(--amber); font-family:"JetBrains Mono",monospace} ul.bul li b{color:var(--text)}
+  .vpill{font-family:"JetBrains Mono",monospace; font-size:11px; padding:2px 9px; border-radius:20px; border:1px solid rgba(255,180,84,.4); color:var(--amber); background:rgba(255,180,84,.12)}
+  .vpill.t{border-color:rgba(95,211,196,.4); color:var(--teal); background:rgba(95,211,196,.1)}
+  .vpill.m{border-color:var(--line2); color:var(--muted); background:transparent}
+  .vpill.c{border-color:rgba(255,140,107,.4); color:var(--coral); background:rgba(255,140,107,.1)}
+  footer{padding:28px 0 50px} .regen{font-family:"JetBrains Mono",monospace; font-size:12px; color:var(--faint)}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="sotto-mark" viewBox="442 199 396 372"><path fill="#e8ddca" d="M777.28,490.12c31.3-30.68,48.46-70.21,48.46-111.99c0-91.65-83.32-166.21-185.74-166.21 c-102.42,0-185.74,74.56-185.74,166.21c0,91.65,83.32,166.21,185.74,166.21c22.27,0,43.99-3.48,64.65-10.34l65.22,23.27 c1.52,0.54,3.1,0.81,4.66,0.81c3.32,0,6.59-1.19,9.16-3.44c3.79-3.31,5.49-8.43,4.45-13.35L777.28,490.12z M757.78,478.22 l-4.66,4.25l10.43,49.14l-58.81-20.99l-3.69,1.31c-9.33,3.31-18.92,5.82-28.71,7.55c0.24-6.41,0.76-17.22,1.73-26.12 c1.49-13.6-1.49-25.4-7.86-28.35c-6.38-2.95-13.31,4.3-13.31,4.3s0.24-18.97-7.65-22.48c-7.89-3.51-15.94,6.54-15.94,6.54 c1.2-9.33-0.72-16.74-9.48-19.77c-8.77-3.03-17.85,14.27-17.85,14.27s0.32-62.97,0-77.47c-0.32-14.51-14.98-11-17.69-7.65 c-2.71,3.35-7.49,88.95-8.13,98.52c-0.06,0.96-0.32,2.04-0.73,3.22c-6.61,19.1-33.23,20.27-42.25,2.18 c-4.3-8.62-5.25-15.74-5.25-19.91c0-8.05,3.91-7.81,15.14-8.61c11.24-0.8,16.18-3.51,19.61-10.84s-1.91-15.14-0.4-23.27 c1.51-8.13,9.01-11,8.69-14.67c-0.21-2.47-6.16-4.6-10.01-5.73c-0.98-0.29-1.06-1.64-0.12-2.04c2.1-0.88,5.19-2.32,9.09-4.51 c6.5-3.65,3.59-11.24,0.64-16.42c-2.95-5.18-2.87-9.09-2.87-9.09c1.12-7.01,20.72-4.78,22.96-21.68 c2.23-16.9-29.75-46.84-29.33-60.9c0.52-17.49,18.59-24.89,21.13-25.84c17.92-5.95,37.32-9.21,57.57-9.21 c90.26,0,163.69,64.67,163.69,144.17C803.69,415.66,787.39,451.2,757.78,478.22z"/><circle cx="641.12" cy="374.97" r="16.34" fill="#ffb454"/><circle cx="690.29" cy="374.97" r="16.34" fill="#ffb454"/><circle cx="739.45" cy="374.97" r="16.34" fill="#ffb454"/></symbol></svg>
+
+<nav class="topnav">
+  <div class="inner">
+    <a href="index.html#top" class="brand"><svg class="brandmark" aria-hidden="true"><use href="#sotto-mark"/></svg>SOTTO</a>
+    <span class="tag">Design</span>
+    <div class="navlinks">
+      <a href="index.html#overview">Overview</a>
+      <a href="index.html#architecture">Architecture</a>
+      <a href="index.html#networking">Network</a>
+      <a href="index.html#hardware">Hardware</a>
+      <a href="index.html#app">App</a>
+      <a href="index.html#wireframes">Wireframes</a>
+      <a href="index.html#deploy">Deploy</a>
+      <a href="index.html#roadmap" class="site">Roadmap</a>
+      <a href="evaluations.html">Evals</a>
+      <a href="https://github.com/doyled-it/sotto" class="site">GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header class="mast"><div class="glow"></div><div class="wrap">
+  <p class="kicker">Evaluation methodology · suite v1</p>
+  <h1 class="title">How Sotto <em>tests</em> a model</h1>
+  <p class="sub">Every score on the evaluations page comes from a fixed set of tasks run through Sotto's real orchestrator turn path. This page is the definition of each metric: the tests, what counts as a pass, and how each verdict is decided.</p>
+  <a class="backlink" href="evaluations.html">← back to the model evaluations</a>
+</div></header>
+
+<section class="reveal"><div class="wrap">
+  <p class="seclabel">How scoring works</p>
+  <h2>Three kinds of check</h2>
+  <div class="framed"><table class="mini"><tbody>
+    <tr><td>Deterministic</td><td class="v">A named scorer returns pass or fail per task (did the right tool fire, did the format hold, was the veto respected). Pass rate is sampled with Wilson confidence intervals.</td></tr>
+    <tr><td>Judged</td><td class="v">Open-ended replies graded by two judges (local <code>gemma4:26b-mlx</code> + frontier Claude) under three policies. Reported per fixture and per model; a result that changes with the grading policy is flagged rather than counted.</td></tr>
+    <tr><td>Latency</td><td class="v">Content-TTFT p50, measured on the reference host. The one metric that is not host-independent.</td></tr>
+  </tbody></table></div>
+  <ul class="bul">
+    <li><b>Authoritative</b> (host-independent, reproduce anywhere): quality, tool, safety, format, STT.</li>
+    <li><b>Reference only</b> (host-dependent): latency, judged-generation memory.</li>
+  </ul>
+</div></section>
+
+<section class="reveal" id="verdict-rules"><div class="wrap">
+  <p class="seclabel">Verdict rules</p>
+  <h2>How a verdict is decided</h2>
+  <p class="kick2">Every model on the evaluations page gets one verdict line, computed from its scores by these rules, in this order.</p>
+  <div class="framed"><table class="mini">
+    <thead><tr><th>Verdict</th><th>When</th></tr></thead>
+    <tbody><!-- SLOT:verdict_logic_rows --></tbody>
+  </table></div>
+</div></section>
+
+<section class="reveal"><div class="wrap">
+  <p class="seclabel">The recommendation</p>
+  <h2>How the recommended model is chosen</h2>
+  <!-- SLOT:recommendation_rule -->
+</div></section>
+
+<section class="reveal"><div class="wrap">
+  <p class="seclabel">The dimensions · 9 deterministic</p>
+  <h2>What each metric tests</h2>
+  <p class="kick2">Generated from the committed tasksets (<code>eval/tasksets/v1/*.json</code>), so it matches what actually runs. Five shown; the rest follow the same shape.</p>
+
+<!-- SLOT:dimension_cards -->
+
+  <ul class="bul">
+    <li><b>single_step · multi_step · tool_args · stt_robustness</b> render as the same card shape (purpose, pass criterion, example tasks, scorer, sampling). Omitted here for length.</li>
+  </ul>
+</div></section>
+
+<section class="reveal"><div class="wrap">
+  <p class="seclabel">Latency · reference only</p>
+  <h2>How first-token latency is measured</h2>
+  <p class="kick2">The one metric that is not host-independent. Published as a reference-host figure; run <code>sotto-eval</code> for your own box.</p>
+<!-- SLOT:latency_card -->
+  <ul class="bul">
+    <li><b>Why content, not first-token.</b> Gemma reasons for hundreds of tokens before speaking; the voice budget is about when the user hears words, so the gate is time-to-first-<i>content</i>, with thinking off.</li>
+    <li><b>Host-dependent.</b> Latency reflects the reference mini. Quality, tool, safety, and format do not depend on the host; latency does.</li>
+  </ul>
+</div></section>
+
+<section class="reveal"><div class="wrap">
+<!-- SLOT:judged_methodology -->
+</div></section>
+
+<footer><div class="wrap">
+  <p class="regen">Generated from <code>eval/tasksets/v1</code>, <code>eval/verdict.py</code>, and <code>eval/judging/v1</code> · suite v1.</p>
+</div></footer>
+
+<script>
+  const io = new IntersectionObserver((es)=>{for(const e of es){if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target);}}},{threshold:.1,rootMargin:'0px 0px -8% 0px'});
+  document.querySelectorAll('.reveal').forEach((el)=>io.observe(el));
+</script>
+
+</body>
+</html>

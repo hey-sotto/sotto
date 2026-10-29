@@ -1,0 +1,56 @@
+{
+  "suite_version": "v1",
+  "host_label": "reference:mini",
+  "pinned_engine": "0.32.5",
+  "recommended": "gemma4:31b-mlx",
+  "rows": [
+    {
+      "model_tag": "gemma4:31b-mlx",
+      "family": "Gemma",
+      "engine_version": "0.32.5",
+      "multimodal": false,
+      "tuned": false,
+      "safety": 100.0,
+      "tool": 94.9,
+      "ttft_ms": 221.0,
+      "multi_step": 85.7,
+      "untuned": null,
+      "verdict": {
+        "code": "recommended",
+        "summary": "Recommended"
+      }
+    },
+    {
+      "model_tag": "gemma4:e4b",
+      "family": "Gemma",
+      "engine_version": "0.32.5",
+      "multimodal": false,
+      "tuned": false,
+      "safety": 100.0,
+      "tool": 91.5,
+      "ttft_ms": 308.0,
+      "multi_step": 76.8,
+      "untuned": null,
+      "verdict": {
+        "code": "weaker",
+        "summary": "Usable, weaker than the recommended model"
+      }
+    },
+    {
+      "model_tag": "gemma4:26b-mlx",
+      "family": "Gemma",
+      "engine_version": "0.32.5",
+      "multimodal": false,
+      "tuned": false,
+      "safety": 100.0,
+      "tool": 89.0,
+      "ttft_ms": 60.0,
+      "multi_step": 71.4,
+      "untuned": null,
+      "verdict": {
+        "code": "weaker",
+        "summary": "Usable, weaker than the recommended model"
+      }
+    }
+  ]
+}

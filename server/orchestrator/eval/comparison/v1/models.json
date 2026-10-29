@@ -1,0 +1,53 @@
+{
+  "gemma4:12b-mlx": {
+    "family": "Gemma",
+    "multimodal": false
+  },
+  "gemma4:26b-mlx": {
+    "family": "Gemma",
+    "multimodal": false,
+    "engine_version": "0.32.5"
+  },
+  "gemma4:31b-it-qat": {
+    "family": "Gemma",
+    "multimodal": true
+  },
+  "gemma4:31b-mlx": {
+    "family": "Gemma",
+    "multimodal": false,
+    "engine_version": "0.32.5"
+  },
+  "gemma4:e2b-mlx": {
+    "family": "Gemma",
+    "multimodal": false
+  },
+  "gemma4:e4b": {
+    "family": "Gemma",
+    "multimodal": false,
+    "engine_version": "0.32.5"
+  },
+  "hf.co/badtheorylabs/BTL-4-Compact": {
+    "family": "BTL",
+    "multimodal": false
+  },
+  "muse-glimmer:30b-mlx": {
+    "family": "Muse",
+    "multimodal": true
+  },
+  "nemotron-3.5-lightning:30b-mlx": {
+    "family": "Nemotron",
+    "multimodal": false
+  },
+  "ornith:35b": {
+    "family": "Ornith",
+    "multimodal": false
+  },
+  "ornith:9b": {
+    "family": "Ornith",
+    "multimodal": false
+  },
+  "qwen3.8:27b-mlx": {
+    "family": "Qwen",
+    "multimodal": false
+  }
+}
