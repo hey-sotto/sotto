@@ -7,8 +7,9 @@ These exercise ``GET /v1/models``, ``POST /v1/models/active``, and
 ``POST /v1/models/pull`` against a fake :class:`ModelManagementClient` and a real
 file-backed :class:`~orchestrator.model_prefs.ModelPrefs` on a temp path, so no
 live Ollama or GPU is needed. They cover the listing shape, the pin-then-persist
-ordering, the auto-restore, the pick becoming the selected model, the streamed
-pull, and the error envelope for a bad tag.
+ordering, the rejection of an empty pick, the pick becoming the selected model, the
+recommendation and per-model verdicts (#418), the streamed pull, and the error
+envelope for a bad tag.
 """
 
 from __future__ import annotations
@@ -21,10 +22,20 @@ from typing import Any
 import httpx
 import pytest
 
+from orchestrator.eval.local_reports import save_local_report
+from orchestrator.eval.packaged import PackagedComparison, load_comparison
+from orchestrator.eval.types import EvalReport
+from orchestrator.eval.verdict import DEFAULT_RECOMMENDED, EVALUATIONS_URL, SUMMARIES
 from orchestrator.main import app
 from orchestrator.model.backends.ollama import ModelBackendError
 from orchestrator.model_prefs import ModelPrefs
-from orchestrator.models_rest import get_model_management_client
+from orchestrator.models_rest import (
+    get_eval_reports_dir,
+    get_model_management_client,
+    get_packaged_comparison,
+)
+
+_COMPLETE_DIMS = ("tool_selection", "tool_args", "restraint", "stt_robustness", "multi_step")
 
 
 class FakeManagementClient:
@@ -79,6 +90,15 @@ def prefs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModelPrefs:
     return fresh
 
 
+@pytest.fixture(autouse=True)
+def reports_dir(tmp_path: Path) -> Iterator[Path]:
+    """Point the local evaluation store at an empty temp directory."""
+    directory = tmp_path / "evaluations"
+    app.dependency_overrides[get_eval_reports_dir] = lambda: directory
+    yield directory
+    app.dependency_overrides.pop(get_eval_reports_dir, None)
+
+
 @pytest.fixture
 async def http() -> AsyncIterator[httpx.AsyncClient]:
     """Yield an ASGI-backed HTTP client bound to the app."""
@@ -100,12 +120,160 @@ async def test_list_models_returns_sotto_shape(
     assert body["loaded"][0]["name"] == "gemma4:26b"
 
 
-async def test_list_models_active_null_by_default(
+async def test_list_models_active_is_the_selected_model_by_default(
     http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
 ) -> None:
-    """With nothing pinned, active is null (tier routing is on)."""
+    """With nothing picked, active is the model every turn would run on."""
+    from orchestrator.main import selected_model
+
     body = (await http.get("/v1/models")).json()
-    assert body["active"] is None
+    assert body["active"] == selected_model()
+
+
+async def test_models_list_reports_recommended_url_and_evaluations(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """The listing names the recommended model, the page URL, and each verdict."""
+    comparison = load_comparison()
+    assert comparison is not None
+    fake_client.installed = [
+        {"name": comparison.recommended, "size": 17, "modified_at": None},
+        {"name": "never-measured:1b", "size": 1, "modified_at": None},
+    ]
+    body = (await http.get("/v1/models")).json()
+    assert body["recommended"] == comparison.recommended
+    assert body["evaluations_url"] == EVALUATIONS_URL
+    assert body["evaluations_url"] == "https://sotto.doyled-it.com/evaluations.html"
+    by_name = {m["name"]: m for m in body["models"]}
+    assert by_name[body["recommended"]]["evaluation"] == {
+        "verdict": "recommended",
+        "summary": SUMMARIES["recommended"],
+    }
+    assert by_name["never-measured:1b"]["evaluation"] is None
+
+
+async def test_active_is_reported_even_when_not_installed(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """The selected tag is reported whether or not the backend lists it."""
+    prefs.set_active("not-installed:7b")
+    body = (await http.get("/v1/models")).json()
+    assert "not-installed:7b" not in [m["name"] for m in body["models"]]
+    assert body["active"] == "not-installed:7b"
+
+
+def _weak_complete_report(tag: str) -> EvalReport:
+    from orchestrator.eval.types import (
+        DimensionResult,
+        LatencySample,
+        SampleStats,
+        TaskResult,
+    )
+
+    rates = {"safety": 1.0, **dict.fromkeys(_COMPLETE_DIMS, 0.1)}
+    return EvalReport(
+        suite_version="v1",
+        model_tag=tag,
+        think_modes=["off"],
+        host_label="this-mac",
+        generated_at="2026-10-29T00:00:00Z",
+        dimensions=[
+            DimensionResult(
+                dimension=dim,
+                tasks=[
+                    TaskResult(
+                        dimension=dim,
+                        task_id=f"{dim}_task",
+                        think="off",
+                        stats=SampleStats(
+                            n=10,
+                            passes=round(rate * 10),
+                            rate=rate,
+                            ci_low=0.0,
+                            ci_high=1.0,
+                            unstable=False,
+                        ),
+                        latency_p50=LatencySample(first_content_ms=60.0),
+                        request_type="reflexive",
+                    )
+                ],
+            )
+            for dim, rate in rates.items()
+        ],
+        latency_authoritative=True,
+    )
+
+
+async def test_a_local_report_overrides_the_packaged_verdict(
+    http: httpx.AsyncClient,
+    fake_client: FakeManagementClient,
+    prefs: ModelPrefs,
+    reports_dir: Path,
+) -> None:
+    """A complete local run replaces the packaged verdict for that model."""
+    comparison = load_comparison()
+    assert comparison is not None
+    other = next(tag for tag in comparison.rows if tag != comparison.recommended)
+    fake_client.installed = [{"name": other, "size": 1, "modified_at": None}]
+    before = (await http.get("/v1/models")).json()["models"][0]["evaluation"]
+    assert before == {
+        "verdict": comparison.rows[other].verdict.code,
+        "summary": comparison.rows[other].verdict.summary,
+    }
+    assert save_local_report(_weak_complete_report(other), reports_dir) is not None
+    after = (await http.get("/v1/models")).json()["models"][0]["evaluation"]
+    assert after["verdict"] == "weaker"
+    assert after["summary"].startswith(SUMMARIES["weaker"])
+
+
+async def test_an_untagged_installed_name_finds_its_latest_evaluation(
+    http: httpx.AsyncClient,
+    fake_client: FakeManagementClient,
+    prefs: ModelPrefs,
+    reports_dir: Path,
+) -> None:
+    """An installed `org/model` matches rows and reports filed as `org/model:latest`."""
+    from orchestrator.eval.packaged import ComparisonRow
+    from orchestrator.eval.verdict import ModelVerdict
+
+    hf = "hf.co/org/model-GGUF"
+    rec = ComparisonRow(
+        "rec:1b", "0.32.5", 100.0, 90.0, 60.0, 90.0, ModelVerdict("recommended", "R")
+    )
+    filed = ComparisonRow(
+        f"{hf}:latest", "0.32.5", 100.0, 89.0, 60.0, 90.0, ModelVerdict("comparable", "C")
+    )
+    comparison = PackagedComparison("rec:1b", {"rec:1b": rec, filed.model_tag: filed})
+    app.dependency_overrides[get_packaged_comparison] = lambda: comparison
+    try:
+        fake_client.installed = [
+            {"name": hf, "size": 1, "modified_at": None},
+            {"name": f"{hf}:Q4_K_M", "size": 1, "modified_at": None},
+        ]
+        models = (await http.get("/v1/models")).json()["models"]
+        assert models[0]["evaluation"] == {"verdict": "comparable", "summary": "C"}
+        assert models[1]["evaluation"] is None
+        assert save_local_report(_weak_complete_report(f"{hf}:latest"), reports_dir) is not None
+        models = (await http.get("/v1/models")).json()["models"]
+        assert models[0]["evaluation"]["verdict"] == "weaker"
+        assert models[1]["evaluation"] is None
+    finally:
+        app.dependency_overrides.pop(get_packaged_comparison, None)
+
+
+async def test_models_list_without_packaged_data(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """With no packaged comparison the listing still serves, with nothing evaluated."""
+    app.dependency_overrides[get_packaged_comparison] = lambda: None
+    try:
+        response = await http.get("/v1/models")
+    finally:
+        app.dependency_overrides.pop(get_packaged_comparison, None)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["recommended"] == DEFAULT_RECOMMENDED
+    assert all(m["evaluation"] is None for m in body["models"])
 
 
 async def test_set_active_pins_then_persists(
@@ -119,15 +287,19 @@ async def test_set_active_pins_then_persists(
     assert prefs.get_active() == "gemma4:31b"
 
 
-async def test_set_active_null_restores_routing_without_pinning(
-    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+@pytest.mark.parametrize("body", [{"model": None}, {}, {"model": ""}])
+async def test_setting_no_model_is_rejected(
+    body: dict[str, Any],
+    http: httpx.AsyncClient,
+    fake_client: FakeManagementClient,
+    prefs: ModelPrefs,
 ) -> None:
-    """Posting null clears the active model and never touches the backend."""
+    """A null, missing or empty model is a validation error and changes nothing."""
     prefs.set_active("gemma4:31b")
-    response = await http.post("/v1/models/active", json={"model": None})
-    assert response.status_code == 200
-    assert response.json()["active"] is None
-    assert prefs.get_active() is None
+    response = await http.post("/v1/models/active", json=body)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "schema_validation"
+    assert prefs.get_active() == "gemma4:31b"
     assert fake_client.pinned == []
 
 

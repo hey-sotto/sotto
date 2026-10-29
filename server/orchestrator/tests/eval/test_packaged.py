@@ -223,3 +223,15 @@ def test_a_skipped_recommended_row_warns_that_every_verdict_is_null(tmp_path, ca
         c = load_comparison(tmp_path)
     assert c is not None and "a" not in c.rows
     assert any("every verdict will be null" in r.getMessage() for r in caplog.records)
+
+
+def test_a_bare_tag_finds_the_row_filed_under_latest():
+    rec = ComparisonRow(
+        "rec:1b", "0.32.5", 100.0, 90.0, 60.0, 90.0, ModelVerdict("recommended", "R")
+    )
+    filed = ComparisonRow(
+        "org/m:latest", "0.32.5", 100.0, 89.0, 60.0, 90.0, ModelVerdict("comparable", "C")
+    )
+    c = PackagedComparison("rec:1b", {"rec:1b": rec, "org/m:latest": filed})
+    assert model_evaluation("org/m", c, None) == filed.verdict
+    assert model_evaluation("org/m:Q4_K_M", c, None) is None

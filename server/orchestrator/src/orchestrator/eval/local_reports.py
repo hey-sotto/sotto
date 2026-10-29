@@ -15,6 +15,7 @@ import os
 import tempfile
 from pathlib import Path
 
+from ..model.tags import canonical_tag
 from .baseline import from_json, sanitize_tag, to_json
 from .packaged import is_complete
 from .types import EvalReport
@@ -23,7 +24,8 @@ logger = logging.getLogger(__name__)
 
 
 def _path_for(tag: str, directory: Path) -> Path:
-    return directory / f"{sanitize_tag(tag)}.json"
+    # One model, one file: `foo` and `foo:latest` are the same model to Ollama.
+    return directory / f"{sanitize_tag(canonical_tag(tag))}.json"
 
 
 def save_local_report(report: EvalReport, directory: Path) -> Path | None:

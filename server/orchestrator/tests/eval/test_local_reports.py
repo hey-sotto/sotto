@@ -89,3 +89,9 @@ def test_a_tag_that_cannot_be_a_filename_returns_none_and_leaves_no_temp(tmp_pat
     assert save_local_report(make_report("bad\0tag", _COMPLETE), tmp_path) is None
     assert list(tmp_path.iterdir()) == []
     assert load_local_report("bad\0tag", tmp_path) is None
+
+
+def test_a_bare_tag_and_its_latest_spelling_share_one_report(tmp_path, make_report):
+    save_local_report(make_report("org/model", _COMPLETE), tmp_path)
+    assert load_local_report("org/model:latest", tmp_path) is not None
+    assert [p.name for p in tmp_path.iterdir()] == ["org_model_latest.json"]

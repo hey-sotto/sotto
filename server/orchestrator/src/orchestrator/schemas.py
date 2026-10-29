@@ -629,6 +629,20 @@ class MemoryList(BaseModel):
     data: list[MemoryOut]
 
 
+class ModelEvaluation(BaseModel):
+    """How an installed model compares with the recommended one (#418).
+
+    Arguments:
+        verdict: One of the six verdict codes (``recommended``, ``comparable``,
+            ``above``, ``weaker``, ``not_fit_safety``, ``not_fit_latency``). A
+            plain string here so this module does not import the eval package.
+        summary: The sentence to show for the verdict, built on the server.
+    """
+
+    verdict: str
+    summary: str
+
+
 class ModelInfo(BaseModel):
     """One installed model on the mini (issue #226, ``GET /v1/models``).
 
@@ -636,11 +650,13 @@ class ModelInfo(BaseModel):
         name: The backend tag, for example ``gemma4:26b``.
         size: On-disk size in bytes, or null when the backend omits it.
         modified_at: Last-modified timestamp string from the backend, or null.
+        evaluation: The model's verdict, or null when it has not been evaluated.
     """
 
     name: str
     size: int | None = None
     modified_at: str | None = None
+    evaluation: ModelEvaluation | None = None
 
 
 class LoadedModel(BaseModel):
@@ -659,42 +675,46 @@ class LoadedModel(BaseModel):
 
 
 class ModelsList(BaseModel):
-    """Response body for ``GET /v1/models`` (issue #226).
+    """Response body for ``GET /v1/models`` (issue #226, #418).
 
     The Sotto model-management shape, distinct from OpenAI's ``{"object": "list",
-    "data": [...]}``: it carries which models are installed, which single model is
-    active (pinned over tier routing), and which are resident.
+    "data": [...]}``: it carries which models are installed (each with its
+    verdict), which single model Sotto is using, which one is recommended, and
+    which are resident.
 
     Arguments:
         models: Every installed model.
-        active: The pinned active-model tag, or null when tier routing is on.
+        active: The model every turn runs on, whether or not it is installed.
+        recommended: The recommended model's tag.
+        evaluations_url: Where the full model comparison is published.
         loaded: The currently resident models.
     """
 
     models: list[ModelInfo]
-    active: str | None
+    active: str
+    recommended: str
+    evaluations_url: str
     loaded: list[LoadedModel]
 
 
 class ActiveModelRequest(BaseModel):
-    """Request body for ``POST /v1/models/active`` (issue #226).
+    """Request body for ``POST /v1/models/active`` (issue #226, #418).
 
     Arguments:
-        model: The backend tag to pin as the single active model, or null to
-            restore the fast/quality tier routing.
+        model: The backend tag to use. Required and non-empty.
     """
 
-    model: str | None = None
+    model: str = Field(min_length=1)
 
 
 class ActiveModelResponse(BaseModel):
-    """Response body for ``POST /v1/models/active`` (issue #226).
+    """Response body for ``POST /v1/models/active`` (issue #226, #418).
 
     Arguments:
-        active: The active-model tag now in effect, or null when routing is on.
+        active: The model now in use.
     """
 
-    active: str | None
+    active: str
 
 
 class ModelPullRequest(BaseModel):

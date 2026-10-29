@@ -22,6 +22,7 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..model.tags import canonical_tag
 from .baseline import SUITE_VERSION
 from .compare import TOOL_AGENTIC_DIMS
 from .types import EvalReport
@@ -238,7 +239,8 @@ def model_evaluation(
 ) -> ModelVerdict | None:
     """Pick the verdict to show for an installed model.
 
-    A local run on this Mac wins over the packaged row.
+    A local run on this Mac wins over the packaged row. Tags match the way Ollama
+    resolves them, so an installed `foo` finds a row filed under `foo:latest`.
 
     Arguments:
         tag: The model tag.
@@ -253,6 +255,9 @@ def model_evaluation(
         local_verdict = report_verdict(local, comparison)
         if local_verdict is not None:
             return local_verdict
-    if comparison is not None and tag in comparison.rows:
-        return comparison.rows[tag].verdict
+    if comparison is not None:
+        wanted = canonical_tag(tag)
+        for row_tag, row in comparison.rows.items():
+            if canonical_tag(row_tag) == wanted:
+                return row.verdict
     return None

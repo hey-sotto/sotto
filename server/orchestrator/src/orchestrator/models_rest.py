@@ -3,12 +3,12 @@
 
 """REST handlers for the model-management surface (issue #226).
 
-The app drives these to pick a single **active model** that every turn uses
-(overriding the fast/quality tier routing), keep it pinned resident on the mini
-(fixing cold-load latency), and download new models with a completion the app can
-notify on. This is Sotto's own management surface, distinct from the
-OpenAI-compatible completion surface: ``GET /v1/models`` returns the Sotto shape
-(``{models, active, loaded}``), not OpenAI's ``{"object": "list", ...}``.
+The app drives these to pick the single model every turn uses, keep it pinned
+resident on the mini (fixing cold-load latency), and download new models with a
+completion the app can notify on. This is Sotto's own management surface, distinct
+from the OpenAI-compatible completion surface: ``GET /v1/models`` returns the Sotto
+shape (``{models, active, recommended, evaluations_url, loaded}``, each model with
+its verdict), not OpenAI's ``{"object": "list", ...}``.
 
 The handlers depend only on the :class:`ModelManagementClient` port and the
 :class:`~orchestrator.model_prefs.ModelPrefs` store, both resolved lazily from
@@ -23,18 +23,23 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any, Protocol
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 
 from orchestrator.errors import APIError
+from orchestrator.eval.local_reports import load_local_report
+from orchestrator.eval.packaged import PackagedComparison, model_evaluation, recommended_tag
+from orchestrator.eval.verdict import EVALUATIONS_URL
 from orchestrator.model.backends.ollama import ModelBackendError
 from orchestrator.model_prefs import ModelPrefs
 from orchestrator.schemas import (
     ActiveModelRequest,
     ActiveModelResponse,
     LoadedModel,
+    ModelEvaluation,
     ModelInfo,
     ModelPullRequest,
     ModelsList,
@@ -102,6 +107,39 @@ def get_model_prefs() -> ModelPrefs:
     return main.model_prefs
 
 
+def get_selected_model() -> str:
+    """Provide the model every turn runs on, resolved on each call.
+
+    Returns:
+        The selected backend tag (see :func:`orchestrator.main.selected_model`).
+    """
+    from orchestrator import main
+
+    return main.selected_model()
+
+
+def get_packaged_comparison() -> PackagedComparison | None:
+    """Provide the packaged model comparison.
+
+    Returns:
+        The comparison loaded at startup, or None when there is none.
+    """
+    from orchestrator import main
+
+    return main.packaged_comparison
+
+
+def get_eval_reports_dir() -> Path:
+    """Provide the directory of evaluation reports run on this Mac.
+
+    Returns:
+        The reports directory (see :func:`orchestrator.config.load_eval_reports_dir`).
+    """
+    from orchestrator.config import load_eval_reports_dir
+
+    return load_eval_reports_dir()
+
+
 def _backend_error(exc: ModelBackendError) -> APIError:
     """Translate a backend failure into the OpenAI error envelope.
 
@@ -133,16 +171,23 @@ def _backend_error(exc: ModelBackendError) -> APIError:
 @router.get("", response_model=ModelsList)
 async def list_models(
     client: ModelManagementClient = Depends(get_model_management_client),
-    prefs: ModelPrefs = Depends(get_model_prefs),
+    selected: str = Depends(get_selected_model),
+    comparison: PackagedComparison | None = Depends(get_packaged_comparison),
+    reports_dir: Path = Depends(get_eval_reports_dir),
 ) -> ModelsList:
-    """List installed models, the pinned active model, and the resident set.
+    """List installed models with their verdicts, the model in use, and the resident set.
+
+    Each installed model carries the verdict from its newest complete local run, else
+    the packaged comparison's, else null (not evaluated).
 
     Arguments:
         client: The model-management client.
-        prefs: The persisted model preferences (the active model).
+        selected: The model every turn runs on.
+        comparison: The packaged model comparison, or None when there is none.
+        reports_dir: The directory of evaluation reports run on this Mac.
 
     Returns:
-        The Sotto ``{models, active, loaded}`` listing (issue #226).
+        The Sotto ``{models, active, recommended, evaluations_url, loaded}`` listing.
 
     Raises:
         APIError: ``502`` when the backend is unreachable.
@@ -153,9 +198,22 @@ async def list_models(
         installed, loaded = await asyncio.gather(client.list_models(), client.loaded_models())
     except ModelBackendError as exc:
         raise _backend_error(exc) from exc
+    models: list[ModelInfo] = []
+    for entry in installed:
+        verdict = model_evaluation(
+            entry["name"], comparison, load_local_report(entry["name"], reports_dir)
+        )
+        evaluation = (
+            None
+            if verdict is None
+            else ModelEvaluation(verdict=verdict.code, summary=verdict.summary)
+        )
+        models.append(ModelInfo(**entry, evaluation=evaluation))
     return ModelsList(
-        models=[ModelInfo(**entry) for entry in installed],
-        active=prefs.get_active(),
+        models=models,
+        active=selected,
+        recommended=recommended_tag(comparison),
+        evaluations_url=EVALUATIONS_URL,
         loaded=[LoadedModel(**entry) for entry in loaded],
     )
 
@@ -166,32 +224,30 @@ async def set_active_model(
     client: ModelManagementClient = Depends(get_model_management_client),
     prefs: ModelPrefs = Depends(get_model_prefs),
 ) -> ActiveModelResponse:
-    """Pin a single active model (loading it resident), or restore tier routing.
+    """Pin the model every turn uses, loading it resident.
 
-    Picking a model both switches every turn to it and pins it loaded, so the pin
-    happens first: a bad tag fails here before the preference is persisted, so a
-    failed switch never leaves a broken active model. Passing ``null`` clears the
-    override and restores the fast/quality routing without touching the backend.
+    The pin happens first: a bad tag fails here before the preference is persisted,
+    so a failed switch never leaves a broken active model. A missing, null or empty
+    model fails request validation (``422``) and changes nothing.
 
     Arguments:
-        body: The requested active model, or null to restore routing.
+        body: The requested model.
         client: The model-management client.
         prefs: The persisted model preferences.
 
     Returns:
-        The active model now in effect.
+        The model now in use.
 
     Raises:
         APIError: ``404`` for an unknown tag, ``502`` when the backend is
             unreachable.
     """
-    if body.model is not None:
-        try:
-            await client.pin(body.model)
-        except ModelBackendError as exc:
-            raise _backend_error(exc) from exc
+    try:
+        await client.pin(body.model)
+    except ModelBackendError as exc:
+        raise _backend_error(exc) from exc
     prefs.set_active(body.model)
-    return ActiveModelResponse(active=prefs.get_active())
+    return ActiveModelResponse(active=body.model)
 
 
 @router.post("/pull")
