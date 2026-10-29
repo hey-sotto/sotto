@@ -874,7 +874,13 @@ the **phone edge** and in **packaging**:
   both in memory and asserts byte-equality against the committed files, and it runs as part of the
   required Python gate (`uv run pytest`), no separate CI job needed. Any change to a committed eval
   artifact or a pagegen template must be followed by regenerating and re-committing the two HTML
-  files, or the drift test fails the gate.
+  files, or the drift test fails the gate. The judged sections of both pages are computed from
+  `judged.json` for any number of models and fixtures, grouped by dimension (safety,
+  grounded_honesty, factual_correctness first; an unknown dimension renders under a label derived
+  from its id): per-model, per-policy rates, which models fail which fixtures under every policy,
+  the policy-dependent results, the divergence count, local-judge agreement, and the judge name
+  and date. Do not reintroduce hardcoded verdict copy there; add a test with a synthetic
+  `judged.json` (the `make_judged` fixture in `tests/eval/pagegen/conftest.py`) instead.
   An **eval honesty pass** followed the bake-off, closing two gaps the bake-off's own
   "one brevity fixture" finding exposed: the suite had no axis for whether a reply is
   actually true, and the prompt gave a small model no way to know it cannot see the

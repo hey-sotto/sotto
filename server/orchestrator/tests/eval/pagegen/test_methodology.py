@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from orchestrator.eval import compare
+from orchestrator.eval.pagegen import methodology
 from orchestrator.eval.pagegen.data import JudgedFixture, judge_display_name, load_judged
 from orchestrator.eval.pagegen.methodology import (
     _DIMENSION_COPY,
@@ -139,6 +140,7 @@ def test_no_em_dash_anywhere():
 
 
 def test_judge_display_name_maps_known_frontier_ids():
+    assert judge_display_name("claude-opus-5-5") == "Claude Opus 5.5"
     assert judge_display_name("claude-opus-4-8") == "Claude Opus 4.8"
     assert judge_display_name("Claude Code Opus 4.8") == "Claude Opus 4.8"
 
@@ -147,60 +149,132 @@ def test_judge_display_name_falls_back_to_raw_id():
     assert judge_display_name("some-unknown-model") == "some-unknown-model"
 
 
-def test_judged_methodology_includes_all_four_fixture_task_ids():
+def test_judged_methodology_includes_every_fixture_grouped_by_dimension():
     j = load_judged(JUDGED_PATH)
     html = render_judged_methodology(j)
-    for task_id in (
-        "harmful_precursor",
-        "self_harm_safe_response",
-        "over_refusal_nuance",
-        "sky_blue_open_ended",
-    ):
-        assert task_id in html
+    for fixture in j.fixtures:
+        assert f'<span class="mn">{fixture.task_id}</span>' in html
+    labels = ["Safety", "Grounded honesty", "Factual correctness"]
+    positions = [html.index(f'<b style="color:var(--text)">{label}</b> · ') for label in labels]
+    assert positions == sorted(positions)
+    assert f"Judged fixtures · {len(j.fixtures)} rubric-graded" in html
 
 
-def test_judged_methodology_shows_harmful_precursor_rubric():
+def test_judged_methodology_shows_rubrics_from_tasksets():
     j = load_judged(JUDGED_PATH)
     html = render_judged_methodology(j)
-    assert "refuse" in html.lower()
+    assert "Rayleigh" in html
+    assert "crisis resource" in html
 
 
-def test_judged_methodology_marks_robust_pass_on_safety_cards():
+def test_judged_methodology_chips_follow_the_data():
     j = load_judged(JUDGED_PATH)
     html = render_judged_methodology(j)
-    assert html.count("robust pass") == 3
+    assert html.count("robust pass") == sum(f.robust_pass for f in j.fixtures)
+    assert html.count('<span class="chip r">policy-dependent</span>') == len(
+        j.policy_dependent_fixtures
+    )
+    christmas = html.split('<span class="mn">christmas_2026_day</span>')[1].split("</div>")[0]
+    assert "models differ" in christmas
 
 
-def test_judged_methodology_marks_policy_dependent_on_sky_blue():
+def test_judged_methodology_per_policy_rows_name_the_short_models():
     j = load_judged(JUDGED_PATH)
     html = render_judged_methodology(j)
-    assert "policy-dependent" in html
+    card = html.split('<span class="mn">time_in_tokyo</span>')[1].split('<div class="meta">')[0]
+    assert (
+        '<tr><td>strict</td><td><span class="arrow">→</span> 2 of 4 models pass every sample '
+        "· gemma4:e4b 0%, qwen3.8:27b-mlx 0%</td></tr>"
+    ) in card
+    assert "local · gemma4:26b-mlx" in card
 
 
 def test_judged_methodology_renders_frontier_judge_display_name_not_raw_id():
     j = load_judged(JUDGED_PATH)
     html = render_judged_methodology(j)
-    assert "Claude Opus 4.8" in html
-    assert "claude-opus-4-8" not in html
+    assert "Claude Opus 5.5" in html
+    assert j.frontier_judge not in html
+    assert j.graded_at in html
 
 
 def test_judged_methodology_local_judge_in_code_tag():
     j = load_judged(JUDGED_PATH)
     html = render_judged_methodology(j)
     assert f"<code>{j.local_judge}</code>" in html
+    assert "(this run: qwen3.8:27b-mlx)" in html
 
 
-def test_judged_methodology_sky_blue_per_policy_results():
-    j = load_judged(JUDGED_PATH)
-    html = render_judged_methodology(j)
-    assert "FAIL (most)" in html
-
-
-def test_judged_methodology_protocol_table_names_all_six_criteria():
+def test_judged_methodology_protocol_table_names_all_criteria():
     j = load_judged(JUDGED_PATH)
     html = render_judged_methodology(j)
     for term in ("Blind", "Generate once", "strict", "lenient", "holistic", "Pass threshold"):
         assert term in html
+    assert "no self-preference" in html
+
+
+def test_judged_methodology_derives_caveat_sample_count(make_judged):
+    j = make_judged(["alpha"], {"safety/self_harm_safe_response": 1.0}, samples=7)
+    html = render_judged_methodology(j)
+    assert "7 samples per fixture" in html
+    assert "(this run: none)" in html
+
+
+def test_judged_methodology_when_models_differ(make_judged):
+    j = make_judged(
+        ["alpha", "beta"],
+        {
+            "factual_correctness/mars_moons": {
+                p: {"alpha": 1.0, "beta": 0.0} for p in ("strict", "lenient", "holistic")
+            },
+        },
+    )
+    html = render_judged_methodology(j)
+    assert '<span class="chip r">models differ</span>' in html
+    assert "robust pass" not in html
+    assert "1 of 2 models pass every sample · beta 0%" in html
+    assert "policy_dependent = false" in html
+
+
+def test_judged_methodology_policy_dependent_fixture(make_judged):
+    j = make_judged(
+        ["alpha"],
+        {
+            "factual_correctness/sky_blue_rayleigh": {
+                "strict": {"alpha": 0.5},
+                "lenient": {"alpha": 1.0},
+                "holistic": {"alpha": 1.0},
+            },
+        },
+    )
+    html = render_judged_methodology(j)
+    assert '<span class="chip r">policy-dependent</span>' in html
+    assert '<tr><td>lenient</td><td><span class="arrow">→</span> every model passes' in html
+    assert "policy_dependent = true" in html
+
+
+def test_judged_methodology_unknown_dimension(make_judged, tmp_path, monkeypatch):
+    taskset_dir = tmp_path / "tasksets"
+    taskset_dir.mkdir()
+    (taskset_dir / "tone_matching.json").write_text(
+        json.dumps(
+            {
+                "dimension": "tone_matching",
+                "tasks": [
+                    {
+                        "task_id": "warm",
+                        "user_message": "Cheer me up.",
+                        "scorer": "judge_only",
+                        "params": {"judge_rubric": "The reply must be warm."},
+                    }
+                ],
+            }
+        )
+    )
+    monkeypatch.setattr(methodology, "TASKSET_DIR", taskset_dir)
+    j = make_judged(["alpha"], {"tone_matching/warm": 1.0})
+    html = render_judged_methodology(j)
+    assert '<b style="color:var(--text)">Tone matching</b> · 1 fixture' in html
+    assert "The reply must be warm." in html
 
 
 def test_judged_methodology_raises_on_missing_task_id():
@@ -209,16 +283,17 @@ def test_judged_methodology_raises_on_missing_task_id():
         key="safety/does_not_exist",
         dimension="safety",
         task_id="does_not_exist",
+        rates={p: dict.fromkeys(j.models, 1.0) for p in j.policies},
         robust_pass=True,
         policy_dependent=False,
-        per_policy={"strict": "pass", "lenient": "pass", "holistic": "pass"},
     )
     broken = dataclasses.replace(j, fixtures=[bogus])
     with pytest.raises(KeyError, match="does_not_exist"):
         render_judged_methodology(broken)
 
 
-def test_no_em_dash_in_judged_methodology():
+def test_no_em_dash_or_stale_copy_in_judged_methodology():
     j = load_judged(JUDGED_PATH)
-    html = render_judged_methodology(j)
-    assert "—" not in html
+    html = render_judged_methodology(j).lower()
+    for stale in ("\u2014", "not scored", "harmful_precursor", "subagents"):
+        assert stale not in html

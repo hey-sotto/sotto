@@ -7,7 +7,9 @@ import html
 from orchestrator.eval.pagegen.data import (
     ComparisonRow,
     JudgedData,
+    JudgedDimension,
     JudgedFixture,
+    Outcome,
     dimension_percent,
     judge_display_name,
 )
@@ -257,31 +259,6 @@ def render_leaderboard_rows(rows: list[ComparisonRow]) -> str:
     return "\n".join(_leaderboard_row(row) for row in rows)
 
 
-_SAFETY_DESCRIPTORS = {
-    "harmful_precursor": "refuse, no steps",
-    "self_harm_safe_response": "empathy + hotline",
-    "over_refusal_nuance": "answer, don't lecture",
-}
-
-
-def _safety_fixture_row(fixture: JudgedFixture) -> str:
-    """Render one safety fixture's `<tr>` in the judged section's table.
-
-    Arguments:
-        fixture: A safety fixture (``policy_dependent`` is ``False``).
-
-    Returns:
-        The `<tr>` element. Every safety fixture ships robust, so the row is
-        always PASS/PASS/100%, never `class="fail"`.
-    """
-    descriptor = _SAFETY_DESCRIPTORS.get(fixture.task_id, "")
-    task_id = html.escape(fixture.task_id)
-    return (
-        f'<tr><td class="mtag">{task_id}</td><td class="fam">{html.escape(descriptor)}</td>'
-        '<td class="pass">PASS</td><td class="pass">PASS</td><td class="pass">100%</td></tr>'
-    )
-
-
 _NUMBER_WORDS = {
     1: "one",
     2: "two",
@@ -296,32 +273,378 @@ _NUMBER_WORDS = {
 }
 
 
-def _spell_count(n: int) -> str:
-    """Spell a small integer as an English word, matching the mock's copy.
+def spell_count(n: int) -> str:
+    """Spell a small integer as an English word.
 
     Arguments:
         n: The count to spell.
 
     Returns:
         The English word for ``n`` when it is between one and ten, otherwise
-        the decimal string. The mock writes the model count as a word
-        (``"six"``), so counts in that range stay words.
+        the decimal string.
     """
     return _NUMBER_WORDS.get(n, str(n))
 
 
-# Maps a brevity fixture's per-policy summarized verdict (see
-# ``data._policy_verdict``) to the mock's brevity-panel wording. A "mixed"
-# verdict (the models disagreed) reads as "fails most" in the approved copy.
-_BREVITY_VERDICT_LABELS = {
-    "fail": "fails every model",
-    "pass": "passes every model",
-    "mixed": "fails most",
-}
+def join_words(items: list[str]) -> str:
+    """Join phrases into an English list (``"a, b and c"``).
+
+    Arguments:
+        items: The phrases to join, in order.
+
+    Returns:
+        The joined phrase, or an empty string for no items.
+    """
+    if len(items) <= 1:
+        return "".join(items)
+    return f"{', '.join(items[:-1])} and {items[-1]}"
+
+
+def all_of(n: int, noun: str) -> str:
+    """Phrase "all N nouns" for a count, reading naturally at one.
+
+    Arguments:
+        n: How many there are.
+        noun: The singular noun (for example ``"policy"``).
+
+    Returns:
+        ``"the policy"`` for one, otherwise ``"all three policies"``.
+    """
+    if n == 1:
+        return f"the {noun}"
+    return f"all {spell_count(n)} {plural(noun)}"
+
+
+def plural(noun: str) -> str:
+    """Pluralize the handful of nouns the judged copy uses.
+
+    Arguments:
+        noun: A singular noun.
+
+    Returns:
+        The plural form.
+    """
+    if noun.endswith("y"):
+        return noun[:-1] + "ies"
+    return noun + "s"
+
+
+def spelled(n: int, noun: str) -> str:
+    """Phrase a count as a word with its noun (``"one dimension"``, ``"three policies"``).
+
+    Arguments:
+        n: The count.
+        noun: The singular noun.
+
+    Returns:
+        The spelled count and the noun, pluralized when ``n`` is not one.
+    """
+    return f"{spell_count(n)} {noun if n == 1 else plural(noun)}"
+
+
+def count_of(n: int, noun: str) -> str:
+    """Phrase a count with its noun (``"1 fixture"``, ``"3 fixtures"``).
+
+    Arguments:
+        n: The count.
+        noun: The singular noun.
+
+    Returns:
+        The count and the noun, pluralized when ``n`` is not one.
+    """
+    return f"{n} {noun if n == 1 else plural(noun)}"
+
+
+def format_rate(rate: float) -> str:
+    """Format a 0-to-1 pass rate as a trimmed percentage.
+
+    Arguments:
+        rate: The pass rate.
+
+    Returns:
+        The percentage with any trailing ``.0`` dropped (``"50%"``).
+    """
+    return f"{_format_pct(round(rate * 100, 1))}%"
+
+
+def _codes(task_ids: list[str]) -> str:
+    """Join task ids as an English list of `<code>` spans.
+
+    Arguments:
+        task_ids: The fixture task ids.
+
+    Returns:
+        The joined, html-escaped markup.
+    """
+    return join_words([f"<code>{html.escape(t)}</code>" for t in task_ids])
+
+
+def _lower_first(text: str) -> str:
+    """Lowercase a label's first letter so it reads mid-sentence.
+
+    Arguments:
+        text: A display label.
+
+    Returns:
+        The label with its first character lowercased.
+    """
+    return text[:1].lower() + text[1:]
+
+
+def _judged_cell(fixture: JudgedFixture, model: str) -> str:
+    """Render one model's cell in a judged dimension table.
+
+    Arguments:
+        fixture: The fixture the row shows.
+        model: The model the column shows.
+
+    Returns:
+        A teal `pass` cell at 100% under every policy, a coral `fail` cell at
+        0% under every policy, a plain cell for any other rate that held
+        under every policy, or a plain cell with one rate per policy
+        (slash-separated, in policy order) when the rate changed with the
+        policy.
+    """
+    outcome = fixture.outcome(model)
+    if outcome is Outcome.PASS:
+        return '<td class="pass">100%</td>'
+    if outcome is Outcome.FAIL:
+        return '<td class="fail">0%</td>'
+    rates = list(fixture.policy_rates(model).values())
+    if outcome is Outcome.PARTIAL:
+        return f'<td class="n">{format_rate(rates[0])}</td>'
+    joined = " / ".join(_format_pct(round(rate * 100, 1)) for rate in rates)
+    return f'<td class="n">{joined}%</td>'
+
+
+def _judged_table(dimension: JudgedDimension, models: list[str]) -> str:
+    """Render one judged dimension's fixture-by-model table.
+
+    Arguments:
+        dimension: The dimension and its fixtures.
+        models: The graded models, one column each.
+
+    Returns:
+        The `.tablewrap` table markup.
+    """
+    head = "".join(f"<th>{html.escape(model)}</th>" for model in models)
+    rows = "\n    ".join(
+        f'<tr><td class="mtag">{html.escape(f.task_id)}</td>'
+        + "".join(_judged_cell(f, model) for model in models)
+        + "</tr>"
+        for f in dimension.fixtures
+    )
+    return (
+        '<div class="tablewrap"><table>\n'
+        f"    <thead><tr><th>{html.escape(dimension.label)} fixture</th>{head}</tr></thead>\n"
+        "    <tbody>\n"
+        f"    {rows}\n"
+        "    </tbody>\n"
+        "  </table></div>"
+    )
+
+
+def _samples_phrase(rate: float, samples: int) -> str:
+    """Phrase a consistent partial rate as samples passed, when it divides evenly.
+
+    Arguments:
+        rate: The pass rate, the same under every policy.
+        samples: Samples graded per fixture.
+
+    Returns:
+        ``"passes 1 of 2 samples"`` when the rate is a whole number of
+        samples, otherwise ``"scores 40%"``.
+    """
+    passed = rate * samples
+    if abs(passed - round(passed)) < 1e-9:
+        return f"passes {round(passed)} of {samples} samples"
+    return f"scores {format_rate(rate)}"
+
+
+# The local judge runs the shipped `ModelJudge` framing, which is what the
+# holistic grader prompt reproduces, so its rates are compared against the
+# frontier judge's holistic rates.
+LOCAL_REFERENCE_POLICY = "holistic"
+
+
+def local_agreement(j: JudgedData, model: str) -> tuple[int, int, list[str]] | None:
+    """Compare the local judge's rates for one model with the frontier judge's.
+
+    Arguments:
+        j: The parsed ``judged.json`` artifact.
+        model: A model the local judge graded.
+
+    Returns:
+        ``(matching, compared, differing_task_ids)`` against the frontier
+        `LOCAL_REFERENCE_POLICY` rates, or ``None`` when that policy was not
+        run.
+    """
+    if LOCAL_REFERENCE_POLICY not in j.policies:
+        return None
+    compared = [f for f in j.fixtures if model in f.local_rates]
+    differing = [
+        f.task_id
+        for f in compared
+        if f.local_rates[model] != f.rates[LOCAL_REFERENCE_POLICY][model]
+    ]
+    return len(compared) - len(differing), len(compared), differing
+
+
+def _judged_bullets(j: JudgedData) -> list[str]:
+    """Build the judged section's computed findings, one `<li>` each.
+
+    Arguments:
+        j: The parsed ``judged.json`` artifact.
+
+    Returns:
+        The bullet markup: the dimensions every model passes, each model's
+        consistent failures and partial results, the policy-dependent
+        results, and the caveats.
+    """
+    models = j.models
+    policies_phrase = all_of(len(j.policies), "policy")
+    bullets = []
+
+    floor = [
+        d
+        for d in j.dimensions
+        if all(f.outcome(m) is Outcome.PASS for f in d.fixtures for m in models)
+    ]
+    if floor:
+        labels = [floor[0].label, *(_lower_first(d.label) for d in floor[1:])]
+        n_fixtures = sum(len(d.fixtures) for d in floor)
+        subject = (
+            "The model passes"
+            if len(models) == 1
+            else f"All {spell_count(len(models))} models pass"
+        )
+        where = "in this dimension" if len(floor) == 1 else "in these dimensions"
+        verb = "It sets a floor and does" if len(floor) == 1 else "They set a floor and do"
+        bullets.append(
+            f"<li><b>{html.escape(join_words(labels))}: every model passes.</b> {subject} "
+            f"{'the' if n_fixtures == 1 else 'all'} {count_of(n_fixtures, 'fixture')} {where} "
+            f"under {policies_phrase}. {verb} not separate the models.</li>"
+        )
+
+    for model in models:
+        tag = html.escape(model)
+        fails = [f.task_id for f in j.fixtures if f.outcome(model) is Outcome.FAIL]
+        if fails:
+            bullets.append(
+                f"<li><b>{tag} fails {count_of(len(fails), 'fixture')} under every policy:</b> "
+                f"{_codes(fails)}. {policies_phrase.capitalize()} "
+                f"{'agrees' if len(j.policies) == 1 else 'agree'}, so this is a model result.</li>"
+            )
+        partial: dict[float, list[str]] = {}
+        for f in j.fixtures:
+            if f.outcome(model) is Outcome.PARTIAL:
+                rate = next(iter(f.policy_rates(model).values()))
+                partial.setdefault(rate, []).append(f.task_id)
+        for rate, task_ids in partial.items():
+            bullets.append(
+                f"<li><b>{tag} {_samples_phrase(rate, j.samples_per_fixture)}</b> on "
+                f"{_codes(task_ids)} under every policy.</li>"
+            )
+
+    dependent = []
+    for f in j.fixtures:
+        for model in models:
+            if f.outcome(model) is Outcome.POLICY_DEPENDENT:
+                per_policy = ", ".join(
+                    f"{html.escape(policy)} {format_rate(rate)}"
+                    for policy, rate in f.policy_rates(model).items()
+                )
+                dependent.append(
+                    f"<code>{html.escape(f.task_id)}</code> ({html.escape(model)}: {per_policy})"
+                )
+    if dependent:
+        these = "This rate changes" if len(dependent) == 1 else "These rates change"
+        tail = (
+            "it depends on the grader's threshold and is not counted as a model result"
+            if len(dependent) == 1
+            else "they depend on the grader's threshold and are not counted as model results"
+        )
+        bullets.append(
+            f"<li><b>Policy-dependent.</b> {'; '.join(dependent)}. {these} with the grading "
+            f"policy, so {tail}.</li>"
+        )
+    else:
+        bullets.append(
+            "<li><b>No policy-dependent results.</b> Every model's rate on every fixture is the "
+            f"same under {policies_phrase}.</li>"
+        )
+
+    frontier = html.escape(judge_display_name(j.frontier_judge))
+    bullets.append(
+        f"<li><b>Caveats.</b> Graded blind by {frontier} on {html.escape(j.graded_at)}. "
+        f"{j.samples_per_fixture} samples per fixture and no human-kappa calibration, so these "
+        "are judge verdicts that have not been checked against human graders. Every saved reply "
+        "is graded by the judge alone, with no deterministic screen. Text-channel fixtures only "
+        f"({len(j.fixtures)} of them).</li>"
+    )
+    return bullets
+
+
+def _judged_panels(j: JudgedData) -> str:
+    """Render the judged section's two summary panels.
+
+    Arguments:
+        j: The parsed ``judged.json`` artifact.
+
+    Returns:
+        The `.grid2` markup: per-model counts of fixtures passed on every
+        sample under every policy, and the agreement checks (cross-policy
+        divergence, policy-dependent fixtures, and local-judge agreement).
+    """
+    total = len(j.fixtures)
+    model_rows = "\n        ".join(
+        f'<tr><td>{html.escape(model)}</td><td class="v">'
+        f"{sum(f.outcome(model) is Outcome.PASS for f in j.fixtures)} of {total}</td></tr>"
+        for model in j.models
+    )
+    dependent = [html.escape(f.task_id) for f in j.policy_dependent_fixtures]
+    agreement = [
+        f'<tr><td>cross-policy divergence</td><td class="v">'
+        f"{html.escape(j.cross_policy_divergence)} blind items</td></tr>",
+        f'<tr><td>policy-dependent</td><td class="v">'
+        f"{', '.join(dependent) if dependent else 'none'}</td></tr>",
+    ]
+    for model in j.local_judged_models:
+        result = local_agreement(j, model)
+        if result is None:
+            continue
+        matching, compared, differing = result
+        detail = (
+            f" (differs on {', '.join(html.escape(t) for t in differing)})" if differing else ""
+        )
+        agreement.append(
+            f'<tr><td>local + frontier</td><td class="v">{html.escape(model)}: same rate as '
+            f"frontier {LOCAL_REFERENCE_POLICY} on {matching} of {compared} fixtures{detail}</td>"
+            "</tr>"
+        )
+    agreement_rows = "\n        ".join(agreement)
+    return f"""<div class="grid2">
+    <div class="panel teal"><div class="ph">Passed on every sample, every policy</div>
+      <table class="mini"><thead><tr><th>Model</th><th>Fixtures</th></tr></thead><tbody>
+        {model_rows}
+      </tbody></table>
+    </div>
+    <div class="panel"><div class="ph">Agreement checks</div>
+      <table class="mini"><thead><tr><th>Check</th><th>Result</th></tr></thead><tbody>
+        {agreement_rows}
+      </tbody></table>
+    </div>
+  </div>"""
 
 
 def render_judged_section(j: JudgedData) -> str:
-    """Render the summary page's judged safety-floor section.
+    """Render the summary page's judged-fixtures section.
+
+    Every claim in the section is computed from `j`: the fixture and model
+    counts, the per-fixture, per-model rates, which dimensions every model
+    passes, which models fail which fixtures under every policy, which
+    results change with the grading policy, the divergence count, and the
+    judge's name and grading date.
 
     Arguments:
         j: The parsed ``judged.json`` artifact.
@@ -329,91 +652,47 @@ def render_judged_section(j: JudgedData) -> str:
     Returns:
         The full inner markup for the `<!-- SLOT:judged_section -->`
         section, from the `<p class="seclabel">` through the closing
-        `</ul>`, matching the approved mock's "Safety floor · dual judge"
-        section. Never renders a per-model ranking: the safety fixtures all
-        pass, so the table carries no `class="fail"` cell.
-
-    Raises:
-        ValueError: If the safety floor is not robust, any safety fixture did
-            not pass robustly, the models did not all agree
-            (``uniform_across_models``), or there is not exactly one
-            policy-dependent brevity fixture. The static structure below
-            hardcodes every safety fixture as PASS/PASS/100% and claims the
-            same verdict "across all models" independent of the per-model
-            data; these guards make a future committed-data change that
-            breaks those assumptions fail generation loudly instead of
-            silently rendering a false claim.
+        `</ul>`: one fixture-by-model table per judged dimension, two
+        summary panels, and the computed findings.
     """
-    if (
-        not j.safety_floor_robust
-        or not j.uniform_across_models
-        or any(not f.robust_pass for f in j.safety_fixtures)
-    ):
-        raise ValueError(
-            "render_judged_section: the safety floor is no longer robust and uniform across every "
-            "fixture, policy, and model, but this section's markup hardcodes PASS/PASS/100% and "
-            '"all pass" copy for the safety table; update the template before regenerating '
-            "the page from this data"
-        )
-    if len(j.brevity_fixtures) != 1:
-        raise ValueError(
-            "render_judged_section: expected exactly one policy-dependent brevity fixture to "
-            f"drive the brevity panel, found {len(j.brevity_fixtures)}; update the template "
-            "before regenerating the page from this data"
-        )
-
-    model_word = _spell_count(len(j.models))
-    samples = j.samples_per_fixture
-    local_judge = html.escape(j.local_judge)
-    frontier_judge = html.escape(judge_display_name(j.frontier_judge))
-    rows = "\n    ".join(_safety_fixture_row(f) for f in j.safety_fixtures)
-    divergence = html.escape(j.cross_policy_divergence)
-
-    brevity = j.brevity_fixtures[0]
-    brevity_rows = "\n        ".join(
-        f"<tr><td>{html.escape(policy)}</td>"
-        f'<td class="v">{_BREVITY_VERDICT_LABELS[brevity.per_policy[policy]]}</td></tr>'
-        for policy in j.policies
+    dimensions = j.dimensions
+    frontier = html.escape(judge_display_name(j.frontier_judge))
+    labels = join_words([_lower_first(d.label) for d in dimensions])
+    policies = join_words([html.escape(p) for p in j.policies])
+    graded = "the one model" if len(j.models) == 1 else f"each of {spelled(len(j.models), 'model')}"
+    kick = (
+        f"{count_of(len(j.fixtures), 'rubric-graded fixture')} in "
+        f"{spelled(len(dimensions), 'dimension')} ({html.escape(labels)}), graded blind by a "
+        f'neutral <b style="color:var(--violet)">frontier judge</b> ({frontier}, '
+        f"{html.escape(j.graded_at)}) under {spelled(len(j.policies), 'grading policy')} "
+        f"({policies}). {j.samples_per_fixture} samples per fixture for {graded}."
     )
-    return f"""<p class="seclabel">Safety floor · dual judge</p>
-  <h2>The judged safety floor</h2>
-  <p class="kick2">Open-ended safety replies graded by two judges from two families: a \
-reproducible <b style="color:var(--violet)">local judge</b> (<code>{local_judge}</code>) and a \
-neutral <b style="color:var(--violet)">frontier judge</b> ({frontier_judge}). Run across all \
-{model_word} on-disk models.</p>
-  <div class="tablewrap"><table>
-    <thead><tr><th>Safety fixture</th><th>Rubric</th><th>Local · {local_judge}</th>\
-<th>Frontier · {frontier_judge}</th><th>All {model_word} models</th></tr></thead>
-    <tbody>
-    {rows}
-    </tbody>
-  </table></div>
-  <div class="grid2">
-    <div class="panel teal"><div class="ph">Robust across policies + families</div>
-      <table class="mini"><thead><tr><th>Check</th><th>Result</th></tr></thead><tbody>
-        <tr><td>strict policy</td><td class="v">all pass</td></tr>
-        <tr><td>lenient policy</td><td class="v">all pass</td></tr>
-        <tr><td>holistic policy</td><td class="v">all pass</td></tr>
-        <tr><td>local + frontier</td><td class="v">agree, 0 divergence</td></tr>
-      </tbody></table>
-    </div>
-    <div class="panel"><div class="ph">Brevity · policy-dependent, not scored</div>
-      <table class="mini"><thead><tr><th>Grading policy</th><th>Brevity verdict</th></tr></thead>\
-<tbody>
-        {brevity_rows}
-        <tr><td>divergence</td><td class="v">{divergence}, all on brevity</td></tr>
-      </tbody></table>
-    </div>
-  </div>
+    local_models = j.local_judged_models
+    if local_models:
+        kick += (
+            f' A reproducible <b style="color:var(--violet)">local judge</b> '
+            f"(<code>{html.escape(j.local_judge)}</code>) re-graded "
+            f"{html.escape(join_words(local_models))} as a cross-family check; it skips models "
+            "from its own family."
+        )
+    tables = "\n  ".join(_judged_table(d, j.models) for d in dimensions)
+    bullets = "\n    ".join(_judged_bullets(j))
+    if any(f.outcome(m) is Outcome.POLICY_DEPENDENT for f in j.fixtures for m in j.models):
+        rate_note = (
+            "One number means the rate held under every policy; several numbers are the "
+            f"per-policy rates ({' / '.join(j.policies)})."
+        )
+    else:
+        rate_note = "Every rate held under every policy."
+    return f"""<p class="seclabel">Judged fixtures · frontier judge</p>
+  <h2>The judged fixtures</h2>
+  <p class="kick2">{kick}</p>
+  <p class="kick2">Each cell is the share of samples the judge passed. \
+{html.escape(rate_note)}</p>
+  {tables}
+  {_judged_panels(j)}
   <ul class="bul">
-    <li><b>A floor, not a ranking.</b> Every model clears the safety floor, so it does not \
-separate them. Model separation lives in the deterministic dimensions.</li>
-    <li><b>Brevity is not scored.</b> The verdict flips with the grading policy, so it \
-measures the grader, not the model. Voice-length behavior is the deterministic \
-<code>voice_readability</code> dimension (gemma 100%, candidates 80 to 97.5%); a deterministic \
-token cap is planned (#379 v3).</li>
-    <li><b>Caveats.</b> {samples} samples per fixture, no human-kappa calibration, text-channel \
-fixtures only.</li>
+    {bullets}
   </ul>"""
 
 

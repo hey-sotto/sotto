@@ -9,6 +9,7 @@ from orchestrator.eval.pagegen.assemble import (
     render_methodology_html,
     render_summary_html,
 )
+from orchestrator.eval.pagegen.data import load_judged
 
 TEMPLATES = Path("src/orchestrator/eval/pagegen/templates")
 
@@ -17,7 +18,8 @@ def test_summary_html_has_no_unfilled_slots_and_key_content():
     html = render_summary_html(Path("eval"), TEMPLATES)
     assert "<!-- SLOT:" not in html
     assert "gemma4:31b-mlx" in html
-    assert "12/48" in html
+    judged = load_judged(Path("eval/judging/v1/judged.json"))
+    assert f"{judged.cross_policy_divergence} blind items" in html
     assert "—" not in html  # no em dash
 
 

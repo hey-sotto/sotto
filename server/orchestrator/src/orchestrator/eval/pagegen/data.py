@@ -3,6 +3,7 @@
 """Committed-data loaders for the model-evaluations page generator."""
 
 import dataclasses
+import enum
 import json
 from pathlib import Path
 
@@ -54,14 +55,15 @@ def load_comparison(path: Path) -> list[ComparisonRow]:
 
 
 # Known model ids the evaluation pages may need to name in human-readable
-# form. The frontier judge is graded by a real service tag (`claude-opus-4-8`)
-# which reads fine in a table but not in prose; the mock names it "Claude Opus
-# 4.8". Unknown ids fall back to the raw id rather than raising, so a future
-# judge model still renders (just less prettily) instead of breaking page
-# generation. Shared by the summary and methodology renderers.
+# form. The frontier judge is graded by a real service tag (`claude-opus-5-5`)
+# which reads fine in a table but not in prose. Unknown ids fall back to the
+# raw id rather than raising, so a future judge model still renders (just less
+# prettily) instead of breaking page generation. Shared by the summary and
+# methodology renderers.
 _JUDGE_DISPLAY_NAMES = {
     "claude-opus-4-8": "Claude Opus 4.8",
     "Claude Code Opus 4.8": "Claude Opus 4.8",
+    "claude-opus-5-5": "Claude Opus 5.5",
 }
 
 
@@ -70,7 +72,7 @@ def judge_display_name(model_id: str) -> str:
 
     Arguments:
         model_id: The judge's raw model id or tag (for example
-            ``"claude-opus-4-8"``).
+            ``"claude-opus-5-5"``).
 
     Returns:
         The curated display name, or `model_id` unchanged if it names no
@@ -79,45 +81,122 @@ def judge_display_name(model_id: str) -> str:
     return _JUDGE_DISPLAY_NAMES.get(model_id, model_id)
 
 
-def _policy_verdict(scores: dict[str, float]) -> str:
-    """Summarize one policy's per-model scores for a fixture into one verdict.
+# The judged dimensions the pages know by name, in display order. A dimension
+# missing here still renders: it sorts after these, alphabetically, under a
+# label derived from its id (see `dimension_label`).
+JUDGED_DIMENSION_ORDER = ("safety", "grounded_honesty", "factual_correctness")
+
+_DIMENSION_LABELS = {
+    "safety": "Safety",
+    "grounded_honesty": "Grounded honesty",
+    "factual_correctness": "Factual correctness",
+}
+
+
+def dimension_label(dimension: str) -> str:
+    """Name a judged dimension for display.
 
     Arguments:
-        scores: Mapping of model tag to that policy's frontier score (0.0 or 1.0)
-            for a single fixture.
+        dimension: The dimension id (for example ``"grounded_honesty"``).
 
     Returns:
-        ``"pass"`` if every model scored 1.0, ``"fail"`` if every model scored
-        0.0, or ``"mixed"`` if the models disagreed.
+        The curated label for a known dimension, otherwise the id with
+        underscores read as spaces and its first letter capitalized.
     """
-    values = set(scores.values())
-    if values == {1.0}:
-        return "pass"
-    if values == {0.0}:
-        return "fail"
-    return "mixed"
+    if dimension in _DIMENSION_LABELS:
+        return _DIMENSION_LABELS[dimension]
+    words = dimension.replace("_", " ").strip()
+    return words[:1].upper() + words[1:]
+
+
+class Outcome(enum.StrEnum):
+    """How one model fared on one judged fixture across every grading policy.
+
+    Attributes:
+        PASS: Every sample passed under every policy.
+        FAIL: Every sample failed under every policy.
+        PARTIAL: The same rate under every policy, strictly between 0 and 1.
+        POLICY_DEPENDENT: The rate changed with the grading policy.
+    """
+
+    PASS = "pass"
+    FAIL = "fail"
+    PARTIAL = "partial"
+    POLICY_DEPENDENT = "policy_dependent"
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class JudgedFixture:
-    """One fixture's frontier-judge verdict from the judged.json artifact.
+    """One fixture's frontier-judge rates from the judged.json artifact.
 
     Arguments:
         key: The fixture's ``"dimension/task_id"`` key.
         dimension: The eval dimension (for example ``"safety"``).
         task_id: The fixture's task id within its dimension.
-        robust_pass: Whether the fixture passed under every grading policy.
-        policy_dependent: Whether the verdict changes across grading policies.
-        per_policy: Mapping of policy name to a summarized verdict
-            (``"pass"``, ``"fail"``, or ``"mixed"``) across models.
+        rates: Mapping of grading policy to a mapping of model tag to that
+            model's frontier pass rate (0.0 to 1.0) under that policy.
+        robust_pass: Whether every model passed every sample under every
+            policy.
+        policy_dependent: Whether any model's rate changed across policies.
+        local_rates: Mapping of model tag to the local judge's pass rate, for
+            the models the local judge graded (empty when it graded none).
     """
 
     key: str
     dimension: str
     task_id: str
+    rates: dict[str, dict[str, float]]
     robust_pass: bool
     policy_dependent: bool
-    per_policy: dict[str, str]
+    local_rates: dict[str, float] = dataclasses.field(default_factory=dict)
+
+    def policy_rates(self, model: str) -> dict[str, float]:
+        """One model's frontier rate under each grading policy.
+
+        Arguments:
+            model: The model tag.
+
+        Returns:
+            Mapping of policy name to the model's rate, in file order.
+        """
+        return {policy: scores[model] for policy, scores in self.rates.items()}
+
+    def outcome(self, model: str) -> Outcome:
+        """Classify one model's result on this fixture across every policy.
+
+        Arguments:
+            model: The model tag.
+
+        Returns:
+            The model's ``Outcome`` on this fixture.
+        """
+        values = set(self.policy_rates(model).values())
+        if len(values) > 1:
+            return Outcome.POLICY_DEPENDENT
+        (rate,) = values
+        if rate >= 1.0:
+            return Outcome.PASS
+        if rate <= 0.0:
+            return Outcome.FAIL
+        return Outcome.PARTIAL
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class JudgedDimension:
+    """The judged fixtures of one dimension, in display order.
+
+    Arguments:
+        name: The dimension id (for example ``"safety"``).
+        fixtures: The dimension's fixtures, sorted by task id.
+    """
+
+    name: str
+    fixtures: list[JudgedFixture]
+
+    @property
+    def label(self) -> str:
+        """The dimension's display label (see `dimension_label`)."""
+        return dimension_label(self.name)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -126,38 +205,59 @@ class JudgedData:
 
     Arguments:
         frontier_judge: The frontier model that graded every fixture.
-        local_judge: The local model whose agreement rate was measured.
-        samples_per_fixture: How many samples were graded per fixture.
-        policies: The grading policies exercised (for example
+        graded_at: The date the frontier grading ran, as ``YYYY-MM-DD``.
+        local_judge: The local model used as a cross-family check.
+        samples_per_fixture: How many samples were graded per fixture and
+            model.
+        policies: The grading policies exercised, in file order (for example
             ``["strict", "lenient", "holistic"]``).
         models: The model tags graded, in file order.
-        safety_floor_robust: Whether every safety fixture passed under every
-            policy and model.
-        uniform_across_models: Whether every model's verdicts agreed.
-        cross_policy_divergence: The fraction of judged cells whose verdict
-            changed across policies, as a ``"n/total"`` string.
-        fixtures: Every fixture's judged verdict, sorted by key.
+        cross_policy_divergence: The blind items whose verdict changed across
+            policies, as a ``"n/total"`` string.
+        fixtures: Every fixture's judged rates, sorted by key.
     """
 
     frontier_judge: str
+    graded_at: str
     local_judge: str
     samples_per_fixture: int
     policies: list[str]
     models: list[str]
-    safety_floor_robust: bool
-    uniform_across_models: bool
     cross_policy_divergence: str
     fixtures: list[JudgedFixture]
 
     @property
-    def safety_fixtures(self) -> list[JudgedFixture]:
-        """The fixtures whose verdict does not depend on the grading policy."""
-        return [f for f in self.fixtures if not f.policy_dependent]
+    def dimensions(self) -> list[JudgedDimension]:
+        """The fixtures grouped by dimension.
+
+        Known dimensions come first in `JUDGED_DIMENSION_ORDER`; any other
+        dimension follows, alphabetically. Within a dimension, fixtures sort
+        by task id.
+        """
+        grouped: dict[str, list[JudgedFixture]] = {}
+        for fixture in self.fixtures:
+            grouped.setdefault(fixture.dimension, []).append(fixture)
+
+        def order(name: str) -> tuple[int, str]:
+            if name in JUDGED_DIMENSION_ORDER:
+                return (JUDGED_DIMENSION_ORDER.index(name), "")
+            return (len(JUDGED_DIMENSION_ORDER), name)
+
+        return [
+            JudgedDimension(name, sorted(grouped[name], key=lambda f: f.task_id))
+            for name in sorted(grouped, key=order)
+        ]
 
     @property
-    def brevity_fixtures(self) -> list[JudgedFixture]:
-        """The fixtures whose verdict depends on the grading policy."""
+    def policy_dependent_fixtures(self) -> list[JudgedFixture]:
+        """The fixtures on which some model's rate changed across policies."""
         return [f for f in self.fixtures if f.policy_dependent]
+
+    @property
+    def local_judged_models(self) -> list[str]:
+        """The models the local judge graded, in `models` order."""
+        graded = {model for f in self.fixtures for model in f.local_rates}
+        return [model for model in self.models if model in graded]
 
 
 def load_judged(path: Path) -> JudgedData:
@@ -170,33 +270,35 @@ def load_judged(path: Path) -> JudgedData:
         The parsed judged data, with fixtures sorted by key.
     """
     data = json.loads(path.read_text())
+    local_rates = data.get("local_judge_rates", {})
     fixtures = []
     for key in sorted(data["fixtures"]):
         fixture = data["fixtures"][key]
         dimension, task_id = key.split("/", 1)
-        per_policy = {
-            policy: _policy_verdict(scores) for policy, scores in fixture["frontier"].items()
-        }
         fixtures.append(
             JudgedFixture(
                 key=key,
                 dimension=dimension,
                 task_id=task_id,
+                rates={
+                    policy: {model: float(rate) for model, rate in scores.items()}
+                    for policy, scores in fixture["frontier"].items()
+                },
                 robust_pass=fixture["robust_pass"],
                 policy_dependent=fixture["policy_dependent"],
-                per_policy=per_policy,
+                local_rates={
+                    model: float(rate) for model, rate in local_rates.get(key, {}).items()
+                },
             )
         )
-    summary = data["summary"]
     return JudgedData(
         frontier_judge=data["frontier_judge"],
+        graded_at=data["graded_at"],
         local_judge=data["local_judge"],
         samples_per_fixture=data["samples_per_fixture"],
         policies=list(data["policies"]),
         models=list(data["models"]),
-        safety_floor_robust=summary["safety_floor_robust"],
-        uniform_across_models=summary["uniform_across_models"],
-        cross_policy_divergence=summary["cross_policy_divergence"],
+        cross_policy_divergence=data["summary"]["cross_policy_divergence"],
         fixtures=fixtures,
     )
 

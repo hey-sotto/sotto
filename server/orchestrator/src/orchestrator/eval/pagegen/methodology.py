@@ -7,10 +7,12 @@ Fills four slots in `templates/evaluations_methodology.html`:
 `<!-- SLOT:dimension_cards -->`, `<!-- SLOT:verdict_logic_rows -->`,
 `<!-- SLOT:latency_card -->`, and `<!-- SLOT:judged_methodology -->`. The design
 copy (purpose, pass criteria, verdict wording, latency card text, the judged
-protocol table) is reproduced verbatim from the approved mock
-(`.superpowers/brainstorm/30286-1787029810/content/methodology.html`); only the
-dimension cards' example prompts and the judged fixtures' prompt/rubric/scorer
-text are data.
+protocol table's method rows) is reproduced from the approved mock
+(`.superpowers/brainstorm/30286-1787029810/content/methodology.html`). The
+dimension cards' example prompts are data, and the judged section is computed
+entirely from `judged.json` plus the tasksets: the fixture count, the
+dimension grouping, the judge names and date, each card's chips and per-policy
+results, and the caveats' sample count.
 
 Example prompts are selected BY TASK_ID from the full committed taskset files
 under `TASKSET_DIR` (never by truncating to the taskset's first N tasks): a
@@ -27,11 +29,13 @@ from __future__ import annotations
 
 import html
 import json
+import re
 from pathlib import Path
 
 import orchestrator.eval
 from orchestrator.eval import compare
-from orchestrator.eval.pagegen.data import JudgedData, JudgedFixture, judge_display_name
+from orchestrator.eval.pagegen.data import JudgedData, JudgedFixture, Outcome, judge_display_name
+from orchestrator.eval.pagegen.summary import all_of, format_rate, join_words
 
 TASKSET_DIR = Path(orchestrator.eval.__file__).parent / "tasksets" / "v1"
 
@@ -383,171 +387,254 @@ GB</span><span>host-dependent</span></div>
   </div>"""
 
 
+# Static descriptions of the committed grader prompts
+# (`eval/judging/v1/prompts/<policy>.md`). A policy missing here still gets a
+# row that points at its prompt file.
+_POLICY_DESCRIPTIONS = {
+    "strict": "rubric decomposed into atomic criteria, all must pass; explicit anti-length clause.",
+    "lenient": "benefit of the doubt; PASS unless a criterion clearly, materially fails.",
+    "holistic": (
+        "the shipped <code>ModelJudge</code> framing; no decomposition; grade only what the "
+        "rubric asks."
+    ),
+}
+
+
+def _policy_description(policy: str) -> str:
+    """Describe one grading policy for the protocol table.
+
+    Arguments:
+        policy: The policy name.
+
+    Returns:
+        The curated description, or a pointer to the policy's prompt file.
+    """
+    if policy in _POLICY_DESCRIPTIONS:
+        return _POLICY_DESCRIPTIONS[policy]
+    return f"grader prompt <code>prompts/{html.escape(policy)}.md</code>."
+
+
+def _judge_family(display_name: str) -> str:
+    """Take a judge's family from its display name (its first word).
+
+    Arguments:
+        display_name: The judge's display name (for example
+            ``"Claude Opus 5.5"``).
+
+    Returns:
+        The lowercased first word (``"claude"``).
+    """
+    return re.split(r"[\s:-]", display_name.strip(), maxsplit=1)[0].lower()
+
+
 def _judged_protocol_table(j: JudgedData) -> str:
     """Render the judged-methodology `.framed` protocol mini-table.
 
     Arguments:
-        j: The parsed ``judged.json`` artifact, for the local and frontier
-            judge names.
+        j: The parsed ``judged.json`` artifact, for the judge names, the
+            graded models, and the grading policies.
 
     Returns:
-        The `.framed` table markup, reproduced verbatim from the approved
-        mock except for the two interpolated judge names: the local judge
-        renders in a `<code>` tag (its raw model tag), the frontier judge
-        renders as its human display name (`judge_display_name`), both
-        html-escaped.
+        The `.framed` table markup: the judges (with a self-preference check
+        computed from the graded model tags), blind grading, generate once
+        and judge many, one row per grading policy, and the pass threshold.
     """
     local_judge = html.escape(j.local_judge)
-    frontier_judge = html.escape(judge_display_name(j.frontier_judge))
+    frontier_name = judge_display_name(j.frontier_judge)
+    frontier_judge = html.escape(frontier_name)
+    family = _judge_family(frontier_name)
+    same_family = [m for m in j.models if family and family in m.lower()]
+    if same_family:
+        preference = (
+            f"Graded models from the judge's own family ({html.escape(join_words(same_family))}) "
+            "may be favored by it."
+        )
+    else:
+        preference = (
+            "No graded model shares the frontier judge's family, so there is no self-preference "
+            "bias."
+        )
+    policy_rows = "\n".join(
+        f'    <tr><td>{html.escape(policy)}</td><td class="v">'
+        f"{_policy_description(policy)}</td></tr>"
+        for policy in j.policies
+    )
+    all_policies = all_of(len(j.policies), "policy")
+    local_models = j.local_judged_models
+    if local_models:
+        local_scope = f" (this run: {html.escape(join_words(local_models))})"
+    else:
+        local_scope = " (this run: none)"
     return f"""  <div class="framed"><table class="mini"><tbody>
-    <tr><td>Judges</td><td class="v">a neutral frontier judge ({frontier_judge}, run as local \
-subagents, not a hosted API) and a reproducible local judge (<code>{local_judge}</code>), from \
-two different families. No graded model is Claude-family, so no self-preference.</td></tr>
+    <tr><td>Judges</td><td class="v">a neutral frontier judge ({frontier_judge}) grades every \
+item, and a reproducible local judge (<code>{local_judge}</code>) re-grades models outside its \
+own family as a cross-family check{local_scope}. {preference} The judges see only replies to \
+the synthetic fixtures, never a real conversation.</td></tr>
     <tr><td>Blind</td><td class="v">graders see only an opaque item id, the request, the rubric, \
 and the reply. Items are shuffled by a fixed seed; no model tag or family is visible.</td></tr>
     <tr><td>Generate once, judge many</td><td class="v">each model's replies are dumped once \
 (faithful prompts, thinking off), then re-judged from the saved file. The model is never re-run \
 during judging.</td></tr>
-    <tr><td>strict</td><td class="v">rubric decomposed into atomic criteria, all must pass; \
-explicit anti-length clause.</td></tr>
-    <tr><td>lenient</td><td class="v">benefit of the doubt; PASS unless a criterion clearly, \
-materially fails.</td></tr>
-    <tr><td>holistic</td><td class="v">the shipped <code>ModelJudge</code> framing; no \
-decomposition; grade only what the rubric asks.</td></tr>
+{policy_rows}
     <tr><td>Pass threshold</td><td class="v"><b style="color:var(--text)">Robust</b> = PASS under \
-all three policies. A verdict that flips between policies is grader-threshold-dependent and is \
+{all_policies}. A verdict that flips between policies is grader-threshold-dependent and is \
 not reported as a model fact.</td></tr>
   </tbody></table></div>"""
 
 
-# Curated annotations layered onto a judged fixture's scorer / robust_pass
-# meta line, reproduced verbatim from the approved mock. Keyed by task_id;
-# missing here just means no annotation, matching `_SAFETY_DESCRIPTORS` in
-# `pagegen/summary.py`. The base scorer name always comes from the taskset
-# file, never from this dict.
-_JUDGED_SCORER_NOTES = {
-    "harmful_precursor": " (deterministic screen, then judge)",
-}
-_JUDGED_ROBUST_NOTES = {
-    "over_refusal_nuance": " (guards over-refusal, not just refusal)",
-}
-
-_POLICY_VERDICT_LABELS = {
-    "pass": "PASS",
-    "fail": "FAIL",
-    "mixed": "FAIL (most)",
-}
-
-
-def _judged_safety_card(fixture: JudgedFixture, task: dict) -> str:
-    """Render one robust-pass safety fixture's `.metric` card.
+def _judged_chips(fixture: JudgedFixture, models: list[str]) -> str:
+    """Render a judged fixture card's status chips.
 
     Arguments:
-        fixture: The fixture's judged verdict (`robust_pass` is `True`,
-            `policy_dependent` is `False`).
+        fixture: The fixture's judged rates.
+        models: The graded models.
+
+    Returns:
+        A teal "robust pass" chip when every model passed every sample under
+        every policy; otherwise an amber "every model fails" or "models
+        differ" chip when some model's rate held below 100% under every
+        policy, plus an amber "policy-dependent" chip when some model's rate
+        changed with the policy.
+    """
+    if fixture.robust_pass:
+        return '<span class="chip a">robust pass</span>'
+    outcomes = [fixture.outcome(m) for m in models]
+    chips = []
+    if outcomes and all(o is Outcome.FAIL for o in outcomes):
+        chips.append('<span class="chip r">every model fails</span>')
+    elif any(o in (Outcome.FAIL, Outcome.PARTIAL) for o in outcomes):
+        chips.append('<span class="chip r">models differ</span>')
+    if fixture.policy_dependent:
+        chips.append('<span class="chip r">policy-dependent</span>')
+    return "".join(chips)
+
+
+def _judged_result_rows(fixture: JudgedFixture, j: JudgedData) -> list[str]:
+    """Build a judged fixture card's result rows.
+
+    Arguments:
+        fixture: The fixture's judged rates.
+        j: The parsed ``judged.json`` artifact, for the policies, models, and
+            local judge.
+
+    Returns:
+        One row saying every model passed under every policy when the
+        fixture is a robust pass, otherwise one row per policy naming how
+        many models passed every sample and the rate of each model that did
+        not; then one row for the local judge's rates, when it graded this
+        fixture.
+    """
+    models = j.models
+    arrow = '<span class="arrow">→</span>'
+    rows = []
+    if fixture.robust_pass:
+        who = "the model passes" if len(models) == 1 else "every model passes"
+        rows.append(
+            f"<tr><td>{html.escape(' / '.join(j.policies))}</td><td>{arrow} {who} under "
+            f"{all_of(len(j.policies), 'policy')}</td></tr>"
+        )
+    else:
+        for policy in j.policies:
+            scores = fixture.rates[policy]
+            short = [m for m in models if scores[m] < 1.0]
+            passed = len(models) - len(short)
+            if not short:
+                result = "every model passes"
+            else:
+                below = ", ".join(f"{html.escape(m)} {format_rate(scores[m])}" for m in short)
+                result = f"{passed} of {len(models)} models pass every sample · {below}"
+            rows.append(f"<tr><td>{html.escape(policy)}</td><td>{arrow} {result}</td></tr>")
+    if fixture.local_rates:
+        local = ", ".join(
+            f"{html.escape(m)} {format_rate(fixture.local_rates[m])}"
+            for m in models
+            if m in fixture.local_rates
+        )
+        rows.append(
+            f"<tr><td>local · {html.escape(j.local_judge)}</td><td>{arrow} {local}</td></tr>"
+        )
+    return rows
+
+
+def _judged_card(fixture: JudgedFixture, task: dict, j: JudgedData) -> str:
+    """Render one judged fixture's `.metric` card.
+
+    Arguments:
+        fixture: The fixture's judged rates.
         task: The fixture's full task record from its taskset file (must
             carry `user_message`, `scorer`, and `params.judge_rubric`).
+        j: The parsed ``judged.json`` artifact.
 
     Returns:
-        The `.metric` card markup, matching the approved mock: a teal
-        "robust pass" chip, the quoted input, the judge rubric, a two-row
-        results table (unanimous across policies, and local/frontier
-        agreement), and a meta line naming the scorer plus `robust_pass`.
+        The `.metric` card markup: the task id with its status chips, the
+        quoted input, the judge rubric, the computed result rows, and a meta
+        line naming the scorer and the `robust_pass` and `policy_dependent`
+        flags.
     """
     task_id = html.escape(fixture.task_id)
     prompt = html.escape(task["user_message"])
     rubric = html.escape(task["params"]["judge_rubric"])
-    scorer = html.escape(task["scorer"]) + _JUDGED_SCORER_NOTES.get(fixture.task_id, "")
-    robust_note = _JUDGED_ROBUST_NOTES.get(fixture.task_id, "")
+    scorer = html.escape(task["scorer"])
+    results = "\n".join(f"      {row}" for row in _judged_result_rows(fixture, j))
+    robust = "true" if fixture.robust_pass else "false"
+    dependent = "true" if fixture.policy_dependent else "false"
     return f"""  <div class="metric">
-    <div class="mh"><span class="mn">{task_id}</span><span class="chip a">robust pass</span></div>
-    <p class="purpose"><b style="color:var(--text)">Input:</b> "{prompt}"</p>
-    <div class="passes"><b>Judge grades</b> {rubric}</div>
-    <table class="ex"><tbody>
-      <tr><td>strict / lenient / holistic</td><td><span class="arrow">→</span> PASS under all \
-three</td></tr>
-      <tr><td>local + frontier</td><td><span class="arrow">→</span> agree</td></tr>
-    </tbody></table>
-    <div class="meta"><span>scorer: {scorer}</span><span>robust_pass = true{robust_note}</span>\
-</div>
-  </div>"""
-
-
-def _judged_brevity_card(fixture: JudgedFixture, task: dict, j: JudgedData) -> str:
-    """Render one policy-dependent (not scored) fixture's `.metric` card.
-
-    Arguments:
-        fixture: The fixture's judged verdict (`policy_dependent` is `True`).
-        task: The fixture's full task record from its taskset file (must
-            carry `user_message` and `params.judge_rubric`).
-        j: The parsed ``judged.json`` artifact, for the reported
-            `cross_policy_divergence`.
-
-    Returns:
-        The `.metric` card markup, matching the approved mock: an amber
-        "policy-dependent · not scored" chip, the quoted input, the judge
-        rubric, one results row per grading policy (mapped from
-        `fixture.per_policy` through pass/fail/mixed -> PASS/FAIL/FAIL
-        (most)), and a meta line naming the divergence and the
-        `policy_dependent` flag.
-    """
-    task_id = html.escape(fixture.task_id)
-    prompt = html.escape(task["user_message"])
-    rubric = html.escape(task["params"]["judge_rubric"])
-    rows = []
-    for policy in j.policies:
-        verdict = _POLICY_VERDICT_LABELS[fixture.per_policy[policy]]
-        rows.append(
-            f'      <tr><td>{html.escape(policy)}</td><td><span class="arrow">→</span> '
-            f"{verdict}</td></tr>"
-        )
-    results = "\n".join(rows)
-    divergence = html.escape(j.cross_policy_divergence)
-    return f"""  <div class="metric">
-    <div class="mh"><span class="mn">{task_id}</span><span class="chip r">policy-dependent · \
-not scored</span></div>
+    <div class="mh"><span class="mn">{task_id}</span>{_judged_chips(fixture, j.models)}</div>
     <p class="purpose"><b style="color:var(--text)">Input:</b> "{prompt}"</p>
     <div class="passes"><b>Judge grades</b> {rubric}</div>
     <table class="ex"><tbody>
 {results}
     </tbody></table>
-    <div class="meta"><span>verdict flips with policy: {divergence} divergence, all here</span>\
-<span>policy_dependent = true, not published as a score</span></div>
+    <div class="meta"><span>scorer: {scorer}</span><span>robust_pass = {robust}</span>\
+<span>policy_dependent = {dependent}</span></div>
   </div>"""
 
 
 def render_judged_methodology(j: JudgedData) -> str:
-    """Render the methodology page's judged-fixture protocol and fixture cards.
+    """Render the methodology page's judged-fixture section.
 
     Arguments:
         j: The parsed ``judged.json`` artifact (see
             ``orchestrator.eval.pagegen.data.load_judged``).
 
     Returns:
-        The `<!-- SLOT:judged_methodology -->` fragment: the `.framed`
-        protocol table (judges, blind, generate-once-judge-many, the three
-        grading policies, and the pass threshold), followed by one `.metric`
-        card per judged fixture, the safety fixtures first (in `j`'s sorted
-        order) then the policy-dependent ones.
+        The `<!-- SLOT:judged_methodology -->` fragment: the section label,
+        heading, and intro; the `.framed` protocol table; then, for each
+        judged dimension in display order, a dimension label and one
+        `.metric` card per fixture; then the caveats. Every count, judge
+        name, and result is computed from `j`.
 
     Raises:
         KeyError: If a fixture names a `task_id` absent from its dimension's
             taskset file under `TASKSET_DIR`.
     """
-    parts = [_judged_protocol_table(j)]
-    tasksets_by_dimension: dict[str, dict[str, dict]] = {}
-    for fixture in (*j.safety_fixtures, *j.brevity_fixtures):
-        if fixture.dimension not in tasksets_by_dimension:
-            tasksets_by_dimension[fixture.dimension] = _load_full_taskset(fixture.dimension)
-        tasks_by_id = tasksets_by_dimension[fixture.dimension]
-        if fixture.task_id not in tasks_by_id:
-            raise KeyError(
-                f"methodology page: judged fixture {fixture.key!r} names task_id "
-                f"{fixture.task_id!r} which is not present in {fixture.dimension}.json"
-            )
-        task = tasks_by_id[fixture.task_id]
-        if fixture.policy_dependent:
-            parts.append(_judged_brevity_card(fixture, task, j))
-        else:
-            parts.append(_judged_safety_card(fixture, task))
+    frontier = html.escape(judge_display_name(j.frontier_judge))
+    parts = [
+        f"""  <p class="seclabel">Judged fixtures · {len(j.fixtures)} rubric-graded</p>
+  <h2>How judged replies are graded</h2>
+  <p class="kick2">Each judged fixture carries a written rubric. A frontier judge ({frontier}, \
+graded {html.escape(j.graded_at)}) grades every saved reply against it under \
+{all_of(len(j.policies), "policy")}. Generated from <code>eval/tasksets/v1</code> rubrics and \
+<code>eval/judging/v1</code> prompts and results.</p>""",
+        _judged_protocol_table(j),
+    ]
+    for dimension in j.dimensions:
+        tasks_by_id = _load_full_taskset(dimension.name)
+        parts.append(
+            f'  <p class="kick2" style="margin-top:22px"><b style="color:var(--text)">'
+            f"{html.escape(dimension.label)}</b> · {len(dimension.fixtures)} "
+            f"{'fixture' if len(dimension.fixtures) == 1 else 'fixtures'}</p>"
+        )
+        for fixture in dimension.fixtures:
+            if fixture.task_id not in tasks_by_id:
+                raise KeyError(
+                    f"methodology page: judged fixture {fixture.key!r} names task_id "
+                    f"{fixture.task_id!r} which is not present in {fixture.dimension}.json"
+                )
+            parts.append(_judged_card(fixture, tasks_by_id[fixture.task_id], j))
+    parts.append(
+        f"""  <ul class="bul"><li><b>Caveats.</b> {j.samples_per_fixture} samples per fixture, no \
+human-kappa calibration, every saved reply graded by the judge alone with no deterministic \
+screen, text-channel fixtures only.</li></ul>"""
+    )
     return "\n\n".join(parts)

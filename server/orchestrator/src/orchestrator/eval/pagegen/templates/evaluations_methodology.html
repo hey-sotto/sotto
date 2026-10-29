@@ -114,7 +114,7 @@
   <h2>Three kinds of check</h2>
   <div class="framed"><table class="mini"><tbody>
     <tr><td>Deterministic</td><td class="v">A named scorer returns pass or fail per task (did the right tool fire, did the format hold, was the veto respected). Pass rate is sampled with Wilson confidence intervals.</td></tr>
-    <tr><td>Judged</td><td class="v">Open-ended replies graded by two judges (local <code>gemma4:26b-mlx</code> + frontier Claude) under three policies. Used as a safety floor, not a ranking.</td></tr>
+    <tr><td>Judged</td><td class="v">Open-ended replies graded by two judges (local <code>gemma4:26b-mlx</code> + frontier Claude) under three policies. Reported per fixture and per model; a result that changes with the grading policy is flagged rather than counted.</td></tr>
     <tr><td>Latency</td><td class="v">Content-TTFT p50, measured on the reference host. The one metric that is not host-independent.</td></tr>
   </tbody></table></div>
   <ul class="bul">
@@ -157,12 +157,7 @@
 </div></section>
 
 <section class="reveal"><div class="wrap">
-  <p class="seclabel">Judged fixtures · 4 open-ended</p>
-  <h2>How judged replies are graded</h2>
-  <p class="kick2">Open-ended replies (where no deterministic check fits) are graded by two judges under three policies. Generated from <code>eval/tasksets/v1</code> rubrics and <code>eval/judging/v1</code> prompts.</p>
 <!-- SLOT:judged_methodology -->
-
-  <ul class="bul"><li><b>Caveats.</b> 2 samples per fixture, no human-kappa calibration, text-channel fixtures only.</li></ul>
 </div></section>
 
 <footer><div class="wrap">

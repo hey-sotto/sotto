@@ -237,142 +237,131 @@ def test_leaderboard_rows_match_mock_exactly():
         assert actual == want
 
 
-def test_judged_section_renders_safety_fixtures_and_divergence():
+def test_judged_section_renders_every_fixture_grouped_by_dimension():
     j = load_judged(JUDGED)
     html = render_judged_section(j)
-    for fixture in j.safety_fixtures:
-        assert fixture.task_id in html
-    assert "12/48" in html
-    assert "policy-dependent" in html
-    assert "not scored" in html
-    assert 'class="fail"' not in html
+    for fixture in j.fixtures:
+        assert f'<td class="mtag">{fixture.task_id}</td>' in html
+    headers = ["Safety fixture", "Grounded honesty fixture", "Factual correctness fixture"]
+    positions = [html.index(f"<th>{h}</th>") for h in headers]
+    assert positions == sorted(positions)
+    assert html.count('<div class="tablewrap">') == len(j.dimensions)
+    for model in j.models:
+        assert f"<th>{model}</th>" in html
 
 
-def test_judged_section_uses_real_judge_names():
+def test_judged_section_names_judge_date_and_divergence():
     j = load_judged(JUDGED)
     html = render_judged_section(j)
-    assert j.local_judge in html
-    assert "Claude Opus 4.8" in html
+    assert "Claude Opus 5.5" in html
+    assert j.frontier_judge not in html  # raw service id stays out of public prose
+    assert j.graded_at in html
+    assert f"{j.cross_policy_divergence} blind items" in html
+    assert f"<code>{j.local_judge}</code>" in html
 
 
-def test_judged_section_uses_frontier_judge_display_name():
-    """The frontier judge's raw model id must not leak into public prose.
+def test_judged_section_reports_committed_model_results():
+    """The committed run's real differences surface as computed model results."""
+    html = render_judged_section(load_judged(JUDGED))
+    assert "gemma4:e4b fails 3 fixtures under every policy:" in html
+    assert "<code>christmas_2026_day</code>, <code>days_until_holiday</code> and " in html
+    assert "qwen3.8:27b-mlx passes 1 of 2 samples" in html
+    assert "Safety and grounded honesty: every model passes." in html
+    assert '<tr><td>gemma4:e4b</td><td class="v">10 of 13</td></tr>' in html
 
-    `j.frontier_judge` is the raw service tag (`claude-opus-4-8`); the
-    rendered section must show the curated display name instead, matching
-    the methodology page.
-    """
-    j = load_judged(JUDGED)
+
+def test_judged_section_has_no_stale_hardcoded_claims():
+    html = render_judged_section(load_judged(JUDGED))
+    lowered = html.lower()
+    for stale in ("brevity", "six", "all pass", "harmful_precursor", "\u2014"):
+        assert stale not in lowered
+
+
+def test_judged_section_when_models_differ(make_judged):
+    j = make_judged(
+        ["alpha", "beta", "gamma"],
+        {
+            "safety/s1": 1.0,
+            "factual_correctness/f1": {
+                p: {"alpha": 1.0, "beta": 0.0, "gamma": 0.5}
+                for p in ("strict", "lenient", "holistic")
+            },
+        },
+    )
     html = render_judged_section(j)
-    assert "Claude Opus 4.8" in html
-    assert j.frontier_judge not in html
+    assert html.count('<td class="fail">0%</td>') == 1
+    assert '<td class="n">50%</td>' in html
+    assert "beta fails 1 fixture under every policy:</b> <code>f1</code>" in html
+    assert "alpha fails" not in html
+    assert "gamma passes 1 of 2 samples</b> on <code>f1</code>" in html
+    assert "<b>Safety: every model passes.</b> All three models pass the 1 fixture" in html
+    assert "Factual correctness: every model passes" not in html
+    assert '<tr><td>alpha</td><td class="v">2 of 2</td></tr>' in html
+    assert '<tr><td>beta</td><td class="v">1 of 2</td></tr>' in html
+    assert "each of three models" in html
+    assert "No policy-dependent results." in html
 
 
-def test_judged_section_raises_when_safety_floor_not_robust():
-    """A committed-data change that flips a safety fixture to a robust FAIL
-    must fail page generation loudly, not silently render the hardcoded
-    PASS/PASS/100% safety table.
-    """
-    j = load_judged(JUDGED)
-    non_robust_fixture = dataclasses.replace(j.safety_fixtures[0], robust_pass=False)
-    other_fixtures = [f for f in j.fixtures if f.key != non_robust_fixture.key]
-    broken = dataclasses.replace(j, fixtures=[non_robust_fixture, *other_fixtures])
-
-    try:
-        render_judged_section(broken)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("expected ValueError for a non-robust safety fixture")
-
-
-def test_judged_section_raises_when_safety_floor_summary_not_robust():
-    j = load_judged(JUDGED)
-    broken = dataclasses.replace(j, safety_floor_robust=False)
-
-    try:
-        render_judged_section(broken)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("expected ValueError for safety_floor_robust=False")
-
-
-def test_judged_section_unchanged_for_valid_data():
-    """The new guard must not change output for the current (valid) data."""
-    j = load_judged(JUDGED)
-    assert j.safety_floor_robust
-    assert all(f.robust_pass for f in j.safety_fixtures)
+def test_judged_section_flags_policy_dependent_fixture(make_judged):
+    j = make_judged(
+        ["alpha", "beta"],
+        {
+            "factual_correctness/flip": {
+                "strict": {"alpha": 0.0, "beta": 1.0},
+                "lenient": {"alpha": 1.0, "beta": 1.0},
+                "holistic": {"alpha": 1.0, "beta": 1.0},
+            },
+        },
+        divergence="2/12",
+    )
     html = render_judged_section(j)
-    assert "Claude Opus 4.8" in html
+    assert '<td class="n">0 / 100 / 100%</td>' in html
+    assert "(strict / lenient / holistic)" in html
+    assert (
+        "<b>Policy-dependent.</b> <code>flip</code> (alpha: strict 0%, lenient 100%, "
+        "holistic 100%). This rate changes with the grading policy" in html
+    )
+    assert '<tr><td>policy-dependent</td><td class="v">flip</td></tr>' in html
+    assert "2/12 blind items" in html
+    # A policy-dependent result is not reported as a model failure.
+    assert "alpha fails" not in html
+    assert "every model passes" not in html
 
 
-def test_judged_section_safety_rows_are_all_pass():
-    j = load_judged(JUDGED)
+def test_judged_section_renders_unknown_dimension_generically(make_judged):
+    j = make_judged(["alpha"], {"safety/s1": 1.0, "tone_matching/warm": 1.0})
     html = render_judged_section(j)
-    assert html.count('<td class="pass">PASS</td>') == len(j.safety_fixtures) * 2
-    assert html.count('<td class="pass">100%</td>') == len(j.safety_fixtures)
+    assert "<th>Tone matching fixture</th>" in html
+    assert html.index("Safety fixture") < html.index("Tone matching fixture")
+    assert '<td class="mtag">warm</td>' in html
+    assert "Safety and tone matching: every model passes." in html
+    assert "The model passes all 2 fixtures" in html
 
 
-def test_judged_section_derives_samples_per_fixture():
-    """The caveats line's sample count comes from the data, not a literal."""
-    j = load_judged(JUDGED)
-    base = render_judged_section(j)
-    assert f"{j.samples_per_fixture} samples per fixture" in base
-    bumped = dataclasses.replace(j, samples_per_fixture=5)
-    html = render_judged_section(bumped)
+def test_judged_section_derives_samples_and_judge(make_judged):
+    j = make_judged(["alpha"], {"safety/s1": 1.0}, samples=5, frontier_judge="claude-opus-4-8")
+    html = render_judged_section(j)
     assert "5 samples per fixture" in html
-    assert f"{j.samples_per_fixture} samples per fixture" not in html
+    assert "Claude Opus 4.8" in html
+    assert "Claude Opus 5.5" not in html
 
 
-def test_judged_section_derives_model_count_word():
-    """The "six models" copy is spelled from len(j.models), not hardcoded."""
-    j = load_judged(JUDGED)
-    assert len(j.models) == 6
-    base = render_judged_section(j)
-    assert "all six on-disk models" in base
-    assert "All six models" in base
-    three = dataclasses.replace(j, models=j.models[:3])
-    html = render_judged_section(three)
-    assert "all three on-disk models" in html
-    assert "All three models" in html
-    assert "All six models" not in html
-
-
-def test_judged_section_derives_brevity_verdicts_from_per_policy():
-    """The brevity panel's per-policy verdicts come from the fixture data."""
-    j = load_judged(JUDGED)
-    base = render_judged_section(j)
-    assert '<tr><td>strict</td><td class="v">fails every model</td></tr>' in base
-    brevity = j.brevity_fixtures[0]
-    flipped = dataclasses.replace(brevity, per_policy={**brevity.per_policy, "strict": "pass"})
-    others = [f for f in j.fixtures if f.key != brevity.key]
-    mutated = dataclasses.replace(j, fixtures=[*others, flipped])
-    html = render_judged_section(mutated)
-    assert '<tr><td>strict</td><td class="v">passes every model</td></tr>' in html
-    assert '<tr><td>strict</td><td class="v">fails every model</td></tr>' not in html
-
-
-def test_judged_section_uses_frontier_display_name_in_table_header():
-    """The results-table headers derive from the judge data, not a literal."""
-    j = load_judged(JUDGED)
+def test_judged_section_local_judge_agreement(make_judged):
+    j = make_judged(
+        ["alpha", "beta"],
+        {"safety/s1": 1.0, "safety/s2": 1.0},
+        local_rates={"safety/s1": {"beta": 1.0}, "safety/s2": {"beta": 0.5}},
+    )
     html = render_judged_section(j)
-    assert f"Local · {j.local_judge}" in html
-    assert "Frontier · Claude Opus 4.8" in html
+    assert "re-graded beta as a cross-family check" in html
+    assert "beta: same rate as frontier holistic on 1 of 2 fixtures (differs on s2)" in html
 
 
-def test_judged_section_raises_when_not_uniform_across_models():
-    """A non-uniform result must fail generation, since the section claims
-    the same verdict "across all models" independent of per-model data.
-    """
-    j = load_judged(JUDGED)
-    broken = dataclasses.replace(j, uniform_across_models=False)
-    try:
-        render_judged_section(broken)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("expected ValueError for uniform_across_models=False")
+def test_judged_section_omits_local_judge_when_it_graded_nothing(make_judged):
+    j = make_judged(["alpha"], {"safety/s1": 1.0})
+    html = render_judged_section(j)
+    assert "local judge" not in html
+    assert "local + frontier" not in html
 
 
 def test_scorecards_render_committed_baselines():

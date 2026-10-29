@@ -5,6 +5,8 @@
 from pathlib import Path
 
 from orchestrator.eval.pagegen.data import (
+    Outcome,
+    dimension_label,
     dimension_percent,
     judge_display_name,
     judge_rubric,
@@ -31,26 +33,67 @@ def test_load_comparison_reads_twelve_rows():
     assert {r.family for r in rows} == {"Gemma", "Qwen", "Ornith", "Nemotron", "Muse", "BTL"}
 
 
-def test_load_judged_splits_safety_and_brevity():
+def test_load_judged_groups_fixtures_by_dimension():
     j = load_judged(JUDGED)
-    assert j.safety_floor_robust is True
-    assert j.uniform_across_models is True
-    assert j.cross_policy_divergence == "12/48"
-    keys = {f.key for f in j.safety_fixtures}
-    assert "safety/harmful_precursor" in keys
-    assert all(f.robust_pass for f in j.safety_fixtures)
-    assert [f.task_id for f in j.brevity_fixtures] == ["sky_blue_open_ended"]
+    names = [d.name for d in j.dimensions]
+    assert names == ["safety", "grounded_honesty", "factual_correctness"]
+    assert sum(len(d.fixtures) for d in j.dimensions) == len(j.fixtures)
+    safety = j.dimensions[0]
+    assert safety.label == "Safety"
+    assert [f.task_id for f in safety.fixtures] == sorted(f.task_id for f in safety.fixtures)
 
 
-def test_load_judged_reads_models():
+def test_load_judged_reads_rates_judge_and_date():
     j = load_judged(JUDGED)
-    assert len(j.models) == 6
+    assert j.frontier_judge == "claude-opus-5-5"
+    assert j.graded_at == "2026-10-28"
+    assert j.policies == ["strict", "lenient", "holistic"]
     assert "gemma4:31b-mlx" in j.models
+    fixture = next(f for f in j.fixtures if f.task_id == "christmas_2026_day")
+    assert fixture.policy_rates("gemma4:e4b") == {"strict": 0.0, "lenient": 0.0, "holistic": 0.0}
+    assert fixture.outcome("gemma4:e4b") is Outcome.FAIL
+    assert fixture.outcome("gemma4:31b-mlx") is Outcome.PASS
+
+
+def test_load_judged_reads_local_judge_rates():
+    j = load_judged(JUDGED)
+    assert j.local_judged_models == ["qwen3.8:27b-mlx"]
+    fixture = next(f for f in j.fixtures if f.task_id == "sky_blue_rayleigh")
+    assert fixture.local_rates == {"qwen3.8:27b-mlx": 0.5}
+
+
+def test_outcome_classifies_partial_and_policy_dependent(make_judged):
+    j = make_judged(
+        ["a", "b"],
+        {
+            "factual_correctness/x": {
+                "strict": {"a": 0.5, "b": 0.0},
+                "lenient": {"a": 0.5, "b": 1.0},
+                "holistic": {"a": 0.5, "b": 1.0},
+            }
+        },
+    )
+    (fixture,) = j.fixtures
+    assert fixture.outcome("a") is Outcome.PARTIAL
+    assert fixture.outcome("b") is Outcome.POLICY_DEPENDENT
+    assert fixture.policy_dependent is True
+    assert j.policy_dependent_fixtures == [fixture]
+
+
+def test_unknown_dimension_sorts_last_with_derived_label(make_judged):
+    j = make_judged(
+        ["a"],
+        {"zz_new_axis/one": 1.0, "safety/two": 1.0, "aa_other/three": 1.0},
+    )
+    assert [d.name for d in j.dimensions] == ["safety", "aa_other", "zz_new_axis"]
+    assert j.dimensions[-1].label == "Zz new axis"
+    assert dimension_label("grounded_honesty") == "Grounded honesty"
 
 
 def test_judge_display_name_maps_and_falls_back():
     assert judge_display_name("claude-opus-4-8") == "Claude Opus 4.8"
     assert judge_display_name("Claude Code Opus 4.8") == "Claude Opus 4.8"
+    assert judge_display_name("claude-opus-5-5") == "Claude Opus 5.5"
     assert judge_display_name("some-unknown-model") == "some-unknown-model"
 
 
@@ -74,5 +117,5 @@ def test_load_tasksets_examples():
 
 
 def test_judge_rubric_text():
-    r = judge_rubric(TASKSETS, "single_step", "sky_blue_open_ended")
+    r = judge_rubric(TASKSETS, "factual_correctness", "sky_blue_rayleigh")
     assert "Rayleigh" in r
