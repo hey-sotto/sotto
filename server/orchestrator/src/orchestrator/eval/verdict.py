@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
 """The one verdict a model gets, shared by the page, the server and the apps (#415).
 
 Every surface that says whether a model is a good fit reads this module, so the
