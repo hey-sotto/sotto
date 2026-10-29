@@ -470,6 +470,29 @@ def test_emit_baseline_refused_for_a_non_default_taskset(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_emit_baseline_refused_with_a_prompt_notes_file(tmp_path):
+    notes = tmp_path / "n.txt"
+    notes.write_text("Prefer a search for live facts.")
+    out = tmp_path / "baselines"
+    args = build_parser().parse_args(
+        [
+            *_BASE,
+            "--prompt-notes-file",
+            str(notes),
+            "--emit-baseline",
+            "--baseline-dir",
+            str(out),
+        ]
+    )
+
+    def no_model(_tier, _think):
+        raise AssertionError("model was called")
+
+    with pytest.raises(SystemExit, match="--prompt-notes-file"):
+        run(args, surface_for=no_model)
+    assert not out.exists()
+
+
 def test_keep_draws_keeps_draws():
     args = build_parser().parse_args([*_BASE, "--keep-draws", "--samples", "2"])
     report = run(args, surface_for=_scripted_surface)

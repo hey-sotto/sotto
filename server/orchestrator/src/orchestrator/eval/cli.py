@@ -466,6 +466,11 @@ def run(  # type: ignore[no-untyped-def]
             f"--emit-baseline cannot be combined with --taskset {args.taskset} "
             f"(only the {SUITE_VERSION} taskset produces a baseline; a tuning report is not one)"
         )
+    if args.emit_baseline and args.prompt_notes_file is not None:
+        raise SystemExit(
+            "--emit-baseline cannot be combined with --prompt-notes-file "
+            "(a packaged baseline must reflect the shipped notes, never a candidate)"
+        )
     # Validated before any model call so a bad candidate file fails fast.
     notes_for = notes_lookup_from_args(args)
 

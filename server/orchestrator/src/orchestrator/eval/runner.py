@@ -15,6 +15,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from ..agent import _DEFAULT_ASSEMBLER, PromptAssembler
+from ..model.tags import canonical_tag
 from ..prompt_notes import NotesLookup, load_prompt_notes, notes_sha256
 from .dimensions import DIMENSIONS, HOST_CHECKS, LOOP_DIMENSIONS
 from .dimensions.multi_step import build_scripted_dispatcher, run_multi_step_task
@@ -51,6 +52,9 @@ ModelClientFactory = Callable[[str, str, EvalTask], "ModelClient"]
 
 # Callback invoked once per completed cell with the progress event dict.
 ProgressCallback = Callable[[dict], None]
+
+# The served tiers the agent loop's router can choose between for a loop task.
+_LOOP_ROUTER_TIERS = ("fast", "quality")
 
 
 def _median_latency(draws: list[Draw]) -> LatencySample | None:
@@ -486,6 +490,17 @@ async def run_suite(
             "a loop dimension (multi_step) requires both client_for and router; "
             "they drive its agent loop"
         )
+    if has_loop:
+        # The agent loop asks the router for its tag, and the assembler looks the
+        # notes up by that tag. Every tier must resolve to the model under test, or
+        # loop tasks would send notes (and a model) other than the ones recorded.
+        for tier in _LOOP_ROUTER_TIERS:
+            resolved = router.resolve(tier)  # type: ignore[union-attr]
+            if canonical_tag(resolved) != canonical_tag(model):
+                raise ValueError(
+                    f"the loop router resolves tier '{tier}' to '{resolved}', not the model "
+                    f"under test '{model}'; pin it with set_active('{model}')"
+                )
 
     assembler = PromptAssembler(notes_for=notes_for)
     model_notes = notes_for(model)
@@ -619,8 +634,9 @@ async def run_suite(
             latency_authoritative=True,
             judge_model=judge.model_tag if judge is not None else None,
             notes=notes,
-            prompt_notes_used=model_notes is not None,
-            prompt_notes_sha256=(notes_sha256(model_notes) if model_notes is not None else None),
+            # An empty lookup sends no notes block, so it is recorded as no notes.
+            prompt_notes_used=bool(model_notes),
+            prompt_notes_sha256=notes_sha256(model_notes) if model_notes else None,
         )
     finally:
         # Close any surface the factory built that owns an HTTP client, so a run

@@ -77,6 +77,10 @@ async def capture_replies(
 
     Thinking is off (the production posture) and draw ``i`` is seeded ``seed + i``.
 
+    Every task's user message and rubric are checked before the first model call:
+    the line format carries each on one line, so a line break would be cut off by
+    ``parse_capture`` and the grader would see a different question.
+
     Arguments:
         out: Where the capture is written; flushed after every line.
         surface: The model surface the requests are sent to.
@@ -89,7 +93,21 @@ async def capture_replies(
             in the system prompt exactly as the live loop sends them.
         temperature: Sampling temperature.
         seed: Base sampling seed.
+
+    Raises:
+        ValueError: When a task's user message or judge rubric holds a line break.
     """
+    for dim, task in tasks:
+        fields = {
+            "user_message": task.user_message or "",
+            "judge_rubric": str(task.params.get("judge_rubric", "")),
+        }
+        for name, value in fields.items():
+            if value.splitlines() not in ([], [value]):
+                raise ValueError(
+                    f"{dim}/{task.task_id}: {name} holds a line break, which the capture "
+                    "line format cannot carry"
+                )
 
     def emit(line: str) -> None:
         print(line, file=out, flush=True)

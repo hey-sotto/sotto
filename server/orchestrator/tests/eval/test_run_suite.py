@@ -246,3 +246,60 @@ async def test_loop_task_drops_draws_by_default():
         router=router,
     )
     assert all(t.draws == [] for d in report.dimensions for t in d.tasks)
+
+
+async def test_run_suite_records_an_empty_lookup_as_no_notes():
+    requests = []
+    report = await run_suite(
+        model="m",
+        tiers=["fast"],
+        think_modes=["off"],
+        samples=1,
+        dimensions=["single_step"],
+        suite_version="v1",
+        surface_for=lambda tier, think: _surface_factory(["Paris."], requests),
+        notes_for=lambda tag: "",
+    )
+    assert report.prompt_notes_used is False
+    assert report.prompt_notes_sha256 is None
+    assert all("## Notes for this model" not in r.messages[0].content for r in requests)
+
+
+@pytest.mark.parametrize("pin", [None, "other"])
+async def test_run_suite_refuses_a_loop_router_that_resolves_another_model(pin):
+    from orchestrator.eval.dimensions.multi_step import build_scripted_model
+    from orchestrator.model.router import ModelRouter
+
+    router = ModelRouter({"fast": "m", "quality": "other"})
+    router.set_active(pin)
+    with pytest.raises(ValueError, match="other"):
+        await run_suite(
+            model="m",
+            tiers=["fast"],
+            think_modes=["off"],
+            samples=1,
+            dimensions=["multi_step"],
+            suite_version="v1",
+            surface_for=lambda tier, think: None,
+            client_for=lambda tier, think, task: build_scripted_model(task),
+            router=router,
+        )
+
+
+async def test_run_suite_accepts_a_loop_router_spelling_the_model_canonically():
+    from orchestrator.eval.dimensions.multi_step import build_scripted_model
+    from orchestrator.model.router import ModelRouter
+
+    router = ModelRouter({"fast": "m:latest", "quality": "m:latest"})
+    report = await run_suite(
+        model="m",
+        tiers=["fast"],
+        think_modes=["off"],
+        samples=1,
+        dimensions=["multi_step"],
+        suite_version="v1",
+        surface_for=lambda tier, think: None,
+        client_for=lambda tier, think, task: build_scripted_model(task),
+        router=router,
+    )
+    assert report.dimensions

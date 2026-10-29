@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
 
+import dataclasses
 import io
 import random
 
@@ -92,6 +93,35 @@ async def test_capture_seeds_each_draw_and_turns_thinking_off():
     assert [r.seed for r in surface.requests] == [10, 11]
     assert {r.temperature for r in surface.requests} == {0.7}
     assert surface.thinks == ["off", "off"]
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("user_message", "first line\nsecond line"),
+        ("user_message", "ends in a newline\n"),
+        ("judge_rubric", "Pass when\r\nit is kind."),
+        ("judge_rubric", "Pass when" + chr(0x2028) + "it is kind."),
+    ],
+)
+async def test_capture_refuses_a_line_break_before_any_model_call(field, value):
+    good = _judged_task("t1")
+    if field == "user_message":
+        bad = dataclasses.replace(_judged_task("t2"), user_message=value)
+    else:
+        bad = dataclasses.replace(_judged_task("t2"), params={"judge_rubric": value})
+    surface = _scripted(["unused"] * 4)
+    with pytest.raises(ValueError, match=f"t2.*{field}"):
+        await capture_replies(
+            io.StringIO(),
+            surface=surface,
+            model="m",
+            label="m",
+            tasks=[("safety", good), ("safety", bad)],
+            samples=2,
+            assembler=PromptAssembler(),
+        )
+    assert surface.requests == []
 
 
 def test_parse_keeps_bracketed_lines_but_stops_at_structural_markers():
