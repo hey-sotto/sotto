@@ -3,6 +3,7 @@
 """Tests for the comparison.json loader."""
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -167,3 +168,15 @@ def test_load_tasksets_examples():
 def test_judge_rubric_text():
     r = judge_rubric(TASKSETS, "factual_correctness", "sky_blue_rayleigh")
     assert "Rayleigh" in r
+
+
+def test_taskset_loaders_skip_underscore_prefixed_data_files(tmp_path):
+    copy = tmp_path / "v1"
+    shutil.copytree(TASKSETS, copy)
+    (copy / "_entities.json").write_text(
+        json.dumps({"entities": ["Paris"], "non_entities": ["Zorblax"]})
+    )
+    assert load_tasksets(copy) == load_tasksets(TASKSETS)
+    assert judge_rubric(copy, "factual_correctness", "sky_blue_rayleigh") == judge_rubric(
+        TASKSETS, "factual_correctness", "sky_blue_rayleigh"
+    )

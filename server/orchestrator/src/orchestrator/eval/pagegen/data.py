@@ -467,6 +467,22 @@ class DimensionTaskset:
 _TASKSET_EXAMPLE_COUNT = 2
 
 
+def _taskset_files(dir: Path) -> list[Path]:
+    """List the per-dimension taskset files in a taskset directory.
+
+    A file whose name starts with an underscore is reserved for non-taskset
+    data that lives beside the tasksets (for example ``_entities.json``) and
+    is never parsed as a dimension taskset.
+
+    Arguments:
+        dir: Path to a tasksets directory.
+
+    Returns:
+        The ``*.json`` files without a leading underscore, in sorted order.
+    """
+    return sorted(path for path in dir.glob("*.json") if not path.name.startswith("_"))
+
+
 def load_tasksets(dir: Path) -> dict[str, DimensionTaskset]:
     """Load every taskset file into a summary keyed by dimension.
 
@@ -476,10 +492,10 @@ def load_tasksets(dir: Path) -> dict[str, DimensionTaskset]:
 
     Returns:
         A mapping of dimension name to its ``DimensionTaskset``, built from
-        every ``*.json`` file in the directory.
+        every taskset file in the directory (see ``_taskset_files``).
     """
     tasksets = {}
-    for path in sorted(dir.glob("*.json")):
+    for path in _taskset_files(dir):
         data = json.loads(path.read_text())
         tasks = data["tasks"]
         scorers = list(dict.fromkeys(task["scorer"] for task in tasks if task.get("scorer")))
