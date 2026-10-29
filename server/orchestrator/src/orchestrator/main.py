@@ -73,6 +73,7 @@ from orchestrator.config import (
 )
 from orchestrator.embedding import OllamaEmbedder
 from orchestrator.errors import APIError, error_body, install_error_handlers
+from orchestrator.eval.packaged import PackagedComparison, load_comparison
 from orchestrator.eval_rest import router as eval_router
 from orchestrator.memory import MemoryStore, RetentionConfig
 from orchestrator.memory_capture import (
@@ -463,6 +464,10 @@ _model_client: ModelClient = OllamaModelClient(model_config.base_url, api_key=mo
 # it survives a restart. request_router() reads it each turn, so the transient
 # per-request router honors the pinned model; the lifespan re-pins it on startup.
 model_prefs = ModelPrefs(load_model_prefs_path())
+
+# The packaged cross-model comparison (#418), read once at import. None when the
+# file is missing or unreadable; the server then has no recommendation to show.
+packaged_comparison: PackagedComparison | None = load_comparison()
 
 
 def _build_memory_stack() -> tuple[MemoryStore, MemoryRetriever | None]:

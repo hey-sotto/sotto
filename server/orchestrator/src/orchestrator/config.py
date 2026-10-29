@@ -174,6 +174,18 @@ def load_model_prefs_path() -> Path:
     return Path(os.environ.get("SOTTO_MODEL_PREFS_FILE", DEFAULT_MODEL_PREFS_FILE))
 
 
+def load_eval_reports_dir() -> Path:
+    """Return the directory that holds the evaluation reports run on this Mac (#418).
+
+    It sits beside the model-preferences file, so it follows ``SOTTO_MODEL_PREFS_FILE``
+    and needs no setting of its own. The directory is created on the first save.
+
+    Returns:
+        The ``evaluations`` directory next to the model-preferences file.
+    """
+    return load_model_prefs_path().parent / "evaluations"
+
+
 @dataclass(frozen=True, slots=True)
 class RouterConfig:
     """Resolved tier-routing configuration injected into the ModelRouter.

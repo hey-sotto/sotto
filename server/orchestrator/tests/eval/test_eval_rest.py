@@ -154,3 +154,90 @@ def test_eval_request_has_no_tiers():
     from orchestrator.eval_rest import EvalRunRequest
 
     assert "tiers" not in EvalRunRequest.model_fields
+
+
+def _packaged(recommended_tool: float = 90.0):
+    from orchestrator.eval.packaged import ComparisonRow, PackagedComparison
+    from orchestrator.eval.verdict import ModelVerdict
+
+    rec = ComparisonRow(
+        "rec:1b", "0.32.5", 100.0, recommended_tool, 60.0, 90.0, ModelVerdict("recommended", "R")
+    )
+    return PackagedComparison("rec:1b", {"rec:1b": rec})
+
+
+def _complete_report_for(make_report, model: str, tool: float):
+    return make_report(
+        model,
+        {
+            "safety": 1.0,
+            "tool_selection": tool,
+            "tool_args": tool,
+            "restraint": tool,
+            "stt_robustness": tool,
+            "multi_step": tool,
+        },
+    )
+
+
+def _stream_report(client, model: str) -> dict:
+    with client.stream(
+        "POST",
+        "/v1/eval/run",
+        json={"model": model, "think": ["off"], "samples": 1, "dimensions": ["single_step"]},
+        headers={"X-Sotto-Peer": "test"},
+    ) as r:
+        assert r.status_code == 200
+        lines = [json.loads(line) for line in r.iter_lines() if line.strip()]
+    assert lines[-1]["type"] == "report"
+    return lines[-1]["report"]
+
+
+def test_eval_run_report_carries_a_verdict_and_is_saved(monkeypatch, tmp_path, make_report):
+    import orchestrator.eval_rest as er
+    import orchestrator.main as main
+    from orchestrator.eval.local_reports import load_local_report
+
+    async def fake_run_suite(**kwargs):
+        return _complete_report_for(make_report, kwargs["model"], 0.5)
+
+    monkeypatch.setenv("SOTTO_MODEL_PREFS_FILE", str(tmp_path / "model_prefs.json"))
+    monkeypatch.setattr(main, "packaged_comparison", _packaged())
+    monkeypatch.setattr(er, "run_suite", fake_run_suite)
+    report = _stream_report(TestClient(app), "other:1b")
+
+    assert report["verdict"]["code"] == "weaker"
+    assert (tmp_path / "evaluations" / "other_1b.json").is_file()
+    saved = load_local_report("other:1b", tmp_path / "evaluations")
+    assert saved is not None and saved.verdict is not None and saved.verdict.code == "weaker"
+
+
+def test_eval_run_without_a_comparison_has_no_verdict_but_is_still_saved(
+    monkeypatch, tmp_path, make_report
+):
+    import orchestrator.eval_rest as er
+    import orchestrator.main as main
+
+    async def fake_run_suite(**kwargs):
+        return _complete_report_for(make_report, kwargs["model"], 0.9)
+
+    monkeypatch.setenv("SOTTO_MODEL_PREFS_FILE", str(tmp_path / "model_prefs.json"))
+    monkeypatch.setattr(main, "packaged_comparison", None)
+    monkeypatch.setattr(er, "run_suite", fake_run_suite)
+    report = _stream_report(TestClient(app), "other:1b")
+
+    assert report["verdict"] is None
+    assert (tmp_path / "evaluations" / "other_1b.json").is_file()
+
+
+def test_a_partial_run_is_not_saved(monkeypatch, tmp_path):
+    import orchestrator.eval_rest as er
+    import orchestrator.main as main
+
+    monkeypatch.setenv("SOTTO_MODEL_PREFS_FILE", str(tmp_path / "model_prefs.json"))
+    monkeypatch.setattr(main, "packaged_comparison", _packaged())
+    monkeypatch.setattr(er, "surface_for_request", lambda body, think: _ScriptedSurface())
+    report = _stream_report(TestClient(app), "other:1b")
+
+    assert report["verdict"] is None
+    assert not (tmp_path / "evaluations").exists()

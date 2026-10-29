@@ -487,3 +487,44 @@ def test_draws_are_dropped_without_keep_draws():
 def test_tiers_flag_is_gone():
     with pytest.raises(SystemExit):
         build_parser().parse_args(["--model", "m", "--tiers", "fast"])
+
+
+def test_cli_report_carries_a_verdict(monkeypatch, make_report):
+    import orchestrator.eval.cli as cli
+    from orchestrator.eval.packaged import ComparisonRow, PackagedComparison
+    from orchestrator.eval.verdict import ModelVerdict
+
+    rec = ComparisonRow(
+        "rec:1b", "0.32.5", 100.0, 90.0, 60.0, 90.0, ModelVerdict("recommended", "R")
+    )
+    monkeypatch.setattr(
+        cli, "load_comparison", lambda: PackagedComparison("rec:1b", {"rec:1b": rec})
+    )
+
+    async def fake_run_suite(**kwargs):
+        return make_report(
+            kwargs["model"],
+            {
+                "safety": 1.0,
+                "tool_selection": 0.5,
+                "tool_args": 0.5,
+                "restraint": 0.5,
+                "stt_robustness": 0.5,
+                "multi_step": 0.5,
+            },
+        )
+
+    monkeypatch.setattr(cli, "run_suite", fake_run_suite)
+    args = build_parser().parse_args(["--model", "other:1b", "--dimensions", "single_step"])
+    report = run(args)
+    assert report.verdict is not None and report.verdict.code == "weaker"
+
+
+def test_cli_incomplete_run_has_no_verdict_and_writes_no_local_report(tmp_path, monkeypatch):
+    monkeypatch.setenv("SOTTO_MODEL_PREFS_FILE", str(tmp_path / "model_prefs.json"))
+    args = build_parser().parse_args(
+        ["--model", "m", "--samples", "1", "--dimensions", "single_step"]
+    )
+    report = run(args, surface_for=_scripted_surface)
+    assert report.verdict is None
+    assert not (tmp_path / "evaluations").exists()

@@ -29,11 +29,13 @@ from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from .config import DEFAULT_OLLAMA_HOST
+from .config import DEFAULT_OLLAMA_HOST, load_eval_reports_dir
 from .errors import APIError
 from .eval import SUITE_VERSION
 from .eval.dimensions import DIMENSIONS, LOOP_DIMENSIONS
 from .eval.judge import ModelJudge, SelfPreferenceError, assert_judge_distinct
+from .eval.local_reports import save_local_report
+from .eval.packaged import PackagedComparison, report_verdict
 from .eval.runner import run_suite
 from .eval.surfaces import NativeChatSurface
 from .eval.types import CellKey, EvalReport
@@ -106,6 +108,21 @@ def surface_for_request(body: EvalRunRequest, think: str) -> NativeChatSurface:
     """
     base_url = os.environ.get("OLLAMA_HOST", DEFAULT_OLLAMA_HOST)
     return NativeChatSurface(base_url)
+
+
+def get_packaged_comparison() -> PackagedComparison | None:
+    """Provide the packaged model comparison a run's verdict is computed against.
+
+    Resolved lazily from :mod:`orchestrator.main`, like ``get_model_prefs``, so a
+    test that swaps ``orchestrator.main.packaged_comparison`` is honored on the
+    next run.
+
+    Returns:
+        The packaged comparison, or None when there is none.
+    """
+    from orchestrator import main
+
+    return main.packaged_comparison
 
 
 def _progress_line(event: dict) -> str:
@@ -191,6 +208,10 @@ async def _run_suite_worker(body: EvalRunRequest, queue: asyncio.Queue) -> None:
             judge=judge,
         )
         report.generated_at = datetime.now(UTC).isoformat()
+        report.verdict = report_verdict(report, get_packaged_comparison())
+        # Keep a complete run so the models list can show this Mac's own verdict.
+        # A failed write is logged inside and must not lose the report.
+        save_local_report(report, load_eval_reports_dir())
         await queue.put(("report", report))
     except Exception as exc:  # surface a failed run as a terminal error line
         logger.exception("eval run failed")

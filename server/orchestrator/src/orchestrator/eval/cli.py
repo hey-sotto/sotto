@@ -35,6 +35,7 @@ from .baseline import from_json, sanitize_tag, to_json
 from .compare import ModelMeta, compare_models, render_comparison
 from .dimensions import DIMENSIONS, LOOP_DIMENSIONS
 from .judge import ModelJudge, assert_judge_distinct
+from .packaged import load_comparison, report_verdict
 from .report import render_scorecard, render_sweep, render_think_sweep
 from .runner import run_suite, run_sweep, run_think_sweep
 from .surfaces import NativeChatSurface
@@ -534,6 +535,10 @@ def run(  # type: ignore[no-untyped-def]
 
     report = asyncio.run(_execute())
     report.generated_at = datetime.now(UTC).isoformat()
+    # The verdict is computed against the packaged comparison and travels with the
+    # report, including into an emitted baseline. The CLI never writes the local
+    # report store; that belongs to the server.
+    report.verdict = report_verdict(report, load_comparison())
 
     if args.json:
         print(json.dumps(dataclasses.asdict(report), indent=2))
