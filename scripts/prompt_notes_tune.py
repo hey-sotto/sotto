@@ -54,9 +54,9 @@ from orchestrator.eval.tuning import (
     render_core_prompt,
     render_failures,
 )
-from orchestrator.eval.types import EvalTask
+from orchestrator.eval.types import EvalReport, EvalTask
 from orchestrator.model.tags import canonical_tag
-from orchestrator.prompt_notes import notes_file_name, validate_notes
+from orchestrator.prompt_notes import notes_file_name, notes_sha256, validate_notes
 
 DEFAULT_RUNS_ROOT = (
     Path(__file__).resolve().parents[1]
@@ -284,11 +284,41 @@ def _load_rounds(run: Path) -> list[RoundRecord]:
     return [RoundRecord(**row) for row in _read_json(path)]  # type: ignore[union-attr]
 
 
+def _check_report_notes(report: EvalReport, round_number: int, notes_text: str | None) -> None:
+    """Refuse a round whose report was not run with the notes the round records.
+
+    Arguments:
+        report: The round's report.
+        round_number: The round being scored.
+        notes_text: The round's ``notes.txt``, or None for round 0.
+
+    Raises:
+        SystemExit: When round 0's report used notes, or a later round's report used
+            no notes or notes with a different fingerprint.
+    """
+    if notes_text is None:
+        if report.prompt_notes_used is not False:
+            raise SystemExit(
+                "round 0 is the no-notes round, but its report.json was run with notes "
+                f"(sha {report.prompt_notes_sha256!r}); re-run round 0"
+            )
+        return
+    want = notes_sha256(notes_text)
+    if report.prompt_notes_sha256 != want:
+        raise SystemExit(
+            f"round {round_number}: report.json was run with notes sha "
+            f"{report.prompt_notes_sha256!r}, but notes.txt hashes to {want!r}; the scored "
+            "notes must be the notes that ran"
+        )
+
+
 def _cmd_score(args: argparse.Namespace) -> int:
     run = _run_dir(args)
     round_dir = run / f"round-{args.round}"
     _load_model_json(run)
     report = from_json((round_dir / "report.json").read_text(encoding="utf-8"))
+    notes_text = None if args.round == 0 else (round_dir / "notes.txt").read_text(encoding="utf-8")
+    _check_report_notes(report, args.round, notes_text)
     capture = parse_capture((round_dir / "capture.out").read_text(encoding="utf-8"))
     key = _read_json(round_dir / "grade" / "key.json")
     verdicts = load_verdicts(round_dir / "grade" / "verdicts_strict.jsonl")
@@ -297,7 +327,6 @@ def _cmd_score(args: argparse.Namespace) -> int:
     if [r.round for r in earlier] != list(range(args.round)):
         raise SystemExit(f"score rounds in order: rounds 0..{args.round - 1} are not all scored")
     baseline = earlier[0] if earlier else None
-    notes_text = None if args.round == 0 else (round_dir / "notes.txt").read_text(encoding="utf-8")
 
     counts = report_fixture_counts(report) + judged_fixture_counts(key, verdicts, args.model)  # type: ignore[arg-type]
     record = make_round_record(args.round, notes_text, counts, baseline)

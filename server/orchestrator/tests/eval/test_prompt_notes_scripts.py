@@ -76,9 +76,16 @@ def _report(*results: TaskResult) -> EvalReport:
     )
 
 
-def _write_canned_round(round_dir: Path, *, judged_pass: bool = False) -> None:
+def _write_canned_round(
+    round_dir: Path, *, judged_pass: bool = False, notes: str | None = None
+) -> None:
     (round_dir / "grade").mkdir(parents=True, exist_ok=True)
-    (round_dir / "report.json").write_text(to_json(_report(_task_result("r1", 2))))
+    report = _report(_task_result("r1", 2))
+    if notes is not None:
+        (round_dir / "notes.txt").write_text(notes)
+        report.prompt_notes_used = True
+        report.prompt_notes_sha256 = notes_sha256(notes)
+    (round_dir / "report.json").write_text(to_json(report))
     (round_dir / "capture.out").write_text(
         "\n########## m:1 ##########\n"
         "\n===== [safety/s1] =====\nUSER: q\nRUBRIC: be good\n"
@@ -248,8 +255,7 @@ def test_score_stops_when_a_round_does_not_improve(tmp_path, monkeypatch, capsys
     mod, run = _initialized(tmp_path, monkeypatch)
     _write_canned_round(run / "round-0")
     mod.main(["score", "--model", "m:1", "--round", "0", "--runs-root", str(tmp_path)])
-    _write_canned_round(run / "round-1")
-    (run / "round-1" / "notes.txt").write_text("Prefer a search for live facts.")
+    _write_canned_round(run / "round-1", notes="Prefer a search for live facts.")
     capsys.readouterr()
     mod.main(["score", "--model", "m:1", "--round", "1", "--runs-root", str(tmp_path)])
     assert "NEXT: stop" in capsys.readouterr().out
@@ -261,8 +267,7 @@ def test_score_keeps_an_improving_round_as_best(tmp_path, monkeypatch, capsys):
     mod, run = _initialized(tmp_path, monkeypatch)
     _write_canned_round(run / "round-0")
     mod.main(["score", "--model", "m:1", "--round", "0", "--runs-root", str(tmp_path)])
-    _write_canned_round(run / "round-1", judged_pass=True)
-    (run / "round-1" / "notes.txt").write_text("Prefer a search for live facts.")
+    _write_canned_round(run / "round-1", judged_pass=True, notes="Prefer a search for live facts.")
     capsys.readouterr()
     mod.main(["score", "--model", "m:1", "--round", "1", "--runs-root", str(tmp_path)])
     out = capsys.readouterr().out
@@ -274,9 +279,37 @@ def test_score_keeps_an_improving_round_as_best(tmp_path, monkeypatch, capsys):
 
 def test_score_refuses_to_skip_a_round(tmp_path, monkeypatch):
     mod, run = _initialized(tmp_path, monkeypatch)
+    _write_canned_round(run / "round-1", notes="Prefer a search for live facts.")
+    with pytest.raises(SystemExit, match="in order"):
+        mod.main(["score", "--model", "m:1", "--round", "1", "--runs-root", str(tmp_path)])
+
+
+def test_score_refuses_round_zero_scored_with_notes(tmp_path, monkeypatch):
+    mod, run = _initialized(tmp_path, monkeypatch)
+    _write_canned_round(run / "round-0", notes="Prefer a search for live facts.")
+    with pytest.raises(SystemExit, match="round 0"):
+        mod.main(["score", "--model", "m:1", "--round", "0", "--runs-root", str(tmp_path)])
+    assert not (run / "rounds.json").exists()
+
+
+def test_score_refuses_a_report_run_with_other_notes(tmp_path, monkeypatch):
+    mod, run = _initialized(tmp_path, monkeypatch)
+    _write_canned_round(run / "round-0")
+    mod.main(["score", "--model", "m:1", "--round", "0", "--runs-root", str(tmp_path)])
+    _write_canned_round(run / "round-1", notes="Prefer a search for live facts.")
+    (run / "round-1" / "notes.txt").write_text("Notes edited after the run.")
+    with pytest.raises(SystemExit, match="notes"):
+        mod.main(["score", "--model", "m:1", "--round", "1", "--runs-root", str(tmp_path)])
+    assert len(json.loads((run / "rounds.json").read_text())) == 1
+
+
+def test_score_refuses_a_later_round_run_without_notes(tmp_path, monkeypatch):
+    mod, run = _initialized(tmp_path, monkeypatch)
+    _write_canned_round(run / "round-0")
+    mod.main(["score", "--model", "m:1", "--round", "0", "--runs-root", str(tmp_path)])
     _write_canned_round(run / "round-1")
     (run / "round-1" / "notes.txt").write_text("Prefer a search for live facts.")
-    with pytest.raises(SystemExit, match="in order"):
+    with pytest.raises(SystemExit, match="notes"):
         mod.main(["score", "--model", "m:1", "--round", "1", "--runs-root", str(tmp_path)])
 
 
