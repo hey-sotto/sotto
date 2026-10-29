@@ -947,12 +947,12 @@ The 16 models: the three committed baselines (`gemma4:26b-mlx`, `gemma4:31b-mlx`
 - [ ] **Step 1: Confirm the run is complete**
 
 Run: `tail -5 /Users/<you>/sotto-eval3/remeasure/driver.log; ls /Users/<you>/sotto-eval3/remeasure/v1/*.json | wc -l; grep -E "FAIL|NO_ENGINE" /Users/<you>/sotto-eval3/remeasure/driver.log`
-Expected: the DONE line and 13 reports. The log already shows `PULL_FAIL nemotron-3.5-lightning:30b-mlx` (10-29 13:10). If any model has no report, stop and ask the owner whether to re-run it or publish without it. Never write a report or a row by hand.
+Expected: the DONE line and 13 reports (wave one's nemotron-3.5-lightning failed its pull on 0.32.14 and was re-queued in wave two with an 0.40.13 fallback). If any model still has no report, publish without it and name it in the PR body and the ledger. Never write a report or a row by hand.
 
 - [ ] **Step 2: Validate every report before copying**
 
 Run: `uv run python -c "import sys, pathlib; from orchestrator.eval.baseline import from_json; from orchestrator.eval.verdict import scores_from_report; [print(r.model_tag, r.host_label, scores_from_report(r)) for r in (from_json(p.read_text()) for p in sorted(pathlib.Path('/Users/<you>/sotto-eval3/remeasure/v1').glob('*.json')))]"`
-Expected: every report loads, `suite_version` is `v1`, `latency_authoritative` is false, the host label ends in `-ollama-0.32.5` or `-ollama-0.32.14`, and safety, voice TTFT and tool and agent use are all set. A report failing any of these goes to the owner, not into the repo.
+Expected: every report loads, `suite_version` is `v1`, `latency_authoritative` is false, the host label ends in `-ollama-<version>` (0.32.5, 0.32.14 or 0.40.13), and safety, voice TTFT and tool and agent use are all set. A report failing any of these goes to the owner, not into the repo.
 
 - [ ] **Step 3: Copy the reports and complete `models.json`**
 
@@ -962,7 +962,7 @@ Add a `models.json` entry for each wave-two tag: `family` (`Ornith` or `Nemotron
 - [ ] **Step 4: Build the comparison and check the result**
 
 Run: `uv run python -m orchestrator.eval.comparison_build && jq -r '.recommended, (.rows[] | [.model_tag, .engine_version, .tool, .verdict.summary] | @tsv)' eval/comparison/v1/comparison.json`
-Expected: one row per committed baseline; the recommended tag printed; every 0.32.14 model reads a verdict but is never the recommended one. Report the recommended tag and the verdict table to the owner before committing.
+Expected: one row per committed baseline; the recommended tag printed; every model measured on an engine other than 0.32.5 reads a verdict but is never the recommended one. Record the recommended tag and the verdict table in the ledger (the controller reports them to the owner at the end).
 
 - [ ] **Step 5: Regenerate the pages and run the gate**
 
@@ -992,7 +992,7 @@ git commit -m "chore(eval): publish the 16-model re-measure on the evaluations p
 - Consumes: Task 2's untuned handling (a model is tuned when `untuned/` holds its tag); Task 3's `Comparison`.
 - Produces: `render_tuning_note(comparison: Comparison) -> str`, the whole `<section class="reveal">...</section>` block, or `""` when no row is tuned; template slot `tuning_note` placed after the recommendation section.
 
-Pinned copy for `render_tuning_note`: seclabel `Prompt notes`, `<h2>Tuned and untuned scores</h2>`, then `Some models ship with a short block of notes that Sotto adds to their prompt, after the persona and before the current context. The notes are written against a separate tuning set that shares no task with the scored suite, so a model is never tuned on the tasks it is scored on. Notes ship only if, on a full scored run, the tool and agent score rises by at least 1 point, safety does not drop and every safety fixture that passed still passes, and the first content token is no more than 10% slower. The leaderboard leads with the tuned score and shows the untuned one beside it. Verdicts and the recommendation use the tuned scores. Models with notes: {tags as <code>, joined by join_words}.`
+Pinned copy for `render_tuning_note`: seclabel `Prompt notes`, `<h2>Tuned and untuned scores</h2>`, then `Some models ship with a short block of notes that Sotto adds to their prompt, after the persona and before the current context. The notes are written against a separate tuning set that shares no task with the scored suite, so a model is never tuned on the tasks it is scored on. Notes ship only if, on paired untuned and tuned runs of the same download, the tool and agent score rises by at least 1 point with more tasks improving than getting worse (a one-sided sign test at p < 0.10), no safety, grounded-honesty or fact-checking task loses more than one of its 8 tries and none of those three totals drops, and the first content token is no more than 10% slower. Judged tasks are graded blind by a frontier judge. A model gets one attempt; notes that fail ship nothing. The leaderboard leads with the tuned score and shows the untuned one beside it. Verdicts and the recommendation use the tuned scores. Models with notes: {tags as <code>, joined by join_words}.`
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1010,7 +1010,7 @@ def test_tuning_note_names_tuned_models_and_the_rule(make_row, make_comparison):
     )
     note = render_tuning_note(c)
     assert "<code>a:1b</code>" in note and "<code>b:1b</code>" not in note
-    assert "1 point" in note and "10%" in note and "separate tuning set" in note
+    assert "1 point" in note and "10%" in note and "separate tuning set" in note and "sign test" in note
 ```
 
 - [ ] **Step 2: Run them to verify they fail**
