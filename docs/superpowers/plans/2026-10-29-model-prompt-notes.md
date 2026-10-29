@@ -586,7 +586,7 @@ Expected: FAIL with `FileNotFoundError` for `tuning-v1`
 
 - [ ] **Step 3: Dispatch a fresh subagent (not a fork) to write the set**
 
-Give it exactly these inputs and nothing from `tasksets/v1`: the brief `server/orchestrator/eval/tuning/v1/writer-brief.md` (its prompt is "Follow this brief exactly" plus the brief's path), the design `docs/superpowers/specs/2026-10-29-model-prompt-notes-design.md`, the catalog `server/orchestrator/eval/tuning/v1/scorer-catalog.md`, and the 11 dimension names. The controller does not paste any v1 content, task id or entity into the prompt. If the test still fails when the subagent reports back, send it only the failure lines (they name a tuning task and a rule, never scored text) and ask it to rewrite those tasks.
+Give it exactly these inputs and nothing from `tasksets/v1`: the brief `server/orchestrator/eval/tuning/v1/writer-brief.md` (its prompt is "Follow this brief exactly" plus the brief's path), the catalog `server/orchestrator/eval/tuning/v1/scorer-catalog.md`, and the 11 dimension names. Not the design document: it quotes a scored prompt verbatim, so handing it over would break the separation rule before the first task is written. The controller does not paste any v1 content, task id or entity into the prompt. If the test still fails when the subagent reports back, send it only the failure lines (they name a tuning task and a rule, never scored text) and ask it to rewrite those tasks.
 
 - [ ] **Step 4: Run to verify it passes, plus the full gate**
 
