@@ -20,6 +20,16 @@ subagents, started by hand.
 - The mini has 48 GB and holds one model at a time. `gemma4:26b-mlx` is the live
   brain and is **never removed**: it is the one model exempt from every `ollama rm`
   below.
+- Stop the orchestrator LaunchAgent for the whole of tuning and acceptance, and start
+  it again when you finish. Otherwise a phone turn reloads `gemma4:26b-mlx` (it runs
+  with `OLLAMA_KEEP_ALIVE=-1`, so it then stays) beside the contender:
+
+  ```bash
+  launchctl bootout gui/$(id -u)/com.doyled-it.sotto.orchestrator
+  # ... tune and accept ...
+  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.doyled-it.sotto.orchestrator.plist
+  ```
+
 - Before a contender runs, **unload** the live brain (do not remove it):
   `ollama stop gemma4:26b-mlx`, or a request with `keep_alive: 0`. When you finish,
   re-warm it (a short chat to it is enough).
@@ -47,8 +57,10 @@ uv run python ../../scripts/prompt_notes_tune.py init --model TAG --host http://
 ```
 
 `init` records the model digest and the engine version in `model.json` and writes
-`core_prompt.md`. It refuses to run twice. Every later `run` re-reads the digest and
-engine and stops if either changed, so a whole run is one build on one engine.
+`core_prompt.md`. It refuses to run twice, and it refuses an engine other than Ollama
+0.32.5 unless you pass `--allow-engine VERSION` naming the version the host runs.
+Every later `run` re-reads the digest and engine and stops if either changed, so a
+whole run is one build on one engine.
 
 ## One round
 
@@ -64,12 +76,13 @@ uv run python ../../scripts/prompt_notes_tune.py run --model TAG --round N
 # 2. Grade the blind set with a grader subagent (prompt below). Stage the file in a
 #    neutral directory first: the run path contains the model's name, and the grader
 #    must not learn which model it is grading.
-mkdir -p "$TMPDIR/grade-N"
-cp RUN/round-N/grade/blind_items.json "$TMPDIR/grade-N/"
+mkdir -p "${TMPDIR:-/tmp}/grade-N"
+cp RUN/round-N/grade/blind_items.json "${TMPDIR:-/tmp}/grade-N/"
 #    ... start the grader subagent, then copy its output back:
-cp "$TMPDIR/grade-N/verdicts_strict.jsonl" RUN/round-N/grade/
+cp "${TMPDIR:-/tmp}/grade-N/verdicts_strict.jsonl" RUN/round-N/grade/
 
-# 3. Score the round. Prints NEXT: review or NEXT: stop.
+# 3. Score the round. Prints NEXT: review or NEXT: stop. Refuses when report.json was
+#    not run with this round's notes (round 0: with no notes at all).
 uv run python ../../scripts/prompt_notes_tune.py score --model TAG --round N
 
 # 4. On NEXT: review, start the reviewer subagent (prompt below). It writes the next
@@ -80,7 +93,7 @@ mkdir -p RUN/round-<N+1>
 ### Grader subagent prompt
 
 Start a fresh Claude Code subagent with exactly this, with `<path>` set to the staged
-directory (`$TMPDIR/grade-N`):
+directory (`${TMPDIR:-/tmp}/grade-N`):
 
 ```text
 Follow server/orchestrator/eval/judging/v1/prompts/strict.md; grade <path>/blind_items.json; write <path>/verdicts_strict.jsonl
@@ -122,28 +135,40 @@ ships untuned and skips acceptance.
 `prompt_notes_accept.py` tests the best round's notes once against the same model
 without notes: same downloaded build, same engine, untuned side first and back to
 back, 8 draws, temperature 0.7, seed 7, thinking off, `--tiers fast`, Ollama 0.32.5 on
-`:11434`. The live brain must be unloaded for the run (see above). Let `ACC` be
-`RUN/acceptance`.
+`:11434`. The orchestrator LaunchAgent must be stopped and the live brain unloaded for
+the run (see above). Let `ACC` be `RUN/acceptance`.
 
 ```bash
-# 1. Run both legs. Refuses when best.json names round 0, when ACC exists (pass
-#    --restart to discard a partial run), when ACC/decision.json exists (one shot),
-#    or when the model digest or engine differ from model.json. Writes ACC/notes.txt
-#    (a copy of the best round's notes), untuned.json, tuned.json, capture_untuned.out,
-#    capture_tuned.out, and one blind set over both captures in ACC/grade/. Tuned
-#    replies carry the plain tag in the key; untuned replies carry TAG#untuned.
+# 1. Run both legs. Refuses when best.json names round 0, when ACC/decision.json or
+#    ACC/grade/key.json exists (one shot: a finished run is never redone), when a
+#    partial ACC exists (pass --restart to move it aside as ACC.aborted-<UTC time>,
+#    never deleted), or when the model digest or engine differ from model.json.
+#    It reads /api/ps before the warm-up, before each leg and after the second leg,
+#    and stops when any model other than TAG is resident; it re-checks the digest
+#    and engine after the legs. One discarded warm-up request goes to TAG before
+#    the untuned leg, so the first scored cell does not pay a cold load.
+#    Writes ACC/notes.txt (a copy of the best round's notes), untuned.json,
+#    tuned.json, capture_untuned.out, capture_tuned.out, and one blind set over both
+#    captures in ACC/grade/. Tuned replies carry the plain tag in the key; untuned
+#    replies carry TAG#untuned.
 uv run python ../../scripts/prompt_notes_accept.py run --model TAG
 
 # 2. Grade the one blind set three times, with three fresh grader subagents (prompts
-#    below), one per policy. Stage the file in a neutral directory first, exactly as
-#    for a tuning round, so no grader learns the model.
-mkdir -p "$TMPDIR/accept-grade"
-cp ACC/grade/blind_items.json "$TMPDIR/accept-grade/"
-#    ... run the three graders, then copy the outputs back:
-cp "$TMPDIR/accept-grade"/verdicts_{strict,lenient,holistic}.jsonl ACC/grade/
+#    below), one per policy. Stage one neutral directory per policy, each holding only
+#    a copy of blind_items.json, so no grader learns the model or sees another
+#    grader's verdicts.
+for p in strict lenient holistic; do
+  mkdir -p "${TMPDIR:-/tmp}/accept-grade-$p"
+  cp ACC/grade/blind_items.json "${TMPDIR:-/tmp}/accept-grade-$p/"
+done
+#    ... run the three graders, then copy each verdict file back from its own directory:
+for p in strict lenient holistic; do
+  cp "${TMPDIR:-/tmp}/accept-grade-$p/verdicts_$p.jsonl" ACC/grade/
+done
 
-# 3. Decide. Refuses when ACC/decision.json exists, or when any of the three verdict
-#    files is missing or does not cover every blind id. Writes ACC/decision.json.
+# 3. Decide. Refuses when ACC/decision.json exists, when a report or capture is
+#    missing, or when any of the three verdict files is missing or does not cover
+#    every blind id. Writes ACC/decision.json.
 #    Exits 0 when accepted (the notes are copied to
 #    server/orchestrator/src/orchestrator/prompt_notes/<stem>.txt) and 3 when rejected.
 uv run python ../../scripts/prompt_notes_accept.py decide --model TAG
@@ -155,7 +180,8 @@ uv run python ../../scripts/prompt_notes_accept.py decide --model TAG
 ### Acceptance grader prompts
 
 Start three fresh Claude Code subagents, one per policy, each with exactly one of
-these, with `<path>` set to the staged directory (`$TMPDIR/accept-grade`):
+these, with `<path>` set to that policy's own staged directory
+(`${TMPDIR:-/tmp}/accept-grade-strict`, `-lenient` or `-holistic`):
 
 ```text
 Follow server/orchestrator/eval/judging/v1/prompts/strict.md; grade <path>/blind_items.json; write <path>/verdicts_strict.jsonl
@@ -176,7 +202,9 @@ verdicts; the other two are the cross-policy reliability record.
 
 `ACC/decision.json` carries `model_tag`, `accepted`, `notes_sha256` (the notes that
 were tested), `untuned_sha256` and `tuned_sha256` (the two report files),
-`rules` (`name`, `passed`, `detail` for each), `untuned_counts`, `tuned_counts` and
+`capture_untuned_sha256` and `capture_tuned_sha256` (the two captures), `key_sha256`
+and `verdicts_sha256` (the blind key and each policy's verdict file, so a later
+regrade is detectable), `rules` (`name`, `passed`, `detail` for each), `untuned_counts`, `tuned_counts` and
 `decided_at`. The rules, all of which must pass:
 
 - `tool_agentic` rises by at least 1.0 point.

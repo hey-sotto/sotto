@@ -10,7 +10,8 @@ Run from the orchestrator package env (``server/orchestrator``):
     uv run python ../../scripts/prompt_notes_accept.py decide --model TAG
 
 ``run`` tests the tuning loop's best notes once against the same model without notes:
-same build, same engine, back to back, untuned first, 8 draws. ``decide`` applies the
+same build, same engine, back to back, untuned first, 8 draws, after one discarded
+warm-up request, and only while no other model is resident. ``decide`` applies the
 published acceptance rules to the paired result once three blind graders have graded
 it, writes the record, and ships the notes only when every rule passes. See
 ``scripts/README-prompt-notes.md``.
@@ -22,9 +23,12 @@ import argparse
 import asyncio
 import dataclasses
 import hashlib
+import json
 import os
 import shutil
 import sys
+import urllib.error
+import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -43,6 +47,8 @@ from orchestrator.eval.capture import (
 )
 from orchestrator.eval.judge import judged_tasks
 from orchestrator.eval.tuning import TUNING_SEED, TUNING_TEMPERATURE
+from orchestrator.model.tags import canonical_tag
+from orchestrator.model.types import ModelMessage, ModelRequest
 from orchestrator.prompt_notes import notes_sha256
 
 DEFAULT_NOTES_ROOT = (
@@ -55,6 +61,7 @@ DEFAULT_NOTES_ROOT = (
 )
 POLICIES = ("strict", "lenient", "holistic")
 EXIT_REJECTED = 3
+_HTTP_TIMEOUT_S = 10
 
 
 def _untuned_label(tag: str) -> str:
@@ -83,6 +90,87 @@ def _best_round(run: Path) -> dict:
     return tune._read_json(path)  # type: ignore[return-value]
 
 
+def resident_models(host: str) -> list[str]:
+    """List the models the engine holds in memory right now.
+
+    Arguments:
+        host: The Ollama base URL.
+
+    Returns:
+        The tag of every model ``/api/ps`` reports as loaded.
+
+    Raises:
+        SystemExit: When the host is unreachable or answers with something unreadable.
+    """
+    url = f"{host.rstrip('/')}/api/ps"
+    try:
+        with urllib.request.urlopen(url, timeout=_HTTP_TIMEOUT_S) as response:
+            body = json.load(response)
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise SystemExit(f"cannot read {url}: {exc}") from exc
+    return [str(m.get("name") or m.get("model") or "") for m in body.get("models", [])]
+
+
+def _check_alone(host: str, model: str, when: str) -> None:
+    """Refuse to go on while any model other than the contender is resident.
+
+    A second resident model (the live brain reloaded by a phone turn, for example)
+    shares the GPU and memory with the contender and skews a one-shot latency leg.
+
+    Arguments:
+        host: The Ollama base URL.
+        model: The contender's tag.
+        when: Which point of the run this check guards, for the message.
+
+    Raises:
+        SystemExit: Naming every other resident model.
+    """
+    wanted = canonical_tag(model)
+    others = [tag for tag in resident_models(host) if canonical_tag(tag) != wanted]
+    if others:
+        raise SystemExit(
+            f"{when}: {', '.join(others)} is resident beside {model}; unload it "
+            "(`ollama stop TAG`) and stop whatever reloads it, then pass --restart"
+        )
+
+
+async def _warm_up(host: str, model: str) -> None:
+    """Send one discarded request so the first scored cell does not pay a cold load.
+
+    Arguments:
+        host: The Ollama base URL.
+        model: The contender's tag.
+    """
+    surface = tune.NativeChatSurface(host)
+    try:
+        await surface.generate(
+            ModelRequest(
+                model=model,
+                messages=[ModelMessage(role="user", content="Say hello.")],
+                temperature=TUNING_TEMPERATURE,
+                seed=TUNING_SEED,
+            ),
+            think="off",
+        )
+    finally:
+        await surface.aclose()
+
+
+def _set_aside(acceptance: Path) -> Path:
+    """Move a partial acceptance run out of the way, keeping it as evidence.
+
+    Arguments:
+        acceptance: The partial acceptance directory.
+
+    Returns:
+        Where it was moved, ``acceptance.aborted-<UTC timestamp>`` beside it.
+    """
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    target = acceptance.with_name(f"{acceptance.name}.aborted-{stamp}")
+    acceptance.rename(target)
+    return target
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     run = tune._run_dir(args)
     acceptance = run / "acceptance"
@@ -90,6 +178,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if (acceptance / "decision.json").exists():
         raise SystemExit(
             f"{acceptance / 'decision.json'} exists; acceptance is one shot and is decided"
+        )
+    if (acceptance / "grade" / "key.json").exists():
+        raise SystemExit(
+            f"{acceptance} holds a finished run (grade/key.json exists); acceptance is one "
+            "shot, so grade it and run `decide`. A finished run is never restarted."
         )
     best = _best_round(run)
     if best["round"] == 0:
@@ -105,9 +198,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
         )
     tune._check_notes(notes_text)
     tune._check_pinned(model, tune.fetch_model_facts(args.host, args.model))
+    _check_alone(args.host, args.model, "before the warm-up")
 
     if acceptance.exists():
-        shutil.rmtree(acceptance)
+        print(f"set the partial run aside as {_set_aside(acceptance)}")
     acceptance.mkdir(parents=True)
     notes_path = acceptance / "notes.txt"
     notes_path.write_text(notes_text, encoding="utf-8")
@@ -117,7 +211,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
         ("untuned", _untuned_label(args.model), ["--no-prompt-notes"]),
         ("tuned", args.model, ["--prompt-notes-file", str(notes_path)]),
     )
+    asyncio.run(_warm_up(args.host, args.model))
     for name, label, notes_flag in legs:
+        _check_alone(args.host, args.model, f"before the {name} leg")
         eval_args = _eval_args(args, notes_flag)
         report = cli.run(eval_args)
         (acceptance / f"{name}.json").write_text(to_json(report), encoding="utf-8")  # type: ignore[arg-type]
@@ -132,6 +228,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 acceptance / f"capture_{name}.out",
             )
         )
+
+    _check_alone(args.host, args.model, "after the tuned leg")
+    tune._check_pinned(model, tune.fetch_model_facts(args.host, args.model))
 
     items = [
         *parse_capture((acceptance / "capture_untuned.out").read_text(encoding="utf-8")),
@@ -172,7 +271,13 @@ def _cmd_decide(args: argparse.Namespace) -> int:
     if decision_path.exists():
         raise SystemExit(f"{decision_path} exists; acceptance is one shot and is decided")
     grade = acceptance / "grade"
-    for needed in (acceptance / "untuned.json", acceptance / "tuned.json", grade / "key.json"):
+    for needed in (
+        acceptance / "untuned.json",
+        acceptance / "tuned.json",
+        acceptance / "capture_untuned.out",
+        acceptance / "capture_tuned.out",
+        grade / "key.json",
+    ):
         if not needed.is_file():
             raise SystemExit(f"{needed} is missing; run `run` first")
     key = tune._read_json(grade / "key.json")
@@ -201,6 +306,12 @@ def _cmd_decide(args: argparse.Namespace) -> int:
             "notes_sha256": decision.notes_sha256,
             "untuned_sha256": _sha256_file(acceptance / "untuned.json"),
             "tuned_sha256": _sha256_file(acceptance / "tuned.json"),
+            # Everything the decision read, so a later regrade or a swapped capture
+            # is detectable against this record.
+            "key_sha256": _sha256_file(grade / "key.json"),
+            "verdicts_sha256": {p: _sha256_file(grade / f"verdicts_{p}.jsonl") for p in POLICIES},
+            "capture_untuned_sha256": _sha256_file(acceptance / "capture_untuned.out"),
+            "capture_tuned_sha256": _sha256_file(acceptance / "capture_tuned.out"),
             "rules": [dataclasses.asdict(r) for r in decision.rules],
             "untuned_counts": [dataclasses.asdict(c) for c in decision.untuned_counts],
             "tuned_counts": [dataclasses.asdict(c) for c in decision.tuned_counts],
@@ -242,7 +353,10 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--restart",
         action="store_true",
-        help="Discard a partial earlier acceptance run (never a decided one) and redo it.",
+        help=(
+            "Set a partial earlier acceptance run aside as acceptance.aborted-<UTC time> "
+            "and redo it (never a finished or decided one)."
+        ),
     )
     decide_parser = sub.add_parser(
         "decide",

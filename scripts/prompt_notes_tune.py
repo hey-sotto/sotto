@@ -68,6 +68,9 @@ DEFAULT_RUNS_ROOT = (
     / "runs"
 )
 HOST_LABEL = "mini"
+# The engine every run is pinned to: a newer Ollama breaks think:false for Gemma
+# (ollama/ollama#17823). `init --allow-engine X` is the explicit escape hatch.
+PINNED_ENGINE = "0.32.5"
 _HTTP_TIMEOUT_S = 10
 
 
@@ -134,6 +137,11 @@ def _cmd_init(args: argparse.Namespace) -> int:
     if (run / "model.json").exists():
         raise SystemExit(f"{run / 'model.json'} already exists; a run is initialised once")
     facts = fetch_model_facts(args.host, args.model)
+    if facts["engine"] not in {PINNED_ENGINE, args.allow_engine}:
+        raise SystemExit(
+            f"the host runs Ollama {facts['engine']}, not the pinned {PINNED_ENGINE}; "
+            f"pass --allow-engine {facts['engine']} to pin a run to it anyway"
+        )
     (run / "round-0").mkdir(parents=True, exist_ok=True)
     (run / "round-0" / "notes.txt").write_text("", encoding="utf-8")
     (run / "core_prompt.md").write_text(render_core_prompt(), encoding="utf-8")
@@ -373,7 +381,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("init", parents=[common, hosted], help="Create the run directory.")
+    init = sub.add_parser("init", parents=[common, hosted], help="Create the run directory.")
+    init.add_argument(
+        "--allow-engine",
+        default=None,
+        metavar="VERSION",
+        help=f"Pin the run to this Ollama version instead of {PINNED_ENGINE}.",
+    )
     run = sub.add_parser("run", parents=[common, hosted], help="Run and capture one round.")
     run.add_argument("--round", type=int, required=True)
     score = sub.add_parser("score", parents=[common], help="Score one graded round.")

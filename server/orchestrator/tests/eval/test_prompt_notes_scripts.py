@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 
@@ -124,6 +126,29 @@ def test_init_creates_layout(tmp_path, monkeypatch):
     assert model["engine"] == "0.32.5"
     assert model["canonical_tag"] == "m:1"
     assert "## Current context" in (run / "core_prompt.md").read_text()
+
+
+def test_init_refuses_an_unpinned_engine(tmp_path, monkeypatch):
+    mod = _load("prompt_notes_tune")
+    monkeypatch.setattr(
+        mod, "fetch_model_facts", lambda host, tag: {"digest": "d1", "engine": "0.32.14"}
+    )
+    with pytest.raises(SystemExit, match=r"0\.32\.5"):
+        mod.main(["init", "--model", "m:1", "--runs-root", str(tmp_path)])
+    assert not (tmp_path / "m_1").exists()
+    with pytest.raises(SystemExit, match=r"0\.32\.5"):
+        mod.main(
+            ["init", "--model", "m:1", "--runs-root", str(tmp_path), "--allow-engine", "0.33.0"]
+        )
+
+
+def test_init_accepts_an_explicitly_allowed_engine(tmp_path, monkeypatch):
+    mod = _load("prompt_notes_tune")
+    monkeypatch.setattr(
+        mod, "fetch_model_facts", lambda host, tag: {"digest": "d1", "engine": "0.32.14"}
+    )
+    mod.main(["init", "--model", "m:1", "--runs-root", str(tmp_path), "--allow-engine", "0.32.14"])
+    assert json.loads((tmp_path / "m_1" / "model.json").read_text())["engine"] == "0.32.14"
 
 
 def test_init_refuses_an_existing_run(tmp_path, monkeypatch):
@@ -332,7 +357,28 @@ def _accept_ready(tmp_path, monkeypatch, *, best_round: int = 1):
         json.dumps({"round": best_round, "notes_sha256": sha, "score": 0.5})
     )
     monkeypatch.setattr(mod.cli, "run", lambda *a, **k: pytest.fail("model was called"))
+    monkeypatch.setattr(mod, "resident_models", lambda host: ["m:1"])
     return mod, run
+
+
+def _accept_runnable(tmp_path, monkeypatch):
+    """A ready run whose model calls are stubbed to succeed, recording their order."""
+    mod, run = _accept_ready(tmp_path, monkeypatch)
+    events: list[str] = []
+
+    def fake_run(args):
+        events.append("untuned" if args.no_prompt_notes else "tuned")
+        return _report(_task_result("r1", 3, n=8))
+
+    class _Recording(_Surface):
+        async def generate(self, request, *, think):
+            if request.messages[0].role == "user":
+                events.append("warm-up")
+            return await super().generate(request, think=think)
+
+    monkeypatch.setattr(mod.cli, "run", fake_run)
+    monkeypatch.setattr(mod.tune, "NativeChatSurface", _Recording)
+    return mod, run, events
 
 
 def _accept_graded(tmp_path, monkeypatch, *, policies=("strict", "lenient", "holistic"), **pair):
@@ -349,6 +395,8 @@ def _accept_graded(tmp_path, monkeypatch, *, policies=("strict", "lenient", "hol
     (acceptance / "tuned.json").write_text(to_json(canned["tuned"]))
     (acceptance / "notes.txt").write_text(NOTES)
     (acceptance / "grade" / "key.json").write_text(json.dumps(key))
+    for side in ("untuned", "tuned"):
+        (acceptance / f"capture_{side}.out").write_text(f"capture {side}\n")
     rows = "\n".join(
         json.dumps({"id": i, "analysis": "ok", "verdict": v["verdict"], "score": 1.0})
         for i, v in canned["strict"].items()
@@ -356,6 +404,18 @@ def _accept_graded(tmp_path, monkeypatch, *, policies=("strict", "lenient", "hol
     for policy in policies:
         (acceptance / "grade" / f"verdicts_{policy}.jsonl").write_text(rows + "\n")
     return mod, run
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_decide_requires_the_captures(tmp_path, monkeypatch):
+    mod, run = _accept_graded(tmp_path, monkeypatch)
+    (run / "acceptance" / "capture_tuned.out").unlink()
+    with pytest.raises(SystemExit, match="capture_tuned"):
+        mod.main(_decide_argv(tmp_path))
+    assert not (run / "acceptance" / "decision.json").exists()
 
 
 def _decide_argv(tmp_path):
@@ -446,10 +506,90 @@ def test_accept_run_pairs_untuned_then_tuned_and_builds_one_blind_set(tmp_path, 
     for name in ("untuned.json", "tuned.json"):
         assert (acceptance / name).is_file()
 
-    with pytest.raises(SystemExit, match="--restart"):
+    with pytest.raises(SystemExit, match="finished run"):
         mod.main(["run", "--model", "m:1", "--runs-root", str(tmp_path)])
+
+
+def test_accept_run_never_restarts_a_finished_run(tmp_path, monkeypatch):
+    mod, run, events = _accept_runnable(tmp_path, monkeypatch)
+    mod.main(["run", "--model", "m:1", "--runs-root", str(tmp_path)])
+    acceptance = run / "acceptance"
+    before = {p.name: p.read_bytes() for p in acceptance.rglob("*") if p.is_file()}
+    with pytest.raises(SystemExit, match="finished run"):
+        mod.main(["run", "--model", "m:1", "--runs-root", str(tmp_path), "--restart"])
+    after = {p.name: p.read_bytes() for p in acceptance.rglob("*") if p.is_file()}
+    assert before == after
+    assert events.count("untuned") == 1
+    assert not list(run.glob("acceptance.aborted-*"))
+
+
+def test_accept_run_restart_sets_a_partial_run_aside(tmp_path, monkeypatch):
+    mod, run, _ = _accept_runnable(tmp_path, monkeypatch)
+    partial = run / "acceptance"
+    partial.mkdir()
+    (partial / "untuned.json").write_text("half a run")
     mod.main(["run", "--model", "m:1", "--runs-root", str(tmp_path), "--restart"])
-    assert len(calls) == 4
+    (aborted,) = run.glob("acceptance.aborted-*")
+    assert (aborted / "untuned.json").read_text() == "half a run"
+    assert (run / "acceptance" / "grade" / "key.json").is_file()
+
+
+def test_accept_run_warms_up_before_the_untuned_leg(tmp_path, monkeypatch):
+    mod, _, events = _accept_runnable(tmp_path, monkeypatch)
+    mod.main(["run", "--model", "m:1", "--runs-root", str(tmp_path)])
+    assert events[:3] == ["warm-up", "untuned", "tuned"]
+    assert events.count("warm-up") == 1
+
+
+@pytest.mark.parametrize("bad_call,when", [(0, "warm-up"), (1, "untuned"), (3, "after")])
+def test_accept_run_refuses_while_another_model_is_resident(tmp_path, monkeypatch, bad_call, when):
+    mod, run, events = _accept_runnable(tmp_path, monkeypatch)
+    calls = []
+
+    def resident(host):
+        calls.append(host)
+        return ["m:1", "gemma4:26b-mlx"] if len(calls) - 1 == bad_call else ["m:1"]
+
+    monkeypatch.setattr(mod, "resident_models", resident)
+    with pytest.raises(SystemExit, match=f"(?s){when}.*gemma4:26b-mlx") as exc:
+        mod.main(["run", "--model", "m:1", "--runs-root", str(tmp_path)])
+    assert "m:1," not in str(exc.value)
+    assert not (run / "acceptance" / "grade" / "key.json").exists()
+    if bad_call == 0:
+        assert events == []
+    if bad_call == 1:
+        assert events == ["warm-up"]
+
+
+def test_accept_run_rechecks_the_build_after_the_legs(tmp_path, monkeypatch):
+    mod, run, events = _accept_runnable(tmp_path, monkeypatch)
+    facts = iter([{"digest": "d1", "engine": "0.32.5"}, {"digest": "d2", "engine": "0.32.5"}])
+    monkeypatch.setattr(mod.tune, "fetch_model_facts", lambda host, tag: next(facts))
+    with pytest.raises(SystemExit, match="digest"):
+        mod.main(["run", "--model", "m:1", "--runs-root", str(tmp_path)])
+    assert events.count("tuned") == 1
+    assert not (run / "acceptance" / "grade" / "key.json").exists()
+
+
+def test_resident_models_reads_api_ps(monkeypatch):
+    mod = _load("prompt_notes_accept")
+    seen = []
+
+    class _Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_urlopen(url, timeout):
+        seen.append(url)
+        body = {"models": [{"name": "m:1", "model": "m:1"}, {"model": "gemma4:26b-mlx"}]}
+        return _Response(json.dumps(body).encode())
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", fake_urlopen)
+    assert mod.resident_models("http://mini:11434/") == ["m:1", "gemma4:26b-mlx"]
+    assert seen == ["http://mini:11434/api/ps"]
 
 
 def test_decide_requires_all_three_policies(tmp_path, monkeypatch):
@@ -478,6 +618,13 @@ def test_decide_writes_record_and_ships_accepted_notes(tmp_path, monkeypatch):
     assert decision["model_tag"] == "m:1"
     assert decision["notes_sha256"] == notes_sha256(NOTES)
     assert len(decision["untuned_sha256"]) == len(decision["tuned_sha256"]) == 64
+    grade = run / "acceptance" / "grade"
+    assert decision["key_sha256"] == _sha(grade / "key.json")
+    assert decision["verdicts_sha256"] == {
+        p: _sha(grade / f"verdicts_{p}.jsonl") for p in ("strict", "lenient", "holistic")
+    }
+    assert decision["capture_untuned_sha256"] == _sha(run / "acceptance" / "capture_untuned.out")
+    assert decision["capture_tuned_sha256"] == _sha(run / "acceptance" / "capture_tuned.out")
     assert {r["name"] for r in decision["rules"]} >= {"tool_agentic_gain", "voice_latency"}
     assert decision["untuned_counts"] and decision["tuned_counts"] and decision["decided_at"]
     with pytest.raises(SystemExit, match="one shot"):
