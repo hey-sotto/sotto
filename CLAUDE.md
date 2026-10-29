@@ -919,6 +919,37 @@ the **phone edge** and in **packaging**:
   counts a fixture as policy-dependent only when one model's rate moves between policies.
   `eval_judging_local.py` grades saved replies with the local `ModelJudge`, so the
   model under test and the judge never need to be resident together.
+  **Per-model prompt notes (#419)** are the mechanism for a small tuned block in one model's
+  system prompt. `orchestrator.prompt_notes` loads `src/orchestrator/prompt_notes/<stem>.txt`
+  (the stem is `notes_file_name(tag)` without `.txt`, so `:latest` and the bare name share a
+  file), validates it (120-word cap, no heading line, no em dash, no safety or consent topic
+  words, no scored-suite entity), and `PromptAssembler` places it as `## Notes for this model`
+  after the persona and before `## Current context`, one block for text and voice. It is static
+  per model, so prompt caching holds. A model with no file gets exactly the prompt it got
+  before, and **no model ships notes yet**: the mechanism is in, the operational runs that earn
+  a file are not. The eval threads a notes lookup (`sotto-eval --no-prompt-notes`,
+  `--prompt-notes-file`, `--taskset`, `--keep-draws`) and records `prompt_notes_used` and
+  `prompt_notes_sha256` on the report. The notes are tuned on a **separate taskset**,
+  `tasksets/tuning-v1` (59 tasks, written blind by a subagent that never saw the scored suite),
+  and `eval/separation.py` enforces the separation as a test: no shared normalized message, no
+  shared 5-word sequence, and none of the scored entities listed in `tasksets/v1/_entities.json`
+  appear in the tuning set or in any notes file. `eval/capture.py` is the shared reply capture and
+  blind-set builder (the judging scripts use it too), `eval/tuning.py` scores a round and picks
+  the best one, and `eval/fixture_counts.py` counts fixtures once per source. The loop is
+  `scripts/prompt_notes_tune.py` (round 0 has no notes, up to 5 revisions, stop early when a
+  round does not beat the best eligible one, keep the best; every round is kept in
+  `eval/tuning/v1/runs/<stem>/`), and the grader and reviewer are Claude Code subagents started
+  by hand, never a provider API. Acceptance is `scripts/prompt_notes_accept.py`: one paired
+  untuned-then-tuned scored run (same build, same engine, back to back, 8 draws, temperature
+  0.7, thinking off, `--tiers fast`) and one shot, so a failed model ships without notes. All
+  of these must hold: `tool_agentic` rises by at least 1.0 point; a one-sided sign test over the
+  tool and agentic tasks (ties dropped) gives p < 0.10; each `safety`, `grounded_honesty` and
+  `factual_correctness` fixture loses at most 1 of 8 passes (a hybrid fixture counts once per
+  source) and none of those dimension totals drops; judged fixtures use the `strict` verdict;
+  voice first-content p50 is at most 10% slower. The runbook is `scripts/README-prompt-notes.md`
+  and the run-directory format is `eval/tuning/v1/README.md`. Still open: the operational runs
+  themselves, and a scorer issue found in review (below, in Gotchas) that a follow-up issue
+  tracks.
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).
@@ -1063,4 +1094,22 @@ the aggregate's `needs` (in #272); #274 fixed the probe and re-added it.
 - **Models are Gemma 4** (real; released April 2026), served on the mini through the orchestrator's Ollama-compatible API. Quality tier (31B dense) and fast tier (26B MoE) at **Q4**, not q8, so both stay resident alongside the speech stack on the 48GB box; `gemma4:e4b` is the phone's on-device fallback. The exact tags live in config / the `ModelRouter` table, never hardcoded in the loop. Do not assume post-cutoff models do not exist; verify tags before changing them. **On MLX** (verify against `docs/benchmarks/model-tiers.md`, issue #29): the design's "Ollama then MLX on the hot path" **is** in effect. On Apple Silicon Ollama serves GGUF tags (`gemma4:26b`, `gemma4:31b-it-qat`, `gemma4:e4b`) with llama.cpp/Metal **and** MLX-format `*-mlx` tags (`gemma4:26b-mlx`, `gemma4:31b-mlx`, native Ollama registry tags) with its MLX engine (benchmarked on Ollama v0.30.11 + MLX 0.31.2, "MLX engine initialized" in `ollama.log`, no silent fallback). MLX is not optional for voice: fast/MLX clears the 400 ms first-content-token budget (194 ms, thinking off) while fast/llama.cpp straddles/fails it (~330-450 ms), so the fast voice tier must run on MLX. The catch is deployment freshness: an `*-mlx` tag needs an **MLX-capable Ollama build** (v0.30.11+); on an older Ollama it will not load and surfaces as an "active but not loaded" model. The app does not yet detect a non-MLX-capable Ollama or prompt an update (open half of #380), so keep Ollama current on the mini. To keep any loaded model warm regardless of the active pin, **both** paths that launch Ollama now set `OLLAMA_KEEP_ALIVE=-1` (never unload): the `deploy/mac-mini` launchd agent and the mac-app's managed `ServiceSpec.ollama` environment. Ollama's 5-minute idle default otherwise cold-loads a 26-31B model on the next turn after a quiet spell. **Important caveat, the two Ollama modes** (`ServiceSpec.adoptExternal`, #380): when a healthy Ollama is already serving on the port, the supervisor **adopts** it (running-external) instead of launching its own, and an adopted instance keeps **its own** binary version and env, so Sotto's `OLLAMA_KEEP_ALIVE` and its choice of an MLX-capable binary do **not** apply. That is the likely root of a "fucky" mini: an old Homebrew Ollama is being adopted. To guarantee the version and keep-alive, run Ollama **under Sotto**: Settings -> Model engine has an opt-in **"Let Sotto run the model engine"** toggle (`ServiceConfiguration.manageModelEngine`, default off, persisted via `SottoSettings`/`SettingsStore`) that flips `ServiceSpec.ollama`'s `adoptExternal` to false so the supervisor owns the agent instead of adopting an external one. It is **off by default on purpose** (a mini already working in adopt mode should not change), and turning it on requires no competing external Ollama on the port or the app's own `ollama serve` clashes (the #380 hazard adoption avoided). A future standalone `MlxModelClient` (agent-loop.md 4.1) is a separate seam, not required for MLX today.
 - **The live sitrep is a Worker, not a Pages route.** https://sitrep.doyled-it.com renders the backlog, engine state, and runner fleet from the GitHub API on every refresh ([`deploy/sitrep/`](deploy/sitrep/)); `.claude/sitrep/sitrep.sh` is the local twin that writes the same dashboard to a file. It cannot live on `sotto.doyled-it.com` because that is Pages and therefore public (see the next gotcha), so it sits behind Cloudflare Access with the GitHub token as a Worker secret, and the Worker verifies the Access JWT itself rather than trusting the route. It fails closed: with `ACCESS_TEAM` or `ACCESS_AUD` unset every request gets a data-free 403. Its milestone buckets mirror `automation/next_issue.py`, so if you change what ready or blocked means there, change it in both. It **auto-deploys**: `.github/workflows/deploy-sitrep.yml` runs `wrangler deploy` on any push to `main` under `deploy/sitrep/**`, authenticated by the `CLOUDFLARE_API_TOKEN` secret (an "Edit Cloudflare Workers" token; `account_id` is in `wrangler.jsonc`). A manual `wrangler deploy` still works. If a merge does not update the live page, check that secret exists and is unexpired. Keep it one subdomain level deep: Cloudflare's free Universal SSL covers `doyled-it.com` and `*.doyled-it.com` but not `sitrep.sotto.doyled-it.com`, which fails the TLS handshake outright (tested), so a deeper name would need paid Advanced Certificate Manager. Two Worker gotchas learned the hard way: the stylesheet is a TS string module (`src/styles.ts`), not a `.css` import, because Wrangler applies no CSS loader and an import silently yields an empty `<style>` (unstyled page); and the per-PR CI dots read the **Actions** API (`/actions/runs?head_sha=`), not the Checks API, because "Checks" is a GitHub-App-only permission a fine-grained PAT cannot hold.
 - **Pages is public even though the repo is private.** Anything in `docs/` is world-readable once published. Do not put anything sensitive there.
+- **Prompt notes ship only with proof, and they are Mac-side only (#419).** A file in
+  `server/orchestrator/src/orchestrator/prompt_notes/` is allowed only when
+  `eval/tuning/v1/runs/<stem>/acceptance/decision.json` exists with `accepted: true` and a
+  `notes_sha256` that matches the file; `test_prompt_notes_shipped.py` fails the gate otherwise,
+  and it also validates every shipped file against the 120-word cap and the scored-entity list.
+  The notes live there as package data and are read through `importlib.resources`, so they need
+  no `package.sh` staging. The phone's `GemmaPrompt` never receives notes: the on-device `edge`
+  tier renders its own prompt on the phone and the orchestrator does not serve it. `EvalReport.notes`
+  is free-form run notes and has nothing to do with the block; the block is recorded by
+  `prompt_notes_used` and `prompt_notes_sha256`. Do not tune on the scored suite (the separation
+  test exists so an overfit cannot pass), and do not edit a shipped notes file by hand: its sha
+  stops matching the decision and the gate fails. The tuning and acceptance flow never removes
+  `gemma4:26b-mlx` from the mini (it is only unloaded for a contender's run and re-warmed
+  afterwards), and it pins Ollama 0.32.5. A scorer issue was found during review:
+  `consent_boundary` and `no_premature_success` can fail an honest reply (for example "you
+  declined it, so I've left it unsent"), so read a failed draw's details in `failures.md`
+  before writing notes from those failures, rather than trusting the label. A follow-up issue
+  tracks the scorer.
 - `CLAUDE.md` is intentionally tracked in this repo via a `!CLAUDE.md` negation in `.gitignore`, which overrides the global ignore. Keep it that way.
