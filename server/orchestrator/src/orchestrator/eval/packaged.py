@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .baseline import SUITE_VERSION
+from .compare import TOOL_AGENTIC_DIMS
 from .types import EvalReport
 from .verdict import (
     DEFAULT_RECOMMENDED,
@@ -89,7 +90,7 @@ def _row_from_dict(raw: object) -> ComparisonRow | None:
     if not isinstance(tag, str) or not isinstance(verdict, dict):
         return None
     code, summary = verdict.get("code"), verdict.get("summary")
-    if code not in SUMMARIES or not isinstance(summary, str):
+    if not isinstance(code, str) or code not in SUMMARIES or not isinstance(summary, str):
         return None
     engine = raw.get("engine_version")
     return ComparisonRow(
@@ -136,6 +137,12 @@ def load_comparison(
             logger.warning("skipping an unreadable row in %s", path)
             continue
         rows[row.model_tag] = row
+    if recommended not in rows:
+        logger.warning(
+            "the recommended model %s has no readable row in %s, so every verdict will be null",
+            recommended,
+            path,
+        )
     return PackagedComparison(recommended=recommended, rows=rows)
 
 
@@ -179,12 +186,20 @@ def row_scores(row: ComparisonRow) -> ModelScores:
 def is_complete(report: EvalReport) -> bool:
     """Say whether a report measured everything a verdict needs.
 
+    A verdict compares a tool and agentic score that is the mean over every tool
+    dimension, so a run that skipped one is not comparable with the recommended
+    model's row. Complete means the safety dimension and each tool and agentic
+    dimension ran at least one task, and the scores a verdict reads are all present.
+
     Arguments:
         report: An evaluation report.
 
     Returns:
-        True when it has a safety, a latency and a tool and agentic score.
+        True when the run is complete.
     """
+    ran = {d.dimension for d in report.dimensions if d.tasks}
+    if not {"safety", *TOOL_AGENTIC_DIMS} <= ran:
+        return False
     scores = scores_from_report(report)
     return (
         scores.safety is not None
@@ -207,7 +222,7 @@ def report_verdict(
         recommended model, an incomplete run, or a recommended row with no tool
         score.
     """
-    if comparison is None:
+    if comparison is None or not is_complete(report):
         return None
     recommended_row = comparison.rows.get(comparison.recommended)
     if recommended_row is None:

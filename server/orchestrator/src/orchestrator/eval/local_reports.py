@@ -54,7 +54,7 @@ def save_local_report(report: EvalReport, directory: Path) -> Path | None:
             tmp.flush()
             os.fsync(tmp.fileno())
         os.replace(tmp_name, target)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         logger.warning("could not save the evaluation report for %s: %s", report.model_tag, exc)
         if tmp_name is not None:
             Path(tmp_name).unlink(missing_ok=True)

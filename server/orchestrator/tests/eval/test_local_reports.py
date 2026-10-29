@@ -67,3 +67,25 @@ def test_a_failed_write_leaves_no_temp_file_and_returns_none(tmp_path, make_repo
     monkeypatch.setattr(os, "replace", boom)
     assert save_local_report(make_report("m:1b", _COMPLETE), tmp_path) is None
     assert list(tmp_path.iterdir()) == []
+
+
+def test_a_subset_run_is_not_saved_and_does_not_replace_a_full_report(tmp_path, make_report):
+    tag = "m:1b"
+    full = make_report(tag, _COMPLETE)
+    subset = make_report(tag, {"safety": 1.0, "tool_selection": 0.2})
+    assert save_local_report(full, tmp_path) is not None
+    assert save_local_report(subset, tmp_path) is None
+    assert load_local_report(tag, tmp_path) == full
+
+
+def test_a_dot_dot_tag_stays_inside_the_directory(tmp_path, make_report):
+    directory = tmp_path / "evaluations"
+    path = save_local_report(make_report("..", _COMPLETE), directory)
+    assert path is not None and path.parent == directory
+    assert load_local_report("..", directory) is not None
+
+
+def test_a_tag_that_cannot_be_a_filename_returns_none_and_leaves_no_temp(tmp_path, make_report):
+    assert save_local_report(make_report("bad\0tag", _COMPLETE), tmp_path) is None
+    assert list(tmp_path.iterdir()) == []
+    assert load_local_report("bad\0tag", tmp_path) is None

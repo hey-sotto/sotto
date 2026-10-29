@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from orchestrator.eval import baseline
 from orchestrator.eval.packaged import (
     EVAL_DATA_DIR,
@@ -147,3 +149,77 @@ def test_a_local_report_for_an_unknown_tag_is_judged_against_the_recommended(mak
     local = make_report("nobody:1b", _complete_rates(0.9))
     got = model_evaluation("nobody:1b", _comparison(), local)
     assert got is not None and got.code == "comparable"
+
+
+def test_a_subset_of_the_tool_dimensions_is_incomplete(make_report):
+    subset = make_report("x:1b", {"safety": 1.0, "tool_selection": 0.9})
+    assert not is_complete(subset)
+    assert report_verdict(subset, _comparison()) is None
+    no_safety = make_report("x:1b", dict.fromkeys(_COMPLETE_DIMS, 0.9))
+    assert not is_complete(no_safety)
+    missing_one = make_report(
+        "x:1b", {k: v for k, v in _complete_rates(0.9).items() if k != "restraint"}
+    )
+    assert not is_complete(missing_one)
+    assert is_complete(make_report("x:1b", _complete_rates(0.9)))
+
+
+def test_a_subset_local_report_falls_back_to_the_packaged_verdict(make_report):
+    c = _comparison()
+    subset = make_report("other:1b", {"safety": 1.0, "tool_selection": 0.1})
+    assert model_evaluation("other:1b", c, subset) == c.rows["other:1b"].verdict
+
+
+def _write_rows(tmp_path, recommended: str, rows: list) -> None:
+    path = tmp_path / "comparison" / "v1" / "comparison.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"recommended": recommended, "rows": rows}))
+
+
+def _good_row(tag: str = "a") -> dict:
+    return {
+        "model_tag": tag,
+        "engine_version": "0.32.5",
+        "safety": 100.0,
+        "tool": 90.0,
+        "ttft_ms": 60.0,
+        "multi_step": 80.0,
+        "verdict": {"code": "recommended", "summary": "Recommended"},
+    }
+
+
+@pytest.mark.parametrize(
+    "verdict",
+    [
+        {"code": ["recommended"], "summary": "x"},
+        {"code": {"a": 1}, "summary": "x"},
+        {"code": 3, "summary": "x"},
+        {"code": "recommended", "summary": 7},
+        {"code": "recommended", "summary": ["x"]},
+        {"code": "recommended"},
+        "recommended",
+    ],
+)
+def test_a_row_with_a_badly_typed_verdict_is_skipped_not_fatal(tmp_path, verdict):
+    bad = {**_good_row("b"), "verdict": verdict}
+    _write_rows(tmp_path, "a", [_good_row("a"), bad])
+    c = load_comparison(tmp_path)
+    assert c is not None and list(c.rows) == ["a"]
+
+
+def test_badly_typed_numbers_read_as_missing(tmp_path):
+    row = {**_good_row("a"), "tool": "90", "safety": [1], "ttft_ms": True, "engine_version": 5}
+    _write_rows(tmp_path, "a", [row])
+    c = load_comparison(tmp_path)
+    assert c is not None
+    got = c.rows["a"]
+    assert (got.tool, got.safety, got.ttft_ms, got.engine_version) == (None, None, None, None)
+
+
+def test_a_skipped_recommended_row_warns_that_every_verdict_is_null(tmp_path, caplog):
+    bad = {**_good_row("a"), "verdict": {"code": ["x"], "summary": "x"}}
+    _write_rows(tmp_path, "a", [bad, _good_row("b")])
+    with caplog.at_level("WARNING"):
+        c = load_comparison(tmp_path)
+    assert c is not None and "a" not in c.rows
+    assert any("every verdict will be null" in r.getMessage() for r in caplog.records)
