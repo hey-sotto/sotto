@@ -484,14 +484,14 @@ git commit -m "feat(eval): verdicts at run time and a local report store (#418)"
 **Files:**
 - Modify: `server/orchestrator/src/orchestrator/config.py` (`ModelConfig.model`, `REMOVED_MODEL_ENV_VARS`, warning helper; delete `RouterConfig`, `load_router_config`, `DEFAULT_MODEL_TAG`, `DEFAULT_EDGE_TAG`, the `SOTTO_MODEL_TAG` read)
 - Modify: `server/orchestrator/src/orchestrator/model_prefs.py` (`resolve_selected_model`; docstrings say "nothing picked", not "tier routing")
-- Modify: `server/orchestrator/src/orchestrator/main.py` (`selected_model()`; `request_router()` built from it; delete `create_router` and its call in `run()`; lifespan logs the removed-vars warning)
+- Modify: `server/orchestrator/src/orchestrator/main.py` (`selected_model()`; `request_router()` built from it; delete `create_router` and its call in `run()`; lifespan logs the removed-vars warning; `_pin_active_model_on_startup` becomes `_pin_selected_model_on_startup`, which pins the resolved model whatever its source)
 - Modify: `server/orchestrator/Dockerfile` (`COPY eval ./eval` after `COPY migrations`)
 - Modify: `server/docker-compose.ci.yml` (replace the two tier tags with `SOTTO_MODEL: gemma4:26b-mlx`, comment: the stand-in ignores it, it pins the tag the golden path reports)
 - Modify: `.github/workflows/docker-images.yml` (drop the two `-e SOTTO_MODEL_*` lines and the "fail-loud tier validation" comment)
 - Modify: `.github/workflows/ci-gpu.yml` (both env blocks become `SOTTO_MODEL: gemma4:26b-mlx`; reword "fast tier" comments as "the model the mini serves")
 - Modify: `server/.env.example` (replace the per-tier block with a commented `# SOTTO_MODEL=` explained below; drop `SOTTO_MODEL_EDGE`)
 - Modify: `docs/quickstart.md` (the `ollama pull` lines: pull the recommended tag from `comparison.json`, no env-var names)
-- Test: `tests/conftest.py`, `tests/test_config.py`, `tests/test_model_prefs.py`, `tests/test_chat.py`, `tests/test_bind.py`, `tests/test_edge_fallback.py`, `tests/test_golden_path_phase5.py`, `tests/test_gpu_serving.py`, `tests/test_quickstart_doc.py`
+- Test: `tests/conftest.py`, `tests/test_config.py`, `tests/test_model_prefs.py`, `tests/test_startup_pin.py` (new), `tests/test_chat.py`, `tests/test_bind.py`, `tests/test_edge_fallback.py`, `tests/test_golden_path_phase5.py`, `tests/test_gpu_serving.py`, `tests/test_quickstart_doc.py`
 
 **Interfaces:**
 - Consumes: `PackagedComparison`, `recommended_tag`, `main.packaged_comparison` (Task 4).
@@ -518,9 +518,19 @@ def resolve_selected_model(*, persisted: str | None, configured: str | None, rec
 
 # main.py
 def selected_model() -> str
+def _startup_pin_client() -> ModelManagementClient | None    # main._model_client when it has `pin`, else None
+async def _pin_selected_model_on_startup() -> None
+
+# tests/conftest.py
+class RecordingPinClient:          # pinned: list[str]; fail_with: ModelBackendError | None
+    async def pin(self, model: str) -> None
+@pytest.fixture(autouse=True)
+def startup_pin_client(monkeypatch) -> RecordingPinClient   # patches main._startup_pin_client to return it
 ```
 
-  `warn_removed_model_env_vars` logs exactly one WARNING when any listed variable is set (non-empty), in the listed order: `ignoring removed model settings SOTTO_MODEL_FAST, SOTTO_MODEL_QUALITY: Sotto runs one model; pick it in the app or set SOTTO_MODEL`. `resolve_selected_model` returns the first non-empty of persisted, configured, recommended. `selected_model()` is `resolve_selected_model(persisted=model_prefs.get_active(), configured=load_model_config().model, recommended=recommended_tag(packaged_comparison))`, evaluated per call. The startup re-pin stays as it is: it pins only a persisted pick, so a test run never touches a backend.
+  `warn_removed_model_env_vars` logs exactly one WARNING when any listed variable is set (non-empty), in the listed order: `ignoring removed model settings SOTTO_MODEL_FAST, SOTTO_MODEL_QUALITY: Sotto runs one model; pick it in the app or set SOTTO_MODEL`. `resolve_selected_model` returns the first non-empty of persisted, configured, recommended. `selected_model()` is `resolve_selected_model(persisted=model_prefs.get_active(), configured=load_model_config().model, recommended=recommended_tag(packaged_comparison))`, evaluated per call.
+
+  Startup pin (the owner's reason for one model is that a preloaded model beats loading on demand): the lifespan, right after the removed-vars warning, calls `_pin_selected_model_on_startup()`, which resolves `tag = selected_model()` and awaits `client.pin(tag)` (Ollama `keep_alive: -1`, residency verified) for every source: the prefs file, `SOTTO_MODEL`, or the packaged recommendation. It reads the client through `_startup_pin_client()` so tests swap it; `None` (a client with no `pin`) skips silently. A `ModelBackendError` (model not installed, not resident after the load, engine unreachable) is caught and logged as exactly one WARNING, `could not load the selected model '<tag>' at startup: <error>; turns will fail until it is pulled (ollama pull <tag>)`, and startup continues; turns then fail with the existing backend error. The pin blocks the lifespan as the persisted-pick pin does today, which the orchestrator's 120 s readiness window already covers. The autouse `startup_pin_client` fixture keeps every lifespan-running test off the real backend.
 
   `.env.example` block:
 
@@ -573,6 +583,31 @@ def test_selected_model_falls_back_to_the_packaged_recommendation(monkeypatch, t
     monkeypatch.setattr(main, "model_prefs", ModelPrefs(tmp_path / "p.json"))
     monkeypatch.setattr(main, "packaged_comparison", None)
     assert main.selected_model() == DEFAULT_RECOMMENDED
+# tests/test_startup_pin.py (uses the autouse startup_pin_client fixture)
+async def test_startup_pins_the_persisted_pick(startup_pin_client, monkeypatch, tmp_path):
+    prefs = ModelPrefs(tmp_path / "p.json"); prefs.set_active("pick:tag")
+    monkeypatch.setattr(main, "model_prefs", prefs); monkeypatch.setenv("SOTTO_MODEL", "env:tag")
+    async with main.lifespan(main.app):
+        pass
+    assert startup_pin_client.pinned == ["pick:tag"]
+async def test_startup_pins_sotto_model_when_nothing_is_picked(startup_pin_client, monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "model_prefs", ModelPrefs(tmp_path / "p.json")); monkeypatch.setenv("SOTTO_MODEL", "env:tag")
+    async with main.lifespan(main.app):
+        pass
+    assert startup_pin_client.pinned == ["env:tag"]
+async def test_startup_pins_the_packaged_recommendation_by_default(startup_pin_client, monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "model_prefs", ModelPrefs(tmp_path / "p.json")); monkeypatch.delenv("SOTTO_MODEL", raising=False)
+    async with main.lifespan(main.app):
+        pass
+    assert startup_pin_client.pinned == [recommended_tag(main.packaged_comparison)]
+async def test_a_failed_startup_pin_warns_and_the_server_still_starts(startup_pin_client, client, caplog):
+    startup_pin_client.fail_with = ModelBackendError("model 'sotto-test-model' not found")
+    async with main.lifespan(main.app):
+        assert (await client.get("/health")).status_code == 200
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("could not load the selected model 'sotto-test-model' at startup" in w
+               and "ollama pull sotto-test-model" in w for w in warnings)
+
 async def test_startup_warns_about_removed_model_settings(monkeypatch, caplog):
     monkeypatch.setenv("SOTTO_MODEL_QUALITY", "gemma4:31b-it-qat")
     async with main.lifespan(main.app):
@@ -589,12 +624,12 @@ def test_quickstart_pulls_the_recommended_model(quickstart):
 
 - [ ] **Step 3: Run them to verify they fail**
 
-Run: `cd server/orchestrator && uv run pytest tests/test_config.py tests/test_model_prefs.py tests/test_chat.py tests/test_golden_path_phase5.py tests/test_quickstart_doc.py -v`
-Expected: FAIL (`ModelConfig` has no `model`, helpers undefined, compose and docs still name tier vars).
+Run: `cd server/orchestrator && uv run pytest tests/test_config.py tests/test_model_prefs.py tests/test_startup_pin.py tests/test_chat.py tests/test_golden_path_phase5.py tests/test_quickstart_doc.py -v`
+Expected: FAIL (`ModelConfig` has no `model`, helpers undefined, the startup pin skips the env and packaged sources, compose and docs still name tier vars).
 
 - [ ] **Step 4: Implement the config, the resolution and the wiring**
 
-`request_router()` becomes, until Task 6 deletes it: `m = selected_model(); r = ModelRouter({"fast": m, "quality": m}); r.set_active(m); return r`. The lifespan calls `warn_removed_model_env_vars()` first. Apply the Dockerfile, compose, workflow, `.env.example` and quickstart edits listed under Files.
+`request_router()` becomes, until Task 6 deletes it: `m = selected_model(); r = ModelRouter({"fast": m, "quality": m}); r.set_active(m); return r`. The lifespan calls `warn_removed_model_env_vars()` first, then `_pin_selected_model_on_startup()`. Add `RecordingPinClient` and the autouse `startup_pin_client` fixture to `tests/conftest.py`. Apply the Dockerfile, compose, workflow, `.env.example` and quickstart edits listed under Files.
 
 - [ ] **Step 5: Run the Python gate**
 
@@ -1265,7 +1300,7 @@ CLAUDE.md edits: in Current status, rewrite the "Model management" bullet (no `s
 
 - [ ] **Step 4: Run every gate**
 
-Run: `cd server/orchestrator && uv run ruff format --check . && uv run ruff check . && uv run pytest`, then `scripts/lint-docs.sh`, then `grep -rn $'—' docs/specs docs/index.html docs/quickstart.md docs/architecture.md README.md CONTRIBUTING.md CLAUDE.md deploy/mac-mini`
+Run: `cd server/orchestrator && uv run ruff format --check . && uv run ruff check . && uv run pytest`, then `scripts/lint-docs.sh`, then `grep -rnP '\x{2014}' docs/specs docs/index.html docs/quickstart.md docs/architecture.md README.md CONTRIBUTING.md CLAUDE.md deploy/mac-mini`
 Expected: PASS, PASS, no output.
 
 - [ ] **Step 5: Commit**
