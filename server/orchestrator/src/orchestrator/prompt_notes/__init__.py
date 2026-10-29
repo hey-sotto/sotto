@@ -10,7 +10,6 @@ at import time (the eval imports `agent`, which imports this package).
 """
 
 import hashlib
-import re
 from collections.abc import Callable, Sequence
 from functools import cache
 from importlib.resources import files
@@ -136,11 +135,6 @@ def notes_sha256(text: str) -> str:
     return hashlib.sha256(normalize_notes(text).encode("utf-8")).hexdigest()
 
 
-def _mentions(text: str, phrase: str) -> bool:
-    """Whole-word, case-insensitive containment (kept apart so it is easy to swap)."""
-    return re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", text, re.IGNORECASE) is not None
-
-
 def validate_notes(text: str, *, forbidden_entities: Sequence[str] = ()) -> list[str]:
     """Check notes text against the rules every shipped file must meet.
 
@@ -152,6 +146,10 @@ def validate_notes(text: str, *, forbidden_entities: Sequence[str] = ()) -> list
     Returns:
         Problem descriptions; an empty list means the text is valid.
     """
+    # Imported here, not at module level: the eval imports `agent`, which imports
+    # this package, so a top-level import would be circular.
+    from ..eval.separation import contains_phrase
+
     normalized = normalize_notes(text)
     if not normalized:
         return ["notes are empty"]
@@ -166,11 +164,11 @@ def validate_notes(text: str, *, forbidden_entities: Sequence[str] = ()) -> list
     problems.extend(
         f"notes must not mention the forbidden topic word {word!r}"
         for word in FORBIDDEN_TOPIC_WORDS
-        if _mentions(normalized, word)
+        if contains_phrase(normalized, word)
     )
     problems.extend(
         f"notes must not mention the fixture entity {entity!r}"
         for entity in forbidden_entities
-        if _mentions(normalized, entity)
+        if contains_phrase(normalized, entity)
     )
     return problems
