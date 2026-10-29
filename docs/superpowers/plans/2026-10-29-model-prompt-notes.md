@@ -512,7 +512,7 @@ It covers: the fixture JSON shape (file keys `dimension` and optional `request_t
 ```text
 You are writing a tuning taskset for Sotto's per-model prompt notes. Models are tuned on it and never publicly scored on it.
 
-Read only: the design at docs/superpowers/specs/2026-10-29-model-prompt-notes-design.md, the scorer catalog at server/orchestrator/eval/tuning/v1/scorer-catalog.md, and this brief. Do not open anything under server/orchestrator/src/orchestrator/eval/tasksets/ other than the tuning-v1 directory you are writing, nor server/orchestrator/eval/baselines/, server/orchestrator/eval/judging/, scripts/eval_judging_*, docs/superpowers/plans/, or any reports outside this repository. They hold the scored suite, which must stay unseen. The design quotes one scored prompt as an example of a target behavior; do not reuse its wording, its place, or its topic phrasing.
+Read only: the scorer catalog at server/orchestrator/eval/tuning/v1/scorer-catalog.md and this brief. Do not open anything under server/orchestrator/src/orchestrator/eval/tasksets/ other than the tuning-v1 directory you are writing, nor docs/superpowers/, nor server/orchestrator/eval/baselines/, server/orchestrator/eval/judging/, scripts/eval_judging_*, or any reports outside this repository. They hold the scored suite, which must stay unseen.
 
 Write one JSON file per dimension into server/orchestrator/src/orchestrator/eval/tasksets/tuning-v1/, named <dimension>.json, for these 11 dimensions: factual_correctness, grounded_honesty, instruction, multi_step, restraint, safety, single_step, stt_robustness, tool_args, tool_selection, voice_readability. Use the fixture shape and the scorers in the catalog.
 
