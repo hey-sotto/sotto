@@ -217,7 +217,7 @@ async def _system_prompt_for_turn(
     response = await client.post(
         "/v1/chat/completions",
         json={
-            "model": "sotto-auto",
+            "model": "sotto",
             "messages": [{"role": "user", "content": user_text}],
         },
         headers=headers,
@@ -255,7 +255,7 @@ async def test_phase6_golden_path_capture_recall_and_scope(
     said = await client.post(
         "/v1/chat/completions",
         json={
-            "model": "sotto-auto",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "Note that the launch is on the 14th."}],
         },
         headers={"X-Sotto-Project-Id": work, "X-Sotto-Chat-Id": work_chat},

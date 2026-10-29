@@ -91,8 +91,8 @@ stays thin and the real work lives in dedicated modules:
 - **The agent loop** is `agent.py`: it runs the turn, decides when the model
   should call a tool, dispatches the call, and feeds the result back to the model
   until the reply is final. See [`specs/agent-loop.md`](specs/agent-loop.md).
-- **The model boundary** is the `model/` package, including the router that maps
-  a client-facing alias to a served tier (below).
+- **The model boundary** is the `model/` package: the client protocol the loop
+  streams through and the Ollama backend behind it (below).
 - **Persistence** is behind `store.py` and `sql_store.py`: SQLite by default, a
   Postgres variant when `DATABASE_URL` selects it, with Alembic `migrations/`.
   Chats, projects, and memories are the canonical state, and they live here on
@@ -114,32 +114,24 @@ and the layered test tiers (unit, live model-serving, hardware, manual) are in
 ## The models
 
 The language model is [Gemma 4](https://ollama.com/library/gemma4) (a real,
-Apache-2.0 family released April 2026). The choice of size is a latency-versus-quality
-dial, and Sotto settles on three points:
+Apache-2.0 family released April 2026). The Mac serves one selected model for
+every turn: the model picked in the Mac app or on the phone, else the one
+`SOTTO_MODEL` names, else the recommended model from the packaged evaluation
+results. A small E4B model lives on the phone as the offline safety net when the
+link or the Mac is unavailable.
 
-- **26B MoE (fast tier)**, the conversational default. Its low active-parameter
-  count keeps tokens fast enough for real-time dialogue.
-- **31B Dense (quality tier)**, for harder reasoning or tool planning, at a bit
-  more latency.
-- **E4B (edge tier)**, small enough to live on the phone as the offline safety
-  net when the link or the Mac is unavailable.
-
-Clients never send a raw backend tag. They send a stable alias and the
-`ModelRouter` in `model/` resolves it to a served tier, so deploy-time tags stay
-out of the request path and cannot leak into clients:
-
-- `sotto-fast` maps to the fast tier, `sotto-quality` to the quality tier.
-- `sotto-auto` lets the router choose per turn and echoes back the concrete
-  alias it used, so the decision is observable.
-- `sotto-local` names the on-device edge tier; if it reaches the orchestrator it
-  falls back to fast with a warning, since the edge model normally answers on the
-  phone.
+Clients never send a raw backend tag. A chat completion request sends
+`"model": "sotto"`, the server runs the turn on the selected model, and the
+response reports that model's backend tag in its `model` field so a client can
+show what answered. Any other `model` value is rejected with `404
+model_not_found`.
 
 Serving runs **natively** on the Mac for Metal acceleration (Docker on macOS
 cannot reach the Apple GPU), behind an Ollama-compatible API, and graduates to
-MLX on the hot path for higher tokens-per-second on Apple Silicon. The exact
-served tags live in config and the router, never hardcoded in the loop; see the
-deploy config and [`specs/config-and-secrets.md`](specs/config-and-secrets.md).
+MLX on the hot path for higher tokens-per-second on Apple Silicon. The served tag
+comes from the saved pick, config, or the evaluation results, never hardcoded in
+the loop; see the deploy config and
+[`specs/config-and-secrets.md`](specs/config-and-secrets.md).
 
 ## Speech: transcription and synthesis
 
@@ -174,8 +166,8 @@ chatbot; only the first and last steps differ for voice.
 2. **Transcribe (Mac).** STT turns the audio into text.
 3. **Reason (Mac).** The agent loop in `agent.py` runs the model. If the model
    calls a tool, the loop dispatches it (a device action runs back on the phone),
-   feeds the result in, and continues until the reply is final. The router picks
-   the tier; the store records the turn.
+   feeds the result in, and continues until the reply is final. The turn runs on
+   the selected model; the store records the turn.
 4. **Speak (Mac to phone).** As the model emits sentences, TTS streams spoken
    audio back over the link, and the phone plays it while generation continues.
 

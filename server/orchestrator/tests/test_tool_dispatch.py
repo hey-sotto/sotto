@@ -16,7 +16,6 @@ import json
 
 from orchestrator.agent import run_agent_turn, run_agent_turn_buffered
 from orchestrator.audit import InMemoryAuditLog
-from orchestrator.model.router import ModelRouter
 from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
 from orchestrator.model.types import (
     ModelMessage,
@@ -26,10 +25,8 @@ from orchestrator.model.types import (
     TurnContext,
 )
 
-
-def _router() -> ModelRouter:
-    """Build a router with distinct tags so the resolved tier is observable."""
-    return ModelRouter({"fast": "tag-fast", "quality": "tag-quality", "edge": "tag-edge"})
+# The backend tag the turns in this module run on.
+_MODEL = "tag-x"
 
 
 def _spec(name: str, *, executor: str, risk: str) -> ToolSpec:
@@ -108,13 +105,15 @@ async def test_server_tool_result_feeds_back_into_reply() -> None:
     reply = await run_agent_turn_buffered(
         _ctx([ModelMessage(role="user", content="weather?")], [web]),
         client=client,
-        router=_router(),
+        model=_MODEL,
         dispatcher=dispatcher,
         audit=audit,
     )
 
     assert reply.text == "It is sunny."
     assert reply.finish_reason == "stop"
+    # Every model step of the dispatch loop runs on the caller's tag.
+    assert [call.model for call in client.calls] == [_MODEL, _MODEL]
     # The tool result was fed back before the second model call.
     second = client.calls[1].messages
     tool_msgs = [m for m in second if m.role == "tool"]
@@ -163,7 +162,7 @@ async def test_high_risk_client_tool_denied_without_consent() -> None:
     reply = await run_agent_turn_buffered(
         _ctx([ModelMessage(role="user", content="text mom")], [sms]),
         client=client,
-        router=_router(),
+        model=_MODEL,
         dispatcher=dispatcher,
         audit=audit,
     )
@@ -209,7 +208,7 @@ async def test_high_risk_client_tool_succeeds_after_consent() -> None:
     reply = await run_agent_turn_buffered(
         _ctx([ModelMessage(role="user", content="text mom")], [sms]),
         client=client,
-        router=_router(),
+        model=_MODEL,
         dispatcher=dispatcher,
         audit=audit,
     )
@@ -236,7 +235,7 @@ async def test_unknown_tool_is_unavailable_and_not_dispatched() -> None:
     await run_agent_turn_buffered(
         _ctx([ModelMessage(role="user", content="do ghost")], []),
         client=client,
-        router=_router(),
+        model=_MODEL,
         dispatcher=dispatcher,
         audit=audit,
     )
@@ -270,7 +269,7 @@ async def test_zero_iteration_budget_ends_without_a_model_call() -> None:
         max_tool_iterations=0,
     )
     events = [
-        e async for e in run_agent_turn(ctx, client=client, router=_router(), dispatcher=dispatcher)
+        e async for e in run_agent_turn(ctx, client=client, model=_MODEL, dispatcher=dispatcher)
     ]
 
     from orchestrator.model.types import TurnCompleted
@@ -302,7 +301,7 @@ async def test_dispatch_loop_caps_runaway_iterations() -> None:
         max_tool_iterations=3,
     )
     events = [
-        e async for e in run_agent_turn(ctx, client=client, router=_router(), dispatcher=dispatcher)
+        e async for e in run_agent_turn(ctx, client=client, model=_MODEL, dispatcher=dispatcher)
     ]
 
     from orchestrator.model.types import TurnCompleted
@@ -343,7 +342,7 @@ async def test_chatless_turn_audits_a_null_chat_id() -> None:
         disabled_tools=[],
     )
     await run_agent_turn_buffered(
-        ctx, client=client, router=_router(), dispatcher=dispatcher, audit=audit
+        ctx, client=client, model=_MODEL, dispatcher=dispatcher, audit=audit
     )
 
     records = audit.list_invocations().items

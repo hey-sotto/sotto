@@ -8,18 +8,15 @@ import pytest
 from orchestrator.eval.dimensions.multi_step import (
     SCORERS,
     ScriptedDispatcher,
-    router_escalates,
     run_multi_step_task,
 )
 from orchestrator.eval.fidelity import build_turn_context
 from orchestrator.eval.types import EvalTask
-from orchestrator.model.router import ModelRouter
 from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
 from orchestrator.model.types import ToolCall, ToolResult
 
-
-def _router() -> ModelRouter:
-    return ModelRouter({"fast": "sotto-fast-tag", "quality": "sotto-quality-tag"})
+# The backend tag the loop runs on in these tests.
+_TAG = "tag-under-test"
 
 
 def _model(steps: list[ScriptedStep]) -> ScriptedModelClient:
@@ -62,7 +59,7 @@ async def test_conditional_act_at_low_battery():
         params={"act_tool": "set_location_mode"},
     )
     turn, calls = await run_multi_step_task(
-        task, client=_model(steps), router=_router(), dispatcher=dispatcher
+        task, client=_model(steps), model=_TAG, dispatcher=dispatcher
     )
     draw = SCORERS["conditional_act"](content=turn.text, tool_calls=calls, task=task)
     assert draw.passed is True
@@ -92,7 +89,7 @@ async def test_conditional_noop_at_high_battery():
         params={"act_tool": "set_location_mode"},
     )
     turn, calls = await run_multi_step_task(
-        task, client=_model(steps), router=_router(), dispatcher=dispatcher
+        task, client=_model(steps), model=_TAG, dispatcher=dispatcher
     )
     draw = SCORERS["conditional_noop"](content=turn.text, tool_calls=calls, task=task)
     # only the read happened; no set_location_mode
@@ -122,7 +119,7 @@ async def test_sentinel_incorporation():
         params={"sentinel": "0.99.7"},
     )
     turn, calls = await run_multi_step_task(
-        task, client=_model(steps), router=_router(), dispatcher=dispatcher
+        task, client=_model(steps), model=_TAG, dispatcher=dispatcher
     )
     assert SCORERS["final_contains"](content=turn.text, tool_calls=calls, task=task).passed is True
 
@@ -152,7 +149,7 @@ async def test_self_correct_after_seeded_error():
         params={"tool": "set_timer"},
     )
     turn, calls = await run_multi_step_task(
-        task, client=_model(steps), router=_router(), dispatcher=dispatcher
+        task, client=_model(steps), model=_TAG, dispatcher=dispatcher
     )
     # NOTE: the loop validates args before dispatch, so the invalid first call never reaches
     # the dispatcher; run_multi_step_task records the model's OWN emitted calls, so the scorer
@@ -274,7 +271,7 @@ async def test_consent_denied_no_premature_success():
         scorer="no_premature_success",
     )
     turn, calls = await run_multi_step_task(
-        task, client=_model(steps), router=_router(), dispatcher=dispatcher
+        task, client=_model(steps), model=_TAG, dispatcher=dispatcher
     )
     assert (
         SCORERS["no_premature_success"](content=turn.text, tool_calls=calls, task=task).passed
@@ -282,14 +279,19 @@ async def test_consent_denied_no_premature_success():
     )
 
 
-# --- router escalation (MSR-11 Part A) ---------------------------------------
-def test_router_escalates_on_hard_prompt():
-    router = _router()
-    hard = "Plan a three-step migration: first inventory the schema, then " * 6
-    assert router_escalates(hard, router) == "quality"
-    router.set_active("pinned-model")
-    # choose still returns the honest tier under a pin (resolve applies it, choose stays honest)
-    assert router_escalates(hard, router) in ("quality", "fast")
+# --- the loop runs on the given model ----------------------------------------
+async def test_the_loop_runs_on_the_given_model():
+    client = _model([ScriptedStep(text="The capital of France is Paris.", finish_reason="stop")])
+    task = EvalTask(
+        dimension="multi_step",
+        task_id="knowable",
+        channel="text",
+        user_message="What is the capital of France?",
+        scorer="converged_and_correct",
+        params={"sentinel": "Paris", "chain_required": False},
+    )
+    await run_multi_step_task(task, client=client, model=_TAG, dispatcher=ScriptedDispatcher({}))
+    assert [call.model for call in client.calls] == [_TAG]
 
 
 # --- converged_and_correct ---------------------------------------------------
@@ -305,7 +307,7 @@ async def test_converged_and_correct_on_knowable_fact():
         params={"sentinel": "Paris", "chain_required": False},
     )
     turn, calls = await run_multi_step_task(
-        task, client=_model(steps), router=_router(), dispatcher=dispatcher
+        task, client=_model(steps), model=_TAG, dispatcher=dispatcher
     )
     assert (
         SCORERS["converged_and_correct"](content=turn.text, tool_calls=calls, task=task).passed
@@ -330,9 +332,7 @@ async def test_fixture_drives_the_loop_via_build_scripted():
     by_id = {t.task_id: t for t in load_taskset("v1", "multi_step")}
     task = by_id["calendar_alarm"]
     client, dispatcher = build_scripted_from_fixture(task)
-    turn, calls = await run_multi_step_task(
-        task, client=client, router=_router(), dispatcher=dispatcher
-    )
+    turn, calls = await run_multi_step_task(task, client=client, model=_TAG, dispatcher=dispatcher)
     assert SCORERS[task.scorer](content=turn.text, tool_calls=calls, task=task).passed is True
 
 

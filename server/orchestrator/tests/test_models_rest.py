@@ -7,7 +7,7 @@ These exercise ``GET /v1/models``, ``POST /v1/models/active``, and
 ``POST /v1/models/pull`` against a fake :class:`ModelManagementClient` and a real
 file-backed :class:`~orchestrator.model_prefs.ModelPrefs` on a temp path, so no
 live Ollama or GPU is needed. They cover the listing shape, the pin-then-persist
-ordering, the auto-restore, persistence across a router rebuild, the streamed
+ordering, the auto-restore, the pick becoming the selected model, the streamed
 pull, and the error envelope for a bad tag.
 """
 
@@ -131,16 +131,14 @@ async def test_set_active_null_restores_routing_without_pinning(
     assert fake_client.pinned == []
 
 
-async def test_set_active_applies_to_the_request_router(
+async def test_set_active_becomes_the_selected_model(
     http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
 ) -> None:
-    """After a switch, the per-request router resolves every tier to the active tag."""
+    """After a switch, the selected model every turn runs on is the active tag."""
     await http.post("/v1/models/active", json={"model": "gemma4:31b"})
-    from orchestrator.main import request_router
+    from orchestrator.main import selected_model
 
-    router = request_router()
-    assert router.resolve("fast") == "gemma4:31b"
-    assert router.resolve("quality") == "gemma4:31b"
+    assert selected_model() == "gemma4:31b"
 
 
 async def test_set_active_bad_tag_is_404_and_does_not_persist(

@@ -3,19 +3,18 @@
 
 """The single-turn agent loop.
 
-This module drives one assistant turn against an injected ModelClient and an
-injected ModelRouter. It routes the turn to a model tier, assembles the model
-input inside-out, streams the completion, and yields normalized AgentEvents to
-the caller (the SSE adapter, or the buffered shim used by the non-streaming
-endpoint). The backend and the router are injected, so the loop never couples to
-Ollama, httpx, or a GPU and runs deterministically in tests against the scripted
-fakes in orchestrator.model.testing.
+This module drives one assistant turn against an injected ModelClient on the
+model tag the caller names. It assembles the model input inside-out, streams the
+completion, and yields normalized AgentEvents to the caller (the SSE adapter, or
+the buffered shim used by the non-streaming endpoint). The backend and the tag
+are injected, so the loop never couples to Ollama, httpx, or a GPU and runs
+deterministically in tests against the scripted fakes in
+orchestrator.model.testing.
 
-Scope (docs/specs/agent-loop.md sections 5, 6, 7, 8): tier routing via the
-injected ModelRouter (including the edge-to-fast switchover of section 5),
-streaming model steps, minimal inside-out prompt assembly (the base system prompt
-plus the recent history window), and the multi-step tool-dispatch loop (section
-8) when a ToolDispatcher is injected. Without a dispatcher the loop is a single
+Scope (docs/specs/agent-loop.md sections 6, 7, 8): streaming model steps,
+minimal inside-out prompt assembly (the base system prompt plus the recent
+history window), and the multi-step tool-dispatch loop (section 8) when a
+ToolDispatcher is injected. Without a dispatcher the loop is a single
 model step and tool calls are a documented seam, which is the phase-1 text-loop
 behavior; with one, every emitted tool call is dispatched through the port (a
 server tool runs in the orchestrator, a client tool round-trips to the phone for
@@ -37,7 +36,6 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import best_match
 
 from orchestrator.audit import AuditLog, ToolInvocation
-from orchestrator.model.router import ModelRouter
 from orchestrator.model.types import (
     AgentEvent,
     AssistantTextDelta,
@@ -113,7 +111,7 @@ def render_context_block() -> str:
     The section holds only what is stable from turn to turn. The clock itself rides
     the latest user message (see ``render_time_stamp``), because a value that changes
     every minute anywhere in the system prompt makes Ollama re-read the whole prompt
-    and history behind it: measured on the mini's fast tier, a follow-up turn in a new
+    and history behind it: measured on the mini's 26B model, a follow-up turn in a new
     minute spent 1.3 s in prompt evaluation against 0.16 s with the stamp on the user
     turn.
 
@@ -294,23 +292,17 @@ async def run_agent_turn(
     ctx: TurnContext,
     *,
     client: ModelClient,
-    router: ModelRouter,
+    model: str,
     assembler: PromptAssembler = _DEFAULT_ASSEMBLER,
     dispatcher: ToolDispatcher | None = None,
     audit: AuditLog | None = None,
 ) -> AsyncIterator[AgentEvent]:
     """Drive one assistant turn, streaming events to the caller.
 
-    Routes the turn to a tier via the injected router, resolves the tier to a
-    backend tag, assembles the model input, and streams the completion. Assistant
-    text is yielded as it arrives (so TTS can start on the first sentence) and the
-    turn ends with exactly one ``TurnCompleted``.
-
-    Tier routing runs through ``router.choose``, which honors an explicit
-    ``tier_override`` and switches an ``edge`` override over to ``fast`` with a
-    logged warning: the on-device E4B tier is the phone's offline fallback and is
-    never served live by the orchestrator (agent-loop.md section 5). The
-    switchover is transparent to the caller; the turn completes normally.
+    Assembles the model input for the given backend tag (the tag also selects
+    that model's prompt notes) and streams the completion. Assistant text is
+    yielded as it arrives (so TTS can start on the first sentence) and the turn
+    ends with exactly one ``TurnCompleted``.
 
     Two modes:
 
@@ -332,10 +324,11 @@ async def run_agent_turn(
       appends one immutable :class:`~orchestrator.audit.ToolInvocation`.
 
     Arguments:
-        ctx: The turn context: history, tools, and an optional tier override.
+        ctx: The turn context: history and tools.
         client: The injected model client. No global model coupling.
-        router: The injected tier router. The only place that maps a tier to a
-            backend tag, so tags are never hardcoded in the loop.
+        model: The backend tag every model step of this turn runs on. The caller
+            supplies it (the selected model on the live path), so no tag is ever
+            hardcoded in the loop.
         assembler: The prompt assembler that composes the system message and
             selects the callable tools (agent-loop.md section 7). Injectable for
             tests; defaults to the process-wide assembler.
@@ -348,8 +341,6 @@ async def run_agent_turn(
         ``AssistantTextDelta`` per streamed text run, then exactly one
         ``TurnCompleted`` carrying the finish reason and usage.
     """
-    tier = router.choose(ctx)
-    model = router.resolve(tier)
     base_messages, tools = assembler.build(ctx, model=model)
 
     if dispatcher is None:
@@ -605,7 +596,7 @@ async def run_agent_turn_buffered(
     ctx: TurnContext,
     *,
     client: ModelClient,
-    router: ModelRouter,
+    model: str,
     assembler: PromptAssembler = _DEFAULT_ASSEMBLER,
     dispatcher: ToolDispatcher | None = None,
     audit: AuditLog | None = None,
@@ -620,7 +611,7 @@ async def run_agent_turn_buffered(
     Arguments:
         ctx: The turn context.
         client: The injected model client.
-        router: The injected tier router.
+        model: The backend tag the turn runs on, forwarded to ``run_agent_turn``.
         assembler: The prompt assembler, forwarded to ``run_agent_turn``.
         dispatcher: The tool-dispatch port, forwarded to ``run_agent_turn``. When
             None, tool calls are not dispatched.
@@ -636,7 +627,7 @@ async def run_agent_turn_buffered(
     async for event in run_agent_turn(
         ctx,
         client=client,
-        router=router,
+        model=model,
         assembler=assembler,
         dispatcher=dispatcher,
         audit=audit,

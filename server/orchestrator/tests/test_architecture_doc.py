@@ -7,10 +7,10 @@
 #58: it explains the transport, the orchestrator, the models, and the speech
 pipeline, and points at the `docs/specs/*.md` contracts that are the source of
 truth for interface detail. An overview that names a renamed module, a spec that
-has moved, or a model alias the router no longer serves sends a new contributor
-down a dead path, so this test pins the prose to its sources: every referenced
-spec must exist on disk, every named orchestrator module must exist, and every
-model alias the doc advertises must be one the `ModelRouter` actually resolves.
+has moved, or a request model the server no longer accepts sends a new
+contributor down a dead path, so this test pins the prose to its sources: every
+referenced spec must exist on disk, every named orchestrator module must exist,
+and the doc names the one request model (`"sotto"`) and none of the old tiers.
 
 It lives with the orchestrator suite because that is the required CI gate, in the
 same spirit as `test_quickstart_doc.py`, though it governs a repository-level doc.
@@ -25,7 +25,6 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 ARCHITECTURE = REPO_ROOT / "docs" / "architecture.md"
-ROUTER = REPO_ROOT / "server" / "orchestrator" / "src" / "orchestrator" / "model" / "router.py"
 INDEX = REPO_ROOT / "docs" / "index.html"
 
 
@@ -103,25 +102,17 @@ def test_orchestrator_modules_named_and_exist(
     assert (REPO_ROOT / relpath).exists(), f"named module {relpath} does not exist"
 
 
-def _router_aliases() -> set[str]:
-    """The client-facing model aliases the router advertises."""
-    text = ROUTER.read_text()
-    return set(re.findall(r'"(sotto-[a-z]+)"', text))
-
-
-def test_model_aliases_match_the_router(architecture: str) -> None:
-    # The overview must describe the same client-facing aliases the router
-    # resolves, never a raw backend tag, so the two cannot drift apart.
-    aliases = _router_aliases()
-    assert {"sotto-fast", "sotto-quality", "sotto-auto", "sotto-local"} <= aliases
-    for alias in aliases:
-        assert alias in architecture, f"architecture overview must name the {alias} alias"
-
-
-@pytest.mark.parametrize("tier", ["26B", "31B", "E4B"])
-def test_model_tiers_are_described(architecture: str, tier: str) -> None:
-    # The three points on the latency/quality dial the design settles on.
-    assert tier in architecture, f"architecture overview must describe the {tier} tier"
+def test_architecture_names_the_single_request_model(architecture: str) -> None:
+    assert '"sotto"' in architecture
+    for gone in (
+        "sotto-fast",
+        "sotto-quality",
+        "sotto-auto",
+        "sotto-local",
+        "fast tier",
+        "quality tier",
+    ):
+        assert gone not in architecture
 
 
 @pytest.mark.parametrize("model", ["Parakeet", "whisper.cpp", "Kokoro"])

@@ -86,13 +86,13 @@ from orchestrator.memory_policy import MemoryOverrides, resolve_memory_retrieval
 from orchestrator.memory_rest import router as memory_router
 from orchestrator.memory_retrieval import MemoryRetriever
 from orchestrator.model.backends.ollama import ModelBackendError, OllamaModelClient
-from orchestrator.model.router import ModelRouter, UnknownModelAliasError
 from orchestrator.model.types import ModelClient, ModelMessage, TurnContext
 from orchestrator.model_prefs import ModelPrefs, resolve_selected_model
 from orchestrator.models_rest import ModelManagementClient
 from orchestrator.models_rest import router as models_router
 from orchestrator.rest import router as rest_router
 from orchestrator.schemas import (
+    SERVED_MODEL_ALIAS,
     ChatCompletionChoice,
     ChatCompletionRequest,
     ChatCompletionResponse,
@@ -132,7 +132,7 @@ _AUDIT_SWEEP_MIN_INTERVAL_SECONDS = 60.0
 # stream's [DONE] sentinel (memory.md section 7), so a hung extraction would hold
 # the completed turn open; this caps that wait, degrading a slow capture to no
 # artifact rather than withholding [DONE]. Generous, since the reply already
-# streamed and capture is a cheap fast-tier completion.
+# streamed and capture is a short, non-interactive completion.
 _CAPTURE_TIMEOUT_SECONDS = 30.0
 
 
@@ -450,7 +450,7 @@ app.include_router(audio_router)
 app.include_router(voice_router)
 
 # The model-management surface (issue #226): pick and pin a single active model
-# over the tier routing, list installed/loaded models, and download new ones. It
+# that serves every turn, list installed/loaded models, and download new ones. It
 # resolves the process model client and prefs lazily, so a test swap is honored.
 app.include_router(models_router)
 
@@ -857,22 +857,6 @@ def selected_model() -> str:
     )
 
 
-def request_router() -> ModelRouter:
-    """Build the router used on the live request path, from the selected model.
-
-    Both served tiers resolve to the one selected model, so the router only
-    survives to keep the alias echo and the edge downgrade working until it is
-    removed.
-
-    Returns:
-        A ModelRouter whose every tier is the selected model.
-    """
-    model = selected_model()
-    router = ModelRouter({"fast": model, "quality": model})
-    router.set_active(model)
-    return router
-
-
 def get_model_client() -> ModelClient:
     """Provide the process-wide model client.
 
@@ -1134,7 +1118,7 @@ async def _capture_proposals(
     overrides: MemoryOverrides,
     *,
     client: ModelClient,
-    router: ModelRouter,
+    model: str,
 ) -> dict[str, object] | None:
     """Propose memories from a finished turn as a deliverable artifact (section 7).
 
@@ -1148,15 +1132,15 @@ async def _capture_proposals(
     ``auto_capture`` override, so a project can opt in (or out) independently. When
     the effective config is disabled the model is never consulted. Capture is a
     best-effort suggestion, so any failure degrades to no artifact rather than
-    breaking the reply the user already received; the extraction summarization runs
-    on the fast tier, since it is a cheap, non-interactive completion.
+    breaking the reply the user already received; the extraction runs on the same
+    model that produced the reply.
 
     Arguments:
         ctx: The finished turn's context, carrying its history and project scope.
         reply_text: The full assistant reply, appended to the summarized history.
         overrides: The owning project's per-project memory controls.
         client: The model client to run the extraction completion on.
-        router: The tier router, used to resolve the fast-tier backend tag.
+        model: The backend tag the turn ran on, reused for the extraction.
 
     Returns:
         The capture artifact when proposals were made, else None.
@@ -1165,8 +1149,8 @@ async def _capture_proposals(
     if not config.enabled:
         return None
     # The whole step is guarded and time-bounded: capture is best-effort context,
-    # so a tag-resolution slip, a failed extraction, or a hung model call degrades
-    # to no artifact rather than breaking a turn the user already received.
+    # so a failed extraction or a hung model call degrades to no artifact rather
+    # than breaking a turn the user already received.
     try:
         history = [*ctx.history, ModelMessage(role="assistant", content=reply_text)]
         proposals = await asyncio.wait_for(
@@ -1174,7 +1158,7 @@ async def _capture_proposals(
                 history,
                 project_id=ctx.project_id,
                 model_client=client,
-                model=router.resolve("fast"),
+                model=model,
                 config=config,
             ),
             timeout=_CAPTURE_TIMEOUT_SECONDS,
@@ -1198,8 +1182,9 @@ async def chat_completions(
 ) -> ChatCompletionResponse | StreamingResponse:
     """Complete a chat conversation (api.md sections 5-8).
 
-    Resolves the model-tier alias and the owning project/chat, then runs the
-    conversation through the agent loop against the injected model client. When
+    Checks that the request names the served model (``"sotto"``), resolves the
+    owning project/chat, then runs the conversation through the agent loop on the
+    selected model. The response reports that model's backend tag. When
     ``stream`` is true the reply is a Server-Sent Events stream of
     ``chat.completion.chunk`` events (api.md section 8); otherwise the aggregated
     JSON response is returned. Both forms echo the resolved ids in the
@@ -1219,7 +1204,8 @@ async def chat_completions(
 
     Raises:
         APIError: 400 ``messages_empty`` for empty messages, 404 ``model_not_found``
-            for an unknown model, or the routing errors from ``_resolve_routing``.
+            for a ``model`` other than ``"sotto"``, or the routing errors from
+            ``_resolve_routing``.
     """
     if not request.messages:
         raise APIError(
@@ -1242,20 +1228,21 @@ async def chat_completions(
         voice=(x_sotto_voice or "").strip().lower() in {"1", "true", "yes"},
         now=current_turn_now(),
     )
-    router = request_router()
 
-    # Resolve the model alias before any routing side effect (chat creation) so an
-    # unknown model fails cleanly without leaving an orphan chat (api.md section 6).
-    try:
-        alias = router.resolve_alias(request.model, ctx)
-    except UnknownModelAliasError as exc:
+    # Check the requested model before any routing side effect (chat creation) so
+    # an unknown model fails cleanly without leaving an orphan chat (api.md
+    # section 6). Clients name the service, never a tag.
+    if request.model != SERVED_MODEL_ALIAS:
         raise APIError(
             status_code=404,
-            message=f"model '{request.model}' matches no known alias",
+            message=f"model '{request.model}' is not served; send \"{SERVED_MODEL_ALIAS}\"",
             type_="not_found",
             param="model",
             code="model_not_found",
-        ) from exc
+        )
+    # Read the selection once per turn: the loop, the capture extraction, and the
+    # reported model all name the same tag even if the pick changes mid-turn.
+    model = selected_model()
 
     project, chat_id = _resolve_routing(
         request, project_header=x_sotto_project_id, chat_header=x_sotto_chat_id
@@ -1272,22 +1259,10 @@ async def chat_completions(
     ctx.project_instructions = project.instructions
     ctx.enabled_tools, ctx.disabled_tools = resolve_tools(project.tool_overrides)
 
-    # Inject the turn's relevant global memories before the tier is pinned so the
-    # router accounts for the injected text, and so a Work fact never surfaces in a
+    # Inject the turn's relevant global memories so a Work fact never surfaces in a
     # Home chat: the scope pre-filter lives in the retriever's index (memory.md
     # section 2). Off by default, so this is a no-op until a deployment opts in.
     ctx.memories = await _recall_memories(ctx, project.memory_overrides)
-
-    # Pin the dispatch tier now that the full turn context (enabled tools, project
-    # instructions) is built. The early resolve_alias above only validated the
-    # model and guarded against an orphan chat. Re-resolving here means sotto-auto
-    # runs router.choose against the REAL context, so a turn enabling a high-risk
-    # tool or assembling a large prompt escalates to quality (agent-loop.md
-    # section 5 rule 2); an explicit sotto-fast/quality keeps its requested tier
-    # (rule 1). The agent loop re-runs choose, so the override keeps the dispatch
-    # aligned with the echoed alias.
-    alias = router.resolve_alias(request.model, ctx)
-    ctx.tier_override = alias.tier
 
     # Persist the incoming user turn before generation so a barge-in still records
     # what the user said (data-and-rest.md section 6). Symmetric across both
@@ -1299,20 +1274,20 @@ async def chat_completions(
 
     if request.stream:
         events = run_agent_turn(
-            ctx, client=client, router=router, dispatcher=_tool_dispatcher, audit=_audit_log
+            ctx, client=client, model=model, dispatcher=_tool_dispatcher, audit=_audit_log
         )
         include_usage = request.stream_options is not None and request.stream_options.include_usage
         body = sse_chat_stream(
             events,
             completion_id=f"chatcmpl-{uuid.uuid4().hex}",
             created=int(time.time()),
-            model=alias.alias,
+            model=model,
             include_usage=include_usage,
             on_complete=lambda text, _reason, _usage: _persist_assistant_message(
                 record_chat_id, text
             ),
             on_capture=lambda text: _capture_proposals(
-                ctx, text, project.memory_overrides, client=client, router=router
+                ctx, text, project.memory_overrides, client=client, model=model
             ),
         )
         headers = {
@@ -1329,7 +1304,7 @@ async def chat_completions(
         return StreamingResponse(body, media_type="text/event-stream", headers=headers)
 
     turn = await run_agent_turn_buffered(
-        ctx, client=client, router=router, dispatcher=_tool_dispatcher, audit=_audit_log
+        ctx, client=client, model=model, dispatcher=_tool_dispatcher, audit=_audit_log
     )
     # A backend that failed mid-turn yields finish_reason "error". Surface it as a
     # 502 rather than a 200 with empty content, and return before persisting so a
@@ -1356,8 +1331,7 @@ async def chat_completions(
     if chat_id is not None:
         response.headers["X-Sotto-Chat-Id"] = chat_id
     return ChatCompletionResponse(
-        model=alias.alias,
-        system_fingerprint=alias.tag,
+        model=model,
         project_id=project_id,
         chat_id=chat_id,
         choices=[

@@ -128,7 +128,7 @@ async def test_non_streamed_completion_matches_schema_and_echoes_ids(
     """A non-streamed completion validates against ChatCompletionResponse (api.md 8.1).
 
     Asserts the OpenAI shape (object, single choice, index 0, assistant role, stop
-    reason, populated usage), that the resolved model alias is echoed, and that the
+    reason, populated usage), that the served backend tag is reported, and that the
     resolved project/chat ids appear both in the body and in the
     X-Sotto-Project-Id / X-Sotto-Chat-Id response headers.
 
@@ -139,7 +139,7 @@ async def test_non_streamed_completion_matches_schema_and_echoes_ids(
     """
     response = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
     )
 
     assert response.status_code == 200
@@ -158,8 +158,9 @@ async def test_non_streamed_completion_matches_schema_and_echoes_ids(
     assert {"prompt_tokens", "completion_tokens", "total_tokens"} <= body["usage"].keys()
     assert parsed.usage.total_tokens > 0
 
-    # The resolved model alias is echoed back (api.md section 6, section 12).
-    assert body["model"] == "sotto-fast"
+    # The served backend tag is reported, never the request alias (api.md 6, 12).
+    assert body["model"] == "sotto-test-model"
+    assert "system_fingerprint" not in body
 
     assert body["project_id"] and body["chat_id"]
     assert response.headers["X-Sotto-Project-Id"] == body["project_id"]
@@ -183,7 +184,7 @@ async def test_streamed_completion_follows_five_step_sequence(
         "POST",
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "stream": True,
         },
@@ -203,8 +204,8 @@ async def test_streamed_completion_follows_five_step_sequence(
     assert len(ids) == 1
     assert ids.pop().startswith("chatcmpl-")
 
-    # Every chunk echoes the resolved model alias (api.md section 6, section 12).
-    assert {c["model"] for c in chunks} == {"sotto-fast"}
+    # Every chunk reports the served backend tag (api.md section 6, section 12).
+    assert {c["model"] for c in chunks} == {"sotto-test-model"}
 
     # Role-first chunk: delta carries only the role, finish_reason null.
     role = chunks[0]
@@ -230,7 +231,7 @@ async def test_stream_usage_chunk_present_only_when_requested(
 
     async def usage_chunks(include: bool) -> list[dict[str, object]]:
         payload = {
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "stream": True,
         }
@@ -259,7 +260,7 @@ async def test_empty_messages_is_400_invalid_request(client: httpx.AsyncClient) 
     """Empty messages returns 400 invalid_request_error / messages_empty (api.md 9)."""
     response = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": []},
+        json={"model": "sotto", "messages": []},
     )
 
     assert response.status_code == 400
@@ -289,7 +290,7 @@ async def test_unknown_project_is_404_project_not_found(client: httpx.AsyncClien
     """An unknown project id returns 404 project_not_found (api.md 7.3, 9)."""
     response = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
         headers={"X-Sotto-Project-Id": "proj_missing"},
     )
 
@@ -308,7 +309,7 @@ async def test_unknown_chat_is_404_chat_not_found(
 
     response = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
         headers={"X-Sotto-Project-Id": project.id, "X-Sotto-Chat-Id": "chat_missing"},
     )
 
@@ -324,7 +325,7 @@ async def test_header_body_id_mismatch_is_400_id_conflict(client: httpx.AsyncCli
     response = await client.post(
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "project_id": "proj_body",
         },
@@ -343,7 +344,7 @@ async def test_unknown_openai_field_is_ignored(client: httpx.AsyncClient) -> Non
     response = await client.post(
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "seed": 7,
         },
@@ -361,7 +362,7 @@ async def test_authorization_header_is_neither_required_nor_validated(
     so the orchestrator must serve identically whether the request carries no
     Authorization header or a bogus one, and never return 401/403.
     """
-    payload = {"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]}
+    payload = {"model": "sotto", "messages": [{"role": "user", "content": "hi"}]}
 
     without = await client.post("/v1/chat/completions", json=payload)
     with_bogus = await client.post(
@@ -389,7 +390,7 @@ async def test_mid_stream_error_ends_without_done(client: httpx.AsyncClient) -> 
         "POST",
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "stream": True,
         },
@@ -489,7 +490,7 @@ async def test_missing_chat_id_creates_chat_and_persists_turn(
     """
     response = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
     )
 
     assert response.status_code == 200
@@ -517,7 +518,7 @@ async def test_only_the_latest_user_turn_is_persisted(
     response = await client.post(
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [
                 {"role": "user", "content": "first turn"},
                 {"role": "assistant", "content": "first reply"},
@@ -547,7 +548,7 @@ async def test_persistence_survives_a_store_restart(
     """
     response = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
     )
     assert response.status_code == 200
     body = response.json()
@@ -580,7 +581,7 @@ async def test_store_false_records_nothing(
     response = await client.post(
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "store": False,
         },

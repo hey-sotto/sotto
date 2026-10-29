@@ -120,10 +120,6 @@ async def test_run_suite_runs_multi_step_through_the_agent_loop():
     # the fixture's canned tool_results, every multi_step task scores correctly
     # (a single-turn path fails the multi-hop tasks like calendar_alarm).
     from orchestrator.eval.dimensions.multi_step import build_scripted_model
-    from orchestrator.model.router import ModelRouter
-
-    router = ModelRouter({"fast": "m", "quality": "m"})
-    router.set_active("m")
 
     report = await run_suite(
         model="m",
@@ -133,7 +129,6 @@ async def test_run_suite_runs_multi_step_through_the_agent_loop():
         suite_version="v1",
         surface_for=lambda think: None,  # unused for a loop-only run
         client_for=lambda task: build_scripted_model(task),
-        router=router,
     )
     tasks = [t for d in report.dimensions for t in d.tasks]
     assert tasks and all(t.think == "off" for t in tasks)  # loop runs think-off only
@@ -143,8 +138,8 @@ async def test_run_suite_runs_multi_step_through_the_agent_loop():
     assert all(t.latency_p50 is None for t in tasks)  # loop latency is not representative
 
 
-async def test_run_suite_requires_client_and_router_for_a_loop_dimension():
-    with pytest.raises(ValueError, match="requires both client_for and router"):
+async def test_run_suite_requires_a_client_for_a_loop_dimension():
+    with pytest.raises(ValueError, match="requires client_for"):
         await run_suite(
             model="m",
             think_modes=["off"],
@@ -190,10 +185,7 @@ async def test_run_suite_without_notes_records_none():
 
 async def test_loop_task_uses_the_notes_and_keeps_draws():
     from orchestrator.eval.dimensions.multi_step import build_scripted_model
-    from orchestrator.model.router import ModelRouter
 
-    router = ModelRouter({"fast": "m", "quality": "m"})
-    router.set_active("m")
     clients = []
 
     def client_for(task):
@@ -209,7 +201,6 @@ async def test_loop_task_uses_the_notes_and_keeps_draws():
         suite_version="v1",
         surface_for=lambda think: None,
         client_for=client_for,
-        router=router,
         keep_draws=True,
         notes_for=fixed_prompt_notes("Be terse."),
     )
@@ -223,10 +214,7 @@ async def test_loop_task_uses_the_notes_and_keeps_draws():
 
 async def test_loop_task_drops_draws_by_default():
     from orchestrator.eval.dimensions.multi_step import build_scripted_model
-    from orchestrator.model.router import ModelRouter
 
-    router = ModelRouter({"fast": "m", "quality": "m"})
-    router.set_active("m")
     report = await run_suite(
         model="m",
         think_modes=["off"],
@@ -235,7 +223,6 @@ async def test_loop_task_drops_draws_by_default():
         suite_version="v1",
         surface_for=lambda think: None,
         client_for=lambda task: build_scripted_model(task),
-        router=router,
     )
     assert all(t.draws == [] for d in report.dimensions for t in d.tasks)
 
@@ -256,42 +243,31 @@ async def test_run_suite_records_an_empty_lookup_as_no_notes():
     assert all("## Notes for this model" not in r.messages[0].content for r in requests)
 
 
-@pytest.mark.parametrize("pin", [None, "other"])
-async def test_run_suite_refuses_a_loop_router_that_resolves_another_model(pin):
+async def test_loop_tasks_run_on_the_reports_model():
     from orchestrator.eval.dimensions.multi_step import build_scripted_model
-    from orchestrator.model.router import ModelRouter
 
-    router = ModelRouter({"fast": "m", "quality": "other"})
-    router.set_active(pin)
-    with pytest.raises(ValueError, match="other"):
-        await run_suite(
-            model="m",
-            think_modes=["off"],
-            samples=1,
-            dimensions=["multi_step"],
-            suite_version="v1",
-            surface_for=lambda think: None,
-            client_for=lambda task: build_scripted_model(task),
-            router=router,
-        )
+    clients = []
 
+    def client_for(task):
+        client = build_scripted_model(task)
+        clients.append(client)
+        return client
 
-async def test_run_suite_accepts_a_loop_router_spelling_the_model_canonically():
-    from orchestrator.eval.dimensions.multi_step import build_scripted_model
-    from orchestrator.model.router import ModelRouter
-
-    router = ModelRouter({"fast": "m:latest", "quality": "m:latest"})
-    report = await run_suite(
+    await run_suite(
         model="m",
         think_modes=["off"],
         samples=1,
         dimensions=["multi_step"],
         suite_version="v1",
         surface_for=lambda think: None,
-        client_for=lambda task: build_scripted_model(task),
-        router=router,
+        client_for=client_for,
+        notes_for=lambda tag: "Be terse." if tag == "m" else None,
     )
-    assert report.dimensions
+    calls = [call for c in clients for call in c.calls]
+    assert calls
+    # Every loop step sends the report's model and that model's notes.
+    assert all(call.model == "m" for call in calls)
+    assert all("Be terse." in call.messages[0].content for call in calls)
 
 
 async def test_a_run_is_one_model_with_no_verdict():

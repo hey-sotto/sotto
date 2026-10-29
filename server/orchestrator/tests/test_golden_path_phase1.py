@@ -144,7 +144,7 @@ async def test_phase1_golden_path(client: httpx.AsyncClient) -> None:
     non_streamed = await client.post(
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "What's the capital of France?"}],
             "stream": False,
         },
@@ -162,7 +162,7 @@ async def test_phase1_golden_path(client: httpx.AsyncClient) -> None:
         "POST",
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "Say it again."}],
             "stream": True,
         },

@@ -16,6 +16,11 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+# The one ``model`` value a chat completion request may send. The orchestrator
+# serves a single selected model, so clients name the service rather than a tag;
+# the response reports the backend tag that actually produced the reply.
+SERVED_MODEL_ALIAS: str = "sotto"
+
 
 class ChatMessage(BaseModel):
     """A single message in a chat completion request or response.
@@ -49,7 +54,8 @@ class ChatCompletionRequest(BaseModel):
     section 5.1).
 
     Arguments:
-        model: Model-tier alias or backend tag to use (api.md section 6).
+        model: Must be ``"sotto"`` (:data:`SERVED_MODEL_ALIAS`); the server serves
+            its one selected model and reports that model's tag in the response.
         messages: The conversation history to complete.
         stream: When true, the response is a Server-Sent Events stream of
             ``chat.completion.chunk`` events (api.md section 8); otherwise the
@@ -117,10 +123,9 @@ class ChatCompletionResponse(BaseModel):
         id: Unique identifier for this completion.
         object: Object type discriminator, always "chat.completion".
         created: Unix timestamp (seconds) when the completion was created.
-        model: Resolved model-tier alias that produced the completion (api.md 6).
+        model: The backend tag of the selected model that produced the completion.
         choices: The generated choices.
         usage: Token accounting for the completion.
-        system_fingerprint: Optional raw backend tag behind the resolved alias.
         project_id: SOTTO routing extension: the resolved owning project (api.md 7).
         chat_id: SOTTO routing extension: the resolved target chat (api.md 7), or
             None for a ``store: false`` turn that resolved no chat (api.md 7.5).
@@ -132,7 +137,6 @@ class ChatCompletionResponse(BaseModel):
     model: str
     choices: list[ChatCompletionChoice]
     usage: Usage = Field(default_factory=Usage)
-    system_fingerprint: str | None = None
     project_id: str
     chat_id: str | None
 

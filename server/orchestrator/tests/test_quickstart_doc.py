@@ -98,12 +98,11 @@ def test_verification_step_is_present(quickstart: str) -> None:
     assert "/v1/chat/completions" in quickstart
 
 
-def test_completion_example_uses_a_client_alias(quickstart: str) -> None:
-    # The chat surface accepts the client-facing aliases from the router
-    # (sotto-fast / sotto-quality / sotto-auto / sotto-local), never a raw
-    # backend tag; sending `gemma4:26b` as the request model returns 404. Pin the
-    # verification example to a valid alias so it cannot regress to a dead command.
-    assert '"model": "sotto-fast"' in quickstart
+def test_completion_example_uses_the_sotto_model(quickstart: str) -> None:
+    # The chat surface accepts only `"model": "sotto"`, never a raw backend tag or
+    # an old tier alias; anything else returns 404. Pin the verification example to
+    # it so it cannot regress to a dead command.
+    assert '"model": "sotto"' in quickstart
 
 
 def test_no_em_dashes(quickstart: str) -> None:

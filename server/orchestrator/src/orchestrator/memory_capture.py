@@ -237,7 +237,7 @@ async def propose_memories(
         history: The finished turn's messages, in chronological order.
         project_id: The chat's project, or None for a no-project chat.
         model_client: The model boundary to run the summarization completion on.
-        model: The resolved backend tag the caller's router chose.
+        model: The backend tag to run the summarization on.
         config: Capture tunables, or None for the disabled-by-default baseline.
 
     Returns:

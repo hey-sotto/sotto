@@ -4,9 +4,9 @@
 """Tests for the single-turn agent loop.
 
 These drive run_agent_turn with deterministic in-process model clients and an
-injected ModelRouter, so no network or model is needed. They assert tier
-resolution, prompt assembly from the turn history, streamed event handling, and
-the buffered shim, per docs/specs/agent-loop.md sections 5, 6, and 7.
+explicit model tag, so no network or model is needed. They assert that the given
+tag is sent, prompt assembly from the turn history, streamed event handling, and
+the buffered shim, per docs/specs/agent-loop.md sections 6 and 7.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from orchestrator.agent import (
     run_agent_turn,
     run_agent_turn_buffered,
 )
-from orchestrator.model.router import ModelRouter
 from orchestrator.model.testing import EchoModelClient, ScriptedModelClient, ScriptedStep
 from orchestrator.model.types import (
     AssistantTextDelta,
@@ -27,10 +26,8 @@ from orchestrator.model.types import (
     TurnContext,
 )
 
-
-def _router() -> ModelRouter:
-    """Build a router with distinct tags so the resolved tier is observable."""
-    return ModelRouter({"fast": "tag-fast", "quality": "tag-quality", "edge": "tag-edge"})
+# The tag every turn in this module runs on, distinct so a test can observe it.
+_MODEL = "tag-x"
 
 
 def _ctx(history: list[ModelMessage], **overrides: object) -> TurnContext:
@@ -46,10 +43,10 @@ def _ctx(history: list[ModelMessage], **overrides: object) -> TurnContext:
     return TurnContext(**base)  # type: ignore[arg-type]
 
 
-async def _drain(ctx: TurnContext, *, client: object, router: ModelRouter) -> list[object]:
+async def _drain(ctx: TurnContext, *, client: object, model: str = _MODEL) -> list[object]:
     """Collect every event the loop yields for a turn."""
     events: list[object] = []
-    async for event in run_agent_turn(ctx, client=client, router=router):  # type: ignore[arg-type]
+    async for event in run_agent_turn(ctx, client=client, model=model):  # type: ignore[arg-type]
         events.append(event)
     return events
 
@@ -61,7 +58,7 @@ async def test_returns_scripted_assistant_text() -> None:
     reply = await run_agent_turn_buffered(
         _ctx([ModelMessage(role="user", content="capital of France?")]),
         client=client,
-        router=_router(),
+        model=_MODEL,
     )
 
     assert reply.text == "Paris."
@@ -76,7 +73,7 @@ async def test_streamed_chunks_are_concatenated() -> None:
     reply = await run_agent_turn_buffered(
         _ctx([ModelMessage(role="user", content="what is left?")]),
         client=client,
-        router=_router(),
+        model=_MODEL,
     )
 
     assert reply.text == long_text
@@ -91,7 +88,7 @@ async def test_buffered_turn_surfaces_error_finish_reason() -> None:
     client = ScriptedModelClient([ScriptedStep(text="", finish_reason="error")])
 
     result = await run_agent_turn_buffered(
-        _ctx([ModelMessage(role="user", content="hi")]), client=client, router=_router()
+        _ctx([ModelMessage(role="user", content="hi")]), client=client, model=_MODEL
     )
 
     assert result.finish_reason == "error"
@@ -103,7 +100,7 @@ async def test_buffered_turn_preserves_length_finish_reason() -> None:
     client = ScriptedModelClient([ScriptedStep(text="partial", finish_reason="length")])
 
     result = await run_agent_turn_buffered(
-        _ctx([ModelMessage(role="user", content="hi")]), client=client, router=_router()
+        _ctx([ModelMessage(role="user", content="hi")]), client=client, model=_MODEL
     )
 
     assert result.finish_reason == "length"
@@ -117,7 +114,7 @@ async def test_streaming_yields_text_deltas_then_one_completion() -> None:
     events = await _drain(
         _ctx([ModelMessage(role="user", content="hi")]),
         client=client,
-        router=_router(),
+        model=_MODEL,
     )
 
     assert isinstance(events[-1], TurnCompleted)
@@ -138,7 +135,7 @@ async def test_prompt_assembly_prepends_base_system_prompt() -> None:
             ]
         ),
         client=client,
-        router=_router(),
+        model=_MODEL,
     )
 
     sent = client.calls[0].messages
@@ -151,18 +148,17 @@ async def test_prompt_assembly_prepends_base_system_prompt() -> None:
     ]
 
 
-async def test_request_carries_the_router_resolved_tag() -> None:
-    """The router-resolved tag is sent as the request model, never hardcoded."""
+async def test_the_loop_sends_the_given_model() -> None:
+    """The caller's tag is sent as the request model, never hardcoded."""
     client = ScriptedModelClient([ScriptedStep(text="ok")])
 
     await run_agent_turn_buffered(
         _ctx([ModelMessage(role="user", content="hi")]),
         client=client,
-        router=_router(),
+        model="tag-x",
     )
 
-    # No override and a benign prompt resolve to the fast tier.
-    assert client.calls[0].model == "tag-fast"
+    assert client.calls[0].model == "tag-x"
 
 
 async def test_client_is_injected_not_global() -> None:
@@ -172,11 +168,9 @@ async def test_client_is_injected_not_global() -> None:
     scripted = await run_agent_turn_buffered(
         _ctx(history),
         client=ScriptedModelClient([ScriptedStep(text="scripted reply")]),
-        router=_router(),
+        model=_MODEL,
     )
-    echoed = await run_agent_turn_buffered(
-        _ctx(history), client=EchoModelClient(), router=_router()
-    )
+    echoed = await run_agent_turn_buffered(_ctx(history), client=EchoModelClient(), model=_MODEL)
 
     assert scripted.text == "scripted reply"
     assert echoed.text == "echo me"
@@ -202,7 +196,7 @@ async def test_tool_calls_are_a_documented_seam_not_dispatched() -> None:
     events = await _drain(
         _ctx([ModelMessage(role="user", content="search")]),
         client=client,
-        router=_router(),
+        model=_MODEL,
     )
 
     assert [e for e in events if isinstance(e, AssistantTextDelta)] == []
@@ -212,12 +206,11 @@ async def test_tool_calls_are_a_documented_seam_not_dispatched() -> None:
 
 async def test_turn_sends_the_resolved_models_notes() -> None:
     client = ScriptedModelClient([ScriptedStep(text="ok", finish_reason="stop")])
-    router = ModelRouter({"fast": "m:1", "quality": "m:1"})
     assembler = PromptAssembler(notes_for=lambda t: "Be terse." if t == "m:1" else None)
     await run_agent_turn_buffered(
         _ctx([ModelMessage(role="user", content="hi")]),
         client=client,
-        router=router,
+        model="m:1",
         assembler=assembler,
     )
     assert "## Notes for this model\nBe terse." in client.calls[0].messages[0].content

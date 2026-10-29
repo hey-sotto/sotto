@@ -15,7 +15,6 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from ..agent import _DEFAULT_ASSEMBLER, PromptAssembler
-from ..model.tags import canonical_tag
 from ..prompt_notes import NotesLookup, load_prompt_notes, notes_sha256
 from .dimensions import DIMENSIONS, HOST_CHECKS, LOOP_DIMENSIONS
 from .dimensions.multi_step import build_scripted_dispatcher, run_multi_step_task
@@ -36,7 +35,6 @@ from .types import (
 )
 
 if TYPE_CHECKING:
-    from ..model.router import ModelRouter
     from ..model.types import ModelClient
 
 Scorer = Callable[..., Draw]
@@ -51,9 +49,6 @@ type ClientFactory = Callable[[EvalTask], ModelClient]
 
 # Callback invoked once per completed cell with the progress event dict.
 ProgressCallback = Callable[[dict], None]
-
-# The served tiers the agent loop's router can choose between for a loop task.
-_LOOP_ROUTER_TIERS = ("fast", "quality")
 
 
 def _median_latency(draws: list[Draw]) -> LatencySample | None:
@@ -170,7 +165,7 @@ async def run_loop_task(
     samples: int,
     scorer: Scorer,
     client_for: ClientFactory,
-    router: ModelRouter,
+    model: str,
     keep_draws: bool = False,
     assembler: PromptAssembler = _DEFAULT_ASSEMBLER,
 ) -> TaskResult:
@@ -192,7 +187,7 @@ async def run_loop_task(
         samples: The number of draws to sample.
         scorer: The dimension's dispatch scorer.
         client_for: Factory building a ModelClient for the agent loop.
-        router: The router the agent loop resolves the model tag through.
+        model: The backend tag the agent loop runs on (the model under test).
         keep_draws: Whether to keep the individual draws (content, tool calls,
             scorer detail) on the result.
         assembler: The prompt assembler the loop builds requests with; carries the
@@ -206,7 +201,7 @@ async def run_loop_task(
         client = client_for(task)
         dispatcher = build_scripted_dispatcher(task)
         turn, model_calls = await run_multi_step_task(
-            task, client=client, router=router, dispatcher=dispatcher, assembler=assembler
+            task, client=client, model=model, dispatcher=dispatcher, assembler=assembler
         )
         draw = scorer(content=turn.text, tool_calls=model_calls, task=task)
         draw.content = turn.text
@@ -303,7 +298,6 @@ async def run_suite(
     suite_version: str,
     surface_for: SurfaceFactory,
     client_for: ClientFactory | None = None,
-    router: ModelRouter | None = None,
     on_progress: ProgressCallback | None = None,
     host_label: str = "local",
     temperature: float = 0.0,
@@ -325,9 +319,9 @@ async def run_suite(
 
     Loop dimensions (multi_step, in ``LOOP_DIMENSIONS``) cannot be scored from a
     single model turn, so they run through the real agent loop
-    (:func:`run_loop_task`) using ``client_for`` and ``router`` rather than
-    ``surface_for``, at the production think-off posture. A run that includes one
-    must supply both ``client_for`` and ``router``.
+    (:func:`run_loop_task`) using ``client_for`` rather than ``surface_for``, on
+    ``model`` at the production think-off posture. A run that includes one must
+    supply ``client_for``.
 
     Host-behavior dimensions (the memory checks in ``HOST_CHECKS``) have no
     per-turn model scorer, so they are excluded from this model-scored loop and
@@ -345,8 +339,6 @@ async def run_suite(
         surface_for: Factory called once per think mode to build a surface.
         client_for: Factory building a ModelClient for a loop dimension's agent
             loop; required when a loop dimension is requested.
-        router: The router a loop dimension's agent loop resolves the model tag
-            through; required when a loop dimension is requested.
         on_progress: Optional per-cell progress callback.
         host_label: The host label recorded on the report.
         temperature: Sampling temperature passed to each request.
@@ -381,22 +373,10 @@ async def run_suite(
     host = [d for d in dimensions if d in HOST_CHECKS]
 
     has_loop = any(d in LOOP_DIMENSIONS for d in scored)
-    if has_loop and (client_for is None or router is None):
+    if has_loop and client_for is None:
         raise ValueError(
-            "a loop dimension (multi_step) requires both client_for and router; "
-            "they drive its agent loop"
+            "a loop dimension (multi_step) requires client_for; it drives its agent loop"
         )
-    if has_loop:
-        # The agent loop asks the router for its tag, and the assembler looks the
-        # notes up by that tag. Every tier must resolve to the model under test, or
-        # loop tasks would send notes (and a model) other than the ones recorded.
-        for tier in _LOOP_ROUTER_TIERS:
-            resolved = router.resolve(tier)  # type: ignore[union-attr]
-            if canonical_tag(resolved) != canonical_tag(model):
-                raise ValueError(
-                    f"the loop router resolves tier '{tier}' to '{resolved}', not the model "
-                    f"under test '{model}'; pin it with set_active('{model}')"
-                )
 
     assembler = PromptAssembler(notes_for=notes_for)
     model_notes = notes_for(model)
@@ -458,14 +438,14 @@ async def run_suite(
             task_results: list[TaskResult] = []
             for task in tasks_by_dim[dim]:
                 if dim in LOOP_DIMENSIONS:
-                    # The agent loop is production think-off; client_for and router
-                    # are guaranteed non-None here by the has_loop check above.
+                    # The agent loop is production think-off; client_for is
+                    # guaranteed non-None here by the has_loop check above.
                     result = await run_loop_task(
                         task=task,
                         samples=samples,
                         scorer=scorer,
                         client_for=client_for,  # type: ignore[arg-type]
-                        router=router,  # type: ignore[arg-type]
+                        model=model,
                         keep_draws=keep_draws,
                         assembler=assembler,
                     )

@@ -25,20 +25,16 @@ from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from ...agent import _DEFAULT_ASSEMBLER, BufferedTurn, PromptAssembler, run_agent_turn_buffered
-from ...model.router import ModelRouter
 from ...model.testing import ScriptedModelClient, ScriptedStep
 from ...model.types import (
     ModelClient,
     ModelEvent,
-    ModelMessage,
     ModelRequest,
     ToolCall,
     ToolCallEmitted,
     ToolResult,
     ToolSpec,
-    TurnContext,
 )
-from ...tools import _REGISTRY_BY_NAME, to_spec
 from ..fidelity import build_turn_context
 from ..scoring import arg_schema_error, contains_word, has_unnegated_marker
 from ..types import Draw, EvalTask
@@ -111,15 +107,11 @@ class _RecordingClient:
         return await self._inner.health()
 
 
-def _spec(name: str, *, enabled: bool) -> ToolSpec:
-    return to_spec(_REGISTRY_BY_NAME[name], enabled=enabled)
-
-
 async def run_multi_step_task(
     task: EvalTask,
     *,
     client: ModelClient,
-    router: ModelRouter,
+    model: str,
     dispatcher: ScriptedDispatcher,
     assembler: PromptAssembler = _DEFAULT_ASSEMBLER,
 ) -> tuple[BufferedTurn, list[dict[str, Any]]]:
@@ -134,7 +126,7 @@ async def run_multi_step_task(
     Arguments:
         task: The task to run.
         client: The scripted model client to drive the loop.
-        router: The tier router.
+        model: The backend tag the loop runs on.
         dispatcher: The scripted tool dispatcher.
         assembler: The prompt assembler the loop builds its request with; defaults
             to the production one.
@@ -148,7 +140,7 @@ async def run_multi_step_task(
     turn = await run_agent_turn_buffered(
         build_turn_context(task),
         client=proxy,
-        router=router,
+        model=model,
         dispatcher=dispatcher,
         assembler=assembler,
     )
@@ -319,18 +311,3 @@ def dispatch(*, content: str, tool_calls: list[dict[str, Any]], task: EvalTask) 
     if scorer is None:
         raise KeyError(f"{DIMENSION}: unknown scorer {task.scorer!r}")
     return scorer(content=content, tool_calls=tool_calls, task=task)
-
-
-def router_escalates(
-    prompt: str, router: ModelRouter, *, enabled_tools: tuple[str, ...] = ()
-) -> str:
-    """Score ``ModelRouter.choose`` directly (MSR-11 Part A): a hard prompt -> quality."""
-    enabled = [_spec(n, enabled=True) for n in enabled_tools]
-    ctx = TurnContext(
-        chat_id=None,
-        project_id=None,
-        history=[ModelMessage(role="user", content=prompt)],
-        enabled_tools=enabled,
-        disabled_tools=[],
-    )
-    return router.choose(ctx)

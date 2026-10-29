@@ -27,7 +27,6 @@ from pathlib import Path
 
 from orchestrator.agent import run_agent_turn_buffered
 from orchestrator.audit import InMemoryAuditLog, PermissionGrant
-from orchestrator.model.router import ModelRouter
 from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
 from orchestrator.model.types import (
     ModelMessage,
@@ -80,9 +79,8 @@ class FakePhoneDispatcher:
         )
 
 
-def _router() -> ModelRouter:
-    """Build a router with the three tier tags the loop resolves against."""
-    return ModelRouter({"fast": "tag-fast", "quality": "tag-quality", "edge": "tag-edge"})
+# The backend tag the turns in this module run on.
+_MODEL = "tag-x"
 
 
 def _turn(
@@ -114,7 +112,6 @@ async def test_phase4_golden_path() -> None:
     """
     audit = InMemoryAuditLog()
     dispatcher = FakePhoneDispatcher()
-    router = _router()
 
     # 1. The phone's capability handshake is recorded in the audit trail.
     audit.record_grant(
@@ -152,7 +149,7 @@ async def test_phase4_golden_path() -> None:
     web_reply = await run_agent_turn_buffered(
         _turn([ModelMessage(role="user", content="what's the weather?")], enabled, disabled),
         client=web_client,
-        router=router,
+        model=_MODEL,
         dispatcher=dispatcher,
         audit=audit,
     )
@@ -177,7 +174,7 @@ async def test_phase4_golden_path() -> None:
     deny_reply = await run_agent_turn_buffered(
         _turn([ModelMessage(role="user", content="text mom I'm late")], enabled, disabled),
         client=deny_client,
-        router=router,
+        model=_MODEL,
         dispatcher=dispatcher,
         audit=audit,
     )
@@ -202,7 +199,7 @@ async def test_phase4_golden_path() -> None:
     ok_reply = await run_agent_turn_buffered(
         _turn([ModelMessage(role="user", content="okay send it")], enabled, disabled),
         client=ok_client,
-        router=router,
+        model=_MODEL,
         dispatcher=dispatcher,
         audit=audit,
     )

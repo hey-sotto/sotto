@@ -386,7 +386,7 @@ async def test_chat_completion_injects_recalled_memory_into_the_model_prompt(
             response = await ac.post(
                 "/v1/chat/completions",
                 json={
-                    "model": "sotto-auto",
+                    "model": "sotto",
                     "messages": [{"role": "user", "content": "when is the meeting"}],
                 },
             )
@@ -431,7 +431,7 @@ async def test_project_memory_override_suppresses_recall_in_the_request_path(
                 "/v1/chat/completions",
                 headers={"X-Sotto-Project-Id": muted.id},
                 json={
-                    "model": "sotto-auto",
+                    "model": "sotto",
                     "messages": [{"role": "user", "content": "when is the meeting"}],
                 },
             )

@@ -40,7 +40,6 @@ from .eval.runner import run_suite
 from .eval.surfaces import NativeChatSurface
 from .eval.types import CellKey, EvalReport
 from .model.backends.ollama import OllamaModelClient
-from .model.router import ModelRouter
 
 logger = logging.getLogger(__name__)
 
@@ -175,16 +174,13 @@ async def _run_suite_worker(body: EvalRunRequest, queue: asyncio.Queue) -> None:
     # sentinel is never enqueued. The judge/model self-preference pairing is validated
     # in the handler before this task is even created, so it cannot fail here.
     owned_client: OllamaModelClient | None = None
-    loop_router: ModelRouter | None = None
     judge: ModelJudge | None = None
     owned_judge_client: OllamaModelClient | None = None
     try:
         # A loop dimension (multi_step) runs through the real agent loop, so it needs a
-        # model client and a model-pinned router, built only when one is requested.
+        # model client, built only when one is requested.
         if any(d in LOOP_DIMENSIONS for d in body.dimensions):
             owned_client = OllamaModelClient(os.environ.get("OLLAMA_HOST", DEFAULT_OLLAMA_HOST))
-            loop_router = ModelRouter({"fast": body.model, "quality": body.model})
-            loop_router.set_active(body.model)
         # A judge-scored task grades through a separate judge model on its own client.
         if body.judge_model:
             owned_judge_client = OllamaModelClient(
@@ -200,7 +196,6 @@ async def _run_suite_worker(body: EvalRunRequest, queue: asyncio.Queue) -> None:
             suite_version=SUITE_VERSION,
             surface_for=lambda think: surface_for_request(body, think),
             client_for=(None if owned_client is None else (lambda _task: owned_client)),
-            router=loop_router,
             on_progress=queue.put_nowait,
             host_label=body.host_label,
             temperature=body.temperature,

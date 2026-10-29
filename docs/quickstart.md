@@ -178,14 +178,14 @@ curl http://127.0.0.1:8000/health
 
 curl http://127.0.0.1:8000/v1/chat/completions \
   -H "content-type: application/json" \
-  -d '{"model": "sotto-fast", "messages": [{"role": "user", "content": "ping"}]}'
+  -d '{"model": "sotto", "messages": [{"role": "user", "content": "ping"}]}'
 ```
 
 `/health` returns the service version; `/v1/chat/completions` returns an
-OpenAI-shaped reply from the fast tier. The `model` field takes a client-facing
-alias (`sotto-fast`, `sotto-quality`, or `sotto-auto` to let the router choose),
-not a raw backend tag; the orchestrator resolves the alias to the pulled Gemma 4
-tag. If the reply errors that the model tier is unavailable, re-check step 3.
+OpenAI-shaped reply. The request `model` is always `"sotto"`, never a raw backend
+tag: the orchestrator runs the turn on its selected model and reports that model's
+tag in the reply's `model` field. If the reply errors that the model is
+unavailable, re-check step 3.
 
 ## 6. Bring up the link and pair the phone
 

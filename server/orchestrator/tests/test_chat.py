@@ -60,7 +60,7 @@ def isolated_store(monkeypatch: pytest.MonkeyPatch) -> InMemoryChatStore:
 async def test_chat_completion_returns_model_reply(client: httpx.AsyncClient) -> None:
     """The endpoint returns the model's reply in OpenAI response shape."""
     payload = {
-        "model": "sotto-fast",
+        "model": "sotto",
         "messages": [
             {"role": "system", "content": "you are helpful"},
             {"role": "user", "content": "hello world"},
@@ -72,7 +72,7 @@ async def test_chat_completion_returns_model_reply(client: httpx.AsyncClient) ->
     assert response.status_code == 200
     body = response.json()
     assert body["object"] == "chat.completion"
-    assert body["model"] == "sotto-fast"
+    assert body["model"] == "sotto-test-model"
     assert body["choices"][0]["message"]["role"] == "assistant"
     # The echo client returns the latest user message verbatim; no "echo:" prefix.
     assert body["choices"][0]["message"]["content"] == "hello world"
@@ -88,7 +88,7 @@ async def test_chat_completion_uses_injected_client(client: httpx.AsyncClient) -
 
     response = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "anything"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "anything"}]},
     )
 
     assert response.status_code == 200
@@ -99,7 +99,7 @@ async def test_chat_completion_rejects_empty_messages(client: httpx.AsyncClient)
     """An empty messages list is rejected with the 400 error envelope (api.md 9)."""
     response = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": []},
+        json={"model": "sotto", "messages": []},
     )
 
     assert response.status_code == 400
@@ -114,7 +114,7 @@ async def test_unknown_openai_field_is_ignored(client: httpx.AsyncClient) -> Non
     response = await client.post(
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "seed": 7,
         },
@@ -128,7 +128,7 @@ async def test_known_optional_fields_are_accepted(client: httpx.AsyncClient) -> 
     response = await client.post(
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "temperature": 0.7,
             "top_p": 0.9,
@@ -140,28 +140,43 @@ async def test_known_optional_fields_are_accepted(client: httpx.AsyncClient) -> 
     assert response.status_code == 200
 
 
-async def test_model_alias_round_trips(client: httpx.AsyncClient) -> None:
-    """A known alias resolves and is echoed back in the response model (api.md 6)."""
-    response = await client.post(
-        "/v1/chat/completions",
-        json={"model": "sotto-quality", "messages": [{"role": "user", "content": "hi"}]},
-    )
-
+async def _chat_count(client: httpx.AsyncClient) -> int:
+    """Count every chat the store holds, through the REST listing."""
+    response = await client.get("/v1/chats", params={"limit": 200})
     assert response.status_code == 200
-    assert response.json()["model"] == "sotto-quality"
+    return len(response.json()["items"])
 
 
-async def test_unknown_model_returns_404(client: httpx.AsyncClient) -> None:
-    """A model matching no alias returns 404 model_not_found (api.md 6)."""
-    response = await client.post(
+async def test_completion_reports_the_served_tag(client: httpx.AsyncClient) -> None:
+    """The response names the selected model's backend tag, not the request alias."""
+    r = await client.post(
         "/v1/chat/completions",
-        json={"model": "no-such-model", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
     )
+    assert r.status_code == 200
+    assert r.json()["model"] == "sotto-test-model"
+    assert "system_fingerprint" not in r.json()
 
-    assert response.status_code == 404
-    error = response.json()["error"]
+
+@pytest.mark.parametrize(
+    "alias", ["sotto-auto", "sotto-fast", "sotto-quality", "sotto-local", "gemma4:26b-mlx"]
+)
+async def test_an_unknown_model_is_rejected_before_a_chat_exists(
+    client: httpx.AsyncClient, alias: str
+) -> None:
+    """Any model but "sotto" is a 404 that leaves no orphan chat (api.md 6)."""
+    before = await _chat_count(client)
+    r = await client.post(
+        "/v1/chat/completions",
+        json={"model": alias, "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert r.status_code == 404
+    error = r.json()["error"]
     assert error["code"] == "model_not_found"
     assert error["type"] == "not_found"
+    assert error["param"] == "model"
+    assert error["message"] == f"model '{alias}' is not served; send \"sotto\""
+    assert await _chat_count(client) == before
 
 
 async def test_id_conflict_returns_400(client: httpx.AsyncClient) -> None:
@@ -169,7 +184,7 @@ async def test_id_conflict_returns_400(client: httpx.AsyncClient) -> None:
     response = await client.post(
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "project_id": "proj_body",
         },
@@ -188,7 +203,7 @@ async def test_unknown_project_returns_404(
     """An unknown project id returns 404 project_not_found (api.md 7.3)."""
     response = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
         headers={"X-Sotto-Project-Id": "proj_missing"},
     )
 
@@ -204,7 +219,7 @@ async def test_unknown_chat_returns_404(
 
     response = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
         headers={"X-Sotto-Project-Id": project.id, "X-Sotto-Chat-Id": "chat_missing"},
     )
 
@@ -216,7 +231,7 @@ async def test_missing_chat_id_creates_chat(client: httpx.AsyncClient) -> None:
     """A request with no chat id creates one and returns its id (api.md 7.3)."""
     response = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
     )
 
     assert response.status_code == 200
@@ -229,7 +244,7 @@ async def test_non_streamed_response_shape_and_headers(client: httpx.AsyncClient
     """The non-streamed 200 matches api.md 8.1 in body and echoed headers."""
     response = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
     )
 
     assert response.status_code == 200
@@ -253,7 +268,7 @@ async def test_body_field_routing_resolves_without_headers(
     response = await client.post(
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "project_id": project.id,
             "chat_id": chat.id,
@@ -272,7 +287,7 @@ async def test_non_streamed_persists_user_then_assistant(
     """The non-streamed path persists the user turn then its reply (data-and-rest.md 6)."""
     response = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
     )
 
     assert response.status_code == 200
@@ -286,7 +301,7 @@ async def test_blank_routing_header_falls_back_to_default(client: httpx.AsyncCli
     """A blank routing header is treated as absent, not an unknown id (api.md 7.3)."""
     response = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
         headers={"X-Sotto-Project-Id": "", "X-Sotto-Chat-Id": ""},
     )
 
@@ -304,7 +319,7 @@ def test_selected_model_falls_back_to_the_packaged_recommendation(
     assert main.selected_model() == DEFAULT_RECOMMENDED
 
 
-# --- the model alias selects the dispatched backend tag (issue #26) ----------
+# --- the selected model is the dispatched backend tag (issues #26, #418) -----
 
 
 def _capture_scripted(reply: str = "ok") -> ScriptedModelClient:
@@ -324,40 +339,34 @@ def _capture_scripted(reply: str = "ok") -> ScriptedModelClient:
     return scripted
 
 
-async def test_quality_alias_dispatches_quality_tag(
+async def test_the_selected_model_is_dispatched(
     client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """model: sotto-quality dispatches the one selected model (api.md 6)."""
+    """A turn dispatches the selected model and reports it (api.md 6)."""
     monkeypatch.setenv("SOTTO_MODEL", "model-26b")
     scripted = _capture_scripted()
 
     response = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-quality", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
     )
 
     assert response.status_code == 200
     assert scripted.calls[0].model == "model-26b"
-    assert response.json()["model"] == "sotto-quality"
+    assert response.json()["model"] == "model-26b"
 
 
-async def test_quality_alias_dispatches_quality_tag_when_streaming(
+async def test_the_selected_model_is_dispatched_when_streaming(
     client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The streamed path also dispatches the quality tag for sotto-quality (api.md 6, 8).
-
-    The override is pinned on the turn context before the stream branch, so a
-    streamed request must dispatch the same backend tag as the buffered one. This
-    closes the gap where the echoed alias and the dispatched tag could diverge on
-    the SSE path.
-    """
+    """The streamed path dispatches the same selected model as the buffered one."""
     monkeypatch.setenv("SOTTO_MODEL", "model-26b")
     scripted = _capture_scripted()
 
     response = await client.post(
         "/v1/chat/completions",
         json={
-            "model": "sotto-quality",
+            "model": "sotto",
             "stream": True,
             "messages": [{"role": "user", "content": "hello"}],
         },
@@ -369,60 +378,22 @@ async def test_quality_alias_dispatches_quality_tag_when_streaming(
     assert scripted.calls[0].model == "model-26b"
 
 
-async def test_fast_alias_dispatches_fast_tag(
-    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+async def test_a_new_pick_serves_the_next_turn(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """model: sotto-fast dispatches the one selected model."""
-    monkeypatch.setenv("SOTTO_MODEL", "model-26b")
-    scripted = _capture_scripted()
+    """Picking a model in an app changes the very next turn's model."""
+    prefs = ModelPrefs(tmp_path / "prefs.json")
+    monkeypatch.setattr(main, "model_prefs", prefs)
+    scripted = _capture_each()
+    body = {"model": "sotto", "messages": [{"role": "user", "content": "hi"}]}
 
-    response = await client.post(
-        "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
-    )
+    first = await client.post("/v1/chat/completions", json=body)
+    prefs.set_active("picked-model")
+    second = await client.post("/v1/chat/completions", json=body)
 
-    assert response.status_code == 200
-    assert scripted.calls[0].model == "model-26b"
-
-
-async def test_quality_alias_overrides_routing_policy(
-    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Explicit sotto-quality wins over the heuristic that would pick fast (agent-loop.md 5).
-
-    The latest user message is short, tool-free, and keyword-free, so ``choose``
-    would route ``fast``. Sending ``sotto-quality`` must override that and dispatch
-    the quality tag (first-match-wins rule 1, explicit override).
-    """
-    monkeypatch.setenv("SOTTO_MODEL", "model-26b")
-    scripted = _capture_scripted()
-
-    response = await client.post(
-        "/v1/chat/completions",
-        json={"model": "sotto-quality", "messages": [{"role": "user", "content": "hello"}]},
-    )
-
-    assert response.status_code == 200
-    # A bare "hello" would route fast; the alias override forces quality.
-    assert scripted.calls[0].model == "model-26b"
-    assert response.json()["model"] == "sotto-quality"
-
-
-async def test_auto_alias_dispatches_routed_tag(
-    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """sotto-auto leaves routing to choose: a benign turn dispatches the fast tag."""
-    monkeypatch.setenv("SOTTO_MODEL", "model-26b")
-    scripted = _capture_scripted()
-
-    response = await client.post(
-        "/v1/chat/completions",
-        json={"model": "sotto-auto", "messages": [{"role": "user", "content": "hello"}]},
-    )
-
-    assert response.status_code == 200
-    assert scripted.calls[0].model == "model-26b"
-    assert response.json()["model"] == "sotto-fast"
+    assert first.json()["model"] == "sotto-test-model"
+    assert second.json()["model"] == "picked-model"
+    assert scripted.calls[-1].model == "picked-model"
 
 
 def _system_text(scripted: ScriptedModelClient) -> str:
@@ -459,7 +430,7 @@ async def test_project_instructions_thread_into_the_system_prompt(
 
     response = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
         headers={"X-Sotto-Project-Id": project.id},
     )
 
@@ -479,12 +450,12 @@ async def test_per_project_instructions_select_independently(
 
     await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
         headers={"X-Sotto-Project-Id": work.id},
     )
     await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
         headers={"X-Sotto-Project-Id": home.id},
     )
 
@@ -504,12 +475,12 @@ async def test_project_tool_overrides_thread_into_enabled_tools(
 
     await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
         headers={"X-Sotto-Project-Id": enabling.id},
     )
     await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
         headers={"X-Sotto-Project-Id": plain.id},
     )
 
@@ -528,7 +499,7 @@ async def test_header_project_id_wins_over_body_and_is_echoed(
 
     response = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
         headers={"X-Sotto-Project-Id": project.id},
     )
 
@@ -547,7 +518,7 @@ async def test_streamed_path_echoes_resolved_project_id(
         "POST",
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "stream": True,
         },
@@ -567,7 +538,7 @@ async def test_store_false_creates_no_chat(
     response = await client.post(
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "store": False,
         },
@@ -592,7 +563,7 @@ async def test_store_false_with_known_chat_persists_no_messages(
     response = await client.post(
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "project_id": project.id,
             "chat_id": chat.id,
@@ -617,7 +588,7 @@ async def test_store_false_still_rejects_an_unknown_chat(
     response = await client.post(
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "store": False,
         },
@@ -636,7 +607,7 @@ async def test_store_false_streamed_creates_no_chat(
         "POST",
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "stream": True,
             "store": False,
@@ -656,7 +627,7 @@ async def test_store_defaults_to_true(
     """Omitting ``store`` keeps the stateful default (api.md 7.3, 7.5)."""
     response = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
     )
 
     assert response.status_code == 200
@@ -685,7 +656,7 @@ async def test_store_false_turn_carries_no_chat_id_in_context(
     response = await client.post(
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "store": False,
         },
@@ -707,7 +678,7 @@ async def test_store_null_is_treated_as_the_stateful_default(
     response = await client.post(
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "store": None,
         },
@@ -723,7 +694,7 @@ async def test_store_false_rejects_an_unknown_project(client: httpx.AsyncClient)
     response = await client.post(
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "project_id": "proj_missing",
             "store": False,
@@ -745,7 +716,7 @@ async def test_store_false_streamed_writes_nothing_to_a_known_chat(
         "POST",
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "project_id": project.id,
             "chat_id": chat.id,

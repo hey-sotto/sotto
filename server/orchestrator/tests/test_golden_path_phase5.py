@@ -123,8 +123,8 @@ def test_job_runs_one_end_to_end_text_turn(workflow: dict[str, Any]) -> None:
     job = _job(workflow)
     script = _run_script(job)
     assert "/v1/chat/completions" in script
-    # The chat surface takes a client alias, never a raw backend tag (api.md 6).
-    assert "sotto-fast" in script
+    # The chat surface takes model "sotto", never a raw backend tag (api.md 6).
+    assert '"model": "sotto"' in script
     # The reply is asserted, not just fetched: the turn must actually complete.
     assert "chat.completion" in script
 

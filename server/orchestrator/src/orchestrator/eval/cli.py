@@ -22,7 +22,6 @@ from pathlib import Path
 
 from ..config import DEFAULT_OLLAMA_HOST
 from ..model.backends.ollama import OllamaModelClient
-from ..model.router import ModelRouter
 from ..prompt_notes import (
     NotesLookup,
     fixed_prompt_notes,
@@ -411,18 +410,18 @@ def _run_think_sweep(args: argparse.Namespace, factory, notes_for: NotesLookup) 
 
 
 def run(  # type: ignore[no-untyped-def]
-    args: argparse.Namespace, *, surface_for=None, client_for=None, router=None, judge=None
+    args: argparse.Namespace, *, surface_for=None, client_for=None, judge=None
 ) -> EvalReport | list | None:
     """Run the suite for parsed arguments, print output, and return the result.
 
     Builds a :class:`NativeChatSurface` per think mode from
     ``--ollama-host`` for single-turn dimensions, and a real
-    :class:`OllamaModelClient` plus a model-pinned :class:`ModelRouter` for the
-    loop dimensions' agent loop, unless a ``surface_for`` / ``client_for`` /
-    ``router`` is injected (tests inject scripted ones so no live model is
-    needed). When ``--judge-model`` is set it also builds a :class:`ModelJudge`
-    over its own :class:`OllamaModelClient` (guarded by ``assert_judge_distinct``
-    so a model never grades itself), unless a ``judge`` is injected. Stamps
+    :class:`OllamaModelClient` for the loop dimensions' agent loop (which runs on
+    ``--model``), unless a ``surface_for`` / ``client_for`` is injected (tests
+    inject scripted ones so no live model is needed). When ``--judge-model`` is
+    set it also builds a :class:`ModelJudge` over its own
+    :class:`OllamaModelClient` (guarded by ``assert_judge_distinct`` so a model
+    never grades itself), unless a ``judge`` is injected. Stamps
     ``generated_at`` at this boundary, then prints the scorecard or JSON and
     optionally writes a baseline.
 
@@ -432,7 +431,6 @@ def run(  # type: ignore[no-untyped-def]
             overriding the default native surface (for tests).
         client_for: Optional model-client factory ``(task) -> ModelClient`` for
             the loop dimensions (for tests).
-        router: Optional ModelRouter for the loop dimensions (for tests).
         judge: Optional Judge overriding the default ModelJudge (for tests, so a
             live judge model is not needed).
 
@@ -482,24 +480,17 @@ def run(  # type: ignore[no-untyped-def]
         return _run_think_sweep(args, factory, notes_for)
 
     async def _execute() -> EvalReport:
-        loop_router = router
         client_factory = client_for
         owned_client: OllamaModelClient | None = None
         # A loop dimension (multi_step) drives the real agent loop and needs a model
-        # client and a model-pinned router; a run without one needs neither, so only
-        # build (and later close) them when one is requested, matching the endpoint.
+        # client; a run without one needs none, so only build (and later close) it
+        # when one is requested, matching the endpoint.
         needs_loop = any(d in LOOP_DIMENSIONS for d in args.dimensions)
         if client_factory is None and needs_loop:
             owned_client = OllamaModelClient(args.ollama_host)
 
             def client_factory(_task):  # type: ignore[no-untyped-def]
                 return owned_client
-
-        if loop_router is None and needs_loop:
-            # Every tier resolves to the one model under test (a pinned single-model
-            # eval), so the agent loop always runs the requested tag.
-            loop_router = ModelRouter({"fast": args.model, "quality": args.model})
-            loop_router.set_active(args.model)
 
         the_judge = judge
         owned_judge_client: OllamaModelClient | None = None
@@ -521,7 +512,6 @@ def run(  # type: ignore[no-untyped-def]
                 notes_for=notes_for,
                 keep_draws=args.keep_draws,
                 client_for=client_factory,
-                router=loop_router,
                 host_label=args.host_label,
                 temperature=args.temperature,
                 seed=args.seed,

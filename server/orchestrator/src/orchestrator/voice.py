@@ -28,7 +28,7 @@ abort flag, which stops synthesis (barge-in, audio.md section 7.3).
 
 The HTTP layer stays thin: recognition, reasoning, and synthesis live behind their
 injected clients (the STT and TTS clients from :mod:`orchestrator.audio`, the model
-client and tier router from :mod:`orchestrator.main`), so this module owns only the
+client and the selected model from :mod:`orchestrator.main`), so this module owns only the
 two-stream choreography and the SSE framing, and runs deterministically in tests
 against the scripted fakes. Peer authentication is the iroh identity enforced at
 the sidecar; these endpoints introduce no token and never return 401/403.
@@ -627,14 +627,14 @@ async def _drive_turn(
         # (main._recall_memories): best-effort, scope-filtered, and off by default,
         # so a voice turn recalls exactly what a text turn in the same project would.
         ctx.memories = await main._recall_memories(ctx, memory_overrides)
-        router_ = main.request_router()
+        model = main.selected_model()
 
         worker = asyncio.create_task(synth_worker())
         async with aclosing(
             run_agent_turn(
                 ctx,
                 client=model_client,
-                router=router_,
+                model=model,
                 dispatcher=main._tool_dispatcher,
                 audit=main._audit_log,
             )
@@ -718,7 +718,7 @@ async def _drive_turn(
         )
         yield f"data: {_SSE_DONE_SENTINEL}\n\n"
     except Exception:
-        # An unexpected fault (a store write, the router, the model client) must not
+        # An unexpected fault (a store write, model selection, the model client) must not
         # leave the SSE consumer without a signal or the downlink without EOF. Emit a
         # generic error; the finally releases the channel.
         logger.exception("voice turn failed unexpectedly")
