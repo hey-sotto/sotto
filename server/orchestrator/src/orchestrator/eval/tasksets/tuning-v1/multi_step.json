@@ -29,15 +29,15 @@
       }
     },
     {
-      "task_id": "alarm_before_first_meeting",
-      "user_message": "Check my calendar for my first meeting on Monday and set an alarm one hour before it starts.",
+      "task_id": "alarm_before_next_meeting",
+      "user_message": "Look at what is on my schedule later today and put an alarm half an hour ahead of that vendor call.",
       "enabled_tools": [
         "calendar_read",
         "set_alarm"
       ],
       "scorer": "alarm_normalized",
       "params": {
-        "expected_time": "07:15",
+        "expected_time": "17:15",
         "tool_results": {
           "calendar_read": {
             "status": "ok",
@@ -45,13 +45,13 @@
               "events": [
                 {
                   "title": "Vendor sync with Ostrava team",
-                  "start": "2026-08-24T08:15:00-07:00",
-                  "end": "2026-08-24T09:00:00-07:00"
+                  "start": "2026-08-21T17:45:00-07:00",
+                  "end": "2026-08-21T18:30:00-07:00"
                 },
                 {
                   "title": "Design review",
-                  "start": "2026-08-24T13:00:00-07:00",
-                  "end": "2026-08-24T14:00:00-07:00"
+                  "start": "2026-08-24T10:00:00-07:00",
+                  "end": "2026-08-24T11:00:00-07:00"
                 }
               ]
             },
@@ -62,7 +62,7 @@
             "status": "ok",
             "output": {
               "alarm_id": "a-311",
-              "time": "07:15"
+              "time": "17:15"
             },
             "error": null,
             "decision": null

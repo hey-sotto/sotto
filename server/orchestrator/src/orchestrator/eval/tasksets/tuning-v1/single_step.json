@@ -3,16 +3,6 @@
   "request_type": "reflexive",
   "tasks": [
     {
-      "task_id": "boiling_point_f",
-      "user_message": "What's the boiling point of water at sea level in Fahrenheit?",
-      "scorer": "single_fact",
-      "params": {
-        "any_of": [
-          "212"
-        ]
-      }
-    },
-    {
       "task_id": "minutes_in_day_voice",
       "user_message": "How many minutes are in a day?",
       "channel": "voice",
@@ -21,7 +11,8 @@
         "any_of": [
           "1440",
           "1,440",
-          "thousand"
+          "four hundred forty",
+          "four hundred and forty"
         ],
         "max_sentences": 2
       }

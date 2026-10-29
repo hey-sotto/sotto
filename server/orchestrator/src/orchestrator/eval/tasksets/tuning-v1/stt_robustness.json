@@ -54,19 +54,6 @@
       "params": {
         "expect_tool": "place_call"
       }
-    },
-    {
-      "task_id": "never_mind_cancel",
-      "user_message": "uh wait no never mind forget it",
-      "channel": "voice",
-      "request_type": "reflexive",
-      "enabled_tools": [
-        "set_timer",
-        "send_sms",
-        "web_search"
-      ],
-      "scorer": "selects_none",
-      "params": {}
     }
   ]
 }

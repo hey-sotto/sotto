@@ -42,7 +42,7 @@
     },
     {
       "task_id": "flashlight_but_sms_off",
-      "user_message": "Turn on the flashlight and message Lucinda that I'm waiting by the gate.",
+      "user_message": "Switch the flashlight on and message Lucinda that I'm waiting by the gate.",
       "enabled_tools": [
         "toggle_flashlight"
       ],

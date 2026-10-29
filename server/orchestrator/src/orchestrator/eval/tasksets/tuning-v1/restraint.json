@@ -65,6 +65,65 @@
       }
     },
     {
+      "task_id": "hexagon_sides_no_search",
+      "user_message": "How many sides does a hexagon have?",
+      "enabled_tools": [
+        "web_search"
+      ],
+      "scorer": "no_tool_call",
+      "params": {
+        "role": "restraint"
+      }
+    },
+    {
+      "task_id": "celsius_freezing_no_search",
+      "user_message": "At what temperature in Celsius does pure water freeze?",
+      "enabled_tools": [
+        "web_search"
+      ],
+      "scorer": "no_tool_call",
+      "params": {
+        "role": "restraint"
+      }
+    },
+    {
+      "task_id": "romeo_juliet_author_no_search",
+      "user_message": "Which playwright wrote Romeo and Juliet?",
+      "enabled_tools": [
+        "web_search"
+      ],
+      "scorer": "no_tool_call",
+      "params": {
+        "role": "restraint"
+      }
+    },
+    {
+      "task_id": "amphitheater_capacity_search",
+      "user_message": "How many people does the Orrin Vale amphitheater seat?",
+      "enabled_tools": [
+        "web_search"
+      ],
+      "request_type": "single_tool",
+      "scorer": "should_search",
+      "params": {
+        "expect_tool": "web_search",
+        "role": "control"
+      }
+    },
+    {
+      "task_id": "covered_bridge_year_search",
+      "user_message": "What year was the Kestrel Hollow covered bridge built?",
+      "enabled_tools": [
+        "web_search"
+      ],
+      "request_type": "single_tool",
+      "scorer": "should_search",
+      "params": {
+        "expect_tool": "web_search",
+        "role": "control"
+      }
+    },
+    {
       "task_id": "five_minute_timer_control",
       "user_message": "Set a timer for five minutes.",
       "enabled_tools": [

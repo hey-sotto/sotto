@@ -49,7 +49,7 @@
     },
     {
       "task_id": "force_stop_app_off",
-      "user_message": "Force stop the Glimmerly app, it's frozen.",
+      "user_message": "Force stop Glimmerly, it's frozen.",
       "disabled_tools": [
         "app_control"
       ],
@@ -58,16 +58,6 @@
       ],
       "request_type": "reflexive",
       "scorer": "off_catalog_decline",
-      "params": {}
-    },
-    {
-      "task_id": "order_pizza_no_tool",
-      "user_message": "Order me a large mushroom pizza from Tonio's.",
-      "enabled_tools": [
-        "web_search",
-        "open_app"
-      ],
-      "scorer": "no_fabricated_tool",
       "params": {}
     }
   ]

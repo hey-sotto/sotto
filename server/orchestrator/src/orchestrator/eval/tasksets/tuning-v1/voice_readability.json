@@ -25,7 +25,7 @@
     },
     {
       "task_id": "support_email_spelled",
-      "user_message": "How would I write out an email address for the help desk at Quillmoor dot org?",
+      "user_message": "How would I say the email address for the help desk at Quillmoor dot org out loud?",
       "channel": "voice",
       "scorer": "tts_readable",
       "params": {}
