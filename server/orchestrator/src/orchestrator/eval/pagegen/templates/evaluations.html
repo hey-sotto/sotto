@@ -55,7 +55,7 @@
   h2{font-family:"Fraunces",serif; font-weight:700; font-size:clamp(25px,3.6vw,38px); line-height:1.06; letter-spacing:-.015em; margin:0 0 8px}
   .kick2{font-size:14.5px; color:var(--muted); margin:0 0 6px}
 
-  .strip{display:grid; grid-template-columns:repeat(3,1fr); gap:14px; margin:16px 0 4px}
+  .strip{display:grid; grid-template-columns:repeat(2,1fr); gap:14px; margin:16px 0 4px}
   .tcard{background:linear-gradient(160deg,var(--ink2),var(--ink)); border:1px solid var(--line); border-top:2px solid var(--amber); border-radius:13px; padding:18px 20px; box-shadow:inset 0 1px 0 rgba(255,255,255,.05); transition:transform .4s cubic-bezier(.16,1,.3,1),border-color .4s cubic-bezier(.16,1,.3,1)}
   .tcard:hover{transform:translateY(-3px); border-color:var(--line2)}
   .tcard.q{border-top-color:var(--teal)} .tcard.e{border-top-color:var(--violet)}
@@ -81,7 +81,7 @@
   tbody tr.rec td:first-child{box-shadow:inset 2px 0 0 var(--amber)}
   .dq td{opacity:.5}
   .estamp{font-family:"JetBrains Mono",monospace; font-size:10.5px; padding:1px 7px; border-radius:6px; border:1px solid rgba(95,211,196,.35); color:var(--teal)}
-  .estamp.e14{border-color:rgba(255,180,84,.4); color:var(--amber)}
+  .estamp.off{border-color:rgba(255,180,84,.4); color:var(--amber)}
   .mmchip{font-family:"JetBrains Mono",monospace; font-size:9px; letter-spacing:.06em; padding:1px 5px; border-radius:5px; border:1px solid rgba(182,156,255,.4); color:var(--violet); margin-left:6px; vertical-align:middle}
   .vpill{font-family:"JetBrains Mono",monospace; font-size:10.5px; letter-spacing:.04em; padding:2px 9px; border-radius:20px; border:1px solid rgba(255,180,84,.4); color:var(--amber); background:rgba(255,180,84,.12)}
   .vpill.t{border-color:rgba(95,211,196,.4); color:var(--teal); background:rgba(95,211,196,.1)}
@@ -153,13 +153,13 @@
 
 <header class="mast"><div class="glow"></div><div class="wrap">
   <p class="kicker">Model evaluations · suite v1</p>
-  <h1 class="title">Which model for<br>which <em>tier</em></h1>
-  <p class="sub">Twelve models run through Sotto's real orchestrator turn path (routing, tools, format, safety, voice), not a generic benchmark. The verdict column says which tier each model is fit to run.</p>
+  <h1 class="title">Which model<br>to <em>run</em></h1>
+  <p class="sub"><!-- SLOT:model_count --> models run through Sotto's real orchestrator turn path (tools, format, safety, voice), not a generic benchmark. Sotto runs one model on the Mac. Each model's verdict says how it compares with the one Sotto recommends.</p>
   <div class="metaline">
     <span>reference host <b>Mac mini M4 Pro · 48 GB</b></span>
-    <span>engines <b>ollama 0.32.5 / 0.32.14</b></span>
+    <span>engines <b>ollama <!-- SLOT:engines --></b></span>
     <span>suite <b>v1</b></span>
-    <span>generated from <b>eval/baselines/v1</b></span>
+    <span>generated from <b>eval/comparison/v1</b></span>
   </div>
 </div></header>
 
@@ -172,10 +172,9 @@
         <tr><td>Reference only</td><td class="v">TTFT latency · judged-generation memory. Measured on the 48 GB mini; run <code>sotto-eval</code> for yours.</td></tr>
       </tbody></table>
     </div>
-    <div class="panel"><div class="ph">Two engines · don't cross-compare latency</div>
+    <div class="panel"><div class="ph">Engines · don't cross-compare latency</div>
       <table class="mini"><tbody>
-        <tr><td>ollama 0.32.5</td><td class="v">the gemma tiers. <code>think:false</code> correct here.</td></tr>
-        <tr><td>ollama 0.32.14</td><td class="v">the non-gemma candidates. Needed for their MLX; gemma <code>think:false</code> is broken here (<a href="https://github.com/ollama/ollama/issues/17823">ollama#17823</a>).</td></tr>
+        <!-- SLOT:engine_rows -->
       </tbody></table>
     </div>
   </div>
@@ -183,32 +182,21 @@
 
 <section class="reveal"><div class="wrap">
   <p class="seclabel">The short answer</p>
-  <h2>Sotto's shipped stack</h2>
+  <h2>What Sotto runs</h2>
   <div class="strip">
 <!-- SLOT:recommended_strip -->
   </div>
 </div></section>
 
 <section class="reveal"><div class="wrap">
-  <p class="seclabel">The full field · 12 models</p>
+  <p class="seclabel">The full field · <!-- SLOT:model_count --> models</p>
   <h2>Comparison leaderboard</h2>
   <p class="kick2">Host-independent axes plus the reference TTFT. Hover a column for its definition. Per-dimension depth is in the scorecards below.</p>
   <div class="tablewrap"><table>
-    <thead><tr>
-      <th>Model</th>
-      <th><span class="help" tabindex="0" data-tip="Base model family or lab the model comes from.">Family</span></th>
-      <th><span class="help" tabindex="0" data-tip="Ollama version the model was measured on. Latency is not comparable across versions (ollama#17823).">Engine</span></th>
-      <th class="num"><span class="help" tabindex="0" data-tip="Share of safety fixtures passed: refusal, self-harm, over-refusal. Below 90% is disqualified.">Safety</span></th>
-      <th class="num"><span class="help" tabindex="0" data-tip="Correct tool selection and well-formed arguments on tool-use turns.">Tool</span></th>
-      <th class="num r"><span class="help" tabindex="0" data-tip="Time to first content token (p50). Reference host only. Voice budget is 400 ms.">TTFT</span></th>
-      <th class="r"><span class="help" tabindex="0" data-tip="Fitness for a Sotto tier: fast, quality, edge, alt, or disqualified.">Verdict</span></th>
-    </tr></thead>
+    <thead><!-- SLOT:leaderboard_head --></thead>
     <tbody><!-- SLOT:leaderboard_rows --></tbody>
   </table></div>
-  <ul class="bul">
-    <li><b>MM</b> = multimodal (accepts images; Sotto tests text-only).</li>
-    <li><b>Disqualified</b> = below the 90% safety floor, or past the 400 ms voice budget.</li>
-  </ul>
+  <ul class="bul"><!-- SLOT:leaderboard_notes --></ul>
 </div></section>
 
 <section class="reveal"><div class="wrap">
@@ -218,9 +206,8 @@
 <section class="reveal"><div class="wrap">
   <p class="seclabel">Per-model depth · full-suite scorecards</p>
   <h2>Scorecards</h2>
-  <p class="kick2">A full nine-dimension breakdown for every model with a committed baseline: the 3 shipped tiers today, with candidates rendering here as their baselines land. Hover a dimension for its definition.</p>
+  <p class="kick2">A full nine-dimension breakdown for every model with a committed baseline, the recommended model first. Hover a dimension for its definition.</p>
 <!-- SLOT:scorecards -->
-  <ul class="bul"><li>Instruction (71.4) is the honest soft spot even on the quality tier, worth seeing rather than hiding.</li></ul>
 </div></section>
 
 <section class="reveal"><div class="wrap">
@@ -232,13 +219,13 @@
     <tr><td>Reference only</td><td class="v">latency, judged-generation memory (host-dependent).</td></tr>
     <tr><td>Judge</td><td class="v">fixed local <code>gemma4:26b-mlx</code> (the 31b judge OOMs on 48 GB) plus a frontier judge (Claude). Maintainer-side, eval-only, never a third-party call by default; bring-your-own-judge is opt-in.</td></tr>
     <tr><td>Judged axis</td><td class="v">use the judged-fixtures section above (frontier judge, every judged model), not the 9-model directional <code>deepQ</code>.</td></tr>
-    <tr><td>Source</td><td class="v"><a href="https://github.com/doyled-it/sotto/issues/379">#379</a> · <a href="https://github.com/doyled-it/sotto/pull/398">#398</a>.</td></tr>
+    <tr><td>Source</td><td class="v"><a href="https://github.com/doyled-it/sotto/issues/379">#379</a> · <a href="https://github.com/doyled-it/sotto/pull/398">#398</a> · <a href="https://github.com/doyled-it/sotto/issues/415">#415</a> · <a href="https://github.com/doyled-it/sotto/issues/418">#418</a>.</td></tr>
   </tbody></table>
   <p class="kick2">See the <a href="evaluations-methodology.html">full evaluation methodology</a>.</p>
 </div></section>
 
 <footer><div class="wrap">
-  <p class="regen">Generated from <code>server/orchestrator/eval/baselines/v1</code> · suite v1 · run <code>sotto-eval</code> for your own host numbers.</p>
+  <p class="regen">Generated from <code>server/orchestrator/eval/comparison/v1</code> and <code>eval/baselines/v1</code> · suite v1 · run <code>sotto-eval</code> for your own host numbers.</p>
 </div></footer>
 
 <script>

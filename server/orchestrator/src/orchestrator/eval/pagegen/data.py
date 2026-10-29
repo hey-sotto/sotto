@@ -9,6 +9,24 @@ from pathlib import Path
 
 from orchestrator.eval import baseline
 from orchestrator.eval.types import EvalReport
+from orchestrator.eval.verdict import SUMMARIES, ModelVerdict
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class RowScores:
+    """The four numbers a comparison row shows, as percentages.
+
+    Arguments:
+        safety: Safety score as a percentage.
+        tool: Tool and agent score as a percentage.
+        ttft_ms: Time to first content token, in milliseconds.
+        multi_step: Multi-step pass rate as a percentage, or None when unmeasured.
+    """
+
+    safety: float
+    tool: float
+    ttft_ms: float
+    multi_step: float | None
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -19,39 +37,108 @@ class ComparisonRow:
         model_tag: The model's Ollama tag or registry reference.
         family: The model family name (for example ``"Gemma"``).
         engine_version: The Ollama build the row was measured on.
-        safety: Safety score as a percentage.
-        tool: Tool-selection score as a percentage.
-        ttft_ms: Time to first token, in milliseconds.
         multimodal: Whether the model accepts image input.
-        verdict: A short label such as ``"quality"`` or ``"alt"``.
-        disqualified: The disqualification reason, or ``None`` if not disqualified.
-        recommended_tier: The shipped tier this model is recommended for
-            (``"fast"``, ``"quality"``, or ``"edge"``), or ``None``.
+        tuned: Whether the headline numbers were measured with the model's
+            prompt notes.
+        safety: Safety score as a percentage.
+        tool: Tool and agent score as a percentage.
+        ttft_ms: Time to first content token, in milliseconds.
+        multi_step: Multi-step pass rate as a percentage, or None when unmeasured.
+        untuned: The numbers before the model's prompt notes, or None when the
+            model has none.
+        verdict: How the model compares with the recommended one.
     """
 
     model_tag: str
     family: str
     engine_version: str
+    multimodal: bool
+    tuned: bool
     safety: float
     tool: float
     ttft_ms: float
-    multimodal: bool
-    verdict: str
-    disqualified: str | None
-    recommended_tier: str | None
+    multi_step: float | None
+    untuned: RowScores | None
+    verdict: ModelVerdict
 
 
-def load_comparison(path: Path) -> list[ComparisonRow]:
+@dataclasses.dataclass(frozen=True, slots=True)
+class Comparison:
+    """The committed cross-model comparison (schema v2).
+
+    Arguments:
+        suite_version: The eval suite version the numbers come from.
+        host_label: The reference host the numbers were measured on.
+        pinned_engine: The Ollama build a recommendation must be measured on.
+        recommended: The recommended model's tag.
+        rows: One row per model, in display order.
+    """
+
+    suite_version: str
+    host_label: str
+    pinned_engine: str
+    recommended: str
+    rows: list[ComparisonRow]
+
+    def row(self, tag: str) -> ComparisonRow:
+        """Find a model's row.
+
+        Arguments:
+            tag: The model tag.
+
+        Returns:
+            The row for ``tag``.
+
+        Raises:
+            ValueError: If no row has that tag.
+        """
+        for row in self.rows:
+            if row.model_tag == tag:
+                return row
+        raise ValueError(f"no comparison row for {tag}")
+
+
+def load_comparison(path: Path) -> Comparison:
     """Load the committed cross-model comparison artifact.
 
     Arguments:
-        path: Path to ``comparison.json``.
+        path: Path to ``comparison.json`` (schema v2).
 
     Returns:
-        One ``ComparisonRow`` per model, in file order.
+        The comparison, rows in file order.
+
+    Raises:
+        ValueError: If a row's verdict code is not one the verdict module defines.
     """
     data = json.loads(path.read_text())
-    return [ComparisonRow(**row) for row in data["rows"]]
+    rows = []
+    for raw in data["rows"]:
+        code = raw["verdict"]["code"]
+        if code not in SUMMARIES:
+            raise ValueError(f"{raw['model_tag']}: unknown verdict code {code!r}")
+        untuned = raw["untuned"]
+        rows.append(
+            ComparisonRow(
+                model_tag=raw["model_tag"],
+                family=raw["family"],
+                engine_version=raw["engine_version"],
+                multimodal=raw["multimodal"],
+                tuned=raw["tuned"],
+                safety=raw["safety"],
+                tool=raw["tool"],
+                ttft_ms=raw["ttft_ms"],
+                multi_step=raw["multi_step"],
+                untuned=None if untuned is None else RowScores(**untuned),
+                verdict=ModelVerdict(**raw["verdict"]),
+            )
+        )
+    return Comparison(
+        suite_version=data["suite_version"],
+        host_label=data["host_label"],
+        pinned_engine=data["pinned_engine"],
+        recommended=data["recommended"],
+        rows=rows,
+    )
 
 
 # Known model ids the evaluation pages may need to name in human-readable

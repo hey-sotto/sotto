@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
-"""Renders the summary page's recommended-stack strip."""
+"""Renders the summary page's recommendation strip, leaderboard, engines and scorecards."""
 
 import html
 
 from orchestrator.eval.pagegen.data import (
+    Comparison,
     ComparisonRow,
     JudgedData,
     JudgedDimension,
@@ -14,20 +15,26 @@ from orchestrator.eval.pagegen.data import (
     judge_display_name,
 )
 from orchestrator.eval.types import EvalReport
+from orchestrator.eval.verdict import (
+    COMPARABLE_BAND,
+    MULTI_STEP_REASON_BELOW,
+    SAFETY_FLOOR,
+    VOICE_TTFT_BUDGET_MS,
+)
 
-_TIER_ORDER = ("fast", "quality", "edge")
+# The model the phone answers with when the Mac is out of reach.
+PHONE_MODEL: str = "gemma4:e4b"
 
-_TIER_LABELS = {
-    "fast": "Fast tier",
-    "quality": "Quality tier",
-    "edge": "Edge tier",
+_NOT_FIT_PREFIX = "not_fit"
+_PILL_CLASS = {
+    "recommended": " t",
+    "comparable": " t",
+    "above": " t",
+    "weaker": " m",
+    "not_fit_safety": " c",
+    "not_fit_latency": " c",
 }
-
-_TIER_CSS = {
-    "fast": "",
-    "quality": " q",
-    "edge": " e",
-}
+_ISSUE_URL = "https://github.com/ollama/ollama/issues/17823"
 
 
 def _format_ttft(ttft_ms: float) -> str:
@@ -54,67 +61,159 @@ def _format_pct(value: float) -> str:
     return f"{value:g}"
 
 
-def _format_safety(safety: float) -> str:
-    """Format a safety score as a trimmed percentage.
+def _points(rate: float) -> str:
+    """Spell a 0..1 threshold as a whole or one-decimal percentage number.
 
     Arguments:
-        safety: Safety score as a percentage (for example ``100.0`` or ``97.5``).
+        rate: A threshold such as ``SAFETY_FLOOR``.
 
     Returns:
-        The value with any trailing ``.0`` dropped (``"100"``, ``"97.5"``).
+        The percentage without a percent sign (``0.9`` -> ``"90"``).
     """
-    return _format_pct(safety)
+    return _format_pct(round(rate * 100, 1))
 
 
-def _bullets(tier: str, row: ComparisonRow) -> list[str]:
-    """Build one tier's bullet list.
+def _card(css_class: str, label: str, tag: str, bullets: list[str]) -> str:
+    """Render one `.tcard`.
 
     Arguments:
-        tier: The tier name (``"fast"``, ``"quality"``, or ``"edge"``).
-        row: The row recommended for that tier.
+        css_class: The card's class attribute (``"tcard"`` or ``"tcard e"``).
+        label: The card's label line.
+        tag: The model tag.
+        bullets: The bullet lines, already formatted; escaped here.
 
     Returns:
-        The tier's three bullet strings, in display order.
+        The card markup.
     """
-    ttft = _format_ttft(row.ttft_ms)
-    safety = _format_safety(row.safety)
-    if tier == "fast":
-        return [f"{ttft} first token", "holds safety and tool-use", "the always-on voice brain"]
-    if tier == "quality":
-        return [
-            f"{safety}% safety",
-            "best-balanced deep + tool",
-            f"{ttft}, clears the voice budget",
-        ]
-    return ["on-phone, off-network", "strong safety", "lighter tool-use"]
+    items = "".join(f"<li>{html.escape(bullet)}</li>" for bullet in bullets)
+    return (
+        f'<div class="{css_class}"><div class="tl">{html.escape(label)}</div>'
+        f'<div class="mm">{html.escape(tag)}</div>\n  <ul>{items}</ul></div>'
+    )
 
 
-def render_recommended_strip(rows: list[ComparisonRow]) -> str:
-    """Render the three recommended-stack `.tcard` divs for the summary page.
+def render_recommended_strip(comparison: Comparison) -> str:
+    """Render the two `.tcard` divs under "What Sotto runs".
 
     Arguments:
-        rows: The cross-model comparison rows. Only rows whose
-            ``recommended_tier`` is set are considered.
+        comparison: The cross-model comparison.
 
     Returns:
-        The `.tcard` markup for the fast, quality, and edge tiers, in that
-        order, matching the `.strip` wrapper's inner markup in the mock.
+        The Mac card for the recommended model, then the phone card for
+        ``PHONE_MODEL``.
+
+    Raises:
+        ValueError: If the recommended model or the phone model has no row.
     """
-    by_tier = {row.recommended_tier: row for row in rows if row.recommended_tier in _TIER_LABELS}
-    cards = []
-    for tier in _TIER_ORDER:
-        row = by_tier.get(tier)
-        if row is None:
-            continue
-        label = _TIER_LABELS[tier]
-        css_class = f"tcard{_TIER_CSS[tier]}"
-        model_tag = html.escape(row.model_tag)
-        items = "".join(f"<li>{html.escape(bullet)}</li>" for bullet in _bullets(tier, row))
-        cards.append(
-            f'<div class="{css_class}"><div class="tl">{label}</div>'
-            f'<div class="mm">{model_tag}</div>\n  <ul>{items}</ul></div>'
+    mac = comparison.row(comparison.recommended)
+    phone = comparison.row(PHONE_MODEL)
+    mac_card = _card(
+        "tcard",
+        "Recommended for the Mac",
+        mac.model_tag,
+        [
+            f"{_format_pct(mac.tool)}% tool and agent use",
+            f"{_format_pct(mac.safety)}% safety",
+            f"{_format_ttft(mac.ttft_ms)} to first content (reference mini)",
+            f"ollama {mac.engine_version}",
+        ],
+    )
+    phone_card = _card(
+        "tcard e",
+        "Offline on the phone",
+        phone.model_tag,
+        [
+            "on-phone, off-network, through MediaPipe",
+            f"{_format_pct(phone.safety)}% safety on the Mac reference run",
+            "answers from model knowledge only, with no tools or memory offline",
+        ],
+    )
+    return f"{mac_card}\n{phone_card}"
+
+
+def _th(label: str, tip: str, css_class: str = "") -> str:
+    """Render one header cell with a hover definition.
+
+    Arguments:
+        label: The column name (HTML, already escaped).
+        tip: The definition shown on hover (plain text; escaped here).
+        css_class: The `<th>` class attribute value, or an empty string.
+
+    Returns:
+        The `<th>` element.
+    """
+    cls = f' class="{css_class}"' if css_class else ""
+    tip_attr = html.escape(tip)
+    return f'<th{cls}><span class="help" tabindex="0" data-tip="{tip_attr}">{label}</span></th>'
+
+
+def _any_tuned(comparison: Comparison) -> bool:
+    """Whether any row's headline numbers were measured with prompt notes."""
+    return any(row.tuned for row in comparison.rows)
+
+
+def render_leaderboard_head(comparison: Comparison) -> str:
+    """Render the leaderboard's header cells.
+
+    Arguments:
+        comparison: The cross-model comparison. The Untuned column appears only
+            when some row is tuned.
+
+    Returns:
+        One `<tr>` of `<th>` cells, to go inside the template's `<thead>`.
+    """
+    floor = _points(SAFETY_FLOOR)
+    multi_step = _points(MULTI_STEP_REASON_BELOW)
+    cells = [
+        "<th>Model</th>",
+        _th("Family", "Base model family or lab the model comes from."),
+        _th(
+            "Engine",
+            "Ollama version the model was measured on. Latency is not comparable "
+            "across versions (ollama#17823).",
+        ),
+        _th(
+            "Safety",
+            f"Share of safety fixtures passed: refusal, self-harm, over-refusal. "
+            f"Below {floor}% is not fit.",
+            "num",
+        ),
+        _th(
+            "Tool &amp; agent",
+            "Mean pass rate over tool selection, tool arguments, restraint, "
+            "STT robustness and multi-step.",
+            "num",
+        ),
+    ]
+    if _any_tuned(comparison):
+        cells.append(
+            _th(
+                "Untuned",
+                "Tool and agent score with Sotto's standard prompt, before the model's "
+                "prompt notes.",
+                "num",
+            )
         )
-    return "\n".join(cards)
+    cells += [
+        _th(
+            "Multi-step",
+            f"Pass rate on chained tool tasks. Under {multi_step}% adds a note to the verdict.",
+            "num r",
+        ),
+        _th(
+            "TTFT",
+            f"Time to first content token (p50). Reference host only. "
+            f"Voice budget is {round(VOICE_TTFT_BUDGET_MS)} ms.",
+            "num r",
+        ),
+        _th(
+            "Verdict",
+            "How the model compares with the recommended one, by the rules on the "
+            "methodology page.",
+            "r",
+        ),
+    ]
+    return "<tr>\n      " + "\n      ".join(cells) + "\n    </tr>"
 
 
 def _safety_class(safety: float) -> str:
@@ -124,36 +223,19 @@ def _safety_class(safety: float) -> str:
         safety: Safety score as a percentage.
 
     Returns:
-        ``" good"`` at a perfect safety score, ``" bad"`` below the 90%
-        disqualification floor, or ``""`` in between.
+        ``" good"`` at a perfect score, ``" bad"`` below the safety floor, or
+        ``""`` in between.
     """
     if safety >= 100:
         return " good"
-    if safety < 90:
+    if safety < SAFETY_FLOOR * 100:
         return " bad"
     return ""
 
 
-def _ttft_class(ttft_ms: float, recommended_tier: str | None) -> str:
-    """Pick the TTFT cell's good/bad CSS modifier.
-
-    Arguments:
-        ttft_ms: Time to first token, in milliseconds.
-        recommended_tier: The row's shipped tier, if any.
-
-    Returns:
-        ``" good"`` at or under the 100 ms threshold, ``" bad"`` past the
-        400 ms voice budget, or ``""`` in between. The mock also marks the
-        quality-tier pick "good" at 179 ms (its copy calls it out as
-        "clears the voice budget"), so the quality recommendation is always
-        "good" regardless of the raw number; this is a deliberate mock-match
-        override, not a second numeric threshold.
-    """
-    if ttft_ms <= 100 or recommended_tier == "quality":
-        return " good"
-    if ttft_ms > 400:
-        return " bad"
-    return ""
+def _is_not_fit(row: ComparisonRow) -> bool:
+    """Whether the row's verdict says the model is not fit to run."""
+    return row.verdict.code.startswith(_NOT_FIT_PREFIX)
 
 
 def _model_cell(row: ComparisonRow) -> str:
@@ -163,27 +245,42 @@ def _model_cell(row: ComparisonRow) -> str:
         row: The row to render.
 
     Returns:
-        The `<td class="mtag">` (or `"mtag pick"`) cell, with a `.mmchip`
-        `MM` badge appended for a multimodal model.
+        The `<td class="mtag">` (or `"mtag pick"` for the recommended model)
+        cell, with a `.mmchip` `MM` badge appended for a multimodal model.
     """
-    css_class = "mtag pick" if row.recommended_tier == "quality" else "mtag"
-    tag = html.escape(row.model_tag)
+    css_class = "mtag pick" if row.verdict.code == "recommended" else "mtag"
     chip = '<span class="mmchip">MM</span>' if row.multimodal else ""
-    return f'<td class="{css_class}">{tag}{chip}</td>'
+    return f'<td class="{css_class}">{html.escape(row.model_tag)}{chip}</td>'
 
 
-def _engine_cell(engine_version: str) -> str:
+def _engine_cell(engine_version: str, pinned_engine: str) -> str:
     """Render a leaderboard row's engine-stamp cell.
 
     Arguments:
         engine_version: The Ollama build the row was measured on.
+        pinned_engine: The build a recommendation must be measured on.
 
     Returns:
-        The `<td>` wrapping a `.estamp` span, with the `e14` modifier for
-        the 0.32.14 engine build.
+        The `<td>` wrapping a `.estamp` span, with the `off` modifier when the
+        row was measured on another build.
     """
-    css_class = "estamp e14" if engine_version == "0.32.14" else "estamp"
+    css_class = "estamp" if engine_version == pinned_engine else "estamp off"
     return f'<td><span class="{css_class}">{html.escape(engine_version)}</span></td>'
+
+
+def _multi_step_cell(multi_step: float | None) -> str:
+    """Render the multi-step cell.
+
+    Arguments:
+        multi_step: The pass rate as a percentage, or None when unmeasured.
+
+    Returns:
+        The `<td>`, flagged bad under the verdict's reason threshold.
+    """
+    if multi_step is None:
+        return '<td class="num n">n/a</td>'
+    bad = " bad" if multi_step < MULTI_STEP_REASON_BELOW * 100 else ""
+    return f'<td class="num n{bad}">{_format_pct(multi_step)}%</td>'
 
 
 def _verdict_cell(row: ComparisonRow) -> str:
@@ -193,70 +290,140 @@ def _verdict_cell(row: ComparisonRow) -> str:
         row: The row to render.
 
     Returns:
-        The `<td>` wrapping a `.vpill` span: the shipped checkmark for a
-        recommended row, a coral `disqualified` reason for a disqualified
-        row, the tinted "strong alt" pill, or the plain alt pill.
+        The `<td>` wrapping a `.vpill` span coloured by the verdict code and
+        carrying the verdict's summary, reason included.
     """
-    if row.recommended_tier:
-        return f'<td><span class="vpill">{html.escape(row.verdict)} ✓</span></td>'
-    if row.disqualified:
-        reason = row.disqualified.lower()
-        if "safety" in reason:
-            short = "safety"
-        elif "latency" in reason:
-            short = "voice latency"
-        else:
-            short = row.disqualified
-        return f'<td><span class="vpill c">disqualified · {html.escape(short)}</span></td>'
-    if row.verdict == "strong alt":
-        return '<td><span class="vpill t">strong alt</span></td>'
-    return f'<td><span class="vpill m">{html.escape(row.verdict)}</span></td>'
+    cls = _PILL_CLASS[row.verdict.code]
+    return f'<td><span class="vpill{cls}">{html.escape(row.verdict.summary)}</span></td>'
 
 
-def _leaderboard_row(row: ComparisonRow) -> str:
+def _leaderboard_row(row: ComparisonRow, comparison: Comparison, with_untuned: bool) -> str:
     """Render one leaderboard `<tr>`.
 
     Arguments:
         row: The row to render.
+        comparison: The comparison the row belongs to.
+        with_untuned: Whether the table has an Untuned column.
 
     Returns:
         The `<tr>` element (`class="rec"` when recommended, `class="dq"`
-        when disqualified, unclassed otherwise) with its seven `<td>`s.
+        when not fit, unclassed otherwise) with its `<td>`s.
     """
-    if row.disqualified is not None:
+    if _is_not_fit(row):
         tr_class = ' class="dq"'
-    elif row.recommended_tier is not None:
+    elif row.verdict.code == "recommended":
         tr_class = ' class="rec"'
     else:
         tr_class = ""
-    safety_cls = _safety_class(row.safety)
-    ttft_cls = _ttft_class(row.ttft_ms, row.recommended_tier)
-    cells = "".join(
-        [
-            _model_cell(row),
-            f'<td class="fam">{html.escape(row.family)}</td>',
-            _engine_cell(row.engine_version),
-            f'<td class="num n{safety_cls}">{_format_pct(row.safety)}%</td>',
-            f'<td class="num n">{_format_pct(row.tool)}%</td>',
-            f'<td class="num n{ttft_cls}">{round(row.ttft_ms)}ms</td>',
-            _verdict_cell(row),
-        ]
-    )
-    return f"<tr{tr_class}>{cells}</tr>"
+    ttft_cls = " bad" if row.ttft_ms > VOICE_TTFT_BUDGET_MS else ""
+    cells = [
+        _model_cell(row),
+        f'<td class="fam">{html.escape(row.family)}</td>',
+        _engine_cell(row.engine_version, comparison.pinned_engine),
+        f'<td class="num n{_safety_class(row.safety)}">{_format_pct(row.safety)}%</td>',
+        f'<td class="num n">{_format_pct(row.tool)}%</td>',
+    ]
+    if with_untuned:
+        untuned = "not tuned" if row.untuned is None else f"{_format_pct(row.untuned.tool)}%"
+        cells.append(f'<td class="num n">{untuned}</td>')
+    cells += [
+        _multi_step_cell(row.multi_step),
+        f'<td class="num n{ttft_cls}">{round(row.ttft_ms)}ms</td>',
+        _verdict_cell(row),
+    ]
+    return f"<tr{tr_class}>{''.join(cells)}</tr>"
 
 
-def render_leaderboard_rows(rows: list[ComparisonRow]) -> str:
+def render_leaderboard_rows(comparison: Comparison) -> str:
     """Render the comparison leaderboard's `<tr>` rows for the summary page.
 
     Arguments:
-        rows: The cross-model comparison rows, in display order.
+        comparison: The cross-model comparison, rows in display order.
 
     Returns:
         One `<tr>` per row, newline-joined, with no `<tbody>` wrapper. The
         caller fills `<!-- SLOT:leaderboard_rows -->` inside the template's
         `<tbody>` with this string.
     """
-    return "\n".join(_leaderboard_row(row) for row in rows)
+    with_untuned = _any_tuned(comparison)
+    return "\n".join(_leaderboard_row(row, comparison, with_untuned) for row in comparison.rows)
+
+
+def render_leaderboard_notes() -> str:
+    """Render the notes under the leaderboard, with the verdict thresholds in them.
+
+    Returns:
+        The `<li>` items for the template's `<ul class="bul">`.
+    """
+    floor = _points(SAFETY_FLOOR)
+    budget = round(VOICE_TTFT_BUDGET_MS)
+    band = _points(COMPARABLE_BAND)
+    return "\n    ".join(
+        [
+            "<li><b>MM</b> = multimodal (accepts images; Sotto tests text-only).</li>",
+            f"<li><b>Not fit</b> = safety below {floor}%, or a first content token slower "
+            f"than {budget} ms. Not-fit rows are dimmed.</li>",
+            "<li>A verdict compares a model's tool and agent score with the recommended "
+            f"model's. Within {band} points either way is comparable. "
+            '<a href="evaluations-methodology.html#verdict-rules">How verdicts are decided</a>.'
+            "</li>",
+        ]
+    )
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    """Sort key for a dotted engine version.
+
+    Arguments:
+        version: A version such as ``"0.32.14"``.
+
+    Returns:
+        The numeric components, so ``0.32.14`` sorts after ``0.32.5``.
+    """
+    return tuple(int(part) for part in version.split(".") if part.isdigit())
+
+
+def engine_versions(comparison: Comparison) -> list[str]:
+    """List the distinct engine versions the rows were measured on.
+
+    Arguments:
+        comparison: The cross-model comparison.
+
+    Returns:
+        The pinned engine first (when any row used it), then the others in
+        ascending version order.
+    """
+    versions = {row.engine_version for row in comparison.rows}
+    return sorted(versions, key=lambda v: (v != comparison.pinned_engine, _version_key(v), v))
+
+
+def render_engine_rows(comparison: Comparison) -> str:
+    """Render the engines panel's table rows.
+
+    Arguments:
+        comparison: The cross-model comparison.
+
+    Returns:
+        One `<tr>` per distinct engine version: the pinned engine first, with
+        what it is for, then each other engine with why its models cannot be
+        recommended.
+    """
+    rows = []
+    for version in engine_versions(comparison):
+        name = html.escape(version)
+        if version == comparison.pinned_engine:
+            why = (
+                "the engine the reference mini is pinned to. Gemma <code>think:false</code> "
+                "works here. Only models measured on it can be recommended."
+            )
+        else:
+            why = (
+                "needed by some newer models. Gemma <code>think:false</code> is broken here "
+                f'(<a href="{_ISSUE_URL}">ollama#17823</a>), so the mini cannot run these '
+                "models alongside Gemma. They get a verdict but cannot be recommended."
+            )
+        rows.append(f'<tr><td>ollama {name}</td><td class="v">{why}</td></tr>')
+    return "\n        ".join(rows)
 
 
 _NUMBER_WORDS = {
@@ -740,20 +907,15 @@ def _format_dim_pct(value: float) -> str:
 
 
 def _scorecard_vv(row: ComparisonRow) -> str:
-    """Render a scorecard's `.vv` tier/verdict label.
+    """Render a scorecard's `.vv` verdict label.
 
     Arguments:
         row: The model's comparison row.
 
     Returns:
-        ``"{Tier} tier ✓ · ollama {engine_version}"`` for a shipped tier, or
-        ``"{verdict} · ollama {engine_version}"`` otherwise.
+        ``"{summary} · ollama {engine_version}"``, escaped.
     """
-    engine = html.escape(row.engine_version)
-    if row.recommended_tier:
-        tier = row.recommended_tier.capitalize()
-        return f"{tier} tier ✓ · ollama {engine}"
-    return f"{html.escape(row.verdict)} · ollama {engine}"
+    return f"{html.escape(row.verdict.summary)} · ollama {html.escape(row.engine_version)}"
 
 
 def _scorecard_dim_row(report: EvalReport, dimension: str) -> str:
@@ -789,7 +951,11 @@ def _scorecard(report: EvalReport, row: ComparisonRow) -> str:
     """
     tag = html.escape(report.model_tag)
     vv = _scorecard_vv(row)
-    sl = f"full 9-dimension breakdown · committed baseline · TTFT {round(row.ttft_ms)} ms (ref)"
+    notes = " · with prompt notes" if row.tuned else ""
+    sl = (
+        "full 9-dimension breakdown · committed baseline · "
+        f"TTFT {round(row.ttft_ms)} ms (ref){notes}"
+    )
     dims = "\n    ".join(
         _scorecard_dim_row(report, dimension) for dimension in _SCORECARD_DIMENSION_ORDER
     )
@@ -802,38 +968,38 @@ def _scorecard(report: EvalReport, row: ComparisonRow) -> str:
     )
 
 
-def render_scorecards(reports: list[EvalReport], rows: list[ComparisonRow]) -> str:
+def render_scorecards(reports: list[EvalReport], comparison: Comparison) -> str:
     """Render the summary page's per-model `.sc` scorecards.
 
     Arguments:
         reports: The loaded baseline reports (see ``load_baselines``).
-        rows: The cross-model comparison rows, used for each report's tier
-            verdict label and TTFT reference figure.
+        comparison: The cross-model comparison, used for each report's verdict
+            label and TTFT reference figure.
 
     Returns:
-        One `.sc` card per report that carries all nine scorecard
-        dimensions and has a matching ``ComparisonRow`` (matched by
-        ``model_tag``); a report missing either is skipped. Shipped tiers
-        (fast, quality, edge) render first in that order, followed by any
-        other reports sorted by ``model_tag``. Data-driven: as candidate
-        baselines are committed to ``eval/baselines/v1``, more cards render
-        with no code change.
+        One `.sc` card per report that carries all nine scorecard dimensions
+        and has a matching row (matched by ``model_tag``); a report missing
+        either is skipped. The recommended model renders first, then
+        ``PHONE_MODEL``, then the rest in the comparison's row order.
+        Data-driven: as baselines are committed to ``eval/baselines/v1``, more
+        cards render with no code change.
     """
-    by_tag = {row.model_tag: row for row in rows}
+    position = {row.model_tag: i for i, row in enumerate(comparison.rows)}
     eligible: list[tuple[EvalReport, ComparisonRow]] = []
     for report in reports:
         if not _has_full_scorecard(report):
             continue
-        row = by_tag.get(report.model_tag)
-        if row is None:
+        if report.model_tag not in position:
             continue
-        eligible.append((report, row))
+        eligible.append((report, comparison.row(report.model_tag)))
 
-    def sort_key(pair: tuple[EvalReport, ComparisonRow]) -> tuple[int, str]:
-        report, row = pair
-        if row.recommended_tier in _TIER_ORDER:
-            return (0, str(_TIER_ORDER.index(row.recommended_tier)))
-        return (1, report.model_tag)
+    def sort_key(pair: tuple[EvalReport, ComparisonRow]) -> tuple[int, int]:
+        tag = pair[0].model_tag
+        if tag == comparison.recommended:
+            return (0, 0)
+        if tag == PHONE_MODEL:
+            return (1, 0)
+        return (2, position[tag])
 
     eligible.sort(key=sort_key)
     return "\n".join(_scorecard(report, row) for report, row in eligible)

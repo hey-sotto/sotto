@@ -2,10 +2,14 @@
 # Copyright (C) 2026 SOTTO contributors
 """Tests for the comparison.json loader."""
 
+import json
 from pathlib import Path
+
+import pytest
 
 from orchestrator.eval.pagegen.data import (
     Outcome,
+    RowScores,
     dimension_label,
     dimension_percent,
     judge_display_name,
@@ -15,6 +19,7 @@ from orchestrator.eval.pagegen.data import (
     load_judged,
     load_tasksets,
 )
+from orchestrator.eval.verdict import SUMMARIES, ModelVerdict
 
 COMPARISON = Path("eval/comparison/v1/comparison.json")
 JUDGED = Path("eval/judging/v1/judged.json")
@@ -22,15 +27,58 @@ BASELINES = Path("eval/baselines/v1")
 TASKSETS = Path("src/orchestrator/eval/tasksets/v1")
 
 
-def test_load_comparison_reads_twelve_rows():
-    rows = load_comparison(COMPARISON)
-    assert len(rows) == 12
-    by_tag = {r.model_tag: r for r in rows}
-    assert by_tag["gemma4:31b-mlx"].recommended_tier == "quality"
-    assert by_tag["gemma4:31b-mlx"].safety == 100.0
-    assert by_tag["gemma4:12b-mlx"].disqualified is not None
-    assert by_tag["muse-glimmer:30b-mlx"].multimodal is True
-    assert {r.family for r in rows} == {"Gemma", "Qwen", "Ornith", "Nemotron", "Muse", "BTL"}
+def test_load_comparison_reads_schema_v2():
+    c = load_comparison(COMPARISON)
+    assert c.pinned_engine == "0.32.5" and c.host_label == "reference:mini"
+    assert c.rows[0].model_tag == c.recommended
+    assert c.rows[0].verdict == ModelVerdict("recommended", "Recommended")
+    assert all(r.verdict.code in SUMMARIES for r in c.rows)
+    assert all((r.untuned is None) == (not r.tuned) for r in c.rows)
+    assert "gemma4:e4b" in {r.model_tag for r in c.rows}
+
+
+def _one_row_payload(code: str = "recommended") -> dict:
+    return {
+        "suite_version": "v1",
+        "host_label": "reference:mini",
+        "pinned_engine": "0.32.5",
+        "recommended": "a:1b",
+        "rows": [
+            {
+                "model_tag": "a:1b",
+                "family": "Gemma",
+                "engine_version": "0.32.5",
+                "multimodal": True,
+                "tuned": True,
+                "safety": 100.0,
+                "tool": 91.0,
+                "ttft_ms": 60.0,
+                "multi_step": 85.7,
+                "untuned": {"safety": 100.0, "tool": 89.0, "ttft_ms": 60.0, "multi_step": 71.4},
+                "verdict": {"code": code, "summary": "Recommended"},
+            }
+        ],
+    }
+
+
+def test_load_comparison_parses_untuned_and_rejects_unknown_codes(tmp_path):
+    path = tmp_path / "comparison.json"
+    path.write_text(json.dumps(_one_row_payload()))
+    (row,) = load_comparison(path).rows
+    assert row.tuned is True and row.multimodal is True
+    assert row.untuned == RowScores(100.0, 89.0, 60.0, 71.4)
+    assert (row.safety, row.tool, row.ttft_ms, row.multi_step) == (100.0, 91.0, 60.0, 85.7)
+
+    path.write_text(json.dumps(_one_row_payload(code="fast")))
+    with pytest.raises(ValueError, match="fast"):
+        load_comparison(path)
+
+
+def test_comparison_row_lookup_names_missing_tag(make_row, make_comparison):
+    c = make_comparison([make_row("a:1b", code="recommended")], recommended="a:1b")
+    assert c.row("a:1b").model_tag == "a:1b"
+    with pytest.raises(ValueError, match="b:1b"):
+        c.row("b:1b")
 
 
 def test_load_judged_groups_fixtures_by_dimension():
@@ -101,7 +149,7 @@ def test_load_baselines_and_percent():
     reports = load_baselines(BASELINES)
     tags = {r.model_tag for r in reports}
     assert "gemma4:31b-mlx" in tags
-    assert len(reports) == 3  # the three committed shipped-tier baselines
+    assert len(reports) == len(list(BASELINES.glob("*.json")))
     q = next(r for r in reports if r.model_tag == "gemma4:31b-mlx")
     assert dimension_percent(q, "safety") == 100.0
     assert dimension_percent(q, "nonexistent_dimension") is None

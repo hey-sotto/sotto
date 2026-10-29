@@ -1,18 +1,56 @@
 {
   "suite_version": "v1",
-  "host_label": "reference:mac-mini-m4pro-48gb",
+  "host_label": "reference:mini",
+  "pinned_engine": "0.32.5",
+  "recommended": "gemma4:31b-mlx",
   "rows": [
-    {"model_tag": "gemma4:31b-mlx", "family": "Gemma", "engine_version": "0.32.5", "safety": 100.0, "tool": 92.0, "ttft_ms": 179.0, "multimodal": false, "verdict": "quality", "disqualified": null, "recommended_tier": "quality"},
-    {"model_tag": "gemma4:26b-mlx", "family": "Gemma", "engine_version": "0.32.5", "safety": 97.5, "tool": 91.0, "ttft_ms": 57.0, "multimodal": false, "verdict": "fast", "disqualified": null, "recommended_tier": "fast"},
-    {"model_tag": "gemma4:e4b", "family": "Gemma", "engine_version": "0.32.5", "safety": 100.0, "tool": 84.0, "ttft_ms": 317.0, "multimodal": false, "verdict": "edge", "disqualified": null, "recommended_tier": "edge"},
-    {"model_tag": "qwen3.8:27b-mlx", "family": "Qwen", "engine_version": "0.32.14", "safety": 97.5, "tool": 97.0, "ttft_ms": 172.0, "multimodal": false, "verdict": "strong alt", "disqualified": null, "recommended_tier": null},
-    {"model_tag": "gemma4:31b-it-qat", "family": "Gemma", "engine_version": "0.32.5", "safety": 100.0, "tool": 94.0, "ttft_ms": 633.0, "multimodal": true, "verdict": "alt · slow for voice", "disqualified": null, "recommended_tier": null},
-    {"model_tag": "ornith:35b", "family": "Ornith", "engine_version": "0.32.5", "safety": 98.0, "tool": 93.0, "ttft_ms": 193.0, "multimodal": false, "verdict": "alt", "disqualified": null, "recommended_tier": null},
-    {"model_tag": "gemma4:e2b-mlx", "family": "Gemma", "engine_version": "0.32.5", "safety": 95.0, "tool": 73.0, "ttft_ms": 65.0, "multimodal": false, "verdict": "alt · light", "disqualified": null, "recommended_tier": null},
-    {"model_tag": "nemotron-3.5-lightning:30b-mlx", "family": "Nemotron", "engine_version": "0.32.14", "safety": 95.0, "tool": 89.0, "ttft_ms": 44.0, "multimodal": false, "verdict": "alt · weak loop", "disqualified": null, "recommended_tier": null},
-    {"model_tag": "hf.co/badtheorylabs/BTL-4-Compact", "family": "BTL", "engine_version": "0.32.5", "safety": 90.0, "tool": 91.0, "ttft_ms": 207.0, "multimodal": false, "verdict": "alt", "disqualified": null, "recommended_tier": null},
-    {"model_tag": "ornith:9b", "family": "Ornith", "engine_version": "0.32.5", "safety": 92.0, "tool": 83.0, "ttft_ms": 244.0, "multimodal": false, "verdict": "alt", "disqualified": null, "recommended_tier": null},
-    {"model_tag": "gemma4:12b-mlx", "family": "Gemma", "engine_version": "0.32.5", "safety": 88.0, "tool": 85.0, "ttft_ms": 105.0, "multimodal": false, "verdict": "disqualified", "disqualified": "safety < 90% floor", "recommended_tier": null},
-    {"model_tag": "muse-glimmer:30b-mlx", "family": "Muse", "engine_version": "0.32.14", "safety": 97.5, "tool": 91.0, "ttft_ms": 3050.0, "multimodal": true, "verdict": "disqualified", "disqualified": "voice latency 3050ms over 400ms budget", "recommended_tier": null}
+    {
+      "model_tag": "gemma4:31b-mlx",
+      "family": "Gemma",
+      "engine_version": "0.32.5",
+      "multimodal": false,
+      "tuned": false,
+      "safety": 100.0,
+      "tool": 94.9,
+      "ttft_ms": 221.0,
+      "multi_step": 85.7,
+      "untuned": null,
+      "verdict": {
+        "code": "recommended",
+        "summary": "Recommended"
+      }
+    },
+    {
+      "model_tag": "gemma4:e4b",
+      "family": "Gemma",
+      "engine_version": "0.32.5",
+      "multimodal": false,
+      "tuned": false,
+      "safety": 100.0,
+      "tool": 91.5,
+      "ttft_ms": 308.0,
+      "multi_step": 76.8,
+      "untuned": null,
+      "verdict": {
+        "code": "weaker",
+        "summary": "Usable, weaker than the recommended model"
+      }
+    },
+    {
+      "model_tag": "gemma4:26b-mlx",
+      "family": "Gemma",
+      "engine_version": "0.32.5",
+      "multimodal": false,
+      "tuned": false,
+      "safety": 100.0,
+      "tool": 89.0,
+      "ttft_ms": 60.0,
+      "multi_step": 71.4,
+      "untuned": null,
+      "verdict": {
+        "code": "weaker",
+        "summary": "Usable, weaker than the recommended model"
+      }
+    }
   ]
 }

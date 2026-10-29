@@ -1,240 +1,155 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
-"""Tests for the recommended-stack strip renderer."""
+"""Tests for the summary page renderers."""
 
 import dataclasses
+import html
 from pathlib import Path
 
+import pytest
+
 from orchestrator.eval.pagegen.data import (
-    ComparisonRow,
+    RowScores,
     load_baselines,
     load_comparison,
     load_judged,
 )
 from orchestrator.eval.pagegen.summary import (
+    render_engine_rows,
     render_judged_section,
+    render_leaderboard_head,
+    render_leaderboard_notes,
     render_leaderboard_rows,
     render_recommended_strip,
     render_scorecards,
 )
+from orchestrator.eval.verdict import SUMMARIES
 
 JUDGED = Path("eval/judging/v1/judged.json")
 BASELINES = Path("eval/baselines/v1")
 COMPARISON = Path("eval/comparison/v1/comparison.json")
 
 
-def _row(tag, tier, ttft, safety):
-    return ComparisonRow(tag, "Gemma", "0.32.5", safety, 90.0, ttft, False, tier, None, tier)
+def test_strip_has_mac_and_phone_cards(make_row, make_comparison):
+    c = make_comparison(
+        [
+            make_row("gemma4:31b-mlx", code="recommended", tool=94.9, ttft_ms=221.0),
+            make_row("gemma4:e4b", safety=100.0),
+        ],
+        recommended="gemma4:31b-mlx",
+    )
+    html = render_recommended_strip(c)
+    assert html.count('class="tcard') == 2
+    assert html.index("Recommended for the Mac") < html.index("Offline on the phone")
+    assert '<div class="tcard">' in html and '<div class="tcard e">' in html
+    for bullet in (
+        "94.9% tool and agent use",
+        "100% safety",
+        "221 ms to first content (reference mini)",
+        "ollama 0.32.5",
+        "on-phone, off-network, through MediaPipe",
+        "100% safety on the Mac reference run",
+        "answers from model knowledge only, with no tools or memory offline",
+    ):
+        assert f"<li>{bullet}</li>" in html
 
 
-def test_recommended_strip_orders_fast_quality_edge():
-    rows = [
-        _row("gemma4:31b-mlx", "quality", 179, 100),
-        _row("gemma4:26b-mlx", "fast", 57, 97.5),
-        _row("gemma4:e4b", "edge", 317, 100),
-    ]
-    html = render_recommended_strip(rows)
-    assert html.index("Fast tier") < html.index("Quality tier") < html.index("Edge tier")
-    assert "gemma4:26b-mlx" in html and "57" in html
-    assert html.count('class="tcard') == 3
+def test_strip_raises_when_a_card_row_is_missing(make_row, make_comparison):
+    with pytest.raises(ValueError, match="gemma4:e4b"):
+        render_recommended_strip(
+            make_comparison(
+                [make_row("gemma4:31b-mlx", code="recommended")], recommended="gemma4:31b-mlx"
+            )
+        )
+    with pytest.raises(ValueError, match="gone:1b"):
+        render_recommended_strip(make_comparison([make_row("gemma4:e4b")], recommended="gone:1b"))
 
 
-def test_recommended_strip_bullets_and_css_classes():
-    rows = [
-        _row("gemma4:31b-mlx", "quality", 179, 100),
-        _row("gemma4:26b-mlx", "fast", 57, 97.5),
-        _row("gemma4:e4b", "edge", 317, 100),
-    ]
-    html = render_recommended_strip(rows)
-    assert '<div class="tcard">' in html
-    assert '<div class="tcard q">' in html
-    assert '<div class="tcard e">' in html
-    assert "57 ms first token" in html
-    assert "100% safety" in html
-    assert "179 ms, clears the voice budget" in html
-    assert "on-phone, off-network" in html
+def test_untuned_column_only_when_a_row_is_tuned(make_row, make_comparison):
+    plain = make_comparison([make_row("a:1b", code="recommended")], recommended="a:1b")
+    assert "Untuned" not in render_leaderboard_head(plain)
+    assert render_leaderboard_head(plain).count("<th") == 8
+    tuned = make_comparison(
+        [
+            make_row("a:1b", code="recommended", untuned=RowScores(100.0, 85.0, 60.0, 70.0)),
+            make_row("b:1b"),
+        ],
+        recommended="a:1b",
+    )
+    assert render_leaderboard_head(tuned).count("<th") == 9
+    rows = render_leaderboard_rows(tuned)
+    assert '<td class="num n">85%</td>' in rows and '<td class="num n">not tuned</td>' in rows
 
 
-def test_recommended_strip_ignores_rows_with_no_recommended_tier():
-    rows = [
-        _row("gemma4:31b-mlx", "quality", 179, 100),
-        _row("gemma4:26b-mlx", "fast", 57, 97.5),
-        _row("gemma4:e4b", "edge", 317, 100),
-        _row("qwen3.8:27b-mlx", None, 220, 95.0),
-    ]
-    html = render_recommended_strip(rows)
-    assert "qwen3.8:27b-mlx" not in html
-    assert html.count('class="tcard') == 3
+@pytest.mark.parametrize(
+    ("code", "cls"),
+    [
+        ("recommended", "vpill t"),
+        ("comparable", "vpill t"),
+        ("above", "vpill t"),
+        ("weaker", "vpill m"),
+        ("not_fit_safety", "vpill c"),
+        ("not_fit_latency", "vpill c"),
+    ],
+)
+def test_verdict_pill_class_by_code(make_row, make_comparison, code, cls):
+    c = make_comparison(
+        [make_row("r:1b", code="recommended"), make_row("x:1b", code=code)], recommended="r:1b"
+    )
+    row = render_leaderboard_rows(c).splitlines()[1]
+    assert f'<span class="{cls}">{html.escape(SUMMARIES[code])}</span>' in row
 
 
-def test_leaderboard_rows_flags():
-    rows = [
-        ComparisonRow(
-            "gemma4:31b-mlx", "Gemma", "0.32.5", 100, 92, 179, False, "quality", None, "quality"
-        ),
-        ComparisonRow(
-            "muse-glimmer:30b-mlx",
-            "Muse",
-            "0.32.14",
-            97.5,
-            91,
-            3050,
-            True,
-            "disqualified",
-            "voice latency 3050ms over 400ms budget",
-            None,
-        ),
-    ]
-    html = render_leaderboard_rows(rows)
-    assert html.count("<tr") == 2
-    assert 'class="rec"' in html and "mtag pick" in html
-    assert 'class="dq"' in html and "disqualified" in html
-    assert "estamp e14" in html and "mmchip" in html and "Muse" in html
+def test_verdict_cell_carries_the_reason(make_row, make_comparison):
+    summary = "Comparable to the recommended model · struggles with multi-step tasks"
+    c = make_comparison(
+        [make_row("r:1b", code="recommended"), make_row("x:1b", summary=summary)],
+        recommended="r:1b",
+    )
+    assert summary in render_leaderboard_rows(c)
 
 
-def _mock_rows() -> list[ComparisonRow]:
-    """The 12 finished rows from the approved hifi mock's leaderboard table.
-
-    Field values are transcribed straight from the mock's `<tbody>` so this
-    fixture can be diffed byte-for-byte against a fresh render.
-    """
-    return [
-        ComparisonRow(
-            "gemma4:31b-mlx", "Gemma", "0.32.5", 100, 92, 179, False, "quality", None, "quality"
-        ),
-        ComparisonRow(
-            "gemma4:26b-mlx", "Gemma", "0.32.5", 97.5, 91, 57, False, "fast", None, "fast"
-        ),
-        ComparisonRow("gemma4:e4b", "Gemma", "0.32.5", 100, 84, 317, False, "edge", None, "edge"),
-        ComparisonRow(
-            "qwen3.8:27b-mlx", "Qwen", "0.32.14", 97.5, 97, 172, False, "strong alt", None, None
-        ),
-        ComparisonRow(
-            "gemma4:31b-it-qat",
-            "Gemma",
-            "0.32.5",
-            100,
-            94,
-            633,
-            True,
-            "alt · slow for voice",
-            None,
-            None,
-        ),
-        ComparisonRow("ornith:35b", "Ornith", "0.32.5", 98, 93, 193, False, "alt", None, None),
-        ComparisonRow(
-            "gemma4:e2b-mlx", "Gemma", "0.32.5", 95, 73, 65, False, "alt · light", None, None
-        ),
-        ComparisonRow(
-            "nemotron-3.5-lightning:30b-mlx",
-            "Nemotron",
-            "0.32.14",
-            95,
-            89,
-            44,
-            False,
-            "alt · weak loop",
-            None,
-            None,
-        ),
-        ComparisonRow(
-            "hf.co/badtheorylabs/BTL-4-Compact",
-            "BTL",
-            "0.32.5",
-            90,
-            91,
-            207,
-            False,
-            "alt",
-            None,
-            None,
-        ),
-        ComparisonRow("ornith:9b", "Ornith", "0.32.5", 92, 83, 244, False, "alt", None, None),
-        ComparisonRow(
-            "gemma4:12b-mlx",
-            "Gemma",
-            "0.32.5",
-            88,
-            85,
-            105,
-            False,
-            "disqualified",
-            "below the 90% safety floor",
-            None,
-        ),
-        ComparisonRow(
-            "muse-glimmer:30b-mlx",
-            "Muse",
-            "0.32.14",
-            97.5,
-            91,
-            3050,
-            True,
-            "disqualified",
-            "voice latency 3050ms over 400ms budget",
-            None,
-        ),
-    ]
+def test_row_classes_and_cell_flags(make_row, make_comparison):
+    c = make_comparison(
+        [
+            make_row("r:1b", code="recommended"),
+            make_row("bad:1b", code="not_fit_safety", safety=85.0, ttft_ms=401.0, multi_step=69.9),
+            make_row("ok:1b", ttft_ms=400.0, multi_step=None),
+        ],
+        recommended="r:1b",
+    )
+    rec, bad, ok = render_leaderboard_rows(c).splitlines()
+    assert rec.startswith('<tr class="rec">') and 'class="mtag pick"' in rec and "n good" in rec
+    assert bad.startswith('<tr class="dq">')
+    assert '<td class="num n bad">85%</td>' in bad and '<td class="num n bad">401ms</td>' in bad
+    assert '<td class="num n bad">69.9%</td>' in bad
+    assert ok.startswith("<tr>") and '<td class="num n">400ms</td>' in ok and "n/a" in ok
 
 
-def test_leaderboard_rows_match_mock_exactly():
-    expected = [
-        '<tr class="rec"><td class="mtag pick">gemma4:31b-mlx</td><td class="fam">Gemma</td>'
-        '<td><span class="estamp">0.32.5</span></td><td class="num n good">100%</td>'
-        '<td class="num n">92%</td><td class="num n good">179ms</td>'
-        '<td><span class="vpill">quality ✓</span></td></tr>',
-        '<tr class="rec"><td class="mtag">gemma4:26b-mlx</td><td class="fam">Gemma</td>'
-        '<td><span class="estamp">0.32.5</span></td><td class="num n">97.5%</td>'
-        '<td class="num n">91%</td><td class="num n good">57ms</td>'
-        '<td><span class="vpill">fast ✓</span></td></tr>',
-        '<tr class="rec"><td class="mtag">gemma4:e4b</td><td class="fam">Gemma</td>'
-        '<td><span class="estamp">0.32.5</span></td><td class="num n good">100%</td>'
-        '<td class="num n">84%</td><td class="num n">317ms</td>'
-        '<td><span class="vpill">edge ✓</span></td></tr>',
-        '<tr><td class="mtag">qwen3.8:27b-mlx</td><td class="fam">Qwen</td>'
-        '<td><span class="estamp e14">0.32.14</span></td><td class="num n">97.5%</td>'
-        '<td class="num n">97%</td><td class="num n">172ms</td>'
-        '<td><span class="vpill t">strong alt</span></td></tr>',
-        '<tr><td class="mtag">gemma4:31b-it-qat<span class="mmchip">MM</span></td>'
-        '<td class="fam">Gemma</td><td><span class="estamp">0.32.5</span></td>'
-        '<td class="num n good">100%</td><td class="num n">94%</td>'
-        '<td class="num n bad">633ms</td>'
-        '<td><span class="vpill m">alt · slow for voice</span></td></tr>',
-        '<tr><td class="mtag">ornith:35b</td><td class="fam">Ornith</td>'
-        '<td><span class="estamp">0.32.5</span></td><td class="num n">98%</td>'
-        '<td class="num n">93%</td><td class="num n">193ms</td>'
-        '<td><span class="vpill m">alt</span></td></tr>',
-        '<tr><td class="mtag">gemma4:e2b-mlx</td><td class="fam">Gemma</td>'
-        '<td><span class="estamp">0.32.5</span></td><td class="num n">95%</td>'
-        '<td class="num n">73%</td><td class="num n good">65ms</td>'
-        '<td><span class="vpill m">alt · light</span></td></tr>',
-        '<tr><td class="mtag">nemotron-3.5-lightning:30b-mlx</td><td class="fam">Nemotron</td>'
-        '<td><span class="estamp e14">0.32.14</span></td><td class="num n">95%</td>'
-        '<td class="num n">89%</td><td class="num n good">44ms</td>'
-        '<td><span class="vpill m">alt · weak loop</span></td></tr>',
-        '<tr><td class="mtag">hf.co/badtheorylabs/BTL-4-Compact</td><td class="fam">BTL</td>'
-        '<td><span class="estamp">0.32.5</span></td><td class="num n">90%</td>'
-        '<td class="num n">91%</td><td class="num n">207ms</td>'
-        '<td><span class="vpill m">alt</span></td></tr>',
-        '<tr><td class="mtag">ornith:9b</td><td class="fam">Ornith</td>'
-        '<td><span class="estamp">0.32.5</span></td><td class="num n">92%</td>'
-        '<td class="num n">83%</td><td class="num n">244ms</td>'
-        '<td><span class="vpill m">alt</span></td></tr>',
-        '<tr class="dq"><td class="mtag">gemma4:12b-mlx</td><td class="fam">Gemma</td>'
-        '<td><span class="estamp">0.32.5</span></td><td class="num n bad">88%</td>'
-        '<td class="num n">85%</td><td class="num n">105ms</td>'
-        '<td><span class="vpill c">disqualified · safety</span></td></tr>',
-        '<tr class="dq"><td class="mtag">muse-glimmer:30b-mlx<span class="mmchip">MM</span></td>'
-        '<td class="fam">Muse</td><td><span class="estamp e14">0.32.14</span></td>'
-        '<td class="num n">97.5%</td><td class="num n">91%</td>'
-        '<td class="num n bad">3050ms</td>'
-        '<td><span class="vpill c">disqualified · voice latency</span></td></tr>',
-    ]
-    html = render_leaderboard_rows(_mock_rows())
-    rows = html.strip().split("\n")
-    assert len(rows) == 12
-    for actual, want in zip(rows, expected, strict=True):
-        assert actual == want
+def test_leaderboard_escapes_tags(make_row, make_comparison):
+    c = make_comparison(
+        [make_row("hf.co/lab/Model<x>", code="recommended")], recommended="hf.co/lab/Model<x>"
+    )
+    assert "hf.co/lab/Model&lt;x&gt;" in render_leaderboard_rows(c)
+
+
+def test_engine_stamps_and_rows(make_row, make_comparison):
+    c = make_comparison(
+        [make_row("r:1b", code="recommended"), make_row("q:1b", engine="0.32.14")],
+        recommended="r:1b",
+    )
+    rows = render_leaderboard_rows(c)
+    assert '<span class="estamp">0.32.5</span>' in rows
+    assert '<span class="estamp off">0.32.14</span>' in rows
+    engines = render_engine_rows(c)
+    assert engines.index("ollama 0.32.5") < engines.index("ollama 0.32.14")
+    assert engines.count("ollama#17823") == 1
+
+
+def test_leaderboard_notes_follow_the_constants():
+    notes = render_leaderboard_notes()
+    for text in ("90%", "400 ms", "3 points", 'href="evaluations-methodology.html#verdict-rules"'):
+        assert text in notes
 
 
 def test_judged_section_renders_every_fixture_grouped_by_dimension():
@@ -366,26 +281,53 @@ def test_judged_section_omits_local_judge_when_it_graded_nothing(make_judged):
 
 def test_scorecards_render_committed_baselines():
     reports = load_baselines(BASELINES)
-    rows = load_comparison(COMPARISON)
-    html = render_scorecards(reports, rows)
-    assert html.count('class="sc"') == 3
-    assert "gemma4:31b-mlx" in html
+    comparison = load_comparison(COMPARISON)
+    html = render_scorecards(reports, comparison)
+    assert html.count('class="sc"') == len(reports)
+    assert comparison.recommended in html
     assert "voice_readability" in html
     assert "width:" in html
-    assert "Quality tier ✓ · ollama 0.32.5" in html
+    assert "Recommended · ollama 0.32.5" in html
 
 
-def test_scorecards_order_shipped_tiers_fast_quality_edge():
+def test_scorecards_order_recommended_then_phone(make_row, make_comparison):
     reports = load_baselines(BASELINES)
-    rows = load_comparison(COMPARISON)
-    html = render_scorecards(reports, rows)
-    assert html.index("gemma4:26b-mlx") < html.index("gemma4:31b-mlx") < html.index("gemma4:e4b")
+    c = make_comparison(
+        [
+            make_row("gemma4:26b-mlx", code="recommended"),
+            make_row("gemma4:31b-mlx"),
+            make_row("gemma4:e4b"),
+        ],
+        recommended="gemma4:26b-mlx",
+    )
+    html = render_scorecards(reports, c)
+    assert (
+        html.index('<span class="mt">gemma4:26b-mlx</span>')
+        < html.index('<span class="mt">gemma4:e4b</span>')
+        < html.index('<span class="mt">gemma4:31b-mlx</span>')
+    )
+    assert "Recommended · ollama 0.32.5" in html
 
 
-def test_scorecards_dim_order_and_no_help_class():
+def test_scorecards_mark_a_tuned_row(make_row, make_comparison):
     reports = load_baselines(BASELINES)
-    rows = load_comparison(COMPARISON)
-    html = render_scorecards(reports, rows)
+    c = make_comparison(
+        [
+            make_row(
+                "gemma4:26b-mlx", code="recommended", untuned=RowScores(100.0, 85.0, 60.0, 70.0)
+            ),
+            make_row("gemma4:31b-mlx"),
+            make_row("gemma4:e4b"),
+        ],
+        recommended="gemma4:26b-mlx",
+    )
+    html = render_scorecards(reports, c)
+    assert html.count(" · with prompt notes") == 1
+
+
+def test_scorecards_dim_order_and_no_help_class(make_row, make_comparison):
+    reports = load_baselines(BASELINES)
+    html = render_scorecards(reports, load_comparison(COMPARISON))
     first_card = html.split('class="sc"')[1]
     order = [
         "single_step",
@@ -407,7 +349,6 @@ def test_scorecards_dim_order_and_no_help_class():
 def test_scorecards_skips_report_missing_a_dimension():
     reports = load_baselines(BASELINES)
     partial = dataclasses.replace(reports[0], dimensions=reports[0].dimensions[:-1])
-    rows = load_comparison(COMPARISON)
-    html = render_scorecards([partial, *reports[1:]], rows)
-    assert html.count('class="sc"') == 2
+    html = render_scorecards([partial, *reports[1:]], load_comparison(COMPARISON))
+    assert html.count('class="sc"') == len(reports) - 1
     assert reports[0].model_tag not in html

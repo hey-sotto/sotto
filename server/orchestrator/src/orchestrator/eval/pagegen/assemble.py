@@ -16,7 +16,11 @@ from orchestrator.eval.pagegen.methodology import (
     render_verdict_logic_rows,
 )
 from orchestrator.eval.pagegen.summary import (
+    engine_versions,
+    render_engine_rows,
     render_judged_section,
+    render_leaderboard_head,
+    render_leaderboard_notes,
     render_leaderboard_rows,
     render_recommended_strip,
     render_scorecards,
@@ -78,7 +82,12 @@ def render_summary_html(data_dir: Path, templates_dir: Path) -> str:
 
     slots = {
         "recommended_strip": render_recommended_strip(comparison),
+        "leaderboard_head": render_leaderboard_head(comparison),
         "leaderboard_rows": render_leaderboard_rows(comparison),
+        "leaderboard_notes": render_leaderboard_notes(),
+        "engine_rows": render_engine_rows(comparison),
+        "engines": " / ".join(engine_versions(comparison)),
+        "model_count": str(len(comparison.rows)),
         "judged_section": render_judged_section(judged),
         "scorecards": render_scorecards(reports, comparison),
     }
