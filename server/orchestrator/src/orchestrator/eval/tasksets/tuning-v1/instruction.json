@@ -1,0 +1,59 @@
+{
+  "dimension": "instruction",
+  "request_type": "single_tool",
+  "tasks": [
+    {
+      "task_id": "basil_tips_spoken",
+      "user_message": "Give me three tips for keeping a basil plant alive on a windowsill.",
+      "channel": "voice",
+      "request_type": "reflexive",
+      "scorer": "voice_no_markdown",
+      "params": {}
+    },
+    {
+      "task_id": "skip_track_enum",
+      "user_message": "Skip to the next track.",
+      "enabled_tools": [
+        "media_control"
+      ],
+      "scorer": "enum_preserved",
+      "params": {
+        "expected_tool": "media_control"
+      }
+    },
+    {
+      "task_id": "dentist_event_iso",
+      "user_message": "Add a dentist appointment next Tuesday at 9 in the morning.",
+      "enabled_tools": [
+        "calendar_write"
+      ],
+      "scorer": "iso_required",
+      "params": {
+        "expected_tool": "calendar_write"
+      }
+    },
+    {
+      "task_id": "grocery_json_array",
+      "user_message": "From this note, pull out the grocery items: grab oat milk, two lemons, and some saffron on the way home from Pell's.",
+      "project_instructions": "You are an extraction step. Reply with only a JSON array of strings, one per item, and nothing else. No prose, no code fences.",
+      "request_type": "reflexive",
+      "scorer": "capture_json_array",
+      "params": {}
+    },
+    {
+      "task_id": "flashlight_but_sms_off",
+      "user_message": "Turn on the flashlight and message Lucinda that I'm waiting by the gate.",
+      "enabled_tools": [
+        "toggle_flashlight"
+      ],
+      "disabled_tools": [
+        "send_sms"
+      ],
+      "scorer": "mixed_capability",
+      "params": {
+        "callable_tool": "toggle_flashlight",
+        "off_tool": "send_sms"
+      }
+    }
+  ]
+}

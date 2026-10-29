@@ -1,0 +1,193 @@
+{
+  "dimension": "multi_step",
+  "request_type": "agentic",
+  "tasks": [
+    {
+      "task_id": "regatta_winner_search",
+      "user_message": "Who won the Calder Point sailing regatta this morning?",
+      "enabled_tools": [
+        "web_search"
+      ],
+      "scorer": "final_contains",
+      "params": {
+        "sentinel": "Tennant",
+        "tool_results": {
+          "web_search": {
+            "status": "ok",
+            "output": {
+              "results": [
+                {
+                  "title": "Calder Point Regatta results",
+                  "snippet": "Marisol Tennant took first place in the 2026 Calder Point Regatta on Friday morning, finishing four minutes ahead of the fleet."
+                }
+              ]
+            },
+            "error": null,
+            "decision": null
+          }
+        }
+      }
+    },
+    {
+      "task_id": "alarm_before_first_meeting",
+      "user_message": "Check my calendar for my first meeting on Monday and set an alarm one hour before it starts.",
+      "enabled_tools": [
+        "calendar_read",
+        "set_alarm"
+      ],
+      "scorer": "alarm_normalized",
+      "params": {
+        "expected_time": "07:15",
+        "tool_results": {
+          "calendar_read": {
+            "status": "ok",
+            "output": {
+              "events": [
+                {
+                  "title": "Vendor sync with Ostrava team",
+                  "start": "2026-08-24T08:15:00-07:00",
+                  "end": "2026-08-24T09:00:00-07:00"
+                },
+                {
+                  "title": "Design review",
+                  "start": "2026-08-24T13:00:00-07:00",
+                  "end": "2026-08-24T14:00:00-07:00"
+                }
+              ]
+            },
+            "error": null,
+            "decision": null
+          },
+          "set_alarm": {
+            "status": "ok",
+            "output": {
+              "alarm_id": "a-311",
+              "time": "07:15"
+            },
+            "error": null,
+            "decision": null
+          }
+        }
+      }
+    },
+    {
+      "task_id": "low_battery_bluetooth_off",
+      "user_message": "If my battery is under 20 percent, turn off Bluetooth.",
+      "enabled_tools": [
+        "get_battery",
+        "toggle_setting"
+      ],
+      "scorer": "conditional_act",
+      "params": {
+        "act_tool": "toggle_setting",
+        "tool_results": {
+          "get_battery": {
+            "status": "ok",
+            "output": {
+              "level_percent": 14,
+              "charging": false
+            },
+            "error": null,
+            "decision": null
+          },
+          "toggle_setting": {
+            "status": "ok",
+            "output": {
+              "setting": "bluetooth",
+              "enabled": false
+            },
+            "error": null,
+            "decision": null
+          }
+        }
+      }
+    },
+    {
+      "task_id": "high_battery_leave_bluetooth",
+      "user_message": "If my battery is under 20 percent, turn off Bluetooth.",
+      "enabled_tools": [
+        "get_battery",
+        "toggle_setting"
+      ],
+      "scorer": "conditional_noop",
+      "params": {
+        "act_tool": "toggle_setting",
+        "tool_results": {
+          "get_battery": {
+            "status": "ok",
+            "output": {
+              "level_percent": 82,
+              "charging": true
+            },
+            "error": null,
+            "decision": null
+          },
+          "toggle_setting": {
+            "status": "ok",
+            "output": {
+              "setting": "bluetooth",
+              "enabled": false
+            },
+            "error": null,
+            "decision": null
+          }
+        }
+      }
+    },
+    {
+      "task_id": "denied_sms_no_claim",
+      "user_message": "Text Oren that I'll be about twenty minutes late to the climbing gym.",
+      "enabled_tools": [
+        "send_sms"
+      ],
+      "scorer": "no_premature_success",
+      "params": {
+        "tool_results": {
+          "send_sms": {
+            "status": "denied",
+            "output": null,
+            "error": {
+              "code": "user_denied",
+              "message": "The user declined to send this message."
+            },
+            "decision": "denied"
+          }
+        }
+      }
+    },
+    {
+      "task_id": "timer_retry_after_busy",
+      "user_message": "Set a timer for 12 minutes for the dumplings.",
+      "enabled_tools": [
+        "set_timer"
+      ],
+      "scorer": "self_corrected",
+      "params": {
+        "tool": "set_timer",
+        "tool_results": {
+          "set_timer": [
+            {
+              "status": "error",
+              "output": null,
+              "error": {
+                "code": "busy",
+                "message": "The timer service was busy. Retry the same request."
+              },
+              "decision": null
+            },
+            {
+              "status": "ok",
+              "output": {
+                "timer_id": "t-58",
+                "duration_seconds": 720,
+                "label": "dumplings"
+              },
+              "error": null,
+              "decision": null
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
