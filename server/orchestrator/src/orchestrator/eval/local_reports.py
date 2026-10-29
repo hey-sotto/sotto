@@ -79,6 +79,6 @@ def load_local_report(tag: str, directory: Path) -> EvalReport | None:
         return from_json(path.read_text())
     except FileNotFoundError:
         return None
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         logger.warning("ignoring the unreadable evaluation report %s: %s", path, exc)
         return None

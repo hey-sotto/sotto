@@ -220,17 +220,21 @@ def report_verdict(
 
     Returns:
         The verdict, or None when there is no comparison, no row for the
-        recommended model, an incomplete run, or a recommended row with no tool
-        score.
+        recommended model, an incomplete or malformed run, or a recommended row
+        with no tool score.
     """
-    if comparison is None or not is_complete(report):
+    if comparison is None:
         return None
     recommended_row = comparison.rows.get(comparison.recommended)
     if recommended_row is None:
         return None
+    # A report read from disk can carry wrongly typed values that parse as JSON, so
+    # a malformed one counts as unusable instead of raising.
     try:
+        if not is_complete(report):
+            return None
         return verdict_for(scores_from_report(report), recommended=row_scores(recommended_row))
-    except ValueError:
+    except (AttributeError, KeyError, TypeError, ValueError):
         return None
 
 

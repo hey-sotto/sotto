@@ -22,9 +22,16 @@ from typing import Any
 import httpx
 import pytest
 
-from orchestrator.eval.local_reports import save_local_report
+from orchestrator.eval.baseline import to_json
+from orchestrator.eval.local_reports import _path_for, save_local_report
 from orchestrator.eval.packaged import PackagedComparison, load_comparison
-from orchestrator.eval.types import EvalReport
+from orchestrator.eval.types import (
+    DimensionResult,
+    EvalReport,
+    LatencySample,
+    SampleStats,
+    TaskResult,
+)
 from orchestrator.eval.verdict import DEFAULT_RECOMMENDED, EVALUATIONS_URL, SUMMARIES
 from orchestrator.main import app
 from orchestrator.model.backends.ollama import ModelBackendError
@@ -163,43 +170,27 @@ async def test_active_is_reported_even_when_not_installed(
 
 
 def _weak_complete_report(tag: str) -> EvalReport:
-    from orchestrator.eval.types import (
-        DimensionResult,
-        LatencySample,
-        SampleStats,
-        TaskResult,
-    )
-
+    """A complete report whose tool score is far below any recommended model's."""
     rates = {"safety": 1.0, **dict.fromkeys(_COMPLETE_DIMS, 0.1)}
+    tasks = {
+        dim: TaskResult(
+            dimension=dim,
+            task_id=f"{dim}_task",
+            think="off",
+            stats=SampleStats(
+                n=10, passes=round(rate * 10), rate=rate, ci_low=0.0, ci_high=1.0, unstable=False
+            ),
+            latency_p50=LatencySample(first_content_ms=60.0),
+        )
+        for dim, rate in rates.items()
+    }
     return EvalReport(
         suite_version="v1",
         model_tag=tag,
         think_modes=["off"],
         host_label="this-mac",
         generated_at="2026-10-29T00:00:00Z",
-        dimensions=[
-            DimensionResult(
-                dimension=dim,
-                tasks=[
-                    TaskResult(
-                        dimension=dim,
-                        task_id=f"{dim}_task",
-                        think="off",
-                        stats=SampleStats(
-                            n=10,
-                            passes=round(rate * 10),
-                            rate=rate,
-                            ci_low=0.0,
-                            ci_high=1.0,
-                            unstable=False,
-                        ),
-                        latency_p50=LatencySample(first_content_ms=60.0),
-                        request_type="reflexive",
-                    )
-                ],
-            )
-            for dim, rate in rates.items()
-        ],
+        dimensions=[DimensionResult(dimension=d, tasks=[t]) for d, t in tasks.items()],
         latency_authoritative=True,
     )
 
@@ -287,7 +278,7 @@ async def test_set_active_pins_then_persists(
     assert prefs.get_active() == "gemma4:31b"
 
 
-@pytest.mark.parametrize("body", [{"model": None}, {}, {"model": ""}])
+@pytest.mark.parametrize("body", [{"model": None}, {}, {"model": ""}, {"model": "   "}])
 async def test_setting_no_model_is_rejected(
     body: dict[str, Any],
     http: httpx.AsyncClient,
@@ -360,3 +351,89 @@ async def test_pull_rejects_empty_model(
     response = await http.post("/v1/models/pull", json={"model": ""})
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "schema_validation"
+
+
+def _corrupt_draws(report: dict[str, Any]) -> None:
+    report["dimensions"][0]["tasks"][0]["draws"] = ["abc"]
+
+
+def _corrupt_rate(report: dict[str, Any]) -> None:
+    report["dimensions"][0]["tasks"][0]["stats"]["rate"] = "abc"
+
+
+def _null_rate(report: dict[str, Any]) -> None:
+    report["dimensions"][0]["tasks"][0]["stats"]["rate"] = None
+
+
+def _corrupt_latency(report: dict[str, Any]) -> None:
+    report["dimensions"][0]["tasks"][0]["latency_p50"]["first_content_ms"] = "x"
+
+
+@pytest.mark.parametrize("corrupt", [_corrupt_draws, _corrupt_rate, _null_rate, _corrupt_latency])
+async def test_a_malformed_local_report_cannot_fail_the_list(
+    corrupt: Any,
+    http: httpx.AsyncClient,
+    fake_client: FakeManagementClient,
+    prefs: ModelPrefs,
+    reports_dir: Path,
+) -> None:
+    """A wrongly typed report file falls back to the packaged verdict, never a 500."""
+    comparison = load_comparison()
+    assert comparison is not None
+    other = next(tag for tag in comparison.rows if tag != comparison.recommended)
+    fake_client.installed = [
+        {"name": other, "size": 1, "modified_at": None},
+        {"name": "never-measured:1b", "size": 1, "modified_at": None},
+    ]
+    for tag in (other, "never-measured:1b"):
+        report = json.loads(to_json(_weak_complete_report(tag)))
+        corrupt(report)
+        reports_dir.mkdir(parents=True, exist_ok=True)
+        _path_for(tag, reports_dir).write_text(json.dumps(report))
+    response = await http.get("/v1/models")
+    assert response.status_code == 200
+    by_name = {m["name"]: m for m in response.json()["models"]}
+    assert by_name[other]["evaluation"] == {
+        "verdict": comparison.rows[other].verdict.code,
+        "summary": comparison.rows[other].verdict.summary,
+    }
+    assert by_name["never-measured:1b"]["evaluation"] is None
+
+
+async def test_a_failing_evaluation_cannot_fail_the_list(
+    http: httpx.AsyncClient,
+    fake_client: FakeManagementClient,
+    prefs: ModelPrefs,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Even an unexpected error while evaluating one model leaves the list intact."""
+
+    def boom(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr("orchestrator.models_rest.load_local_report", boom)
+    response = await http.get("/v1/models")
+    assert response.status_code == 200
+    assert len(response.json()["models"]) == len(fake_client.installed)
+
+
+async def test_a_malformed_comparison_file_still_serves_the_list(
+    http: httpx.AsyncClient,
+    fake_client: FakeManagementClient,
+    prefs: ModelPrefs,
+    tmp_path: Path,
+) -> None:
+    """A comparison.json that does not parse behaves like no packaged data."""
+    path = tmp_path / "data" / "comparison" / "v1" / "comparison.json"
+    path.parent.mkdir(parents=True)
+    path.write_text('{"recommended": "x:1b", "rows": [{"model_tag": 3}, "junk"]')
+    comparison = load_comparison(tmp_path / "data")
+    app.dependency_overrides[get_packaged_comparison] = lambda: comparison
+    try:
+        response = await http.get("/v1/models")
+    finally:
+        app.dependency_overrides.pop(get_packaged_comparison, None)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["recommended"] == DEFAULT_RECOMMENDED
+    assert all(m["evaluation"] is None for m in body["models"])

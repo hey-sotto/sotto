@@ -12,9 +12,16 @@ from __future__ import annotations
 
 import time
 import uuid
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 # The one ``model`` value a chat completion request may send. The orchestrator
 # serves a single selected model, so clients name the service rather than a tag;
@@ -701,10 +708,10 @@ class ActiveModelRequest(BaseModel):
     """Request body for ``POST /v1/models/active`` (issue #226, #418).
 
     Arguments:
-        model: The backend tag to use. Required and non-empty.
+        model: The backend tag to use. Required, and not blank.
     """
 
-    model: str = Field(min_length=1)
+    model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class ActiveModelResponse(BaseModel):

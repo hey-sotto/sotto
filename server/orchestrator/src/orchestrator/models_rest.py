@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, Protocol
@@ -44,6 +45,8 @@ from orchestrator.schemas import (
     ModelPullRequest,
     ModelsList,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1/models", tags=["models"])
 
@@ -168,6 +171,36 @@ def _backend_error(exc: ModelBackendError) -> APIError:
     )
 
 
+def _evaluation_for(
+    name: str, comparison: PackagedComparison | None, reports_dir: Path
+) -> ModelEvaluation | None:
+    """Work out one installed model's verdict without ever failing the listing.
+
+    A bad local report file must not take the whole picker down, so any failure
+    falls back to the packaged verdict, or to null (not evaluated).
+
+    Arguments:
+        name: The installed model's tag.
+        comparison: The packaged model comparison, or None when there is none.
+        reports_dir: The directory of evaluation reports run on this Mac.
+
+    Returns:
+        The model's evaluation, or None when it has none.
+    """
+    try:
+        verdict = model_evaluation(name, comparison, load_local_report(name, reports_dir))
+    except Exception:
+        logger.warning("could not evaluate %s from its local report", name, exc_info=True)
+        try:
+            verdict = model_evaluation(name, comparison, None)
+        except Exception:
+            logger.warning("could not read the packaged verdict for %s", name, exc_info=True)
+            return None
+    if verdict is None:
+        return None
+    return ModelEvaluation(verdict=verdict.code, summary=verdict.summary)
+
+
 @router.get("", response_model=ModelsList)
 async def list_models(
     client: ModelManagementClient = Depends(get_model_management_client),
@@ -198,17 +231,10 @@ async def list_models(
         installed, loaded = await asyncio.gather(client.list_models(), client.loaded_models())
     except ModelBackendError as exc:
         raise _backend_error(exc) from exc
-    models: list[ModelInfo] = []
-    for entry in installed:
-        verdict = model_evaluation(
-            entry["name"], comparison, load_local_report(entry["name"], reports_dir)
-        )
-        evaluation = (
-            None
-            if verdict is None
-            else ModelEvaluation(verdict=verdict.code, summary=verdict.summary)
-        )
-        models.append(ModelInfo(**entry, evaluation=evaluation))
+    models = [
+        ModelInfo(**entry, evaluation=_evaluation_for(entry["name"], comparison, reports_dir))
+        for entry in installed
+    ]
     return ModelsList(
         models=models,
         active=selected,
