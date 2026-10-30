@@ -41,6 +41,12 @@ services:
         required: false
     environment:
       OLLAMA_HOST: http://ollama:11434
+      # The in-container engine runs GGUF tags only. Left unset, the server would
+      # select the packaged recommended model, an `*-mlx` tag that needs Apple
+      # Silicon and never loads here. gemma4:26b is the GGUF tag the quickstart's
+      # Path B pulls; set SOTTO_MODEL in the shell or deploy/.env to run another.
+      # A model picked in an app still wins over this (api.md section 6.1).
+      SOTTO_MODEL: ${SOTTO_MODEL:-gemma4:26b}
       # Bind all interfaces inside the container so the published 8000:8000 port
       # reaches the service. The native default is loopback; this override is
       # required for the container path (config-and-secrets.md sections 4.5, 10).

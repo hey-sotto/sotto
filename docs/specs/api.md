@@ -104,6 +104,8 @@ The model in use resolves in this order, on every turn:
 2. else `SOTTO_MODEL`;
 3. else the recommended model named in the packaged evaluation data (`eval/comparison/v1/comparison.json`).
 
+A tag with no `:` in its last `/`-separated segment is spelled `<name>:latest`, the way Ollama lists it, so the model in use always matches its row in the installed listing.
+
 `GET /v1/models` returns:
 
 ```json
@@ -139,7 +141,7 @@ The model in use resolves in this order, on every turn:
 
 The shape is deliberately NOT OpenAI's `{"object": "list", "data": [...]}`, since it carries the selection, the verdicts and the residency the picker needs.
 
-`POST /v1/models/active` with `{ "model": "<tag>" }` sets the model in use. The tag is **pinned first** (loaded resident, residency verified) and only then persisted, so a bad tag fails before the switch takes effect. Returns `{ "active": "<tag>" }`. A missing, `null` or blank `model` fails request validation with `422` and changes nothing; there is no way to clear the pick through this route. An unknown tag returns `404` `model_not_found`; an unreachable backend returns `502` `model_backend_unavailable`.
+`POST /v1/models/active` with `{ "model": "<tag>" }` sets the model in use. The tag is **pinned first** (loaded resident, residency verified) and only then persisted, so a bad tag fails before the switch takes effect. Once the new model is resident and saved, the previous model in use is unloaded (an Ollama generate with `keep_alive: 0`) so the two are never both held in memory; a failed unload is logged and never fails the switch. Switches are serialized: a second request waits for the first to finish. A bare name is stored and returned as `<name>:latest`. Returns `{ "active": "<tag>" }`. A missing, `null` or blank `model` fails request validation with `422` and changes nothing; there is no way to clear the pick through this route. An unknown tag returns `404` `model_not_found`; an unreachable backend returns `502` `model_backend_unavailable`.
 
 `POST /v1/models/pull` with `{ "model": "<tag>" }` streams `application/x-ndjson`, one backend progress object per line (`{"status", "total", "completed"}` while transferring), so the app renders a progress row and notifies on completion. A backend failure is delivered as a terminal `{"status": "error", ...}` line, not an HTTP error, so a client draining the stream always sees a clean end.
 

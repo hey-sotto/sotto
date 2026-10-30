@@ -135,13 +135,15 @@ the **phone edge** and in **packaging**:
 - Model management: Sotto runs one server model. #418 removed the model tiers, their router,
   the tier aliases, and the picker's "Auto" choice. `main.selected_model()` resolves the model on
   every turn: the pick saved in a small JSON prefs file (`SOTTO_MODEL_PREFS_FILE`), else
-  `SOTTO_MODEL`, else the recommended model in the packaged `comparison.json`. A completion must
+  `SOTTO_MODEL`, else the recommended model in the packaged `comparison.json`, with a bare name
+   spelled `name:latest` as Ollama lists it (so no phantom "Not installed" row). A completion must
   send `"model": "sotto"` (anything else is `404 model_not_found`), and the response `model` is the
   served backend tag, in the body and in every SSE chunk. The `OllamaModelClient` has native
   `/api/*` methods (`list_models`, `loaded_models`, `pin` via `keep_alive: -1`, streaming `pull`),
   and `models_rest.py` exposes `GET /v1/models` (`{models, active, recommended, evaluations_url,
   loaded}`, each model carrying its `evaluation` verdict or null), `POST /v1/models/active` (a tag
-  only, `null` is a `422`; pin-then-persist), and `POST /v1/models/pull` (ndjson progress). The
+  only, `null` is a `422`; pin-then-persist, serialized by a lock, then unload the previous model
+   with `keep_alive: 0` so two models are never both resident, a failed unload only logged), and `POST /v1/models/pull` (ndjson progress). The
   selected model is pinned on startup whatever its source; one that will not load is a warning
   naming the pull command, not a startup failure. **`pin` verifies residency**:
   a `200` from `/api/generate` does not prove the model loaded (a tag that is not pulled, or an
@@ -580,7 +582,11 @@ the **phone edge** and in **packaging**:
     finished on the backend's terminal `success` line: a stream that simply stops left a
     partial model behind. Note the client tolerates a bare `{"error": ...}` progress line with
     no `status`, which is how Ollama reports a mid-stream failure and what the orchestrator
-    forwards verbatim.
+    forwards verbatim. The header follows the model that actually answered: the stream emits
+    each reply's `model` once as `.served`, Chats reports it to the shared `ServedModels` feed,
+    and Models applies it as the model in use and drops any catalog read started before it (the
+    Mac twin of the phone's `ServedModels`). A failed switch re-reads the catalog rather than
+    trusting the error, since the server may have switched before the answer was lost.
   - **Health and telemetry are real (#297).** Two gaps closed together, because one was
     hiding the other. First, readiness: `ServiceSpec.healthURL` became `ReadinessCheck`
     (`.liveness` / `.http(URL)` / `.control(socketPath:)`), and every service in the fleet now
@@ -978,7 +984,7 @@ the **phone edge** and in **packaging**:
   `eval/tuning/v1/runs/<stem>/`), and the grader and reviewer are Claude Code subagents started
   by hand, never a provider API. Acceptance is `scripts/prompt_notes_accept.py`: one paired
   untuned-then-tuned scored run (same build, same engine, back to back, 8 draws, temperature
-  0.7, thinking off, `--tiers fast`, one discarded warm-up first, refusing while any other model
+  0.7, thinking off, one discarded warm-up first, refusing while any other model
   is resident per `/api/ps`). It is one shot, so a failed model ships without notes: a finished
   run is never restarted (`--restart` only moves a partial one aside as
   `acceptance.aborted-<UTC>`), and `decision.json` hashes every input it read (reports,

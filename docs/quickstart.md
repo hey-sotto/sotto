@@ -125,7 +125,7 @@ docker compose -f deploy/compose.linux-nvidia.yml exec ollama \
 ```
 
 The in-container engine runs GGUF tags, not the MLX recommendation, so on this path
-set `SOTTO_MODEL=gemma4:26b` for the orchestrator.
+the compose file sets `SOTTO_MODEL=gemma4:26b` for the orchestrator (override it in `deploy/.env`).
 
 If the selected model is not pulled, the orchestrator still starts. It logs a warning
 naming the `ollama pull` command, and turns fail until the model is there.
