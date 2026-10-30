@@ -855,7 +855,7 @@ def _resolve_routing(
     Returns:
         The resolved ``(project, chat_id)`` pair, where ``chat_id`` is None for a
         stateless turn that resolved no chat. The project object is returned (not
-        just its id) so the caller can thread its instructions and tool overrides
+        just its id) so the caller can thread its instructions
         into the turn without a second store lookup.
 
     Raises:
@@ -924,7 +924,7 @@ def resolve_project_chat(project_id: str | None, chat_id: str | None) -> tuple[P
 
     Returns:
         The resolved ``(project, chat_id)`` pair. The project object is returned so
-        the caller can thread its instructions and tool overrides into the turn
+        the caller can thread its instructions into the turn
         without a second store lookup.
 
     Raises:

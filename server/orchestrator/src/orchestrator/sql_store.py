@@ -24,7 +24,7 @@ import time
 import uuid
 
 from sqlalchemy import Select, delete, func, or_, select, tuple_
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 
 from orchestrator.db import make_engine, resolve_database_url, run_migrations, to_sync_url
 from orchestrator.memory_policy import MemoryOverrides
@@ -91,7 +91,6 @@ class SqlChatStore(ChatStore):
             id=str(uuid.uuid4()),
             name=name,
             instructions=instructions,
-            tool_overrides=dict(tool_overrides or {}),
             memory_overrides=memory_overrides or MemoryOverrides(),
             created_at=time.time(),
         )
@@ -101,11 +100,15 @@ class SqlChatStore(ChatStore):
                     id=project.id,
                     name=project.name,
                     instructions=project.instructions,
-                    tool_overrides=project.tool_overrides,
+                    # The legacy column is kept for the schema (and a reversible
+                    # migration) but never read: overrides are policy rows.
+                    tool_overrides={},
                     memory_overrides=project.memory_overrides.to_dict(),
                     created_at=project.created_at,
                 )
             )
+            session.flush()
+            _replace_project_overrides(session, project.id, tool_overrides or {})
         return project
 
     def get_project(self, project_id: ProjectId) -> Project | None:
@@ -140,10 +143,19 @@ class SqlChatStore(ChatStore):
             if not isinstance(instructions, _Unset):
                 row.instructions = instructions
             if not isinstance(tool_overrides, _Unset):
-                row.tool_overrides = dict(tool_overrides)
+                _replace_project_overrides(session, project_id, tool_overrides)
             if not isinstance(memory_overrides, _Unset):
                 row.memory_overrides = memory_overrides.to_dict()
             return _to_project(row)
+
+    def project_tool_overrides(self, project_id: ProjectId) -> dict[str, bool]:
+        """Derive the override map from project-scope rows. See ChatStore."""
+        stmt = select(ToolPolicyRow).where(
+            ToolPolicyRow.scope == "project", ToolPolicyRow.scope_id == project_id
+        )
+        with self._session_factory() as session:
+            rows = session.execute(stmt).scalars().all()
+        return {row.tool_name: bool(row.enabled) for row in rows}
 
     def delete_project(self, project_id: ProjectId) -> None:
         """Delete a project and everything scoped to it. See ChatStore.delete_project.
@@ -428,6 +440,47 @@ class SqlChatStore(ChatStore):
         return project_id, [_to_tool_policy(r) for r in rows]
 
 
+def _replace_project_overrides(
+    session: Session, project_id: ProjectId, overrides: dict[str, bool]
+) -> None:
+    """Make a project's policy rows exactly ``overrides``, inside the caller's session.
+
+    A kept tool keeps its row's ``confirm`` override; a tool missing from the map has
+    its row deleted, which means inherit. Runs in the caller's transaction so a
+    failed update leaves the old rows intact.
+
+    Arguments:
+        session: The open transactional session.
+        project_id: The project whose rows are replaced.
+        overrides: The complete replacement map, tool name to enabled.
+    """
+    stmt = select(ToolPolicyRow).where(
+        ToolPolicyRow.scope == "project", ToolPolicyRow.scope_id == project_id
+    )
+    existing = {row.tool_name: row for row in session.execute(stmt).scalars().all()}
+    now = time.time()
+    for tool_name, row in existing.items():
+        if tool_name not in overrides:
+            session.delete(row)
+    for tool_name, enabled in overrides.items():
+        row = existing.get(tool_name)
+        if row is None:
+            session.add(
+                ToolPolicyRow(
+                    id=str(uuid.uuid4()),
+                    tool_name=tool_name,
+                    scope="project",
+                    scope_id=project_id,
+                    enabled=enabled,
+                    confirm=None,
+                    updated_at=now,
+                )
+            )
+        elif row.enabled != enabled:
+            row.enabled = enabled
+            row.updated_at = now
+
+
 def _tool_policy_by_key(
     session: object, tool_name: str, scope: str, scope_id: str | None
 ) -> ToolPolicyRow | None:
@@ -508,7 +561,6 @@ def _to_project(row: ProjectRow) -> Project:
         id=row.id,
         name=row.name,
         instructions=row.instructions,
-        tool_overrides=dict(row.tool_overrides or {}),
         memory_overrides=MemoryOverrides.from_dict(row.memory_overrides or {}),
         created_at=row.created_at,
     )

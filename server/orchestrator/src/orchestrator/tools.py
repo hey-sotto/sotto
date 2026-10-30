@@ -593,6 +593,22 @@ def is_registered_tool(tool_name: str) -> bool:
     return tool_name in _REGISTRY_BY_NAME
 
 
+def is_phone_tool(tool_name: str) -> bool:
+    """Return whether ``tool_name`` is a registered tool that runs on the phone.
+
+    A phone tool can only be switched on at global scope, because ``tool.invoke``
+    carries no project for the phone to check (see :func:`effective_enabled`).
+
+    Arguments:
+        tool_name: The candidate tool name.
+
+    Returns:
+        True when the name is in :data:`TOOL_REGISTRY` with ``executor == "phone"``.
+    """
+    descriptor = _REGISTRY_BY_NAME.get(tool_name)
+    return descriptor is not None and descriptor.executor == "phone"
+
+
 def capability_available(tool_name: str, *, granted: set[str], shizuku: bool) -> bool:
     """Return whether the phone can currently run a tool by name (tools.md 2.1).
 

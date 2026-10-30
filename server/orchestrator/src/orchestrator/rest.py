@@ -48,7 +48,7 @@ from orchestrator.store import (
 from orchestrator.store import (
     Page as StorePage,
 )
-from orchestrator.tools import TOOL_REGISTRY, is_registered_tool
+from orchestrator.tools import TOOL_REGISTRY, is_phone_tool, is_registered_tool
 
 router = APIRouter(prefix="/v1", tags=["projects", "chats", "messages"])
 
@@ -159,13 +159,50 @@ def _memory_overrides(raw: dict[str, object] | None) -> MemoryOverrides:
         ) from exc
 
 
+def _tool_overrides(raw: dict[str, bool] | None) -> dict[str, bool]:
+    """Validate a request's ``tool_overrides`` before it is written as policy rows.
+
+    A phone tool can only be turned off per project: ``tool.invoke`` carries no
+    project, so the phone vetoes against its global toggle and the resolver ignores
+    a project-scope "on" for it (tools.md 4.2). Rejecting it here, rather than
+    storing a row that does nothing, tells the client why.
+
+    Arguments:
+        raw: The request's ``tool_overrides`` map, or None when null or absent.
+
+    Returns:
+        The validated map, empty when absent.
+
+    Raises:
+        APIError: 422 ``invalid_tool_policy`` when a phone tool is set to true.
+    """
+    overrides = raw or {}
+    for tool_name, enabled in overrides.items():
+        if enabled and is_phone_tool(tool_name):
+            raise APIError(
+                status_code=422,
+                message=(
+                    f"{tool_name} is a phone tool; phone tools can only be turned off "
+                    "per project, and turned on only globally"
+                ),
+                type_="invalid_request_error",
+                param="tool_overrides",
+                code="invalid_tool_policy",
+            )
+    return overrides
+
+
 def _project_out(project: Project) -> ProjectOut:
-    """Render a stored project as its response model."""
+    """Render a stored project as its response model.
+
+    The tool overrides are derived from the project's policy rows, not stored on
+    the project.
+    """
     return ProjectOut(
         id=project.id,
         name=project.name,
         instructions=project.instructions,
-        tool_overrides=project.tool_overrides,
+        tool_overrides=get_store().project_tool_overrides(project.id),
         memory_overrides=project.memory_overrides.to_dict(),
         created_at=project.created_at,
     )
@@ -232,13 +269,15 @@ def create_project(body: ProjectCreate) -> ProjectOut:
 
     Raises:
         APIError: 422 when ``memory_overrides`` carries an unknown-typed or
-            out-of-range knob (memory.md section 5).
+            out-of-range knob (memory.md section 5), or ``invalid_tool_policy`` when
+            ``tool_overrides`` turns a phone tool on.
     """
     memory_overrides = _memory_overrides(body.memory_overrides)
+    tool_overrides = _tool_overrides(body.tool_overrides)
     project = get_store().create_project(
         name=body.name,
         instructions=body.instructions,
-        tool_overrides=body.tool_overrides,
+        tool_overrides=tool_overrides,
         memory_overrides=memory_overrides,
     )
     return _project_out(project)
@@ -311,7 +350,8 @@ def update_project(project_id: str, body: ProjectUpdate) -> ProjectOut:
 
     Raises:
         APIError: 404 when no such project exists, 422 when ``memory_overrides``
-            carries an unknown-typed or out-of-range knob (memory.md section 5).
+            carries an unknown-typed or out-of-range knob (memory.md section 5), or
+            ``invalid_tool_policy`` when ``tool_overrides`` turns a phone tool on.
     """
     present = body.model_fields_set
     changes: dict[str, object] = {}
@@ -320,7 +360,7 @@ def update_project(project_id: str, body: ProjectUpdate) -> ProjectOut:
     if "instructions" in present:
         changes["instructions"] = body.instructions
     if "tool_overrides" in present:
-        changes["tool_overrides"] = body.tool_overrides or {}
+        changes["tool_overrides"] = _tool_overrides(body.tool_overrides)
     if "memory_overrides" in present:
         changes["memory_overrides"] = _memory_overrides(body.memory_overrides)
     try:

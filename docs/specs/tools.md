@@ -470,7 +470,7 @@ Justification:
    composing the prompt, adding latency to the hot path the design budgets
    tightly (section 05). With the Mac as authority, composition is local.
 2. **Policy is per project and per chat**, and projects, chats, and their
-   `tool_overrides` already live canonically on the Mac (FIG 7). Splitting the
+   project-scope policy rows (the `tool_overrides` a project reports) already live canonically on the Mac (FIG 7). Splitting the
    authority would mean two systems own overlapping rows, which is exactly the
    last-write-wins reconciliation pain the design already accepts for
    conversations. Keeping policy with the rows it scopes avoids a second sync

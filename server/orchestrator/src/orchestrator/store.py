@@ -92,11 +92,13 @@ class Chat:
 class Project:
     """A project that groups related chats and carries per-project overrides.
 
+    A project's tool overrides are not a field here: they are its ``scope='project'``
+    ``tool_policy`` rows, read through :meth:`ChatStore.project_tool_overrides`.
+
     Arguments:
         id: Unique project identifier.
         name: Human-readable project name.
         instructions: Project-level system instructions, or None.
-        tool_overrides: Per-project tool enable/disable overrides, by tool id.
         memory_overrides: Per-project memory sharing controls (memory.md section
             5). The empty default inherits every deployment memory knob.
         created_at: Unix timestamp (seconds) when the project was created.
@@ -105,7 +107,6 @@ class Project:
     id: ProjectId
     name: str
     instructions: str | None = None
-    tool_overrides: dict[str, bool] = field(default_factory=dict)
     memory_overrides: MemoryOverrides = field(default_factory=MemoryOverrides)
     created_at: float = field(default_factory=time.time)
 
@@ -360,7 +361,8 @@ class ChatStore(ABC):
         Arguments:
             name: Human-readable project name.
             instructions: Optional project-level system instructions.
-            tool_overrides: Optional per-project tool overrides; defaults to {}.
+            tool_overrides: Optional per-project tool overrides, stored as
+                project-scope policy rows; defaults to none.
             memory_overrides: Optional per-project memory controls; defaults to the
                 inherit-everything override.
 
@@ -412,6 +414,7 @@ class ChatStore(ABC):
             instructions: New instructions, None to clear them, or UNSET to leave
                 them unchanged.
             tool_overrides: The replacement override map (not a merge), or UNSET.
+                Keys missing from it have their project-scope policy row deleted.
             memory_overrides: The replacement memory controls, or UNSET.
 
         Returns:
@@ -419,6 +422,22 @@ class ChatStore(ABC):
 
         Raises:
             KeyError: If the project does not exist.
+        """
+
+    @abstractmethod
+    def project_tool_overrides(self, project_id: ProjectId) -> dict[str, bool]:
+        """Derive a project's tool override map from its project-scope policy rows.
+
+        The map is a read-only view for API compatibility (``ProjectOut`` and the
+        sync ``project`` record). The rows are the single source of truth; the
+        legacy ``projects.tool_overrides`` column is neither read nor written.
+
+        Arguments:
+            project_id: Identifier of the project.
+
+        Returns:
+            Tool name to enabled, one entry per ``scope='project'`` row for the
+            project. Empty when the project has no overrides or does not exist.
         """
 
     @abstractmethod
@@ -734,10 +753,10 @@ class InMemoryChatStore(ChatStore):
             id=str(uuid.uuid4()),
             name=name,
             instructions=instructions,
-            tool_overrides=dict(tool_overrides or {}),
             memory_overrides=memory_overrides or MemoryOverrides(),
         )
         self._projects[project.id] = project
+        self._replace_project_overrides(project.id, tool_overrides or {})
         return project
 
     def get_project(self, project_id: ProjectId) -> Project | None:
@@ -770,10 +789,42 @@ class InMemoryChatStore(ChatStore):
         if not isinstance(instructions, _Unset):
             project.instructions = instructions
         if not isinstance(tool_overrides, _Unset):
-            project.tool_overrides = dict(tool_overrides)
+            self._replace_project_overrides(project_id, tool_overrides)
         if not isinstance(memory_overrides, _Unset):
             project.memory_overrides = memory_overrides
         return project
+
+    def project_tool_overrides(self, project_id: ProjectId) -> dict[str, bool]:
+        """Derive the override map from project-scope rows. See ChatStore."""
+        return {
+            policy.tool_name: policy.enabled
+            for policy in self._tool_policies.values()
+            if policy.scope == "project" and policy.scope_id == project_id
+        }
+
+    def _replace_project_overrides(self, project_id: ProjectId, overrides: dict[str, bool]) -> None:
+        """Make the project's policy rows exactly ``overrides`` (a replacement).
+
+        A kept tool keeps its row's ``confirm`` override; a tool missing from the
+        map has its row deleted, which means inherit.
+        """
+        for key in [
+            k
+            for k in self._tool_policies
+            if k[1] == "project" and k[2] == project_id and k[0] not in overrides
+        ]:
+            del self._tool_policies[key]
+        for tool_name, enabled in overrides.items():
+            existing = self._tool_policies.get((tool_name, "project", project_id))
+            if existing is not None and existing.enabled == enabled:
+                continue
+            self.set_tool_policy(
+                tool_name,
+                "project",
+                project_id,
+                enabled,
+                confirm=existing.confirm if existing else None,
+            )
 
     def delete_project(self, project_id: ProjectId) -> None:
         """Delete a project and everything scoped to it. See ChatStore.delete_project."""

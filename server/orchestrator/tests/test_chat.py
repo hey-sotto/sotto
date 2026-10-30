@@ -470,8 +470,8 @@ async def test_tool_policy_rows_thread_into_enabled_tools(
 ) -> None:
     """A global policy row makes an off-by-default tool a callable function.
 
-    The project's legacy ``tool_overrides`` no longer decides a turn's tools: only
-    the layered ``tool_policy`` rows do (tools.md 4.2).
+    A project override for a phone tool cannot widen access, so it does not make
+    the tool callable: only the global row does (tools.md 4.2).
     """
     legacy = isolated_store.create_project("work", tool_overrides={"send_sms": True})
     isolated_store.set_tool_policy("set_timer", "global", None, True)

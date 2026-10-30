@@ -106,7 +106,7 @@ async def test_create_project_full(client: httpx.AsyncClient) -> None:
         json={
             "name": "Home",
             "instructions": "Be concise.",
-            "tool_overrides": {"send_sms": True, "calendar": False},
+            "tool_overrides": {"web_search": True, "calendar": False},
             "memory_overrides": {"enabled": True, "top_k": 3},
         },
     )
@@ -114,7 +114,7 @@ async def test_create_project_full(client: httpx.AsyncClient) -> None:
     assert response.status_code == 201
     body = response.json()
     assert body["instructions"] == "Be concise."
-    assert body["tool_overrides"] == {"send_sms": True, "calendar": False}
+    assert body["tool_overrides"] == {"web_search": True, "calendar": False}
     assert body["memory_overrides"] == {"enabled": True, "top_k": 3}
 
 
@@ -293,12 +293,14 @@ async def test_update_project_renames_it(client: httpx.AsyncClient) -> None:
 async def test_update_project_omitted_field_is_unchanged(client: httpx.AsyncClient) -> None:
     """An omitted key leaves the stored value alone (4.11)."""
     created = (
-        await client.post("/v1/projects", json={"name": "P", "tool_overrides": {"send_sms": True}})
+        await client.post(
+            "/v1/projects", json={"name": "P", "tool_overrides": {"web_search": True}}
+        )
     ).json()
 
     response = await client.patch(f"/v1/projects/{created['id']}", json={"name": "Q"})
 
-    assert response.json()["tool_overrides"] == {"send_sms": True}
+    assert response.json()["tool_overrides"] == {"web_search": True}
 
 
 async def test_update_project_explicit_null_clears_instructions(
@@ -320,7 +322,7 @@ async def test_update_project_replaces_tool_overrides(client: httpx.AsyncClient)
     created = (
         await client.post(
             "/v1/projects",
-            json={"name": "P", "tool_overrides": {"send_sms": True, "place_call": True}},
+            json={"name": "P", "tool_overrides": {"web_search": True, "place_call": False}},
         )
     ).json()
 
@@ -334,7 +336,9 @@ async def test_update_project_replaces_tool_overrides(client: httpx.AsyncClient)
 async def test_update_project_null_tool_overrides_clears_them(client: httpx.AsyncClient) -> None:
     """An explicit null resets the override map, which omitting the key would not (4.11)."""
     created = (
-        await client.post("/v1/projects", json={"name": "P", "tool_overrides": {"send_sms": True}})
+        await client.post(
+            "/v1/projects", json={"name": "P", "tool_overrides": {"web_search": True}}
+        )
     ).json()
 
     response = await client.patch(f"/v1/projects/{created['id']}", json={"tool_overrides": None})

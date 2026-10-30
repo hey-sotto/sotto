@@ -172,7 +172,8 @@ class ProjectCreate(BaseModel):
     Arguments:
         name: Human-readable project name, 1..200 chars after trim.
         instructions: Optional project-level system instructions.
-        tool_overrides: Optional per-project tool overrides, by tool id.
+        tool_overrides: Optional per-project tool overrides, by tool id. Written as
+            project-scope ``tool_policy`` rows; a phone tool may only be set false.
         memory_overrides: Optional per-project memory sharing controls (memory.md
             section 5). Semantic validation (known knobs, value ranges) happens at
             the store boundary and surfaces as a 422.
@@ -207,7 +208,8 @@ class ProjectUpdate(BaseModel):
         name: New project name, 1..200 chars after trim.
         instructions: New instructions, or null to clear them.
         tool_overrides: The replacement override map (a replacement, not a merge),
-            or null to clear every override.
+            or null to clear every override. Rows for tools missing from it are
+            deleted; a phone tool may only be set false.
         memory_overrides: The replacement memory controls (memory.md section 5), or
             null to inherit every deployment knob again.
     """
@@ -481,7 +483,8 @@ class ProjectOut(BaseModel):
         id: Server-generated uuid.
         name: Human-readable project name.
         instructions: Project-level system instructions, or null.
-        tool_overrides: Per-project tool overrides, by tool id.
+        tool_overrides: Per-project tool overrides, by tool id, derived from the
+            project's ``scope='project'`` ``tool_policy`` rows.
         memory_overrides: Per-project memory sharing controls, holding only the
             knobs the project has set (memory.md section 5).
         created_at: Unix timestamp (seconds) when the project was created.

@@ -114,7 +114,7 @@ def test_create_then_get_project_round_trip(store: ChatStore) -> None:
     )
     assert created.name == "Planning"
     assert created.instructions == "Be concise."
-    assert created.tool_overrides == {"send_sms": True}
+    assert store.project_tool_overrides(created.id) == {"send_sms": True}
     assert created.id  # Behavior 1: an id is assigned.
     assert created.created_at > 0  # Behavior 2: created_at is set.
     assert store.get_project(created.id) == created
@@ -126,7 +126,7 @@ def test_project_defaults(store: ChatStore) -> None:
     """Optional project fields default to null instructions and empty overrides."""
     created = store.create_project("Home")
     assert created.instructions is None
-    assert created.tool_overrides == {}
+    assert store.project_tool_overrides(created.id) == {}
     assert created.memory_overrides == MemoryOverrides()
 
 
@@ -250,7 +250,7 @@ def test_update_project_changes_only_named_fields(store: ChatStore) -> None:
 
     assert updated.name == "Planning Work"
     assert updated.instructions == "Be concise."
-    assert updated.tool_overrides == {"send_sms": True}
+    assert store.project_tool_overrides(project.id) == {"send_sms": True}
     assert updated.created_at == project.created_at
     assert store.get_project(project.id) == updated
 
@@ -261,7 +261,10 @@ def test_update_project_replaces_tool_overrides_wholesale(store: ChatStore) -> N
 
     updated = store.update_project(project.id, tool_overrides={"place_call": False})
 
-    assert updated.tool_overrides == {"place_call": False}
+    assert updated.id == project.id
+    assert store.project_tool_overrides(project.id) == {"place_call": False}
+    # The dropped key's row is gone, not left behind as a stale override.
+    assert store.get_tool_policy("send_sms", "project", project.id) is None
 
 
 def test_update_project_can_clear_instructions(store: ChatStore) -> None:
@@ -705,11 +708,11 @@ def test_tool_policy_durability(factory: _Factory) -> None:
 
 @pytest.mark.postgres
 def test_tool_overrides_round_trip_postgres() -> None:
-    """tool_overrides survives a reopen on Postgres, field-for-field (the JSON column).
+    """Project overrides survive a reopen on Postgres, as project-scope policy rows.
 
-    Behavior 4 specialized to the container variant: a non-empty
-    ``tool_overrides`` mapping written through the JSON column must read back
-    equal after reopening the store against the same Postgres URL.
+    Behavior 4 specialized to the container variant: a non-empty override mapping
+    written as policy rows must read back equal after reopening the store against
+    the same Postgres URL.
     """
     pg_url = _require_pg_url()
     _reset_postgres(to_sync_url(pg_url))
@@ -721,7 +724,7 @@ def test_tool_overrides_round_trip_postgres() -> None:
     reopened = build_store(pg_url)
     got = reopened.get_project(project.id)
     assert got is not None
-    assert got.tool_overrides == overrides
+    assert reopened.project_tool_overrides(project.id) == overrides
     assert got == project
 
 

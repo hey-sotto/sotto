@@ -594,15 +594,25 @@ the **phone edge** and in **packaging**:
     for a replicated `project` delete, and two paths for one user action must converge. The
     memory half is composed at the route, not in `ChatStore`, since memories are their own
     store.
-  - **The override editor's third state says "Default", not "Inherit".** A turn no longer
-    reads `project.tool_overrides`: text and voice turns call `turn_tools.apply_turn_tools`,
-    which resolves tools from the layered `tool_policy` rows (`resolve_turn_tools`, chat then
-    project then global, else off; a phone tool is enabled only by a global row, a narrower
-    `True` is treated as inherit) and also fills the per-scope confirm overrides and the
-    `X-Sotto-Peer` id the dispatcher and audit trail read. This pane still writes
-    `project.tool_overrides`, a column no turn consults now, so the editor is inert until it
-    is moved onto `tool_policy` rows. Tool calls are still discarded unless
-    `SOTTO_TOOLS_ENABLED` builds a dispatcher; no deployment sets it yet.
+  - **Project tool overrides are `tool_policy` rows; the editor's third state says "Default".**
+    A turn does not read `projects.tool_overrides` (that JSON column stays in the schema,
+    neither read nor written, so the migration is reversible): text and voice turns call
+    `turn_tools.apply_turn_tools`, which resolves tools from the layered `tool_policy` rows
+    (`resolve_turn_tools`, chat then project then global, else off; a phone tool is enabled
+    only by a global row, a narrower `True` is treated as inherit) and also fills the
+    per-scope confirm overrides and the `X-Sotto-Peer` id the dispatcher and audit trail
+    read. `ProjectOut.tool_overrides` is a derived read from the project's `scope='project'`
+    rows (`ChatStore.project_tool_overrides`), and `POST`/`PATCH /v1/projects` write those
+    rows (a replacement: a tool missing from the map has its row deleted, which means
+    inherit, and a row's `confirm` override is kept while its tool stays in the map). The
+    `b8c9d0e1f2a3` migration copied existing JSON overrides into rows on both backends,
+    never overwriting a pair that already had a row. Because the resolver ignores a
+    project-scope `True` for a phone tool (`tool.invoke` carries no project), a request that
+    sets one to `true` is a `422` `invalid_tool_policy`; a phone tool can only be turned off
+    per project, and a Mac tool such as `web_search` layers fully. The mac-app Projects pane
+    does not yet know the phone-tool rule (it should offer only Default and Off for phone
+    tools); that wording is a later task. Tool calls are still discarded unless `SOTTO_TOOLS_ENABLED` builds a dispatcher;
+    no deployment sets it yet.
   - **Memory is live (#293).** The Memory pane runs on `/v1/memories` (memory.md section 7):
     a scope-filtered listing, an editor that re-embeds server-side on save, a pin toggle, an
     add sheet, and a confirmed hard forget. Two shapes there are deliberate. Scope moves as a
