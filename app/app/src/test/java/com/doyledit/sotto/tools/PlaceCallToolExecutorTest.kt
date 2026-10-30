@@ -28,13 +28,27 @@ class PlaceCallToolExecutorTest {
         }
     }
 
+    private val mom = ContactEntry("Mom", null, listOf(ContactNumber("(415) 555-0123", "mobile")))
+    private val momTwoNumbers =
+        ContactEntry(
+            "Mom",
+            null,
+            listOf(ContactNumber("415-555-0123", "mobile"), ContactNumber("415-555-0124", "home")),
+        )
+
     private fun executor(
         granted: Boolean = true,
         placer: CallPlacer = RecordingPlacer(),
+        contacts: List<ContactEntry> = emptyList(),
+        contactsGranted: Boolean = true,
     ): PlaceCallToolExecutor =
         PlaceCallToolExecutor(
-            permissions = { permission -> granted && permission == PlaceCallToolExecutor.CALL_PHONE_PERMISSION },
+            permissions = { permission ->
+                (granted && permission == PlaceCallToolExecutor.CALL_PHONE_PERMISSION) ||
+                    (contactsGranted && permission == RecipientResolver.READ_CONTACTS_PERMISSION)
+            },
             caller = placer,
+            contacts = ContactResolver { contacts },
         )
 
     @Test
@@ -74,5 +88,61 @@ class PlaceCallToolExecutorTest {
 
             assertEquals("call_failed", (outcome as ToolOutcome.Failed).code)
             assertTrue(outcome.message.contains("blocked"))
+        }
+
+    @Test
+    fun aContactNameIsResolvedToItsNumberBeforeDialing() =
+        runBlocking {
+            val placer = RecordingPlacer()
+            val outcome =
+                executor(placer = placer, contacts = listOf(mom))
+                    .execute("place_call", buildJsonObject { put("to", "Mom") })
+
+            assertTrue(outcome is ToolOutcome.Ok)
+            assertEquals(listOf("4155550123"), placer.placed)
+        }
+
+    @Test
+    fun anAmbiguousContactFailsWithChoicesAndNeverDials() =
+        runBlocking {
+            val placer = RecordingPlacer()
+            val outcome =
+                executor(placer = placer, contacts = listOf(momTwoNumbers))
+                    .execute("place_call", buildJsonObject { put("to", "mom") })
+
+            val failed = outcome as ToolOutcome.Failed
+            assertEquals("ambiguous", failed.code)
+            assertTrue(failed.message, failed.message.contains("\"Mom (mobile)\", \"Mom (home)\""))
+            assertTrue(placer.placed.isEmpty())
+        }
+
+    @Test
+    fun anUnknownContactIsBadArguments() =
+        runBlocking {
+            val outcome =
+                executor(contacts = listOf(mom)).execute("place_call", buildJsonObject { put("to", "Grandma") })
+
+            assertEquals("bad_arguments", (outcome as ToolOutcome.Failed).code)
+        }
+
+    @Test
+    fun prepareResolvesBeforeTheConfirmationAndNamesTheRecipient() =
+        runBlocking {
+            val ready =
+                executor(contacts = listOf(mom)).prepare("place_call", buildJsonObject { put("to", "mom") })
+                    as ToolPreparation.Ready
+
+            assertEquals(buildJsonObject { put("to", "4155550123") }, ready.arguments)
+            assertEquals("Mom (mobile) 4155550123", ready.recipient)
+        }
+
+    @Test
+    fun prepareRejectsAnAmbiguousContactSoNoCardIsShown() =
+        runBlocking {
+            val rejected =
+                executor(contacts = listOf(momTwoNumbers)).prepare("place_call", buildJsonObject { put("to", "mom") })
+                    as ToolPreparation.Rejected
+
+            assertEquals("ambiguous", rejected.failure.code)
         }
 }

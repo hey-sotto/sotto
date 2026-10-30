@@ -82,7 +82,20 @@ the **phone edge** and in **packaging**:
   (tools.md 4.3), not a static flag on the Mac. Still open in the sibling parts of #240: `app_control`
   and `set_location_mode` (both Shizuku) have no executor yet, and the `CapabilityProbe` still reports
   their capabilities as granted, so an enabled one is callable and resolves `unavailable` at dispatch
-  instead of sitting in the OFF catalog.
+  instead of sitting in the OFF catalog. "Text Mom" and "call Mom" now work: `ContactResolver`
+  (`tools/ContactResolver.kt`) resolves the `to` of `send_sms` and `place_call` on the phone, over
+  `ContactsContract` behind a `ContactSource` seam, so the address book never leaves the phone. A
+  number-shaped input is normalized and used as is (and never needs contacts access); a name matches
+  exactly, then a number label the owner was just offered (`Mom (mobile)`), then a unique prefix,
+  ignoring case, accents, punctuation, and emoji. No match is `bad_arguments`; more than one number
+  (two on one contact, or two contacts) is the new `ambiguous` error whose message lists the choices
+  so the model asks the owner which, and is never guessed. The resolution runs in a new
+  `DeviceToolExecutor.prepare` hook that `ToolInvocationHandler` calls before the confirmation card,
+  so an ambiguous or unknown name is refused with no card, and the card's `ConfirmationRequest.recipient`
+  names the real number. The Tools screen asks for `READ_CONTACTS` together with `SEND_SMS` or
+  `CALL_PHONE` (`runtimePermissionsForCapability` is now a list), and `caps.report` carries a `contacts`
+  capability that gates no tool. The Mac accepts any capability key, so it needed no change. Still open:
+  the confirmation text itself is still the Mac's `summary` ("Text Mom?"), not a phone-built read-back.
 - Chat: the orchestrator now owns the full chat-management API. Alongside the existing
   `GET`/`POST /v1/chats`, `PATCH /v1/chats/{id}` renames a chat and `DELETE /v1/chats/{id}`
   removes it, cascading to its messages and its chat-scoped `tool_policy` rows (the cascade is

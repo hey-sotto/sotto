@@ -402,6 +402,17 @@ for the next model step:
 { "role": "tool", "tool_call_id": "call_abc123", "content": "{\"message_id\":\"sms_9931\",\"delivered\":true}" }
 ```
 
+Error codes the phone sets on `error.code` (the set is open; a client treats an unknown
+code as a plain failure and reads `message`):
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `bad_arguments` | `error` | An argument is missing or malformed, or `to` names no contact ("I couldn't find \"Mom\" in your contacts."). The model can correct itself or say so. |
+| `ambiguous` | `error` | `to` fits more than one number (two numbers on one contact, or two contacts). The message lists the choices by label, exactly like `"Mom (mobile)", "Mom (home)"`, and the model asks the owner which one, then calls again naming that choice or its number. Never guessed, and no confirmation is shown for it. |
+| `permission_missing` | `error` | `to` is a name but the phone does not hold contacts access, so it cannot be looked up. A number still works. (The same code with status `unavailable` means the tool's own OS permission is missing.) |
+| `send_failed`, `call_failed`, `execution_failed` | `error` | The platform refused or the action threw; `message` says why. |
+| `user_denied`, `confirmation_timeout` | `denied`, `timeout` | The owner declined, or no decision arrived in the 120 s window. |
+
 For non-ok statuses the `content` is a compact JSON object such as
 `{"status":"denied","message":"User declined to send the SMS."}` so the model
 can recover gracefully.
@@ -546,6 +557,11 @@ level. `shizuku` indicates whether the Shizuku bridge is authorized (gates all
 Shizuku-backed tools). The Mac caches this per peer and recomputes the two-tier
 split on the next turn. A tool that is policy-enabled but not in `granted`
 falls to tier two with the `(permission needed)` annotation.
+
+One reported key backs no tool of its own: `contacts` (`android.permission.READ_CONTACTS`).
+It is requested together with `send_sms` and `place_call` and tells the Mac that a contact
+name in `to` can be resolved on the phone (section 6.2). It is not part of
+`callable = policy_enabled AND capability_available`: a number works without it.
 
 A capability is reported only when the installed app can both hold the permission
 and act on it: a key whose tools have no device-side executor in this build must
@@ -750,6 +766,15 @@ the orchestrator registry.
 
 ### 6.2 Notes on the v1 set
 
+- Contacts: `send_sms` and `place_call` take `to` as a phone number or a contact name, and the
+  phone resolves a name (the address book never leaves it). Number-shaped input ("+1 (415)
+  555-0123", "415.555.0123") is normalized and used as is. Otherwise `to` matches a display
+  name or nickname exactly, then a number label the owner was just offered (`Mom (mobile)`),
+  then a unique prefix, ignoring case, accents, punctuation, and emoji. No match is
+  `bad_arguments`; more than one number is `ambiguous` (section 3.6). Resolution happens
+  before the owner is asked to confirm, so the confirmation names the real recipient and an
+  ambiguous or unknown name is refused without a card. Needs `READ_CONTACTS` (the `contacts`
+  capability, section 4.3).
 - Shizuku-backed tools (`toggle_setting`, `app_control`, and `set_location_mode`
   when it uses Shizuku) are all `high` and gated behind both the policy toggle
   and the `shizuku: true` flag in `caps.report`.

@@ -92,7 +92,8 @@ class CapabilityProbeTest {
         val everyPermission = CapabilityProbe.CAPABILITY_PERMISSIONS.values.toSet()
         val everything = probe(permissions = everyPermission, notifications = true, shizuku = true).snapshot()
 
-        assertEquals(Capability.TOOL_CAPABILITY.values.toSet(), everything.granted)
+        // `contacts` backs no tool of its own; it tells the Mac a name can be resolved here.
+        assertEquals(Capability.TOOL_CAPABILITY.values.toSet() + Capability.CONTACTS, everything.granted)
     }
 
     @Test
@@ -108,26 +109,40 @@ class CapabilityProbeTest {
     }
 
     @Test
-    fun runtimePermissionForCapabilityMapsAKeyToTheGrantTheToolsScreenMustRequest() {
-        assertEquals(SmsToolExecutor.SEND_SMS_PERMISSION, CapabilityProbe.runtimePermissionForCapability("sms"))
+    fun contactsIsReportedOnceReadContactsIsGranted() {
+        assertFalse(Capability.CONTACTS in probe().snapshot().granted)
+        val granted = probe(permissions = setOf(RecipientResolver.READ_CONTACTS_PERMISSION)).snapshot()
+        assertTrue(Capability.CONTACTS in granted.granted)
+        // Contacts gates no tool: a number still texts and calls without it.
+        assertFalse(granted.available("send_sms"))
+    }
+
+    @Test
+    fun runtimePermissionsForCapabilityMapsAKeyToTheGrantsTheToolsScreenMustRequest() {
+        val contacts = RecipientResolver.READ_CONTACTS_PERMISSION
+        // Texting and calling also ask for contacts, so "text Mom" can find Mom.
         assertEquals(
-            PlaceCallToolExecutor.CALL_PHONE_PERMISSION,
-            CapabilityProbe.runtimePermissionForCapability("phone_call"),
+            listOf(SmsToolExecutor.SEND_SMS_PERMISSION, contacts),
+            CapabilityProbe.runtimePermissionsForCapability("sms"),
         )
         assertEquals(
-            CalendarToolExecutor.READ_CALENDAR_PERMISSION,
-            CapabilityProbe.runtimePermissionForCapability("calendar_read"),
+            listOf(PlaceCallToolExecutor.CALL_PHONE_PERMISSION, contacts),
+            CapabilityProbe.runtimePermissionsForCapability("phone_call"),
         )
         assertEquals(
-            CalendarToolExecutor.WRITE_CALENDAR_PERMISSION,
-            CapabilityProbe.runtimePermissionForCapability("calendar_write"),
+            listOf(CalendarToolExecutor.READ_CALENDAR_PERMISSION),
+            CapabilityProbe.runtimePermissionsForCapability("calendar_read"),
+        )
+        assertEquals(
+            listOf(CalendarToolExecutor.WRITE_CALENDAR_PERMISSION),
+            CapabilityProbe.runtimePermissionsForCapability("calendar_write"),
         )
         // Keys with no requestable runtime permission: the ungated ones, the notification
         // listener (a settings-screen special access), Shizuku, and a Mac-side tool (null).
-        assertEquals(null, CapabilityProbe.runtimePermissionForCapability("alarms"))
-        assertEquals(null, CapabilityProbe.runtimePermissionForCapability("notifications"))
-        assertEquals(null, CapabilityProbe.runtimePermissionForCapability("shizuku"))
-        assertEquals(null, CapabilityProbe.runtimePermissionForCapability("no_such_capability"))
-        assertEquals(null, CapabilityProbe.runtimePermissionForCapability(null))
+        assertEquals(emptyList<String>(), CapabilityProbe.runtimePermissionsForCapability("alarms"))
+        assertEquals(emptyList<String>(), CapabilityProbe.runtimePermissionsForCapability("notifications"))
+        assertEquals(emptyList<String>(), CapabilityProbe.runtimePermissionsForCapability("shizuku"))
+        assertEquals(emptyList<String>(), CapabilityProbe.runtimePermissionsForCapability("no_such_capability"))
+        assertEquals(emptyList<String>(), CapabilityProbe.runtimePermissionsForCapability(null))
     }
 }

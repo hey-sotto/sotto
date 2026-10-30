@@ -166,7 +166,19 @@ class ToolInvocationHandler(
             invoke.requiresConfirmation ||
                 invoke.risk == Risk.HIGH ||
                 invoke.tool in LOCALLY_HIGH_RISK_TOOLS
-        return if (needsConfirmation) confirmedPath(invoke) else executeGuarded(invoke).toEvaluated()
+        // Resolve before asking: a contact that is ambiguous or unknown is refused with no card, and
+        // the card that does appear names who the message or call will really reach.
+        return when (val preparation = executor.prepareGuarded(invoke)) {
+            is ToolPreparation.Rejected -> preparation.failure.toEvaluated()
+            is ToolPreparation.Ready -> {
+                val ready = invoke.copy(arguments = preparation.arguments)
+                if (needsConfirmation) {
+                    confirmedPath(ready, preparation.recipient)
+                } else {
+                    executeGuarded(ready).toEvaluated()
+                }
+            }
+        }
     }
 
     private fun precheck(invoke: ControlMessage.ToolInvoke): Evaluated? =
@@ -178,7 +190,10 @@ class ToolInvocationHandler(
             else -> null
         }
 
-    private suspend fun confirmedPath(invoke: ControlMessage.ToolInvoke): Evaluated {
+    private suspend fun confirmedPath(
+        invoke: ControlMessage.ToolInvoke,
+        recipient: String?,
+    ): Evaluated {
         stream.send(
             ControlMessage.ToolConfirmRequest(
                 id = config.ids(),
@@ -189,7 +204,7 @@ class ToolInvocationHandler(
             ),
         )
         val decision =
-            withTimeoutOrNull(config.humanWaitMillis) { prompter.confirm(invoke.toConfirmationRequest()) }
+            withTimeoutOrNull(config.humanWaitMillis) { prompter.confirm(invoke.toConfirmationRequest(recipient)) }
                 ?: return Evaluated(
                     ResultStatus.TIMEOUT,
                     error = ToolError("confirmation_timeout", "No decision within the confirmation window."),
@@ -291,12 +306,26 @@ internal fun ToolOutcome.toEvaluated(decision: Decision? = null): Evaluated =
             )
     }
 
+/**
+ * Run [DeviceToolExecutor.prepare] for [invoke], turning a thrown exception into the same
+ * `execution_failed` result [ToolInvocationHandler] gives a throwing [DeviceToolExecutor.execute].
+ */
+private suspend fun DeviceToolExecutor.prepareGuarded(invoke: ControlMessage.ToolInvoke): ToolPreparation =
+    runCatching { prepare(invoke.tool, invoke.arguments) }
+        .getOrElse { failure ->
+            if (failure is CancellationException || failure !is Exception) throw failure
+            ToolPreparation.Rejected(
+                ToolOutcome.Failed("execution_failed", failure.message ?: "The tool action failed."),
+            )
+        }
+
 /** Derive the confirmation card's request from an invocation (prompt is the summary). */
-internal fun ControlMessage.ToolInvoke.toConfirmationRequest(): ConfirmationRequest =
+internal fun ControlMessage.ToolInvoke.toConfirmationRequest(recipient: String? = null): ConfirmationRequest =
     ConfirmationRequest(
         invocationId = invocationId,
         turnId = turnId,
         tool = tool,
         risk = risk,
         prompt = summary,
+        recipient = recipient,
     )

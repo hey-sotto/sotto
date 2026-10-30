@@ -39,16 +39,34 @@ fun interface CallPlacer {
  * `place_call` is high-risk, so [ToolInvocationHandler] routes it through per-use confirmation
  * before it reaches this executor; the permission check here is defense in depth behind the
  * handler's capability gate, so a stale `caps.report` cannot turn a missing grant into a call.
- * Like `send_sms`, a contact name is not resolved here: the `{to}` argument is dialed as given.
+ * Like `send_sms`, a contact name in `{to}` is resolved to a number through the contact book,
+ * before the owner is asked to confirm and again here, so an ambiguous name is put back to the
+ * model as a question instead of guessed.
  *
  * Arguments:
  *     permissions: The runtime-permission source gated on `CALL_PHONE`.
  *     caller: The call-placement seam.
+ *     contacts: Resolves a contact name in `to` to a number. The default knows no contacts, so a
+ *         name is refused; a number never needs it.
  */
 class PlaceCallToolExecutor(
     private val permissions: RuntimePermissionState,
     private val caller: CallPlacer,
+    contacts: ContactResolver = ContactResolver { emptyList() },
 ) : DeviceToolExecutor {
+    private val recipients = RecipientResolver(contacts, permissions)
+
+    override suspend fun prepare(
+        tool: String,
+        arguments: JsonElement,
+    ): ToolPreparation =
+        // Without CALL_PHONE the call is unavailable whatever the recipient is, and execute says so.
+        if (permissions.isGranted(CALL_PHONE_PERMISSION)) {
+            recipients.prepare(arguments)
+        } else {
+            ToolPreparation.Ready(arguments)
+        }
+
     override suspend fun execute(
         tool: String,
         arguments: JsonElement,
@@ -57,7 +75,11 @@ class PlaceCallToolExecutor(
         return when {
             !permissions.isGranted(CALL_PHONE_PERMISSION) -> ToolOutcome.Unavailable("permission_missing")
             to == null -> ToolOutcome.Failed("bad_arguments", "missing 'to'")
-            else -> placeCall(to)
+            else ->
+                when (val recipient = recipients.resolve(to)) {
+                    is Recipient.Rejected -> recipient.failure
+                    is Recipient.Resolved -> placeCall(recipient.number)
+                }
         }
     }
 
@@ -93,6 +115,7 @@ class PlaceCallToolExecutor(
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     app.startActivity(intent)
                 },
+                contacts = ContactResolver(ContentResolverContactSource(app)),
             )
         }
     }

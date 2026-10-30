@@ -119,13 +119,15 @@ class ToolsListViewModel(
     }
 
     /**
-     * The runtime permission to request when the user enables [tool], or null when it has none
+     * The runtime permissions to request when the user enables [tool], or empty when it has none
      * to request. Enabling is policy and granting is capability, two separate axes (tools.md
      * section 4.3): a denied dialog still leaves the tool enabled, and the Mac keeps it
      * annotated `(permission needed)` (section 2.2). The catalog's own `capability` key names
      * the grant, so this covers every tool the Mac lists, not a fixed set.
      */
-    fun permissionFor(tool: CatalogTool): String? = CapabilityProbe.runtimePermissionForCapability(tool.capability)
+    fun permissionsFor(tool: CatalogTool): List<String> {
+        return CapabilityProbe.runtimePermissionsForCapability(tool.capability)
+    }
 
     /**
      * Re-read the grants and re-report them after a permission dialog resolves. Android hands

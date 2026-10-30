@@ -43,13 +43,27 @@ class SmsToolExecutorTest {
         }
     }
 
+    private val mom = ContactEntry("Mom", null, listOf(ContactNumber("(415) 555-0123", "mobile")))
+    private val momTwoNumbers =
+        ContactEntry(
+            "Mom",
+            null,
+            listOf(ContactNumber("415-555-0123", "mobile"), ContactNumber("415-555-0124", "home")),
+        )
+
     private fun executor(
         granted: Boolean = true,
         sender: SmsSender = RecordingSender(),
+        contacts: List<ContactEntry> = emptyList(),
+        contactsGranted: Boolean = true,
     ): SmsToolExecutor =
         SmsToolExecutor(
-            permissions = { permission -> granted && permission == SmsToolExecutor.SEND_SMS_PERMISSION },
+            permissions = { permission ->
+                (granted && permission == SmsToolExecutor.SEND_SMS_PERMISSION) ||
+                    (contactsGranted && permission == RecipientResolver.READ_CONTACTS_PERMISSION)
+            },
             sender = sender,
+            contacts = ContactResolver { contacts },
         )
 
     @Test
@@ -164,6 +178,79 @@ class SmsToolExecutorTest {
             assertTrue(outcome.message.contains("no SIM"))
         }
 
+    private fun textTo(to: String) =
+        buildJsonObject {
+            put("to", to)
+            put("body", "running 10 late")
+        }
+
+    @Test
+    fun aContactNameIsResolvedToItsNumberBeforeSending() =
+        runBlocking {
+            val sender = RecordingSender()
+            val outcome = executor(sender = sender, contacts = listOf(mom)).execute("send_sms", textTo("mom"))
+
+            assertTrue(outcome is ToolOutcome.Ok)
+            assertEquals(listOf("4155550123" to "running 10 late"), sender.sent)
+        }
+
+    @Test
+    fun smsWithAmbiguousContactFailsWithChoices() =
+        runBlocking {
+            val sender = RecordingSender()
+            val outcome =
+                executor(sender = sender, contacts = listOf(momTwoNumbers)).execute("send_sms", textTo("Mom"))
+
+            val failed = outcome as ToolOutcome.Failed
+            assertEquals("ambiguous", failed.code)
+            assertTrue(failed.message, failed.message.contains("\"Mom (mobile)\", \"Mom (home)\""))
+            assertTrue("an ambiguous recipient is never texted", sender.sent.isEmpty())
+        }
+
+    @Test
+    fun anUnknownContactIsBadArgumentsTheModelCanSay() =
+        runBlocking {
+            val sender = RecordingSender()
+            val outcome = executor(sender = sender, contacts = listOf(mom)).execute("send_sms", textTo("Grandma"))
+
+            val failed = outcome as ToolOutcome.Failed
+            assertEquals("bad_arguments", failed.code)
+            assertTrue(failed.message, failed.message.contains("couldn't find \"Grandma\" in your contacts"))
+            assertTrue(sender.sent.isEmpty())
+        }
+
+    @Test
+    fun aNameWithoutContactsAccessFailsButANumberStillSends() =
+        runBlocking {
+            val sender = RecordingSender()
+            val noContacts = executor(sender = sender, contacts = listOf(mom), contactsGranted = false)
+
+            val byName = noContacts.execute("send_sms", textTo("mom")) as ToolOutcome.Failed
+            assertEquals("permission_missing", byName.code)
+            assertTrue(sender.sent.isEmpty())
+
+            assertTrue(noContacts.execute("send_sms", textTo("+1 415 555 0123")) is ToolOutcome.Ok)
+            assertEquals(listOf("+14155550123" to "running 10 late"), sender.sent)
+        }
+
+    @Test
+    fun prepareFillsInTheNumberAndNamesTheRecipient() =
+        runBlocking {
+            val ready =
+                executor(contacts = listOf(mom)).prepare("send_sms", textTo("Mom")) as ToolPreparation.Ready
+
+            assertEquals(textTo("4155550123"), ready.arguments)
+            assertEquals("Mom (mobile) 4155550123", ready.recipient)
+        }
+
+    @Test
+    fun prepareLeavesAMissingRecipientForExecuteToReport() =
+        runBlocking {
+            val args = buildJsonObject { put("body", "hi") }
+
+            assertEquals(ToolPreparation.Ready(args), executor().prepare("send_sms", args))
+        }
+
     // A minimal in-memory control stream so the confirmation-gate test can drive the executor
     // through the real ToolInvocationHandler exactly as the on-device loop does.
     private class FakeControlStream : ControlStream {
@@ -188,7 +275,7 @@ class SmsToolExecutorTest {
 
     private fun List<ControlMessage>.results() = filterIsInstance<ControlMessage.ToolResult>()
 
-    private fun sendSmsInvoke(): ControlMessage.ToolInvoke =
+    private fun sendSmsInvoke(to: String = "+14155550123"): ControlMessage.ToolInvoke =
         ControlMessage.ToolInvoke(
             id = "in",
             turnId = "turn_1",
@@ -197,20 +284,21 @@ class SmsToolExecutorTest {
             tool = "send_sms",
             arguments =
                 buildJsonObject {
-                    put("to", "+14155550123")
+                    put("to", to)
                     put("body", "running 10 late")
                 },
             risk = Risk.HIGH,
             requiresConfirmation = true,
-            summary = "Text +14155550123?",
+            summary = "Text $to?",
         )
 
     private fun handler(
         stream: ControlStream,
         prompter: ConfirmationPrompter,
         sender: SmsSender,
+        contacts: List<ContactEntry> = emptyList(),
     ): ToolInvocationHandler {
-        val registry = DeviceToolExecutorRegistry(mapOf("send_sms" to executor(sender = sender)))
+        val registry = DeviceToolExecutorRegistry(mapOf("send_sms" to executor(sender = sender, contacts = contacts)))
         val snapshot = CapabilitySnapshot(setOf(Capability.SMS), shizuku = false)
         var counter = 0
         return ToolInvocationHandler(
@@ -235,6 +323,50 @@ class SmsToolExecutorTest {
 
             assertEquals(ResultStatus.OK, stream.sent().results().single().status)
             assertEquals(listOf("+14155550123" to "running 10 late"), sender.sent)
+        }
+
+    @Test
+    fun smsResolvesBeforeTheConfirmationSoTheCardNamesTheNumber() =
+        runTest {
+            val stream = FakeControlStream()
+            val sender = RecordingSender()
+            val shown = mutableListOf<ConfirmationRequest>()
+            val prompter =
+                ConfirmationPrompter { request ->
+                    shown.add(request)
+                    Decision.APPROVED
+                }
+            val job = launch { handler(stream, prompter, sender, contacts = listOf(mom)).run() }
+            stream.deliver(sendSmsInvoke(to = "Mom"))
+            stream.endInbound()
+            job.join()
+
+            assertEquals("Mom (mobile) 4155550123", shown.single().recipient)
+            assertEquals(ResultStatus.OK, stream.sent().results().single().status)
+            assertEquals(listOf("4155550123" to "running 10 late"), sender.sent)
+        }
+
+    @Test
+    fun anAmbiguousContactIsRefusedWithoutShowingACard() =
+        runTest {
+            val stream = FakeControlStream()
+            val sender = RecordingSender()
+            var cardsShown = 0
+            val prompter =
+                ConfirmationPrompter {
+                    cardsShown++
+                    Decision.APPROVED
+                }
+            val job = launch { handler(stream, prompter, sender, contacts = listOf(momTwoNumbers)).run() }
+            stream.deliver(sendSmsInvoke(to = "Mom"))
+            stream.endInbound()
+            job.join()
+
+            val result = stream.sent().results().single()
+            assertEquals(ResultStatus.ERROR, result.status)
+            assertEquals("ambiguous", result.error?.code)
+            assertEquals("a question for the model, not a card for the owner", 0, cardsShown)
+            assertTrue(sender.sent.isEmpty())
         }
 
     @Test

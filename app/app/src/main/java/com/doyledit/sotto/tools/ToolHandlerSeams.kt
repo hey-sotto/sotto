@@ -80,6 +80,8 @@ interface ToolAvailability {
  *     tool: The tool `name` about to run.
  *     risk: The canonical risk tier, so the card can style the warning.
  *     prompt: The plain-text one-liner shown to the human.
+ *     recipient: Who the action reaches once the phone has resolved it (`Mom (mobile)`, or the
+ *         number), or null for a tool with no recipient.
  */
 data class ConfirmationRequest(
     val invocationId: String,
@@ -87,6 +89,7 @@ data class ConfirmationRequest(
     val tool: String,
     val risk: Risk,
     val prompt: String,
+    val recipient: String? = null,
 )
 
 /**

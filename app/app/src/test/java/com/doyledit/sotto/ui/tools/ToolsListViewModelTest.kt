@@ -5,6 +5,7 @@ package com.doyledit.sotto.ui.tools
 
 import com.doyledit.sotto.tools.CatalogTool
 import com.doyledit.sotto.tools.InMemoryToolCatalogCache
+import com.doyledit.sotto.tools.RecipientResolver
 import com.doyledit.sotto.tools.SmsToolExecutor
 import com.doyledit.sotto.tools.ToolCatalogClient
 import com.doyledit.sotto.tools.ToolCatalogSource
@@ -138,7 +139,7 @@ class ToolsListViewModelTest {
 
             assertEquals(listOf("web_search" to true), persisted)
             // A Mac-side tool has no OS grant to ask for.
-            assertNull(vm.permissionFor(webSearch))
+            assertEquals(emptyList<String>(), vm.permissionsFor(webSearch))
         }
 
     @Test
@@ -146,9 +147,21 @@ class ToolsListViewModelTest {
         runTest {
             val vm = viewModel(FakeClient(everything))
 
-            assertEquals(SmsToolExecutor.SEND_SMS_PERMISSION, vm.permissionFor(sms))
+            assertEquals(SmsToolExecutor.SEND_SMS_PERMISSION, vm.permissionsFor(sms).first())
             // Ungated and special-access capabilities have no runtime permission to request.
-            assertNull(vm.permissionFor(battery))
+            assertEquals(emptyList<String>(), vm.permissionsFor(battery))
+        }
+
+    @Test
+    fun enablingContactsToolRequestsReadContacts() =
+        runTest {
+            val vm = viewModel(FakeClient(everything))
+
+            // "text Mom" and "call Mom" need the address book, so enabling either asks for it.
+            assertTrue(RecipientResolver.READ_CONTACTS_PERMISSION in vm.permissionsFor(sms))
+            val call = CatalogTool("place_call", "Place a call", "Call someone.", Risk.HIGH, "phone", "phone_call")
+            assertTrue(RecipientResolver.READ_CONTACTS_PERMISSION in vm.permissionsFor(call))
+            assertFalse(RecipientResolver.READ_CONTACTS_PERMISSION in vm.permissionsFor(battery))
         }
 
     @Test

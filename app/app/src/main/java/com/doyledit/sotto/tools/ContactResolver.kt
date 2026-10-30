@@ -1,0 +1,344 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.tools
+
+import android.Manifest
+import android.content.Context
+import android.provider.ContactsContract
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import java.text.Normalizer
+import java.util.Locale
+
+/**
+ * One phone number on a contact, with the type label the owner sees in their address book.
+ *
+ * Arguments:
+ *     number: The number as stored on the contact, in whatever shape it was typed.
+ *     label: The type label, such as `mobile`, `home`, or a custom label.
+ */
+data class ContactNumber(val number: String, val label: String)
+
+/**
+ * One contact as the resolver sees it.
+ *
+ * Arguments:
+ *     displayName: The name the address book shows.
+ *     nickname: The contact's nickname, when it has one.
+ *     numbers: Every phone number on the contact.
+ */
+data class ContactEntry(
+    val displayName: String,
+    val nickname: String? = null,
+    val numbers: List<ContactNumber> = emptyList(),
+)
+
+/** Where the resolver reads contacts from. The device implementation is [ContentResolverContactSource]. */
+fun interface ContactSource {
+    /** Every contact that has at least one phone number. Blocking: call it off the main thread. */
+    fun all(): List<ContactEntry>
+}
+
+/** What a recipient string turned out to mean (docs/specs/tools.md section 6.2, contacts). */
+sealed interface ContactResolution {
+    /**
+     * One dialable number.
+     *
+     * Arguments:
+     *     e164: The normalized number: digits, with a leading `+` when the input had one.
+     *     label: How to name it to the owner, such as `Mom (mobile)`, or the number itself when
+     *         the input was already a number.
+     */
+    data class Number(val e164: String, val label: String) : ContactResolution
+
+    /**
+     * More than one contact or number fits. Never guessed: the model asks the owner which.
+     *
+     * Arguments:
+     *     choices: One label per candidate, such as `Mom (mobile)`.
+     */
+    data class Ambiguous(val choices: List<String>) : ContactResolution
+
+    /** Nothing in the address book fits. */
+    data object NotFound : ContactResolution
+}
+
+/**
+ * Turns the `to` argument of `send_sms` and `place_call` into a number (docs/specs/tools.md
+ * section 6.2). Input that looks like a phone number is normalized and used as is. Anything else
+ * is a name: an exact display name or nickname first, then the exact label of a number the
+ * owner was just offered (`Mom (mobile)`), then a unique prefix. Matching ignores case, accents,
+ * punctuation, and emoji, so `mom`, `Mom `, and a contact saved as `Mom ❤️` are the same name,
+ * and `jose` finds `José`.
+ *
+ * A name that fits more than one number is [ContactResolution.Ambiguous], whether the numbers
+ * belong to one contact or to several. The resolver never picks one: texting or calling the
+ * wrong person is the failure this exists to prevent.
+ *
+ * Arguments:
+ *     source: The contact book to search.
+ */
+class ContactResolver(private val source: ContactSource) {
+    /**
+     * Resolve [to].
+     *
+     * Arguments:
+     *     to: A phone number or a contact name.
+     */
+    fun resolve(to: String): ContactResolution {
+        if (looksLikeNumber(to)) {
+            val number = normalizeNumber(to)
+            return ContactResolution.Number(number, number)
+        }
+        val wanted = foldName(to)
+        return if (wanted.isEmpty()) ContactResolution.NotFound else resolveName(wanted)
+    }
+
+    /** Exact name, then an offered choice repeated back, then a prefix: the first tier with a hit wins. */
+    private fun resolveName(wanted: String): ContactResolution {
+        val candidates = source.all().filter { it.numbers.isNotEmpty() }
+        val byName = candidates.filter { wanted in names(it) }
+        val byLabel = labelled(candidates).filter { wanted == foldName(it.label) || wanted == foldName(it.qualified) }
+        val byPrefix = candidates.filter { contact -> names(contact).any { it.startsWith(wanted) } }
+        return when {
+            byName.isNotEmpty() -> fromContacts(byName)
+            byLabel.isNotEmpty() -> fromNumbers(byLabel)
+            byPrefix.isNotEmpty() -> fromContacts(byPrefix)
+            else -> ContactResolution.NotFound
+        }
+    }
+
+    private fun names(contact: ContactEntry): List<String> =
+        listOfNotNull(contact.displayName, contact.nickname).map(::foldName).filter(String::isNotEmpty)
+
+    private fun fromContacts(contacts: List<ContactEntry>): ContactResolution = fromNumbers(labelled(contacts))
+
+    private fun fromNumbers(numbers: List<Labelled>): ContactResolution {
+        val unique = numbers.distinctBy { it.dedupeKey }
+        return when (unique.size) {
+            1 -> unique.single().let { ContactResolution.Number(it.e164, it.label) }
+            else -> ContactResolution.Ambiguous(disambiguated(unique))
+        }
+    }
+
+    /** Every number of [contacts], each labelled like `Mom (mobile)`. */
+    private fun labelled(contacts: List<ContactEntry>): List<Labelled> =
+        contacts.flatMap { contact ->
+            contact.numbers.map { number ->
+                val kind = number.label.trim().ifEmpty { "other" }
+                Labelled(contact.displayName.trim(), kind, normalizeNumber(number.number))
+            }
+        }
+
+    /**
+     * The choice labels for [numbers], with the number added to any label that would otherwise
+     * be shared by two choices, so the owner (and the model) can still tell them apart.
+     */
+    private fun disambiguated(numbers: List<Labelled>): List<String> {
+        val clashing = numbers.groupBy { it.label }.filterValues { it.size > 1 }.keys
+        return numbers.map { if (it.label in clashing) it.qualified else it.label }
+    }
+
+    private data class Labelled(val name: String, val kind: String, val e164: String) {
+        val label: String get() = "$name ($kind)"
+
+        /** The label with the number added, for choices that would otherwise read the same. */
+        val qualified: String get() = "$name ($kind, $e164)"
+
+        /** Two stored copies of one number (different formatting, a synced duplicate) are one. */
+        val dedupeKey: String get() = e164.filter(Char::isDigit).takeLast(SIGNIFICANT_DIGITS)
+    }
+
+    companion object {
+        /** Digits compared when deciding two stored numbers are the same one. */
+        private const val SIGNIFICANT_DIGITS = 10
+
+        /** Fewest digits that make a string a number rather than a name; 112 and 911 qualify. */
+        private const val MIN_DIGITS = 3
+
+        private val NUMBER_SHAPE = Regex("""\+?[\d\s().\-]+""")
+        private val COMBINING_MARKS = Regex("""\p{Mn}+""")
+        private val NOT_NAME_CHARACTERS = Regex("""[^\p{L}\p{N}\s]+""")
+        private val WHITESPACE = Regex("""\s+""")
+
+        /** Whether [raw] is a phone number as typed or spoken, not a name. */
+        fun looksLikeNumber(raw: String): Boolean {
+            val text = raw.trim()
+            return NUMBER_SHAPE.matches(text) && text.count(Char::isDigit) >= MIN_DIGITS
+        }
+
+        /** Strip a number to its dialable form: digits, with a leading `+` kept. */
+        fun normalizeNumber(raw: String): String {
+            val text = raw.trim()
+            val digits = text.filter(Char::isDigit)
+            return if (text.startsWith("+")) "+$digits" else digits
+        }
+
+        /** Fold a name for comparison: no accents, case, punctuation, or emoji; single spaces. */
+        internal fun foldName(raw: String): String {
+            val unaccented = COMBINING_MARKS.replace(Normalizer.normalize(raw, Normalizer.Form.NFD), "")
+            return NOT_NAME_CHARACTERS.replace(unaccented.lowercase(Locale.ROOT), " ")
+                .let { WHITESPACE.replace(it, " ") }
+                .trim()
+        }
+    }
+}
+
+/**
+ * The device [ContactSource], reading `ContactsContract`. Needs `READ_CONTACTS`; without it the
+ * query throws, so callers check the grant first ([RecipientResolver] does). Not unit-tested
+ * (it needs a real provider); the resolver's logic is tested over a fake source.
+ */
+class ContentResolverContactSource(context: Context) : ContactSource {
+    private val resolver = context.applicationContext.contentResolver
+    private val resources = context.applicationContext.resources
+
+    override fun all(): List<ContactEntry> {
+        val nicknames = nicknames()
+        val numbers = linkedMapOf<Long, MutableList<ContactNumber>>()
+        val names = mutableMapOf<Long, String>()
+        val projection =
+            arrayOf(
+                ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.NUMBER,
+                ContactsContract.CommonDataKinds.Phone.TYPE,
+                ContactsContract.CommonDataKinds.Phone.LABEL,
+            )
+        val phoneUri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+        resolver.query(phoneUri, projection, null, null, null)?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(0)
+                val number = cursor.getString(2).orEmpty()
+                if (number.isBlank()) continue
+                names[id] = cursor.getString(1).orEmpty()
+                val kind =
+                    ContactsContract.CommonDataKinds.Phone
+                        .getTypeLabel(resources, cursor.getInt(3), cursor.getString(4))
+                        .toString()
+                        .lowercase(Locale.getDefault())
+                numbers.getOrPut(id) { mutableListOf() }.add(ContactNumber(number, kind))
+            }
+        }
+        return numbers.map { (id, list) -> ContactEntry(names[id].orEmpty(), nicknames[id], list) }
+    }
+
+    private fun nicknames(): Map<Long, String> {
+        val found = mutableMapOf<Long, String>()
+        resolver.query(
+            ContactsContract.Data.CONTENT_URI,
+            arrayOf(ContactsContract.Data.CONTACT_ID, ContactsContract.CommonDataKinds.Nickname.NAME),
+            "${ContactsContract.Data.MIMETYPE} = ?",
+            arrayOf(ContactsContract.CommonDataKinds.Nickname.CONTENT_ITEM_TYPE),
+            null,
+        )?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val nickname = cursor.getString(1).orEmpty()
+                if (nickname.isNotBlank()) found[cursor.getLong(0)] = nickname
+            }
+        }
+        return found
+    }
+}
+
+/** The recipient of a text or call after the contact book has had its say. */
+internal sealed interface Recipient {
+    /**
+     * A number to use, and how to name it to the owner.
+     *
+     * Arguments:
+     *     number: The normalized dialable number.
+     *     label: The owner-facing name, such as `Mom (mobile)`, or the number itself.
+     */
+    data class Resolved(val number: String, val label: String) : Recipient
+
+    /** The recipient cannot be used; [failure] is the result to give the model. */
+    data class Rejected(val failure: ToolOutcome.Failed) : Recipient
+}
+
+/**
+ * Resolves a tool's `to` argument for the executors that take a recipient, and words every way
+ * it can fail so the model can recover: an unknown name is `bad_arguments`, a name that fits
+ * several numbers is `ambiguous` (the message lists them so the model can ask which), and a name
+ * with no contacts access is `permission_missing`. A number never needs contacts access.
+ *
+ * Arguments:
+ *     contacts: The resolver over the contact book.
+ *     permissions: Used to check `READ_CONTACTS` before the book is touched.
+ */
+internal class RecipientResolver(
+    private val contacts: ContactResolver,
+    private val permissions: RuntimePermissionState,
+) {
+    /**
+     * Resolve [to]. A name reads the contact book, so this switches to the IO dispatcher.
+     *
+     * Arguments:
+     *     to: A phone number or a contact name.
+     */
+    suspend fun resolve(to: String): Recipient {
+        if (!ContactResolver.looksLikeNumber(to) && !permissions.isGranted(READ_CONTACTS_PERMISSION)) {
+            return reject(
+                "permission_missing",
+                "I can't look up \"$to\" because contacts access is off. Ask for the phone number, " +
+                    "or turn on contacts access for Sotto.",
+            )
+        }
+        return when (val resolution = withContext(Dispatchers.IO) { contacts.resolve(to) }) {
+            is ContactResolution.Number -> Recipient.Resolved(resolution.e164, resolution.label)
+            is ContactResolution.NotFound -> reject("bad_arguments", "I couldn't find \"$to\" in your contacts.")
+            is ContactResolution.Ambiguous -> reject("ambiguous", ambiguousMessage(to, resolution.choices))
+        }
+    }
+
+    /**
+     * The [ToolPreparation] for a tool whose arguments carry a `to`: the name replaced by its
+     * number, and the recipient named for the confirmation card. Arguments with no usable `to`
+     * pass through, since [DeviceToolExecutor.execute] words that failure itself.
+     *
+     * Arguments:
+     *     arguments: The invocation's arguments.
+     */
+    suspend fun prepare(arguments: JsonElement): ToolPreparation {
+        val obj = ToolArguments.asObject(arguments)
+        val to = obj?.let { with(ToolArguments) { it.string("to") } }
+        if (obj == null || to == null) return ToolPreparation.Ready(arguments)
+        return when (val recipient = resolve(to)) {
+            is Recipient.Rejected -> ToolPreparation.Rejected(recipient.failure)
+            is Recipient.Resolved -> {
+                val resolved = JsonObject(obj + ("to" to JsonPrimitive(recipient.number)))
+                ToolPreparation.Ready(resolved, recipient.describe())
+            }
+        }
+    }
+
+    private fun Recipient.Resolved.describe(): String = if (label == number) number else "$label $number"
+
+    private fun reject(
+        code: String,
+        message: String,
+    ): Recipient.Rejected = Recipient.Rejected(ToolOutcome.Failed(code, message))
+
+    private fun ambiguousMessage(
+        to: String,
+        choices: List<String>,
+    ): String {
+        val shown = choices.take(MAX_CHOICES).joinToString(", ") { "\"$it\"" }
+        val more = choices.size - MAX_CHOICES
+        val rest = if (more > 0) ", and $more more" else ""
+        return "\"$to\" fits more than one number: $shown$rest. Ask which one, then call again with " +
+            "that choice as written."
+    }
+
+    companion object {
+        /** The runtime permission contact names are resolved under. */
+        const val READ_CONTACTS_PERMISSION: String = Manifest.permission.READ_CONTACTS
+
+        /** The most choices listed in one message; the rest are counted. */
+        private const val MAX_CHOICES = 6
+    }
+}

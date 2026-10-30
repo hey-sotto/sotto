@@ -19,8 +19,8 @@ import kotlinx.coroutines.flow.merge
  *
  * The v1 toolset is backed by four different kinds of grant, and the probe covers all four:
  *
- *  - **A runtime permission** ([CAPABILITY_PERMISSIONS]): `sms`, `phone_call`, and the two
- *    calendar keys. Granted when the app currently holds the matching `android.permission.*`.
+ *  - **A runtime permission** ([CAPABILITY_PERMISSIONS]): `sms`, `phone_call`, `contacts`, and
+ *    the two calendar keys. Granted when the app currently holds the matching `android.permission.*`.
  *  - **A special access**: `notifications`, granted when the user has enabled the SOTTO
  *    notification listener in system settings and Android has bound it.
  *  - **The Shizuku bridge**: `shizuku`, granted when the bridge is authorized. This is also the
@@ -81,6 +81,18 @@ class CapabilityProbe(
                 Capability.PHONE_CALL to PlaceCallToolExecutor.CALL_PHONE_PERMISSION,
                 Capability.CALENDAR_READ to CalendarToolExecutor.READ_CALENDAR_PERMISSION,
                 Capability.CALENDAR_WRITE to CalendarToolExecutor.WRITE_CALENDAR_PERMISSION,
+                Capability.CONTACTS to RecipientResolver.READ_CONTACTS_PERMISSION,
+            )
+
+        /**
+         * Extra runtime permissions requested alongside a capability's own, because the tool is
+         * better with them: enabling `send_sms` or `place_call` also asks for contacts, so "text
+         * Mom" can resolve a name. Declining leaves the tool working for numbers.
+         */
+        private val ALSO_REQUESTED: Map<String, List<String>> =
+            mapOf(
+                Capability.SMS to listOf(RecipientResolver.READ_CONTACTS_PERMISSION),
+                Capability.PHONE_CALL to listOf(RecipientResolver.READ_CONTACTS_PERMISSION),
             )
 
         /**
@@ -99,12 +111,15 @@ class CapabilityProbe(
             )
 
         /**
-         * The runtime permission the Tools screen must request when the user enables a tool whose
-         * catalog `capability` key is [capability], or null when there is nothing to request: the
+         * The runtime permissions the Tools screen must request when the user enables a tool whose
+         * catalog `capability` key is [capability], or empty when there is nothing to request: the
          * key is ungated, a special access (the notification listener), Shizuku, or absent. The
          * catalog names the key for every tool, so this covers tools newer than this build.
          */
-        fun runtimePermissionForCapability(capability: String?): String? = capability?.let(CAPABILITY_PERMISSIONS::get)
+        fun runtimePermissionsForCapability(capability: String?): List<String> =
+            capability
+                ?.let { key -> listOfNotNull(CAPABILITY_PERMISSIONS[key]) + ALSO_REQUESTED[key].orEmpty() }
+                .orEmpty()
 
         /**
          * Build the on-device probe: the app's live permission grants, the notification listener's

@@ -73,12 +73,13 @@ fun ToolsScreen(
     // dialog is where that intent becomes a real capability the loop can report (tools.md 4.3).
     // The result only re-probes; a denial leaves the tool enabled but not callable, by design.
     val permissionLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             listViewModel.onPermissionResult()
         }
     val onToggle: (CatalogTool, Boolean) -> Unit = { tool, on ->
         listViewModel.setEnabled(tool.name, on)
-        if (on) listViewModel.permissionFor(tool)?.let(permissionLauncher::launch)
+        val permissions = if (on) listViewModel.permissionsFor(tool) else emptyList()
+        if (permissions.isNotEmpty()) permissionLauncher.launch(permissions.toTypedArray())
     }
     Scaffold(
         modifier = modifier,
