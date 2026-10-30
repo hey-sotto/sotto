@@ -145,8 +145,10 @@ the **phone edge** and in **packaging**:
   only, `null` is a `422`; pin-then-persist, serialized by a lock, then unload the previous model
    with `keep_alive: 0` so two models are never both resident, a failed unload only logged; the
    unload is skipped for a tag sharing the new one's digest, since Ollama keys runners by weights,
-   and a new model missing from `/api/ps` afterwards is re-pinned; the whole switch is bounded by
-   `_SWITCH_TIMEOUT_S`, a 502 on expiry), and `POST /v1/models/pull` (ndjson progress). The
+   and a new model missing from `/api/ps` afterwards is re-pinned; the pin is bounded by
+   `_PIN_TIMEOUT_S`, a 502 on expiry, after which the requested tag is unloaded best-effort unless
+   it shares the active model's weights; once the pick is saved the cleanup has its own bound,
+   `_CLEANUP_TIMEOUT_S`, and only logs), and `POST /v1/models/pull` (ndjson progress). The
   selected model is pinned on startup whatever its source; one that will not load is a warning
   naming the pull command, not a startup failure. **`pin` verifies residency**:
   a `200` from `/api/generate` does not prove the model loaded (a tag that is not pulled, or an
