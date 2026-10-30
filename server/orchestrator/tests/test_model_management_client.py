@@ -96,7 +96,14 @@ async def test_loaded_models_normalizes_ps() -> None:
 
     client = _client(handler)
     loaded = await client.loaded_models()
-    assert loaded == [{"name": "gemma4:26b", "size_vram": 99, "expires_at": "2026-12-31T00:00:00Z"}]
+    assert loaded == [
+        {
+            "name": "gemma4:26b",
+            "size_vram": 99,
+            "expires_at": "2026-12-31T00:00:00Z",
+            "digest": None,
+        }
+    ]
 
 
 async def test_pin_posts_keep_alive_forever() -> None:
@@ -126,7 +133,8 @@ async def test_pin_raises_when_backend_accepts_but_model_not_resident() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/generate":
             return httpx.Response(200, json={"done": True})
-        assert request.url.path == "/api/ps"
+        # A name miss looks the tag's digest up in /api/tags before giving up.
+        assert request.url.path in {"/api/ps", "/api/tags"}
         return httpx.Response(200, json={"models": []})
 
     client = _client(handler)

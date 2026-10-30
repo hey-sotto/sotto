@@ -67,6 +67,8 @@ class FakeManagementClient:
         self.max_pins_in_flight = 0
         # When True, an unload also drops every resident model (a digest-sharing alias).
         self.unload_drops_all = False
+        # When set, the resident set an unload leaves behind.
+        self.loaded_after_unload: list[dict[str, Any]] | None = None
         self.pull_events: list[dict[str, Any]] = [
             {"status": "pulling manifest"},
             {"status": "downloading", "total": 100, "completed": 100},
@@ -99,6 +101,8 @@ class FakeManagementClient:
         self.unloaded.append(model)
         if self.unload_drops_all:
             self.loaded = []
+        if self.loaded_after_unload is not None:
+            self.loaded = self.loaded_after_unload
 
     async def pull(self, model: str) -> AsyncIterator[dict[str, Any]]:
         for event in self.pull_events:
@@ -454,6 +458,39 @@ async def test_a_model_dropped_by_the_unload_is_pinned_again(
     assert fake_client.unloaded == ["gemma4:26b"]
     assert fake_client.pinned == ["gemma4:31b", "gemma4:31b"]
     assert [entry["name"] for entry in fake_client.loaded] == ["gemma4:31b"]
+
+
+async def test_the_new_model_resident_under_an_alias_is_not_pinned_again(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """After the unload, the new weights listed under another tag still count as resident."""
+    fake_client.installed = [
+        {"name": "gemma4:26b", "size": 17, "modified_at": None, "digest": "sha256:a"},
+        {"name": "gemma4:31b", "size": 21, "modified_at": None, "digest": "sha256:b"},
+        {"name": "big:latest", "size": 21, "modified_at": None, "digest": "sha256:b"},
+    ]
+    fake_client.loaded_after_unload = [{"name": "big:latest", "digest": "sha256:b"}]
+    prefs.set_active("gemma4:26b")
+    response = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    assert response.status_code == 200
+    assert fake_client.unloaded == ["gemma4:26b"]
+    assert fake_client.pinned == ["gemma4:31b"]
+
+
+async def test_a_similar_name_with_another_digest_is_pinned_again(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """A resident `-mlx` sibling with other weights does not count; the new model is re-pinned."""
+    fake_client.installed = [
+        {"name": "gemma4:26b", "size": 17, "modified_at": None, "digest": "sha256:gguf"},
+        {"name": "gemma4:26b-mlx", "size": 17, "modified_at": None, "digest": "sha256:mlx"},
+        {"name": "old:1b", "size": 1, "modified_at": None, "digest": "sha256:old"},
+    ]
+    fake_client.loaded_after_unload = [{"name": "gemma4:26b-mlx", "digest": "sha256:mlx"}]
+    prefs.set_active("old:1b")
+    response = await http.post("/v1/models/active", json={"model": "gemma4:26b"})
+    assert response.status_code == 200
+    assert fake_client.pinned == ["gemma4:26b", "gemma4:26b"]
 
 
 async def test_a_hung_switch_times_out_and_frees_the_lock(

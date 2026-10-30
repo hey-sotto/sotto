@@ -289,7 +289,14 @@ async def list_models(
         active=selected,
         recommended=recommended_tag(comparison),
         evaluations_url=EVALUATIONS_URL,
-        loaded=[LoadedModel(**entry) for entry in loaded],
+        loaded=[
+            LoadedModel(
+                name=entry["name"],
+                size_vram=entry.get("size_vram"),
+                expires_at=entry.get("expires_at"),
+            )
+            for entry in loaded
+        ],
     )
 
 
@@ -367,7 +374,11 @@ async def _switch(
     except ModelBackendError as exc:
         raise _backend_error(exc) from exc
     prefs.set_active(model)
-    if previous == model or await _same_weights(previous, model, client):
+    if previous == model:
+        return
+    digests = await _installed_digests(client)
+    new_digest = digests.get(model)
+    if new_digest is not None and new_digest == digests.get(canonical_tag(previous)):
         return
     try:
         await client.unload(previous)
@@ -375,7 +386,7 @@ async def _switch(
         logger.warning("could not unload the previous model %s", previous, exc_info=True)
         return
     try:
-        still_resident = is_resident(model, await client.loaded_models())
+        still_resident = is_resident(model, await client.loaded_models(), new_digest)
     except ModelBackendError:
         logger.warning("could not confirm %s is still resident after a switch", model)
         return
@@ -388,26 +399,26 @@ async def _switch(
         raise _backend_error(exc) from exc
 
 
-async def _same_weights(first: str, second: str, client: ModelManagementClient) -> bool:
-    """Whether two tags name the same installed weights (an equal, known digest).
+async def _installed_digests(client: ModelManagementClient) -> dict[str, str]:
+    """Map each installed tag, spelled canonically, to its known weights digest.
 
     Arguments:
-        first: One tag.
-        second: The other tag.
         client: The model-management client.
 
     Returns:
-        True when both are installed with the same digest. False when either digest
-        is unknown, including when the installed listing cannot be read.
+        The tags whose digest is known. Empty when the listing cannot be read, so
+        every digest reads as unknown.
     """
     try:
         installed = await client.list_models()
     except ModelBackendError:
         logger.warning("could not read the installed models to compare digests")
-        return False
-    digests = {canonical_tag(str(entry["name"])): entry.get("digest") for entry in installed}
-    first_digest = digests.get(canonical_tag(first))
-    return first_digest is not None and first_digest == digests.get(canonical_tag(second))
+        return {}
+    return {
+        canonical_tag(str(entry["name"])): entry["digest"]
+        for entry in installed
+        if entry.get("digest")
+    }
 
 
 @router.post("/pull")

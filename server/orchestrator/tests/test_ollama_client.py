@@ -33,14 +33,19 @@ from orchestrator.model.types import (
 _DONE_CHUNK = b'{"message":{"content":""},"done":true,"done_reason":"stop"}\n'
 
 
-def _management_client(resident: list[dict[str, object]]) -> OllamaModelClient:
-    """An OllamaModelClient whose /api/generate is accepted and /api/ps returns [resident]."""
+def _management_client(
+    resident: list[dict[str, object]], installed: list[dict[str, object]] | None = None
+) -> OllamaModelClient:
+    """An OllamaModelClient whose /api/generate is accepted, /api/ps returns [resident],
+    and /api/tags returns [installed] (empty by default)."""
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/generate":
             return httpx.Response(200, json={"response": "", "done": True})
         if request.url.path == "/api/ps":
             return httpx.Response(200, json={"models": resident})
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": installed or []})
         raise AssertionError(f"unexpected path {request.url.path}")
 
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://test")
@@ -373,14 +378,56 @@ async def test_pin_raises_when_model_not_resident() -> None:
         await client.pin("gemma4:26b-mlx")
 
 
-def testis_resident_exact_and_latest_tolerant() -> None:
+def test_is_resident_exact_and_latest_tolerant() -> None:
     loaded = [{"name": "gemma4:26b"}, {"name": "bge-m3:latest"}]
     assert is_resident("gemma4:26b", loaded)
     assert is_resident("bge-m3", loaded)  # implicit :latest
     assert is_resident("bge-m3:latest", loaded)
 
 
-def testis_resident_is_not_a_prefix_match() -> None:
+def test_is_resident_is_not_a_prefix_match() -> None:
     # gemma4:26b-mlx must not read as resident just because gemma4:26b is loaded.
     assert not is_resident("gemma4:26b-mlx", [{"name": "gemma4:26b"}])
     assert not is_resident("gemma4:26b", [{"name": "gemma4:26b-mlx"}])
+
+
+def test_is_resident_counts_an_alias_with_the_same_digest() -> None:
+    # Ollama lists the runner under the tag that loaded it; the alias shares its weights.
+    loaded = [{"name": "gemma4:26b", "digest": "sha256:same"}]
+    assert is_resident("gemma4:latest", loaded, "sha256:same")
+
+
+def test_is_resident_does_not_count_a_similar_name_with_another_digest() -> None:
+    loaded = [{"name": "gemma4:26b-mlx", "digest": "sha256:mlx"}]
+    assert not is_resident("gemma4:26b", loaded, "sha256:gguf")
+
+
+def test_is_resident_ignores_digests_when_the_requested_one_is_unknown() -> None:
+    assert not is_resident("gemma4:26b", [{"name": "other:1b", "digest": None}], None)
+
+
+async def test_pin_accepts_an_alias_of_weights_already_resident() -> None:
+    """Pinning a second tag for loaded weights succeeds though /api/ps names the first."""
+    client = _management_client(
+        [{"name": "gemma4:26b", "size_vram": 1, "expires_at": None, "digest": "sha256:same"}],
+        installed=[
+            {"name": "gemma4:26b", "digest": "sha256:same"},
+            {"name": "gemma4:latest", "digest": "sha256:same"},
+        ],
+    )
+
+    await client.pin("gemma4:latest")  # no raise
+
+
+async def test_pin_rejects_a_similar_name_with_another_digest() -> None:
+    """A resident `-mlx` sibling with different weights never satisfies the pin."""
+    client = _management_client(
+        [{"name": "gemma4:26b-mlx", "size_vram": 1, "expires_at": None, "digest": "sha256:mlx"}],
+        installed=[
+            {"name": "gemma4:26b", "digest": "sha256:gguf"},
+            {"name": "gemma4:26b-mlx", "digest": "sha256:mlx"},
+        ],
+    )
+
+    with pytest.raises(ModelBackendError, match="did not become resident"):
+        await client.pin("gemma4:26b")
