@@ -193,8 +193,15 @@ the **phone edge** and in **packaging**:
   calls that attach or constructs a `SyncSession` (no acceptor in `main.py`), so an admitted sync
   stream just waits in the sidecar's queue. Also open: the phone mirror is in-memory only, so it
   backfills from `cursor = 0` each launch (the Room mirror the spec calls for is a drop-in behind
-  the `SyncMirror` seam); an applied `tool_toggle` is not yet projected onto the Mac's
-  `tool_policy` row, which is why the interim REST route cannot be deleted; and `ProjectsClient`
+  the `SyncMirror` seam); the `tool_toggle` projection exists (`tool_projection.py`:
+  `project_change` mirrors each winning toggle onto the global or project `tool_policy` row, with
+  `default` confirm stored as null and ms as seconds, a delete removing the row; an unregistered
+  tool, a project the Mac lacks, and a phone tool switched on below global stay in the log and are
+  skipped with a log line; `backfill_tool_policy` publishes each global/project row the log does
+  not name, stamped `row.updated_at * 1000`, so the first sync is the union of both sides; and
+  `reconcile_tool_policy` rewrites those rows from the log, never touching chat rows) but nothing
+  calls it until the acceptor wires it into the lifespan, which is why the interim REST route
+  cannot be deleted yet; and `ProjectsClient`
   is still a one-shot suspend read, so the workspace samples the mirror at launch instead of
   observing `SyncMirror.snapshot`, and a backfill that lands afterwards does not repaint.
 - Model management: Sotto runs one server model. #418 removed the model tiers, their router,

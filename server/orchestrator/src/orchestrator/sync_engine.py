@@ -692,6 +692,11 @@ class SyncHub:
         self._writes: set[asyncio.Future[Any]] = set()
 
     @property
+    def store(self) -> SyncStore:
+        """The canonical change log this hub publishes to."""
+        return self._store
+
+    @property
     def sessions(self) -> tuple[SyncSession, ...]:
         """The currently open sessions, in registration order."""
         return tuple(self._sessions)
