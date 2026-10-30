@@ -23,7 +23,7 @@ from __future__ import annotations
 import time
 import uuid
 
-from sqlalchemy import Select, delete, func, or_, select, tuple_, update
+from sqlalchemy import Select, Text, delete, func, or_, select, tuple_, type_coerce, update
 from sqlalchemy.orm import sessionmaker
 
 from orchestrator.db import make_engine, resolve_database_url, run_migrations, to_sync_url
@@ -260,13 +260,30 @@ class SqlChatStore(ChatStore):
     def replace_chat_title(self, chat_id: ChatId, expected: str | None, title: str) -> bool:
         """Swap a chat's title if unchanged. See ChatStore.replace_chat_title.
 
-        One conditional ``UPDATE``, so the compare and the write cannot be split by a
-        rename committed from another connection.
+        The title is sealed at rest when store encryption is on, and every seal has a
+        fresh nonce, so ``expected`` cannot be compared in SQL. The stored value is
+        read raw, opened and compared here, and the write is one ``UPDATE`` guarded
+        on that exact stored value. Any rename committed in between, even one to the
+        same words under encryption, changes the stored value, so the guard misses
+        and nothing is written. A rename to exactly the expected words before the
+        read is indistinguishable from no rename, and is treated as none.
         """
-        current = ChatRow.title.is_(None) if expected is None else ChatRow.title == expected
+        stored = type_coerce(ChatRow.title, Text)  # the raw column, never opened or sealed
+        title_type = ChatRow.__table__.c.title.type
         with self._session_factory.begin() as session:
+            row = session.execute(select(stored).where(ChatRow.id == chat_id)).one_or_none()
+            if row is None:
+                return False
+            raw = row[0]
+            current = title_type.process_result_value(raw, self._engine.dialect)
+            if current != expected:
+                return False
+            guard = stored.is_(None) if raw is None else stored == raw
             result = session.execute(
-                update(ChatRow).where(ChatRow.id == chat_id, current).values(title=title)
+                update(ChatRow)
+                .where(ChatRow.id == chat_id, guard)
+                .values(title=title)
+                .execution_options(synchronize_session=False)
             )
             return result.rowcount == 1
 

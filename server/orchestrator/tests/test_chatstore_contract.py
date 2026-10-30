@@ -23,6 +23,7 @@ from dataclasses import dataclass
 
 import pytest
 
+from orchestrator import crypto
 from orchestrator.db import to_sync_url
 from orchestrator.memory_policy import MemoryOverrides
 from orchestrator.sql_store import build_store
@@ -266,6 +267,59 @@ def test_replace_chat_title_keeps_a_rename_made_meanwhile(store: ChatStore) -> N
 def test_replace_chat_title_on_a_missing_chat_is_a_no_op(store: ChatStore) -> None:
     """Behavior 15: a chat deleted before its title landed is a no-op, not an error."""
     assert store.replace_chat_title("ghost", "old", "new") is False
+
+
+@pytest.fixture
+def encrypted_store(factory: _Factory) -> Iterator[ChatStore]:
+    """Open a durable store with store encryption on and a key held (#311).
+
+    The in-memory backend has no at-rest form, so it is skipped.
+    """
+    if not factory.durable:
+        pytest.skip("encryption is an at-rest property of the durable backends")
+    crypto.configure(enabled=True)
+    crypto.unlock(crypto.generate_key())
+    try:
+        yield factory.open()
+    finally:
+        crypto.reset_for_test()
+
+
+def test_replace_chat_title_swaps_an_unchanged_title_under_encryption(
+    encrypted_store: ChatStore,
+) -> None:
+    """Behavior 15 holds over a sealed title: each seal has a fresh nonce (#396)."""
+    chat = encrypted_store.create_chat(title="plan a trip to")
+
+    assert encrypted_store.replace_chat_title(chat.id, "plan a trip to", "Lisbon trip") is True
+
+    reread = encrypted_store.get_chat(chat.id)
+    assert reread is not None
+    assert reread.title == "Lisbon trip"
+
+
+def test_replace_chat_title_keeps_a_rename_under_encryption(encrypted_store: ChatStore) -> None:
+    """A rename wins over a sealed stand-in: the opened title is what is compared (#396)."""
+    chat = encrypted_store.create_chat(title="plan a trip to")
+    encrypted_store.rename_chat(chat.id, "Mine")
+
+    assert encrypted_store.replace_chat_title(chat.id, "plan a trip to", "Lisbon trip") is False
+
+    reread = encrypted_store.get_chat(chat.id)
+    assert reread is not None
+    assert reread.title == "Mine"
+
+
+def test_replace_chat_title_from_untitled_under_encryption(encrypted_store: ChatStore) -> None:
+    """An untitled chat takes a title when None is the expected one (#396)."""
+    chat = encrypted_store.create_chat()
+
+    assert encrypted_store.replace_chat_title(chat.id, None, "Lisbon trip") is True
+    assert encrypted_store.replace_chat_title(chat.id, None, "Other") is False
+
+    reread = encrypted_store.get_chat(chat.id)
+    assert reread is not None
+    assert reread.title == "Lisbon trip"
 
 
 def test_update_project_changes_only_named_fields(store: ChatStore) -> None:

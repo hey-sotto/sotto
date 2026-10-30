@@ -472,7 +472,7 @@ The current `store.py` must change as follows. These are the only behavioral cha
 - New methods: `list_projects`, `list_chats`, `list_messages`, `delete_chat`, `rename_chat`.
 - `delete_chat` removes the chat, cascades to its messages, and removes its chat-scoped `tool_policy` rows. The cascade is Python-driven in the SQL backend (not a database `ON DELETE`), so it is identical on SQLite (which does not enforce the foreign key by default) and Postgres. It raises `KeyError("unknown chat: c")` for an unknown id.
 - `rename_chat` mutates only the `title` (`None` clears it) and returns the stored `Chat`; it raises `KeyError("unknown chat: c")` for an unknown id.
-- `replace_chat_title` (#396) is the compare-and-set the auto-title uses: it writes the title only when the chat still carries `expected`, in a single conditional `UPDATE` on the SQL backend, so a rename committed from another request between the read and the write is never overwritten. It never raises for an unknown chat; it returns `False`.
+- `replace_chat_title` (#396) is the compare-and-set the auto-title uses: it writes the title only when the chat still carries `expected`. `chats.title` is sealed at rest when store encryption is on, and each seal has a fresh nonce, so the SQL backend cannot compare `expected` in SQL: it reads the stored value raw, opens and compares it, and writes with one `UPDATE` guarded on that exact stored value, so a rename committed from another request between the read and the write is never overwritten. It never raises for an unknown chat; it returns `False`.
 
 ### 5.3 Behavioral guarantees (the contract)
 

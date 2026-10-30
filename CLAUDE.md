@@ -805,7 +805,7 @@ the **phone edge** and in **packaging**:
   disk, dropped on `lock()`) and seals values into a versioned `sotto:enc:v1:` envelope with a
   fresh random nonce per call; `encrypted_types.py` adds `EncryptedText`/`EncryptedJSON`
   SQLAlchemy column types applied to the sensitive columns (`messages.content`,
-  `tool_invocations.arguments`, `projects.instructions`, `permission_grants.granted`, and
+  `chats.title` (since #396 titles a chat from its first message), `tool_invocations.arguments`, `projects.instructions`, `permission_grants.granted`, and
   `memory.content`), so the store holds only ciphertext at rest when encryption is on. Off by
   default (`SOTTO_STORE_ENCRYPTION`), backward compatible (plaintext, native JSON, identical
   DDL so Alembic autogenerate stays diff-free), and the encrypted types decrypt only
