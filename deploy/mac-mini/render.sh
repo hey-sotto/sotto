@@ -32,17 +32,19 @@ render() {
     # a literal @TOKEN@ into a running service.
     local searxng
     searxng="$(sed_escape "$(searxng_env)")"
+    # Every value goes through sed_escape: a path or URL carrying a `|`, `&`, or backslash
+    # would otherwise end the substitution early or splice the match into the output.
     sed \
-        -e "s|@SOTTO_HOME@|${SOTTO_HOME}|g" \
-        -e "s|@ORCH_BIN@|${ORCH_BIN}|g" \
-        -e "s|@SIDECAR_BIN@|${SIDECAR_BIN}|g" \
-        -e "s|@OLLAMA_BIN@|${OLLAMA_BIN}|g" \
-        -e "s|@OLLAMA_KEEP_ALIVE@|${OLLAMA_KEEP_ALIVE:--1}|g" \
-        -e "s|@SOTTO_ORCH_HOST@|${SOTTO_ORCH_HOST:-127.0.0.1}|g" \
-        -e "s|@SOTTO_ORCH_PORT@|${SOTTO_ORCH_PORT:-8000}|g" \
-        -e "s|@SOTTO_TOOLS_ENABLED@|${SOTTO_TOOLS_ENABLED:-1}|g" \
+        -e "s|@SOTTO_HOME@|$(sed_escape "${SOTTO_HOME}")|g" \
+        -e "s|@ORCH_BIN@|$(sed_escape "${ORCH_BIN}")|g" \
+        -e "s|@SIDECAR_BIN@|$(sed_escape "${SIDECAR_BIN}")|g" \
+        -e "s|@OLLAMA_BIN@|$(sed_escape "${OLLAMA_BIN}")|g" \
+        -e "s|@OLLAMA_KEEP_ALIVE@|$(sed_escape "${OLLAMA_KEEP_ALIVE:--1}")|g" \
+        -e "s|@SOTTO_ORCH_HOST@|$(sed_escape "${SOTTO_ORCH_HOST:-127.0.0.1}")|g" \
+        -e "s|@SOTTO_ORCH_PORT@|$(sed_escape "${SOTTO_ORCH_PORT:-8000}")|g" \
+        -e "s|@SOTTO_TOOLS_ENABLED@|$(sed_escape "${SOTTO_TOOLS_ENABLED:-1}")|g" \
         -e "s|@SOTTO_SEARXNG_ENV@|${searxng}|g" \
-        -e "s|@DATABASE_URL@|${DATABASE_URL}|g" \
-        -e "s|@SOTTO_IROH_BIND_PORT@|${SOTTO_IROH_BIND_PORT:-0}|g" \
+        -e "s|@DATABASE_URL@|$(sed_escape "${DATABASE_URL}")|g" \
+        -e "s|@SOTTO_IROH_BIND_PORT@|$(sed_escape "${SOTTO_IROH_BIND_PORT:-0}")|g" \
         "$1"
 }
