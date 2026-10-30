@@ -69,6 +69,8 @@ class FakeManagementClient:
         self.unload_drops_all = False
         # When set, the resident set an unload leaves behind.
         self.loaded_after_unload: list[dict[str, Any]] | None = None
+        # When set, each unload waits on it, so a test can hang the cleanup.
+        self.unload_gate: asyncio.Event | None = None
         self.pull_events: list[dict[str, Any]] = [
             {"status": "pulling manifest"},
             {"status": "downloading", "total": 100, "completed": 100},
@@ -96,6 +98,8 @@ class FakeManagementClient:
             self.pins_in_flight -= 1
 
     async def unload(self, model: str) -> None:
+        if self.unload_gate is not None:
+            await self.unload_gate.wait()
         if self.unload_error is not None:
             raise self.unload_error
         self.unloaded.append(model)
@@ -500,14 +504,15 @@ async def test_a_hung_switch_times_out_and_frees_the_lock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A pin that never returns fails the switch with the backend error and frees the lock."""
-    monkeypatch.setattr("orchestrator.models_rest._SWITCH_TIMEOUT_S", 0.05)
+    monkeypatch.setattr("orchestrator.models_rest._PIN_TIMEOUT_S", 0.05)
     prefs.set_active("gemma4:26b")
     fake_client.pin_gate = asyncio.Event()  # never set: the pin hangs
     response = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
     assert response.status_code == 502
     assert response.json()["error"]["code"] == "model_backend_unavailable"
     assert prefs.get_active() == "gemma4:26b"
-    assert fake_client.unloaded == []
+    # The hung pin may still finish loading, so the requested tag is unloaded again.
+    assert fake_client.unloaded == ["gemma4:31b"]
 
     fake_client.pin_gate = None
     second = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
@@ -636,3 +641,62 @@ async def test_a_malformed_comparison_file_still_serves_the_list(
     body = response.json()
     assert body["recommended"] == DEFAULT_RECOMMENDED
     assert all(m["evaluation"] is None for m in body["models"])
+
+
+async def test_a_hung_cleanup_still_reports_the_saved_switch(
+    http: httpx.AsyncClient,
+    fake_client: FakeManagementClient,
+    prefs: ModelPrefs,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Once the pin and the save succeed, a cleanup that hangs is logged, not a failure."""
+    monkeypatch.setattr("orchestrator.models_rest._CLEANUP_TIMEOUT_S", 0.05)
+    prefs.set_active("gemma4:26b")
+    fake_client.unload_gate = asyncio.Event()  # never set: the unload hangs
+    response = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    assert response.status_code == 200
+    assert response.json()["active"] == "gemma4:31b"
+    assert prefs.get_active() == "gemma4:31b"
+
+    fake_client.unload_gate = None
+    second = await http.post("/v1/models/active", json={"model": "gemma4:26b"})
+    assert second.status_code == 200
+    assert prefs.get_active() == "gemma4:26b"
+
+
+async def test_a_failed_discard_still_returns_the_502(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """A discard that fails after a failed pin is only logged; the 502 stands."""
+    prefs.set_active("gemma4:26b")
+    fake_client.pin_error = ModelBackendError("did not become resident", status_code=502)
+    fake_client.unload_error = ModelBackendError("backend down", status_code=502)
+    response = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    assert response.status_code == 502
+    assert prefs.get_active() == "gemma4:26b"
+
+
+async def test_a_failed_pin_of_the_active_weights_unloads_nothing(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """A failed pin never unloads the model in use, by name or by shared digest."""
+    fake_client.installed = [
+        {"name": "gemma4:26b", "size": 17, "modified_at": None, "digest": "sha256:same"},
+        {"name": "gemma4:latest", "size": 17, "modified_at": None, "digest": "sha256:same"},
+    ]
+    prefs.set_active("gemma4:26b")
+    fake_client.pin_error = ModelBackendError("did not become resident", status_code=502)
+    alias = await http.post("/v1/models/active", json={"model": "gemma4:latest"})
+    same = await http.post("/v1/models/active", json={"model": "gemma4:26b"})
+    assert (alias.status_code, same.status_code) == (502, 502)
+    assert fake_client.unloaded == []
+
+
+async def test_a_failed_pin_unloads_a_different_model(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """The discard targets the requested tag when its weights differ from the active ones."""
+    prefs.set_active("gemma4:26b")
+    fake_client.pin_error = ModelBackendError("did not become resident", status_code=502)
+    await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    assert fake_client.unloaded == ["gemma4:31b"]

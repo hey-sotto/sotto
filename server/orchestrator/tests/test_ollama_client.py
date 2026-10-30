@@ -431,3 +431,8 @@ async def test_pin_rejects_a_similar_name_with_another_digest() -> None:
 
     with pytest.raises(ModelBackendError, match="did not become resident"):
         await client.pin("gemma4:26b")
+
+
+async def test_digest_of_treats_an_empty_digest_as_unknown() -> None:
+    client = _management_client([], installed=[{"name": "gemma4:26b", "digest": ""}])
+    assert await client.digest_of("gemma4:26b") is None

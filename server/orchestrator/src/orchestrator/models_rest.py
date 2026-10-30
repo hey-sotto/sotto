@@ -164,8 +164,12 @@ def get_eval_reports_dir() -> Path:
 
 # A cold pin of the largest model Sotto runs (a 31B at Q4 read from disk into unified
 # memory) takes tens of seconds; five minutes leaves wide headroom while still freeing the
-# switch lock if the backend hangs, so one stuck pin cannot block every later switch.
-_SWITCH_TIMEOUT_S = 300.0
+# switch lock if the backend hangs, so one stuck pin cannot block every later switch. The
+# cleanup after a saved switch can re-pin, a cold load too, so it gets the same bound.
+_PIN_TIMEOUT_S = 300.0
+_CLEANUP_TIMEOUT_S = 300.0
+# Discarding a failed pin is one tags read and one unload, never a load.
+_DISCARD_TIMEOUT_S = 30.0
 
 # One switch at a time: two overlapping pins could each verify residency and then
 # persist in either order, leaving the saved pick and the resident model apart.
@@ -315,8 +319,10 @@ async def set_active_model(
     stored as ``name:latest``, the spelling Ollama lists. Switches run one at a
     time. Once the new model is resident and saved, the previous one is unloaded so
     the two are not both held in memory (unless both tags name the same weights); a
-    failed unload is logged and the switch still succeeds. The whole switch is bounded
-    by ``_SWITCH_TIMEOUT_S``, so a hung backend fails it rather than holding the lock.
+    failed unload is logged and the switch still succeeds. The pin is bounded by
+    ``_PIN_TIMEOUT_S``, so a hung backend fails it rather than holding the lock, and a
+    failed pin is unloaded again on a best-effort basis. Once the pick is saved, the
+    cleanup has its own bound and only ever logs.
 
     Arguments:
         body: The requested model.
@@ -333,26 +339,81 @@ async def set_active_model(
     """
     model = canonical_tag(body.model)
     async with _switch_lock():
+        previous = selected()
+        await _pin_or_discard(model, previous, client)
+        prefs.set_active(model)
+        # The switch is done once the pick is saved; cleanup never turns it into a failure.
         try:
-            async with asyncio.timeout(_SWITCH_TIMEOUT_S):
-                await _switch(model, selected(), client, prefs)
-        except TimeoutError as exc:
-            raise APIError(
-                status_code=502,
-                message=(
-                    f"switching to '{model}' did not finish within {_SWITCH_TIMEOUT_S:g} s; "
-                    "the model backend is not responding"
-                ),
-                type_="upstream_error",
-                code="model_backend_unavailable",
-            ) from exc
+            async with asyncio.timeout(_CLEANUP_TIMEOUT_S):
+                await _release_previous(model, previous, client)
+        except Exception:
+            logger.warning(
+                "switched to %s, but releasing %s did not finish", model, previous, exc_info=True
+            )
     return ActiveModelResponse(active=model)
 
 
-async def _switch(
-    model: str, previous: str, client: ModelManagementClient, prefs: ModelPrefs
-) -> None:
-    """Pin ``model``, persist it, and release ``previous``, keeping ``model`` resident.
+async def _pin_or_discard(model: str, previous: str, client: ModelManagementClient) -> None:
+    """Pin ``model`` within ``_PIN_TIMEOUT_S``, discarding it if the pin fails.
+
+    A pin that timed out or failed its residency check can still finish loading in
+    the backend with ``keep_alive: -1``, which would leave a stray model resident. So a
+    failed pin is followed by a best-effort unload of ``model``, skipped when it is the
+    model in use or shares its weights, and skipped for an unknown tag (``404``), which
+    has nothing to load.
+
+    Arguments:
+        model: The canonical tag to pin.
+        previous: The model in use before this switch.
+        client: The model-management client.
+
+    Raises:
+        APIError: ``404`` for an unknown tag, ``502`` when the backend is
+            unreachable, cannot hold the model resident, or does not answer in time.
+    """
+    try:
+        async with asyncio.timeout(_PIN_TIMEOUT_S):
+            await client.pin(model)
+    except TimeoutError as exc:
+        await _discard_failed_pin(model, previous, client)
+        raise APIError(
+            status_code=502,
+            message=(
+                f"switching to '{model}' did not finish within {_PIN_TIMEOUT_S:g} s; "
+                "the model backend is not responding"
+            ),
+            type_="upstream_error",
+            code="model_backend_unavailable",
+        ) from exc
+    except ModelBackendError as exc:
+        if exc.status_code != 404:
+            await _discard_failed_pin(model, previous, client)
+        raise _backend_error(exc) from exc
+
+
+async def _discard_failed_pin(model: str, previous: str, client: ModelManagementClient) -> None:
+    """Best-effort unload of a tag whose pin failed, sparing the model in use.
+
+    Arguments:
+        model: The tag whose pin failed.
+        previous: The model in use, which must stay loaded.
+        client: The model-management client.
+    """
+    if model == previous:
+        return
+    try:
+        async with asyncio.timeout(_DISCARD_TIMEOUT_S):
+            digests = await _installed_digests(client)
+            digest = digests.get(model)
+            if digest is not None and digest == digests.get(canonical_tag(previous)):
+                return
+            await client.unload(model)
+    except Exception:
+        logger.warning("could not unload %s after its pin failed", model, exc_info=True)
+
+
+async def _release_previous(model: str, previous: str, client: ModelManagementClient) -> None:
+    """Unload ``previous`` after a saved switch, keeping ``model`` resident.
 
     Ollama keys a loaded model by its weights, not its name, so unloading an alias of
     the same weights would unload the model just pinned. The unload is skipped when
@@ -360,43 +421,25 @@ async def _switch(
     afterwards anyway it is pinned again.
 
     Arguments:
-        model: The canonical tag to switch to.
+        model: The canonical tag now in use.
         previous: The model in use before this switch.
         client: The model-management client.
-        prefs: The persisted model preferences.
 
     Raises:
-        APIError: ``404`` for an unknown tag, ``502`` when the backend is
-            unreachable or the new model cannot be kept resident.
+        ModelBackendError: When the unload, the residency read or the re-pin fails.
+            The caller logs it; the switch has already succeeded.
     """
-    try:
-        await client.pin(model)
-    except ModelBackendError as exc:
-        raise _backend_error(exc) from exc
-    prefs.set_active(model)
     if previous == model:
         return
     digests = await _installed_digests(client)
     new_digest = digests.get(model)
     if new_digest is not None and new_digest == digests.get(canonical_tag(previous)):
         return
-    try:
-        await client.unload(previous)
-    except Exception:
-        logger.warning("could not unload the previous model %s", previous, exc_info=True)
-        return
-    try:
-        still_resident = is_resident(model, await client.loaded_models(), new_digest)
-    except ModelBackendError:
-        logger.warning("could not confirm %s is still resident after a switch", model)
-        return
-    if still_resident:
+    await client.unload(previous)
+    if is_resident(model, await client.loaded_models(), new_digest):
         return
     logger.warning("unloading %s also unloaded %s; pinning it again", previous, model)
-    try:
-        await client.pin(model)
-    except ModelBackendError as exc:
-        raise _backend_error(exc) from exc
+    await client.pin(model)
 
 
 async def _installed_digests(client: ModelManagementClient) -> dict[str, str]:

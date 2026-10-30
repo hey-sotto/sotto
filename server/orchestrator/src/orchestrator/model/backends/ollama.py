@@ -452,7 +452,7 @@ class OllamaModelClient:
         wanted = canonical_tag(model)
         for entry in installed:
             if canonical_tag(str(entry["name"])) == wanted:
-                return entry.get("digest")
+                return entry.get("digest") or None
         return None
 
     async def unload(self, model: str) -> None:
