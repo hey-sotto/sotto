@@ -150,7 +150,12 @@ the **phone edge** and in **packaging**:
    it shares the active model's weights; once the pick is saved the cleanup has its own bound,
    `_CLEANUP_TIMEOUT_S`, and only logs), and `POST /v1/models/pull` (ndjson progress). The
   selected model is pinned on startup whatever its source; one that will not load is a warning
-  naming the pull command, not a startup failure. **`pin` verifies residency**:
+  naming the pull command, not a startup failure. The prefs file defaults to `model_prefs.json` in the
+  orchestrator's data directory (`db.default_data_dir`, Application Support on macOS), never the
+  working directory, and a configured `SOTTO_MODEL_PREFS_FILE` must be an absolute path: launchd
+  starts the agent in `/`, so the old relative `data/model_prefs.json` default made
+  `POST /v1/models/active` fail on the mini with `OSError: [Errno 30] Read-only file system:
+  'data'`. The `deploy/mac-mini` plist sets it under `@SOTTO_HOME@/config/`. **`pin` verifies residency**:
   a `200` from `/api/generate` does not prove the model loaded (a tag that is not pulled, or an
   `*-mlx` tag on an Ollama build too old to have the MLX engine, answers the empty generate without
   loading), so `pin` re-reads `/api/ps` and raises if the model is not resident, rather than letting
@@ -1166,13 +1171,13 @@ the aggregate's `needs` (in #272); #274 fixed the probe and re-added it.
   `notes_sha256` that matches the file; `test_prompt_notes_shipped.py` fails the gate otherwise,
   and it also validates every shipped file against the 120-word cap and the scored-entity list.
   The notes live there as package data and are read through `importlib.resources`, so they need
-  no `package.sh` staging. The phone's `GemmaPrompt` never receives notes: the on-device `edge`
-  tier renders its own prompt on the phone and the orchestrator does not serve it. `EvalReport.notes`
+  no `package.sh` staging. The phone's `GemmaPrompt` never receives notes: the on-device model
+  renders its own prompt on the phone and the orchestrator does not serve it. `EvalReport.notes`
   is free-form run notes and has nothing to do with the block; the block is recorded by
   `prompt_notes_used` and `prompt_notes_sha256`. Do not tune on the scored suite (the separation
   test exists so an overfit cannot pass), and do not edit a shipped notes file by hand: its sha
   stops matching the decision and the gate fails. The tuning and acceptance flow never removes
-  `gemma4:26b-mlx` from the mini (it is only unloaded for a contender's run and re-warmed
+  the live model from the mini (it is only unloaded for a contender's run and re-warmed
   afterwards). It pins Ollama 0.32.5: `prompt_notes_tune.py init` refuses any other engine
   unless `--allow-engine VERSION` names it, and every later round and the acceptance run stop
   when the engine or the model digest moved since `init`. Stop the orchestrator LaunchAgent

@@ -84,7 +84,7 @@ numbers only. 13 judged fixtures, 2 samples each, 104 blind items. Full data in
 - **The temporal facts separate the models, and it is a model property.** gemma4:e4b
   fails `christmas_2026_day` (says Thursday; it is a Friday), `days_until_holiday`
   (says 47) and `time_in_tokyo` (says it has no clock) under all three policies.
-  qwen3.8 fails one of two samples on each calendar fixture. The 26b and 31b tiers pass
+  qwen3.8 fails one of two samples on each calendar fixture. The 26b and 31b models pass
   all three. Checked against the earlier placement of the clock in the system message:
   e4b does no better there (it asks for the date and still says Thursday), so the clock
   placement is not the cause.

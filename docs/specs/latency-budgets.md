@@ -15,7 +15,7 @@ For a short command, measured on a Mac mini (Apple Silicon) with the models resi
 | Stage | Metric | Budget | Source |
 | --- | --- | --- | --- |
 | STT (Parakeet V3) | transcription wall-clock for a short utterance | ~100 to 200 ms | design FIG 3, "~100 to 200 ms" |
-| LLM (Gemma 4 26B MoE) | time-to-first-token | ~400 ms | design FIG 3, "TTFT ~400 ms" |
+| LLM (the one server model, Gemma 4 31B) | time-to-first-token | ~400 ms | design FIG 3, "TTFT ~400 ms" |
 | TTS (Kokoro) | time to first audio chunk | ~150 ms | design FIG 3, "chunk ~150 ms" |
 | End to end | perceived first audio for a short command | 1.5 to 2.5 s | design, "First audio back in roughly 1.5 to 2.5 seconds" |
 

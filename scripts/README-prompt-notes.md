@@ -17,11 +17,12 @@ subagents, started by hand.
 
 ## The mini: memory and disk rules
 
-- The mini has 48 GB and holds one model at a time. `gemma4:26b-mlx` is the live
-  brain and is **never removed**: it is the one model exempt from every `ollama rm`
-  below.
+- The mini has 48 GB and holds one model at a time. The live brain is the model the
+  orchestrator serves, the one `ollama ps` shows before you start (the recommended
+  `gemma4:31b-mlx` unless an app picked another). It is **never removed**:
+  it is the one model exempt from every `ollama rm` below. `LIVE` below stands for its tag.
 - Stop the orchestrator LaunchAgent for the whole of tuning and acceptance, and start
-  it again when you finish. Otherwise a phone turn reloads `gemma4:26b-mlx` (it runs
+  it again when you finish. Otherwise a phone turn reloads `LIVE` (it runs
   with `OLLAMA_KEEP_ALIVE=-1`, so it then stays) beside the contender:
 
   ```bash
@@ -31,12 +32,12 @@ subagents, started by hand.
   ```
 
 - Before a contender runs, **unload** the live brain (do not remove it):
-  `ollama stop gemma4:26b-mlx`, or a request with `keep_alive: 0`. When you finish,
+  `ollama stop LIVE`, or a request with `keep_alive: 0`. When you finish,
   re-warm it (a short chat to it is enough).
 - Ollama 0.32.5 on `:11434` is the engine. Do not upgrade it. A newer build breaks
   `think:false` for Gemma (ollama/ollama#17823), and the run pins the engine version.
 - About 80 GB of disk is free. Pull a contender, tune it, then remove the contender
-  (`ollama rm TAG`, never for `gemma4:26b-mlx`) before pulling the next. Never hold two
+  (`ollama rm TAG`, never for `LIVE`) before pulling the next. Never hold two
   contenders at once.
 - The run directory is small (text and JSON), so keeping it in the repo is fine.
 

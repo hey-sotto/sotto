@@ -112,8 +112,8 @@ A tag with no `:` in its last `/`-separated segment is spelled `<name>:latest`, 
 {
   "models": [
     {
-      "name": "gemma4:26b-mlx",
-      "size": 17000000000,
+      "name": "gemma4:31b-mlx",
+      "size": 19000000000,
       "modified_at": "2026-10-01T00:00:00Z",
       "evaluation": { "verdict": "recommended", "summary": "Recommended" }
     },
@@ -124,11 +124,11 @@ A tag with no `:` in its last `/`-separated segment is spelled `<name>:latest`, 
       "evaluation": null
     }
   ],
-  "active": "gemma4:26b-mlx",
-  "recommended": "gemma4:26b-mlx",
+  "active": "gemma4:31b-mlx",
+  "recommended": "gemma4:31b-mlx",
   "evaluations_url": "https://sotto.doyled-it.com/evaluations.html",
   "loaded": [
-    { "name": "gemma4:26b-mlx", "size_vram": 18000000000, "expires_at": "2318-01-01T00:00:00Z" }
+    { "name": "gemma4:31b-mlx", "size_vram": 20000000000, "expires_at": "2318-01-01T00:00:00Z" }
   ]
 }
 ```
