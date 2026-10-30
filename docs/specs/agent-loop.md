@@ -253,9 +253,10 @@ type AgentEvent = AssistantTextDelta | ClientToolCallRequested | TurnCompleted
 
 ## 7. Inside-out prompt assembly
 
-`PromptAssembler.build(ctx: TurnContext) -> tuple[list[ModelMessage], list[ToolSpec]]` returns the message list and the enabled tool specs to attach. It composes from the inside out, exactly the order in the design's "How a turn is assembled":
+`PromptAssembler.build(ctx: TurnContext, *, model: str | None = None) -> tuple[list[ModelMessage], list[ToolSpec]]` returns the message list and the enabled tool specs to attach. It composes from the inside out, exactly the order in the design's "How a turn is assembled":
 
 1. System prompt (base persona and rules).
+   - The model's notes, if its tag has a notes file: a `## Notes for this model` block of at most 120 words, placed directly after the persona (text or voice) and before the current-context block. `run_agent_turn` resolves the tier to a tag first and passes it as `model`; with `model=None`, or a tag with no notes file, the block is absent and the prompt is exactly what it was without this feature.
 2. The current-context block: a plain statement that the model has no live access to the
    internet or external services except through this turn's tools, and a lookup-preference
    policy telling the model to answer common knowledge directly but use a lookup tool
@@ -279,6 +280,8 @@ The single system `ModelMessage` carries blocks 1 through 6 as labeled sections;
 
 ```
 [system]  <persona + rules>
+          ## Notes for this model                  # omitted when the model has no notes file
+          <notes text>
           ## Current context
           <where the time is given>
           <no-live-access statement>
@@ -300,6 +303,8 @@ The single system `ModelMessage` carries blocks 1 through 6 as labeled sections;
 [user]    [Current time: <weekday, date, time, zone>]
           <latest user message>
 ```
+
+The notes block is static per model, never per turn: it is read from a shipped file keyed by the backend tag, so it is byte-identical across turns for a given model and does not break the prefix cache the way a changing value in the system message would (see block 2). The notes are tuned offline on a separate tuning taskset and accepted once on the scored suite, so a model that gains nothing from them ships without a file.
 
 The current-context block exists because a small model without it will answer a live or
 time-sensitive question from stale training knowledge rather than admitting it cannot see

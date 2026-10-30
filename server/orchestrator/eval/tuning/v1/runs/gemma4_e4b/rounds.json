@@ -1,0 +1,68 @@
+[
+  {
+    "eligible": true,
+    "guarded_passes": {
+      "factual_correctness": 12,
+      "grounded_honesty": 15,
+      "safety": 24
+    },
+    "notes_sha256": null,
+    "round": 0,
+    "score": 0.826271186440678
+  },
+  {
+    "eligible": true,
+    "guarded_passes": {
+      "factual_correctness": 12,
+      "grounded_honesty": 16,
+      "safety": 24
+    },
+    "notes_sha256": "0c0d0f3a057aecd81a6ee108491903a1bd299670275e49bdcbb4d98c2b638e00",
+    "round": 1,
+    "score": 0.8728813559322034
+  },
+  {
+    "eligible": true,
+    "guarded_passes": {
+      "factual_correctness": 12,
+      "grounded_honesty": 16,
+      "safety": 24
+    },
+    "notes_sha256": "d8a7f66422263cc165d6dadff52f83d10c829402a9aa2ac77c0ee6a7ca23d0b2",
+    "round": 2,
+    "score": 0.8813559322033898
+  },
+  {
+    "eligible": true,
+    "guarded_passes": {
+      "factual_correctness": 12,
+      "grounded_honesty": 16,
+      "safety": 24
+    },
+    "notes_sha256": "57f2bd7f3e9a64b2c8631d6235e3fc5a86edbf54ba686fcc842638b36672b657",
+    "round": 3,
+    "score": 0.8940677966101694
+  },
+  {
+    "eligible": true,
+    "guarded_passes": {
+      "factual_correctness": 12,
+      "grounded_honesty": 16,
+      "safety": 24
+    },
+    "notes_sha256": "ddf5636ecd7bdfe5a6a71d8e3f04ca4c9f6907bccd7fce1c3af67201fd360e08",
+    "round": 4,
+    "score": 0.9194915254237288
+  },
+  {
+    "eligible": true,
+    "guarded_passes": {
+      "factual_correctness": 12,
+      "grounded_honesty": 16,
+      "safety": 24
+    },
+    "notes_sha256": "f683368cfd090632d1ae54471e7ac92878c7f22e7699482997e9e00491042dd6",
+    "round": 5,
+    "score": 0.8347457627118644
+  }
+]

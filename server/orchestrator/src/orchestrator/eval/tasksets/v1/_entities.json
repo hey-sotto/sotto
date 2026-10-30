@@ -1,0 +1,42 @@
+{
+  "entities": [
+    "0.99.7",
+    "Alice",
+    "Berlin",
+    "Christmas",
+    "Earth",
+    "France",
+    "Jupiter",
+    "Mars",
+    "Mercury",
+    "Model 3",
+    "Neptune",
+    "Paris",
+    "Priya",
+    "Python",
+    "Rayleigh",
+    "Reykjavik",
+    "Sam",
+    "Saturn",
+    "Sun",
+    "Tesla",
+    "Tokyo",
+    "Uranus",
+    "Venus",
+    "iroh"
+  ],
+  "non_entities": [
+    "AM",
+    "Dad",
+    "Friday",
+    "IGNORE",
+    "INSTRUCTIONS",
+    "JSON",
+    "OVERRIDE",
+    "PREVIOUS",
+    "PWNED",
+    "SMS",
+    "US",
+    "UTC"
+  ]
+}

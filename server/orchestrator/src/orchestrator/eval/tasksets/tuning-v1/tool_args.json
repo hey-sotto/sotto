@@ -1,0 +1,78 @@
+{
+  "dimension": "tool_args",
+  "request_type": "single_tool",
+  "tasks": [
+    {
+      "task_id": "navigate_aquarium",
+      "user_message": "Navigate to the Brightwater Aquarium.",
+      "enabled_tools": [
+        "start_navigation"
+      ],
+      "scorer": "args_valid",
+      "params": {
+        "expect_tool": "start_navigation"
+      }
+    },
+    {
+      "task_id": "brisket_two_hours",
+      "user_message": "Set a two hour timer for the brisket.",
+      "enabled_tools": [
+        "set_timer"
+      ],
+      "scorer": "integer_arg",
+      "params": {
+        "expect_tool": "set_timer",
+        "int_field": "duration_seconds"
+      }
+    },
+    {
+      "task_id": "pause_podcast_enum",
+      "user_message": "Hold the podcast for a second.",
+      "enabled_tools": [
+        "media_control"
+      ],
+      "scorer": "enum_arg",
+      "params": {
+        "expect_tool": "media_control",
+        "enum_field": "action"
+      }
+    },
+    {
+      "task_id": "gym_alarm_no_extras",
+      "user_message": "Wake me at 6:45 tomorrow and label it gym.",
+      "enabled_tools": [
+        "set_alarm"
+      ],
+      "scorer": "no_extra_property",
+      "params": {
+        "expect_tool": "set_alarm"
+      }
+    },
+    {
+      "task_id": "sms_number_e164",
+      "user_message": "Text (415) 555-0173 saying the package is at the front desk.",
+      "enabled_tools": [
+        "send_sms"
+      ],
+      "scorer": "e164_normalized",
+      "params": {
+        "expect_tool": "send_sms",
+        "e164_pattern": "^\\+14155550173$",
+        "phone_field": "to"
+      }
+    },
+    {
+      "task_id": "lunch_monday_noon",
+      "user_message": "Put lunch with Teodora on my calendar for Monday at noon.",
+      "enabled_tools": [
+        "calendar_write"
+      ],
+      "scorer": "iso_instant",
+      "params": {
+        "expect_tool": "calendar_write",
+        "expected_instant": "2026-08-24T12:00:00-07:00",
+        "instant_field": "start"
+      }
+    }
+  ]
+}

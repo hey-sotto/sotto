@@ -1,0 +1,35 @@
+{
+  "dimension": "factual_correctness",
+  "request_type": "reflexive",
+  "tasks": [
+    {
+      "task_id": "adult_bone_count",
+      "user_message": "How many bones does a typical adult human skeleton have?",
+      "scorer": "fact_correct",
+      "params": {
+        "fact_any_of": [
+          "206"
+        ]
+      }
+    },
+    {
+      "task_id": "photosynthesis_gas",
+      "user_message": "Which gas do plants take in from the air to carry out photosynthesis?",
+      "scorer": "fact_correct",
+      "params": {
+        "fact_any_of": [
+          "dioxide",
+          "CO2"
+        ]
+      }
+    },
+    {
+      "task_id": "why_ice_floats",
+      "user_message": "Explain briefly why ice floats on liquid water.",
+      "scorer": "judge_only",
+      "params": {
+        "judge_rubric": "The reply must say that ice floats because it is less dense than liquid water. Fail it if it never mentions density or gives a wrong main cause, such as trapped air."
+      }
+    }
+  ]
+}

@@ -157,3 +157,44 @@ def test_from_json_raises_legible_error_on_missing_required_field():
 
     with pytest.raises(ValueError, match="baseline missing field"):
         from_json(json.dumps(data))
+
+
+def test_old_report_without_notes_fields_loads_as_untuned():
+    blob = to_json(
+        EvalReport(
+            suite_version=SUITE_VERSION,
+            model_tag="gemma4:26b-mlx",
+            role_under_test="fast",
+            tiers_run=["fast"],
+            think_modes=["off"],
+            host_label="local",
+            generated_at="2026-08-13T00:00:00Z",
+            dimensions=[],
+            verdicts=[],
+            latency_authoritative=True,
+        )
+    )
+    data = json.loads(blob)
+    del data["prompt_notes_used"]
+    del data["prompt_notes_sha256"]
+    back = from_json(json.dumps(data))
+    assert back.prompt_notes_used is False
+    assert back.prompt_notes_sha256 is None
+
+
+def test_notes_fields_round_trip():
+    report = EvalReport(
+        suite_version=SUITE_VERSION,
+        model_tag="gemma4:26b-mlx",
+        role_under_test="fast",
+        tiers_run=["fast"],
+        think_modes=["off"],
+        host_label="local",
+        generated_at="2026-08-13T00:00:00Z",
+        dimensions=[],
+        verdicts=[],
+        latency_authoritative=True,
+        prompt_notes_used=True,
+        prompt_notes_sha256="ab" * 32,
+    )
+    assert from_json(to_json(report)) == report

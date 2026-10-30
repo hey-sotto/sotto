@@ -124,13 +124,16 @@ def build_request(
         temperature: Sampling temperature. Defaults to 0.0 for eval determinism.
         seed: Optional seed for reproducibility.
         assembler: The PromptAssembler to use. Defaults to the production
-            instance so eval fidelity tracks the live prompt exactly.
+            instance. The model tag is passed to ``build`` so the assembler adds
+            that model's notes block, as the live loop does; the live loop
+            resolves the tag through the router, so a caller that wants the two
+            to match must pass the same tag.
 
     Returns:
         The assembled ModelRequest, ready to send to a model backend.
     """
     ctx = build_turn_context(task)
-    messages, tools = assembler.build(ctx)
+    messages, tools = assembler.build(ctx, model=model)
     return ModelRequest(
         model=model,
         messages=messages,

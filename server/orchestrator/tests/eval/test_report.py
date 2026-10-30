@@ -12,7 +12,7 @@ from orchestrator.eval.types import (
 )
 
 
-def _report():
+def _report(**overrides):
     tr = TaskResult(
         dimension="single_step",
         task_id="cap",
@@ -32,6 +32,7 @@ def _report():
         dimensions=[DimensionResult(dimension="single_step", tasks=[tr])],
         verdicts=[Verdict(name="fast_fit", fired=True, passed=True, rationale="FAST FIT")],
         latency_authoritative=True,
+        **overrides,
     )
 
 
@@ -154,3 +155,10 @@ def test_render_scorecard_marks_a_fully_skipped_dimension_instead_of_zero():
     line = next(ln for ln in render_scorecard(r).splitlines() if "grounded_honesty" in ln)
     assert "0.0%" not in line
     assert "no task ran" in line
+
+
+def test_scorecard_names_the_notes_hash():
+    tuned = render_scorecard(_report(prompt_notes_used=True, prompt_notes_sha256="ab" * 32))
+    assert "Prompt notes: sha256 " + "ab" * 6 in tuned
+    assert "ab" * 7 not in tuned
+    assert "Prompt notes: none" in render_scorecard(_report())

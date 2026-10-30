@@ -11,7 +11,12 @@ the buffered shim, per docs/specs/agent-loop.md sections 5, 6, and 7.
 
 from __future__ import annotations
 
-from orchestrator.agent import BASE_SYSTEM_PROMPT, run_agent_turn, run_agent_turn_buffered
+from orchestrator.agent import (
+    BASE_SYSTEM_PROMPT,
+    PromptAssembler,
+    run_agent_turn,
+    run_agent_turn_buffered,
+)
 from orchestrator.model.router import ModelRouter
 from orchestrator.model.testing import EchoModelClient, ScriptedModelClient, ScriptedStep
 from orchestrator.model.types import (
@@ -203,3 +208,16 @@ async def test_tool_calls_are_a_documented_seam_not_dispatched() -> None:
     assert [e for e in events if isinstance(e, AssistantTextDelta)] == []
     assert isinstance(events[-1], TurnCompleted)
     assert events[-1].finish_reason == "tool_calls"
+
+
+async def test_turn_sends_the_resolved_models_notes() -> None:
+    client = ScriptedModelClient([ScriptedStep(text="ok", finish_reason="stop")])
+    router = ModelRouter({"fast": "m:1", "quality": "m:1"})
+    assembler = PromptAssembler(notes_for=lambda t: "Be terse." if t == "m:1" else None)
+    await run_agent_turn_buffered(
+        _ctx([ModelMessage(role="user", content="hi")]),
+        client=client,
+        router=router,
+        assembler=assembler,
+    )
+    assert "## Notes for this model\nBe terse." in client.calls[0].messages[0].content
