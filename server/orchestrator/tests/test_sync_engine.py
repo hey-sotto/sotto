@@ -1811,20 +1811,266 @@ async def test_pull_pages_are_trimmed_to_the_frame_ceiling() -> None:
     assert all(size <= MAX_SYNC_FRAME for size in stream.sizes)
 
 
+class _GatedStream(FakeSyncStream):
+    """A stream whose writes wait on a gate the test opens and closes."""
+
+    def __init__(self, peer_device_id: str = PHONE) -> None:
+        """Start with the gate open."""
+        super().__init__(peer_device_id)
+        self.gate = asyncio.Event()
+        self.gate.set()
+        self.waiting = 0
+
+    async def send_frame(self, payload: bytes) -> None:
+        """Wait for the gate, then record the frame."""
+        if not self.gate.is_set():
+            self.waiting += 1
+            await self.gate.wait()
+        await super().send_frame(payload)
+
+
 async def test_the_error_frame_is_the_last_frame_before_close() -> None:
-    """Queued acks are flushed before an error frame, never after it."""
+    """Messages still queued when the error is raised go out first; the error is last."""
+    store = InMemorySyncStore()
+    session = SyncSession(store, device_id=MAC, send_timeout=60)
+    stream = _GatedStream()
+    serving = await _attach(session, stream)
+    stream.gate.clear()
+    # The first ack parks the writer in its send; the second stays in the queue.
+    stream.push({"type": "push", "changes": [_message(updated_at=1300)]})
+    stream.push({"type": "push", "changes": [_message(updated_at=1400)]})
+    stream._inbound.put_nowait(b"[1, 2]")
+    stream.push({"type": "ping", "t": 1})
+    await asyncio.sleep(0.05)
+    assert stream.waiting == 1
+    assert len(stream.of_type("push_ack")) == 0
+    stream.gate.set()
+
+    stream.end()
+    await asyncio.wait_for(serving, timeout=5)
+
+    assert [m["type"] for m in stream.sent[-3:]] == ["push_ack", "push_ack", "error"]
+    assert stream.sent[-1]["code"] == "bad_request"
+    assert stream.of_type("pong") == []
+
+
+async def test_a_push_too_large_for_a_batch_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A change no batch could carry is refused at push time and never reaches the log."""
+    monkeypatch.setattr("orchestrator.sync_engine.BATCH_BYTE_BUDGET", 1024)
+    store = InMemorySyncStore()
+    seen: list[Change] = []
+
+    async def on_applied(change: Change) -> None:
+        seen.append(change)
+
+    session = SyncSession(store, device_id=MAC, on_applied=on_applied)
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push(
+        {"type": "push", "changes": [_message(content="z" * 2048), _message(updated_at=1300)]}
+    )
+
+    await _serve(session, stream)
+
+    results = stream.of_type("push_ack")[0]["results"]
+    assert results[0] == {"id": MESSAGE_ID, "status": "rejected", "reason": "too_large"}
+    assert results[1]["status"] == "applied"
+    assert store.head() == 1
+    assert [c.updated_at for c in seen] == [1300]
+    assert stream.of_type("error") == []
+
+
+async def test_a_push_that_fits_only_without_its_seq_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The size check counts the seq the Mac adds before it sends the change on."""
+    pushed = Change.from_wire(_message(content="z" * 500))
+    unsequenced = len(json.dumps(pushed.to_wire())) + 2
+    monkeypatch.setattr("orchestrator.sync_engine.BATCH_BYTE_BUDGET", unsequenced + 5)
     store = InMemorySyncStore()
     session = _session(store)
     stream = FakeSyncStream()
     stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
-    stream.push({"type": "push", "changes": [_message()]})
-    stream.push({"type": "pull", "since": "not an int", "limit": 1})
-    # A frame that is valid JSON but not an object ends the session with an error.
-    stream._inbound.put_nowait(b"[1, 2]")
-    # Anything queued after it is never read.
-    stream.push({"type": "ping", "t": 1})
+    stream.push({"type": "push", "changes": [_message(content="z" * 500)]})
+
+    await _serve(session, stream)
+
+    assert stream.of_type("push_ack")[0]["results"][0]["reason"] == "too_large"
+    assert store.head() == 0
+
+
+async def test_publishing_a_change_too_large_for_a_batch_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Mac-side write no batch could carry is refused before the log sees it."""
+    from orchestrator.sync_engine import ChangeTooLargeError
+
+    monkeypatch.setattr("orchestrator.sync_engine.BATCH_BYTE_BUDGET", 1024)
+    store = InMemorySyncStore()
+    seen: list[Change] = []
+
+    async def on_applied(change: Change) -> None:
+        seen.append(change)
+
+    hub = SyncHub(store, on_applied=on_applied)
+    big = _mac_message(MESSAGE_ID, 1)
+    assert big.fields is not None
+    big.fields["content"] = "z" * 2048
+
+    with pytest.raises(ChangeTooLargeError, match="too large"):
+        await hub.publish(big)
+
+    assert store.head() == 0
+    assert seen == []
+
+
+class _ResettingStream(_StallingStream):
+    """A stalled stream whose abort makes pending and later I/O fail like a real one."""
+
+    def __init__(self, peer_device_id: str = PHONE) -> None:
+        """Start unaborted."""
+        super().__init__(peer_device_id)
+        self.aborted = False
+        self.sends_after_abort = 0
+
+    async def send_frame(self, payload: bytes) -> None:
+        """Fail once aborted, otherwise behave as the stalling stream."""
+        if self.aborted:
+            self.sends_after_abort += 1
+            raise ConnectionResetError("transport aborted")
+        await super().send_frame(payload)
+
+    async def recv_frame(self) -> bytes | None:
+        """Raise the read error an aborted transport surfaces."""
+        payload = await super().recv_frame()
+        if self.aborted:
+            raise asyncio.IncompleteReadError(b"", 4)
+        return payload
+
+    def abort(self) -> None:
+        """Abort: wake the reader into an error rather than a clean end."""
+        self.aborted = True
+        super().abort()
+
+
+async def test_a_dropped_session_ends_quietly(caplog: pytest.LogCaptureFixture) -> None:
+    """The read error an aborted transport raises is the drop, not a session failure."""
+    store = InMemorySyncStore()
+    hub = SyncHub(store)
+    stream = _ResettingStream()
+    session = SyncSession(store, device_id=MAC, hub=hub, send_timeout=0.05)
+    task = await _attach(session, stream)
+    stream.stalled = True
+
+    with caplog.at_level("DEBUG", logger="orchestrator.sync_engine"):
+        await hub.publish(_mac_message(MESSAGE_ID, 1))
+        await asyncio.wait_for(task, 5)
+
+    assert stream.aborted
+    assert stream.sends_after_abort == 0
+    assert not [r for r in caplog.records if r.levelname in ("ERROR", "WARNING")]
+    assert hub.sessions == ()
+
+
+@pytest.mark.parametrize("request_type", ["hello", "pull", "ping"])
+async def test_a_peer_that_stops_reading_a_reply_is_dropped(request_type: str) -> None:
+    """hello_ack, a pull's batch and pong are bounded by the send timeout too."""
+    store = InMemorySyncStore()
+    stream = _StallingStream()
+    session = SyncSession(store, device_id=MAC, send_timeout=0.05)
+    if request_type == "hello":
+        stream.stalled = True
+        stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+        task = asyncio.create_task(session.serve(stream))
+    else:
+        task = await _attach(session, stream)
+        stream.stalled = True
+        stream.push({"type": request_type, "since": 0, "t": 1})
+
+    await asyncio.wait_for(task, 2)
+    assert stream.closed
+    assert stream.attempts == 1
+
+
+async def test_a_push_whose_changes_are_not_an_array_ends_the_session() -> None:
+    """Section 5.8: the bad_request error is the last frame; nothing is served after it."""
+    session = _session()
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push({"type": "push", "changes": "not an array"})
+    stream.push({"type": "ping", "t": 3})
 
     await _serve(session, stream)
 
     assert stream.sent[-1]["type"] == "error"
-    assert stream.of_type("push_ack")
+    assert stream.sent[-1]["code"] == "bad_request"
+    assert stream.of_type("pong") == []
+
+
+async def test_a_fan_out_sizes_each_change_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Chunking a broadcast measures each change once, however many sessions there are."""
+    from orchestrator import sync_engine
+
+    calls = 0
+    real = sync_engine._wire_size
+
+    def counting(change: Change) -> int:
+        nonlocal calls
+        calls += 1
+        return real(change)
+
+    store = InMemorySyncStore()
+    hub = SyncHub(store)
+    attached = []
+    for peer in (PHONE, FOREIGN, MAC):
+        stream = FakeSyncStream(peer_device_id=peer)
+        session = SyncSession(store, device_id=MAC, hub=hub)
+        attached.append((stream, await _attach(session, stream)))
+    changes = []
+    for n in range(4):
+        change = _mac_message(f"0190d3a0-2222-7000-8000-0000000002{n:02x}", n + 1)
+        changes.append(replace(change, seq=store.apply_change(change).seq))
+    monkeypatch.setattr(sync_engine, "_wire_size", counting)
+
+    await hub.broadcast(changes)
+
+    assert calls == len(changes)
+    for stream, task in attached:
+        await _await_message(stream, "batch", 2)
+        stream.end()
+        await asyncio.wait_for(task, 5)
+
+
+async def test_a_session_serves_only_one_stream() -> None:
+    """A session is single-use: a second serve is refused rather than reusing its state."""
+    session = _session()
+    first = FakeSyncStream()
+    first.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    await _serve(session, first)
+
+    second = FakeSyncStream()
+    second.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    with pytest.raises(RuntimeError, match="one stream"):
+        await _serve(session, second)
+    assert second.sent == []
+
+
+async def test_a_pipelined_request_waits_until_the_previous_reply_is_written() -> None:
+    """Replies keep request-reply backpressure: a peer cannot pile pull pages up unread."""
+    store = InMemorySyncStore()
+    session = SyncSession(store, device_id=MAC, send_timeout=60)
+    stream = _GatedStream()
+    serving = await _attach(session, stream)
+    stream.gate.clear()
+    for _ in range(3):
+        stream.push({"type": "pull", "since": 0})
+    await asyncio.sleep(0.05)
+
+    # The first reply is parked in the writer; the next pulls have not been read.
+    assert stream.waiting == 1
+    assert session._outbox.qsize() == 0
+    assert stream._inbound.qsize() == 2
+    stream.gate.set()
+    stream.end()
+    await asyncio.wait_for(serving, timeout=5)
+    assert len(stream.of_type("batch")) == 4

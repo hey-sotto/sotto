@@ -40,6 +40,7 @@ import contextlib
 import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import replace
 from typing import Any
 
 from orchestrator import sync
@@ -68,6 +69,9 @@ type AppliedHook = Callable[[Change], Awaitable[None]]
 UPDATED_BY_MISMATCH = "updated_by_mismatch"
 """The ``push_ack`` reject reason for a change not stamped with the peer's id."""
 
+TOO_LARGE = "too_large"
+"""The ``push_ack`` reject reason for a change no ``batch`` frame could carry."""
+
 MAX_PUSH_CHANGES = 1000
 """The most changes one ``push`` may carry (sync.md 5.5); a larger one is refused.
 
@@ -90,13 +94,25 @@ BATCH_BYTE_BUDGET = MAX_SYNC_FRAME - 4096
 HELLO_READ_ATTEMPTS = 3
 """How many times a ``hello`` re-reads the log while live changes land inside the read."""
 
+_MAX_SEQ = 2**63 - 1
+"""The widest seq the log can assign, used to size a change before it has one."""
+
 
 class PushTooLargeError(ValueError):
     """A ``push`` carried more than :data:`MAX_PUSH_CHANGES` changes."""
 
 
+class ChangeTooLargeError(ValueError):
+    """A change is too large for any ``batch`` frame, so it could never be replicated."""
+
+
 class SyncSession:
-    """One phone's sync session over an attached ``sotto/sync/1`` stream."""
+    """One phone's sync session over an attached ``sotto/sync/1`` stream.
+
+    A session is single-use: it serves exactly one stream, and :meth:`serve`
+    refuses a second call, since its queue, drain state and failure flag belong to
+    that stream. Construct a new session for every attached stream.
+    """
 
     def __init__(
         self,
@@ -122,19 +138,26 @@ class SyncSession:
                 raises is logged and does not end the session.
             send_timeout: Seconds one queued write may take before the peer is
                 treated as stalled and the session is dropped.
-            queue_limit: Server-initiated messages (live batches and push acks) a
-                session may hold unsent before it is dropped as too slow.
+            queue_limit: Messages (replies, push acks and live batches) a session
+                may hold unsent before it is dropped as too slow.
         """
         self._store = store
         self._device_id = device_id
         self._hub = hub
         self._on_applied = on_applied
         self._stream: SyncStreamLike | None = None
+        self._served = False
         self._write_lock = asyncio.Lock()
-        # Everything the Mac initiates (live batches, push acks) goes through one
-        # bounded queue drained by a writer task, so no caller ever awaits a peer's
-        # flow control, and enqueue order is the wire order.
-        self._outbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=queue_limit)
+        # Everything the Mac sends but a final error (hello_ack, pull replies, pong,
+        # push acks, live batches) goes through one bounded queue drained by a
+        # writer task, so nothing ever awaits a peer's flow control unbounded, a
+        # stalled peer is caught by the writer's send timeout however idle the
+        # session is, and enqueue order is the wire order. A reply carries a future
+        # the writer resolves once it is written (or abandoned), which the reader
+        # awaits before taking the next request.
+        self._outbox: asyncio.Queue[tuple[dict[str, Any], asyncio.Future[None] | None]] = (
+            asyncio.Queue(maxsize=queue_limit)
+        )
         self._send_timeout = send_timeout
         self._writer: asyncio.Task[None] | None = None
         # Set once the session is ending on an error frame: nothing may be queued
@@ -166,7 +189,13 @@ class SyncSession:
 
         Arguments:
             stream: The attached, peer-verified sync stream.
+
+        Raises:
+            RuntimeError: If this session has already served a stream.
         """
+        if self._served:
+            raise RuntimeError("a SyncSession serves one stream; construct one per stream")
+        self._served = True
         self._stream = stream
         self._writer = asyncio.create_task(self._write_outbox())
         flush = True
@@ -179,27 +208,19 @@ class SyncSession:
             cancelled = True
             flush = False
             raise
-        except FrameTooLargeError as exc:
-            # A frame past the ceiling has its own code, and the stream is desynced
-            # past it either way, so the session ends (sections 2.1, 5.8).
+        except Exception as exc:
             flush = False
-            await self._fail(stream, "frame_too_large", str(exc))
-        except PushTooLargeError as exc:
-            flush = False
-            await self._fail(stream, "push_too_large", str(exc))
-        except ValueError as exc:
-            # A malformed frame (bad JSON, a non-object body, an invalid record) is
-            # a protocol error, not a crash: report it and close.
-            flush = False
-            await self._fail(stream, "bad_request", str(exc))
-        except Exception:
-            # A store fault (a locked database, a serialization failure) must not
-            # end the session mute: without an answer the phone cannot tell which
-            # of its pushed changes landed. `push` is idempotent under LWW, so the
-            # retry after its reconnect is safe (section 5.8's `internal`).
-            _logger.exception("sync session failed")
-            flush = False
-            await self._fail(stream, "internal", "the canonical store failed")
+            if self._stream is None:
+                # Dropped: `_drop` aborted the transport, so the read that was
+                # pending fails (a reset, an incomplete read). That is the end the
+                # drop already logged, not a fault, and nothing can reach the peer.
+                if isinstance(exc, OSError | EOFError):
+                    _logger.debug("dropped sync session ended: %r", exc)
+                else:
+                    _logger.error("sync session failed after it was dropped", exc_info=exc)
+            else:
+                code, detail = _error_for(exc)
+                await self._fail(stream, code, detail)
         finally:
             if self._hub is not None:
                 self._hub.unregister(self)
@@ -244,7 +265,7 @@ class SyncSession:
     async def _write_outbox(self) -> None:
         """Send queued messages in order; a stalled or broken peer drops the session."""
         while True:
-            message = await self._outbox.get()
+            message, written = await self._outbox.get()
             try:
                 stream = self._stream
                 if stream is not None:
@@ -258,6 +279,7 @@ class SyncSession:
                 _logger.exception("sync writer failed")
                 self._drop("the writer failed")
             finally:
+                _settle(written)
                 self._outbox.task_done()
 
     def _drop(self, reason: str) -> None:
@@ -265,7 +287,8 @@ class SyncSession:
         stream, self._stream = self._stream, None
         self._caught_up = False
         while not self._outbox.empty():
-            self._outbox.get_nowait()
+            _, written = self._outbox.get_nowait()
+            _settle(written)
             self._outbox.task_done()
         if stream is None:
             return
@@ -274,19 +297,39 @@ class SyncSession:
         # graceful close would never complete and the reader would stay parked.
         stream.abort()
 
-    def enqueue(self, message: dict[str, Any]) -> bool:
-        """Queue one server-initiated message; drop the session if it is too far behind.
+    def enqueue(
+        self, message: dict[str, Any], *, written: asyncio.Future[None] | None = None
+    ) -> bool:
+        """Queue one outbound message; drop the session if it is too far behind.
 
         Never waits on the peer. Returns whether the message was queued.
+
+        Arguments:
+            message: The message to send.
+            written: Resolved once the writer has sent the message, or given up on
+                it (a failed write, or the session dropped), if the message was
+                queued.
         """
         if self._stream is None or self._failed:
             return False
         try:
-            self._outbox.put_nowait(message)
+            self._outbox.put_nowait((message, written))
         except asyncio.QueueFull:
             self._drop("the peer is too slow: its send queue is full")
             return False
         return True
+
+    async def _reply(self, message: dict[str, Any]) -> None:
+        """Queue a reply and wait until the writer has sent it or given up on it.
+
+        Holding the next request until then keeps request-reply backpressure: a
+        peer that pipelines pulls without reading cannot pile pages up in the
+        queue. The wait is bounded by the writer's send timeout, which drops the
+        session (and so settles the reply) on a stall.
+        """
+        written: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        if self.enqueue(message, written=written):
+            await written
 
     async def send_live(self, changes: list[Change]) -> None:
         """Push a server-initiated batch to this session (section 6.3).
@@ -304,12 +347,23 @@ class SyncSession:
         Arguments:
             changes: The already-applied, already-sequenced changes to stream.
         """
-        if self._stream is None or not changes:
+        await self.send_chunks(_chunk_by_bytes(changes))
+
+    async def send_chunks(self, chunks: list[list[Change]]) -> None:
+        """Queue live batches already split to fit a frame (see :meth:`send_live`).
+
+        The hub chunks a fan-out once and hands every session the same runs, so a
+        change is measured once per fan-out rather than once per session.
+
+        Arguments:
+            chunks: Runs of applied, sequenced changes, each fitting one frame.
+        """
+        if self._stream is None or not chunks:
             return
         if not self._caught_up:
             self._live_skipped = True
             return
-        for chunk in _chunk_by_bytes(changes):
+        for chunk in chunks:
             if not self.enqueue(_batch(chunk, next_cursor=chunk[-1].seq or 0, has_more=False)):
                 return
 
@@ -363,8 +417,7 @@ class SyncSession:
         # No await since the loop above, so nothing can be skipped between the
         # stable read and arming live streaming here.
         self._caught_up = not full_resync and cursor == head and not self._live_skipped
-        await self._send(
-            stream,
+        await self._reply(
             {
                 "type": HELLO_ACK,
                 "protocol_version": SYNC_PROTOCOL_VERSION,
@@ -372,7 +425,7 @@ class SyncSession:
                 "epoch": epoch,
                 "full_resync": full_resync,
                 "head": head,
-            },
+            }
         )
         return True
 
@@ -383,12 +436,17 @@ class SyncSession:
     def _page(self, since: int, limit: int) -> tuple[list[Change], int, bool]:
         """Read one pull page and whether the log holds more past it.
 
-        An empty page holds the client's cursor where it is: the phone stores
-        ``next_cursor`` verbatim, so anything else would move it over changes it
-        has not applied (or, from a live cursor, rewind it to the start of the log).
-        ``has_more`` asks the log, not ``head``: ``head`` is a monotonic counter,
-        and collecting a tombstone that held the newest seq leaves it above every
-        surviving row, which would tell the phone to pull again forever.
+        ``next_cursor`` is the seq of the last record the page *passed*, sent or
+        skipped. A record too large for any frame is logged and skipped (a backstop:
+        push and publish refuse such a record, so only a log written some other way
+        can hold one), and the cursor moves over it, so a page can come back empty
+        with a ``next_cursor`` above ``since``. A page that passed nothing holds the
+        client's cursor where it is: the phone stores ``next_cursor`` verbatim, so
+        anything else would move it over changes it has not applied (or, from a
+        live cursor, rewind it to the start of the log). ``has_more`` asks the log,
+        not ``head``: ``head`` is a monotonic counter, and collecting a tombstone
+        that held the newest seq leaves it above every surviving row, which would
+        tell the phone to pull again forever.
         """
         fetched = self._store.changes_since(since, limit)
         # Held to the frame ceiling by bytes, not only by count: the page stops at
@@ -419,11 +477,11 @@ class SyncSession:
         while (message := await self._recv(stream)) is not None:
             match message.get("type"):
                 case sync.PULL:
-                    await self._handle_pull(stream, message)
+                    await self._handle_pull(message)
                 case sync.PUSH:
                     await self._handle_push(stream, message)
                 case sync.PING:
-                    await self._send(stream, {"type": PONG, "t": message.get("t")})
+                    await self._reply({"type": PONG, "t": message.get("t")})
                 case sync.PONG:
                     continue
                 case sync.ERROR:
@@ -435,7 +493,7 @@ class SyncSession:
                     # Additive message types must not tear the link down (13).
                     _logger.debug("ignoring unknown sync message type %r", unknown)
 
-    async def _handle_pull(self, stream: SyncStreamLike, message: dict[str, Any]) -> None:
+    async def _handle_pull(self, message: dict[str, Any]) -> None:
         """Serve one ``pull`` from the change log (section 5.3, 5.4)."""
         since = message.get("since", 0)
         since = since if isinstance(since, int) and not isinstance(since, bool) else 0
@@ -456,17 +514,18 @@ class SyncSession:
             # Armed before the await, not after: a change the Mac accepts while
             # this batch is being written would otherwise be dropped as "still
             # draining" and never pulled, since the phone now believes it is at
-            # head. Set here, its live batch queues behind this one on the write
-            # lock and arrives in order.
+            # head. Set here, its live batch queues behind this one and arrives in
+            # order.
             self._caught_up = True
-        await self._send(stream, _batch(changes, next_cursor=next_cursor, has_more=has_more))
+        await self._reply(_batch(changes, next_cursor=next_cursor, has_more=has_more))
 
     async def _handle_push(self, stream: SyncStreamLike, message: dict[str, Any]) -> None:
         """Apply one ``push`` and answer per change (sections 5.5, 5.6, 9.1)."""
         raw_changes = message.get("changes")
         if not isinstance(raw_changes, list):
-            await self._send_error(stream, "bad_request", "push.changes must be an array")
-            return
+            # A malformed message, not a malformed change: there is nothing to answer
+            # per change, so it ends the session on bad_request like any bad frame.
+            raise ValueError("push.changes must be an array")
 
         if len(raw_changes) > MAX_PUSH_CHANGES:
             # The push runs under the hub's ordering lock, so its size is bounded.
@@ -527,6 +586,17 @@ class SyncSession:
                         {"id": change.id, "status": "rejected", "reason": UPDATED_BY_MISMATCH}
                     )
                     continue
+                if not _fits_a_batch(change):
+                    # Accepted, it could never be sent on: every batch would skip it,
+                    # and the phones would diverge silently. Refused before the log.
+                    _logger.warning(
+                        "sync push from %s carries %s %s too large for a batch; rejecting it",
+                        stream.peer_device_id,
+                        change.entity,
+                        change.id,
+                    )
+                    results.append({"id": change.id, "status": "rejected", "reason": TOO_LARGE})
+                    continue
                 outcome = await asyncio.to_thread(self._store.apply_change, change)
                 results.append(_push_result(change, outcome))
                 if outcome.status == "applied":
@@ -564,7 +634,7 @@ class SyncSession:
         return message
 
     async def _send(self, stream: SyncStreamLike, message: dict[str, Any]) -> None:
-        """Serialize and write one message, serialized against live batches."""
+        """Serialize and write one message (the writer task's, or a final error's)."""
         payload = json.dumps(message).encode("utf-8")
         async with self._write_lock:
             await stream.send_frame(payload)
@@ -677,9 +747,17 @@ class SyncHub:
 
         Raises:
             RuntimeError: If called from an ``on_applied`` hook (see :meth:`ordering`).
+            ChangeTooLargeError: If the change, once sequenced, would not fit a
+                ``batch`` frame. Nothing is written: a record no batch can carry
+                would sit in the log and never reach a phone.
         """
         if self._owner is asyncio.current_task():
             raise RuntimeError("SyncHub.publish was called from an on_applied hook")
+        if not _fits_a_batch(change):
+            raise ChangeTooLargeError(
+                f"sync change {change.entity} {change.id} is too large for a batch frame "
+                f"({BATCH_BYTE_BUDGET} bytes); it was not written"
+            )
         write = asyncio.ensure_future(self._publish(change))
         self.track(write)
         try:
@@ -709,10 +787,12 @@ class SyncHub:
         """
         if not changes:
             return
+        # Chunked once for every session: the runs do not depend on the session.
+        chunks = _chunk_by_bytes(changes)
         for session in list(self._sessions):
             if session is exclude:
                 continue
-            await session.send_live(changes)
+            await session.send_chunks(chunks)
 
 
 def _wire_size(change: Change) -> int:
@@ -720,11 +800,37 @@ def _wire_size(change: Change) -> int:
     return len(json.dumps(change.to_wire())) + 2
 
 
+def _fits_a_batch(change: Change) -> bool:
+    """Whether the change, once the log gives it a seq, fits a ``batch`` on its own."""
+    return _wire_size(replace(change, seq=_MAX_SEQ)) <= BATCH_BYTE_BUDGET
+
+
+def _error_for(exc: Exception) -> tuple[ErrorCode, str]:
+    """Map the exception that ended a live session to its section 5.8 error frame."""
+    if isinstance(exc, FrameTooLargeError):
+        # A frame past the ceiling has its own code, and the stream is desynced past
+        # it either way, so the session ends (sections 2.1, 5.8).
+        return "frame_too_large", str(exc)
+    if isinstance(exc, PushTooLargeError):
+        return "push_too_large", str(exc)
+    if isinstance(exc, ValueError):
+        # A malformed frame (bad JSON, a non-object body, a push whose changes are
+        # not an array) is a protocol error, not a crash: report it and close.
+        return "bad_request", str(exc)
+    # A store fault (a locked database, a serialization failure) must not end the
+    # session mute: without an answer the phone cannot tell which of its pushed
+    # changes landed. `push` is idempotent under LWW, so the retry after its
+    # reconnect is safe (section 5.8's `internal`).
+    _logger.error("sync session failed", exc_info=exc)
+    return "internal", "the canonical store failed"
+
+
 def _chunk_by_bytes(changes: list[Change]) -> list[list[Change]]:
     """Split changes into runs that each fit one frame, preserving order.
 
-    A single change larger than the frame limit cannot be sent at all; it is logged
-    and omitted rather than wedging the session in a loop of failed sends.
+    A single change larger than the frame limit cannot be sent at all. Push and
+    publish refuse one, so this is a backstop for a log written some other way: it
+    is logged and omitted rather than wedging the session in a loop of failed sends.
     """
     chunks: list[list[Change]] = []
     current: list[Change] = []
@@ -755,6 +861,12 @@ async def _close(stream: SyncStreamLike) -> None:
         await asyncio.wait_for(stream.aclose(), CLOSE_TIMEOUT_S)
     except (TimeoutError, OSError):
         stream.abort()
+
+
+def _settle(written: asyncio.Future[None] | None) -> None:
+    """Release whoever waits on a queued reply, whether or not it was written."""
+    if written is not None and not written.done():
+        written.set_result(None)
 
 
 def _log_orphaned(write: asyncio.Future[Any]) -> None:
@@ -807,8 +919,9 @@ def _batch(changes: list[Change], *, next_cursor: int, has_more: bool) -> dict[s
     Arguments:
         changes: The changes to carry, ascending by ``seq``.
         next_cursor: The cursor the phone stores after applying them, which the
-            caller decides: the last change's ``seq`` for a non-empty batch, and
-            the client's own cursor for an empty one.
+            caller decides: the seq of the last record the batch passed, which for
+            a pull page can be a record skipped as too large (so an empty page may
+            still advance it), and the client's own cursor when it passed nothing.
         has_more: Whether changes exist above ``next_cursor`` right now.
     """
     return {
