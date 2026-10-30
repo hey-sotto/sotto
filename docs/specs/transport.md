@@ -635,8 +635,9 @@ The sidecar crate lives at `sidecar/` (`sotto-sidecar`). The first landing
 - **Also done:** the listener serves `sotto/sync/1` behind the same admission as
   `sotto/ctrl/1` (2.6), with per-plane queues and `control.attach {alpn}`; the ALPN
   router is exhaustive and closes an unrouted ALPN with `unknown_alpn`; and an attach
-  whose local client hangs up stops waiting without taking a stream. Nothing on the
-  orchestrator consumes the sync plane yet (sync.md section 14).
+  whose local client hangs up stops waiting without taking a stream. The
+  orchestrator's sync acceptor keeps one such attach pending and serves every stream
+  it yields (sync.md section 14).
 - **Deferred:** the dialer half of the `peer.connected` / `peer.disconnected` events
   (2.6). Only the listener emits `peer.connected`, once per accepted connection, and
   `peer.disconnected` is emitted by neither role, so a dialer learns nothing about its

@@ -237,6 +237,11 @@ class SyncSession:
                     _logger.debug("dropped sync session ended: %r", exc)
                 else:
                     _logger.error("sync session failed after it was dropped", exc_info=exc)
+            elif isinstance(exc, ConnectionError | asyncio.IncompleteReadError):
+                # The peer's stream broke (a reset, or the sidecar closing it inside
+                # a frame): the phone went away, which is not a fault of ours, and
+                # an error frame could not reach it anyway.
+                self._drop(f"the stream broke: {exc!r}")
             else:
                 code, detail = _error_for(exc)
                 await self._fail(stream, code, detail)

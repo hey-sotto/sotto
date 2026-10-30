@@ -114,9 +114,9 @@ def reconcile_tool_policy(sync_store: SyncStore, store: ChatStore, *, mac_device
     removes it. A row already equal to its record is left alone, so a second pass
     writes nothing. Rows the log does not name are left alone too (the backfill
     gives each a record first), and chat rows are never touched. It first removes
-    any project row that switches a phone tool on. Only toggle
-    records are read, so no other record's payload is decrypted. Blocking: run it
-    on a worker thread, and only while the store is unlocked.
+    any project row that switches a phone tool on. Only toggle records are read,
+    so no other record's payload is decrypted. Blocking: run it on a worker
+    thread, and only while the store is unlocked.
 
     Arguments:
         sync_store: The canonical change log.
@@ -277,7 +277,10 @@ def _project(change: Change, store: ChatStore, mac_device_id: str) -> bool:
 
 
 def _refuse_removal(change: Change, store: ChatStore, current: ToolPolicy) -> bool:
-    """Keep a row a phone record would remove, since that would lower its confirm.
+    """Keep a row a phone record would drop, since that would lower its confirm.
+
+    The record is a tombstone, or an upsert that switches a phone tool on below
+    global (which clears the project row); either way the row would go.
 
     The row keeps its state but takes the record's time, so the refusal is
     recorded once: a later pass over the same record finds the row already at
@@ -295,7 +298,7 @@ def _refuse_removal(change: Change, store: ChatStore, current: ToolPolicy) -> bo
         updated_at=change.updated_at / 1000,
     )
     _logger.info(
-        "tool projection: a phone may not remove %s, whose confirm is %s; kept it",
+        "tool projection: %s from a phone would drop a row whose confirm is %s; kept the row",
         change.id,
         current.confirm,
     )

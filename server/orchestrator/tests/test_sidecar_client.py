@@ -70,6 +70,11 @@ class FakeSidecar:
         self.hello_params: list[dict[str, object]] = []
         # The params of every control.attach the fake received, in order.
         self.attach_params: list[dict[str, object]] = []
+        # When set, control.attach waits for it before answering, the way the real
+        # sidecar waits for a phone stream, and counts a client that hangs up
+        # (closes or half-closes its write side) while it waits.
+        self.attach_hold: asyncio.Event | None = None
+        self.attach_hangups = 0
 
     async def start(self, path: Path) -> None:
         """Bind the server to ``path`` (removing any stale socket first)."""
@@ -206,6 +211,18 @@ class FakeSidecar:
         params = req.get("params") or {}
         assert isinstance(params, dict)
         self.attach_params.append(params)
+        if self.attach_hold is not None:
+            held = asyncio.ensure_future(self.attach_hold.wait())
+            # Nothing is sent on an attach before its reply, so a read returns only
+            # when the client hangs up.
+            hangup = asyncio.ensure_future(reader.read(1))
+            await asyncio.wait({held, hangup}, return_when=asyncio.FIRST_COMPLETED)
+            if hangup.done():
+                held.cancel()
+                self.attach_hangups += 1
+                return
+            hangup.cancel()
+            await asyncio.gather(hangup, return_exceptions=True)
         alpn = params.get("alpn") or "sotto/ctrl/1"
         reply = _ok(rid, {"node_id": _PEER, "direct": True, "alpn": alpn})
         writer.write((json.dumps(reply) + "\n").encode())
@@ -669,6 +686,66 @@ async def test_attach_stream_timeout_is_bounded_when_given(socket_path: Path) ->
         async with SidecarClient(socket_path) as client:
             with pytest.raises(SidecarUnavailableError):
                 await client.attach_stream("sotto/sync/1", timeout=0.1)
+    finally:
+        await fake.stop()
+
+
+async def test_cancelling_a_pending_attach_stream_releases_its_socket(socket_path: Path) -> None:
+    # An attach the caller abandons must close its socket, so the sidecar's waiter
+    # sees the hang-up and never hands the next phone stream to nobody.
+    fake = FakeSidecar(role="listen")
+    fake.attach_hold = asyncio.Event()
+    await _serve(fake, socket_path)
+    # Held here so garbage collection cannot close the socket on the client's behalf.
+    opened: list[tuple[asyncio.StreamReader, asyncio.StreamWriter]] = []
+
+    async def opener() -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        opened.append(await asyncio.open_unix_connection(str(socket_path)))
+        return opened[-1]
+
+    try:
+        async with SidecarClient(socket_path, opener=opener) as client:
+            pending = asyncio.create_task(client.attach_stream("sotto/sync/1"))
+            for _ in range(200):
+                if fake.attach_params:
+                    break
+                await asyncio.sleep(0.01)
+            assert fake.attach_params, "the attach never reached the sidecar"
+
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+            for _ in range(200):
+                if fake.attach_hangups:
+                    break
+                await asyncio.sleep(0.01)
+            assert fake.attach_hangups == 1
+    finally:
+        for _, writer in opened:
+            writer.close()
+        await fake.stop()
+
+
+async def test_attach_stream_keeps_its_write_side_open_while_waiting(socket_path: Path) -> None:
+    # The sidecar reads a write half-close as the client leaving (transport.md 2.6),
+    # so a long wait for a phone must not half-close the request side.
+    fake = FakeSidecar(role="listen")
+    fake.attach_hold = asyncio.Event()
+    await _serve(fake, socket_path)
+    try:
+        async with SidecarClient(socket_path) as client:
+            pending = asyncio.create_task(client.attach_stream("sotto/sync/1"))
+            await asyncio.sleep(0.5)
+            assert fake.attach_hangups == 0
+            assert not pending.done()
+
+            fake.attach_hold.set()
+            stream = await asyncio.wait_for(pending, 1.0)
+            try:
+                assert stream.peer_device_id == _PEER
+                assert fake.attach_hangups == 0
+            finally:
+                await stream.aclose()
     finally:
         await fake.stop()
 

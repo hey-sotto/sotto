@@ -2323,3 +2323,51 @@ async def test_omitted_winners_are_logged_once(
     assert len(warnings) == 1
     assert f"omitted {len(omitted)} winners" in warnings[0]
     assert omitted[0] in warnings[0]
+
+
+class _BreakingStream(FakeSyncStream):
+    """A live stream whose next read fails the way a cut or reset transport does."""
+
+    def __init__(self, error: Exception) -> None:
+        """Arm the read error."""
+        super().__init__()
+        self.error = error
+        self.broken = False
+        self.aborted = False
+
+    async def recv_frame(self) -> bytes | None:
+        """Fail once broken, otherwise read normally."""
+        payload = await super().recv_frame()
+        if self.broken:
+            raise self.error
+        return payload
+
+    def abort(self) -> None:
+        """Record the abort."""
+        self.aborted = True
+        super().abort()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [asyncio.IncompleteReadError(b"{", 100), ConnectionResetError("Connection reset by peer")],
+)
+async def test_a_stream_that_breaks_ends_quietly(
+    error: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A transport cut mid-frame or reset is a lost peer, not an internal fault."""
+    store = InMemorySyncStore()
+    hub = SyncHub(store)
+    stream = _BreakingStream(error)
+    session = SyncSession(store, device_id=MAC, hub=hub)
+    task = await _attach(session, stream)
+
+    with caplog.at_level("DEBUG", logger="orchestrator.sync_engine"):
+        stream.broken = True
+        stream.push({"type": "ping", "t": 1})
+        await asyncio.wait_for(task, 5)
+
+    assert stream.aborted
+    assert stream.of_type("error") == []
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+    assert hub.sessions == ()
