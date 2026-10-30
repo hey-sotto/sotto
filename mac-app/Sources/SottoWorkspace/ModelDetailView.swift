@@ -121,7 +121,12 @@ struct ModelDetailView: View {
             if let baseline = baselines.baseline(forTag: row.tag) {
                 EvalScorecardView(report: baseline)
             } else {
-                verdictLine(row)
+                // Not `verdictLine`: that reads "Not installed" here, which the section
+                // above already says.
+                Text(row.evaluation?.summary ?? "Not evaluated")
+                    .font(SottoFont.body(size: 12, weight: .semibold))
+                    .foregroundStyle(VerdictPresentation.tint(for: row.evaluation?.verdict))
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

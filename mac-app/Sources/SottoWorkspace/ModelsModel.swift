@@ -51,40 +51,12 @@ public final class ModelsModel: ObservableObject {
     private(set) var downloadTask: Task<Void, Never>?
     /// The running eval, so it can be cancelled and awaited.
     private(set) var evalTask: Task<Void, Never>?
+    /// Whether a catalog read has ever landed, which makes a later reload quiet.
+    private var hasLoadedCatalog = false
 
     /// Creates the model over its management seam.
     public init(service: ModelsService) {
         self.service = service
-    }
-
-    /// One row per model: the recommended model first, whether or not it is on this
-    /// Mac (on a fresh mini it is the one to download), then the others by tag.
-    public var rows: [ModelRow] {
-        var tags: [String] = []
-        if let recommended {
-            tags.append(recommended)
-        }
-        tags += installed.map(\.name).filter { $0 != recommended }
-        return tags.map { tag in
-            let model = installed.first { $0.name == tag }
-            return ModelRow(
-                tag: tag,
-                installed: model,
-                isRecommended: tag == recommended,
-                isInUse: tag == active,
-                evaluation: model?.evaluation
-            )
-        }
-    }
-
-    /// The line naming the model in use, or nil before the first catalog read lands.
-    public var headerText: String? {
-        active.map { "Sotto is using \($0)" }
-    }
-
-    /// The open row, or nil. It can be the recommended model when that is not installed.
-    public var selectedRow: ModelRow? {
-        rows.first { $0.tag == selection }
     }
 
     /// The resident entry for a tag, or nil when the model is not loaded.
@@ -117,8 +89,12 @@ public final class ModelsModel: ObservableObject {
 
     /// Re-reads the catalog without entering the loading phase, for a refresh while the
     /// pane is showing (the model in use or a verdict may have changed elsewhere).
+    ///
+    /// Quiet once a read has landed: it fires every time the app comes forward, and a
+    /// banner for a background refresh the human never asked for reads as a fault.
+    /// The last catalog stays on screen.
     public func reload() async {
-        await refreshCatalog()
+        await refreshCatalog(reportsFailure: !hasLoadedCatalog)
     }
 
     /// Opens a model, or closes the open one with nil.
@@ -364,6 +340,7 @@ public final class ModelsModel: ObservableObject {
             recommended = catalog.recommended
             evaluationsURL = catalog.evaluationsURL
             loaded = catalog.loaded
+            hasLoadedCatalog = true
             reconcileSelection()
             return true
         } catch {
@@ -381,7 +358,8 @@ public final class ModelsModel: ObservableObject {
     ///
     /// A selection the new rows no longer carry falls back to the model in use, then
     /// to the recommended one, then to the first row. Landing on the one in use is the
-    /// useful default: it is the model every turn is actually running on.
+    /// useful default: it is the model every turn is actually running on, and it always
+    /// has a row (installed or not), so after a landed read that is where this lands.
     private func reconcileSelection() {
         let tags = rows.map(\.tag)
         for candidate in [selection, active, recommended] {

@@ -134,6 +134,16 @@ struct ModelBadges: View {
                 badge("In use", color: SottoColor.amber)
             }
         }
+        // One stop for VoiceOver, not one per badge.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(ModelBadges.spokenLabel(row) ?? "")
+        .accessibilityHidden(ModelBadges.spokenLabel(row) == nil)
+    }
+
+    /// The badges as one spoken phrase, or nil when the row carries none.
+    static func spokenLabel(_ row: ModelRow) -> String? {
+        let words = [row.isRecommended ? "Recommended" : nil, row.isInUse ? "In use" : nil].compactMap(\.self)
+        return words.isEmpty ? nil : words.joined(separator: ", ")
     }
 
     private func badge(_ text: String, color: Color) -> some View {
