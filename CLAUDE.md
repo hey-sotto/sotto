@@ -209,21 +209,28 @@ the **phone edge** and in **packaging**:
   records alone, via the `changes_since(..., entity=)` filter, never touching chat rows. **The
   sync acceptor** (`sync_acceptor.py`, sync.md 14) runs in the lifespan whenever
   `SOTTO_SIDECAR_SOCKET` is set, independent of `SOTTO_TOOLS_ENABLED`. In the background it asks
-  the sidecar for the Mac's endpoint id (retrying with a 0.5 s to 30 s backoff, since launchd does
-  not order the agents), runs the backfill and then the reconcile (under the hub's ordering lock),
-  and only then keeps one `control.attach {"alpn": "sotto/sync/1"}` pending, handing each stream
-  a fresh `SyncSession` as a tracked task and attaching again. The process `sync_hub` in `main.py`
-  is shared by every session (so several phones work) and its `on_applied`, like each session's,
-  is the acceptor's projection with the Mac's id, so a phone push and a Mac publish both land on
-  `tool_policy`. A sidecar restart fails the pending attach and the loop re-attaches on its own; a
-  phone that hangs up ends its session cleanly, and a stream that breaks mid-frame or resets is
-  dropped quietly as a lost peer (`SyncSession.serve` no longer reports it as `internal`). A panic
-  lock pauses the acceptor through a registered panic closer (it hops from the panic's worker
-  thread onto the loop): live sessions are cancelled, and until `POST /v1/unlock` resumes it a new
-  stream's `hello` gets `error {code: internal, message: locked}` and is closed. Shutdown cancels
-  the sessions and the pending attach (closing its socket, so the sidecar does not hand the next
-  phone stream to nobody), then waits for the hub's in-flight writes. A change applied before the
-  Mac's id is known is left to the startup reconcile. Still open: the Mac's own `tool_policy`
+  the sidecar for the Mac's endpoint id (retrying any sidecar error, a hello timeout included, with
+  a 0.5 s to 30 s backoff, since launchd does not order the agents), then keeps one
+  `control.attach {"alpn": "sotto/sync/1"}` pending, handing each stream a fresh `SyncSession` as a
+  tracked task and attaching again. Alongside, it runs the backfill and then the reconcile (under
+  the hub's ordering lock); a stream that arrives first waits for that first attempt, so nothing
+  is served ahead of the passes. The process `sync_hub` in `main.py` (owned and closed by the
+  lifespan, not the acceptor) is shared by every session (so several phones work) and its
+  `on_applied`, like each session's, is the acceptor's projection with the Mac's id, so a phone
+  push and a Mac publish both land on `tool_policy`. A sidecar restart fails the pending attach
+  and the loop re-attaches on its own; a phone that hangs up ends its session cleanly, and a
+  stream that breaks mid-frame or resets is dropped quietly as a lost peer (`SyncSession.serve` no
+  longer reports it as `internal`). **Locked** means a panic lock or an encrypted store whose key
+  has not been delivered (`sync_acceptor.store_locked`, since only `crypto` knows the second).
+  While locked or paused the attach loop keeps running and a new stream's `hello` gets
+  `error {code: internal, message: locked}` and is closed, the passes wait (polling every 0.5 s)
+  and are retried if a lock cut them short, and the projection hook stands down. A panic lock
+  pauses the acceptor through the first registered panic closer, which from the panic's worker
+  thread blocks (up to 2 s) until the live sessions have ended. `POST /v1/unlock` resumes it,
+  which reruns both passes so whatever the hook skipped reaches `tool_policy`. Shutdown cancels the
+  sessions and the pending attach (closing its socket, so the sidecar does not hand the next phone
+  stream to nobody) and waits for a reconcile already on its worker thread. A change applied
+  before the Mac's id is known is left to the passes. Still open: the Mac's own `tool_policy`
   writes (`PUT /v1/tools/policy`, the Projects pane) still write the table directly rather than
   publishing through `sync_hub`, which is why the interim REST route cannot be deleted yet; the
   phone mirror is in-memory only, so it backfills from `cursor = 0` each launch (the Room mirror

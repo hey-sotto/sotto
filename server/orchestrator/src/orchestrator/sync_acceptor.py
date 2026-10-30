@@ -10,29 +10,32 @@ every stream it receives to a fresh :class:`~orchestrator.sync_engine.SyncSessio
 as a tracked task, and attaches again. Several phones work at once because every
 session shares one :class:`~orchestrator.sync_engine.SyncHub`.
 
-Startup runs in a fixed order, all in the background so the server answers at
-once:
+Startup runs in the background so the server answers at once:
 
 1. Learn the Mac's own endpoint id from the sidecar's ``hello``. launchd does not
    order agents, so the sidecar may come up after the orchestrator; the acceptor
-   retries with a capped backoff until it answers.
-2. Backfill the change log from ``tool_policy`` rows it does not know yet, then
-   reconcile ``tool_policy`` from the log (:mod:`orchestrator.tool_projection`).
-   Both finish before any stream is served, and the reconcile holds the hub's
-   ordering lock so a concurrent Mac-side publish cannot interleave with it.
-3. Attach, serve, attach again. A sidecar that goes away fails the pending attach;
-   the loop backs off and attaches again once it is back.
+   retries any sidecar failure (absent, refusing, or never answering) with a
+   capped backoff until it answers.
+2. Start the attach loop, and alongside it the two ``tool_policy`` passes
+   (:mod:`orchestrator.tool_projection`): backfill the change log from rows it does
+   not know yet, then reconcile ``tool_policy`` from the log, holding the hub's
+   ordering lock so a concurrent Mac-side publish cannot interleave with it. A
+   stream that arrives before the first attempt finishes waits for it, so no
+   session is served ahead of the passes.
 
-The projection hook (:meth:`SyncAcceptor.project`) needs the Mac's device id to
-tell a phone's record from the Mac's, so a change applied before that id is known
-is not projected; the startup reconcile, which runs after the id is known, writes
-it instead.
+"Locked" means a panic lock, or an encrypted store whose key the phone has not
+delivered yet (``crypto`` knows that, the panic flag does not). While locked or
+paused, the passes wait (polling at a short fixed interval), the projection hook
+stands down, and a new stream's ``hello`` is answered with ``error {code:
+internal, message: locked}`` and the stream closed, while the attach loop keeps
+running so a phone gets that answer rather than waiting in the sidecar's queue.
+A pass a lock cut short, or a failed one, is attempted again, and
+:meth:`SyncAcceptor.resume` runs both passes again after an unlock, which writes
+anything the hook skipped meanwhile.
 
 A panic lock pauses the acceptor (:meth:`SyncAcceptor.pause`, registered as a
-panic closer): every live session is cancelled, and while paused or locked a new
-stream's ``hello`` is answered with ``error {code: internal, message: locked}``
-and the stream closed. :meth:`SyncAcceptor.resume` lifts the pause after an
-unlock.
+panic closer): every live session is cancelled, and when the panic runs it from
+its worker thread the call returns only once those sessions have ended.
 """
 
 from __future__ import annotations
@@ -41,15 +44,10 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
-from orchestrator import panic
-from orchestrator.sidecar import (
-    SidecarClient,
-    SidecarProtocolError,
-    SidecarRPCError,
-    SidecarUnavailableError,
-)
+from orchestrator import crypto, panic
+from orchestrator.sidecar import SidecarClient, SidecarError
 from orchestrator.store import ChatStore
 from orchestrator.sync import ERROR, SYNC_ALPN, Change, SyncStreamLike
 from orchestrator.sync_engine import CLOSE_TIMEOUT_S, SEND_TIMEOUT_S, SyncHub, SyncSession
@@ -66,15 +64,32 @@ RETRY_INITIAL_S = 0.5
 """The first wait after the sidecar fails to answer; it doubles on each failure."""
 
 RETRY_MAX_S = 30.0
-"""The longest wait between two attempts to reach the sidecar."""
+"""The longest wait between two attempts to reach the sidecar, or to rerun a pass."""
+
+LOCK_POLL_S = 0.5
+"""How often the deferred passes check whether the lock has lifted."""
 
 HELLO_TIMEOUT_S = 5.0
 """How long a refused stream is given to send its ``hello`` before it is closed."""
 
+PAUSE_WAIT_S = 2.0
+"""How long a pause from another thread waits for the live sessions to end."""
+
 LOCKED_MESSAGE = "locked"
 """The ``error`` message a stream gets while the orchestrator is locked."""
 
-_SIDECAR_ERRORS = (SidecarUnavailableError, SidecarProtocolError, SidecarRPCError)
+
+def store_locked() -> bool:
+    """Whether the canonical stores cannot be served right now.
+
+    True under a panic lock, and also when field encryption is on but the session
+    key has not been delivered yet: the panic flag is clear then, but every
+    encrypted read and write would fail.
+
+    Returns:
+        True while sync must not be served.
+    """
+    return panic.is_locked() or (crypto.encryption_enabled() and not crypto.is_unlocked())
 
 
 class SyncAcceptor:
@@ -84,13 +99,14 @@ class SyncAcceptor:
         client_factory: Builds the sidecar client; called once per :meth:`start`.
         sync_store: The canonical change log the sessions replicate.
         hub: The fan-out every session registers with; Mac-side writes publish
-            through it.
+            through it. The acceptor uses it but does not close it: its owner does.
         chat_store: The canonical chat store holding ``tool_policy``, which the
             projection writes.
-        is_locked: Whether the orchestrator is panic-locked right now.
+        is_locked: Whether the stores cannot be served right now.
         retry_initial: The first backoff after a failed sidecar call, in seconds.
         retry_max: The backoff ceiling, in seconds.
         hello_timeout: How long a refused stream may take to send its ``hello``.
+        lock_poll: How often deferred passes check for an unlock, in seconds.
     """
 
     def __init__(
@@ -100,10 +116,11 @@ class SyncAcceptor:
         hub: SyncHub,
         chat_store: ChatStore,
         *,
-        is_locked: Callable[[], bool] = panic.is_locked,
+        is_locked: Callable[[], bool] = store_locked,
         retry_initial: float = RETRY_INITIAL_S,
         retry_max: float = RETRY_MAX_S,
         hello_timeout: float = HELLO_TIMEOUT_S,
+        lock_poll: float = LOCK_POLL_S,
     ) -> None:
         self._client_factory = client_factory
         self._sync_store = sync_store
@@ -113,9 +130,13 @@ class SyncAcceptor:
         self._retry_initial = retry_initial
         self._retry_max = retry_max
         self._hello_timeout = hello_timeout
+        self._lock_poll = lock_poll
         self._client: SidecarClient | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task[None] | None = None
+        self._passes: asyncio.Task[None] | None = None
+        self._passes_again = False
+        self._ready = asyncio.Event()
         self._sessions: set[asyncio.Task[None]] = set()
         self._refusals: set[asyncio.Task[None]] = set()
         self._paused = False
@@ -132,8 +153,13 @@ class SyncAcceptor:
         return self._mac_device_id
 
     @property
+    def running(self) -> bool:
+        """Whether the background task (startup, then the attach loop) is alive."""
+        return self._task is not None and not self._task.done()
+
+    @property
     def live_sessions(self) -> int:
-        """How many attached streams are being served right now."""
+        """How many attached streams are being served (or waiting to be) right now."""
         return len(self._sessions)
 
     async def start(self) -> None:
@@ -142,38 +168,43 @@ class SyncAcceptor:
         Raises:
             RuntimeError: If the acceptor is already running.
         """
-        if self._task is not None and not self._task.done():
+        if self.running:
             raise RuntimeError("the sync acceptor is already running")
         self._loop = asyncio.get_running_loop()
+        self._paused = False
+        self._passes_again = False
+        self._ready = asyncio.Event()
         self._client = self._client_factory()
         self._task = asyncio.create_task(self._run(self._client), name="sync-acceptor")
+        self._task.add_done_callback(_log_unexpected_exit)
 
     async def aclose(self) -> None:
-        """Stop attaching, end every session, and wait for in-flight writes.
+        """Stop attaching and end every session; the hub is left to its owner.
 
         Cancelling a pending attach closes its socket, so the sidecar never hands
-        the next phone stream to a consumer that has left.
+        the next phone stream to a consumer that has left. A pass already on a
+        worker thread is waited for, so it never writes after this returns.
         """
         tasks = [*self._sessions, *self._refusals]
-        if self._task is not None:
-            tasks.append(self._task)
+        tasks += [task for task in (self._task, self._passes) if task is not None]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self._task = None
-        # A push or publish already committed runs to completion detached; wait
-        # for it so its projection and fan-out are not cut off mid-write.
-        await self._hub.aclose()
+        self._passes = None
         client, self._client = self._client, None
         if client is not None:
             await client.aclose()
 
     def pause(self) -> None:
-        """Stop serving for a panic lock: close every live session, refuse new ones.
+        """Stop serving for a panic lock: end every live session, refuse new ones.
 
-        Safe to call from any thread: :func:`orchestrator.panic.lock` runs its
-        closers on a worker thread, so the sessions are cancelled on the event loop
-        that owns them. New streams are refused from the moment this returns.
+        Safe to call from any thread. :func:`orchestrator.panic.lock` runs its
+        closers on a worker thread; from there this blocks (up to
+        :data:`PAUSE_WAIT_S`) until the sessions have ended on the event loop, so
+        none serves another request after the lock. Called on the loop itself it
+        cannot wait, and only cancels them. New streams are refused from the
+        moment it is called.
         """
         self._paused = True
         loop = self._loop
@@ -185,28 +216,49 @@ class SyncAcceptor:
             running = None
         if running is loop:
             self._cancel_sessions()
-        else:
-            loop.call_soon_threadsafe(self._cancel_sessions)
+            return
+        if not loop.is_running():
+            return
+        ended = asyncio.run_coroutine_threadsafe(self._end_sessions(), loop)
+        try:
+            ended.result(timeout=PAUSE_WAIT_S)
+        except TimeoutError:
+            _logger.warning("sync: live sessions were still ending when the lock went on")
 
     def resume(self) -> None:
-        """Serve new streams again after an unlock."""
+        """Serve new streams again after an unlock, and rerun the ``tool_policy`` passes.
+
+        The passes run again because the projection hook stood down while locked,
+        so a change applied meanwhile is in the log but not yet in ``tool_policy``.
+        Safe to call from any thread.
+        """
         self._paused = False
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            self._schedule_passes()
+        else:
+            loop.call_soon_threadsafe(self._schedule_passes)
 
     async def project(self, change: Change) -> None:
         """Mirror one accepted change onto ``tool_policy`` (the ``on_applied`` hook).
 
-        A change applied before the Mac's device id is known is left to the
-        startup reconcile, which runs once the id is known.
+        Stands down before the Mac's device id is known, and while locked or
+        paused; the passes that run after both (startup, and :meth:`resume`) write
+        what was skipped.
 
         Arguments:
             change: A change the log accepted as the winner, or a cascade tombstone.
         """
         mac_device_id = self._mac_device_id
-        if mac_device_id is None:
+        if mac_device_id is None or self._refusing():
             _logger.debug(
-                "sync: %s applied before the Mac's device id is known; the startup "
-                "reconcile projects it",
-                change.id,
+                "sync: not projecting %s now; the next tool policy pass writes it", change.id
             )
             return
         await project_change(change, self._chat_store, mac_device_id=mac_device_id)
@@ -218,15 +270,20 @@ class SyncAcceptor:
         for task in list(self._sessions):
             task.cancel()
 
+    async def _end_sessions(self) -> None:
+        """Cancel every live session and wait until each has ended."""
+        tasks = list(self._sessions)
+        self._cancel_sessions()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
     def _refusing(self) -> bool:
         """Whether a new stream is refused rather than served."""
         return self._paused or self._is_locked()
 
     async def _run(self, client: SidecarClient) -> None:
-        """Learn the device id, bring ``tool_policy`` in step, then accept streams."""
-        mac_device_id = await self._own_device_id(client)
-        self._mac_device_id = mac_device_id
-        await self._sync_tool_policy(mac_device_id)
+        """Learn the device id, then attach while the ``tool_policy`` passes run."""
+        self._mac_device_id = await self._own_device_id(client)
+        self._schedule_passes()
         await self._attach_loop(client)
 
     async def _own_device_id(self, client: SidecarClient) -> str:
@@ -236,7 +293,7 @@ class SyncAcceptor:
         while True:
             try:
                 mac_device_id = await client.own_device_id()
-            except _SIDECAR_ERRORS as exc:
+            except SidecarError as exc:
                 failures += 1
                 log = _logger.warning if failures == 1 else _logger.debug
                 log("sync: the sidecar is not answering yet (%r); retrying", exc)
@@ -247,34 +304,61 @@ class SyncAcceptor:
                 _logger.info("sync: the sidecar answered after %d attempts", failures + 1)
             return mac_device_id
 
-    async def _sync_tool_policy(self, mac_device_id: str) -> None:
-        """Backfill the log from ``tool_policy``, then reconcile ``tool_policy`` from it.
+    def _schedule_passes(self) -> None:
+        """Run the ``tool_policy`` passes, or once more after the run in progress."""
+        mac_device_id = self._mac_device_id
+        if mac_device_id is None or self._task is None:
+            return  # Not started yet: startup schedules them once the id is known.
+        if self._passes is not None and not self._passes.done():
+            self._passes_again = True
+            return
+        self._passes = asyncio.create_task(self._passes_loop(mac_device_id), name="sync-passes")
+        self._passes.add_done_callback(_log_unexpected_exit)
 
-        Both need the store, so they wait out a lock first. A failure is logged and
-        does not stop the acceptor: the log stays authoritative, and the next start
-        runs both passes again.
-        """
+    async def _passes_loop(self, mac_device_id: str) -> None:
+        """Run both passes until they complete once, then again if asked meanwhile."""
         delay = self._retry_initial
-        while self._is_locked():
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, self._retry_max)
-        try:
-            published = await backfill_tool_policy(
-                self._hub, self._chat_store, mac_device_id=mac_device_id
-            )
-            # Under the ordering lock: reconcile writes rows from the log, and a
-            # Mac-side publish landing between its read and its write could
-            # otherwise be overwritten with the older record.
-            async with self._hub.ordering():
-                written = await asyncio.to_thread(
+        while True:
+            while self._refusing():
+                await asyncio.sleep(self._lock_poll)
+            try:
+                await self._run_passes(mac_device_id)
+            except Exception:
+                if self._refusing():
+                    # A lock landed mid-pass and closed the stores under it; the
+                    # passes run again once it lifts.
+                    _logger.info("sync: a lock interrupted the tool policy passes; deferring")
+                    continue
+                _logger.exception("sync: bringing tool_policy in step with the change log failed")
+                # Serve anyway: the log is authoritative and the hook projects new
+                # changes. Retry the passes in the background.
+                self._ready.set()
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, self._retry_max)
+                continue
+            self._ready.set()
+            if not self._passes_again:
+                return
+            self._passes_again = False
+            delay = self._retry_initial
+
+    async def _run_passes(self, mac_device_id: str) -> None:
+        """Backfill the log from ``tool_policy``, then reconcile ``tool_policy`` from it."""
+        published = await backfill_tool_policy(
+            self._hub, self._chat_store, mac_device_id=mac_device_id
+        )
+        # Under the ordering lock: reconcile writes rows from the log, and a
+        # Mac-side publish landing between its read and its write could otherwise
+        # be overwritten with the older record.
+        async with self._hub.ordering():
+            written = await _finish_before_cancel(
+                asyncio.to_thread(
                     reconcile_tool_policy,
                     self._sync_store,
                     self._chat_store,
                     mac_device_id=mac_device_id,
                 )
-        except Exception:
-            _logger.exception("sync: bringing tool_policy in step with the change log failed")
-            return
+            )
         if published or written:
             _logger.info(
                 "sync: tool policy backfill published %d records; reconcile wrote %d rows",
@@ -289,7 +373,7 @@ class SyncAcceptor:
         while True:
             try:
                 stream = await client.attach_stream(SYNC_ALPN)
-            except _SIDECAR_ERRORS as exc:
+            except SidecarError as exc:
                 failures += 1
                 log = _logger.warning if failures == 1 else _logger.debug
                 log("sync: attaching to the sidecar failed (%r); retrying", exc)
@@ -311,22 +395,34 @@ class SyncAcceptor:
     def _accept(self, stream: SyncStreamLike) -> None:
         """Serve one attached stream as a tracked task, or refuse it while locked."""
         if self._refusing():
-            task = asyncio.create_task(self._refuse(stream), name="sync-refusal")
-            self._refusals.add(task)
-            task.add_done_callback(self._refusals.discard)
+            self._start_refusal(stream)
             return
-        mac_device_id = self._mac_device_id
-        assert mac_device_id is not None, "streams are attached only after startup"
-        session = SyncSession(
-            self._sync_store, device_id=mac_device_id, hub=self._hub, on_applied=self.project
-        )
-        task = asyncio.create_task(self._serve(session, stream), name="sync-session")
+        task = asyncio.create_task(self._serve(stream), name="sync-session")
         self._sessions.add(task)
         task.add_done_callback(self._sessions.discard)
 
-    async def _serve(self, session: SyncSession, stream: SyncStreamLike) -> None:
-        """Run one session to its end, logging a fault instead of losing it."""
+    def _start_refusal(self, stream: SyncStreamLike) -> None:
+        """Answer a stream with ``locked`` in a tracked task."""
+        task = asyncio.create_task(self._refuse(stream), name="sync-refusal")
+        self._refusals.add(task)
+        task.add_done_callback(self._refusals.discard)
+
+    async def _serve(self, stream: SyncStreamLike) -> None:
+        """Run one session to its end, after the first passes; log a fault, never lose it."""
         peer = stream.peer_device_id
+        try:
+            await self._ready.wait()
+        except asyncio.CancelledError:
+            stream.abort()
+            raise
+        mac_device_id = self._mac_device_id
+        if self._refusing() or mac_device_id is None:
+            # Locked while it waited for the passes: answer it like any other.
+            self._start_refusal(stream)
+            return
+        session = SyncSession(
+            self._sync_store, device_id=mac_device_id, hub=self._hub, on_applied=self.project
+        )
         _logger.info("sync: serving a session for %s", peer)
         try:
             await session.serve(stream)
@@ -359,3 +455,30 @@ class SyncAcceptor:
             await asyncio.wait_for(stream.aclose(), CLOSE_TIMEOUT_S)
         except (TimeoutError, OSError):
             stream.abort()
+
+
+async def _finish_before_cancel[T](work: Awaitable[T]) -> T:
+    """Await work that cannot be interrupted (a worker thread), even when cancelled.
+
+    A cancel waits for the work to finish and is then re-raised, so the caller
+    never returns (or releases a lock) while the work is still writing.
+    """
+    future = asyncio.ensure_future(work)
+    try:
+        return await asyncio.shield(future)
+    except asyncio.CancelledError:
+        await asyncio.gather(future, return_exceptions=True)
+        raise
+
+
+def _log_unexpected_exit(task: asyncio.Task[None]) -> None:
+    """Log a background task that ended any way but a cancel: sync is down."""
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        _logger.error(
+            "sync: the acceptor's %s task stopped; phone sync is down until a restart",
+            task.get_name(),
+            exc_info=exc,
+        )

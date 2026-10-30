@@ -107,6 +107,8 @@ class FakeSyncSidecar:
         self.attach_params: list[dict[str, Any]] = []
         # Parked attaches whose client hung up before a phone claimed them.
         self.hangups = 0
+        # When True, hello is read and never answered (a wedged sidecar).
+        self.stall_hello = False
 
     async def start(self, path: Path) -> None:
         """Listen on ``path``."""
@@ -154,6 +156,8 @@ class FakeSyncSidecar:
                 request = json.loads(raw)
                 rid = request.get("id")
                 if request.get("method") == "hello":
+                    if self.stall_hello:
+                        continue
                     result = {
                         "protocol_version": 1,
                         "role": "listen",
@@ -234,6 +238,7 @@ def _acceptor(
         chat_store if chat_store is not None else InMemoryChatStore(),
         retry_initial=0.02,
         retry_max=0.1,
+        lock_poll=0.02,
     )
     holder["acceptor"] = acceptor
     return acceptor
@@ -319,7 +324,7 @@ async def test_a_published_change_projects_once_the_device_id_is_known(
     acceptor = _acceptor(socket_path, chat_store=chat)
     await acceptor.start()
     try:
-        await sidecar.phone(PHONE)  # The attach loop runs only after startup.
+        await (await sidecar.phone(PHONE)).hello()  # Served only after startup.
         assert acceptor.mac_device_id == MAC
         await acceptor.hub.publish(_toggle("global", "web_search", updated_by=MAC))
         assert chat.get_tool_policy("web_search", "global", None) is not None
@@ -504,7 +509,8 @@ async def test_startup_backfills_then_reconciles(
     acceptor = _acceptor(socket_path, sync_store=log, chat_store=chat)
     await acceptor.start()
     try:
-        await sidecar.phone(PHONE)
+        # A stream is served only once both passes have run.
+        await (await sidecar.phone(PHONE)).hello()
         assert calls == [("backfill", MAC), ("reconcile", MAC)]
         assert log.get(tool_toggle_id("global", "web_search")) is not None
         assert chat.get_tool_policy("set_timer", "global", None) is not None
@@ -569,8 +575,15 @@ async def test_lock_pauses_and_unlock_resumes_the_process_acceptor(
 
     recording = _RecordingAcceptor()
     monkeypatch.setattr(main, "sync_acceptor", recording)
+    # The real teardown is only inspected, never registered: a lock here must not
+    # dispose the module stores or bump the real sync epoch.
+    real_register = panic.register_closer
+    registered: list[Any] = []
+    monkeypatch.setattr(panic, "register_closer", registered.append)
+    monkeypatch.setattr(panic, "register_epoch_bumper", lambda bump: None)
     main._register_panic_teardown()
-    assert panic._closers[0] is main._pause_sync_acceptor
+    assert registered[0] is main._pause_sync_acceptor
+    real_register(main._pause_sync_acceptor)
 
     transport = httpx.ASGITransport(app=main.app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -578,3 +591,245 @@ async def test_lock_pauses_and_unlock_resumes_the_process_acceptor(
         assert recording.calls == ["pause"]
         assert (await client.post("/v1/unlock", json={})).status_code == 200
     assert recording.calls == ["pause", "resume"]
+
+
+def _spy_passes(monkeypatch: pytest.MonkeyPatch, *, fail_first_backfill: bool = False) -> list[str]:
+    """Record each startup pass; optionally lock and fail the first backfill."""
+    from orchestrator import sync_acceptor as module
+
+    calls: list[str] = []
+    real_backfill, real_reconcile = module.backfill_tool_policy, module.reconcile_tool_policy
+
+    async def backfill(*args: Any, mac_device_id: str) -> int:
+        calls.append("backfill")
+        if fail_first_backfill and calls.count("backfill") == 1:
+            panic.lock()  # A panic lands mid-pass and closes the engines.
+            raise RuntimeError("the engine was disposed")
+        return await real_backfill(*args, mac_device_id=mac_device_id)
+
+    def reconcile(*args: Any, mac_device_id: str) -> int:
+        calls.append("reconcile")
+        return real_reconcile(*args, mac_device_id=mac_device_id)
+
+    monkeypatch.setattr(module, "backfill_tool_policy", backfill)
+    monkeypatch.setattr(module, "reconcile_tool_policy", reconcile)
+    return calls
+
+
+async def _assert_refused(sidecar: FakeSyncSidecar) -> None:
+    """A phone's hello is answered with ``locked`` and its stream closed."""
+    phone = await sidecar.phone(PHONE)
+    await phone.send({"type": "hello", "protocol_version": 1, "cursor": 0})
+    assert await phone.recv() == {"type": "error", "code": "internal", "message": "locked"}
+    assert await phone.recv() is None
+
+
+async def test_a_sidecar_that_never_answers_hello_is_retried(
+    sidecar: FakeSyncSidecar, socket_path: Path
+) -> None:
+    """A hello timeout is retried like an absent sidecar, never the end of the acceptor."""
+    sidecar.stall_hello = True
+    acceptor = _acceptor(socket_path)
+    await acceptor.start()
+    try:
+        await asyncio.sleep(0.6)  # Several 0.2 s hello timeouts.
+        assert acceptor.mac_device_id is None
+        assert acceptor.running
+
+        sidecar.stall_hello = False
+        phone = await sidecar.phone(PHONE)
+        assert (await phone.hello())["device_id"] == MAC
+    finally:
+        await acceptor.aclose()
+
+
+async def test_an_acceptor_that_stops_is_logged(
+    socket_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Any exit of the background task other than a cancel is an error, not silence."""
+
+    async def explode(self: SyncAcceptor, client: SidecarClient) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(SyncAcceptor, "_run", explode)
+    acceptor = _acceptor(socket_path)
+    with caplog.at_level(logging.ERROR, logger="orchestrator.sync_acceptor"):
+        await acceptor.start()
+        await _until(lambda: not acceptor.running, "the task to end")
+        await asyncio.sleep(0.01)
+    await acceptor.aclose()
+    assert [r for r in caplog.records if "stopped" in r.getMessage() and r.exc_info]
+
+
+async def test_a_lock_during_startup_defers_the_passes_until_unlock(
+    sidecar: FakeSyncSidecar, socket_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Passes cut short by a lock run again once unlocked; meanwhile hellos get locked."""
+    calls = _spy_passes(monkeypatch, fail_first_backfill=True)
+    log = InMemorySyncStore()
+    chat = InMemoryChatStore()
+    log.apply_change(_toggle("global", "set_timer", updated_by=MAC))
+    acceptor = _acceptor(socket_path, sync_store=log, chat_store=chat)
+    await acceptor.start()
+    try:
+        await _assert_refused(sidecar)
+        assert calls == ["backfill"]
+
+        panic.unlock()
+        acceptor.resume()
+        await _until(lambda: "reconcile" in calls, "the deferred passes")
+        # The cut-short backfill ran again before any reconcile (resume may add a
+        # further idempotent run on top).
+        assert calls[:3] == ["backfill", "backfill", "reconcile"]
+        assert chat.get_tool_policy("set_timer", "global", None) is not None
+
+        phone = await sidecar.phone(PHONE)
+        assert (await phone.hello())["type"] == "hello_ack"
+    finally:
+        await acceptor.aclose()
+
+
+async def test_an_encrypted_store_without_a_key_waits_for_it(
+    sidecar: FakeSyncSidecar, socket_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With encryption on and no key, nothing is served or passed until the key arrives."""
+    calls = _spy_passes(monkeypatch)
+    crypto.configure(enabled=True)
+    acceptor = _acceptor(socket_path)
+    await acceptor.start()
+    try:
+        await _assert_refused(sidecar)
+        assert calls == []
+
+        crypto.unlock(crypto.generate_key())
+        acceptor.resume()
+        await _until(lambda: "reconcile" in calls, "the passes")
+        phone = await sidecar.phone(PHONE)
+        assert (await phone.hello())["type"] == "hello_ack"
+    finally:
+        await acceptor.aclose()
+
+
+async def test_a_lock_before_startup_answers_locked_and_clears_on_unlock(
+    sidecar: FakeSyncSidecar, socket_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Locked at start: streams still get the locked error, and service follows the unlock."""
+    calls = _spy_passes(monkeypatch)
+    panic.lock()
+    acceptor = _acceptor(socket_path)
+    await acceptor.start()
+    try:
+        await _assert_refused(sidecar)
+        assert calls == []
+
+        panic.unlock()  # The passes notice on their own; resume is not required.
+        await _until(lambda: "reconcile" in calls, "the passes")
+        phone = await sidecar.phone(PHONE)
+        assert (await phone.hello())["type"] == "hello_ack"
+    finally:
+        await acceptor.aclose()
+
+
+async def test_pause_off_the_loop_returns_after_sessions_end(
+    sidecar: FakeSyncSidecar, socket_path: Path
+) -> None:
+    """A panic closer returns only once the live sessions are gone."""
+    acceptor = _acceptor(socket_path)
+    await acceptor.start()
+    try:
+        phone = await sidecar.phone(PHONE)
+        await phone.hello()
+        assert acceptor.live_sessions == 1
+
+        await asyncio.to_thread(acceptor.pause)
+        assert acceptor.live_sessions == 0
+    finally:
+        await acceptor.aclose()
+
+
+async def test_a_change_applied_while_paused_is_projected_after_resume(
+    sidecar: FakeSyncSidecar, socket_path: Path
+) -> None:
+    """The hook stands down while locked, and the resume reconcile writes the row."""
+    chat = InMemoryChatStore()
+    acceptor = _acceptor(socket_path, chat_store=chat)
+    await acceptor.start()
+    try:
+        await (await sidecar.phone(PHONE)).hello()  # Startup is done.
+        acceptor.pause()
+        await acceptor.hub.publish(_toggle("global", "web_search", updated_by=MAC))
+        assert chat.get_tool_policy("web_search", "global", None) is None
+
+        acceptor.resume()
+        await _until(
+            lambda: chat.get_tool_policy("web_search", "global", None) is not None,
+            "the resume reconcile",
+        )
+    finally:
+        await acceptor.aclose()
+
+
+async def test_shutdown_waits_for_a_running_reconcile(
+    sidecar: FakeSyncSidecar, socket_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reconcile on its worker thread finishes before ``aclose`` returns."""
+    import threading
+
+    from orchestrator import sync_acceptor as module
+
+    entered = threading.Event()
+    release = threading.Event()
+    order: list[str] = []
+
+    def reconcile(*args: Any, mac_device_id: str) -> int:
+        entered.set()
+        release.wait(WAIT_S)
+        order.append("reconcile done")
+        return 0
+
+    monkeypatch.setattr(module, "reconcile_tool_policy", reconcile)
+    acceptor = _acceptor(socket_path)
+    await acceptor.start()
+    await _until(entered.is_set, "the reconcile to start")
+
+    closing = asyncio.create_task(acceptor.aclose())
+    await asyncio.sleep(0.1)
+    assert not closing.done()
+    release.set()
+    await asyncio.wait_for(closing, WAIT_S)
+    order.append("closed")
+    assert order == ["reconcile done", "closed"]
+
+
+async def test_a_restarted_acceptor_is_not_left_paused(
+    sidecar: FakeSyncSidecar, socket_path: Path
+) -> None:
+    """``start`` clears a pause left over from before an ``aclose``."""
+    acceptor = _acceptor(socket_path)
+    await acceptor.start()
+    acceptor.pause()
+    await acceptor.aclose()
+
+    await acceptor.start()
+    try:
+        phone = await sidecar.phone(PHONE)
+        assert (await phone.hello())["type"] == "hello_ack"
+    finally:
+        await acceptor.aclose()
+
+
+async def test_aclose_leaves_the_hub_to_its_owner(
+    sidecar: FakeSyncSidecar, socket_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The acceptor does not close a hub it was handed; the lifespan does."""
+    acceptor = _acceptor(socket_path)
+    closed: list[bool] = []
+
+    async def record() -> None:
+        closed.append(True)
+
+    monkeypatch.setattr(acceptor.hub, "aclose", record)
+    await acceptor.start()
+    await (await sidecar.phone(PHONE)).hello()
+    await acceptor.aclose()
+    assert closed == []
