@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.28.0] - 2026-10-30
+
+### Changed
+
+- feat(eval): single-model evaluations pages from committed data (#415) (#415) (@doyled-it)
+
 ## [0.27.0] - 2026-10-30
 
 ### Changed
