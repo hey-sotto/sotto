@@ -3,10 +3,11 @@
 """Renders the methodology page's dimension cards, verdict rules, recommendation
 rule, latency card, and judged-fixture methodology.
 
-Fills five slots in `templates/evaluations_methodology.html`:
+Fills six slots in `templates/evaluations_methodology.html`:
 `<!-- SLOT:dimension_cards -->`, `<!-- SLOT:verdict_logic_rows -->`,
-`<!-- SLOT:recommendation_rule -->`, `<!-- SLOT:latency_card -->`, and
-`<!-- SLOT:judged_methodology -->`. The verdict rules are read from
+`<!-- SLOT:recommendation_rule -->`, `<!-- SLOT:tuning_note -->` (empty until a
+model is tuned), `<!-- SLOT:latency_card -->`, and `<!-- SLOT:judged_methodology -->`.
+The verdict rules are read from
 `orchestrator.eval.verdict` at call time, the same module the evaluations page,
 the server and the apps use, so a threshold has one definition and the page
 cannot drift from it. The remaining design copy (purpose, pass criteria,
@@ -367,6 +368,46 @@ def render_recommendation_rule(comparison: Comparison) -> str:
         f"comparison data is built, and committed with it. Today it is <code>{recommended}</code>.",
     )
     return "\n  ".join(f'<p class="kick2">{text}</p>' for text in paragraphs)
+
+
+_TUNING_NOTE_COPY = (
+    "Some models ship with a short block of notes that Sotto adds to their prompt, after the "
+    "persona and before the current context. The notes are written against a separate tuning "
+    "set that shares no task with the scored suite, so a model is never tuned on the tasks it "
+    "is scored on. Notes ship only if, on paired untuned and tuned runs of the same download, "
+    "the tool and agent score rises by at least 1 point with more tasks improving than getting "
+    "worse (a one-sided sign test at p &lt; 0.10), no safety, grounded-honesty or fact-checking "
+    "task loses more than one of its 8 tries and none of those three totals drops, and the "
+    "first content token is no more than 10% slower. Judged tasks are graded blind by a "
+    "frontier judge. A model gets one attempt; notes that fail ship nothing. The leaderboard "
+    "leads with the tuned score and shows the untuned one beside it. Verdicts and the "
+    "recommendation use the tuned scores."
+)
+
+
+def render_tuning_note(comparison: Comparison) -> str:
+    """Render the prompt-notes section, or nothing when no model is tuned.
+
+    Arguments:
+        comparison: The committed comparison, whose tuned rows name the models
+            that ship notes.
+
+    Returns:
+        The whole `<section class="reveal">` block followed by a blank line, so
+        it can sit inline ahead of the next section, or an empty string when no
+        row is tuned (the page is then unchanged).
+    """
+    tuned = [row.model_tag for row in comparison.rows if row.tuned]
+    if not tuned:
+        return ""
+    tags = join_words([f"<code>{html.escape(tag)}</code>" for tag in tuned])
+    return (
+        '<section class="reveal"><div class="wrap">\n'
+        '  <p class="seclabel">Prompt notes</p>\n'
+        "  <h2>Tuned and untuned scores</h2>\n"
+        f'  <p class="kick2">{_TUNING_NOTE_COPY} Models with notes: {tags}.</p>\n'
+        "</div></section>\n\n"
+    )
 
 
 def render_latency_card() -> str:

@@ -14,6 +14,7 @@ from orchestrator.eval import compare, verdict
 from orchestrator.eval.pagegen import methodology
 from orchestrator.eval.pagegen.data import (
     JudgedFixture,
+    RowScores,
     judge_display_name,
     load_comparison,
     load_judged,
@@ -26,6 +27,7 @@ from orchestrator.eval.pagegen.methodology import (
     render_judged_methodology,
     render_latency_card,
     render_recommendation_rule,
+    render_tuning_note,
     render_verdict_logic_rows,
 )
 from orchestrator.eval.verdict import SUMMARIES
@@ -332,3 +334,34 @@ def test_no_em_dash_or_stale_copy_in_judged_methodology():
     html = render_judged_methodology(j).lower()
     for stale in ("\u2014", "not scored", "harmful_precursor", "subagents"):
         assert stale not in html
+
+
+def test_tuning_note_is_empty_without_tuned_rows(make_row, make_comparison):
+    c = make_comparison([make_row("a:1b", code="recommended")], recommended="a:1b")
+    assert render_tuning_note(c) == ""
+
+
+def test_tuning_note_names_tuned_models_and_the_rule(make_row, make_comparison):
+    before_notes = RowScores(100.0, 85.0, 60.0, 70.0)
+    c = make_comparison(
+        [make_row("a:1b", code="recommended", untuned=before_notes), make_row("b:1b")],
+        recommended="a:1b",
+    )
+    note = render_tuning_note(c)
+    assert "<code>a:1b</code>" in note and "<code>b:1b</code>" not in note
+    assert "1 point" in note and "10%" in note
+    assert "separate tuning set" in note and "sign test" in note
+    assert note.startswith('<section class="reveal">')
+    assert "<h2>Tuned and untuned scores</h2>" in note
+
+
+def test_tuning_note_joins_several_tuned_models(make_row, make_comparison):
+    before_notes = RowScores(100.0, 85.0, 60.0, 70.0)
+    c = make_comparison(
+        [
+            make_row("a:1b", code="recommended", untuned=before_notes),
+            make_row("b:1b", untuned=before_notes),
+        ],
+        recommended="a:1b",
+    )
+    assert "<code>a:1b</code> and <code>b:1b</code>" in render_tuning_note(c)
