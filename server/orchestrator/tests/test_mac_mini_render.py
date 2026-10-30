@@ -79,11 +79,11 @@ def test_searxng_url_with_sed_and_xml_specials_survives() -> None:
     assert _render(SOTTO_SEARXNG_URL=url)["SOTTO_SEARXNG_URL"] == url
 
 
-def test_every_substituted_value_survives_sed_specials() -> None:
-    # A `|` (the sed delimiter) or a backslash in any value must not truncate or mangle
-    # the render; `&` is left out because it is an XML entity start in a plist string.
-    home = "/Users/a|b/Library/Application Support/SOTTO"
-    db = "postgresql+psycopg://u:p|w@host/db?x=1\\y"
-    env = _render(SOTTO_HOME=home, DATABASE_URL=db, SOTTO_ORCH_HOST="127.0.0.1|x")
+def test_every_substituted_value_survives_sed_and_xml_specials() -> None:
+    # `|` is the sed delimiter and a backslash escapes in sed; `&` is the whole match in
+    # sed and an entity start in XML; `<` ends a tag. All must round-trip through plistlib.
+    home = "/Users/a|b&c/Library/Application Support/SOTTO"
+    db = "postgresql+psycopg://u:p|w@host/db?x=1&y=<2>\\z"
+    env = _render(SOTTO_HOME=home, DATABASE_URL=db, SOTTO_ORCH_HOST="127.0.0.1|x&<")
     assert env["DATABASE_URL"] == db
-    assert env["SOTTO_ORCH_HOST"] == "127.0.0.1|x"
+    assert env["SOTTO_ORCH_HOST"] == "127.0.0.1|x&<"

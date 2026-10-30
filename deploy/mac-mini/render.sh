@@ -12,6 +12,17 @@ sed_escape() {
     printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'
 }
 
+# Escape a value for use inside an XML text node (a plist <string>): `&`, `<`, `>`.
+xml_escape() {
+    printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+}
+
+# Escape a value for a plist string and then for the sed replacement, which is how
+# every token value reaches the template.
+plist_value() {
+    sed_escape "$(xml_escape "$1")"
+}
+
 # The plist <key>/<string> pair for SOTTO_SEARXNG_URL, or nothing when it is unset or
 # empty. Omitting the key (rather than writing an empty string) matches the mac-app,
 # which never exports an empty SOTTO_SEARXNG_URL. The value is XML-escaped first, since
@@ -21,9 +32,7 @@ searxng_env() {
     if [[ -z "$url" ]]; then
         return 0
     fi
-    local xml
-    xml="$(printf '%s' "$url" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')"
-    printf '<key>SOTTO_SEARXNG_URL</key><string>%s</string>' "$xml"
+    printf '<key>SOTTO_SEARXNG_URL</key><string>%s</string>' "$(xml_escape "$url")"
 }
 
 render() {
@@ -32,19 +41,20 @@ render() {
     # a literal @TOKEN@ into a running service.
     local searxng
     searxng="$(sed_escape "$(searxng_env)")"
-    # Every value goes through sed_escape: a path or URL carrying a `|`, `&`, or backslash
-    # would otherwise end the substitution early or splice the match into the output.
+    # Every value is XML-escaped (it lands in a plist string) and then sed-escaped: a path
+    # or URL carrying `&`, `<`, `|`, or a backslash would otherwise break the plist or end
+    # the substitution early. The SearXNG pair is built and escaped on its own.
     sed \
-        -e "s|@SOTTO_HOME@|$(sed_escape "${SOTTO_HOME}")|g" \
-        -e "s|@ORCH_BIN@|$(sed_escape "${ORCH_BIN}")|g" \
-        -e "s|@SIDECAR_BIN@|$(sed_escape "${SIDECAR_BIN}")|g" \
-        -e "s|@OLLAMA_BIN@|$(sed_escape "${OLLAMA_BIN}")|g" \
-        -e "s|@OLLAMA_KEEP_ALIVE@|$(sed_escape "${OLLAMA_KEEP_ALIVE:--1}")|g" \
-        -e "s|@SOTTO_ORCH_HOST@|$(sed_escape "${SOTTO_ORCH_HOST:-127.0.0.1}")|g" \
-        -e "s|@SOTTO_ORCH_PORT@|$(sed_escape "${SOTTO_ORCH_PORT:-8000}")|g" \
-        -e "s|@SOTTO_TOOLS_ENABLED@|$(sed_escape "${SOTTO_TOOLS_ENABLED:-1}")|g" \
+        -e "s|@SOTTO_HOME@|$(plist_value "${SOTTO_HOME}")|g" \
+        -e "s|@ORCH_BIN@|$(plist_value "${ORCH_BIN}")|g" \
+        -e "s|@SIDECAR_BIN@|$(plist_value "${SIDECAR_BIN}")|g" \
+        -e "s|@OLLAMA_BIN@|$(plist_value "${OLLAMA_BIN}")|g" \
+        -e "s|@OLLAMA_KEEP_ALIVE@|$(plist_value "${OLLAMA_KEEP_ALIVE:--1}")|g" \
+        -e "s|@SOTTO_ORCH_HOST@|$(plist_value "${SOTTO_ORCH_HOST:-127.0.0.1}")|g" \
+        -e "s|@SOTTO_ORCH_PORT@|$(plist_value "${SOTTO_ORCH_PORT:-8000}")|g" \
+        -e "s|@SOTTO_TOOLS_ENABLED@|$(plist_value "${SOTTO_TOOLS_ENABLED:-1}")|g" \
         -e "s|@SOTTO_SEARXNG_ENV@|${searxng}|g" \
-        -e "s|@DATABASE_URL@|$(sed_escape "${DATABASE_URL}")|g" \
-        -e "s|@SOTTO_IROH_BIND_PORT@|$(sed_escape "${SOTTO_IROH_BIND_PORT:-0}")|g" \
+        -e "s|@DATABASE_URL@|$(plist_value "${DATABASE_URL}")|g" \
+        -e "s|@SOTTO_IROH_BIND_PORT@|$(plist_value "${SOTTO_IROH_BIND_PORT:-0}")|g" \
         "$1"
 }
