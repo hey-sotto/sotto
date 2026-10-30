@@ -45,7 +45,7 @@ import functools
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 from fastapi import Depends, FastAPI, Header, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -60,6 +60,12 @@ from orchestrator.audio import router as audio_router
 from orchestrator.audio_contract import PEER_HEADER
 from orchestrator.audit import AuditLog, MetadataScrubbingAuditLog
 from orchestrator.audit_rest import router as audit_router
+from orchestrator.chat_titles import (
+    PendingTitle,
+    fallback_title,
+    generate_title,
+    pending_titles,
+)
 from orchestrator.config import (
     configure_logging,
     load_audit_config,
@@ -150,6 +156,12 @@ _AUDIT_SWEEP_MIN_INTERVAL_SECONDS = 60.0
 # artifact rather than withholding [DONE]. Generous, since the reply already
 # streamed and capture is a short, non-interactive completion.
 _CAPTURE_TIMEOUT_SECONDS = 30.0
+
+# Upper bound on titling a new chat after its first reply (#396). The title call
+# runs before [DONE] (and before a buffered reply returns), so this is the most it
+# can delay the end of a turn; past it the chat keeps its stand-in title. A title
+# is a handful of tokens, so a few seconds is ample on a warm model.
+_TITLE_TIMEOUT_SECONDS = 5.0
 
 
 async def _retention_sweep_loop(interval_seconds: float) -> None:
@@ -802,7 +814,8 @@ def _resolve_routing(
     *,
     project_header: str | None,
     chat_header: str | None,
-) -> tuple[Project, str | None]:
+    new_chat_title: str | None = None,
+) -> tuple[Project, str | None, bool]:
     """Resolve the project and chat a turn belongs to (api.md section 7).
 
     A header wins over the matching body field; a header/body disagreement is an
@@ -818,10 +831,13 @@ def _resolve_routing(
             ``chat_id`` fallbacks and the ``store`` opt-out.
         project_header: The ``X-Sotto-Project-Id`` header value, or None.
         chat_header: The ``X-Sotto-Chat-Id`` header value, or None.
+        new_chat_title: The title to give a chat this turn creates (the stand-in
+            from the first message, #396), or None to create it untitled.
 
     Returns:
-        The resolved ``(project, chat_id)`` pair, where ``chat_id`` is None for a
-        stateless turn that resolved no chat. The project object is returned (not
+        The resolved ``(project, chat_id, created)`` triple, where ``chat_id`` is
+        None for a stateless turn that resolved no chat and ``created`` says
+        whether this turn created the chat. The project object is returned (not
         just its id) so the caller can thread its instructions and tool overrides
         into the turn without a second store lookup.
 
@@ -838,8 +854,9 @@ def _resolve_routing(
     # still 404s when unknown), because a bad id is a client bug either way. Only an
     # explicit false opts out: absent and null both mean unset, hence stateful.
     if request.store is False and chat_id is None:
-        return _resolve_project(project_id), None
-    return resolve_project_chat(project_id, chat_id)
+        return _resolve_project(project_id), None, False
+    project, resolved = resolve_project_chat(project_id, chat_id, new_chat_title=new_chat_title)
+    return project, resolved, chat_id is None
 
 
 def _resolve_project(project_id: str | None) -> Project:
@@ -872,7 +889,9 @@ def _resolve_project(project_id: str | None) -> Project:
     return resolved
 
 
-def resolve_project_chat(project_id: str | None, chat_id: str | None) -> tuple[Project, str]:
+def resolve_project_chat(
+    project_id: str | None, chat_id: str | None, *, new_chat_title: str | None = None
+) -> tuple[Project, str]:
     """Resolve a project and chat from already-canonical ids (api.md section 7).
 
     Shared by the chat surface (after ``_resolve_routing`` reconciles the header and
@@ -888,6 +907,7 @@ def resolve_project_chat(project_id: str | None, chat_id: str | None) -> tuple[P
     Arguments:
         project_id: The resolved project id, or None to use the default project.
         chat_id: The resolved chat id, or None to create a fresh chat.
+        new_chat_title: The title a freshly created chat starts with, or None.
 
     Returns:
         The resolved ``(project, chat_id)`` pair. The project object is returned so
@@ -901,7 +921,7 @@ def resolve_project_chat(project_id: str | None, chat_id: str | None) -> tuple[P
     project = _resolve_project(project_id)
 
     if chat_id is None:
-        chat_id = store.create_chat(project.id).id
+        chat_id = store.create_chat(project.id, title=new_chat_title).id
     else:
         chat = store.get_chat(chat_id)
         if chat is None or chat.project_id != project.id:
@@ -1172,9 +1192,22 @@ def _persist_user_message(chat_id: str | None, history: list[ModelMessage]) -> N
     """
     if chat_id is None:
         return
-    latest_user = next((m for m in reversed(history) if m.role == "user" and m.content), None)
+    latest_user = _latest_user_text(history)
     if latest_user is not None:
-        store.append_message(chat_id, Message(role="user", content=latest_user.content or ""))
+        store.append_message(chat_id, Message(role="user", content=latest_user))
+
+
+def _latest_user_text(history: list[ModelMessage]) -> str | None:
+    """Return the newest user message with content: the one a turn records.
+
+    Arguments:
+        history: The chronological turn history.
+
+    Returns:
+        That message's text, or None when the request carries no user text.
+    """
+    latest = next((m for m in reversed(history) if m.role == "user" and m.content), None)
+    return latest.content if latest is not None else None
 
 
 def _persist_assistant_message(chat_id: str | None, text: str) -> None:
@@ -1298,6 +1331,114 @@ async def _capture_proposals(
     return proposals_to_artifact(proposals)
 
 
+def _claim_untitled_chat(chat_id: str, stand_in: str) -> PendingTitle | None:
+    """Give an existing chat its stand-in title if this turn is its first (#396).
+
+    A chat qualifies when it has no title and no messages yet, which is how a chat
+    made through ``POST /v1/chats`` without a title starts. The stand-in is written
+    with the same compare-and-set the model title uses, so of two first turns racing
+    on one chat only one claims it, and a rename that lands first wins. The write and
+    the pending record are one step against a rename, so no rename can fall between
+    them unrecorded.
+
+    Arguments:
+        chat_id: The existing chat the turn names.
+        stand_in: The stand-in title from the turn's message.
+
+    Returns:
+        The pending title when this turn set the stand-in and should title the chat
+        after the reply; None when the chat already has a title or earlier messages.
+    """
+    with pending_titles.writing():
+        if store.list_messages(chat_id, limit=1).items:
+            return None
+        if not store.replace_chat_title(chat_id, None, stand_in):
+            return None
+        return pending_titles.begin(chat_id)
+
+
+async def _title_new_chat(
+    chat_id: str,
+    stand_in: str,
+    first_message: str,
+    reply_text: str,
+    *,
+    pending: PendingTitle,
+    client: ModelClient,
+    model: str,
+) -> None:
+    """Give a chat this turn opened the model's title, if the stand-in is still set.
+
+    Runs once the reply is done, on the turn's model and under its hold (#396). The
+    model's answer replaces the stand-in only when no rename went through this
+    process's ``PATCH`` route meanwhile (``pending.renamed``, which catches a rename to
+    exactly the stand-in's words) and the chat still carries the stand-in, in one
+    conditional write (which catches a writer in another process), so a rename made
+    meanwhile always wins. A title is a
+    convenience: a failure, a timeout, or an unusable answer only logs and keeps the
+    stand-in, and never fails or holds up the turn past ``_TITLE_TIMEOUT_SECONDS``.
+
+    Arguments:
+        chat_id: The chat whose first message this turn stored.
+        stand_in: The stand-in title the turn gave the chat.
+        first_message: The user's message that opened the chat.
+        reply_text: The assistant's reply to it.
+        pending: The record of this pending title, ended here.
+        client: The model client the turn ran on.
+        model: The backend tag the turn ran on.
+    """
+    try:
+        await _write_model_title(
+            chat_id, stand_in, first_message, reply_text, pending, client, model
+        )
+    finally:
+        pending.end()
+
+
+async def _write_model_title(
+    chat_id: str,
+    stand_in: str,
+    first_message: str,
+    reply_text: str,
+    pending: PendingTitle,
+    client: ModelClient,
+    model: str,
+) -> None:
+    """Generate the model title and swap it in. See :func:`_title_new_chat`.
+
+    Arguments:
+        chat_id: The chat whose first message this turn stored.
+        stand_in: The stand-in title the turn gave the chat.
+        first_message: The user's message that opened the chat.
+        reply_text: The assistant's reply to it.
+        pending: The record of this pending title.
+        client: The model client the turn ran on.
+        model: The backend tag the turn ran on.
+    """
+    try:
+        title = await asyncio.wait_for(
+            generate_title(client, model=model, first_message=first_message, reply=reply_text),
+            timeout=_TITLE_TIMEOUT_SECONDS,
+        )
+    except Exception:  # a title never breaks the turn
+        logger.warning("chat title failed, keeping the stand-in", exc_info=True)
+        return
+    if title is None:
+        logger.info("chat title answer was not usable, keeping the stand-in")
+        return
+    if title == stand_in:
+        return
+    try:
+        with pending_titles.writing():
+            if pending.renamed:
+                logger.info("chat was renamed before its title landed; leaving it")
+                return
+            if not store.replace_chat_title(chat_id, stand_in, title):
+                logger.info("chat was renamed or deleted before its title landed; leaving it")
+    except Exception:
+        logger.warning("chat title could not be saved, keeping the stand-in", exc_info=True)
+
+
 @app.post("/v1/chat/completions", response_model=ChatCompletionResponse)
 async def chat_completions(
     request: ChatCompletionRequest,
@@ -1402,6 +1543,8 @@ class _LeaseReleasingStreamingResponse(StreamingResponse):
         lease: The turn's model lease.
         media_type: The response media type.
         headers: The response headers.
+        on_close: Called once sending ends however it ended, before the lease is
+            released (forgets the turn's pending chat title, #396), or None.
     """
 
     def __init__(
@@ -1411,9 +1554,11 @@ class _LeaseReleasingStreamingResponse(StreamingResponse):
         lease: ModelLease,
         media_type: str,
         headers: dict[str, str],
+        on_close: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(content, media_type=media_type, headers=headers)
         self._lease = lease
+        self._on_close = on_close
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Send the response, then release the lease however sending ended.
@@ -1426,6 +1571,8 @@ class _LeaseReleasingStreamingResponse(StreamingResponse):
         try:
             await super().__call__(scope, receive, send)
         finally:
+            if self._on_close is not None:
+                self._on_close()
             self._lease.release()
 
 
@@ -1461,9 +1608,103 @@ async def _complete_on_model(
     Returns:
         The aggregated completion, or the streamed SSE response.
     """
-    project, chat_id = _resolve_routing(
-        request, project_header=x_sotto_project_id, chat_header=x_sotto_chat_id
+    # The turn that stores a chat's first message titles it (#396): at once with the
+    # first words of that message, then with the model's title after the reply. That
+    # is a chat this turn creates, or an existing chat that has no title and no
+    # messages yet (the phone's New chat makes one through POST /v1/chats). store:false
+    # records nothing, and a chat with a title or with earlier turns is never retitled.
+    first_message = _latest_user_text(history)
+    stand_in = fallback_title(first_message) if first_message is not None else None
+    project, chat_id, created = _resolve_routing(
+        request,
+        project_header=x_sotto_project_id,
+        chat_header=x_sotto_chat_id,
+        new_chat_title=stand_in,
     )
+    # The pending record lets a rename win even when it equals the stand-in. A chat
+    # this turn created cannot be renamed before its id is echoed, so it is recorded
+    # right after creation; an existing chat is recorded in the same step as its claim.
+    pending: PendingTitle | None = None
+    if (
+        chat_id is not None
+        and request.store is not False
+        and stand_in is not None
+        and first_message is not None
+    ):
+        pending = (
+            pending_titles.begin(chat_id) if created else _claim_untitled_chat(chat_id, stand_in)
+        )
+    title_chat: Callable[[str], Awaitable[None]] | None = None
+    if (
+        pending is not None
+        and chat_id is not None
+        and stand_in is not None
+        and first_message is not None
+    ):
+        title_chat = functools.partial(
+            _title_new_chat,
+            chat_id,
+            stand_in,
+            first_message,
+            pending=pending,
+            client=client,
+            model=model,
+        )
+    try:
+        return await _run_routed_turn(
+            request,
+            response,
+            ctx,
+            history,
+            project=project,
+            chat_id=chat_id,
+            title_chat=title_chat,
+            pending=pending,
+            client=client,
+            model=model,
+            lease=lease,
+        )
+    except BaseException:
+        # The response never formed (or the buffered turn failed), so no title is
+        # coming: forget the pending record. Ending it twice is a no-op.
+        if pending is not None:
+            pending.end()
+        raise
+
+
+async def _run_routed_turn(
+    request: ChatCompletionRequest,
+    response: Response,
+    ctx: TurnContext,
+    history: list[ModelMessage],
+    *,
+    project: Project,
+    chat_id: str | None,
+    title_chat: Callable[[str], Awaitable[None]] | None,
+    pending: PendingTitle | None,
+    client: ModelClient,
+    model: str,
+    lease: ModelLease,
+) -> ChatCompletionResponse | StreamingResponse:
+    """Run a turn whose project and chat are resolved. See :func:`_complete_on_model`.
+
+    Arguments:
+        request: The chat completion request body.
+        response: The response object, for the echoed id headers.
+        ctx: The turn context.
+        history: The request's messages as model messages.
+        project: The resolved project.
+        chat_id: The resolved chat id, or None for a stateless turn.
+        title_chat: Titles the chat after the reply, or None when this turn does not.
+        pending: The record of the chat's pending title, or None.
+        client: The model client.
+        model: The backend tag the turn runs on.
+        lease: The turn's hold on ``model``.
+
+    Returns:
+        The aggregated completion, or the streamed SSE response.
+    """
+
     project_id = project.id
     ctx.project_id = project_id
     # None for a stateless turn: an audited tool invocation is then recorded as
@@ -1506,6 +1747,7 @@ async def _complete_on_model(
             on_capture=lambda text: _capture_proposals(
                 ctx, text, project.memory_overrides, client=client, model=model
             ),
+            after_reply=title_chat,
         )
         headers = {
             "Cache-Control": "no-cache",
@@ -1519,32 +1761,43 @@ async def _complete_on_model(
         if chat_id is not None:
             headers["X-Sotto-Chat-Id"] = chat_id
         return _LeaseReleasingStreamingResponse(
-            body, lease=lease, media_type="text/event-stream", headers=headers
+            body,
+            lease=lease,
+            media_type="text/event-stream",
+            headers=headers,
+            on_close=pending.end if pending is not None else None,
         )
 
+    # The lease covers the reply and the new chat's title after it, which runs on
+    # the same model before the response returns (#396).
     try:
         turn = await run_agent_turn_buffered(
             ctx, client=client, model=model, dispatcher=_tool_dispatcher, audit=_audit_log
         )
+        # A backend that failed mid-turn yields finish_reason "error". Surface it as
+        # a 502 rather than a 200 with empty content, and return before persisting
+        # so a failed generation never pollutes the canonical store (api.md section
+        # 9.1). The streaming path does the same in sse.py.
+        if turn.finish_reason == "error":
+            raise APIError(
+                status_code=502,
+                message="the model backend did not complete the turn",
+                type_="upstream_error",
+                param=None,
+                code="model_backend_unavailable",
+            )
+        reply = turn.text
+        # Persist symmetrically with the streamed path (api.md section 7): a
+        # completed turn is saved under its resolved chat regardless of response
+        # form, so a client that reuses the returned chat_id finds the reply in its
+        # history.
+        _persist_assistant_message(record_chat_id, reply)
+        if title_chat is not None:
+            await title_chat(reply)
     finally:
+        if pending is not None:
+            pending.end()
         lease.release()
-    # A backend that failed mid-turn yields finish_reason "error". Surface it as a
-    # 502 rather than a 200 with empty content, and return before persisting so a
-    # failed generation never pollutes the canonical store (api.md section 9.1).
-    # The streaming path does the same in sse.py.
-    if turn.finish_reason == "error":
-        raise APIError(
-            status_code=502,
-            message="the model backend did not complete the turn",
-            type_="upstream_error",
-            param=None,
-            code="model_backend_unavailable",
-        )
-    reply = turn.text
-    # Persist symmetrically with the streamed path (api.md section 7): a completed
-    # turn is saved under its resolved chat regardless of response form, so a
-    # client that reuses the returned chat_id finds the reply in its history.
-    _persist_assistant_message(record_chat_id, reply)
 
     prompt_tokens = sum(len((m.content or "").split()) for m in history)
     completion_tokens = len(reply.split())

@@ -48,6 +48,11 @@ type OnComplete = Callable[[str, str, Usage], None]
 # building it may call the model (memory capture). Runs only on a successful turn.
 type OnCapture = Callable[[str], Awaitable[dict[str, object] | None]]
 
+# Given the full assistant reply, do best-effort work that must finish before the
+# stream ends but emits nothing (titling a new chat, #396). Runs only on a
+# successful turn, after the capture artifact and before [DONE].
+type AfterReply = Callable[[str], Awaitable[None]]
+
 
 def _error_event(message: str, *, type_: str, code: str) -> str:
     """Frame the mid-stream error envelope event (api.md section 9.2).
@@ -124,6 +129,7 @@ async def sse_chat_stream(
     include_usage: bool = False,
     on_complete: OnComplete | None = None,
     on_capture: OnCapture | None = None,
+    after_reply: AfterReply | None = None,
 ) -> AsyncIterator[str]:
     """Adapt an agent event stream into the chat-completion SSE wire shape.
 
@@ -145,6 +151,11 @@ async def sse_chat_stream(
             non-None result is framed as one ``data:`` event after the terminal (and
             optional usage) chunk and before ``[DONE]``; a stock OpenAI client
             ignores it (api.md section 8.4). It is not called for an aborted turn.
+        after_reply: Awaited once with the full reply text after the terminal,
+            usage, and capture events and before ``[DONE]``, for post-reply work a
+            client should see the result of once the stream ends (the new chat's
+            title, #396). It emits nothing, a failure in it is logged and never
+            suppresses ``[DONE]``, and it is not called for an aborted turn.
 
     Yields:
         Framed SSE event strings, ending with the ``[DONE]`` sentinel.
@@ -222,5 +233,15 @@ async def sse_chat_stream(
             artifact = None
         if artifact is not None:
             yield _event(artifact)
+
+    # Post-reply work (the new chat's title) runs here, after everything the client
+    # renders and before [DONE], so a client that re-reads its chat list when the
+    # stream ends sees the result. Best-effort like capture: a failure is logged and
+    # [DONE] still follows. A cancellation still propagates.
+    if after_reply is not None:
+        try:
+            await after_reply("".join(parts))
+        except Exception:
+            logger.warning("post-reply hook failed; finishing the stream", exc_info=True)
 
     yield DONE_SENTINEL

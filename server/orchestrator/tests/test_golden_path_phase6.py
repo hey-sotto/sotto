@@ -42,6 +42,7 @@ from collections.abc import AsyncIterator, Iterator
 import httpx
 import pytest
 
+from orchestrator.chat_titles import is_title_request
 from orchestrator.config import MemoryRetrievalConfig
 from orchestrator.db import to_sync_url
 from orchestrator.embedding import LexicalEmbedder
@@ -223,8 +224,11 @@ async def _system_prompt_for_turn(
         headers=headers,
     )
     assert response.status_code == 200, response.text
-    assert len(backend.calls) == before + 1
-    return backend.calls[-1].messages[0].content
+    # A turn that creates its chat also asks for the chat's title afterwards (#396);
+    # the prompt under test is the reply's.
+    replies = [call for call in backend.calls[before:] if not is_title_request(call)]
+    assert len(replies) == 1
+    return replies[0].messages[0].content
 
 
 async def test_phase6_golden_path_capture_recall_and_scope(

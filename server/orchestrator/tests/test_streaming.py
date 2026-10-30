@@ -19,6 +19,7 @@ from collections.abc import AsyncIterator
 import httpx
 import pytest
 
+from orchestrator.chat_titles import is_title_request
 from orchestrator.main import app, get_model_client
 from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
 from orchestrator.model.types import AgentEvent, AssistantTextDelta, TurnCompleted
@@ -674,11 +675,14 @@ async def test_stream_emits_capture_artifact_when_project_enables_it(
         if p != "[DONE]" and json.loads(p).get("object") == "sotto.memory.proposals"
     ]
     assert len(artifacts) == 1
-    # The reply and the capture extraction both ran on the one served model.
+    # The reply, the capture extraction, and the new chat's title (#396) all ran on
+    # the one served model, in that order.
     assert [call.model for call in backend.calls] == [
         "sotto-test-model:latest",
         "sotto-test-model:latest",
+        "sotto-test-model:latest",
     ]
+    assert is_title_request(backend.calls[-1])
     assert artifacts[0]["data"] == [
         {
             "content": "Prefers metric units and 24-hour time.",
@@ -750,5 +754,6 @@ async def test_non_streaming_never_captures_even_when_enabled(
     body = response.json()
     assert body["object"] == "chat.completion"
     assert "sotto.memory" not in json.dumps(body)
-    # Only the chat turn hit the backend: capture did not run on this path.
-    assert len(backend.calls) == 1
+    # Only the chat turn (and the new chat's title, #396) hit the backend: capture
+    # did not run on this path.
+    assert len([call for call in backend.calls if not is_title_request(call)]) == 1
