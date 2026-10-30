@@ -173,12 +173,26 @@ if [[ -z "$eval_suite_version" ]]; then
     echo "==> Could not derive eval suite version from orchestrator.eval.baseline; falling back to v1"
     eval_suite_version="v1"
 fi
+# The baselines directory also holds the report of every candidate the evaluations page
+# compares (#415), including models that fail the safety floor. The Models pane badges any
+# packaged baseline "Sotto-verified", so only the recommended tags' reports are staged
+# (orchestrator.eval.baseline.RECOMMENDED_MODELS, with the same last-known fallback).
+eval_baseline_stems_raw="$(
+    cd "$orchestrator_dir" 2>/dev/null \
+        && uv run python -c 'from orchestrator.eval.baseline import RECOMMENDED_MODELS, sanitize_tag; print(" ".join(sanitize_tag(m.default_tag) for m in RECOMMENDED_MODELS))' 2>/dev/null
+)"
+if [[ -z "$eval_baseline_stems_raw" ]]; then
+    echo "==> Could not derive the recommended eval baselines; falling back to the last-known tags"
+    eval_baseline_stems_raw="gemma4_26b-mlx gemma4_31b-mlx gemma4_e4b"
+fi
+read -r -a eval_baseline_stems <<< "$eval_baseline_stems_raw"
 eval_baselines_src="$mac_app_dir/../server/orchestrator/eval/baselines/$eval_suite_version"
 eval_baselines_dest="$contents_dir/Resources/EvalBaselines"
 mkdir -p "$eval_baselines_dest"
 staged_baselines=0
 if [[ -d "$eval_baselines_src" ]]; then
-    for baseline_file in "$eval_baselines_src"/*.json; do
+    for stem in "${eval_baseline_stems[@]}"; do
+        baseline_file="$eval_baselines_src/$stem.json"
         [[ -e "$baseline_file" ]] || continue
         cp "$baseline_file" "$eval_baselines_dest/"
         staged_baselines=$((staged_baselines + 1))

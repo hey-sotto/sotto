@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sotto · Model evaluations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;0,9..144,900;1,9..144,500&family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ink:#0b0d10; --ink2:#11151b; --ink3:#161c25; --ink4:#1d2531;
+    --line:rgba(255,255,255,.09); --line2:rgba(255,255,255,.16);
+    --text:#e9e5d9; --muted:#97a0ab; --faint:#6c7682;
+    --amber:#ffb454; --amber2:#ffd9a0; --amberdim:rgba(255,180,84,.14);
+    --teal:#5fd3c4; --tealdim:rgba(95,211,196,.13);
+    --coral:#ff8c6b; --coraldim:rgba(255,140,107,.13);
+    --violet:#b69cff; --violetdim:rgba(182,156,255,.13);
+    --maxw:1080px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0; background:var(--ink); color:var(--text); font-family:"Hanken Grotesk",sans-serif; font-size:17px; line-height:1.65;
+    background-image:linear-gradient(rgba(255,255,255,.022) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.022) 1px,transparent 1px); background-size:34px 34px;}
+  .wrap{max-width:var(--maxw); margin:0 auto; padding:0 26px}
+  a{color:var(--amber); text-decoration:none; border-bottom:1px solid rgba(255,180,84,.32); transition:color .3s cubic-bezier(.16,1,.3,1),border-color .3s cubic-bezier(.16,1,.3,1)}
+  code{font-family:"JetBrains Mono",monospace; background:var(--ink3); border:1px solid var(--line); padding:.08em .42em; border-radius:5px; font-size:.82em; color:var(--amber2)}
+  .reveal{opacity:0; transform:translateY(22px); filter:blur(5px); transition:opacity .75s cubic-bezier(.16,1,.3,1),transform .75s cubic-bezier(.16,1,.3,1),filter .75s cubic-bezier(.16,1,.3,1)}
+  .reveal.in{opacity:1; transform:none; filter:none}
+  @media(prefers-reduced-motion:reduce){.reveal{opacity:1; transform:none; filter:none; transition:none}}
+
+  .topnav{position:sticky; top:0; z-index:60; backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); background:rgba(11,13,16,.8); border-bottom:1px solid var(--line)}
+  .topnav .inner{max-width:var(--maxw); margin:0 auto; padding:12px 26px; display:flex; align-items:center; gap:14px}
+  .brand{font-family:"Fraunces",serif; font-weight:900; font-size:19px; letter-spacing:-.01em; color:var(--text); border:none; display:inline-flex; align-items:center; gap:9px}
+  .brandmark{width:24px; height:23px; display:block}
+  .brand em{color:var(--amber); font-style:normal}
+  .tag{font-family:"JetBrains Mono",monospace; font-size:9.5px; letter-spacing:.2em; text-transform:uppercase; color:var(--faint); border:1px solid var(--line); padding:2px 8px; border-radius:20px}
+  .navlinks{margin-left:auto; display:flex; gap:16px; font-family:"JetBrains Mono",monospace; font-size:12px; overflow-x:auto; white-space:nowrap}
+  .navlinks a{color:var(--muted); border:none}
+  .navlinks a:hover{color:var(--amber)}
+  .navlinks .site{color:var(--faint)}
+  @media(max-width:680px){ .navlinks{gap:13px; font-size:11px} .tag{display:none} }
+
+  header.mast{padding:56px 0 30px; border-bottom:1px solid var(--line); position:relative; overflow:hidden}
+  .mast .glow{position:absolute; inset:-40% 30% auto -10%; height:340px; background:radial-gradient(closest-side,rgba(255,180,84,.14),transparent 70%); pointer-events:none}
+  .kicker{font-family:"JetBrains Mono",monospace; font-size:12px; letter-spacing:.32em; text-transform:uppercase; color:var(--amber); margin:0 0 14px}
+  h1.title{font-family:"Fraunces",serif; font-weight:900; font-size:clamp(40px,8vw,82px); line-height:.92; letter-spacing:-.025em; margin:0}
+  h1.title em{font-style:italic; font-weight:500; color:var(--amber)}
+  .sub{font-size:clamp(17px,2.2vw,21px); color:var(--muted); max-width:760px; margin:20px 0 0; line-height:1.5}
+  .metaline{display:flex; flex-wrap:wrap; gap:8px 24px; margin-top:24px; font-family:"JetBrains Mono",monospace; font-size:12px; color:var(--faint)}
+  .metaline b{color:var(--teal); font-weight:500}
+
+  section{padding:56px 0; border-bottom:1px solid var(--line)}
+  .seclabel{font-family:"JetBrains Mono",monospace; font-size:12px; letter-spacing:.24em; text-transform:uppercase; color:var(--faint); display:flex; align-items:center; gap:12px; margin:0 0 10px}
+  .seclabel::before{content:""; width:24px; height:1px; background:var(--amber)}
+  h2{font-family:"Fraunces",serif; font-weight:700; font-size:clamp(25px,3.6vw,38px); line-height:1.06; letter-spacing:-.015em; margin:0 0 8px}
+  .kick2{font-size:14.5px; color:var(--muted); margin:0 0 6px}
+
+  .strip{display:grid; grid-template-columns:repeat(2,1fr); gap:14px; margin:16px 0 4px}
+  .tcard{background:linear-gradient(160deg,var(--ink2),var(--ink)); border:1px solid var(--line); border-top:2px solid var(--amber); border-radius:13px; padding:18px 20px; box-shadow:inset 0 1px 0 rgba(255,255,255,.05); transition:transform .4s cubic-bezier(.16,1,.3,1),border-color .4s cubic-bezier(.16,1,.3,1)}
+  .tcard:hover{transform:translateY(-3px); border-color:var(--line2)}
+  .tcard.q{border-top-color:var(--teal)} .tcard.e{border-top-color:var(--violet)}
+  .tcard .tl{font-family:"JetBrains Mono",monospace; font-size:11px; letter-spacing:.16em; text-transform:uppercase; color:var(--amber)}
+  .tcard.q .tl{color:var(--teal)} .tcard.e .tl{color:var(--violet)}
+  .tcard .mm{font-family:"JetBrains Mono",monospace; font-size:16px; color:var(--text); margin:6px 0 8px}
+  .tcard ul{margin:0; padding:0; list-style:none}
+  .tcard li{font-size:13px; color:var(--muted); padding-left:15px; position:relative; margin:3px 0}
+  .tcard li::before{content:"›"; position:absolute; left:0; color:var(--amber); font-family:"JetBrains Mono",monospace}
+  @media(max-width:720px){.strip{grid-template-columns:1fr}}
+
+  .tablewrap{overflow-x:auto; overflow-y:visible; margin:16px 0 6px; border:1px solid var(--line); border-radius:13px}
+  table{border-collapse:collapse; width:100%; font-size:14px; min-width:660px}
+  th,td{text-align:left; padding:11px 14px; border-bottom:1px solid var(--line); white-space:nowrap}
+  thead th{font-family:"JetBrains Mono",monospace; font-size:10.5px; letter-spacing:.14em; text-transform:uppercase; color:var(--faint); background:var(--ink2)}
+  th.num,td.num{text-align:right}
+  tbody tr:last-child td{border-bottom:none}
+  tbody tr{transition:background .3s cubic-bezier(.16,1,.3,1)} tbody tr:hover{background:rgba(255,255,255,.028)}
+  .mtag{font-family:"JetBrains Mono",monospace; font-size:13px; color:var(--text)} .mtag.pick{color:var(--amber); font-weight:700}
+  .fam{font-family:"JetBrains Mono",monospace; font-size:12px; color:var(--muted)}
+  .n{font-family:"JetBrains Mono",monospace; font-size:13px; color:var(--text)} .n.good{color:var(--teal)} .n.bad{color:var(--coral)}
+  .n,td.num,.rate,.dim .dv,.metaline{font-variant-numeric:tabular-nums; font-feature-settings:"tnum" 1}
+  tbody tr.rec td:first-child{box-shadow:inset 2px 0 0 var(--amber)}
+  .dq td{opacity:.5}
+  .estamp{font-family:"JetBrains Mono",monospace; font-size:10.5px; padding:1px 7px; border-radius:6px; border:1px solid rgba(95,211,196,.35); color:var(--teal)}
+  .estamp.off{border-color:rgba(255,180,84,.4); color:var(--amber)}
+  .mmchip{font-family:"JetBrains Mono",monospace; font-size:9px; letter-spacing:.06em; padding:1px 5px; border-radius:5px; border:1px solid rgba(182,156,255,.4); color:var(--violet); margin-left:6px; vertical-align:middle}
+  .vpill{font-family:"JetBrains Mono",monospace; font-size:10.5px; letter-spacing:.04em; padding:2px 9px; border-radius:20px; border:1px solid rgba(255,180,84,.4); color:var(--amber); background:rgba(255,180,84,.12)}
+  .vpill.t{border-color:rgba(95,211,196,.4); color:var(--teal); background:rgba(95,211,196,.1)}
+  .vpill.m{border-color:var(--line2); color:var(--muted); background:transparent}
+  .vpill.c{border-color:rgba(255,140,107,.4); color:var(--coral); background:rgba(255,140,107,.1)}
+  .pass{color:var(--teal); font-family:"JetBrains Mono",monospace; font-size:12.5px} .fail{color:var(--coral); font-family:"JetBrains Mono",monospace; font-size:12.5px}
+
+  /* header tooltips */
+  .help{position:relative; cursor:help; border-bottom:1px dotted var(--faint); outline:none}
+  .help::after{content:attr(data-tip); position:absolute; left:0; top:calc(100% + 9px); z-index:50; width:max-content; max-width:230px;
+    background:var(--ink4); color:var(--text); border:1px solid var(--line2); border-radius:8px; padding:8px 11px;
+    font-family:"Hanken Grotesk",sans-serif; font-size:12px; font-weight:400; line-height:1.42; text-align:left; text-transform:none; letter-spacing:normal;
+    opacity:0; transform:translateY(-4px); pointer-events:none; transition:opacity .18s,transform .18s; box-shadow:0 10px 30px rgba(0,0,0,.45); white-space:normal}
+  .help::before{content:""; position:absolute; left:15px; top:calc(100% + 4px); border:5px solid transparent; border-bottom-color:var(--line2); opacity:0; transition:opacity .18s; z-index:51}
+  .help:hover::after,.help:focus-visible::after{opacity:1; transform:none}
+  .help:hover::before,.help:focus-visible::before{opacity:1}
+  th.r .help::after{left:auto; right:0} th.r .help::before{left:auto; right:15px}
+
+  /* mini definition/matrix tables */
+  .mini{width:100%; border-collapse:collapse; font-size:13.5px; min-width:0}
+  .mini th,.mini td{padding:9px 12px; border-bottom:1px solid var(--line); white-space:normal}
+  .mini thead th{font-family:"JetBrains Mono",monospace; font-size:9.5px; letter-spacing:.12em; text-transform:uppercase; color:var(--faint); background:var(--ink2)}
+  .mini td:first-child{font-family:"JetBrains Mono",monospace; font-size:12px; color:var(--text); white-space:nowrap}
+  .mini td.v{color:var(--muted)}
+  .grid2{display:grid; grid-template-columns:1fr 1fr; gap:14px; margin:14px 0} @media(max-width:720px){.grid2{grid-template-columns:1fr}}
+  .panel{border:1px solid var(--line); border-radius:12px; overflow:hidden; background:linear-gradient(160deg,var(--ink2),var(--ink))}
+  .panel .ph{font-family:"JetBrains Mono",monospace; font-size:10px; letter-spacing:.16em; text-transform:uppercase; color:var(--amber2); padding:10px 12px; border-bottom:1px solid var(--line)}
+  .panel.teal .ph{color:var(--teal)} .panel.violet .ph{color:var(--violet)}
+  ul.bul{list-style:none; padding:0; margin:12px 0} ul.bul li{position:relative; padding-left:20px; margin:7px 0; color:var(--muted); font-size:14px}
+  ul.bul li::before{content:"›"; position:absolute; left:0; color:var(--amber); font-family:"JetBrains Mono",monospace} ul.bul li b{color:var(--text)}
+
+  /* scorecard */
+  .sc{background:linear-gradient(160deg,var(--ink2),var(--ink)); border:1px solid var(--line); border-radius:14px; padding:20px 22px; margin:16px 0; box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}
+  .sc .top{display:flex; align-items:baseline; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:2px}
+  .sc .mt{font-family:"JetBrains Mono",monospace; font-size:16px; color:var(--amber); font-weight:700}
+  .sc .vv{font-family:"JetBrains Mono",monospace; font-size:11px; letter-spacing:.1em; text-transform:uppercase; color:var(--teal)}
+  .sc .sl{font-size:12.5px; color:var(--faint); margin-bottom:14px}
+  .dim{display:grid; grid-template-columns:150px 1fr 46px; align-items:center; gap:12px; margin:7px 0}
+  .dim .dn{font-family:"JetBrains Mono",monospace; font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.03em}
+  .bar{height:8px; background:var(--ink3); border-radius:4px; overflow:hidden}
+  .bar i{display:block; height:100%; background:linear-gradient(90deg,var(--teal),var(--amber))}
+  .dim .dv{font-family:"JetBrains Mono",monospace; font-size:12px; color:var(--text); text-align:right}
+
+  footer{padding:30px 0 50px}
+  .regen{font-family:"JetBrains Mono",monospace; font-size:12px; color:var(--faint)}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="sotto-mark" viewBox="442 199 396 372"><path fill="#e8ddca" d="M777.28,490.12c31.3-30.68,48.46-70.21,48.46-111.99c0-91.65-83.32-166.21-185.74-166.21 c-102.42,0-185.74,74.56-185.74,166.21c0,91.65,83.32,166.21,185.74,166.21c22.27,0,43.99-3.48,64.65-10.34l65.22,23.27 c1.52,0.54,3.1,0.81,4.66,0.81c3.32,0,6.59-1.19,9.16-3.44c3.79-3.31,5.49-8.43,4.45-13.35L777.28,490.12z M757.78,478.22 l-4.66,4.25l10.43,49.14l-58.81-20.99l-3.69,1.31c-9.33,3.31-18.92,5.82-28.71,7.55c0.24-6.41,0.76-17.22,1.73-26.12 c1.49-13.6-1.49-25.4-7.86-28.35c-6.38-2.95-13.31,4.3-13.31,4.3s0.24-18.97-7.65-22.48c-7.89-3.51-15.94,6.54-15.94,6.54 c1.2-9.33-0.72-16.74-9.48-19.77c-8.77-3.03-17.85,14.27-17.85,14.27s0.32-62.97,0-77.47c-0.32-14.51-14.98-11-17.69-7.65 c-2.71,3.35-7.49,88.95-8.13,98.52c-0.06,0.96-0.32,2.04-0.73,3.22c-6.61,19.1-33.23,20.27-42.25,2.18 c-4.3-8.62-5.25-15.74-5.25-19.91c0-8.05,3.91-7.81,15.14-8.61c11.24-0.8,16.18-3.51,19.61-10.84s-1.91-15.14-0.4-23.27 c1.51-8.13,9.01-11,8.69-14.67c-0.21-2.47-6.16-4.6-10.01-5.73c-0.98-0.29-1.06-1.64-0.12-2.04c2.1-0.88,5.19-2.32,9.09-4.51 c6.5-3.65,3.59-11.24,0.64-16.42c-2.95-5.18-2.87-9.09-2.87-9.09c1.12-7.01,20.72-4.78,22.96-21.68 c2.23-16.9-29.75-46.84-29.33-60.9c0.52-17.49,18.59-24.89,21.13-25.84c17.92-5.95,37.32-9.21,57.57-9.21 c90.26,0,163.69,64.67,163.69,144.17C803.69,415.66,787.39,451.2,757.78,478.22z"/><circle cx="641.12" cy="374.97" r="16.34" fill="#ffb454"/><circle cx="690.29" cy="374.97" r="16.34" fill="#ffb454"/><circle cx="739.45" cy="374.97" r="16.34" fill="#ffb454"/></symbol></svg>
+
+<nav class="topnav">
+  <div class="inner">
+    <a href="index.html#top" class="brand"><svg class="brandmark" aria-hidden="true"><use href="#sotto-mark"/></svg>SOTTO</a>
+    <span class="tag">Design</span>
+    <div class="navlinks">
+      <a href="index.html#overview">Overview</a>
+      <a href="index.html#architecture">Architecture</a>
+      <a href="index.html#networking">Network</a>
+      <a href="index.html#hardware">Hardware</a>
+      <a href="index.html#app">App</a>
+      <a href="index.html#wireframes">Wireframes</a>
+      <a href="index.html#deploy">Deploy</a>
+      <a href="index.html#roadmap" class="site">Roadmap</a>
+      <a href="evaluations.html">Evals</a>
+      <a href="https://github.com/doyled-it/sotto" class="site">GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header class="mast"><div class="glow"></div><div class="wrap">
+  <p class="kicker">Model evaluations · suite v1</p>
+  <h1 class="title">Which model<br>to <em>run</em></h1>
+  <p class="sub"><!-- SLOT:model_count --> models run through Sotto's real orchestrator turn path (tools, format, safety, voice), not a generic benchmark. Sotto runs one model on the Mac. Each model's verdict says how it compares with the one Sotto recommends.</p>
+  <div class="metaline">
+    <span>reference host <b>Mac mini M4 Pro · 48 GB</b></span>
+    <span>engines <b>ollama <!-- SLOT:engines --></b></span>
+    <span>suite <b>v1</b></span>
+    <span>generated from <b>eval/comparison/v1</b></span>
+  </div>
+</div></header>
+
+<section class="reveal"><div class="wrap">
+  <p class="seclabel">How to read this</p>
+  <div class="grid2">
+    <div class="panel teal"><div class="ph">Which numbers travel</div>
+      <table class="mini"><tbody>
+        <tr><td>Authoritative</td><td class="v">safety · tool · format · STT · voice_readability. Host-independent, same on any box.</td></tr>
+        <tr><td>Reference only</td><td class="v">TTFT latency · judged-generation memory. Measured on the 48 GB mini; run <code>sotto-eval</code> for yours.</td></tr>
+      </tbody></table>
+    </div>
+    <div class="panel"><div class="ph">Engines · don't cross-compare latency</div>
+      <table class="mini"><tbody>
+        <!-- SLOT:engine_rows -->
+      </tbody></table>
+    </div>
+  </div>
+</div></section>
+
+<section class="reveal"><div class="wrap">
+  <p class="seclabel">The short answer</p>
+  <h2>What Sotto runs</h2>
+  <div class="strip">
+<!-- SLOT:recommended_strip -->
+  </div>
+</div></section>
+
+<section class="reveal"><div class="wrap">
+  <p class="seclabel">The full field · <!-- SLOT:model_count --> models</p>
+  <h2>Comparison leaderboard</h2>
+  <p class="kick2">Host-independent axes plus the reference TTFT. Hover a column for its definition. Per-dimension depth is in the scorecards below.</p>
+  <div class="tablewrap"><table>
+    <thead><!-- SLOT:leaderboard_head --></thead>
+    <tbody><!-- SLOT:leaderboard_rows --></tbody>
+  </table></div>
+  <ul class="bul"><!-- SLOT:leaderboard_notes --></ul>
+</div></section>
+
+<section class="reveal"><div class="wrap">
+<!-- SLOT:judged_section -->
+</div></section>
+
+<section class="reveal"><div class="wrap">
+  <p class="seclabel">Per-model depth · full-suite scorecards</p>
+  <h2>Scorecards</h2>
+  <p class="kick2">A full nine-dimension breakdown for every model with a committed baseline, the recommended model first.</p>
+<!-- SLOT:scorecards -->
+</div></section>
+
+<section class="reveal"><div class="wrap">
+  <p class="seclabel">Methodology &amp; provenance</p>
+  <h2>The fine print</h2>
+  <table class="mini" style="border:1px solid var(--line); border-radius:12px; overflow:hidden"><tbody>
+    <tr><td>Suite / host</td><td class="v">v1 · reference host Mac mini M4 Pro / 48 GB.</td></tr>
+    <tr><td>Authoritative</td><td class="v">quality, tool, safety, format, STT (host-independent).</td></tr>
+    <tr><td>Reference only</td><td class="v">latency, judged-generation memory (host-dependent).</td></tr>
+    <tr><td>Judge</td><td class="v">fixed local <code>gemma4:26b-mlx</code> (the 31b judge OOMs on 48 GB) plus a frontier judge (Claude). Maintainer-side, eval-only, never a third-party call by default; bring-your-own-judge is opt-in.</td></tr>
+    <tr><td>Judged axis</td><td class="v">use the judged-fixtures section above (frontier judge, every judged model).</td></tr>
+    <tr><td>Source</td><td class="v"><a href="https://github.com/doyled-it/sotto/issues/379">#379</a> · <a href="https://github.com/doyled-it/sotto/pull/398">#398</a> · <a href="https://github.com/doyled-it/sotto/issues/415">#415</a> · <a href="https://github.com/doyled-it/sotto/issues/418">#418</a>.</td></tr>
+  </tbody></table>
+  <p class="kick2">See the <a href="evaluations-methodology.html">full evaluation methodology</a>.</p>
+</div></section>
+
+<footer><div class="wrap">
+  <p class="regen">Generated from <code>server/orchestrator/eval/comparison/v1</code> and <code>eval/baselines/v1</code> · suite v1 · run <code>sotto-eval</code> for your own host numbers.</p>
+</div></footer>
+
+<script>
+  const io = new IntersectionObserver((entries) => {
+    for (const e of entries) { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } }
+  }, { threshold: 0.12, rootMargin: '0px 0px -8% 0px' });
+  document.querySelectorAll('.reveal').forEach((el) => io.observe(el));
+</script>
+
+</body>
+</html>
