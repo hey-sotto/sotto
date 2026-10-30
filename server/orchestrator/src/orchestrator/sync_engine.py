@@ -94,11 +94,29 @@ BATCH_BYTE_BUDGET = MAX_SYNC_FRAME - 4096
 HELLO_READ_ATTEMPTS = 3
 """How many times a ``hello`` re-reads the log while live changes land inside the read."""
 
+ACK_WINNER_FRAMES = 4
+"""How many frames' worth of winner records one push's acks may carry (sync.md 5.6).
+
+A ``stale`` result carries the Mac's winning record, and a push can hold 1000
+changes, so without a cap one push could queue hundreds of frames of acks and
+overflow the session's queue. Past the cap a ``stale`` result is sent without its
+winner and the phone keeps the change dirty for a later push.
+"""
+
 _MAX_SEQ = 2**63 - 1
 """The widest seq the log can assign, used to size a change before it has one."""
 
 
-class PushTooLargeError(ValueError):
+class ProtocolError(Exception):
+    """The peer broke the sync protocol; the session ends on ``bad_request``.
+
+    Deliberately not a :class:`ValueError`: a ``ValueError`` raised anywhere else
+    (a store bug, say) is an internal fault, logged with its traceback, never
+    blamed on the peer.
+    """
+
+
+class PushTooLargeError(ProtocolError):
     """A ``push`` carried more than :data:`MAX_PUSH_CHANGES` changes."""
 
 
@@ -324,8 +342,11 @@ class SyncSession:
 
         Holding the next request until then keeps request-reply backpressure: a
         peer that pipelines pulls without reading cannot pile pages up in the
-        queue. The wait is bounded by the writer's send timeout, which drops the
-        session (and so settles the reply) on a stall.
+        queue. The reply waits behind everything already queued, and the send
+        timeout bounds each write, not the queue: a phone that reads just fast
+        enough never to time out can hold its own reply (and so its own session's
+        next request) for up to ``queue_limit`` times ``send_timeout``. Only that
+        session waits; a write that does time out drops it, which settles the reply.
         """
         written: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         if self.enqueue(message, written=written):
@@ -475,6 +496,12 @@ class SyncSession:
     async def _run(self, stream: SyncStreamLike) -> None:
         """Dispatch messages until the peer closes the stream."""
         while (message := await self._recv(stream)) is not None:
+            if self._stream is None:
+                # Dropped while handling the previous request: an aborted transport
+                # can still yield frames the peer had already sent. Serving them
+                # would apply pushes that can never be acknowledged.
+                _logger.debug("dropped sync session: ignoring the frames buffered after it")
+                return
             match message.get("type"):
                 case sync.PULL:
                     await self._handle_pull(message)
@@ -525,7 +552,7 @@ class SyncSession:
         if not isinstance(raw_changes, list):
             # A malformed message, not a malformed change: there is nothing to answer
             # per change, so it ends the session on bad_request like any bad frame.
-            raise ValueError("push.changes must be an array")
+            raise ProtocolError("push.changes must be an array")
 
         if len(raw_changes) > MAX_PUSH_CHANGES:
             # The push runs under the hub's ordering lock, so its size is bounded.
@@ -619,7 +646,11 @@ class SyncSession:
         # own changes but not the cascade the Mac performed on its behalf, so that
         # comes straight back (section 9.1 and the section 11 transcript) through the
         # same drain gate as any live batch.
-        self.enqueue({"type": PUSH_ACK, "results": results})
+        # Split by bytes like a batch: stale results carry the Mac's winners, so one
+        # ack for a large push could outgrow the frame ceiling (section 5.6).
+        for frame in _ack_frames(results):
+            if not self.enqueue({"type": PUSH_ACK, "results": frame}):
+                break
         if cascaded:
             await self.send_live(_by_seq(cascaded))
 
@@ -628,9 +659,12 @@ class SyncSession:
         payload = await stream.recv_frame()
         if payload is None:
             return None
-        message = json.loads(payload)
+        try:
+            message = json.loads(payload)
+        except ValueError as exc:
+            raise ProtocolError(f"sync frame is not valid JSON: {exc}") from exc
         if not isinstance(message, dict):
-            raise ValueError("sync frame is not a JSON object")
+            raise ProtocolError("sync frame is not a JSON object")
         return message
 
     async def _send(self, stream: SyncStreamLike, message: dict[str, Any]) -> None:
@@ -813,16 +847,60 @@ def _error_for(exc: Exception) -> tuple[ErrorCode, str]:
         return "frame_too_large", str(exc)
     if isinstance(exc, PushTooLargeError):
         return "push_too_large", str(exc)
-    if isinstance(exc, ValueError):
+    if isinstance(exc, ProtocolError):
         # A malformed frame (bad JSON, a non-object body, a push whose changes are
         # not an array) is a protocol error, not a crash: report it and close.
         return "bad_request", str(exc)
-    # A store fault (a locked database, a serialization failure) must not end the
-    # session mute: without an answer the phone cannot tell which of its pushed
+    # Anything else is ours, not the peer's: a store fault (a locked database, a
+    # serialization failure, a bug raising ValueError) must not end the session
+    # mute, since without an answer the phone cannot tell which of its pushed
     # changes landed. `push` is idempotent under LWW, so the retry after its
     # reconnect is safe (section 5.8's `internal`).
     _logger.error("sync session failed", exc_info=exc)
     return "internal", "the canonical store failed"
+
+
+def _ack_frames(results: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Split one push's results into ``push_ack`` frames that each fit the budget.
+
+    Results keep their order and each appears once. A ``stale`` result's winner is
+    dropped when the winner alone would overflow a frame (a record no batch can
+    carry, which only a log written outside push and publish can hold), and for
+    every stale result once the push's winners pass :data:`ACK_WINNER_FRAMES`
+    frames' worth, so one push can never queue more than a handful of frames.
+    A push with no changes still gets one (empty) ack.
+    """
+    winner_budget = ACK_WINNER_FRAMES * BATCH_BYTE_BUDGET
+    winner_bytes = 0
+    capped = False
+    frames: list[list[dict[str, Any]]] = []
+    current: list[dict[str, Any]] = []
+    used = 0
+    for result in results:
+        size = len(json.dumps(result)) + 2
+        if "winner" in result:
+            too_big = size > BATCH_BYTE_BUDGET
+            capped = capped or (not too_big and winner_bytes + size > winner_budget)
+            if too_big or capped:
+                _logger.warning(
+                    "sync push_ack omits the winner for %s: %s",
+                    result["id"],
+                    "it is too large for a frame"
+                    if too_big
+                    else "the ack's winner budget is spent",
+                )
+                result = {key: value for key, value in result.items() if key != "winner"}
+                size = len(json.dumps(result)) + 2
+            else:
+                winner_bytes += size
+        if current and used + size > BATCH_BYTE_BUDGET:
+            frames.append(current)
+            current, used = [], 0
+        current.append(result)
+        used += size
+    if current or not frames:
+        frames.append(current)
+    return frames
 
 
 def _chunk_by_bytes(changes: list[Change]) -> list[list[Change]]:

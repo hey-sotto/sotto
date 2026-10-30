@@ -2074,3 +2074,140 @@ async def test_a_pipelined_request_waits_until_the_previous_reply_is_written() -
     stream.end()
     await asyncio.wait_for(serving, timeout=5)
     assert len(stream.of_type("batch")) == 4
+
+
+async def test_a_push_buffered_behind_a_stalled_reply_is_not_applied_after_the_drop() -> None:
+    """Once dropped, frames still buffered on the aborted stream are not dispatched."""
+    store = InMemorySyncStore()
+    stream = _StallingStream()
+    session = SyncSession(store, device_id=MAC, send_timeout=0.05)
+    task = await _attach(session, stream)
+    stream.stalled = True
+    # The pong stalls and drops the session; the push and pull are already buffered.
+    stream.push({"type": "ping", "t": 1})
+    stream.push({"type": "push", "changes": [_message(updated_at=1300)]})
+    stream.push({"type": "pull", "since": 0})
+
+    await asyncio.wait_for(task, 2)
+
+    assert store.head() == 0
+    assert stream.attempts == 1
+
+
+def _stale_push(message_id: str) -> dict[str, Any]:
+    """A pushed message change older than the Mac's copy of it."""
+    return {
+        "entity": "message",
+        "id": message_id,
+        "op": "upsert",
+        "updated_at": 5000,
+        "updated_by": PHONE,
+        "fields": {"chat_id": CHAT_ID, "role": "user", "content": "old", "created_at": 1},
+    }
+
+
+def _store_with_big_winners(count: int, size: int) -> tuple[InMemorySyncStore, list[str]]:
+    """A log holding `count` Mac-side messages of about `size` bytes, newer than any push."""
+    store = InMemorySyncStore()
+    ids = []
+    for n in range(count):
+        message = _mac_message(f"0190d3a0-2222-7000-8000-0000000003{n:02x}", 10_000)
+        assert message.fields is not None
+        message.fields["content"] = "w" * size
+        store.apply_change(message)
+        ids.append(message.id)
+    return store, ids
+
+
+async def test_a_push_ack_with_large_winners_is_split_across_frames() -> None:
+    """Stale results carry the Mac's winners, so one ack can outgrow the frame ceiling."""
+    from orchestrator.sync import MAX_SYNC_FRAME
+
+    store, ids = _store_with_big_winners(3, 3 * 1024 * 1024)
+    session = _session(store)
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push({"type": "push", "changes": [_stale_push(i) for i in ids]})
+
+    await _serve(session, stream)
+
+    acks = stream.of_type("push_ack")
+    assert len(acks) >= 2
+    assert all(size <= MAX_SYNC_FRAME for size in stream.sizes)
+    results = [r for ack in acks for r in ack["results"]]
+    assert [r["id"] for r in results] == ids
+    assert all(r["status"] == "stale" and r["winner"]["id"] == r["id"] for r in results)
+
+
+async def test_winners_past_the_ack_budget_are_omitted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A push's winners are capped; past the cap a stale result carries no winner."""
+    monkeypatch.setattr("orchestrator.sync_engine.BATCH_BYTE_BUDGET", 4096)
+    monkeypatch.setattr("orchestrator.sync_engine.ACK_WINNER_FRAMES", 2)
+    store, ids = _store_with_big_winners(6, 1500)
+    session = _session(store)
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push({"type": "push", "changes": [_stale_push(i) for i in ids]})
+
+    await _serve(session, stream)
+
+    results = [r for ack in stream.of_type("push_ack") for r in ack["results"]]
+    assert [r["id"] for r in results] == ids
+    assert all(r["status"] == "stale" for r in results)
+    with_winner = [r for r in results if "winner" in r]
+    assert 0 < len(with_winner) < len(ids)
+    # The winners kept are the first ones; once the cap is hit none follow.
+    assert results[: len(with_winner)] == with_winner
+    assert all(size <= 4096 + 128 for size in stream.sizes[1:])
+
+
+async def test_a_winner_too_large_for_any_frame_is_omitted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stale result whose winner alone overflows a frame is sent without it."""
+    store, ids = _store_with_big_winners(1, 3000)
+    monkeypatch.setattr("orchestrator.sync_engine.BATCH_BYTE_BUDGET", 2048)
+    session = _session(store)
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push({"type": "push", "changes": [_stale_push(ids[0])]})
+
+    await _serve(session, stream)
+
+    assert stream.of_type("push_ack")[0]["results"] == [{"id": ids[0], "status": "stale"}]
+
+
+class _ValueErrorStore(InMemorySyncStore):
+    """A store whose apply fails with a ValueError, as a buggy backend might."""
+
+    def apply_change(self, change: Change) -> Any:
+        """Fail."""
+        raise ValueError("store bug")
+
+
+async def test_an_unexpected_value_error_is_internal_and_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Only protocol violations are bad_request; a store ValueError is an internal fault."""
+    session = _session(_ValueErrorStore())
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push({"type": "push", "changes": [_message()]})
+
+    with caplog.at_level("ERROR", logger="orchestrator.sync_engine"):
+        await _serve(session, stream)
+
+    assert stream.sent[-1]["code"] == "internal"
+    assert any("store bug" in (r.exc_text or "") for r in caplog.records)
+
+
+async def test_a_frame_that_is_not_json_is_a_bad_request() -> None:
+    """Undecodable bytes are a protocol violation, answered bad_request."""
+    session = _session()
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream._inbound.put_nowait(b"{not json")
+
+    await _serve(session, stream)
+
+    assert stream.sent[-1]["code"] == "bad_request"
