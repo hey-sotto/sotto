@@ -648,9 +648,11 @@ async def test_peer_connected_exposes_direct_boolean(harness: _Harness) -> None:
     assert isinstance(connected["direct"], bool)
     # The relay is disabled in this harness, so every path is an IP path and the
     # connection is direct. This holds even when iroh's per-peer path selection
-    # sits on an earlier connection from this dialer (one dialed on another
-    # interface address the listener advertised), which is the case that once
-    # made this read false on a multi-homed host.
+    # sits on an earlier connection from this dialer, which is the case that once
+    # made this read false on a multi-homed host. There the dialer reaches the
+    # listener on another interface address that it learned from the listener's
+    # NAT-traversal candidates on an earlier connection (not from node.info or the
+    # loopback hint), so the new connection's path differs from the selected one.
     assert connected["direct"] is True
 
 
