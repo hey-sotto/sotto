@@ -46,6 +46,32 @@ def test_load_comparison_reads_the_committed_file():
     assert EVAL_DATA_DIR.is_dir()
 
 
+def test_sotto_eval_data_dir_overrides_the_source_tree(tmp_path, monkeypatch):
+    path = tmp_path / "comparison" / "v1" / "comparison.json"
+    path.parent.mkdir(parents=True)
+    row = {
+        "model_tag": "env:1b",
+        "verdict": {"code": "recommended", "summary": "R"},
+    }
+    path.write_text(json.dumps({"recommended": "env:1b", "rows": [row]}))
+    monkeypatch.setenv("SOTTO_EVAL_DATA_DIR", str(tmp_path))
+    c = load_comparison()
+    assert c is not None and c.recommended == "env:1b"
+
+
+def test_a_missing_sotto_eval_data_dir_warns_and_yields_none(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("SOTTO_EVAL_DATA_DIR", str(tmp_path / "absent"))
+    with caplog.at_level("WARNING"):
+        assert load_comparison() is None
+    assert any("no packaged model comparison" in r.getMessage() for r in caplog.records)
+
+
+def test_a_blank_sotto_eval_data_dir_uses_the_source_tree(monkeypatch):
+    monkeypatch.setenv("SOTTO_EVAL_DATA_DIR", "  ")
+    c = load_comparison()
+    assert c is not None and c.recommended in c.rows
+
+
 def test_load_comparison_tolerates_missing_and_malformed_files(tmp_path):
     assert load_comparison(tmp_path) is None
     path = tmp_path / "comparison" / "v1" / "comparison.json"

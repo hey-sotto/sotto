@@ -14,6 +14,7 @@ envelope for a bad tag.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -58,6 +59,12 @@ class FakeManagementClient:
         ]
         self.pinned: list[str] = []
         self.pin_error: ModelBackendError | None = None
+        self.unloaded: list[str] = []
+        self.unload_error: Exception | None = None
+        # When set, each pin waits on it, so a test can hold a switch open.
+        self.pin_gate: asyncio.Event | None = None
+        self.pins_in_flight = 0
+        self.max_pins_in_flight = 0
         self.pull_events: list[dict[str, Any]] = [
             {"status": "pulling manifest"},
             {"status": "downloading", "total": 100, "completed": 100},
@@ -71,9 +78,21 @@ class FakeManagementClient:
         return self.loaded
 
     async def pin(self, model: str) -> None:
-        if self.pin_error is not None:
-            raise self.pin_error
-        self.pinned.append(model)
+        self.pins_in_flight += 1
+        self.max_pins_in_flight = max(self.max_pins_in_flight, self.pins_in_flight)
+        try:
+            if self.pin_gate is not None:
+                await self.pin_gate.wait()
+            if self.pin_error is not None:
+                raise self.pin_error
+            self.pinned.append(model)
+        finally:
+            self.pins_in_flight -= 1
+
+    async def unload(self, model: str) -> None:
+        if self.unload_error is not None:
+            raise self.unload_error
+        self.unloaded.append(model)
 
     async def pull(self, model: str) -> AsyncIterator[dict[str, Any]]:
         for event in self.pull_events:
@@ -314,6 +333,80 @@ async def test_set_active_bad_tag_is_404_and_does_not_persist(
     error = response.json()["error"]
     assert error["code"] == "model_not_found"
     assert prefs.get_active() is None
+
+
+async def test_set_active_unloads_the_previous_model(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """A switch releases the model it replaces, after the new one is resident."""
+    prefs.set_active("gemma4:26b")
+    response = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    assert response.status_code == 200
+    assert fake_client.pinned == ["gemma4:31b"]
+    assert fake_client.unloaded == ["gemma4:26b"]
+
+
+async def test_reselecting_the_model_in_use_unloads_nothing(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """Picking the model already in use re-pins it and never unloads it."""
+    prefs.set_active("gemma4:31b")
+    await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    assert fake_client.pinned == ["gemma4:31b"]
+    assert fake_client.unloaded == []
+
+
+async def test_a_failed_unload_does_not_fail_the_switch(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """The switch succeeds and persists even when the old model will not unload."""
+    prefs.set_active("gemma4:26b")
+    fake_client.unload_error = ModelBackendError("backend down", status_code=502)
+    response = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    assert response.status_code == 200
+    assert response.json()["active"] == "gemma4:31b"
+    assert prefs.get_active() == "gemma4:31b"
+
+
+async def test_a_failed_pin_unloads_nothing(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """A rejected switch leaves the model in use loaded."""
+    prefs.set_active("gemma4:26b")
+    fake_client.pin_error = ModelBackendError("model 'nope' not found", status_code=404)
+    await http.post("/v1/models/active", json={"model": "nope:1b"})
+    assert fake_client.unloaded == []
+    assert prefs.get_active() == "gemma4:26b"
+
+
+async def test_a_bare_name_is_stored_as_latest(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """A tagless pick is pinned, saved and reported as `name:latest`, as Ollama lists it."""
+    response = await http.post("/v1/models/active", json={"model": "foo"})
+    assert response.json()["active"] == "foo:latest"
+    assert fake_client.pinned == ["foo:latest"]
+    assert prefs.get_active() == "foo:latest"
+    assert (await http.get("/v1/models")).json()["active"] == "foo:latest"
+
+
+async def test_concurrent_switches_never_pin_at_once(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """Two switches in flight run one after the other, and the last one wins."""
+    prefs.set_active("gemma4:26b")
+    gate = asyncio.Event()
+    fake_client.pin_gate = gate
+    first = asyncio.create_task(http.post("/v1/models/active", json={"model": "a:1b"}))
+    second = asyncio.create_task(http.post("/v1/models/active", json={"model": "b:1b"}))
+    # Give both requests time to reach the pin; without the lock both would be in it.
+    await asyncio.sleep(0.05)
+    gate.set()
+    responses = await asyncio.gather(first, second)
+    assert [r.status_code for r in responses] == [200, 200]
+    assert fake_client.max_pins_in_flight == 1
+    assert prefs.get_active() == fake_client.pinned[-1]
+    assert fake_client.unloaded == ["gemma4:26b", fake_client.pinned[0]]
 
 
 async def test_list_models_backend_down_is_502(http: httpx.AsyncClient, prefs: ModelPrefs) -> None:

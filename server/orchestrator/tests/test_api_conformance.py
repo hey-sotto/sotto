@@ -159,7 +159,7 @@ async def test_non_streamed_completion_matches_schema_and_echoes_ids(
     assert parsed.usage.total_tokens > 0
 
     # The served backend tag is reported, never the request alias (api.md 6, 12).
-    assert body["model"] == "sotto-test-model"
+    assert body["model"] == "sotto-test-model:latest"
     assert "system_fingerprint" not in body
 
     assert body["project_id"] and body["chat_id"]
@@ -205,7 +205,7 @@ async def test_streamed_completion_follows_five_step_sequence(
     assert ids.pop().startswith("chatcmpl-")
 
     # Every chunk reports the served backend tag (api.md section 6, section 12).
-    assert {c["model"] for c in chunks} == {"sotto-test-model"}
+    assert {c["model"] for c in chunks} == {"sotto-test-model:latest"}
 
     # Role-first chunk: delta carries only the role, finish_reason null.
     role = chunks[0]

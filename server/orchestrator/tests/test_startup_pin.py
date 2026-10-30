@@ -68,13 +68,13 @@ async def test_a_failed_startup_pin_warns_and_the_server_still_starts(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A model that will not load is a warning naming the pull command, not a crash."""
-    startup_pin_client.fail_with = ModelBackendError("model 'sotto-test-model' not found")
+    startup_pin_client.fail_with = ModelBackendError("model 'sotto-test-model:latest' not found")
     with caplog.at_level(logging.WARNING):
         async with main.lifespan(main.app):
             assert (await client.get("/health")).status_code == 200
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert any(
-        "could not load the selected model 'sotto-test-model' at startup" in w
+        "could not load the selected model 'sotto-test-model:latest' at startup" in w
         and "ollama pull sotto-test-model" in w
         for w in warnings
     )

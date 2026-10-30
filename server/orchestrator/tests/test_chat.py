@@ -72,7 +72,7 @@ async def test_chat_completion_returns_model_reply(client: httpx.AsyncClient) ->
     assert response.status_code == 200
     body = response.json()
     assert body["object"] == "chat.completion"
-    assert body["model"] == "sotto-test-model"
+    assert body["model"] == "sotto-test-model:latest"
     assert body["choices"][0]["message"]["role"] == "assistant"
     # The echo client returns the latest user message verbatim; no "echo:" prefix.
     assert body["choices"][0]["message"]["content"] == "hello world"
@@ -154,7 +154,7 @@ async def test_completion_reports_the_served_tag(client: httpx.AsyncClient) -> N
         json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
     )
     assert r.status_code == 200
-    assert r.json()["model"] == "sotto-test-model"
+    assert r.json()["model"] == "sotto-test-model:latest"
     assert "system_fingerprint" not in r.json()
 
 
@@ -343,7 +343,7 @@ async def test_the_selected_model_is_dispatched(
     client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A turn dispatches the selected model and reports it (api.md 6)."""
-    monkeypatch.setenv("SOTTO_MODEL", "model-26b")
+    monkeypatch.setenv("SOTTO_MODEL", "model:26b")
     scripted = _capture_scripted()
 
     response = await client.post(
@@ -352,15 +352,15 @@ async def test_the_selected_model_is_dispatched(
     )
 
     assert response.status_code == 200
-    assert scripted.calls[0].model == "model-26b"
-    assert response.json()["model"] == "model-26b"
+    assert scripted.calls[0].model == "model:26b"
+    assert response.json()["model"] == "model:26b"
 
 
 async def test_the_selected_model_is_dispatched_when_streaming(
     client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The streamed path dispatches the same selected model as the buffered one."""
-    monkeypatch.setenv("SOTTO_MODEL", "model-26b")
+    monkeypatch.setenv("SOTTO_MODEL", "model:26b")
     scripted = _capture_scripted()
 
     response = await client.post(
@@ -375,7 +375,7 @@ async def test_the_selected_model_is_dispatched_when_streaming(
     assert response.status_code == 200
     # Reading the body drives the SSE generator, which dispatches the turn.
     assert response.text
-    assert scripted.calls[0].model == "model-26b"
+    assert scripted.calls[0].model == "model:26b"
 
 
 async def test_a_new_pick_serves_the_next_turn(
@@ -388,12 +388,12 @@ async def test_a_new_pick_serves_the_next_turn(
     body = {"model": "sotto", "messages": [{"role": "user", "content": "hi"}]}
 
     first = await client.post("/v1/chat/completions", json=body)
-    prefs.set_active("picked-model")
+    prefs.set_active("picked:model")
     second = await client.post("/v1/chat/completions", json=body)
 
-    assert first.json()["model"] == "sotto-test-model"
-    assert second.json()["model"] == "picked-model"
-    assert scripted.calls[-1].model == "picked-model"
+    assert first.json()["model"] == "sotto-test-model:latest"
+    assert second.json()["model"] == "picked:model"
+    assert scripted.calls[-1].model == "picked:model"
 
 
 def _system_text(scripted: ScriptedModelClient) -> str:

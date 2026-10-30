@@ -79,3 +79,22 @@ def test_resolve_selected_model_order(
         resolve_selected_model(persisted=persisted, configured=configured, recommended="rec:tag")
         == expected
     )
+
+
+@pytest.mark.parametrize(
+    ("persisted", "configured", "expected"),
+    [
+        ("foo", None, "foo:latest"),
+        (None, "foo", "foo:latest"),
+        (None, "localhost:5000/org/model", "localhost:5000/org/model:latest"),
+        (None, "foo:latest", "foo:latest"),
+    ],
+)
+def test_resolve_selected_model_spells_a_bare_name_as_latest(
+    persisted: str | None, configured: str | None, expected: str
+) -> None:
+    """A tagless name resolves to `name:latest`, the spelling Ollama lists."""
+    assert (
+        resolve_selected_model(persisted=persisted, configured=configured, recommended="rec:tag")
+        == expected
+    )

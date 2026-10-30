@@ -26,7 +26,7 @@ os.environ.setdefault("DATABASE_URL", f"sqlite+pysqlite:///{_TMP_DIR / 'app.db'}
 # No test reads a developer's model-preferences file, and the resolved model tag is
 # fixed unless a test sets its own.
 os.environ.setdefault("SOTTO_MODEL_PREFS_FILE", str(_TMP_DIR / "model_prefs.json"))
-os.environ.setdefault("SOTTO_MODEL", "sotto-test-model")
+os.environ.setdefault("SOTTO_MODEL", "sotto-test-model:latest")
 
 # The suite drives the ASGI app directly over loopback with no iroh sidecar in front,
 # which is exactly the documented sidecar-less local-testing posture (audio.md section

@@ -80,7 +80,7 @@ async def test_adapter_emits_five_step_sequence_with_usage() -> None:
             events,
             completion_id="chatcmpl-test",
             created=1751049601,
-            model="sotto-test-model",
+            model="sotto-test-model:latest",
             include_usage=True,
         )
     ]
@@ -453,7 +453,7 @@ async def test_every_chunk_names_the_served_tag(client: httpx.AsyncClient) -> No
 
     chunks = [json.loads(p) for p in _parse_sse(body) if p != "[DONE]"]
     assert len(chunks) > 2
-    assert all(chunk["model"] == "sotto-test-model" for chunk in chunks)
+    assert all(chunk["model"] == "sotto-test-model:latest" for chunk in chunks)
 
 
 async def test_stream_delta_accumulation_matches_nonstreaming(
@@ -675,7 +675,10 @@ async def test_stream_emits_capture_artifact_when_project_enables_it(
     ]
     assert len(artifacts) == 1
     # The reply and the capture extraction both ran on the one served model.
-    assert [call.model for call in backend.calls] == ["sotto-test-model", "sotto-test-model"]
+    assert [call.model for call in backend.calls] == [
+        "sotto-test-model:latest",
+        "sotto-test-model:latest",
+    ]
     assert artifacts[0]["data"] == [
         {
             "content": "Prefers metric units and 24-hour time.",

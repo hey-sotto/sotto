@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,7 +39,22 @@ from .verdict import (
 logger = logging.getLogger(__name__)
 
 # server/orchestrator/eval, next to src/ (packaged beside the code, like the baselines).
+# Only a source checkout or an editable install has it here; anything else names the
+# directory with SOTTO_EVAL_DATA_DIR.
 EVAL_DATA_DIR: Path = Path(__file__).resolve().parents[3] / "eval"
+
+_EVAL_DATA_DIR_ENV = "SOTTO_EVAL_DATA_DIR"
+
+
+def eval_data_dir() -> Path:
+    """Locate the packaged evaluation data.
+
+    Returns:
+        ``SOTTO_EVAL_DATA_DIR`` when it is set and not blank, else the ``eval``
+        directory beside the source tree.
+    """
+    configured = os.environ.get(_EVAL_DATA_DIR_ENV, "").strip()
+    return Path(configured) if configured else EVAL_DATA_DIR
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,7 +122,7 @@ def _row_from_dict(raw: object) -> ComparisonRow | None:
 
 
 def load_comparison(
-    data_dir: Path = EVAL_DATA_DIR, suite_version: str = SUITE_VERSION
+    data_dir: Path | None = None, suite_version: str = SUITE_VERSION
 ) -> PackagedComparison | None:
     """Read the packaged comparison, tolerating a missing or malformed file.
 
@@ -115,11 +131,14 @@ def load_comparison(
 
     Arguments:
         data_dir: The directory holding ``comparison/<suite_version>/comparison.json``.
+            None (the default) resolves it with :func:`eval_data_dir`.
         suite_version: The suite version directory to read.
 
     Returns:
         The comparison, or None when there is no usable file.
     """
+    if data_dir is None:
+        data_dir = eval_data_dir()
     path = data_dir / "comparison" / suite_version / "comparison.json"
     try:
         data = json.loads(path.read_text())

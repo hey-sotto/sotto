@@ -18,6 +18,8 @@ import logging
 import os
 from pathlib import Path
 
+from orchestrator.model.tags import canonical_tag
+
 logger = logging.getLogger(__name__)
 
 _ACTIVE_KEY = "active"
@@ -34,9 +36,11 @@ def resolve_selected_model(
         recommended: The recommended model from the packaged evaluation data.
 
     Returns:
-        The first non-empty of persisted, configured and recommended.
+        The first non-empty of persisted, configured and recommended, spelled the
+        way Ollama lists it (a bare name gains ``:latest``), so the tag the apps
+        are told is in use matches a row in the installed listing.
     """
-    return persisted or configured or recommended
+    return canonical_tag(persisted or configured or recommended)
 
 
 class ModelPrefs:

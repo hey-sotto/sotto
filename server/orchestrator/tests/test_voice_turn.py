@@ -22,11 +22,12 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
 
 import httpx
 import pytest
 
-from orchestrator import main, voice
+from orchestrator import agent, main, voice
 from orchestrator.audio import get_stt_client, get_tts_client
 from orchestrator.config import MemoryRetrievalConfig
 from orchestrator.embedding import LexicalEmbedder
@@ -34,6 +35,7 @@ from orchestrator.main import app
 from orchestrator.memory import InMemoryMemoryStore, Memory, MemoryScope
 from orchestrator.memory_retrieval import MemoryRetriever
 from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
+from orchestrator.model_prefs import ModelPrefs
 from orchestrator.sql_store import build_store
 from orchestrator.stt.testing import ScriptedSttClient
 from orchestrator.stt.types import Transcript
@@ -426,3 +428,36 @@ async def test_voice_turn_without_recall_still_answers(
 
     assert post.status_code == 200
     assert ("", "[DONE]") in events
+
+
+async def test_voice_turn_dispatches_the_selected_model_with_its_notes(
+    client: httpx.AsyncClient,
+    scripted: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A voice turn runs on the selected model and carries that model's prompt notes.
+
+    Arguments:
+        client: The ASGI-backed HTTP client.
+        scripted: The scripted STT, TTS, and model fakes for this turn.
+        monkeypatch: Sets SOTTO_MODEL and the notes lookup for the turn.
+        tmp_path: Holds an empty model-preferences file, so SOTTO_MODEL decides.
+    """
+    monkeypatch.setattr(main, "model_prefs", ModelPrefs(tmp_path / "prefs.json"))
+    monkeypatch.setenv("SOTTO_MODEL", "voice:tag")
+    monkeypatch.setattr(
+        agent._DEFAULT_ASSEMBLER,
+        "_notes_for",
+        lambda tag: "Answer in one breath." if tag == "voice:tag" else None,
+    )
+
+    _post, _audio, events = await _run_turn(client, "notes-turn")
+
+    assert events[-2][0] == "done"
+    model = scripted["model"]
+    assert model.calls, "the model was never dispatched"
+    assert model.calls[0].model == "voice:tag"
+    system = model.calls[0].messages[0]
+    assert system.role == "system"
+    assert "Answer in one breath." in (system.content or "")

@@ -416,6 +416,33 @@ class OllamaModelClient:
                 status_code=502,
             )
 
+    async def unload(self, model: str) -> None:
+        """Release a model from memory via ``/api/generate`` with ``keep_alive: 0``.
+
+        The counterpart of :meth:`pin`: a pinned model is held resident forever, so
+        switching models would otherwise leave the old one resident beside the new
+        one. Posting a generate with no prompt and ``keep_alive: 0`` asks Ollama to
+        unload it now.
+
+        Arguments:
+            model: The backend tag to unload.
+
+        Raises:
+            ModelBackendError: If the backend rejects the request or is unreachable.
+        """
+        try:
+            response = await self._client.post(
+                self._url(_GENERATE_PATH),
+                json={"model": model, "keep_alive": 0, "stream": False},
+            )
+        except httpx.HTTPError as exc:
+            raise ModelBackendError(f"cannot reach the model backend: {exc}") from exc
+        if response.status_code >= 400:
+            raise ModelBackendError(
+                f"backend rejected unload of '{model}' (HTTP {response.status_code})",
+                status_code=response.status_code,
+            )
+
     async def pull(self, model: str) -> AsyncIterator[dict[str, Any]]:
         """Download a model, yielding native ``/api/pull`` progress (issue #226).
 

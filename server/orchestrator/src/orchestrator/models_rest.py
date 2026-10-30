@@ -23,7 +23,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -35,6 +35,7 @@ from orchestrator.eval.local_reports import load_local_report
 from orchestrator.eval.packaged import PackagedComparison, model_evaluation, recommended_tag
 from orchestrator.eval.verdict import EVALUATIONS_URL
 from orchestrator.model.backends.ollama import ModelBackendError
+from orchestrator.model.tags import canonical_tag
 from orchestrator.model_prefs import ModelPrefs
 from orchestrator.schemas import (
     ActiveModelRequest,
@@ -74,6 +75,10 @@ class ModelManagementClient(Protocol):
 
     async def pin(self, model: str) -> None:
         """Load a model and keep it resident."""
+        ...
+
+    async def unload(self, model: str) -> None:
+        """Release a model from memory."""
         ...
 
     def pull(self, model: str) -> AsyncIterator[dict[str, Any]]:
@@ -121,6 +126,20 @@ def get_selected_model() -> str:
     return main.selected_model()
 
 
+def get_selected_model_resolver() -> Callable[[], str]:
+    """Provide a way to read the model in use at the moment it is needed.
+
+    The switch handler reads the previous model only once it holds the switch
+    lock, so it must resolve it then rather than when the request arrived.
+
+    Returns:
+        :func:`orchestrator.main.selected_model`.
+    """
+    from orchestrator import main
+
+    return main.selected_model
+
+
 def get_packaged_comparison() -> PackagedComparison | None:
     """Provide the packaged model comparison.
 
@@ -141,6 +160,26 @@ def get_eval_reports_dir() -> Path:
     from orchestrator.config import load_eval_reports_dir
 
     return load_eval_reports_dir()
+
+
+# One switch at a time: two overlapping pins could each verify residency and then
+# persist in either order, leaving the saved pick and the resident model apart.
+# asyncio locks belong to the loop that first waits on them, so one is kept per loop.
+_switch_locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
+
+
+def _switch_lock() -> asyncio.Lock:
+    """Return the lock that serializes model switches on the running loop.
+
+    Returns:
+        The switch lock for the current event loop.
+    """
+    loop = asyncio.get_running_loop()
+    lock = _switch_locks.get(loop)
+    if lock is None:
+        _switch_locks.clear()
+        lock = _switch_locks[loop] = asyncio.Lock()
+    return lock
 
 
 def _backend_error(exc: ModelBackendError) -> APIError:
@@ -249,17 +288,23 @@ async def set_active_model(
     body: ActiveModelRequest,
     client: ModelManagementClient = Depends(get_model_management_client),
     prefs: ModelPrefs = Depends(get_model_prefs),
+    selected: Callable[[], str] = Depends(get_selected_model_resolver),
 ) -> ActiveModelResponse:
-    """Pin the model every turn uses, loading it resident.
+    """Pin the model every turn uses, loading it resident, then unload the old one.
 
     The pin happens first: a bad tag fails here before the preference is persisted,
     so a failed switch never leaves a broken active model. A missing, null or empty
-    model fails request validation (``422``) and changes nothing.
+    model fails request validation (``422``) and changes nothing. A bare name is
+    stored as ``name:latest``, the spelling Ollama lists. Switches run one at a
+    time. Once the new model is resident and saved, the previous one is unloaded so
+    the two are not both held in memory; a failed unload is logged and the switch
+    still succeeds.
 
     Arguments:
         body: The requested model.
         client: The model-management client.
         prefs: The persisted model preferences.
+        selected: Reads the model in use before this switch.
 
     Returns:
         The model now in use.
@@ -268,12 +313,20 @@ async def set_active_model(
         APIError: ``404`` for an unknown tag, ``502`` when the backend is
             unreachable.
     """
-    try:
-        await client.pin(body.model)
-    except ModelBackendError as exc:
-        raise _backend_error(exc) from exc
-    prefs.set_active(body.model)
-    return ActiveModelResponse(active=body.model)
+    model = canonical_tag(body.model)
+    async with _switch_lock():
+        previous = selected()
+        try:
+            await client.pin(model)
+        except ModelBackendError as exc:
+            raise _backend_error(exc) from exc
+        prefs.set_active(model)
+        if previous != model:
+            try:
+                await client.unload(previous)
+            except Exception:
+                logger.warning("could not unload the previous model %s", previous, exc_info=True)
+    return ActiveModelResponse(active=model)
 
 
 @router.post("/pull")

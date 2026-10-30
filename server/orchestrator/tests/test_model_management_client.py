@@ -147,6 +147,30 @@ async def test_pin_raises_on_transport_failure() -> None:
     assert excinfo.value.status_code is None
 
 
+async def test_unload_posts_keep_alive_zero() -> None:
+    """unload asks /api/generate to release the model now (keep_alive 0)."""
+    seen: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/generate"
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"done": True})
+
+    await _client(handler).unload("gemma4:26b")
+    assert seen == [{"model": "gemma4:26b", "keep_alive": 0, "stream": False}]
+
+
+async def test_unload_raises_on_backend_error() -> None:
+    """A rejected unload surfaces as ModelBackendError carrying the status."""
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500)
+
+    with pytest.raises(ModelBackendError) as info:
+        await _client(handler).unload("gemma4:26b")
+    assert info.value.status_code == 500
+
+
 async def test_pull_streams_progress_objects() -> None:
     """pull yields each newline-delimited JSON progress object from /api/pull."""
     body = (
