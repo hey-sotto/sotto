@@ -200,7 +200,7 @@ These two planes are not HTTP and never touch the data bridge. Each is a QUIC bi
 
 **Events**
 
-- `event:"peer.connected"` / `event:"peer.disconnected"` with `{node_id, direct, relay_url}` where `direct` is a boolean (true = hole-punched direct path, false = riding the relay).
+- `event:"peer.connected"` / `event:"peer.disconnected"` with `{node_id, direct, relay_url}` where `direct` is a boolean: true means the connection is proven to carry its data over a direct (IP) path, false means a direct path could not be proven (the connection has no open path, or it has a relay path open and none of its own paths is selected), which includes but is not limited to riding the relay. The rule, used for every `direct` the sidecar reports (`peer.connected`, `tunnel.open`, `control.open`, `control.attach`): if one of this connection's own paths is the selected path, its kind decides; otherwise the connection is direct only when it has at least one open path and every open path is IP. The fallback exists because iroh selects one path per remote peer, shared across all connections to that peer, so the selected path can live on another connection (the long-lived control link, or a tunnel still closing) and none of this connection's paths reads as selected.
 - `event:"tunnel.accepted"` (listener) with `{node_id}`.
 - `event:"pairing.sas"` during pairing with the digits to display.
 
@@ -424,7 +424,7 @@ The invariant holds because the Mac is always the one that **dials out to** the 
 - A dialer reaches the Mac **through** the relay's rendezvous, then ideally upgrades to a hole-punched **direct** path (LAN or NAT-traversed). Even on the direct path the listener still enforces the NodeId allowlist (5.2), so direct reachability is not the same as access.
 - Therefore "reachable from anywhere" and "no public endpoint" coexist: reachability is brokered by an outbound relay connection and gated by public-key auth, not by an open inbound port.
 
-The `peer.connected` event's `direct` flag lets the UI show whether the current session is direct or relayed, which is useful for diagnostics and for the user's understanding of their own latency.
+The `peer.connected` event's `direct` flag lets the UI show whether the current session is direct or relayed, which is useful for diagnostics and for the user's understanding of their own latency. A `false` reads as "not proven direct" rather than "certainly relayed" (see section 2.6 for the exact rule).
 
 ### 6.4 Directly-reachable posture (opt-in)
 
