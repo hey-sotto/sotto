@@ -6,53 +6,61 @@ import OrchestratorClient
 import SottoDesign
 import SwiftUI
 
-/// One row of the model list: the tag, then the two facts that decide whether a turn
-/// is fast: whether it is the model every turn runs on, and whether it is warm.
+/// One row of the model list: the tag and its badges, then the server's verdict line,
+/// then the two facts that decide whether a turn is fast: whether it is the model every
+/// turn runs on, and whether it is warm.
 ///
-/// Size is on the same second line rather than in a corner, because on a 48GB box the
-/// question "will this fit next to the speech stack" is asked as often as "is it good".
+/// Size is on the same line as residency rather than in a corner, because on a 48GB box
+/// the question "will this fit next to the speech stack" is asked as often as "is it
+/// good". A row for the recommended model that is not on this Mac has neither fact, and
+/// carries the `Download` button instead.
 struct ModelListRow: View {
-    let model: InstalledModel
-    let isActive: Bool
+    let row: ModelRow
     let resident: ResidentModel?
     let isSelected: Bool
+    /// Whether a download is already running, which disables this row's `Download`.
+    let isDownloading: Bool
+    /// Starts downloading this row's model.
+    let onDownload: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(model.name)
+                Text(row.tag)
                     .font(SottoFont.body(size: 12, weight: isSelected ? .semibold : .regular))
                     .foregroundStyle(SottoColor.mint)
                     .lineLimit(1)
-                if isActive {
-                    Text("ACTIVE")
-                        .font(SottoFont.body(size: 9, weight: .semibold))
-                        .foregroundStyle(SottoColor.amber)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(SottoColor.amber.opacity(0.16))
-                        )
-                        .accessibilityLabel("The active model")
-                }
+                ModelBadges(row: row)
             }
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(ModelListRow.stateTint(isActive: isActive, isResident: resident != nil))
-                    .frame(width: 6, height: 6)
-                Text(ModelListRow.residencyLabel(resident))
-                    .font(SottoFont.body(size: 10))
-                    .foregroundStyle(SottoColor.slate)
-                    .lineLimit(1)
-                if let size = ModelListRow.sizeLabel(model.size) {
-                    Text("·")
-                        .font(SottoFont.body(size: 10))
-                        .foregroundStyle(SottoColor.slateDim)
-                    Text(size)
+            Text(row.verdictLine)
+                .font(SottoFont.body(size: 10))
+                .foregroundStyle(VerdictPresentation.tint(for: row.evaluation?.verdict))
+                .lineLimit(1)
+            if let installed = row.installed {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(ModelListRow.stateTint(isActive: row.isInUse, isResident: resident != nil))
+                        .frame(width: 6, height: 6)
+                    Text(ModelListRow.residencyLabel(resident))
                         .font(SottoFont.body(size: 10))
                         .foregroundStyle(SottoColor.slate)
+                        .lineLimit(1)
+                    if let size = ModelListRow.sizeLabel(installed.size) {
+                        Text("·")
+                            .font(SottoFont.body(size: 10))
+                            .foregroundStyle(SottoColor.slateDim)
+                        Text(size)
+                            .font(SottoFont.body(size: 10))
+                            .foregroundStyle(SottoColor.slate)
+                    }
                 }
+            } else {
+                Button("Download", action: onDownload)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(SottoColor.amber)
+                    .disabled(isDownloading)
+                    .padding(.top, 2)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -109,5 +117,34 @@ struct ModelListRow: View {
             return SottoColor.amber
         }
         return isResident ? SottoColor.teal : SottoColor.slateDim
+    }
+}
+
+/// The `Recommended` and `In use` badges, shared by the list row and the detail header
+/// so the two cannot word them differently.
+struct ModelBadges: View {
+    let row: ModelRow
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if row.isRecommended {
+                badge("Recommended", color: SottoColor.teal)
+            }
+            if row.isInUse {
+                badge("In use", color: SottoColor.amber)
+            }
+        }
+    }
+
+    private func badge(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(SottoFont.body(size: 9, weight: .semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(color.opacity(0.16))
+            )
     }
 }

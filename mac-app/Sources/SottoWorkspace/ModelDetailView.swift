@@ -19,13 +19,18 @@ struct ModelDetailView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let selected = model.selectedModel {
+            if let selected = model.selectedRow {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
                         header(selected)
-                        activeSection(selected)
-                        evalSection(selected)
-                        factsSection(selected)
+                        if let installed = selected.installed {
+                            activeSection(installed)
+                            evalSection(selected, installed: installed)
+                            factsSection(installed)
+                        } else {
+                            downloadSection(selected)
+                            notInstalledEvalSection(selected)
+                        }
                     }
                     .padding(24)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -43,16 +48,19 @@ struct ModelDetailView: View {
         }
     }
 
-    private func header(_ installed: InstalledModel) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(installed.name)
+    private func header(_ row: ModelRow) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(row.tag)
                 .font(SottoFont.heading(size: 20))
                 .foregroundStyle(SottoColor.mint)
                 .sottoHeading()
+            ModelBadges(row: row)
             Spacer()
-            Text(ModelListRow.residencyLabel(model.resident(installed.name)))
-                .font(SottoFont.body(size: 11))
-                .foregroundStyle(SottoColor.slate)
+            if row.installed != nil {
+                Text(ModelListRow.residencyLabel(model.resident(row.tag)))
+                    .font(SottoFont.body(size: 11))
+                    .foregroundStyle(SottoColor.slate)
+            }
         }
     }
 
@@ -70,51 +78,93 @@ struct ModelDetailView: View {
             .font(SottoFont.body(size: 11))
             .foregroundStyle(SottoColor.slate)
             .fixedSize(horizontal: false, vertical: true)
-            Button(isActive ? "In use" : "Use this model") {
-                Task { await model.use(installed.name) }
+            if isActive {
+                // A statement, not a disabled button: there is nothing to press.
+                Text("In use")
+                    .font(SottoFont.body(size: 12, weight: .semibold))
+                    .foregroundStyle(SottoColor.amber)
+            } else {
+                Button("Use this model") {
+                    Task { await model.use(installed.name) }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(SottoColor.amber)
+                .disabled(model.phase == .switching)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(SottoColor.amber)
-            .disabled(isActive || model.phase == .switching)
         }
     }
 
-    private func evalSection(_ installed: InstalledModel) -> some View {
+    /// The recommended model is listed even when it is not on this Mac, so the detail
+    /// offers the download that makes it usable.
+    private func downloadSection(_ row: ModelRow) -> some View {
         VStack(alignment: .leading, spacing: 8) {
+            sectionTitle("Not installed")
+            Text("Download it to this Mac before Sotto can use it.")
+                .font(SottoFont.body(size: 11))
+                .foregroundStyle(SottoColor.slate)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Download") {
+                model.startDownload(row.tag)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(SottoColor.amber)
+            .disabled(model.download?.isRunning == true)
+        }
+    }
+
+    /// The evaluation of a model that is not installed: the packaged reference report
+    /// when one ships, which carries its own verdict, else `Not evaluated`. There is no
+    /// `Evaluate` here, since a run needs the model on disk.
+    private func notInstalledEvalSection(_ row: ModelRow) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionTitle("Evaluation")
+            if let baseline = baselines.baseline(forTag: row.tag) {
+                EvalScorecardView(report: baseline)
+            } else {
+                verdictLine(row)
+            }
+        }
+    }
+
+    private func evalSection(_ row: ModelRow, installed: InstalledModel) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
             sectionTitle("Evaluation")
             if let eval = model.eval, eval.tag == installed.name {
                 evalProgressRow(eval)
-            } else if let baseline = baselines.baseline(forTag: installed.name) {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 10) {
-                        Text("Sotto-verified")
-                            .font(SottoFont.body(size: 11, weight: .semibold))
-                            .foregroundStyle(SottoColor.surface0)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(SottoColor.amber))
-                        Spacer(minLength: 0)
-                        Button("Evaluate on this Mac") {
-                            model.startEval(installed.name)
-                        }
-                        .buttonStyle(.plain)
-                        .font(SottoFont.body(size: 11))
-                        .foregroundStyle(SottoColor.amber)
-                    }
-                    EvalScorecardView(report: baseline)
-                }
             } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Not yet evaluated")
-                        .font(SottoFont.body(size: 12))
-                        .foregroundStyle(SottoColor.slate)
-                    Button("Evaluate this model") {
-                        model.startEval(installed.name)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(SottoColor.amber)
+                // The server's sentence first: it is what the reference evaluation (or
+                // this Mac's own run) found, and the scorecard below is the evidence.
+                verdictLine(row)
+                if let baseline = baselines.baseline(forTag: installed.name) {
+                    EvalScorecardView(report: baseline, showsVerdict: false)
+                    evaluateButton("Evaluate on this Mac", tag: installed.name, prominent: false)
+                } else if row.evaluation != nil {
+                    evaluateButton("Evaluate on this Mac", tag: installed.name, prominent: false)
+                } else {
+                    evaluateButton("Evaluate this model", tag: installed.name, prominent: true)
                 }
             }
+        }
+    }
+
+    /// The row's verdict line: the server's `summary` as sent, or `Not evaluated`.
+    private func verdictLine(_ row: ModelRow) -> some View {
+        Text(row.verdictLine)
+            .font(SottoFont.body(size: 12, weight: .semibold))
+            .foregroundStyle(VerdictPresentation.tint(for: row.evaluation?.verdict))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private func evaluateButton(_ title: String, tag: String, prominent: Bool) -> some View {
+        if prominent {
+            Button(title) { model.startEval(tag) }
+                .buttonStyle(.bordered)
+                .tint(SottoColor.amber)
+        } else {
+            Button(title) { model.startEval(tag) }
+                .buttonStyle(.plain)
+                .font(SottoFont.body(size: 11))
+                .foregroundStyle(SottoColor.amber)
         }
     }
 
@@ -221,7 +271,9 @@ struct ModelDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SottoColor.peach.opacity(0.12))
     }
+}
 
+extension ModelDetailView {
     /// Parses the timestamp the backend stamps a model with.
     ///
     /// Parsed rather than shown raw so the view can render it in the human's own

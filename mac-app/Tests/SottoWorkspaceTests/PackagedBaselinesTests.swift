@@ -44,7 +44,6 @@ struct PackagedBaselinesTests {
         #expect(report.hostLabel == "reference-host")
         #expect(report.latencyAuthoritative == false)
         #expect(report.verdict?.code == "recommended")
-        #expect(baselines.isRecommended(tag: "gemma4:26b-mlx"))
     }
 
     @Test("an unknown tag has no baseline")
@@ -54,7 +53,6 @@ struct PackagedBaselinesTests {
         let baselines = PackagedBaselines(directoryURL: directory)
 
         #expect(baselines.baseline(forTag: "gemma4:31b-mlx") == nil)
-        #expect(baselines.isRecommended(tag: "gemma4:31b-mlx") == false)
     }
 
     @Test("a missing directory yields no baselines rather than crashing")

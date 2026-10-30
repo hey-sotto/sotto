@@ -17,7 +17,7 @@ struct OrchestratorModelsServiceTests {
     func catalogRead() async throws {
         let transport = ScriptedTransport(json: ["""
         {"models": [{"name": "gemma4:26b", "size": 17200000000, "modified_at": null,
-                     "evaluation": {"verdict": "weaker", "summary": "Weaker than the recommended model"}}],
+                     "evaluation": {"verdict": "weaker", "summary": "Usable, weaker than the recommended model"}}],
          "active": "gemma4:26b",
          "recommended": "gemma4:26b-mlx",
          "evaluations_url": "https://sotto.doyled-it.com/evaluations.html",

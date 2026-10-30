@@ -35,7 +35,7 @@ final class OrchestratorEvalTests: XCTestCase {
             #"{"type":"report","report":{"suite_version":"v1","model_tag":"gemma4:26b-mlx","#
                 + #""think_modes":["off"],"host_label":"local","#
                 + #""generated_at":"2026-08-13T00:00:00Z","dimensions":[],"latency_authoritative":true,"#
-                + #""verdict":{"code":"weaker","summary":"Weaker than the recommended model"},"notes":[]}}"#,
+                + #""verdict":{"code":"weaker","summary":"Usable, weaker than the recommended model"},"notes":[]}}"#,
         ]])
 
         var events: [EvalEvent] = []

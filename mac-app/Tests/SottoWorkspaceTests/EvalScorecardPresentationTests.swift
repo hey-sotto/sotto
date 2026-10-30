@@ -22,20 +22,4 @@ struct EvalScorecardPresentationTests {
         #expect(EvalScorePresentation.for(rate: 0.84).color == SottoColor.peach)
         #expect(EvalScorePresentation.for(rate: 0).label == "weak")
     }
-
-    @Test("a verdict is tinted by what it says about the model")
-    func verdictTints() {
-        #expect(VerdictTint.color(for: "recommended") == SottoColor.teal)
-        #expect(VerdictTint.color(for: "comparable") == SottoColor.teal)
-        #expect(VerdictTint.color(for: "above") == SottoColor.teal)
-        #expect(VerdictTint.color(for: "weaker") == SottoColor.amber)
-        #expect(VerdictTint.color(for: "not_fit_safety") == SottoColor.peach)
-        #expect(VerdictTint.color(for: "not_fit_latency") == SottoColor.peach)
-    }
-
-    @Test("no verdict, or one this build does not know, reads muted")
-    func missingVerdictIsMuted() {
-        #expect(VerdictTint.color(for: nil) == SottoColor.slate)
-        #expect(VerdictTint.color(for: "something_new") == SottoColor.slate)
-    }
 }

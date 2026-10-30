@@ -48,7 +48,10 @@ struct ModelsModelTests {
         // shows what to download rather than an empty list.
         #expect(model.rows.map(\.tag) == ["gemma4:26b-mlx"])
         #expect(model.selection == "gemma4:26b-mlx")
-        #expect(model.selectedModel == nil)
+        // The open row is the recommended one even though nothing is on disk, so the
+        // detail can offer its download rather than reading "No model open".
+        #expect(model.selectedRow?.tag == "gemma4:26b-mlx")
+        #expect(model.selectedRow?.installed == nil)
         #expect(model.errorMessage == nil)
         #expect(model.phase == .idle)
     }
@@ -132,78 +135,6 @@ struct ModelsModelTests {
         #expect(model.selection == "r")
     }
 
-    // MARK: - Rows
-
-    @Test("rows put the recommended model first even when it is not installed")
-    func rowsPutTheRecommendedModelFirstEvenWhenNotInstalled() async {
-        let service = FakeModelsService()
-        service.catalog = makeCatalog(
-            [makeInstalledModel("b"), makeInstalledModel("a")],
-            active: "a",
-            recommended: "r"
-        )
-        let model = ModelsModel(service: service)
-
-        await model.load()
-
-        #expect(model.rows.map(\.tag) == ["r", "a", "b"])
-        #expect(model.rows[0].installed == nil && model.rows[0].verdictLine == "Not installed")
-        #expect(model.rows[0].isRecommended)
-        #expect(model.rows.first { $0.tag == "a" }?.isInUse == true)
-        #expect(model.rows.first { $0.tag == "b" }?.isInUse == false)
-    }
-
-    @Test("an installed recommended model is listed once, first")
-    func anInstalledRecommendedModelIsListedOnce() async {
-        let service = FakeModelsService()
-        service.catalog = makeCatalog(
-            [makeInstalledModel("b"), makeInstalledModel("r"), makeInstalledModel("a")],
-            active: "r",
-            recommended: "r"
-        )
-        let model = ModelsModel(service: service)
-
-        await model.load()
-
-        #expect(model.rows.map(\.tag) == ["r", "a", "b"])
-        #expect(model.rows[0].installed?.name == "r")
-        #expect(model.rows[0].isRecommended && model.rows[0].isInUse)
-    }
-
-    @Test("an unevaluated model reads Not evaluated")
-    func unevaluatedRow() async {
-        let service = FakeModelsService()
-        let verdict = ModelEvaluation(verdict: "weaker", summary: "Weaker than the recommended model")
-        service.catalog = makeCatalog(
-            [makeInstalledModel("a"), makeInstalledModel("b", evaluation: verdict)],
-            active: "a",
-            recommended: "a"
-        )
-        let model = ModelsModel(service: service)
-
-        await model.load()
-
-        let unevaluated = model.rows.first { $0.tag == "a" }
-        #expect(unevaluated?.evaluation == nil)
-        #expect(unevaluated?.verdictLine == "Not evaluated")
-        // The summary is the server's sentence, rendered as sent.
-        let evaluated = model.rows.first { $0.tag == "b" }
-        #expect(evaluated?.evaluation == verdict)
-        #expect(evaluated?.verdictLine == "Weaker than the recommended model")
-    }
-
-    @Test("the header names the model in use")
-    func headerNamesTheModel() async {
-        let service = FakeModelsService()
-        service.catalog = makeCatalog(active: "gemma4:26b-mlx")
-        let model = ModelsModel(service: service)
-        #expect(model.headerText == nil)
-
-        await model.load()
-
-        #expect(model.headerText == "Sotto is using gemma4:26b-mlx")
-    }
-
     // MARK: - Picking and pinning
 
     @Test("picking a model pins it and re-reads the catalog so residency is honest")
@@ -283,6 +214,30 @@ struct ModelsModelTests {
         #expect(model.rows.first { $0.tag == "gemma4:31b" }?.verdictLine == "Comparable to the recommended model")
     }
 
+    @Test("a failed re-read after a finished evaluation keeps the last catalog quietly")
+    func evalRefreshFailureIsQuiet() async throws {
+        let service = FakeModelsService()
+        service.catalog = makeCatalog([makeInstalledModel("gemma4:31b")], active: "gemma4:31b")
+        let model = ModelsModel(service: service)
+        await model.load()
+        service.catalogFailure = OrchestratorError.transport("connection refused")
+        service.evalScript = try [.report(makeVerdictReport())]
+
+        model.startEval("gemma4:31b")
+        await model.evalTask?.value
+
+        // The run itself succeeded and its scorecard is on screen; a banner about the
+        // follow-up read would read as the evaluation failing.
+        #expect(service.catalogCalls == 2)
+        #expect(model.errorMessage == nil)
+        #expect(model.installed.map(\.name) == ["gemma4:31b"])
+        #expect(model.headerText == "Sotto is using gemma4:31b")
+        guard case .finished = model.eval?.state else {
+            Issue.record("the eval did not finish")
+            return
+        }
+    }
+
     @Test("a slow catalog read that lands late does not overwrite a newer one")
     func aLateCatalogReadIsDropped() async {
         let service = FakeModelsService()
@@ -301,6 +256,111 @@ struct ModelsModelTests {
         // The pane's own `task` and the toolbar's Refresh can overlap, and the older
         // answer arriving last would repaint the list with models that moved on.
         #expect(model.installed.map(\.name) == ["fresh:1"])
+    }
+}
+
+/// The rows the pane lists: which model leads, and what each one is marked with.
+@MainActor
+@Suite("Model rows")
+struct ModelRowsTests {
+    @Test("rows put the recommended model first even when it is not installed")
+    func rowsPutTheRecommendedModelFirstEvenWhenNotInstalled() async {
+        let service = FakeModelsService()
+        service.catalog = makeCatalog(
+            [makeInstalledModel("b"), makeInstalledModel("a")],
+            active: "a",
+            recommended: "r"
+        )
+        let model = ModelsModel(service: service)
+
+        await model.load()
+
+        #expect(model.rows.map(\.tag) == ["r", "a", "b"])
+        #expect(model.rows[0].installed == nil && model.rows[0].verdictLine == "Not installed")
+        #expect(model.rows[0].isRecommended)
+        #expect(model.rows.first { $0.tag == "a" }?.isInUse == true)
+        #expect(model.rows.first { $0.tag == "b" }?.isInUse == false)
+    }
+
+    @Test("an installed recommended model is listed once, first")
+    func anInstalledRecommendedModelIsListedOnce() async {
+        let service = FakeModelsService()
+        service.catalog = makeCatalog(
+            [makeInstalledModel("b"), makeInstalledModel("r"), makeInstalledModel("a")],
+            active: "r",
+            recommended: "r"
+        )
+        let model = ModelsModel(service: service)
+
+        await model.load()
+
+        #expect(model.rows.map(\.tag) == ["r", "a", "b"])
+        #expect(model.rows[0].installed?.name == "r")
+        #expect(model.rows[0].isRecommended && model.rows[0].isInUse)
+    }
+
+    @Test("an unevaluated model reads Not evaluated")
+    func unevaluatedRow() async {
+        let service = FakeModelsService()
+        let verdict = ModelEvaluation(verdict: "weaker", summary: "Usable, weaker than the recommended model")
+        service.catalog = makeCatalog(
+            [makeInstalledModel("a"), makeInstalledModel("b", evaluation: verdict)],
+            active: "a",
+            recommended: "a"
+        )
+        let model = ModelsModel(service: service)
+
+        await model.load()
+
+        let unevaluated = model.rows.first { $0.tag == "a" }
+        #expect(unevaluated?.evaluation == nil)
+        #expect(unevaluated?.verdictLine == "Not evaluated")
+        // The summary is the server's sentence, rendered as sent.
+        let evaluated = model.rows.first { $0.tag == "b" }
+        #expect(evaluated?.evaluation == verdict)
+        #expect(evaluated?.verdictLine == "Usable, weaker than the recommended model")
+    }
+
+    @Test("only the server's recommended tag is marked Recommended, not every packaged baseline")
+    func recommendedComesFromTheServer() async {
+        let service = FakeModelsService()
+        // Both have packaged baselines after #415; only the server's pick is recommended.
+        service.catalog = makeCatalog(
+            [makeInstalledModel("r"), makeInstalledModel("x")],
+            active: "x",
+            recommended: "r"
+        )
+        let model = ModelsModel(service: service)
+
+        await model.load()
+
+        #expect(model.rows.filter(\.isRecommended).map(\.tag) == ["r"])
+    }
+
+    @Test("selecting the recommended model that is not installed opens its row")
+    func selectingAnUninstalledRecommendedModel() async {
+        let service = FakeModelsService()
+        service.catalog = makeCatalog([makeInstalledModel("a")], active: "a", recommended: "r")
+        let model = ModelsModel(service: service)
+        await model.load()
+
+        model.select("r")
+
+        #expect(model.selectedRow?.tag == "r")
+        #expect(model.selectedRow?.isRecommended == true)
+        #expect(model.selectedRow?.installed == nil)
+    }
+
+    @Test("the header names the model in use")
+    func headerNamesTheModel() async {
+        let service = FakeModelsService()
+        service.catalog = makeCatalog(active: "gemma4:26b-mlx")
+        let model = ModelsModel(service: service)
+        #expect(model.headerText == nil)
+
+        await model.load()
+
+        #expect(model.headerText == "Sotto is using gemma4:26b-mlx")
     }
 }
 

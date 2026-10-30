@@ -32,45 +32,24 @@ public struct EvalScorePresentation: Equatable, Sendable {
     }
 }
 
-/// The tint a model's verdict renders in, shared by every surface that shows one.
-///
-/// Only the code is read here; the sentence is the server's `summary`, shown as sent.
-/// A code this build does not know, or no verdict at all, reads muted rather than
-/// borrowing a color that claims something the server never said.
-public enum VerdictTint {
-    /// The color for a verdict code.
-    ///
-    /// - Parameter code: The verdict code, or nil when the model has no evaluation.
-    /// - Returns: Teal for a fit model, amber for a weaker one, coral for one that is
-    ///   not fit, and slate for no verdict.
-    public static func color(for code: String?) -> Color {
-        switch code {
-        case "recommended", "comparable", "above":
-            SottoColor.teal
-        case "weaker":
-            SottoColor.amber
-        case "not_fit_safety", "not_fit_latency":
-            SottoColor.peach
-        default:
-            SottoColor.slate
-        }
-    }
-}
-
 /// The scorecard: the report's verdict, then what each dimension's tasks scored.
 ///
 /// Rendered both from a packaged reference baseline (`PackagedBaselines`) and from a
 /// fresh run this Mac just scored; the two differ only in `report.latencyAuthoritative`
-/// and the badge the caller wraps this in, not in how the numbers are drawn.
+/// and in whether the caller already shows a verdict line, not in how the numbers are
+/// drawn.
 struct EvalScorecardView: View {
     let report: EvalReport
+    /// Whether to lead with the report's own verdict. Off where the caller already
+    /// shows the server's verdict line, so one surface never shows two.
+    var showsVerdict = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let verdict = report.verdict {
+            if showsVerdict, let verdict = report.verdict {
                 Text(verdict.summary)
                     .font(SottoFont.body(size: 12, weight: .semibold))
-                    .foregroundStyle(VerdictTint.color(for: verdict.code))
+                    .foregroundStyle(VerdictPresentation.tint(for: verdict.code))
                     .fixedSize(horizontal: false, vertical: true)
             }
             dimensionsBlock

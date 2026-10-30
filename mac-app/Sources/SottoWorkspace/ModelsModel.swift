@@ -82,9 +82,9 @@ public final class ModelsModel: ObservableObject {
         active.map { "Sotto is using \($0)" }
     }
 
-    /// The open model, or nil.
-    public var selectedModel: InstalledModel? {
-        installed.first { $0.name == selection }
+    /// The open row, or nil. It can be the recommended model when that is not installed.
+    public var selectedRow: ModelRow? {
+        rows.first { $0.tag == selection }
     }
 
     /// The resident entry for a tag, or nil when the model is not loaded.
@@ -303,9 +303,9 @@ public final class ModelsModel: ObservableObject {
                     eval?.apply(progress)
                 case let .report(report):
                     finishEval(.finished(report))
-                    // The run saved this Mac's own verdict, so the row has to show it
-                    // without the human going looking for a refresh.
-                    await refreshCatalog()
+                    // Show this Mac's saved verdict. A failed re-read stays quiet: the
+                    // run succeeded, and a banner would read as the eval failing.
+                    await refreshCatalog(reportsFailure: false)
                     return
                 }
             }
@@ -347,8 +347,9 @@ public final class ModelsModel: ObservableObject {
     /// that re-reads can change what is installed: a load, a switch, and above all a
     /// finished download, which is how the first model on a fresh mini arrives.
     ///
+    /// - Parameter reportsFailure: Whether a failure sets `errorMessage`.
     /// - Returns: Whether this call's read is the one that landed.
-    @discardableResult private func refreshCatalog() async -> Bool {
+    @discardableResult private func refreshCatalog(reportsFailure: Bool = true) async -> Bool {
         catalogToken += 1
         let token = catalogToken
         do {
@@ -369,7 +370,9 @@ public final class ModelsModel: ObservableObject {
             guard token == catalogToken else {
                 return false
             }
-            report(error)
+            if reportsFailure {
+                report(error)
+            }
             return false
         }
     }

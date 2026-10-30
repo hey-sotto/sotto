@@ -64,6 +64,23 @@ struct ModelPresentationTests {
         #expect(ModelListRow.stateTint(isActive: false, isResident: false) == SottoColor.slateDim)
     }
 
+    @Test("verdict tints follow the palette")
+    func verdictTints() {
+        #expect(VerdictPresentation.tint(for: "recommended") == SottoColor.teal)
+        #expect(VerdictPresentation.tint(for: "comparable") == SottoColor.teal)
+        #expect(VerdictPresentation.tint(for: "above") == SottoColor.teal)
+        #expect(VerdictPresentation.tint(for: "weaker") == SottoColor.amber)
+        #expect(VerdictPresentation.tint(for: "not_fit_safety") == SottoColor.peach)
+        #expect(VerdictPresentation.tint(for: "not_fit_latency") == SottoColor.peach)
+        #expect(VerdictPresentation.tint(for: nil) == SottoColor.slate)
+    }
+
+    @Test("a verdict code this build does not know reads muted")
+    func unknownVerdictIsMuted() {
+        // A color would claim something the server never said.
+        #expect(VerdictPresentation.tint(for: "something_new") == SottoColor.slate)
+    }
+
     @Test("the bar is indeterminate exactly while the backend is measuring nothing")
     func downloadBarValue() {
         var download = ModelDownload(tag: "gemma4:26b")
