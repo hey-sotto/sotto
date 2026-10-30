@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 import pytest
 
@@ -14,10 +15,12 @@ from orchestrator.config import (
     DEFAULT_ORCH_HOST,
     DEFAULT_ORCH_PORT,
     load_model_config,
+    load_model_prefs_path,
     load_server_config,
     removed_model_env_vars,
     warn_removed_model_env_vars,
 )
+from orchestrator.db import _default_db_path, default_data_dir
 
 
 def test_defaults_when_env_unset(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -108,3 +111,28 @@ def test_server_bind_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert config.host == "0.0.0.0"
     assert config.port == 9001
+
+
+def test_model_prefs_default_is_absolute_and_ignores_the_working_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # launchd starts the orchestrator in "/", where a cwd-relative data/ cannot be made.
+    monkeypatch.delenv("SOTTO_MODEL_PREFS_FILE", raising=False)
+    monkeypatch.chdir(tmp_path)
+    path = load_model_prefs_path()
+    assert path.is_absolute()
+    assert path == default_data_dir() / "model_prefs.json"
+    assert not path.is_relative_to(tmp_path)
+
+
+def test_model_prefs_default_sits_beside_the_default_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("SOTTO_MODEL_PREFS_FILE", raising=False)
+    assert load_model_prefs_path().parent == _default_db_path().parent
+
+
+def test_model_prefs_env_override_wins(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    target = tmp_path / "prefs.json"
+    monkeypatch.setenv("SOTTO_MODEL_PREFS_FILE", str(target))
+    assert load_model_prefs_path() == target

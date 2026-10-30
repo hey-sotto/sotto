@@ -19,6 +19,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from .db import default_data_dir
+
 logger = logging.getLogger(__name__)
 
 # Native Mac default; the Mac container variant sets OLLAMA_HOST to
@@ -38,11 +40,11 @@ REMOVED_MODEL_ENV_VARS: tuple[str, ...] = (
     "SOTTO_ROUTER_HARD_TASK_KEYWORDS",
 )
 
-# Where the pinned active-model preference is persisted (issue #226). Defaults
-# alongside the SQLite database under ``./data`` (the same directory the default
-# DATABASE_URL uses), so a single writable data dir holds all durable state.
-# Override with SOTTO_MODEL_PREFS_FILE.
-DEFAULT_MODEL_PREFS_FILE = "./data/model_prefs.json"
+# The file name of the persisted model pick (issue #226) when SOTTO_MODEL_PREFS_FILE is
+# unset. It sits in the orchestrator's data directory, beside the default SQLite
+# database, never under the working directory: launchd starts a service in ``/``, where
+# a relative ``data/`` cannot be created.
+DEFAULT_MODEL_PREFS_NAME = "model_prefs.json"
 
 # Native STT default: the Parakeet V3 recognizer runs on the Mac as a local
 # OpenAI-compatible server (parakeet-mlx on the Neural Engine), supervised by the
@@ -192,13 +194,18 @@ def warn_removed_model_env_vars(environ: Mapping[str, str] = os.environ) -> None
 def load_model_prefs_path() -> Path:
     """Return the path to the persisted model-preferences file (issue #226).
 
-    Reads ``SOTTO_MODEL_PREFS_FILE``, falling back to the documented default under
-    ``./data``. The file need not exist yet; it is created on the first write.
+    Reads ``SOTTO_MODEL_PREFS_FILE``, falling back to ``model_prefs.json`` in the
+    orchestrator's data directory (``db.default_data_dir``), an absolute path that does
+    not depend on the working directory. The file need not exist yet; it is created on
+    the first write.
 
     Returns:
         The path to the JSON preferences file.
     """
-    return Path(os.environ.get("SOTTO_MODEL_PREFS_FILE", DEFAULT_MODEL_PREFS_FILE))
+    configured = os.environ.get("SOTTO_MODEL_PREFS_FILE")
+    if configured:
+        return Path(configured)
+    return default_data_dir() / DEFAULT_MODEL_PREFS_NAME
 
 
 def load_eval_reports_dir() -> Path:
