@@ -184,6 +184,22 @@ def test_fallback_title_of_a_blank_message_is_none() -> None:
         ("“Lisbon trip”", "Lisbon trip"),
         ("# Learning C#", "Learning C#"),
         ("**Title:** Lisbon trip", "Lisbon trip"),
+        # A lead-in line is not the title; the line after it is.
+        ("Here is a title:\n\nLisbon Weekend Trip", "Lisbon Weekend Trip"),
+        ("Sure! Here's a title:\n**Lisbon Trip**", "Lisbon Trip"),
+        ("Title:\nLisbon trip", "Lisbon trip"),
+        # Emphasis inside the title and list markers in front of it are markup.
+        ("**Lisbon** weekend trip", "Lisbon weekend trip"),
+        ("- Lisbon trip", "Lisbon trip"),
+        ("1. Lisbon trip", "Lisbon trip"),
+        # A reasoning block some models emit in their content is not the title.
+        ("<think>The user wants a title.</think>\nLisbon trip", "Lisbon trip"),
+        # Non-English titles are kept as they are.
+        ("Viagem a Lisboa", "Viagem a Lisboa"),
+        (
+            "\u91cc\u65af\u672c\u5468\u672b\u65c5\u884c",
+            "\u91cc\u65af\u672c\u5468\u672b\u65c5\u884c",
+        ),
     ],
 )
 def test_clean_title_strips_quotes_markup_and_trailing_punctuation(raw: str, expected: str) -> None:
@@ -193,7 +209,24 @@ def test_clean_title_strips_quotes_markup_and_trailing_punctuation(raw: str, exp
 
 @pytest.mark.parametrize(
     "raw",
-    ["", "   ", '""', "...", "One two three four five six", "x" * 80],
+    [
+        "",
+        "   ",
+        '""',
+        "...",
+        "One two three four five six",
+        "x" * 80,
+        # A lead-in with no title after it.
+        "Here is a title:",
+        # A refusal or apology is not a title, however short.
+        "I can't help with that.",
+        "I'm sorry, I cannot.",
+        "Sorry, I can't do that",
+        "As an AI, I cannot",
+        # Reasoning that never closed inside the token cap has no title in it.
+        "<think>\nThe user wants",
+        "<think>ok</think>",
+    ],
 )
 def test_clean_title_rejects_empty_and_overlong_answers(raw: str) -> None:
     """An empty answer, or one over five words or the length cap, is refused."""

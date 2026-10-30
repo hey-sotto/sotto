@@ -97,8 +97,8 @@ the **phone edge** and in **packaging**:
   creates it with a stand-in title (the first six words of the user message, one line, 60
   characters at most, `chat_titles.fallback_title`), and after the reply the same model writes a
   title of at most five words (`chat_titles.generate_title`: tool-free, temperature 0.2, 24
-  tokens, cleaned of quotes, markup, and trailing punctuation, refused when empty or over five
-  words). It is swapped in through `ChatStore.replace_chat_title`, a compare-and-set on the
+  tokens, cleaned of quotes, markup, lead-in lines, and `<think>` blocks, refused when empty, a
+  refusal or apology, or over five words). It is swapped in through `ChatStore.replace_chat_title`, a compare-and-set on the
   stand-in, so a `PATCH` rename made meanwhile always wins. The title call runs in the
   post-reply phase **before `[DONE]`** (the SSE adapter's `after_reply` hook, after the capture
   artifact) or before a buffered response returns, under the turn's `model_usage` lease, and is

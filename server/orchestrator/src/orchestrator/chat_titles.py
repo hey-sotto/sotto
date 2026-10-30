@@ -64,6 +64,25 @@ _LABEL = re.compile(r"^title\s*:\s*", re.IGNORECASE)
 # emphasis. A heading mark is stripped from the front only, so "C#" survives.
 _WRAPPERS = "\"'`*_\u201c\u201d\u2018\u2019\u00ab\u00bb "
 _TRAILING = ".!?,;:\u2026"
+# Markdown emphasis and code marks anywhere in the answer ("**Lisbon** trip"). A
+# single underscore is left alone, since it can be part of a name.
+_EMPHASIS = re.compile(r"\*+|__|`+")
+# A list item or quote mark in front of the title ("- Lisbon trip", "1. Lisbon trip").
+_LIST_MARKER = re.compile(r"^(?:[-+>]|\d+[.)])\s+")
+# A reasoning block some models write into their content even with thinking off. A
+# closed one is dropped; one still open when the token cap hit holds no title.
+_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
+_THINK_OPEN = re.compile(r"<think>", re.IGNORECASE)
+# An answer that declines or apologizes is not a title, however short it is. English
+# only: a refusal in another language that fits in five words slips through, and the
+# chat then carries that answer rather than its stand-in.
+_APOSTROPHE = "['\u2019]"
+_REFUSAL = re.compile(
+    rf"^(?:sorry|unfortunately|as an ai|i apologi[sz]e"
+    rf"|i(?:{_APOSTROPHE}m| am) (?:sorry|unable|not able)"
+    rf"|i (?:can{_APOSTROPHE}t|cannot|can not|won{_APOSTROPHE}t|will not))\b",
+    re.IGNORECASE,
+)
 
 
 def _collapse(text: str) -> str:
@@ -97,26 +116,65 @@ def fallback_title(message: str) -> str | None:
     return title
 
 
+def _clean_line(line: str) -> str:
+    """Strip one line of the model's answer down to its bare text.
+
+    Drops markdown emphasis, a list or heading mark, a ``Title:`` label, wrapping
+    quotes, and trailing punctuation, then collapses whitespace.
+
+    Arguments:
+        line: One line of the answer.
+
+    Returns:
+        The cleaned line, possibly empty.
+    """
+    title = _EMPHASIS.sub("", line)
+    previous = None
+    while title != previous:
+        previous = title
+        title = _LIST_MARKER.sub("", title.strip(_WRAPPERS).lstrip("#").strip(_WRAPPERS))
+        title = _LABEL.sub("", title).rstrip(_TRAILING)
+    return _collapse(title)
+
+
+def _is_lead_in(line: str) -> bool:
+    """Whether a line introduces the title rather than being it ("Here is a title:").
+
+    Arguments:
+        line: One line of the answer.
+
+    Returns:
+        True when the line, markup aside, ends with a colon.
+    """
+    return _EMPHASIS.sub("", line).strip(_WRAPPERS).endswith(":")
+
+
 def clean_title(raw: str) -> str | None:
     """Reduce the model's answer to a bare title, or refuse it.
 
-    Takes the first non-blank line, drops a ``Title:`` label, strips wrapping quotes
-    and markdown and trailing punctuation, and collapses whitespace.
+    Drops any reasoning block, skips blank lines and a lead-in line such as "Here is
+    a title:", and cleans the first line left (see :func:`_clean_line`).
 
     Arguments:
         raw: The model's answer to the title request.
 
     Returns:
-        The title, or None when nothing is left or it is longer than
+        The title, or None when nothing is left, the answer is a refusal or an
+        apology, reasoning never closed, or the title is longer than
         :data:`MAX_TITLE_WORDS` words or :data:`MAX_TITLE_CHARS` characters.
     """
-    title = next((part for part in raw.splitlines() if part.strip()), "")
-    previous = None
-    while title != previous:
-        previous = title
-        title = _LABEL.sub("", title.lstrip("#").strip(_WRAPPERS)).rstrip(_TRAILING)
-    title = _collapse(title)
-    if not title:
+    text = _THINK_BLOCK.sub("", raw)
+    if _THINK_OPEN.search(text):
+        return None
+    title = next(
+        (
+            cleaned
+            for line in text.splitlines()
+            if not _is_lead_in(line) and (cleaned := _clean_line(line))
+        ),
+        "",
+    )
+    if not title or _REFUSAL.match(title):
         return None
     if len(title.split(" ")) > MAX_TITLE_WORDS or len(title) > MAX_TITLE_CHARS:
         return None
