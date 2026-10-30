@@ -28,7 +28,7 @@ from orchestrator.model_prefs import ModelPrefs
 from orchestrator.model_usage import model_usage
 from orchestrator.schemas import Usage
 from orchestrator.sse import DONE_SENTINEL, sse_chat_stream
-from orchestrator.store import InMemoryChatStore
+from orchestrator.store import InMemoryChatStore, Message
 
 _TAG = "titles:model"
 _REPLY = "Lisbon is lovely in May. Pack light layers."
@@ -138,6 +138,27 @@ async def _turn(
     }
     body.update(extra or {})
     return await http.post("/v1/chat/completions", json=body, headers=headers or {})
+
+
+async def _new_chat(http: httpx.AsyncClient, title: str | None = None) -> dict[str, object]:
+    """Create a chat through ``POST /v1/chats``, as the phone's New chat does.
+
+    The chat is made inside a fresh project, and a turn names both ids (api.md 7.3).
+
+    Arguments:
+        http: The app client.
+        title: The title to create it with, or None for an untitled chat.
+
+    Returns:
+        The routing fields a turn on that chat sends: its ``chat_id`` and
+        ``project_id``.
+    """
+    project = await http.post("/v1/projects", json={"name": "Trips"})
+    assert project.status_code == 201, project.text
+    project_id = project.json()["id"]
+    created = await http.post("/v1/chats", json={"title": title, "project_id": project_id})
+    assert created.status_code == 201, created.text
+    return {"chat_id": created.json()["id"], "project_id": project_id}
 
 
 def _title(store: InMemoryChatStore, chat_id: str) -> str | None:
@@ -446,6 +467,97 @@ async def test_only_the_first_turn_titles_the_chat(
     assert second.status_code == 200
     assert len(model.title_requests) == 1
     assert _title(store, chat_id) == _FALLBACK
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_the_first_turn_of_an_empty_untitled_chat_titles_it(
+    model: _TitleClient, store: InMemoryChatStore, http: httpx.AsyncClient, stream: bool
+) -> None:
+    """A chat made through POST /v1/chats with no title is titled by its first turn.
+
+    That is how the phone's New chat starts, so its first message titles it just as a
+    chat the turn creates is titled (the issue's "set once, on the first stored
+    message").
+    """
+    routing = await _new_chat(http)
+    chat_id = str(routing["chat_id"])
+
+    response = await _turn(http, stream=stream, extra=routing)
+
+    assert response.status_code == 200
+    assert _title(store, chat_id) == "Lisbon Weekend Trip"
+    assert len(model.title_requests) == 1
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_the_stand_in_titles_an_empty_untitled_chat_during_its_first_reply(
+    model: _TitleClient, store: InMemoryChatStore, http: httpx.AsyncClient, stream: bool
+) -> None:
+    """The stand-in lands on an existing empty chat before the reply, as on a new one."""
+    routing = await _new_chat(http)
+    chat_id = str(routing["chat_id"])
+    titles_during_reply: list[str | None] = []
+    original = model._answer
+
+    def answer(request: ModelRequest) -> ScriptedStep:
+        if not chat_titles.is_title_request(request):
+            titles_during_reply.append(_title(store, chat_id))
+        return original(request)
+
+    model._matcher = answer
+    response = await _turn(http, stream=stream, extra=routing)
+
+    assert response.status_code == 200
+    assert titles_during_reply == [_FALLBACK]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_chat_created_with_a_title_keeps_it(
+    model: _TitleClient, store: InMemoryChatStore, http: httpx.AsyncClient, stream: bool
+) -> None:
+    """A title the owner gave at creation is never replaced by the auto-title."""
+    routing = await _new_chat(http, title="Mine")
+    chat_id = str(routing["chat_id"])
+
+    response = await _turn(http, stream=stream, extra=routing)
+
+    assert response.status_code == 200
+    assert _title(store, chat_id) == "Mine"
+    assert model.title_requests == []
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_an_untitled_chat_with_history_is_not_titled(
+    model: _TitleClient, store: InMemoryChatStore, http: httpx.AsyncClient, stream: bool
+) -> None:
+    """A chat cleared of its title after it had turns stays untitled.
+
+    Only the turn that stores a chat's first message titles it.
+    """
+    routing = await _new_chat(http)
+    chat_id = str(routing["chat_id"])
+    store.append_message(chat_id, Message(role="user", content="An earlier turn"))
+
+    response = await _turn(http, stream=stream, extra=routing)
+
+    assert response.status_code == 200
+    assert _title(store, chat_id) is None
+    assert model.title_requests == []
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_stateless_turn_on_an_empty_chat_does_not_title_it(
+    model: _TitleClient, store: InMemoryChatStore, http: httpx.AsyncClient, stream: bool
+) -> None:
+    """store:false records nothing, the title included, even against a named chat."""
+    routing = await _new_chat(http)
+    chat_id = str(routing["chat_id"])
+
+    response = await _turn(http, stream=stream, extra={**routing, "store": False})
+
+    assert response.status_code == 200
+    assert _title(store, chat_id) is None
+    assert model.title_requests == []
 
 
 async def test_a_voice_turn_titles_its_new_chat(

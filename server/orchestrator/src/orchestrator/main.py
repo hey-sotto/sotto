@@ -1326,6 +1326,27 @@ async def _capture_proposals(
     return proposals_to_artifact(proposals)
 
 
+def _claim_untitled_chat(chat_id: str, stand_in: str) -> bool:
+    """Give an existing chat its stand-in title if this turn is its first (#396).
+
+    A chat qualifies when it has no title and no messages yet, which is how a chat
+    made through ``POST /v1/chats`` without a title starts. The stand-in is written
+    with the same compare-and-set the model title uses, so of two first turns racing
+    on one chat only one claims it, and a rename that lands first wins.
+
+    Arguments:
+        chat_id: The existing chat the turn names.
+        stand_in: The stand-in title from the turn's message.
+
+    Returns:
+        True when this turn set the stand-in and should title the chat after the
+        reply; False when the chat already has a title or earlier messages.
+    """
+    if store.list_messages(chat_id, limit=1).items:
+        return False
+    return store.replace_chat_title(chat_id, None, stand_in)
+
+
 async def _title_new_chat(
     chat_id: str,
     stand_in: str,
@@ -1335,7 +1356,7 @@ async def _title_new_chat(
     client: ModelClient,
     model: str,
 ) -> None:
-    """Give a chat this turn created the model's title, if the stand-in is still set.
+    """Give a chat this turn opened the model's title, if the stand-in is still set.
 
     Runs once the reply is done, on the turn's model and under its hold (#396). The
     model's answer replaces the stand-in only when the chat still carries it, in one
@@ -1344,8 +1365,8 @@ async def _title_new_chat(
     stand-in, and never fails or holds up the turn past ``_TITLE_TIMEOUT_SECONDS``.
 
     Arguments:
-        chat_id: The chat the turn created.
-        stand_in: The title the chat was created with.
+        chat_id: The chat whose first message this turn stored.
+        stand_in: The stand-in title the turn gave the chat.
         first_message: The user's message that opened the chat.
         reply_text: The assistant's reply to it.
         client: The model client the turn ran on.
@@ -1534,9 +1555,11 @@ async def _complete_on_model(
     Returns:
         The aggregated completion, or the streamed SSE response.
     """
-    # A chat this turn creates is titled at once with the first words of the user's
-    # message, then the model's title replaces it after the reply (#396). store:false
-    # creates no chat, and a turn on an existing chat never retitles it.
+    # The turn that stores a chat's first message titles it (#396): at once with the
+    # first words of that message, then with the model's title after the reply. That
+    # is a chat this turn creates, or an existing chat that has no title and no
+    # messages yet (the phone's New chat makes one through POST /v1/chats). store:false
+    # records nothing, and a chat with a title or with earlier turns is never retitled.
     first_message = _latest_user_text(history)
     stand_in = fallback_title(first_message) if first_message is not None else None
     project, chat_id, created = _resolve_routing(
@@ -1546,7 +1569,13 @@ async def _complete_on_model(
         new_chat_title=stand_in,
     )
     title_chat: Callable[[str], Awaitable[None]] | None = None
-    if created and chat_id is not None and stand_in is not None and first_message is not None:
+    if (
+        chat_id is not None
+        and request.store is not False
+        and stand_in is not None
+        and first_message is not None
+        and (created or _claim_untitled_chat(chat_id, stand_in))
+    ):
         title_chat = functools.partial(
             _title_new_chat, chat_id, stand_in, first_message, client=client, model=model
         )
