@@ -50,9 +50,20 @@ _FILLER_WORDS = (
     "hot how i in is it it's its later like look looking me midday monday morning my near need "
     "next night noon now of on outside over please raining rainy right saturday show should "
     "sunday tell thursday the there this to today today's tomorrow tonight tuesday warm "
-    "wednesday week weekday weekdays weekend wearing what what's whats will with"
+    "wednesday week weekday weekdays weekend wearing what what's whats will with "
+    "how's where's when's who whom whose when where why which that these those outlook "
+    "report reports update updates info information summary"
 )
 _WEATHER_FILLER = frozenset(_FILLER_WORDS.split())
+# Everyday words that show up beside "weather", "forecast" or "temperature" in questions
+# that are not about a place. A lowercase leftover containing one of these is not sent
+# to the geocoder; a capitalised word is taken as a place name regardless.
+_NOT_PLACE_TEXT = (
+    "api app apps balloon bake baking best boil boils boiling bread cake chicken cook "
+    "cooking data dew freeze freezes freezing function map maps melt melts model "
+    "models oven point quarter radar sensor service station stations water widget works"
+)
+_NOT_PLACE_WORDS = frozenset(_NOT_PLACE_TEXT.split())
 
 # Forecast sampling: SearXNG returns hourly entries from now for about three days.
 _FORECAST_STEP_HOURS = 6
@@ -150,6 +161,11 @@ def _place_tokens(query: str) -> list[str]:
     ]
     if not residue or len(residue) > _MAX_PLACE_WORDS:
         return []
+    capitalised = any(token[:1].isupper() for _, token in residue)
+    if not capitalised and any(
+        token.lower().strip(".,!;:") in _NOT_PLACE_WORDS for _, token in residue
+    ):
+        return []
     if "weather" not in keys:
         # "forecast" and "temperature" also turn up in cooking and science questions,
         # so they need a place-like token: a preposition followed by the place, or a
@@ -160,7 +176,6 @@ def _place_tokens(query: str) -> list[str]:
             for index, key in enumerate(keys)
             if index < first_residue
         )
-        capitalised = any(token[:1].isupper() for _, token in residue)
         if not (after_preposition or capitalised):
             return []
     return [token for _, token in residue]

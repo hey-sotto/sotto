@@ -77,7 +77,10 @@ results, capped at the tool's `max_results`.
   Brave's parser crashing). Check `unresponsive_engines` in the JSON when results look
   thin.
 - To update, change the tag in `compose.yml` to a release at least two weeks old,
-  then `docker compose pull && docker compose up -d`.
+  then `docker compose pull && docker compose up -d`. `compose.yml` hardcodes the
+  image's `searxng` user as `977:977`, so first check the new image still uses it:
+  `docker run --rm --entrypoint id searxng/searxng:<new tag> searxng`. If the uid or
+  gid differs, update `user:` to match or the cache volume becomes unwritable.
 - The fixtures in `server/orchestrator/tests/fixtures/` (`searxng_weather.json` for
   Lisbon, `searxng_weather_tokyo.json` for Tokyo) are real
   `q=<place>&format=json&engines=openmeteo` responses captured from this image on

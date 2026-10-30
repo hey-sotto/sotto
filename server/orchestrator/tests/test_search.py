@@ -324,8 +324,8 @@ async def test_weather_retries_are_bounded() -> None:
     assert [r.title for r in results] == ["hit 0"]
 
 
-async def test_weather_budget_does_not_hold_the_results() -> None:
-    """A slow weather engine is abandoned at its own, shorter budget."""
+async def test_weather_gives_up_at_its_budget_and_search_still_returns() -> None:
+    """A weather call slower than its budget is abandoned and the ordinary hits return."""
 
     async def handler(request: httpx.Request) -> httpx.Response:
         if request.url.params.get("engines") == "openmeteo":
@@ -405,6 +405,25 @@ async def test_results_capped_after_answers() -> None:
 def test_weather_location(query: str, place: str | None) -> None:
     """The place is what is left of a weather query once the filler is stripped."""
     assert weather_location(query) == place
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "how's the weather",
+        "how\u2019s the weather",
+        "weather report",
+        "weather outlook",
+        "what is the temperature at which water boils",
+        "forecast for the quarter",
+        "weather balloon how it works",
+        "weather widget for my app",
+        "which weather app is best",
+    ],
+)
+def test_placeless_weather_queries_reach_no_geocoder(query: str) -> None:
+    """Residue that is not a place yields no candidate, so no geocoder request is made."""
+    assert weather_candidates(query) == []
 
 
 def test_weather_candidates() -> None:

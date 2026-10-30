@@ -686,7 +686,8 @@ the **phone edge** and in **packaging**:
     a place-like word) also queries `engines=openmeteo` with just the place, because that
     engine geocodes the whole query and only a bare place name resolves (`weather in
     Lisbon` finds nothing, `Lisbon` and `Lisbon, Portugal` do). `weather_candidates` strips
-    the framing words, refuses a leftover of more than four words, and tries the place as
+    the framing words, refuses a leftover of more than four words or a lowercase one holding an everyday
+    word (`water`, `report`, `quarter`), so those never reach the geocoder, and tries the place as
     written, then with a comma before its last word, then without it (three requests at
     most, inside a 4 s budget that runs alongside the main query). SearXNG stamps forecast
     hours in its container's naive local time, so the compose file pins UTC and the
