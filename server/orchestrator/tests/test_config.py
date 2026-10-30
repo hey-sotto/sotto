@@ -14,6 +14,8 @@ from orchestrator.config import (
     DEFAULT_OLLAMA_HOST,
     DEFAULT_ORCH_HOST,
     DEFAULT_ORCH_PORT,
+    configure_logging,
+    load_log_level,
     load_model_config,
     load_model_prefs_path,
     load_server_config,
@@ -136,3 +138,38 @@ def test_model_prefs_env_override_wins(monkeypatch: pytest.MonkeyPatch, tmp_path
     target = tmp_path / "prefs.json"
     monkeypatch.setenv("SOTTO_MODEL_PREFS_FILE", str(target))
     assert load_model_prefs_path() == target
+
+
+@pytest.mark.parametrize(
+    ("raw", "level"),
+    [
+        (None, logging.INFO),
+        ("info", logging.INFO),
+        ("TRACE", logging.DEBUG),
+        ("debug", logging.DEBUG),
+        ("warn", logging.WARNING),
+        (" error ", logging.ERROR),
+        ("loud", logging.INFO),
+    ],
+)
+def test_log_level_maps_the_documented_spellings(raw: str | None, level: int) -> None:
+    """SOTTO_LOG_LEVEL maps onto Python levels, `trace` collapsing to debug."""
+    environ = {} if raw is None else {"SOTTO_LOG_LEVEL": raw}
+    assert load_log_level(environ) == level
+
+
+def test_configure_logging_installs_one_handler_at_the_level() -> None:
+    """The service entry point gets one stderr handler, even when called twice."""
+    package_logger = logging.getLogger("orchestrator")
+    before_handlers, before_level = list(package_logger.handlers), package_logger.level
+    try:
+        configure_logging({"SOTTO_LOG_LEVEL": "debug"})
+        configure_logging({"SOTTO_LOG_LEVEL": "warn"})
+        added = [h for h in package_logger.handlers if h not in before_handlers]
+        assert len(added) == 1
+        assert package_logger.level == logging.WARNING
+    finally:
+        for handler in list(package_logger.handlers):
+            if handler not in before_handlers:
+                package_logger.removeHandler(handler)
+        package_logger.setLevel(before_level)

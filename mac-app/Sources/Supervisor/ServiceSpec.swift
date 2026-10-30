@@ -113,15 +113,46 @@ public extension ServiceSpec {
     /// - Parameters:
     ///   - service: The service to build a spec for.
     ///   - configuration: The operator-edited knobs.
+    ///   - bundle: The app bundle the orchestrator's evaluation data ships in. Defaults
+    ///     to the running app.
     /// - Returns: A ready-to-launch `ServiceSpec`.
-    static func `default`(for service: ManagedService, configuration: ServiceConfiguration) -> ServiceSpec {
+    static func `default`(
+        for service: ManagedService,
+        configuration: ServiceConfiguration,
+        bundle: Bundle = .main
+    ) -> ServiceSpec {
         switch service {
         case .ollama: ollama(configuration)
         case .parakeet: parakeet
         case .kokoro: kokoro
-        case .orchestrator: orchestrator(configuration)
+        case .orchestrator: orchestrator(configuration, bundle: bundle)
         case .sidecar: sidecar(configuration)
         }
+    }
+
+    /// The `Contents/Resources` subdirectory `package.sh` stages the orchestrator's
+    /// evaluation data into, laid out the way `SOTTO_EVAL_DATA_DIR` expects
+    /// (`comparison/<suite>/comparison.json`).
+    static let evalDataDirectoryName = "EvalData"
+
+    /// The evaluation data the bundle carries, if any.
+    ///
+    /// A packaged orchestrator is not a source checkout, so it cannot find the
+    /// comparison beside its own code: without this directory it has no recommended
+    /// model, every model reads "Not evaluated", and a local evaluation gets no verdict.
+    /// A development build run outside a bundle has none, and the orchestrator then
+    /// falls back to its source tree.
+    ///
+    /// - Parameter bundle: The app bundle to look in.
+    /// - Returns: The bundled directory, or nil when the bundle has none.
+    static func bundledEvalDataDirectory(in bundle: Bundle) -> URL? {
+        guard let resources = bundle.resourceURL else { return nil }
+        let directory = resources.appendingPathComponent(evalDataDirectoryName, isDirectory: true)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory),
+              isDirectory.boolValue
+        else { return nil }
+        return directory
     }
 
     /// The model engine on Metal, ready once it answers `GET /api/version`.
@@ -174,8 +205,10 @@ public extension ServiceSpec {
     /// The orchestrator, ready once it answers the peer-exempt `GET /health`.
     ///
     /// No `SOTTO_MODEL*` variable is exported: the model is chosen in the Models pane and
-    /// the orchestrator reads it from its own prefs.
-    private static func orchestrator(_ configuration: ServiceConfiguration) -> ServiceSpec {
+    /// the orchestrator reads it from its own prefs. `SOTTO_EVAL_DATA_DIR` points at the
+    /// evaluation data inside the app bundle when the bundle carries it, so a packaged
+    /// orchestrator has the recommended model and the per-model verdicts.
+    private static func orchestrator(_ configuration: ServiceConfiguration, bundle: Bundle) -> ServiceSpec {
         // The orchestrator's model target: an explicit override (an observability proxy
         // that forwards to Ollama) when set, else native Ollama directly.
         let ollamaHost = configuration.ollamaHostOverride.isEmpty
@@ -192,6 +225,9 @@ public extension ServiceSpec {
         ]
         if !configuration.ollamaApiKey.isEmpty {
             environment["SOTTO_OLLAMA_API_KEY"] = configuration.ollamaApiKey
+        }
+        if let evalData = bundledEvalDataDirectory(in: bundle) {
+            environment["SOTTO_EVAL_DATA_DIR"] = evalData.path
         }
         return ServiceSpec(
             service: .orchestrator,

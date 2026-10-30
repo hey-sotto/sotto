@@ -43,8 +43,12 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Now the source, then install the project itself into the same venv.
 COPY src ./src
 COPY migrations ./migrations
-# The packaged evaluation data the server reads for its recommended model.
-COPY eval ./eval
+# The packaged evaluation data the server reads for its recommended model and the
+# per-model verdicts (#418). Only the comparison is read at runtime; the baselines,
+# judging and tuning trees are inputs to building it. SOTTO_EVAL_DATA_DIR names the
+# directory outright rather than relying on the installed package sitting beside it.
+COPY eval/comparison ./eval/comparison
+ENV SOTTO_EVAL_DATA_DIR=/app/eval
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --extra postgres
 

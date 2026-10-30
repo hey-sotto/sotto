@@ -458,6 +458,53 @@ def load_server_config() -> ServerConfig:
     )
 
 
+# SOTTO_LOG_LEVEL's spellings (config-and-secrets.md section 4) onto Python's levels.
+# `trace` has no Python level, so it collapses to debug.
+_LOG_LEVELS: dict[str, int] = {
+    "trace": logging.DEBUG,
+    "debug": logging.DEBUG,
+    "info": logging.INFO,
+    "warn": logging.WARNING,
+    "warning": logging.WARNING,
+    "error": logging.ERROR,
+}
+
+
+def load_log_level(environ: Mapping[str, str] = os.environ) -> int:
+    """Read ``SOTTO_LOG_LEVEL`` as a Python logging level.
+
+    Arguments:
+        environ: The environment to read.
+
+    Returns:
+        The level, ``INFO`` when unset or unrecognized.
+    """
+    raw = environ.get("SOTTO_LOG_LEVEL", "").strip().lower()
+    return _LOG_LEVELS.get(raw, logging.INFO)
+
+
+def configure_logging(environ: Mapping[str, str] = os.environ) -> None:
+    """Send the orchestrator's own log records to stderr at ``SOTTO_LOG_LEVEL``.
+
+    Without a handler, Python prints only warnings, so the startup lines a service
+    log should carry (which evaluation data was read, for one) would be dropped.
+    Called by the service entry point, never at import, so tests and embedders keep
+    their own logging. Calling it again replaces the handler rather than adding one.
+
+    Arguments:
+        environ: The environment to read the level from.
+    """
+    package_logger = logging.getLogger("orchestrator")
+    for handler in list(package_logger.handlers):
+        if getattr(handler, "_sotto_handler", False):
+            package_logger.removeHandler(handler)
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s: %(message)s"))
+    handler._sotto_handler = True  # type: ignore[attr-defined]
+    package_logger.addHandler(handler)
+    package_logger.setLevel(load_log_level(environ))
+
+
 def load_store_require_existing() -> bool:
     """Whether the store must already exist at startup (config-and-secrets.md 8.1).
 

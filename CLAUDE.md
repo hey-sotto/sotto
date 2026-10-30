@@ -485,6 +485,19 @@ the **phone edge** and in **packaging**:
   orchestrator is only staged when `SOTTO_ORCHESTRATOR_BIN` points at a self-contained
   build (no PyInstaller build in the script yet), Ollama is resolved from its install
   path rather than vendored, and the clean-Mac smoke of a built `.dmg` is a human check.
+  The evaluation data travels with every deployment (#418): an orchestrator that is not a
+  source checkout cannot find `eval/` beside its code, so without help it had no
+  recommended model and every model read "Not evaluated". `package.sh` stages
+  `eval/comparison/<suite>/comparison.json` (the only eval file the server reads at runtime;
+  `models.json` is a build input) into `Contents/Resources/EvalData` and fails the build if
+  it is missing, the supervisor's orchestrator spec sets `SOTTO_EVAL_DATA_DIR` to that
+  directory resolved from the running bundle (`ServiceSpec.bundledEvalDataDirectory`, unset
+  for a dev build with no bundle), and the container image copies `eval/comparison` and sets
+  `SOTTO_EVAL_DATA_DIR=/app/eval`. Prompt notes need nothing extra: they are `.txt` files
+  inside the `orchestrator.prompt_notes` package, which hatchling ships in the wheel. The
+  server says at startup which directory it read, or warns that it found no comparison, and
+  `run()` now honors `SOTTO_LOG_LEVEL` (default `info`) by giving the `orchestrator` logger a
+  stderr handler, since without one Python drops everything below a warning.
   The bundle carries the app icon (the commissioned "shush in a speech bubble" logo, see
   the Logo convention): `package.sh` copies the committed `mac-app/Resources/AppIcon.icns`
   into `Contents/Resources/AppIcon.icns`, which `CFBundleIconFile` names (via

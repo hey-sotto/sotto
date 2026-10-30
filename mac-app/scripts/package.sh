@@ -186,6 +186,24 @@ if [[ -d "$eval_baselines_src" ]]; then
 fi
 echo "==> $staged_baselines eval baselines staged"
 
+# The orchestrator's evaluation data (#418): the packaged cross-model comparison it reads
+# to name the recommended model and give each installed model its verdict. A packaged
+# orchestrator is not a source checkout, so it cannot find eval/ beside its own code; the
+# supervisor points SOTTO_EVAL_DATA_DIR at Contents/Resources/EvalData
+# (ServiceSpec.evalDataDirectoryName), laid out as comparison/<suite>/comparison.json, the
+# layout the orchestrator reads. Only comparison.json is read at runtime: models.json is an
+# input to building it, and the baselines above are read by the app, not the orchestrator.
+# A bundle without it would show every model as not evaluated, so its absence fails the build.
+eval_data_dest="$contents_dir/Resources/EvalData"
+eval_comparison_src="$orchestrator_dir/eval/comparison/$eval_suite_version/comparison.json"
+if [[ ! -f "$eval_comparison_src" ]]; then
+    echo "package.sh: missing $eval_comparison_src; the bundle would have no recommended model" >&2
+    exit 1
+fi
+mkdir -p "$eval_data_dest/comparison/$eval_suite_version"
+cp "$eval_comparison_src" "$eval_data_dest/comparison/$eval_suite_version/comparison.json"
+echo "==> Eval comparison staged at $eval_data_dest"
+
 # Sign bottom-up: the nested helpers first, then the outer bundle. codesign does not
 # recurse into non-main executables in Contents/MacOS, so an unsigned staged helper
 # would leave the bundle failing --deep verification and Apple notarization.

@@ -61,6 +61,7 @@ from orchestrator.audio_contract import PEER_HEADER
 from orchestrator.audit import AuditLog, MetadataScrubbingAuditLog
 from orchestrator.audit_rest import router as audit_router
 from orchestrator.config import (
+    configure_logging,
     load_audit_config,
     load_capture_enabled,
     load_embedding_config,
@@ -74,7 +75,13 @@ from orchestrator.config import (
 )
 from orchestrator.embedding import OllamaEmbedder
 from orchestrator.errors import APIError, error_body, install_error_handlers
-from orchestrator.eval.packaged import PackagedComparison, load_comparison, recommended_tag
+from orchestrator.eval.baseline import SUITE_VERSION
+from orchestrator.eval.packaged import (
+    PackagedComparison,
+    eval_data_dir,
+    load_comparison,
+    recommended_tag,
+)
 from orchestrator.eval_rest import router as eval_router
 from orchestrator.memory import MemoryStore, RetentionConfig
 from orchestrator.memory_capture import (
@@ -165,6 +172,30 @@ async def _retention_sweep_loop(interval_seconds: float) -> None:
             raise
         except Exception:  # a sweep failure must not kill the periodic task
             logger.warning("memory retention sweep failed, will retry next cycle", exc_info=True)
+
+
+def _log_eval_data() -> None:
+    """Say once at startup which evaluation data the server read (#418).
+
+    A missing comparison is a warning, not silence: without it there is no
+    recommended model to fall back to beyond the built-in default, every model
+    reads as not evaluated, and a local evaluation gets no verdict.
+    """
+    if packaged_comparison is not None:
+        logger.info(
+            "read the model comparison from %s; recommended model %s",
+            _eval_data_dir,
+            packaged_comparison.recommended,
+        )
+        return
+    logger.warning(
+        "no model comparison found in %s: every model reads as not evaluated and the "
+        "recommended model falls back to %s; point SOTTO_EVAL_DATA_DIR at the directory "
+        "holding comparison/%s/comparison.json",
+        _eval_data_dir,
+        recommended_tag(None),
+        SUITE_VERSION,
+    )
 
 
 def _startup_pin_client() -> ModelManagementClient | None:
@@ -276,6 +307,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         _app: The FastAPI application (unused; the sweepers read the module state).
     """
     warn_removed_model_env_vars()
+    _log_eval_data()
     await _pin_selected_model_on_startup()
     if _recording_argument_content():
         logger.warning(
@@ -486,8 +518,10 @@ _model_client: ModelClient = OllamaModelClient(model_config.base_url, api_key=mo
 model_prefs = ModelPrefs(load_model_prefs_path())
 
 # The packaged cross-model comparison (#418), read once at import. None when the
-# file is missing or unreadable; the server then has no recommendation to show.
-packaged_comparison: PackagedComparison | None = load_comparison()
+# file is missing or unreadable; the server then has no recommendation to show. The
+# directory is kept so startup can say which one it read.
+_eval_data_dir = eval_data_dir()
+packaged_comparison: PackagedComparison | None = load_comparison(_eval_data_dir)
 
 
 def _build_memory_stack() -> tuple[MemoryStore, MemoryRetriever | None]:
@@ -1460,5 +1494,6 @@ def run() -> None:
     """
     import uvicorn
 
+    configure_logging()
     config = load_server_config()
     uvicorn.run("orchestrator.main:app", host=config.host, port=config.port, reload=False)

@@ -14,7 +14,7 @@ import httpx
 import pytest
 
 from orchestrator import main
-from orchestrator.eval.packaged import recommended_tag
+from orchestrator.eval.packaged import PackagedComparison, recommended_tag
 from orchestrator.model.backends.ollama import ModelBackendError
 from orchestrator.model_prefs import ModelPrefs
 
@@ -98,3 +98,33 @@ async def test_startup_warns_about_removed_model_settings(
         async with main.lifespan(main.app):
             pass
     assert any("SOTTO_MODEL_QUALITY" in r.getMessage() for r in caplog.records)
+
+
+async def test_startup_names_the_eval_data_it_read(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    """With a comparison loaded, startup says which directory it came from."""
+    comparison = PackagedComparison(recommended="rec:tag", rows={})
+    monkeypatch.setattr(main, "packaged_comparison", comparison)
+    monkeypatch.setattr(main, "_eval_data_dir", tmp_path)
+    with caplog.at_level(logging.INFO, logger="orchestrator.main"):
+        async with main.lifespan(main.app):
+            pass
+    lines = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert any(str(tmp_path) in line and "rec:tag" in line for line in lines)
+
+
+async def test_startup_warns_when_no_comparison_was_found(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    """A missing comparison is a startup warning naming the directory and the fix."""
+    monkeypatch.setattr(main, "packaged_comparison", None)
+    monkeypatch.setattr(main, "_eval_data_dir", tmp_path)
+    with caplog.at_level(logging.WARNING):
+        async with main.lifespan(main.app):
+            pass
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any(
+        f"no model comparison found in {tmp_path}" in w and "SOTTO_EVAL_DATA_DIR" in w
+        for w in warnings
+    )
