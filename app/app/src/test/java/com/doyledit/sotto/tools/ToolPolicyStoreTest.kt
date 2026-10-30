@@ -6,6 +6,8 @@ package com.doyledit.sotto.tools
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -15,6 +17,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -88,7 +91,7 @@ class ToolPolicyStoreTest {
                 ToolPolicyStore(
                     dataStore(policyFile(), scope),
                     scope,
-                    writeThrough = { tool, enabled -> writes.add(tool to enabled) },
+                    writeThrough = { toggle -> writes.add(toggle.tool to toggle.enabled) },
                 )
 
             store.setEnabled("send_sms", true)
@@ -107,7 +110,7 @@ class ToolPolicyStoreTest {
                 ToolPolicyStore(
                     dataStore(policyFile(), scope),
                     scope,
-                    writeThrough = { _, _ -> error("the link is down") },
+                    writeThrough = { _ -> error("the link is down") },
                 )
 
             // A write-through failure must not lose the optimistic local edit.
@@ -115,6 +118,109 @@ class ToolPolicyStoreTest {
             withTimeout(5_000) { store.enabledTools.first { "calendar_read" in it } }
             assertTrue(store.isEnabled("calendar_read"))
             job.cancelAndJoin()
+        }
+
+    @Test
+    fun migrationStampsOnlyEnabledTools() =
+        runBlocking {
+            val file = policyFile()
+            val job = SupervisorJob()
+            val scope = CoroutineScope(job + Dispatchers.IO)
+            val ds = dataStore(file, scope)
+            // The previous release stored only a set of enabled ids.
+            ds.edit { it[stringSetPreferencesKey("enabled_tools")] = setOf("send_sms", "set_timer") }
+
+            val store = ToolPolicyStore(ds, scope, now = { 1_000L })
+            withTimeout(5_000) { store.toggles.first { it.isNotEmpty() } }
+
+            assertEquals(
+                mapOf(
+                    "send_sms" to ToolToggle("send_sms", true, 1_000L, "default"),
+                    "set_timer" to ToolToggle("set_timer", true, 1_000L, "default"),
+                ),
+                store.toggles.value,
+            )
+            assertNull(store.toggles.value["place_call"])
+            assertTrue(store.isEnabled("send_sms"))
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun setEnabledStampsNow() =
+        runBlocking {
+            var clock = 10L
+            val job = SupervisorJob()
+            val scope = CoroutineScope(job + Dispatchers.IO)
+            val store = ToolPolicyStore(dataStore(policyFile(), scope), scope, now = { clock })
+
+            store.setEnabled("send_sms", true)
+            withTimeout(5_000) { store.toggles.first { it["send_sms"]?.updatedAt == 10L } }
+            clock = 20L
+            store.setEnabled("send_sms", false)
+            val toggle = withTimeout(5_000) { store.toggles.first { it["send_sms"]?.updatedAt == 20L } }["send_sms"]
+
+            assertEquals(ToolToggle("send_sms", false, 20L, "default"), toggle)
+            assertFalse(store.isEnabled("send_sms"))
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun applyRemoteDoesNotWriteThrough() =
+        runBlocking {
+            val writes = CopyOnWriteArrayList<ToolToggle>()
+            val job = SupervisorJob()
+            val scope = CoroutineScope(job + Dispatchers.IO)
+            val store =
+                ToolPolicyStore(dataStore(policyFile(), scope), scope, writeThrough = { writes.add(it) })
+
+            store.applyRemote(ToolToggle("place_call", true, 77L, "always"))
+            withTimeout(5_000) { store.toggles.first { "place_call" in it } }
+
+            assertTrue(writes.isEmpty())
+            assertTrue(store.isEnabled("place_call"))
+            assertEquals(ToolToggle("place_call", true, 77L, "always"), store.toggles.value["place_call"])
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun writeThroughCarriesTheStoredConfirm() =
+        runBlocking {
+            val writes = CopyOnWriteArrayList<ToolToggle>()
+            val job = SupervisorJob()
+            val scope = CoroutineScope(job + Dispatchers.IO)
+            val store =
+                ToolPolicyStore(
+                    dataStore(policyFile(), scope),
+                    scope,
+                    writeThrough = { writes.add(it) },
+                    now = { 5L },
+                )
+            store.applyRemote(ToolToggle("place_call", false, 1L, "never"))
+
+            store.setEnabled("place_call", true)
+
+            assertEquals(listOf(ToolToggle("place_call", true, 5L, "never")), writes.toList())
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun togglesSurviveRelaunch() =
+        runBlocking {
+            val file = policyFile()
+            val job1 = SupervisorJob()
+            val scope1 = CoroutineScope(job1 + Dispatchers.IO)
+            ToolPolicyStore(dataStore(file, scope1), scope1, now = { 3L }).setEnabled("send_sms", false)
+            job1.cancelAndJoin()
+
+            val job2 = SupervisorJob()
+            val scope2 = CoroutineScope(job2 + Dispatchers.IO)
+            val store2 = ToolPolicyStore(dataStore(file, scope2), scope2)
+            withTimeout(5_000) { store2.toggles.first { it.isNotEmpty() } }
+
+            // A tool turned off is remembered as off, distinct from one never touched.
+            assertEquals(ToolToggle("send_sms", false, 3L, "default"), store2.toggles.value["send_sms"])
+            assertNull(store2.toggles.value["place_call"])
+            job2.cancelAndJoin()
         }
 
     @Test
