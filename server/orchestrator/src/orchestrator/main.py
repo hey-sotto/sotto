@@ -124,8 +124,8 @@ from orchestrator.sse import sse_chat_stream
 from orchestrator.store import Message, Project
 from orchestrator.sync_store import SyncStore, build_sync_store
 from orchestrator.tool_dispatch import ServerToolFn, SidecarToolDispatcher
-from orchestrator.tools import resolve_tools
 from orchestrator.tools_channel import SidecarControlChannel
+from orchestrator.turn_tools import apply_turn_tools
 from orchestrator.vector_index import build_vector_index
 from orchestrator.voice import router as voice_router
 
@@ -1306,6 +1306,7 @@ async def chat_completions(
     x_sotto_project_id: str | None = Header(default=None),
     x_sotto_chat_id: str | None = Header(default=None),
     x_sotto_voice: str | None = Header(default=None),
+    x_sotto_peer: str | None = Header(default=None),
 ) -> ChatCompletionResponse | StreamingResponse:
     """Complete a chat conversation (api.md sections 5-8).
 
@@ -1324,6 +1325,9 @@ async def chat_completions(
         client: The model client, injected via dependency for testability.
         x_sotto_project_id: The canonical ``X-Sotto-Project-Id`` routing header.
         x_sotto_chat_id: The canonical ``X-Sotto-Chat-Id`` routing header.
+        x_sotto_voice: Set when the reply will be spoken.
+        x_sotto_peer: The verified peer the sidecar stamped, recorded on audited tool
+            invocations.
 
     Returns:
         An OpenAI-compatible chat completion response, or a streaming SSE response
@@ -1384,6 +1388,7 @@ async def chat_completions(
             lease=lease,
             x_sotto_project_id=x_sotto_project_id,
             x_sotto_chat_id=x_sotto_chat_id,
+            x_sotto_peer=x_sotto_peer,
         )
     except BaseException:
         lease.release()
@@ -1440,6 +1445,7 @@ async def _complete_on_model(
     lease: ModelLease,
     x_sotto_project_id: str | None,
     x_sotto_chat_id: str | None,
+    x_sotto_peer: str | None = None,
 ) -> ChatCompletionResponse | StreamingResponse:
     """Run a completion turn on ``model``, which the turn holds through ``lease``.
 
@@ -1457,6 +1463,7 @@ async def _complete_on_model(
         lease: The turn's hold on ``model``.
         x_sotto_project_id: The ``X-Sotto-Project-Id`` routing header.
         x_sotto_chat_id: The ``X-Sotto-Chat-Id`` routing header.
+        x_sotto_peer: The ``X-Sotto-Peer`` header the sidecar stamped, or None.
 
     Returns:
         The aggregated completion, or the streamed SSE response.
@@ -1472,9 +1479,17 @@ async def _complete_on_model(
     ctx.chat_id = chat_id
 
     # Thread the owning project's settings into the turn so two projects never
-    # leak instructions or tool policy into each other (issue #21).
+    # leak instructions or tool policy into each other (issue #21). Tools, confirm
+    # overrides, and the peer come from the layered policy rows (tools.md 4.2).
     ctx.project_instructions = project.instructions
-    ctx.enabled_tools, ctx.disabled_tools = resolve_tools(project.tool_overrides)
+    apply_turn_tools(
+        ctx,
+        store,
+        project_id=project_id,
+        chat_id=chat_id,
+        peer_id=(x_sotto_peer or "").strip() or None,
+        web_search_configured=load_tools_config().searxng_url is not None,
+    )
 
     # Inject the turn's relevant global memories so a Work fact never surfaces in a
     # Home chat: the scope pre-filter lives in the retriever's index (memory.md

@@ -465,30 +465,28 @@ async def test_per_project_instructions_select_independently(
     assert "Be terse." not in (scripted.calls[1].messages[0].content or "")
 
 
-async def test_project_tool_overrides_thread_into_enabled_tools(
+async def test_tool_policy_rows_thread_into_enabled_tools(
     client: httpx.AsyncClient, isolated_store: InMemoryChatStore
 ) -> None:
-    """A project enabling an off-by-default tool makes it a callable function."""
-    enabling = isolated_store.create_project("work", tool_overrides={"send_sms": True})
-    plain = isolated_store.create_project("home")
+    """A global policy row makes an off-by-default tool a callable function.
+
+    The project's legacy ``tool_overrides`` no longer decides a turn's tools: only
+    the layered ``tool_policy`` rows do (tools.md 4.2).
+    """
+    legacy = isolated_store.create_project("work", tool_overrides={"send_sms": True})
+    isolated_store.set_tool_policy("set_timer", "global", None, True)
     scripted = _capture_each()
 
     await client.post(
         "/v1/chat/completions",
         json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
-        headers={"X-Sotto-Project-Id": enabling.id},
-    )
-    await client.post(
-        "/v1/chat/completions",
-        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
-        headers={"X-Sotto-Project-Id": plain.id},
+        headers={"X-Sotto-Project-Id": legacy.id},
     )
 
-    # The enabling project attaches send_sms as a callable function...
-    assert "send_sms" in {t.name for t in scripted.calls[0].tools}
-    # ...while a project with no override leaves it off, catalog-only.
-    assert "send_sms" not in {t.name for t in scripted.calls[1].tools}
-    assert "## Tools that exist but are OFF" in (scripted.calls[1].messages[0].content or "")
+    names = {t.name for t in scripted.calls[0].tools}
+    assert "set_timer" in names
+    assert "send_sms" not in names
+    assert "## Tools that exist but are OFF" in (scripted.calls[0].messages[0].content or "")
 
 
 async def test_header_project_id_wins_over_body_and_is_echoed(

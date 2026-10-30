@@ -594,14 +594,15 @@ the **phone edge** and in **packaging**:
     for a replicated `project` delete, and two paths for one user action must converge. The
     memory half is composed at the route, not in `ChatStore`, since memories are their own
     store.
-  - **The override editor's third state says "Default", not "Inherit".** tools.md 4.2 defines
-    enablement as narrowest-scope-first over `tool_policy`, but the live loop calls
-    `resolve_tools(project.tool_overrides)`, which reads `.get(name, False)`, so an absent
-    override is **off** today. The UI says off rather than promising a layering that is not on
-    the hot path. When `resolve_tool_enablement` reaches the loop, the wording changes, not the
-    three states. Note also that this pane writes `project.tool_overrides` while the phone's
-    Tools screen writes `tool_policy` rows: two tables, one concept, and only the first one is
-    read by a turn. Unifying them is open work, not something #292 settled.
+  - **The override editor's third state says "Default", not "Inherit".** A turn no longer
+    reads `project.tool_overrides`: text and voice turns call `turn_tools.apply_turn_tools`,
+    which resolves tools from the layered `tool_policy` rows (`resolve_turn_tools`, chat then
+    project then global, else off; a phone tool is enabled only by a global row, a narrower
+    `True` is treated as inherit) and also fills the per-scope confirm overrides and the
+    `X-Sotto-Peer` id the dispatcher and audit trail read. This pane still writes
+    `project.tool_overrides`, a column no turn consults now, so the editor is inert until it
+    is moved onto `tool_policy` rows. Tool calls are still discarded unless
+    `SOTTO_TOOLS_ENABLED` builds a dispatcher; no deployment sets it yet.
   - **Memory is live (#293).** The Memory pane runs on `/v1/memories` (memory.md section 7):
     a scope-filtered listing, an editor that re-embeds server-side on save, a pin toggle, an
     add sheet, and a confirmed hard forget. Two shapes there are deliberate. Scope moves as a

@@ -27,9 +27,10 @@ injected into the prompt as a visible-only OFF catalog of display name and
 one-line description. Everything is off by default (design section 12): a fresh
 install can talk and answer, nothing more.
 
-:func:`resolve_tools` is the policy-only split the agent loop uses today (the
-capability handshake that feeds granted capabilities lands with a later issue, so
-until then the runtime treats a policy-enabled tool as callable).
+:func:`resolve_turn_tools` is the per-turn split the agent loop uses: enablement
+comes from the layered policy rows (the capability handshake that feeds granted
+capabilities lands with a later issue, so until then the runtime treats a
+policy-enabled tool as callable).
 :func:`resolve_exposure` is the full section 2 model, capability gate included.
 
 :func:`requires_confirmation` is the per-use consent decision (section 5): a
@@ -53,12 +54,12 @@ if TYPE_CHECKING:
 type DescriptorExecutor = Literal["mac", "phone"]
 type DescriptorRisk = Literal["low", "medium", "high"]
 
-# ``resolve_tools`` is the live per-turn split the agent loop uses today. The
+# ``resolve_turn_tools`` is the live per-turn split the agent loop uses. The
 # capability-gated exposure API below (``resolve_exposure``, ``ToolExposure`` and
 # its methods, ``to_openai_function``, ``_capability_available``) is the intended
 # replacement that lands with the capability handshake (docs/specs/tools.md
-# section 2); until that slice wires it in, production code calls ``resolve_tools``
-# and these symbols are exercised only by tests. They are transitional
+# section 2); until that slice wires it in, production code calls
+# ``resolve_turn_tools`` and these symbols are exercised only by tests. They are transitional
 # scaffolding, not a parallel API to maintain indefinitely.
 
 # Stable machine-id shape for a tool name (tools.md section 1.1).
@@ -710,46 +711,6 @@ def resolve_exposure(
         catalog=tuple(catalog),
         permission_needed=frozenset(permission_needed),
     )
-
-
-def resolve_tools(
-    overrides: dict[str, bool],
-    *,
-    registry: list[ToolDescriptor] | None = None,
-) -> tuple[list[ToolSpec], list[ToolSpec]]:
-    """Split the registry into callable and catalog-only runtime specs.
-
-    The policy-only slice the agent loop uses today: enablement is resolved per
-    tool as ``project_override else off`` (everything off by default). The
-    capability gate from :func:`resolve_exposure` is not applied here because the
-    capability handshake that reports granted capabilities lands with a later
-    issue; until then a policy-enabled tool is treated as callable. Unknown
-    override keys are ignored (data-and-rest.md 3.1). Both tiers are returned as
-    runtime ``ToolSpec``s sorted by name so prompt composition is deterministic.
-
-    Arguments:
-        overrides: The owning project's ``tool_overrides`` (tool name to bool),
-            or an empty mapping for a project-less or non-overriding turn.
-        registry: The candidate descriptors; defaults to ``TOOL_REGISTRY``. A
-            descriptor with ``available=False`` is skipped whatever list is passed
-            (section 6.3).
-
-    Returns:
-        A pair ``(enabled, disabled)`` of runtime ``ToolSpec``s that partition
-        the available registry, each sorted by name.
-    """
-    tools = TOOL_REGISTRY if registry is None else registry
-    enabled: list[ToolSpec] = []
-    disabled: list[ToolSpec] = []
-    for descriptor in tools:
-        if not descriptor.available:
-            continue
-        is_on = overrides.get(descriptor.name, False)
-        target = enabled if is_on else disabled
-        target.append(to_spec(descriptor, enabled=is_on))
-    enabled.sort(key=lambda t: t.name)
-    disabled.sort(key=lambda t: t.name)
-    return enabled, disabled
 
 
 def effective_enabled(descriptor: ToolDescriptor, policy: ResolvedToolPolicy) -> bool:
