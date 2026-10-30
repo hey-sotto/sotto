@@ -77,8 +77,10 @@ class ModelPickerViewModelTest {
         /** When set, a switch waits on it before the Mac confirms. */
         var setActiveGate: CompletableDeferred<Unit>? = null
         var setActiveCount = 0
+        var catalogCount = 0
 
         override suspend fun catalog(): ModelCatalog {
+            catalogCount++
             catalogError?.let { throw it }
             val answer = catalog
             catalogGate?.await()
@@ -90,7 +92,10 @@ class ModelPickerViewModelTest {
             setActiveGate?.await()
             setActiveError?.let { throw it }
             lastSetActive = model
-            return confirmed ?: model
+            val active = confirmed ?: model
+            // The Mac's next catalog names the model it switched to, resident.
+            catalog = catalog.copy(active = active, loaded = listOf(LoadedModel(active)))
+            return active
         }
 
         override fun pull(model: String): Flow<PullProgress> {
@@ -192,6 +197,44 @@ class ModelPickerViewModelTest {
         }
 
     @Test
+    fun aStaleLoadKeepsTheResidentSetAndReadsOnceMore() =
+        runTest(dispatcher) {
+            val client = FakeClient()
+            val vm = ModelPickerViewModel(client)
+            vm.onIntent(ModelPickerIntent.Load)
+            advanceUntilIdle()
+            assertEquals(setOf("gemma4:26b"), vm.state.value.loaded)
+
+            // A load is in flight, holding a resident set from before the switch.
+            client.catalog = client.catalog.copy(loaded = emptyList())
+            val staleLoad = CompletableDeferred<Unit>()
+            client.catalogGate = staleLoad
+            vm.onIntent(ModelPickerIntent.Load)
+            runCurrent()
+
+            vm.onIntent(ModelPickerIntent.SelectActive("gemma4:31b"))
+            advanceUntilIdle()
+            // The follow-up read is held, so the stale answer is seen on its own.
+            val freshLoad = CompletableDeferred<Unit>()
+            client.catalogGate = freshLoad
+            staleLoad.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals("gemma4:31b", vm.state.value.activeModel)
+            assertEquals(setOf("gemma4:26b"), vm.state.value.loaded)
+            assertTrue(vm.state.value.isLoading)
+            assertEquals(3, client.catalogCount)
+
+            freshLoad.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals("gemma4:31b", vm.state.value.activeModel)
+            assertEquals(setOf("gemma4:31b"), vm.state.value.loaded)
+            assertFalse(vm.state.value.isLoading)
+            assertEquals(3, client.catalogCount)
+        }
+
+    @Test
     fun aRepeatedServedModelStillCorrectsTheBadge() =
         runTest(dispatcher) {
             val reports = MutableSharedFlow<String>(extraBufferCapacity = 4)
@@ -225,6 +268,8 @@ class ModelPickerViewModelTest {
             vm.onIntent(ModelPickerIntent.Load)
             runCurrent()
 
+            // The Mac answered with b, so its next catalog names b.
+            client.catalog = client.catalog.copy(active = "b")
             reports.emit("b")
             advanceUntilIdle()
             assertEquals("b", vm.state.value.activeModel)

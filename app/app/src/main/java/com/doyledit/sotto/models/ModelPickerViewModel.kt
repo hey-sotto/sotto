@@ -78,8 +78,16 @@ class ModelPickerViewModel(
     /**
      * Fetch the catalog. [retainError] keeps an error already on screen, so a resync that
      * follows a failed operation does not wipe the reason it failed.
+     *
+     * A catalog read before a newer confirmed switch is stale: its model in use and its
+     * resident set both describe the Mac before the switch. It keeps both as they are and
+     * reads the catalog once more, so the residency catches up with the switch. When
+     * [refreshIfStale] is false (that follow-up read) a stale answer only keeps them.
      */
-    private fun load(retainError: Boolean = false) {
+    private fun load(
+        retainError: Boolean = false,
+        refreshIfStale: Boolean = true,
+    ) {
         _state.update { it.copy(isLoading = true, error = if (retainError) it.error else null) }
         val startedAfter = confirmedSwitches
         viewModelScope.launch {
@@ -92,10 +100,11 @@ class ModelPickerViewModel(
                             activeModel = if (stale) it.activeModel else catalog.active,
                             recommended = catalog.recommended,
                             evaluationsUrl = catalog.evaluationsUrl,
-                            loaded = catalog.loaded.map(LoadedModel::name).toSet(),
-                            isLoading = false,
+                            loaded = if (stale) it.loaded else catalog.loaded.map(LoadedModel::name).toSet(),
+                            isLoading = stale && refreshIfStale,
                         )
                     }
+                    if (stale && refreshIfStale) load(retainError = true, refreshIfStale = false)
                 }
                 .onFailure { surface(it, LOAD_FAILED) }
         }
