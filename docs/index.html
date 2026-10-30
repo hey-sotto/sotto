@@ -249,7 +249,7 @@
     <p class="lead muted">This is the settled design. Everything here is open weights or open source, runs on hardware you own, and degrades to an on-device-only fallback when the network is gone.</p>
     <div class="specgrid">
       <div class="spec amber"><div class="lbl">Compute</div><div class="val">Mac mini M4 Pro</div><div class="note">48GB unified memory, 512GB SSD. ~$1,999, about $29/year to run.</div></div>
-      <div class="spec amber"><div class="lbl">Brain</div><div class="val">Gemma 4 · 26B MoE</div><div class="note">3.8B active params for fast turns. 31B Dense is the quality tier.</div></div>
+      <div class="spec amber"><div class="lbl">Brain</div><div class="val">Gemma 4 · one model</div><div class="note">One model on the Mac for every turn, the one <a href="evaluations.html">evaluation</a> recommends. Switch it in either app.</div></div>
       <div class="spec teal"><div class="lbl">Serving</div><div class="val">Ollama → MLX</div><div class="note">Native on Apple Silicon for Metal acceleration. OpenAI-compatible.</div></div>
       <div class="spec violet"><div class="lbl">Speech → Text</div><div class="val">Parakeet V3</div><div class="note">~80ms on the Neural Engine. Whisper on Metal is the fallback.</div></div>
       <div class="spec violet"><div class="lbl">Text → Speech</div><div class="val">Kokoro 82M</div><div class="note">High quality, streams faster than real-time.</div></div>
@@ -330,7 +330,7 @@
         <text x="724" y="182" class="nodetext" fill="#d8caff">STT · Parakeet V3</text>
         <text x="724" y="200" class="nodesub" fill="#97a0ab">FluidAudio · Neural Engine</text>
         <rect x="708" y="226" width="256" height="58" class="svg-node" fill="rgba(255,180,84,.12)" stroke="rgba(255,180,84,.55)"/>
-        <text x="724" y="252" class="nodetext" fill="#ffd9a0">LLM · Gemma 4 26B MoE</text>
+        <text x="724" y="252" class="nodetext" fill="#ffd9a0">LLM · Gemma 4 31B</text>
         <text x="724" y="270" class="nodesub" fill="#97a0ab">Ollama / MLX · OpenAI API</text>
         <rect x="708" y="296" width="256" height="58" class="svg-node" fill="rgba(182,156,255,.10)" stroke="rgba(182,156,255,.45)"/>
         <text x="724" y="322" class="nodetext" fill="#d8caff">TTS · Kokoro</text>
@@ -481,16 +481,16 @@
   <div class="wrap">
     <p class="seclabel">07 · The brain</p>
     <h2>Gemma 4, and which variant</h2>
-    <p class="lead muted"><a href="https://ollama.com/library/gemma4" target="_blank" rel="noopener">Gemma 4</a> (April 2026, Apache 2.0) is the standout bang-for-size open family. The choice between sizes is a latency-versus-quality dial, and Sotto uses three points on it.</p>
+    <p class="lead muted"><a href="https://ollama.com/library/gemma4" target="_blank" rel="noopener">Gemma 4</a> (April 2026, Apache 2.0) is the standout bang-for-size open family. The choice between sizes is a latency-versus-quality dial. Sotto runs one model on the Mac and a small one on the phone.</p>
     <div class="tablewrap"><table>
       <thead><tr><th>Variant</th><th>Profile</th><th>Role</th></tr></thead>
       <tbody>
         <tr><td><b>E2B / E4B</b></td><td>2B / 4B edge · <span class="mono-sm">native audio in</span></td><td><b>On-device fallback.</b> Lives on the phone for no-network use; audio input can skip a separate STT step.</td></tr>
-        <tr><td><b>26B MoE</b> <span class="pick">◂ primary</span></td><td>3.8B active params</td><td><b>Conversational default.</b> Low active-parameter count means fast tokens for real-time dialogue.</td></tr>
-        <tr><td><b>31B Dense</b></td><td>frontier-for-size</td><td><b>Quality tier.</b> For harder reasoning or tool planning, at a bit more latency.</td></tr>
+        <tr><td><b>26B MoE</b></td><td>3.8B active params</td><td><b>Mac candidate.</b> Low active-parameter count means fast tokens, but it trails the 31B on tool and agent tasks.</td></tr>
+        <tr><td><b>31B Dense</b></td><td>frontier-for-size</td><td><b>The Mac model.</b> Best on tool and agent tasks in Sotto's evaluations, and fast enough to talk on MLX.</td></tr>
       </tbody>
     </table></div>
-    <p>The <b>26B MoE</b> is the everyday model. The orchestrator routes to <b>31B Dense</b> for complex requests, and <b>E4B</b> runs on the phone as the offline safety net.</p>
+    <p>Every turn on the Mac runs on <b>one model</b>, the recommended one. It is chosen by measuring each candidate on Sotto's own work: tool use, multi-step tasks, the safety floor, and how fast it starts talking. The <a href="evaluations.html">model evaluations</a> page names the current pick and shows how every candidate compared. Either app can switch to another model. <b>E4B</b> runs on the phone as the offline safety net.</p>
     <div class="callout teal">
       <span class="ct">Serving</span>
       Serving runs on <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> (<code>ollama run gemma4</code>, OpenAI-compatible) and graduates to <a href="https://github.com/ml-explore/mlx-lm" target="_blank" rel="noopener">MLX / mlx-lm</a> on the hot path for higher tokens-per-second on Apple Silicon. Both run <b>natively</b> on the Mac for Metal acceleration, a constraint the deployment section turns on.
@@ -750,7 +750,7 @@
 
       <div class="figure"><div class="phone"><div class="screen">
         <div class="pstatus"><span>9:41</span><span>✦ 5G ▮▮▮ 86</span></div>
-        <div class="pbar"><span class="ttl">SOTTO</span><span class="chipm">26B</span></div>
+        <div class="pbar"><span class="ttl">SOTTO</span><span class="chipm">31B</span></div>
         <div class="pbody"><div class="orbwrap">
           <div class="orb"><span class="mic">◉</span></div>
           <div class="listening">Listening</div>
@@ -804,7 +804,7 @@
         <div class="pbody" style="padding:14px">
           <div class="srow"><span class="sk">Server</span><span class="sv"><span class="ok">● mac-mini</span><small>reachable over tunnel</small></span></div>
           <div class="srow"><span class="sk">Link</span><span class="sv">iroh · direct to mac<small>encrypted P2P</small></span></div>
-          <div class="srow"><span class="sk">Model</span><span class="sv">Gemma 4 · 26B MoE ▾<small>31B for hard tasks</small></span></div>
+          <div class="srow"><span class="sk">Model</span><span class="sv">Gemma 4 · 31B ▾<small>recommended</small></span></div>
           <div class="srow"><span class="sk">Voice</span><span class="sv">Kokoro · Heart ▾</span></div>
           <div class="srow"><span class="sk">Wake</span><span class="sv">"Hey Sotto" · <span class="ok">on</span></span></div>
           <div class="srow"><span class="sk">STT</span><span class="sv">Parakeet · Neural Engine</span></div>
@@ -1046,7 +1046,7 @@ sotto/
     <h2>Everything, with links</h2>
     <div class="bom">
       <div class="bomcard"><div class="role">Compute</div><div class="name"><a href="https://www.apple.com/mac-mini/" target="_blank" rel="noopener">Mac mini M4 Pro · 48GB</a></div><div class="muted" style="font-size:14px">512GB SSD, ~$1,999.</div></div>
-      <div class="bomcard"><div class="role">LLM</div><div class="name"><a href="https://ollama.com/library/gemma4" target="_blank" rel="noopener">Gemma 4 · 26B MoE / 31B</a></div><div class="muted" style="font-size:14px">Apache 2.0 open weights.</div></div>
+      <div class="bomcard"><div class="role">LLM</div><div class="name"><a href="https://ollama.com/library/gemma4" target="_blank" rel="noopener">Gemma 4 · 31B</a></div><div class="muted" style="font-size:14px">Apache 2.0 open weights.</div></div>
       <div class="bomcard"><div class="role">Serving</div><div class="name"><a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> → <a href="https://github.com/ml-explore/mlx-lm" target="_blank" rel="noopener">MLX-LM</a></div><div class="muted" style="font-size:14px">Native, Metal-accelerated.</div></div>
       <div class="bomcard"><div class="role">STT</div><div class="name"><a href="https://github.com/FluidInference/FluidAudio" target="_blank" rel="noopener">Parakeet V3</a> · <a href="https://github.com/ggml-org/whisper.cpp" target="_blank" rel="noopener">whisper.cpp</a></div><div class="muted" style="font-size:14px">Neural Engine + fallback.</div></div>
       <div class="bomcard"><div class="role">TTS</div><div class="name"><a href="https://github.com/remsky/Kokoro-FastAPI" target="_blank" rel="noopener">Kokoro-FastAPI</a></div><div class="muted" style="font-size:14px">Streaming synthesis.</div></div>

@@ -65,7 +65,7 @@ async def test_run_cell_aggregates_n_draws():
         dimension="single_step", task_id="cap", channel="text", user_message="capital of France?"
     )
     result = await run_cell(
-        task=task, tier="fast", think="off", model="m", surface=surface, scorer=_scorer, samples=3
+        task=task, think="off", model="m", surface=surface, scorer=_scorer, samples=3
     )
     assert result.stats.n == 3 and result.stats.passes == 2 and result.stats.unstable is True
 

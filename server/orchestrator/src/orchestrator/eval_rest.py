@@ -29,16 +29,18 @@ from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from .config import DEFAULT_OLLAMA_HOST
+from .config import DEFAULT_OLLAMA_HOST, load_eval_reports_dir
 from .errors import APIError
 from .eval import SUITE_VERSION
 from .eval.dimensions import DIMENSIONS, LOOP_DIMENSIONS
 from .eval.judge import ModelJudge, SelfPreferenceError, assert_judge_distinct
+from .eval.local_reports import save_local_report
+from .eval.packaged import report_verdict
 from .eval.runner import run_suite
 from .eval.surfaces import NativeChatSurface
 from .eval.types import CellKey, EvalReport
 from .model.backends.ollama import OllamaModelClient
-from .model.router import ModelRouter
+from .models_rest import get_packaged_comparison
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +70,6 @@ class EvalRunRequest(BaseModel):
 
     Arguments:
         model: The backend model tag to evaluate.
-        tiers: Tier labels to run.
         think: Think postures to run.
         samples: Draws per cell.
         temperature: Sampling temperature. Defaults to 0.7, matching production; the
@@ -82,7 +83,6 @@ class EvalRunRequest(BaseModel):
     """
 
     model: str
-    tiers: list[str] = Field(default_factory=lambda: ["fast", "quality"])
     think: list[str] = Field(default_factory=lambda: ["off"])
     samples: int = Field(default=8, gt=0)
     temperature: float = 0.7
@@ -92,8 +92,8 @@ class EvalRunRequest(BaseModel):
     judge_model: str | None = None
 
 
-def surface_for_request(body: EvalRunRequest, tier: str, think: str) -> NativeChatSurface:
-    """Build the model surface a request runs one (tier, think) cell group against.
+def surface_for_request(body: EvalRunRequest, think: str) -> NativeChatSurface:
+    """Build the model surface a request runs one think mode's cells against.
 
     A module-level function so tests can monkeypatch it with a scripted surface,
     running the endpoint end to end with no live model.
@@ -101,7 +101,6 @@ def surface_for_request(body: EvalRunRequest, tier: str, think: str) -> NativeCh
     Arguments:
         body: The parsed request body (unused today; the backend is configured
             process-wide, but it is threaded through for future per-request hosts).
-        tier: The tier the surface serves.
         think: The think posture the surface serves.
 
     Returns:
@@ -161,16 +160,13 @@ async def _run_suite_worker(body: EvalRunRequest, queue: asyncio.Queue) -> None:
     # sentinel is never enqueued. The judge/model self-preference pairing is validated
     # in the handler before this task is even created, so it cannot fail here.
     owned_client: OllamaModelClient | None = None
-    loop_router: ModelRouter | None = None
     judge: ModelJudge | None = None
     owned_judge_client: OllamaModelClient | None = None
     try:
         # A loop dimension (multi_step) runs through the real agent loop, so it needs a
-        # model client and a model-pinned router, built only when one is requested.
+        # model client, built only when one is requested.
         if any(d in LOOP_DIMENSIONS for d in body.dimensions):
             owned_client = OllamaModelClient(os.environ.get("OLLAMA_HOST", DEFAULT_OLLAMA_HOST))
-            loop_router = ModelRouter({"fast": body.model, "quality": body.model})
-            loop_router.set_active(body.model)
         # A judge-scored task grades through a separate judge model on its own client.
         if body.judge_model:
             owned_judge_client = OllamaModelClient(
@@ -180,14 +176,12 @@ async def _run_suite_worker(body: EvalRunRequest, queue: asyncio.Queue) -> None:
 
         report = await run_suite(
             model=body.model,
-            tiers=body.tiers,
             think_modes=body.think,
             samples=body.samples,
             dimensions=body.dimensions,
             suite_version=SUITE_VERSION,
-            surface_for=lambda tier, think: surface_for_request(body, tier, think),
-            client_for=(None if owned_client is None else (lambda _t, _k, _task: owned_client)),
-            router=loop_router,
+            surface_for=lambda think: surface_for_request(body, think),
+            client_for=(None if owned_client is None else (lambda _task: owned_client)),
             on_progress=queue.put_nowait,
             host_label=body.host_label,
             temperature=body.temperature,
@@ -195,6 +189,11 @@ async def _run_suite_worker(body: EvalRunRequest, queue: asyncio.Queue) -> None:
             judge=judge,
         )
         report.generated_at = datetime.now(UTC).isoformat()
+        report.verdict = report_verdict(report, get_packaged_comparison())
+        # Keep a complete run so the models list can show this Mac's own verdict.
+        # A failed write is logged inside and must not lose the report. The write
+        # fsyncs, so it runs off the event loop.
+        await asyncio.to_thread(save_local_report, report, load_eval_reports_dir())
         await queue.put(("report", report))
     except Exception as exc:  # surface a failed run as a terminal error line
         logger.exception("eval run failed")

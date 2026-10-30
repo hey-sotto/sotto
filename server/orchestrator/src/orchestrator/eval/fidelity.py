@@ -125,9 +125,8 @@ def build_request(
         seed: Optional seed for reproducibility.
         assembler: The PromptAssembler to use. Defaults to the production
             instance. The model tag is passed to ``build`` so the assembler adds
-            that model's notes block, as the live loop does; the live loop
-            resolves the tag through the router, so a caller that wants the two
-            to match must pass the same tag.
+            that model's notes block, as the live loop does, so a caller that
+            wants the two to match must pass the tag the loop runs on.
 
     Returns:
         The assembled ModelRequest, ready to send to a model backend.

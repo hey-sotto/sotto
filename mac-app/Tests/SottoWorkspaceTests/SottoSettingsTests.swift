@@ -18,8 +18,6 @@ struct SottoSettingsTests {
         #expect(settings.ollamaPort == 11434)
         #expect(settings.irohBindPort == 0)
         #expect(settings.relayURL.isEmpty)
-        #expect(settings.fastModel.isEmpty)
-        #expect(settings.qualityModel.isEmpty)
         #expect(settings.openWindowAtLaunch)
         #expect(!settings.startAtLogin)
         #expect(settings.issues.isEmpty)
@@ -39,8 +37,6 @@ struct SottoSettingsTests {
         settings.ollamaPort = 11500
         settings.irohBindPort = 41641
         settings.relayURL = "https://relay.example.com"
-        settings.fastModel = "gemma4:26b"
-        settings.qualityModel = "gemma4:31b-it-qat"
         settings.ollamaHostOverride = "http://localhost:3000/api/proxy"
         settings.ollamaApiKey = "oa-secret"
 
@@ -50,8 +46,6 @@ struct SottoSettingsTests {
         #expect(configuration.ollamaPort == 11500)
         #expect(configuration.irohBindPort == 41641)
         #expect(configuration.relayURL == "https://relay.example.com")
-        #expect(configuration.fastModel == "gemma4:26b")
-        #expect(configuration.qualityModel == "gemma4:31b-it-qat")
         #expect(configuration.ollamaHostOverride == "http://localhost:3000/api/proxy")
         #expect(configuration.ollamaApiKey == "oa-secret")
     }
@@ -121,15 +115,11 @@ struct SottoSettingsTests {
         #expect(settings.issues.isEmpty)
     }
 
-    @Test("a model tag with whitespace inside it is rejected")
-    func modelTagsAreValidated() {
-        var settings = SottoSettings()
-        settings.fastModel = "gemma4 26b"
-
-        #expect(settings.issues.map(\.field) == [.fastModel])
-
-        settings.fastModel = "gemma4:26b"
-        #expect(settings.issues.isEmpty)
+    @Test("settings have no model fields")
+    func noModelFields() {
+        #expect(!SettingsField.allCases.map(\.rawValue).contains {
+            $0.lowercased().contains("model") && $0 != "ollamaHostOverride"
+        })
     }
 
     @Test("every issue names the field it belongs to and says what is wrong")
@@ -151,15 +141,13 @@ struct SottoSettingsTests {
     func sanitizeTrimsText() {
         var settings = SottoSettings()
         settings.relayURL = "  https://relay.example.com  "
-        settings.fastModel = " gemma4:26b\n"
-        settings.qualityModel = "   "
+        settings.ollamaApiKey = "   "
 
         let clean = settings.sanitized()
 
         #expect(clean.relayURL == "https://relay.example.com")
-        #expect(clean.fastModel == "gemma4:26b")
         // Whitespace only is how a field reads when the operator cleared it.
-        #expect(clean.qualityModel.isEmpty)
+        #expect(clean.ollamaApiKey.isEmpty)
     }
 
     // MARK: - Linked launch toggles

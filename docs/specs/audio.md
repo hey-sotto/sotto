@@ -31,7 +31,7 @@ These are decided elsewhere and are not reopened here. They shape the contract, 
 - iroh is bound once, in Rust, as a small sidecar daemon that exposes a local socket. The Python orchestrator, the Kotlin app, and the Swift mac-app all talk to the sidecar. There is no per-language iroh FFI. Everything in this spec that says "over the tunnel" means "to the local sidecar socket, which the sidecar forwards over a single iroh QUIC connection to the peer."
 - Auth is an iroh peer public-key allowlist held on the Mac. The application-layer identity is the peer key. There are no bearer tokens, because there is no public network surface to defend: the Mac answers only allowlisted iroh peers and exposes no internet-facing port. Audio requests therefore carry no `Authorization` header. The transport already proved who is calling.
 - The turn transcript and the assistant reply are persisted through the existing `ChatStore` interface (`server/orchestrator/src/orchestrator/store.py`), SQLite by default and Postgres in the container variant. This spec defines what text gets written, not how it is stored.
-- Model tags (the Gemma 4 tiers, Parakeet) are not yet confirmed as real pullable tags. This contract names the model in a string field but does not depend on any specific tag string existing. Acquisition and verification of tags is a human task; the contract works with placeholder tags.
+- Model tags (Gemma 4, Parakeet) are not yet confirmed as real pullable tags. This contract names the model in a string field but does not depend on any specific tag string existing. Acquisition and verification of tags is a human task; the contract works with placeholder tags.
 
 ## 2. Transport placement: where audio rides
 

@@ -51,8 +51,9 @@ from fastapi import Depends, FastAPI, Header, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.types import Receive, Scope, Send
 
-from orchestrator import crypto, panic
+from orchestrator import crypto, models_rest, panic
 from orchestrator.__about__ import __version__
 from orchestrator.agent import current_turn_now, run_agent_turn, run_agent_turn_buffered
 from orchestrator.audio import router as audio_router
@@ -60,19 +61,27 @@ from orchestrator.audio_contract import PEER_HEADER
 from orchestrator.audit import AuditLog, MetadataScrubbingAuditLog
 from orchestrator.audit_rest import router as audit_router
 from orchestrator.config import (
+    configure_logging,
     load_audit_config,
     load_capture_enabled,
     load_embedding_config,
     load_memory_retrieval_config,
     load_model_config,
     load_model_prefs_path,
-    load_router_config,
     load_server_config,
     load_tools_config,
     require_peer_header,
+    warn_removed_model_env_vars,
 )
 from orchestrator.embedding import OllamaEmbedder
 from orchestrator.errors import APIError, error_body, install_error_handlers
+from orchestrator.eval.baseline import SUITE_VERSION
+from orchestrator.eval.packaged import (
+    PackagedComparison,
+    eval_data_dir,
+    load_comparison,
+    recommended_tag,
+)
 from orchestrator.eval_rest import router as eval_router
 from orchestrator.memory import MemoryStore, RetentionConfig
 from orchestrator.memory_capture import (
@@ -84,13 +93,22 @@ from orchestrator.memory_capture import (
 from orchestrator.memory_policy import MemoryOverrides, resolve_memory_retrieval_config
 from orchestrator.memory_rest import router as memory_router
 from orchestrator.memory_retrieval import MemoryRetriever
-from orchestrator.model.backends.ollama import ModelBackendError, OllamaModelClient
-from orchestrator.model.router import ModelRouter, UnknownModelAliasError
+from orchestrator.model.backends.ollama import OllamaModelClient
 from orchestrator.model.types import ModelClient, ModelMessage, TurnContext
-from orchestrator.model_prefs import ModelPrefs
+from orchestrator.model_prefs import ModelPrefs, resolve_selected_model
+from orchestrator.model_usage import ModelLease, model_usage
+from orchestrator.models_rest import (
+    ModelManagementClient,
+    cancel_pending_releases,
+    finish_pin,
+    pin_failure_code,
+    pin_status,
+    record_pin,
+)
 from orchestrator.models_rest import router as models_router
 from orchestrator.rest import router as rest_router
 from orchestrator.schemas import (
+    SERVED_MODEL_ALIAS,
     ChatCompletionChoice,
     ChatCompletionRequest,
     ChatCompletionResponse,
@@ -130,7 +148,7 @@ _AUDIT_SWEEP_MIN_INTERVAL_SECONDS = 60.0
 # stream's [DONE] sentinel (memory.md section 7), so a hung extraction would hold
 # the completed turn open; this caps that wait, degrading a slow capture to no
 # artifact rather than withholding [DONE]. Generous, since the reply already
-# streamed and capture is a cheap fast-tier completion.
+# streamed and capture is a short, non-interactive completion.
 _CAPTURE_TIMEOUT_SECONDS = 30.0
 
 
@@ -163,27 +181,125 @@ async def _retention_sweep_loop(interval_seconds: float) -> None:
             logger.warning("memory retention sweep failed, will retry next cycle", exc_info=True)
 
 
-async def _pin_active_model_on_startup() -> None:
-    """Re-pin the persisted active model resident on startup (issue #226).
+def _log_eval_data() -> None:
+    """Say once at startup which evaluation data the server read (#418).
 
-    Picking a single active model pins it loaded to kill cold-load latency; that
-    residency does not survive an orchestrator restart, so the persisted choice is
-    re-pinned here. Best-effort: with no active model this is a no-op (so a
-    GPU-free test run touches no backend), and a failure to reach the backend is
-    logged and swallowed rather than blocking startup. The routing override itself
-    is applied per turn in ``request_router``, so persistence holds even if the
-    warm-up pin fails.
+    A missing comparison is a warning, not silence: without it there is no
+    recommended model to fall back to beyond the built-in default, every model
+    reads as not evaluated, and a local evaluation gets no verdict.
     """
-    active = model_prefs.get_active()
-    if active is None:
+    if packaged_comparison is not None:
+        logger.info(
+            "read the model comparison from %s; recommended model %s",
+            _eval_data_dir,
+            packaged_comparison.recommended,
+        )
         return
-    pin = getattr(_model_client, "pin", None)
-    if pin is None:
-        return
+    logger.warning(
+        "no model comparison found in %s: every model reads as not evaluated and the "
+        "recommended model falls back to %s; point SOTTO_EVAL_DATA_DIR at the directory "
+        "holding comparison/%s/comparison.json",
+        _eval_data_dir,
+        recommended_tag(None),
+        SUITE_VERSION,
+    )
+
+
+def _startup_pin_client() -> ModelManagementClient | None:
+    """Return the client that pins the selected model at startup, if it can pin.
+
+    Tests replace this so a lifespan run never reaches a real backend.
+
+    Returns:
+        The process model client when it has a ``pin`` method, else None.
+    """
+    return _model_client if hasattr(_model_client, "pin") else None  # type: ignore[return-value]
+
+
+# The running (or finished) startup pin, kept so a test can wait for it.
+_startup_pin_task: asyncio.Task[None] | None = None
+
+
+def _start_startup_pin() -> asyncio.Task[None] | None:
+    """Start loading the selected model resident in the background (#226, #418).
+
+    A model that is already loaded answers the first turn at once, where a model
+    loaded on demand makes that turn wait. But a cold load of a large model can take
+    longer than the supervisor waits for ``/health``, so the pin runs beside the
+    server rather than before it: the server answers at once, ``/health/ready``
+    reports the model as loading, and a turn that arrives meanwhile is still served
+    (Ollama loads the model on demand). The pin holds the model like a turn does, so
+    a switch made while it runs does not unload the model until it ends.
+
+    Returns:
+        The pin task, or None when the model client cannot pin.
+    """
+    client = _startup_pin_client()
+    if client is None:
+        return None
+    tag = selected_model()
+    lease = model_usage.acquire(tag)
+    record_pin(tag, "loading")
+    task = asyncio.create_task(_pin_selected_model_on_startup(client, tag, lease))
+    # The pin releases the lease itself when it ends; this covers a task cancelled
+    # before it ever ran, whose body (and so its finally) never executes.
+    task.add_done_callback(lambda _task: lease.release())
+    return task
+
+
+async def _pin_selected_model_on_startup(
+    client: ModelManagementClient, tag: str, lease: ModelLease
+) -> None:
+    """Load ``tag`` and keep it resident, bounded by ``_PIN_TIMEOUT_S``.
+
+    The pin (Ollama ``keep_alive: -1``, residency verified) is applied to the resolved
+    model whatever its source: an app pick, ``SOTTO_MODEL``, or the packaged
+    recommendation. A model that will not load (not pulled, not resident afterwards,
+    engine unreachable, or still loading when the bound runs out) is a warning naming
+    the pull command and a failed state on ``/health/ready``, never a server failure.
+
+    Arguments:
+        client: The model-management client.
+        tag: The model to pin.
+        lease: The pin's hold on ``tag``, released when the pin ends however it ends.
+    """
     try:
-        await pin(active)
-    except ModelBackendError:
-        logger.warning("could not re-pin active model '%s' on startup", active, exc_info=True)
+        await _pin_within_bound(client, tag)
+    finally:
+        lease.release()
+
+
+async def _pin_within_bound(client: ModelManagementClient, tag: str) -> None:
+    """Pin ``tag`` within ``_PIN_TIMEOUT_S`` and record how it went.
+
+    Arguments:
+        client: The model-management client.
+        tag: The model to pin.
+    """
+    try:
+        async with asyncio.timeout(models_rest._PIN_TIMEOUT_S):
+            await client.pin(tag)
+    except TimeoutError as error:
+        logger.warning(
+            "could not load the selected model '%s' at startup: it did not finish "
+            "loading within %g s",
+            tag,
+            models_rest._PIN_TIMEOUT_S,
+        )
+        finish_pin(tag, "failed", pin_failure_code(error))
+    except Exception as error:
+        # The full reason stays in the server log; /health/ready is peer-exempt, so it
+        # reports only the fixed failure code.
+        logger.warning(
+            "could not load the selected model '%s' at startup: %s; "
+            "turns will fail until it is pulled (ollama pull %s)",
+            tag,
+            error,
+            tag,
+        )
+        finish_pin(tag, "failed", pin_failure_code(error))
+    else:
+        finish_pin(tag, "loaded")
 
 
 def _audit_sweep_interval(window_seconds: float) -> float:
@@ -239,12 +355,15 @@ async def _audit_sweep_loop(interval_seconds: float, window_seconds: float) -> N
 
 @contextlib.asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Warm the model pin and run the background sweepers (memory.md 3, tools.md 7.4).
+    """Pin the selected model and run the background sweepers (memory.md 3, tools.md 7.4).
 
-    On startup the persisted active model is re-pinned resident (issue #226).
-    Without this hook the memory retention model never runs in the service either:
-    the store grows without bound, tombstones never hard-purge, and the per-scope
-    cap is never enforced. When a finite audit retention window is configured, a
+    On startup a removed model setting that is still in the environment is named in
+    a warning, the evaluation data read is named, and the selected model starts
+    loading resident in the background (#226, #418), so the server answers before a
+    cold load finishes; shutdown cancels a pin still running. Without this hook the
+    memory retention model never runs in the service either: the store grows
+    without bound, tombstones never hard-purge, and the per-scope cap is never
+    enforced. When a finite audit retention window is configured, a
     second sweeper enforces it so expired audit rows do not accumulate. Both
     sweepers are started for the process lifetime and cancelled cleanly on shutdown.
 
@@ -255,7 +374,10 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     Arguments:
         _app: The FastAPI application (unused; the sweepers read the module state).
     """
-    await _pin_active_model_on_startup()
+    warn_removed_model_env_vars()
+    _log_eval_data()
+    global _startup_pin_task
+    pin = _startup_pin_task = _start_startup_pin()
     if _recording_argument_content():
         logger.warning(
             "audit debug mode is ON: the audit trail is recording tool argument "
@@ -271,11 +393,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        for sweeper in sweepers:
-            sweeper.cancel()
-        for sweeper in sweepers:
+        background = [*sweepers, pin] if pin is not None else sweepers
+        for task in background:
+            task.cancel()
+        for task in background:
             with contextlib.suppress(asyncio.CancelledError):
-                await sweeper
+                await task
+        await cancel_pending_releases()
 
 
 app = FastAPI(
@@ -431,7 +555,7 @@ app.include_router(audio_router)
 app.include_router(voice_router)
 
 # The model-management surface (issue #226): pick and pin a single active model
-# over the tier routing, list installed/loaded models, and download new ones. It
+# that serves every turn, list installed/loaded models, and download new ones. It
 # resolves the process model client and prefs lazily, so a test swap is honored.
 app.include_router(models_router)
 
@@ -458,11 +582,16 @@ store = build_store()
 model_config = load_model_config()
 _model_client: ModelClient = OllamaModelClient(model_config.base_url, api_key=model_config.api_key)
 
-# The persisted single active-model preference (issue #226). Picking a model pins
-# it resident and overrides the fast/quality routing; the choice is written here so
-# it survives a restart. request_router() reads it each turn, so the transient
-# per-request router honors the pinned model; the lifespan re-pins it on startup.
+# The persisted model pick (issue #226). Picking a model pins it resident; the choice
+# is written here so it survives a restart. selected_model() reads it each turn, and
+# the lifespan pins the resolved model on startup.
 model_prefs = ModelPrefs(load_model_prefs_path())
+
+# The packaged cross-model comparison (#418), read once at import. None when the
+# file is missing or unreadable; the server then has no recommendation to show. The
+# directory is kept so startup can say which one it read.
+_eval_data_dir = eval_data_dir()
+packaged_comparison: PackagedComparison | None = load_comparison(_eval_data_dir)
 
 
 def _build_memory_stack() -> tuple[MemoryStore, MemoryRetriever | None]:
@@ -819,65 +948,20 @@ def _pick_id(header: str | None, body: str | None, *, field: str) -> str | None:
     return header if header is not None else body
 
 
-def create_router() -> ModelRouter:
-    """Build the tier router from configuration, validating tags at startup.
+def selected_model() -> str:
+    """Return the model Sotto runs, resolved on every call.
 
-    The tags are injected from config (``SOTTO_MODEL_FAST`` / ``SOTTO_MODEL_QUALITY``)
-    and never hardcoded in the router or the loop. Construction raises
-    ``MissingModelTagError`` when a served tier's tag is unset, so the process
-    fails loudly at launch rather than silently substituting a model. This runs in
-    ``run()`` (real startup), not at import, so the GPU-free test suite need not
-    set the tags.
+    The model picked in an app wins, then ``SOTTO_MODEL``, then the recommended
+    model from the packaged evaluation data.
 
     Returns:
-        The configured ModelRouter.
+        The backend tag every turn is sent to.
     """
-    config = load_router_config()
-    return ModelRouter(
-        config.tags,
-        token_budget=config.token_budget,
-        hard_task_min_chars=config.hard_task_min_chars,
-        hard_task_keywords=config.hard_task_keywords,
+    return resolve_selected_model(
+        persisted=model_prefs.get_active(),
+        configured=load_model_config().model,
+        recommended=recommended_tag(packaged_comparison),
     )
-
-
-def request_router() -> ModelRouter:
-    """Build the tier router used on the live request path.
-
-    The router is the only place that maps a tier to a backend tag, so the loop
-    never hardcodes one. Strict per-tier validation belongs to startup wiring
-    (``create_router`` in ``run``); on the request path, until the per-tier tags
-    and the OpenAI alias surface land (api.md section 6), both served tiers fall
-    back to the single configured ``SOTTO_MODEL_TAG`` so a dev or test run with
-    only that tag set still serves. The edge tag comes from config and is never
-    served live (the router downgrades an edge request to fast).
-
-    Returns:
-        A ModelRouter built from the configured tags and routing knobs.
-    """
-    config = load_router_config()
-    tags = dict(config.tags)
-    for tier in ("fast", "quality"):
-        if not tags.get(tier):
-            logger.warning(
-                "served tier '%s' has no tag; backfilling from SOTTO_MODEL_TAG "
-                "for the dev/test request path (quality turns are served from the "
-                "single configured model). Set SOTTO_MODEL_%s to silence this.",
-                tier,
-                tier.upper(),
-            )
-            tags[tier] = model_config.model
-    router = ModelRouter(
-        tags,
-        token_budget=config.token_budget,
-        hard_task_min_chars=config.hard_task_min_chars,
-        hard_task_keywords=config.hard_task_keywords,
-    )
-    # Apply the persisted single active-model override (issue #226): when a model
-    # is pinned, every tier resolves to it, so the transient per-request router
-    # honors the user's pick. choose() still runs, so the echoed alias stays honest.
-    router.set_active(model_prefs.get_active())
-    return router
 
 
 def get_model_client() -> ModelClient:
@@ -918,6 +1002,14 @@ async def health_ready(
     ``{"status": "ready"}``; an unreachable one yields 503 with the OpenAI error
     envelope (api.md section 9, ``upstream_error`` / ``model_backend_unavailable``).
 
+    Once a pin of the model in use has started (at startup, or by a switch), a 200
+    also carries ``model``: its tag, its ``state`` (``loading`` while the pin runs,
+    ``loaded``, or ``failed`` with a fixed ``code``) and ``ready``, true only once it
+    is loaded. This route is peer-exempt, so it never carries an exception's text
+    (which can name the backend URL); the full reason is in the server log. A model
+    still loading or that failed to load does not turn the answer into a 503: the
+    backend can serve, and Ollama loads the model on demand.
+
     Peer authentication is enforced upstream at the iroh sidecar against the trust
     store (``SOTTO_TRUST_STORE``) before any HTTP byte reaches this app, so it is
     out of scope here: the readiness path introduces no bearer-token scheme and
@@ -927,9 +1019,10 @@ async def health_ready(
         client: The model client, injected via dependency for testability.
 
     Returns:
-        A 200 JSON ``{"status": "ready"}`` when the backend is reachable, a 503
-        ``orchestrator_locked`` envelope when the orchestrator is locked, or a 503
-        ``model_backend_unavailable`` envelope when the backend is unreachable.
+        A 200 JSON ``{"status": "ready"}`` (plus ``model`` once a pin has started)
+        when the backend is reachable, a 503 ``orchestrator_locked`` envelope when
+        the orchestrator is locked, or a 503 ``model_backend_unavailable`` envelope
+        when the backend is unreachable.
     """
     # A locked orchestrator cannot serve a turn no matter how healthy the backend
     # is, so readiness reports the lock before touching the model (issue #312). The
@@ -938,7 +1031,18 @@ async def health_ready(
     if panic.is_locked():
         return _locked_response()
     if await client.health():
-        return JSONResponse(status_code=200, content={"status": "ready"})
+        content: dict[str, object] = {"status": "ready"}
+        status = pin_status()
+        if status is not None:
+            model: dict[str, object] = {
+                "name": status.model,
+                "state": status.state,
+                "ready": status.state == "loaded",
+            }
+            if status.code is not None:
+                model["code"] = status.code
+            content["model"] = model
+        return JSONResponse(status_code=200, content=content)
     return JSONResponse(
         status_code=503,
         content={
@@ -1141,7 +1245,7 @@ async def _capture_proposals(
     overrides: MemoryOverrides,
     *,
     client: ModelClient,
-    router: ModelRouter,
+    model: str,
 ) -> dict[str, object] | None:
     """Propose memories from a finished turn as a deliverable artifact (section 7).
 
@@ -1155,15 +1259,15 @@ async def _capture_proposals(
     ``auto_capture`` override, so a project can opt in (or out) independently. When
     the effective config is disabled the model is never consulted. Capture is a
     best-effort suggestion, so any failure degrades to no artifact rather than
-    breaking the reply the user already received; the extraction summarization runs
-    on the fast tier, since it is a cheap, non-interactive completion.
+    breaking the reply the user already received; the extraction runs on the same
+    model that produced the reply.
 
     Arguments:
         ctx: The finished turn's context, carrying its history and project scope.
         reply_text: The full assistant reply, appended to the summarized history.
         overrides: The owning project's per-project memory controls.
         client: The model client to run the extraction completion on.
-        router: The tier router, used to resolve the fast-tier backend tag.
+        model: The backend tag the turn ran on, reused for the extraction.
 
     Returns:
         The capture artifact when proposals were made, else None.
@@ -1172,8 +1276,8 @@ async def _capture_proposals(
     if not config.enabled:
         return None
     # The whole step is guarded and time-bounded: capture is best-effort context,
-    # so a tag-resolution slip, a failed extraction, or a hung model call degrades
-    # to no artifact rather than breaking a turn the user already received.
+    # so a failed extraction or a hung model call degrades to no artifact rather
+    # than breaking a turn the user already received.
     try:
         history = [*ctx.history, ModelMessage(role="assistant", content=reply_text)]
         proposals = await asyncio.wait_for(
@@ -1181,7 +1285,7 @@ async def _capture_proposals(
                 history,
                 project_id=ctx.project_id,
                 model_client=client,
-                model=router.resolve("fast"),
+                model=model,
                 config=config,
             ),
             timeout=_CAPTURE_TIMEOUT_SECONDS,
@@ -1205,8 +1309,9 @@ async def chat_completions(
 ) -> ChatCompletionResponse | StreamingResponse:
     """Complete a chat conversation (api.md sections 5-8).
 
-    Resolves the model-tier alias and the owning project/chat, then runs the
-    conversation through the agent loop against the injected model client. When
+    Checks that the request names the served model (``"sotto"``), resolves the
+    owning project/chat, then runs the conversation through the agent loop on the
+    selected model. The response reports that model's backend tag. When
     ``stream`` is true the reply is a Server-Sent Events stream of
     ``chat.completion.chunk`` events (api.md section 8); otherwise the aggregated
     JSON response is returned. Both forms echo the resolved ids in the
@@ -1226,7 +1331,8 @@ async def chat_completions(
 
     Raises:
         APIError: 400 ``messages_empty`` for empty messages, 404 ``model_not_found``
-            for an unknown model, or the routing errors from ``_resolve_routing``.
+            for a ``model`` other than ``"sotto"``, or the routing errors from
+            ``_resolve_routing``.
     """
     if not request.messages:
         raise APIError(
@@ -1249,21 +1355,112 @@ async def chat_completions(
         voice=(x_sotto_voice or "").strip().lower() in {"1", "true", "yes"},
         now=current_turn_now(),
     )
-    router = request_router()
 
-    # Resolve the model alias before any routing side effect (chat creation) so an
-    # unknown model fails cleanly without leaving an orphan chat (api.md section 6).
-    try:
-        alias = router.resolve_alias(request.model, ctx)
-    except UnknownModelAliasError as exc:
+    # Check the requested model before any routing side effect (chat creation) so
+    # an unknown model fails cleanly without leaving an orphan chat (api.md
+    # section 6). Clients name the service, never a tag.
+    if request.model != SERVED_MODEL_ALIAS:
         raise APIError(
             status_code=404,
-            message=f"model '{request.model}' matches no known alias",
+            message=f"model '{request.model}' is not served; send \"{SERVED_MODEL_ALIAS}\"",
             type_="not_found",
             param="model",
             code="model_not_found",
-        ) from exc
+        )
+    # Read the selection once per turn: the loop, the capture extraction, and the
+    # reported model all name the same tag even if the pick changes mid-turn. The turn
+    # holds that tag until it ends, so a switch meanwhile defers unloading it; the hold
+    # is taken in the same step as the read, so no switch can land between the two.
+    model = selected_model()
+    lease = model_usage.acquire(model)
+    try:
+        return await _complete_on_model(
+            request,
+            response,
+            ctx,
+            history,
+            client=client,
+            model=model,
+            lease=lease,
+            x_sotto_project_id=x_sotto_project_id,
+            x_sotto_chat_id=x_sotto_chat_id,
+        )
+    except BaseException:
+        lease.release()
+        raise
 
+
+class _LeaseReleasingStreamingResponse(StreamingResponse):
+    """A streamed reply that releases its turn's model lease once it is fully sent.
+
+    The body (the agent loop and the memory capture) runs after the handler returns,
+    so the lease cannot be released in the handler. Releasing it here covers every
+    way the response ends: completed, failed, or cut off by a client disconnect.
+
+    Arguments:
+        content: The body iterator.
+        lease: The turn's model lease.
+        media_type: The response media type.
+        headers: The response headers.
+    """
+
+    def __init__(
+        self,
+        content: AsyncIterator[str],
+        *,
+        lease: ModelLease,
+        media_type: str,
+        headers: dict[str, str],
+    ) -> None:
+        super().__init__(content, media_type=media_type, headers=headers)
+        self._lease = lease
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Send the response, then release the lease however sending ended.
+
+        Arguments:
+            scope: The ASGI scope.
+            receive: The ASGI receive channel.
+            send: The ASGI send channel.
+        """
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._lease.release()
+
+
+async def _complete_on_model(
+    request: ChatCompletionRequest,
+    response: Response,
+    ctx: TurnContext,
+    history: list[ModelMessage],
+    *,
+    client: ModelClient,
+    model: str,
+    lease: ModelLease,
+    x_sotto_project_id: str | None,
+    x_sotto_chat_id: str | None,
+) -> ChatCompletionResponse | StreamingResponse:
+    """Run a completion turn on ``model``, which the turn holds through ``lease``.
+
+    A buffered turn releases the lease before returning; a streamed turn hands it
+    to the response, which releases it after the last byte (memory capture
+    included). The caller releases it if this raises.
+
+    Arguments:
+        request: The chat completion request body.
+        response: The response object, for the echoed id headers.
+        ctx: The turn context, routed here.
+        history: The request's messages as model messages.
+        client: The model client.
+        model: The backend tag the turn runs on.
+        lease: The turn's hold on ``model``.
+        x_sotto_project_id: The ``X-Sotto-Project-Id`` routing header.
+        x_sotto_chat_id: The ``X-Sotto-Chat-Id`` routing header.
+
+    Returns:
+        The aggregated completion, or the streamed SSE response.
+    """
     project, chat_id = _resolve_routing(
         request, project_header=x_sotto_project_id, chat_header=x_sotto_chat_id
     )
@@ -1279,22 +1476,10 @@ async def chat_completions(
     ctx.project_instructions = project.instructions
     ctx.enabled_tools, ctx.disabled_tools = resolve_tools(project.tool_overrides)
 
-    # Inject the turn's relevant global memories before the tier is pinned so the
-    # router accounts for the injected text, and so a Work fact never surfaces in a
+    # Inject the turn's relevant global memories so a Work fact never surfaces in a
     # Home chat: the scope pre-filter lives in the retriever's index (memory.md
     # section 2). Off by default, so this is a no-op until a deployment opts in.
     ctx.memories = await _recall_memories(ctx, project.memory_overrides)
-
-    # Pin the dispatch tier now that the full turn context (enabled tools, project
-    # instructions) is built. The early resolve_alias above only validated the
-    # model and guarded against an orphan chat. Re-resolving here means sotto-auto
-    # runs router.choose against the REAL context, so a turn enabling a high-risk
-    # tool or assembling a large prompt escalates to quality (agent-loop.md
-    # section 5 rule 2); an explicit sotto-fast/quality keeps its requested tier
-    # (rule 1). The agent loop re-runs choose, so the override keeps the dispatch
-    # aligned with the echoed alias.
-    alias = router.resolve_alias(request.model, ctx)
-    ctx.tier_override = alias.tier
 
     # Persist the incoming user turn before generation so a barge-in still records
     # what the user said (data-and-rest.md section 6). Symmetric across both
@@ -1306,20 +1491,20 @@ async def chat_completions(
 
     if request.stream:
         events = run_agent_turn(
-            ctx, client=client, router=router, dispatcher=_tool_dispatcher, audit=_audit_log
+            ctx, client=client, model=model, dispatcher=_tool_dispatcher, audit=_audit_log
         )
         include_usage = request.stream_options is not None and request.stream_options.include_usage
         body = sse_chat_stream(
             events,
             completion_id=f"chatcmpl-{uuid.uuid4().hex}",
             created=int(time.time()),
-            model=alias.alias,
+            model=model,
             include_usage=include_usage,
             on_complete=lambda text, _reason, _usage: _persist_assistant_message(
                 record_chat_id, text
             ),
             on_capture=lambda text: _capture_proposals(
-                ctx, text, project.memory_overrides, client=client, router=router
+                ctx, text, project.memory_overrides, client=client, model=model
             ),
         )
         headers = {
@@ -1333,11 +1518,16 @@ async def chat_completions(
         # mistake "" for a real chat and pin its cache to it (api.md 7.5).
         if chat_id is not None:
             headers["X-Sotto-Chat-Id"] = chat_id
-        return StreamingResponse(body, media_type="text/event-stream", headers=headers)
+        return _LeaseReleasingStreamingResponse(
+            body, lease=lease, media_type="text/event-stream", headers=headers
+        )
 
-    turn = await run_agent_turn_buffered(
-        ctx, client=client, router=router, dispatcher=_tool_dispatcher, audit=_audit_log
-    )
+    try:
+        turn = await run_agent_turn_buffered(
+            ctx, client=client, model=model, dispatcher=_tool_dispatcher, audit=_audit_log
+        )
+    finally:
+        lease.release()
     # A backend that failed mid-turn yields finish_reason "error". Surface it as a
     # 502 rather than a 200 with empty content, and return before persisting so a
     # failed generation never pollutes the canonical store (api.md section 9.1).
@@ -1363,8 +1553,7 @@ async def chat_completions(
     if chat_id is not None:
         response.headers["X-Sotto-Chat-Id"] = chat_id
     return ChatCompletionResponse(
-        model=alias.alias,
-        system_fingerprint=alias.tag,
+        model=model,
         project_id=project_id,
         chat_id=chat_id,
         choices=[
@@ -1395,9 +1584,6 @@ def run() -> None:
     """
     import uvicorn
 
-    # Validate the model tags at startup: an unset SOTTO_MODEL_FAST / _QUALITY
-    # fails loudly here rather than silently substituting a model mid-turn.
-    create_router()
-
+    configure_logging()
     config = load_server_config()
     uvicorn.run("orchestrator.main:app", host=config.host, port=config.port, reload=False)

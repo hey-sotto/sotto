@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
 
-from orchestrator.eval.types import CellKey, EvalTask, LatencySample
+import dataclasses
+
+from orchestrator.eval.types import CellKey, EvalReport, EvalTask, LatencySample, TaskResult
 
 
 def test_reasoning_onset_tax_is_content_minus_reasoning():
@@ -24,5 +26,13 @@ def test_eval_task_defaults():
 
 
 def test_cellkey_is_frozen_hashable():
-    k = CellKey("d", "t", "fast", "off")
+    k = CellKey("d", "t", "off")
     assert {k: 1}[k] == 1
+
+
+def test_report_has_no_tier_fields():
+    names = {f.name for f in dataclasses.fields(EvalReport)}
+    assert {"role_under_test", "tiers_run", "verdicts"}.isdisjoint(names)
+    assert "verdict" in names
+    assert "tier" not in {f.name for f in dataclasses.fields(TaskResult)}
+    assert "tier" not in {f.name for f in dataclasses.fields(CellKey)}

@@ -12,7 +12,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from orchestrator.model_prefs import ModelPrefs
+import pytest
+
+from orchestrator.model_prefs import ModelPrefs, resolve_selected_model
 
 
 def test_absent_file_reads_as_no_active(tmp_path: Path) -> None:
@@ -46,6 +48,19 @@ def test_set_active_creates_parent_directory(tmp_path: Path) -> None:
     assert ModelPrefs(path).get_active() == "gemma4:26b"
 
 
+def test_a_failed_write_keeps_the_previous_pick(tmp_path: Path) -> None:
+    """A pick that cannot be saved is not served from the cache either."""
+    path = tmp_path / "prefs.json"
+    prefs = ModelPrefs(path)
+    prefs.set_active("gemma4:26b")
+    # A directory where the temp file goes makes the write fail.
+    (tmp_path / "prefs.json.tmp").mkdir()
+    with pytest.raises(OSError):
+        prefs.set_active("gemma4:31b")
+    assert prefs.get_active() == "gemma4:26b"
+    assert ModelPrefs(path).get_active() == "gemma4:26b"
+
+
 def test_malformed_file_degrades_to_no_active(tmp_path: Path) -> None:
     """An unparseable prefs file degrades to no active model rather than raising."""
     path = tmp_path / "prefs.json"
@@ -58,3 +73,41 @@ def test_empty_string_active_reads_as_none(tmp_path: Path) -> None:
     path = tmp_path / "prefs.json"
     path.write_text('{"active": ""}', encoding="utf-8")
     assert ModelPrefs(path).get_active() is None
+
+
+@pytest.mark.parametrize(
+    ("persisted", "configured", "expected"),
+    [
+        ("gemma4:31b-mlx", "gemma4:e4b", "gemma4:31b-mlx"),
+        (None, "gemma4:e4b", "gemma4:e4b"),
+        (None, None, "rec:tag"),
+        ("", "", "rec:tag"),
+    ],
+)
+def test_resolve_selected_model_order(
+    persisted: str | None, configured: str | None, expected: str
+) -> None:
+    """The in-app pick wins, then SOTTO_MODEL, then the packaged recommendation."""
+    assert (
+        resolve_selected_model(persisted=persisted, configured=configured, recommended="rec:tag")
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("persisted", "configured", "expected"),
+    [
+        ("foo", None, "foo:latest"),
+        (None, "foo", "foo:latest"),
+        (None, "localhost:5000/org/model", "localhost:5000/org/model:latest"),
+        (None, "foo:latest", "foo:latest"),
+    ],
+)
+def test_resolve_selected_model_spells_a_bare_name_as_latest(
+    persisted: str | None, configured: str | None, expected: str
+) -> None:
+    """A tagless name resolves to `name:latest`, the spelling Ollama lists."""
+    assert (
+        resolve_selected_model(persisted=persisted, configured=configured, recommended="rec:tag")
+        == expected
+    )

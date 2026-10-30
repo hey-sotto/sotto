@@ -1,3 +1,5 @@
+> Historical record. Sotto runs one model since #418; the tier routing measured here was removed, and the scripts that produced these numbers were deleted with it.
+
 # Model tier and backend benchmarks (issue #29)
 
 Measured latency, throughput, memory, and tool-calling behavior for the served
@@ -5,16 +7,10 @@ model tiers on the real Sotto host, across both serving backends. Backend is a
 benchmark axis, not a tier property: on Apple Silicon Ollama serves GGUF tags
 with llama.cpp and MLX-format tags (`*-mlx`) with the MLX engine.
 
-Reproduce with the committed harnesses (they read tags from config, never
-hardcoded):
-
-```bash
-cd server/orchestrator
-SOTTO_MODEL_FAST_MLX=gemma4:26b-mlx SOTTO_MODEL_QUALITY_MLX=gemma4:31b-mlx \
-  uv run python scripts/benchmark_tiers.py     # latency / throughput / memory
-SOTTO_MODEL_FAST_MLX=gemma4:26b-mlx SOTTO_MODEL_QUALITY_MLX=gemma4:31b-mlx \
-  uv run python scripts/eval_tool_calling.py   # tool-calling behavior
-```
+Historical: these numbers came from two harnesses, `scripts/benchmark_tiers.py`
+(latency, throughput, memory) and `scripts/eval_tool_calling.py` (tool-calling
+behavior). Both were deleted in #418 and cannot be rerun. `sotto-eval` measures
+models today.
 
 ## Setup
 
@@ -194,14 +190,11 @@ how a packaged baseline's latency should and should not be read.
 
 ### Running it
 
-```bash
-cd server/orchestrator
-SOTTO_MODEL_FAST=gemma4:26b-mlx uv run sotto-eval --model gemma4:26b-mlx --tiers fast --samples 8
-```
-
-`sotto-eval --help` lists every flag (`--tiers`, `--think`, `--samples`,
-`--temperature`, `--temperatures`, `--seed`, `--dimensions`, `--json`,
-`--emit-baseline`, `--baseline-dir`, `--host-label`, `--ollama-host`).
+Historical: when this was written, a run named its tier with `--tiers` and the
+tier's `SOTTO_MODEL_*` variable. Both were removed in #418, so the command
+recorded here no longer runs. Today `sotto-eval --model <tag>` evaluates one
+model, and `sotto-eval --help` in `server/orchestrator` lists the current
+flags.
 `POST /v1/eval/run` on the orchestrator runs the same `run_suite` engine
 and streams NDJSON progress lines followed by a terminal report, which is
 what drives the mac-app Models pane's "Evaluate on this Mac" / "Evaluate
@@ -225,7 +218,7 @@ warmer than a given model holds (lower is usually better for structured tool
 and format work):
 
 ```bash
-uv run sotto-eval --model gemma4:26b-mlx --tiers fast --temperatures 0.0 0.3 0.7
+uv run sotto-eval --model gemma4:26b-mlx --temperatures 0.0 0.3 0.7
 ```
 
 Each column is a temperature and each row a dimension's pass rate. Temperature
@@ -245,9 +238,9 @@ quality-and-latency per level, broken down by **request type** (`reflexive` /
 quality, so each cell is `pass-rate / content-TTFT`, read together:
 
 ```bash
-uv run sotto-eval --model gemma4:26b-mlx --tiers fast --think-levels off on
+uv run sotto-eval --model gemma4:26b-mlx --think-levels off on
 # a model with graded reasoning (for example Muse Glimmer):
-uv run sotto-eval --model muse-glimmer:30b-mlx --tiers fast --think-levels off low medium high
+uv run sotto-eval --model muse-glimmer:30b-mlx --think-levels off low medium high
 ```
 
 This is what tells you whether a given request shape is worth reasoning over:
@@ -302,22 +295,14 @@ committed under `server/orchestrator/eval/baselines/<SUITE_VERSION>/`.
 
 ### Generating a baseline
 
-On the reference mini, with the recommended model pulled and pinned, run the
-suite once per recommended model with `--emit-baseline`:
-
-```bash
-cd server/orchestrator
-SOTTO_MODEL_FAST=gemma4:26b-mlx uv run sotto-eval --model gemma4:26b-mlx \
-  --tiers fast --emit-baseline --baseline-dir eval/baselines \
-  --host-label "reference:mac-mini-m4pro-48gb"
-```
-
-Repeat for the quality tag (`gemma4:31b-mlx`, `--tiers quality`) and the edge
-tag (`gemma4:e4b`, `--tiers edge`) with their own `SOTTO_MODEL_*` env var and
-`--host-label`. Each run writes one JSON file named
-`sanitize_tag(model_tag).json` (for example `gemma4_26b-mlx.json`) under
-`eval/baselines/<SUITE_VERSION>/`. Commit the produced files; they are
-tracked artifacts, not build output, and are not gitignored.
+Historical: the reference baselines were produced on the mini by running the
+suite once per model with `--emit-baseline`, naming the tier with `--tiers`
+and that tier's `SOTTO_MODEL_*` variable. Both were removed in #418, so that
+recipe no longer runs; `sotto-eval --help` lists the current flags. Each run
+wrote one JSON file named `sanitize_tag(model_tag).json` (for example
+`gemma4_26b-mlx.json`) under `eval/baselines/<SUITE_VERSION>/`. The produced
+files are committed; they are tracked artifacts, not build output, and are not
+gitignored.
 
 ### What the numbers mean
 

@@ -10,8 +10,6 @@ import Foundation
 public struct EvalRunRequest: Sendable, Encodable, Equatable {
     /// The backend tag to evaluate.
     public let model: String
-    /// The tiers to score against, for example `["fast", "quality"]`.
-    public let tiers: [String]
     /// The think modes to run, for example `["off"]`.
     public let think: [String]
     /// Draws per task.
@@ -25,9 +23,8 @@ public struct EvalRunRequest: Sendable, Encodable, Equatable {
     public let dimensions: [String]?
 
     /// Creates a request value.
-    public init(model: String, tiers: [String], think: [String], samples: Int, dimensions: [String]?) {
+    public init(model: String, think: [String], samples: Int, dimensions: [String]?) {
         self.model = model
-        self.tiers = tiers
         self.think = think
         self.samples = samples
         self.dimensions = dimensions
@@ -35,7 +32,6 @@ public struct EvalRunRequest: Sendable, Encodable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case model
-        case tiers
         case think
         case samples
         case dimensions
@@ -44,28 +40,24 @@ public struct EvalRunRequest: Sendable, Encodable, Equatable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(model, forKey: .model)
-        try container.encode(tiers, forKey: .tiers)
         try container.encode(think, forKey: .think)
         try container.encode(samples, forKey: .samples)
         try container.encodeIfPresent(dimensions, forKey: .dimensions)
     }
 }
 
-/// One eval cell: a task at a tier and think mode (the Python `EvalCell`).
+/// One eval cell: a task under one think mode (the Python `CellKey`).
 public struct EvalCell: Sendable, Decodable, Equatable {
     /// The eval dimension, for example `single_step`.
     public let dimension: String
     /// The task id within the dimension.
     public let taskID: String
-    /// The tier under test.
-    public let tier: String
     /// The think mode under test (`on` / `off`).
     public let think: String
 
     private enum CodingKeys: String, CodingKey {
         case dimension
         case taskID = "task_id"
-        case tier
         case think
     }
 }
@@ -147,7 +139,6 @@ public struct EvalLatency: Sendable, Decodable, Equatable {
 public struct EvalTaskResult: Sendable, Decodable, Equatable {
     public let dimension: String
     public let taskID: String
-    public let tier: String
     public let think: String
     public let stats: EvalStats
     public let latencyP50: EvalLatency?
@@ -155,7 +146,6 @@ public struct EvalTaskResult: Sendable, Decodable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case dimension
         case taskID = "task_id"
-        case tier
         case think
         case stats
         case latencyP50 = "latency_p50"
@@ -168,16 +158,16 @@ public struct EvalDimension: Sendable, Decodable, Equatable {
     public let tasks: [EvalTaskResult]
 }
 
-/// One fitness verdict fired against the report (the Python `Verdict`).
-public struct EvalVerdict: Sendable, Decodable, Equatable {
-    /// The verdict's name, for example `fast_fit`.
-    public let name: String
-    /// Whether the verdict's condition fired at all.
-    public let fired: Bool
-    /// Whether the fired verdict passed, or nil when it never fired.
-    public let passed: Bool?
-    /// A human-readable explanation of the verdict.
-    public let rationale: String
+/// How a report's model compares with the recommended one (the Python `ModelVerdict`).
+///
+/// The server writes `summary`; the app shows it as sent and reads `code` only to
+/// pick a tint.
+public struct EvalModelVerdict: Sendable, Decodable, Equatable {
+    /// The verdict code: `recommended`, `comparable`, `above`, `weaker`,
+    /// `not_fit_safety`, or `not_fit_latency`.
+    public let code: String
+    /// The sentence to show for the verdict.
+    public let summary: String
 }
 
 /// The full eval report (the Python `EvalReport`, via `dataclasses.asdict`).
@@ -186,11 +176,6 @@ public struct EvalReport: Sendable, Decodable, Equatable {
     public let suiteVersion: String
     /// The backend tag under test.
     public let modelTag: String
-    /// The tier this model is being evaluated as a candidate for, or nil for a
-    /// free-standing run with no role claim.
-    public let roleUnderTest: String?
-    /// Every tier this run scored.
-    public let tiersRun: [String]
     /// Every think mode this run scored.
     public let thinkModes: [String]
     /// Where the run executed, for labeling a report against its host.
@@ -199,25 +184,24 @@ public struct EvalReport: Sendable, Decodable, Equatable {
     public let generatedAt: String
     /// The scored dimensions.
     public let dimensions: [EvalDimension]
-    /// The fitness verdicts fired against this report.
-    public let verdicts: [EvalVerdict]
     /// Whether every latency figure in this report came from a real, timed run
     /// (false for a report stitched from cached or partial draws).
     public let latencyAuthoritative: Bool
+    /// How the model compares with the recommended one, or nil when the server could
+    /// not work a verdict out.
+    public let verdict: EvalModelVerdict?
     /// Free-form notes the suite attached to the run.
     public let notes: [String]
 
     private enum CodingKeys: String, CodingKey {
         case suiteVersion = "suite_version"
         case modelTag = "model_tag"
-        case roleUnderTest = "role_under_test"
-        case tiersRun = "tiers_run"
         case thinkModes = "think_modes"
         case hostLabel = "host_label"
         case generatedAt = "generated_at"
         case dimensions
-        case verdicts
         case latencyAuthoritative = "latency_authoritative"
+        case verdict
         case notes
     }
 }

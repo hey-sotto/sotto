@@ -14,26 +14,25 @@ import kotlinx.serialization.Serializable
  * previews before a Mac is paired) supply a fake.
  *
  * The three operations mirror the REST surface one to one: [catalog] lists what is
- * installed plus the active pin and the resident set, [setActive] picks and pins a single
- * model (or restores tier routing), and [pull] streams a download's progress so the UI can
- * render it and notify on completion.
+ * installed (each model with its verdict), the model in use, the recommended model, and the
+ * resident set; [setActive] picks the one model every turn runs on (pinning it resident);
+ * and [pull] streams a download's progress so the UI can render it and notify on completion.
  */
 interface ModelsClient {
     /**
-     * Fetch the installed models, the pinned active model, and the resident set.
+     * Fetch the installed models, the model in use, the recommended model, and the resident set.
      *
      * @return the current model catalog from `GET /v1/models`.
      */
     suspend fun catalog(): ModelCatalog
 
     /**
-     * Pick a single active model (pinning it resident) or restore fast/quality routing.
+     * Pick the one model every turn runs on, pinning it resident.
      *
-     * @param model the backend tag to pin as the one active model, or null to restore the
-     *     tier routing (the "Auto" choice).
-     * @return the active model now in effect, echoed by `POST /v1/models/active`.
+     * @param model the backend tag to use. The Mac rejects a blank tag with a `422`.
+     * @return the model now in use, echoed by `POST /v1/models/active`.
      */
-    suspend fun setActive(model: String?): String?
+    suspend fun setActive(model: String): String
 
     /**
      * Download a model, streaming its progress.
@@ -46,17 +45,35 @@ interface ModelsClient {
 }
 
 /**
+ * How an installed model compares with the recommended one (`models[].evaluation`).
+ *
+ * The phone renders [summary] as sent and never rebuilds a verdict sentence; [verdict] only
+ * picks the line's tint.
+ *
+ * @property verdict one of `recommended`, `comparable`, `above`, `weaker`, `not_fit_safety`,
+ *     or `not_fit_latency`.
+ * @property summary the sentence to show for the verdict, built on the Mac.
+ */
+@Serializable
+data class ModelEvaluation(
+    val verdict: String,
+    val summary: String,
+)
+
+/**
  * One installed model on the mini (`GET /v1/models` `models[]`).
  *
  * @property name the backend tag, for example `gemma4:26b`.
  * @property size the on-disk size in bytes, or null when the backend omits it.
  * @property modifiedAt the backend's last-modified timestamp string, or null.
+ * @property evaluation the model's verdict, or null when it has not been evaluated.
  */
 @Serializable
 data class InstalledModel(
     val name: String,
     val size: Long? = null,
     @SerialName("modified_at") val modifiedAt: String? = null,
+    val evaluation: ModelEvaluation? = null,
 )
 
 /**
@@ -75,19 +92,24 @@ data class LoadedModel(
 )
 
 /**
- * The `GET /v1/models` body: the installed set, the active pin, and the resident set.
+ * The `GET /v1/models` body: the installed set, the model in use, the recommended model,
+ * where the full comparison lives, and the resident set.
  *
  * This is Sotto's own management shape, not OpenAI's `{"object": "list", ...}`: it carries
- * the pin and residency the picker renders.
+ * the verdicts, the pin, and the residency the picker renders.
  *
- * @property models every installed model.
- * @property active the pinned active tag, or null when tier routing is on (the "Auto" state).
+ * @property models every installed model, each with its verdict.
+ * @property active the model every turn runs on, whether or not it is installed.
+ * @property recommended the recommended model's tag, whether or not it is installed.
+ * @property evaluationsUrl where the full model comparison is published.
  * @property loaded the currently resident models.
  */
 @Serializable
 data class ModelCatalog(
     val models: List<InstalledModel> = emptyList(),
-    val active: String? = null,
+    val active: String,
+    val recommended: String,
+    @SerialName("evaluations_url") val evaluationsUrl: String,
     val loaded: List<LoadedModel> = emptyList(),
 )
 

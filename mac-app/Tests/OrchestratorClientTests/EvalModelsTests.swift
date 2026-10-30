@@ -14,7 +14,7 @@ final class EvalModelsTests: XCTestCase {
     func testProgressLineDecodes() throws {
         let json = """
         {"type":"progress","cell":{"dimension":"single_step","task_id":"capital_text",\
-        "tier":"fast","think":"off"},"rate":1.0,"done":3,"total":42}
+        "think":"off"},"rate":1.0,"done":3,"total":42}
         """
 
         let progress = try decoder.decode(EvalProgress.self, from: Data(json.utf8))
@@ -22,7 +22,6 @@ final class EvalModelsTests: XCTestCase {
         XCTAssertEqual(progress.type, "progress")
         XCTAssertEqual(progress.cell.dimension, "single_step")
         XCTAssertEqual(progress.cell.taskID, "capital_text")
-        XCTAssertEqual(progress.cell.tier, "fast")
         XCTAssertEqual(progress.cell.think, "off")
         XCTAssertEqual(progress.rate, 1.0)
         XCTAssertEqual(progress.done, 3)
@@ -32,16 +31,16 @@ final class EvalModelsTests: XCTestCase {
     func testReportLineDecodes() throws {
         let json = """
         {"type":"report","report":{"suite_version":"v1","model_tag":"gemma4:26b-mlx",\
-        "role_under_test":"fast","tiers_run":["fast"],"think_modes":["off"],\
-        "host_label":"local","generated_at":"2026-08-13T00:00:00Z",\
+        "think_modes":["off"],"host_label":"local","generated_at":"2026-08-13T00:00:00Z",\
         "dimensions":[{"dimension":"single_step","tasks":[{"dimension":"single_step",\
-        "task_id":"capital_text","tier":"fast","think":"off",\
+        "task_id":"capital_text","think":"off",\
         "stats":{"n":8,"passes":8,"rate":1.0,"ci_low":0.6,"ci_high":1.0,"unstable":false},\
         "latency_p50":{"first_token_ms":100.0,"first_content_ms":120.0,\
         "reasoning_onset_ms":null,"first_closed_sentence_ms":null,\
         "first_tool_call_ms":null,"total_wall_ms":null,"tokens_per_sec":null},\
-        "draws":[]}]}],"verdicts":[{"name":"fast_fit","fired":true,"passed":true,\
-        "rationale":"FAST FIT"}],"latency_authoritative":true,"notes":[]}}
+        "judged":false,"request_type":"reflexive","draws":[]}]}],\
+        "latency_authoritative":true,"judge_model":null,"verdict":null,"notes":[],\
+        "prompt_notes_used":false,"prompt_notes_sha256":null}}
         """
 
         let event = try decoder.decode(EvalProgressOrReportLine.self, from: Data(json.utf8))
@@ -49,20 +48,19 @@ final class EvalModelsTests: XCTestCase {
 
         XCTAssertEqual(report.suiteVersion, "v1")
         XCTAssertEqual(report.modelTag, "gemma4:26b-mlx")
-        XCTAssertEqual(report.roleUnderTest, "fast")
-        XCTAssertEqual(report.tiersRun, ["fast"])
         XCTAssertEqual(report.thinkModes, ["off"])
         XCTAssertEqual(report.hostLabel, "local")
         XCTAssertEqual(report.generatedAt, "2026-08-13T00:00:00Z")
         XCTAssertTrue(report.latencyAuthoritative)
         XCTAssertEqual(report.notes, [])
+        // A fresh single run may carry no verdict: only a comparison can compute one.
+        XCTAssertNil(report.verdict)
 
         let dimension = try XCTUnwrap(report.dimensions.first)
         XCTAssertEqual(dimension.dimension, "single_step")
         let task = try XCTUnwrap(dimension.tasks.first)
         XCTAssertEqual(task.dimension, "single_step")
         XCTAssertEqual(task.taskID, "capital_text")
-        XCTAssertEqual(task.tier, "fast")
         XCTAssertEqual(task.think, "off")
         XCTAssertEqual(task.stats.sampleCount, 8)
         XCTAssertEqual(task.stats.passes, 8)
@@ -75,18 +73,30 @@ final class EvalModelsTests: XCTestCase {
         XCTAssertEqual(latency.firstContentMs, 120.0)
         XCTAssertNil(latency.reasoningOnsetMs)
         XCTAssertNil(latency.totalWallMs)
+    }
 
-        let verdict = try XCTUnwrap(report.verdicts.first)
-        XCTAssertEqual(verdict.name, "fast_fit")
-        XCTAssertTrue(verdict.fired)
-        XCTAssertEqual(verdict.passed, true)
-        XCTAssertEqual(verdict.rationale, "FAST FIT")
+    func testReportDecodesTheVerdictAndNoTierFields() throws {
+        let json = """
+        {"suite_version":"v1","model_tag":"gemma4:31b-mlx","think_modes":["off"],\
+        "host_label":"local","generated_at":"2026-08-13T00:00:00Z",\
+        "dimensions":[{"dimension":"single_step","tasks":[{"dimension":"single_step",\
+        "task_id":"capital_text","think":"off",\
+        "stats":{"n":8,"passes":8,"rate":1.0,"ci_low":0.6,"ci_high":1.0,"unstable":false},\
+        "latency_p50":null,"draws":[]}]}],"latency_authoritative":false,\
+        "verdict":{"code":"comparable","summary":"Comparable to the recommended model"},\
+        "notes":[],"prompt_notes_used":true,"prompt_notes_sha256":"abc"}
+        """
+
+        let report = try decoder.decode(EvalReport.self, from: Data(json.utf8))
+
+        XCTAssertEqual(report.verdict?.code, "comparable")
+        XCTAssertEqual(report.verdict?.summary, "Comparable to the recommended model")
+        XCTAssertEqual(report.dimensions.first?.tasks.first?.taskID, "capital_text")
     }
 
     func testEvalRunRequestEncodesTheSnakeCaseFields() throws {
         let request = EvalRunRequest(
             model: "gemma4:26b-mlx",
-            tiers: ["fast", "quality"],
             think: ["off"],
             samples: 8,
             dimensions: ["single_step"]
@@ -97,10 +107,18 @@ final class EvalModelsTests: XCTestCase {
 
         let text = try XCTUnwrap(body)
         XCTAssertTrue(text.contains(#""model":"gemma4:26b-mlx""#), "unexpected body: \(text)")
-        XCTAssertTrue(text.contains(#""tiers":["fast","quality"]"#), "unexpected body: \(text)")
         XCTAssertTrue(text.contains(#""think":["off"]"#), "unexpected body: \(text)")
         XCTAssertTrue(text.contains(#""samples":8"#), "unexpected body: \(text)")
         XCTAssertTrue(text.contains(#""dimensions":["single_step"]"#), "unexpected body: \(text)")
+    }
+
+    func testRunRequestSendsNoTiers() throws {
+        let request = EvalRunRequest(model: "gemma4:26b-mlx", think: ["off"], samples: 5, dimensions: nil)
+
+        let text = try XCTUnwrap(String(data: JSONEncoder().encode(request), encoding: .utf8))
+
+        // One model runs every turn, so a run is scored as that model and nothing else.
+        XCTAssertFalse(text.contains("tiers"), "unexpected body: \(text)")
     }
 
     /// The server's `EvalRunRequest.dimensions` defaults to the full registry-derived
@@ -111,7 +129,6 @@ final class EvalModelsTests: XCTestCase {
     func testEvalRunRequestOmitsDimensionsKeyWhenNil() throws {
         let request = EvalRunRequest(
             model: "gemma4:26b-mlx",
-            tiers: ["fast", "quality"],
             think: ["off"],
             samples: 5,
             dimensions: nil
@@ -131,7 +148,6 @@ final class EvalModelsTests: XCTestCase {
     func testEvalRunRequestIncludesDimensionsKeyWhenPresent() throws {
         let request = EvalRunRequest(
             model: "gemma4:26b-mlx",
-            tiers: ["fast", "quality"],
             think: ["off"],
             samples: 5,
             dimensions: ["single_step"]

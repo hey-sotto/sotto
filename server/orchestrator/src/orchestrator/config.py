@@ -5,46 +5,46 @@
 
 The orchestrator reads the backend host and the model tag from the environment
 so that verifying or swapping a real Gemma tag is a config change with no code
-edit, per docs/specs/agent-loop.md section 12. The tags here are documented
-placeholders, not verified pullable tags; the router slice will own the full
-tier table. Nothing in the agent loop hardcodes a tag.
+edit, per docs/specs/agent-loop.md section 12. Sotto runs one model: the app pick,
+else ``SOTTO_MODEL``, else the recommended model in the packaged evaluation data.
+Nothing in the agent loop hardcodes a tag.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import re
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
-from orchestrator.model.router import (
-    DEFAULT_HARD_TASK_KEYWORDS,
-    DEFAULT_HARD_TASK_MIN_CHARS,
-    DEFAULT_TOKEN_BUDGET,
-)
-from orchestrator.model.types import ModelTier
+from .db import default_data_dir
+
+logger = logging.getLogger(__name__)
 
 # Native Mac default; the Mac container variant sets OLLAMA_HOST to
 # http://host.docker.internal:11434. See the deploy section of the design.
 DEFAULT_OLLAMA_HOST = "http://127.0.0.1:11434"
 
-# Placeholder fast-tier tag (agent-loop.md section 5). Substitute the verified
-# tag via SOTTO_MODEL_TAG once it is known.
-DEFAULT_MODEL_TAG = "gemma4:26b"
+# Model settings that no longer do anything. Sotto runs one model, so the per-tier
+# tags and the tier router's knobs are gone. A deployment that still sets one gets a
+# startup warning naming it (see ``warn_removed_model_env_vars``), in this order.
+REMOVED_MODEL_ENV_VARS: tuple[str, ...] = (
+    "SOTTO_MODEL_FAST",
+    "SOTTO_MODEL_QUALITY",
+    "SOTTO_MODEL_EDGE",
+    "SOTTO_MODEL_TAG",
+    "SOTTO_ROUTER_TOKEN_BUDGET",
+    "SOTTO_ROUTER_HARD_TASK_MIN_CHARS",
+    "SOTTO_ROUTER_HARD_TASK_KEYWORDS",
+)
 
-# Placeholder on-device E4B edge-tier tag (agent-loop.md section 5). The
-# orchestrator never serves the edge tier live: it is the phone's offline
-# fallback when the iroh link is down, so the tier exists only as a shared
-# vocabulary. The tag therefore carries a documented placeholder default rather
-# than being a fail-loud startup requirement like the served tiers, and is
-# overridable via SOTTO_MODEL_EDGE.
-DEFAULT_EDGE_TAG = "gemma4:e4b"
-
-# Where the pinned active-model preference is persisted (issue #226). Defaults
-# alongside the SQLite database under ``./data`` (the same directory the default
-# DATABASE_URL uses), so a single writable data dir holds all durable state.
-# Override with SOTTO_MODEL_PREFS_FILE.
-DEFAULT_MODEL_PREFS_FILE = "./data/model_prefs.json"
+# The file name of the persisted model pick (issue #226) when SOTTO_MODEL_PREFS_FILE is
+# unset. It sits in the orchestrator's data directory, beside the default SQLite
+# database, never under the working directory: launchd starts a service in ``/``, where
+# a relative ``data/`` cannot be created.
+DEFAULT_MODEL_PREFS_NAME = "model_prefs.json"
 
 # Native STT default: the Parakeet V3 recognizer runs on the Mac as a local
 # OpenAI-compatible server (parakeet-mlx on the Neural Engine), supervised by the
@@ -135,100 +135,89 @@ class ModelConfig:
         base_url: Base URL of the Ollama-compatible backend. May include a path
             prefix (for example an ``ollama-admin`` observable proxy at
             ``http://host:3000/api/proxy``); the client preserves it.
-        model: Backend tag the loop sends as ModelRequest.model.
+        model: The model named by ``SOTTO_MODEL``, or None when it is unset or
+            blank. An app pick outranks it and the packaged recommendation
+            stands in when both are absent.
         api_key: Optional bearer token sent as ``Authorization: Bearer`` on every
             request. Empty for a direct, unauthenticated Ollama; set when the
             backend is an authenticated gateway. Read from ``SOTTO_OLLAMA_API_KEY``.
     """
 
     base_url: str
-    model: str
+    model: str | None
     api_key: str = ""
 
 
 def load_model_config() -> ModelConfig:
     """Load model configuration from the environment.
 
-    Reads OLLAMA_HOST, SOTTO_MODEL_TAG, and the optional SOTTO_OLLAMA_API_KEY,
-    falling back to the documented placeholder defaults when unset.
+    Reads OLLAMA_HOST, SOTTO_MODEL, and the optional SOTTO_OLLAMA_API_KEY.
 
     Returns:
         The resolved model configuration.
     """
     return ModelConfig(
         base_url=os.environ.get("OLLAMA_HOST", DEFAULT_OLLAMA_HOST),
-        model=os.environ.get("SOTTO_MODEL_TAG", DEFAULT_MODEL_TAG),
+        model=os.environ.get("SOTTO_MODEL", "").strip() or None,
         api_key=os.environ.get("SOTTO_OLLAMA_API_KEY", ""),
     )
+
+
+def removed_model_env_vars(environ: Mapping[str, str] = os.environ) -> list[str]:
+    """List the removed model settings that are still set.
+
+    Arguments:
+        environ: The environment to inspect.
+
+    Returns:
+        The names from ``REMOVED_MODEL_ENV_VARS`` with a non-empty value, in
+        that order.
+    """
+    return [name for name in REMOVED_MODEL_ENV_VARS if environ.get(name)]
+
+
+def warn_removed_model_env_vars(environ: Mapping[str, str] = os.environ) -> None:
+    """Log one warning naming every removed model setting that is still set.
+
+    Arguments:
+        environ: The environment to inspect.
+    """
+    names = removed_model_env_vars(environ)
+    if names:
+        logger.warning(
+            "ignoring removed model settings %s: Sotto runs one model; "
+            "pick it in the app or set SOTTO_MODEL",
+            ", ".join(names),
+        )
 
 
 def load_model_prefs_path() -> Path:
     """Return the path to the persisted model-preferences file (issue #226).
 
-    Reads ``SOTTO_MODEL_PREFS_FILE``, falling back to the documented default under
-    ``./data``. The file need not exist yet; it is created on the first write.
+    Reads ``SOTTO_MODEL_PREFS_FILE``, falling back to ``model_prefs.json`` in the
+    orchestrator's data directory (``db.default_data_dir``), an absolute path that does
+    not depend on the working directory. The file need not exist yet; it is created on
+    the first write.
 
     Returns:
         The path to the JSON preferences file.
     """
-    return Path(os.environ.get("SOTTO_MODEL_PREFS_FILE", DEFAULT_MODEL_PREFS_FILE))
+    configured = os.environ.get("SOTTO_MODEL_PREFS_FILE")
+    if configured:
+        return Path(configured)
+    return default_data_dir() / DEFAULT_MODEL_PREFS_NAME
 
 
-@dataclass(frozen=True, slots=True)
-class RouterConfig:
-    """Resolved tier-routing configuration injected into the ModelRouter.
+def load_eval_reports_dir() -> Path:
+    """Return the directory that holds the evaluation reports run on this Mac (#418).
 
-    Arguments:
-        tags: Backend tag per served tier, read from the environment. Unset tiers
-            carry an empty tag so the router raises a clear startup error rather
-            than substituting a different model.
-        token_budget: Estimated-token threshold above which a turn escalates to
-            the quality tier.
-        hard_task_min_chars: Latest-user-message length above which a turn is a
-            hard task and escalates to quality.
-        hard_task_keywords: Case-insensitive substrings marking a hard task.
-    """
-
-    tags: dict[ModelTier, str]
-    token_budget: int
-    hard_task_min_chars: int
-    hard_task_keywords: tuple[str, ...] = field(default=DEFAULT_HARD_TASK_KEYWORDS)
-
-
-def load_router_config() -> RouterConfig:
-    """Load tier-routing configuration from the environment.
-
-    Reads the per-tier tags ``SOTTO_MODEL_FAST`` / ``SOTTO_MODEL_QUALITY`` /
-    ``SOTTO_MODEL_EDGE`` and the routing knobs ``SOTTO_ROUTER_TOKEN_BUDGET`` /
-    ``SOTTO_ROUTER_HARD_TASK_MIN_CHARS`` / ``SOTTO_ROUTER_HARD_TASK_KEYWORDS``
-    (config-and-secrets.md section 4.3). The served tiers default to empty rather
-    than a placeholder model: an unset served tag is a startup error in the
-    router, never a silent fallback. The edge tier is never served live, so it
-    carries the documented placeholder default. The knobs fall back to the
-    documented router defaults.
+    It sits beside the model-preferences file, so it follows ``SOTTO_MODEL_PREFS_FILE``
+    and needs no setting of its own. The directory is created on the first save.
 
     Returns:
-        The resolved routing configuration to inject into the ModelRouter.
+        The ``evaluations`` directory next to the model-preferences file.
     """
-    tags: dict[ModelTier, str] = {
-        "fast": os.environ.get("SOTTO_MODEL_FAST", ""),
-        "quality": os.environ.get("SOTTO_MODEL_QUALITY", ""),
-        "edge": os.environ.get("SOTTO_MODEL_EDGE", DEFAULT_EDGE_TAG),
-    }
-    keywords_raw = os.environ.get("SOTTO_ROUTER_HARD_TASK_KEYWORDS")
-    keywords = (
-        tuple(kw.strip() for kw in keywords_raw.split(",") if kw.strip())
-        if keywords_raw is not None
-        else DEFAULT_HARD_TASK_KEYWORDS
-    )
-    return RouterConfig(
-        tags=tags,
-        token_budget=int(os.environ.get("SOTTO_ROUTER_TOKEN_BUDGET", DEFAULT_TOKEN_BUDGET)),
-        hard_task_min_chars=int(
-            os.environ.get("SOTTO_ROUTER_HARD_TASK_MIN_CHARS", DEFAULT_HARD_TASK_MIN_CHARS)
-        ),
-        hard_task_keywords=keywords,
-    )
+    return load_model_prefs_path().parent / "evaluations"
 
 
 @dataclass(frozen=True, slots=True)
@@ -467,6 +456,53 @@ def load_server_config() -> ServerConfig:
         host=os.environ.get("SOTTO_ORCH_HOST", DEFAULT_ORCH_HOST),
         port=int(os.environ.get("SOTTO_ORCH_PORT", DEFAULT_ORCH_PORT)),
     )
+
+
+# SOTTO_LOG_LEVEL's spellings (config-and-secrets.md section 4) onto Python's levels.
+# `trace` has no Python level, so it collapses to debug.
+_LOG_LEVELS: dict[str, int] = {
+    "trace": logging.DEBUG,
+    "debug": logging.DEBUG,
+    "info": logging.INFO,
+    "warn": logging.WARNING,
+    "warning": logging.WARNING,
+    "error": logging.ERROR,
+}
+
+
+def load_log_level(environ: Mapping[str, str] = os.environ) -> int:
+    """Read ``SOTTO_LOG_LEVEL`` as a Python logging level.
+
+    Arguments:
+        environ: The environment to read.
+
+    Returns:
+        The level, ``INFO`` when unset or unrecognized.
+    """
+    raw = environ.get("SOTTO_LOG_LEVEL", "").strip().lower()
+    return _LOG_LEVELS.get(raw, logging.INFO)
+
+
+def configure_logging(environ: Mapping[str, str] = os.environ) -> None:
+    """Send the orchestrator's own log records to stderr at ``SOTTO_LOG_LEVEL``.
+
+    Without a handler, Python prints only warnings, so the startup lines a service
+    log should carry (which evaluation data was read, for one) would be dropped.
+    Called by the service entry point, never at import, so tests and embedders keep
+    their own logging. Calling it again replaces the handler rather than adding one.
+
+    Arguments:
+        environ: The environment to read the level from.
+    """
+    package_logger = logging.getLogger("orchestrator")
+    for handler in list(package_logger.handlers):
+        if getattr(handler, "_sotto_handler", False):
+            package_logger.removeHandler(handler)
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s: %(message)s"))
+    handler._sotto_handler = True  # type: ignore[attr-defined]
+    package_logger.addHandler(handler)
+    package_logger.setLevel(load_log_level(environ))
 
 
 def load_store_require_existing() -> bool:

@@ -210,12 +210,11 @@ def eval_args(model: str, host: str, *, samples: int, extra: list[str]) -> argpa
         extra: Further flags, such as the taskset, ``--keep-draws`` and the notes choice.
 
     Returns:
-        The parsed eval arguments: fast tier, thinking off, the tuning temperature and
-        seed, and the mini's host label.
+        The parsed eval arguments: thinking off, the tuning temperature and seed, and
+        the mini's host label.
     """
     flags = [
         ("--model", model),
-        ("--tiers", "fast"),
         ("--think", "off"),
         ("--samples", str(samples)),
         ("--temperature", str(TUNING_TEMPERATURE)),

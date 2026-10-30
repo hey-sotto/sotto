@@ -102,6 +102,24 @@ class FallbackChatCompletionsClientTest {
         }
 
     @Test
+    fun aServedByAloneDoesNotCountAsContent() =
+        runBlocking {
+            val local = ScriptedLocal()
+            val client =
+                FallbackChatCompletionsClient(
+                    ScriptedPrimary(listOf(StreamEvent.ServedBy("gemma4:26b-mlx"), UNREACHABLE)),
+                    local,
+                )
+
+            val events = client.stream(turn).toList()
+
+            assertEquals(1, local.calls)
+            assertTrue(events.contains(StreamEvent.ServedLocally))
+            assertEquals(listOf("local answer"), events.filterIsInstance<StreamEvent.Delta>().map { it.content })
+            assertTrue(events.none { it is StreamEvent.Failed })
+        }
+
+    @Test
     fun answersOnDeviceWhenTheMacStreamDropsWithoutATerminalEvent() =
         runBlocking {
             val local = ScriptedLocal()

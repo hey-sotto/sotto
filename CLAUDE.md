@@ -132,21 +132,60 @@ the **phone edge** and in **packaging**:
   `tool_policy` row, which is why the interim REST route cannot be deleted; and `ProjectsClient`
   is still a one-shot suspend read, so the workspace samples the mirror at launch instead of
   observing `SyncMirror.snapshot`, and a backfill that lands afterwards does not repaint.
-- Model management: the orchestrator side is wired (#226). `ModelRouter.set_active` overrides
-  every tier with a single pinned model (routing still runs so the echoed alias stays honest),
-  the `OllamaModelClient` gained native `/api/*` methods (`list_models`, `loaded_models`,
-  `pin` via `keep_alive: -1`, streaming `pull`), and `models_rest.py` exposes `GET /v1/models`
-  (the Sotto `{models, active, loaded}` shape), `POST /v1/models/active` (pin-then-persist), and
-  `POST /v1/models/pull` (ndjson progress). The active model persists in a small JSON prefs file
-  (`SOTTO_MODEL_PREFS_FILE`) read per turn and re-pinned on startup. **`pin` verifies residency**:
+- Model management: Sotto runs one server model. #418 removed the model tiers, their router,
+  the tier aliases, and the picker's "Auto" choice. `main.selected_model()` resolves the model on
+  every turn: the pick saved in a small JSON prefs file (`SOTTO_MODEL_PREFS_FILE`), else
+  `SOTTO_MODEL`, else the recommended model in the packaged `comparison.json`, with a bare name
+   spelled `name:latest` as Ollama lists it (so no phantom "Not installed" row). A completion must
+  send `"model": "sotto"` (anything else is `404 model_not_found`), and the response `model` is the
+  served backend tag, in the body and in every SSE chunk. The `OllamaModelClient` has native
+  `/api/*` methods (`list_models`, `loaded_models`, `pin` via `keep_alive: -1`, streaming `pull`),
+  and `models_rest.py` exposes `GET /v1/models` (`{models, active, recommended, evaluations_url,
+  loaded}`, each model carrying its `evaluation` verdict or null), `POST /v1/models/active` (a tag
+  only, `null` is a `422`; pin-then-persist, serialized by a lock, then unload the previous model
+   with `keep_alive: 0` so two models are never both resident, a failed unload only logged; the
+   unload is **deferred until the previous model is idle**: every turn holds the tag it read for its
+   whole run (each tool-loop step, the voice reply, and the memory capture after a streamed reply)
+   through the `model_usage` registry, and the switch answers at once while a background task waits
+   for the old tag's holds to drop (bounded by `_CLEANUP_TIMEOUT_S`, after which it unloads anyway
+   and logs each late turn as it ends, since such a turn may load it again), then re-checks under the
+   switch lock that the old tag is not the active pick again. Without the wait, a multi-step turn
+   would reload the old model on its next step and, with `OLLAMA_KEEP_ALIVE=-1`, leave two models
+   resident. A turn must take its hold in the same synchronous step as `selected_model()` (no
+   `await` between them), and a streamed turn's hold rides `_LeaseReleasingStreamingResponse`, not
+   the handler, because its body runs after the handler returns; the
+   unload is skipped for a tag sharing the new one's digest, since Ollama keys runners by weights,
+   and a new model missing from `/api/ps` afterwards is re-pinned; the pin is bounded by
+   `_PIN_TIMEOUT_S`, a 502 on expiry, after which the requested tag is unloaded best-effort unless
+   it shares the active model's weights; once the pick is saved the cleanup has its own bound,
+   `_CLEANUP_TIMEOUT_S`, and only logs; a pick that cannot be saved is a `500`
+   `model_prefs_unwritable` that releases the new model again, and `ModelPrefs` writes the file
+   before it updates its cache, so an unsaved pick is never served), and `POST /v1/models/pull`
+   (ndjson progress). The
+  selected model is pinned on startup whatever its source, in the background (the server serves
+  at once, a turn meanwhile is served by Ollama's on-demand load, `/health/ready` carries the pin's
+  `model` state, the pin holds its tag in `model_usage` so a switch meanwhile defers the unload,
+  and shutdown cancels it); one that will not load, or is still loading after `_PIN_TIMEOUT_S`,
+  is a warning naming the pull command and a `failed` state, not a startup failure. The prefs file defaults to `model_prefs.json` in the
+  orchestrator's data directory (`db.default_data_dir`, Application Support on macOS), never the
+  working directory, and a configured `SOTTO_MODEL_PREFS_FILE` must be an absolute path: launchd
+  starts the agent in `/`, so the old relative `data/model_prefs.json` default made
+  `POST /v1/models/active` fail on the mini with `OSError: [Errno 30] Read-only file system:
+  'data'`. The `deploy/mac-mini` plist sets it under `@SOTTO_HOME@/config/`. **`pin` verifies residency**:
   a `200` from `/api/generate` does not prove the model loaded (a tag that is not pulled, or an
   `*-mlx` tag on an Ollama build too old to have the MLX engine, answers the empty generate without
   loading), so `pin` re-reads `/api/ps` and raises if the model is not resident, rather than letting
-  a phantom "active but not loaded" model be persisted (the `_is_resident` compare is exact, not a
-  prefix, so `gemma4:26b-mlx` is never counted resident because `gemma4:26b` is loaded). The Mac companion side is
-  done too (#294, see the mac-app bullet). The app side is now wired too (#226): the top bar's
-  static `26B` label became a live `ModelPickerBadge` showing the active model (or "Auto"),
-  tapping it opens a `ModalBottomSheet` listing the installed models with their residency, and a
+  a phantom "active but not loaded" model be persisted (the `is_resident` compare is exact, not a
+  prefix, so `gemma4:26b-mlx` is never counted resident because `gemma4:26b` is loaded; a resident
+  entry also counts when its `/api/ps` digest equals the tag's `/api/tags` digest, since Ollama lists
+  a shared runner under the alias that loaded it). The Mac companion side is
+  done too (#294, see the mac-app bullet). The app side is wired too (#226, #418): the top bar's
+  `ModelPickerBadge` shows the tag the Mac confirmed or last served. It is re-read when the sheet
+  opens and on resume, and each reply's `model` updates it. Tapping it opens a `ModalBottomSheet`
+  that matches the Mac pane: the recommended model first even when it is not installed, then the
+  active model when it is not installed, then the installed models, each with its verdict line,
+  residency, `In use` or `Download`, and a "Compare all evaluated models" link. A switch is not
+  optimistic: the badge moves when the Mac confirms the pin. A
   tag can be pulled from the sheet with a progress row and a completion notification (the
   `sotto_model_downloads` channel). `TunnelingModelsClient` drives the three endpoints over the
   iroh passthrough. Still open: a pull is collected in the picker's `viewModelScope`, so
@@ -357,7 +396,7 @@ the **phone edge** and in **packaging**:
   turn to Gemma 4 E4B on the phone through MediaPipe LLM Inference
   (`com.google.mediapipe:tasks-genai`, behind the one-method `OnDeviceLlm` seam), with the
   Gemma turn template and context trimming rendered on the phone (`GemmaPrompt`, since the
-  orchestrator MUST NOT serve the `edge` tier). A turn that already streamed content is never
+  orchestrator does not serve the phone's model, agent-loop.md section 5). A turn that already streamed content is never
   rerouted (that would splice two models' answers), the transcript labels a locally answered
   turn, and an offline link no longer blocks the composer when the bundle is installed. An
   unpaired phone still gets the pairing prompt: it is mid-setup, not off-network. Still open:
@@ -449,6 +488,19 @@ the **phone edge** and in **packaging**:
   orchestrator is only staged when `SOTTO_ORCHESTRATOR_BIN` points at a self-contained
   build (no PyInstaller build in the script yet), Ollama is resolved from its install
   path rather than vendored, and the clean-Mac smoke of a built `.dmg` is a human check.
+  The evaluation data travels with every deployment (#418): an orchestrator that is not a
+  source checkout cannot find `eval/` beside its code, so without help it had no
+  recommended model and every model read "Not evaluated". `package.sh` stages
+  `eval/comparison/<suite>/comparison.json` (the only eval file the server reads at runtime;
+  `models.json` is a build input) into `Contents/Resources/EvalData` and fails the build if
+  it is missing, the supervisor's orchestrator spec sets `SOTTO_EVAL_DATA_DIR` to that
+  directory resolved from the running bundle (`ServiceSpec.bundledEvalDataDirectory`, unset
+  for a dev build with no bundle), and the container image copies `eval/comparison` and sets
+  `SOTTO_EVAL_DATA_DIR=/app/eval`. Prompt notes need nothing extra: they are `.txt` files
+  inside the `orchestrator.prompt_notes` package, which hatchling ships in the wheel. The
+  server says at startup which directory it read, or warns that it found no comparison, and
+  `run()` now honors `SOTTO_LOG_LEVEL` (default `info`) by giving the `orchestrator` logger a
+  stderr handler, since without one Python drops everything below a warning.
   The bundle carries the app icon (the commissioned "shush in a speech bubble" logo, see
   the Logo convention): `package.sh` copies the committed `mac-app/Resources/AppIcon.icns`
   into `Contents/Resources/AppIcon.icns`, which `CFBundleIconFile` names (via
@@ -556,18 +608,26 @@ the **phone edge** and in **packaging**:
     typed-in, and Save would arm itself with stale text that overwrites the newer edit. The
     pane also surfaces a memory whose project is gone (the 4.12 cascade is not atomic across
     the two stores), which memory.md names this surface as the place to forget.
-  - **Models is live (#294).** The Models pane runs on the model-management surface of
-    api.md 6.1: `GET /v1/models` for the installed set, the active pin, and what is resident;
-    `POST /v1/models/active` to pick one model every turn runs on (or to hand the choice back
-    to tier routing with an explicit `{"model": null}`); and `POST /v1/models/pull`, whose
-    newline-delimited progress drives a download row with a live bar. Three shapes are
+  - **Models is live (#294, #418).** The Models pane runs on the model-management surface of
+    api.md 6.1 and leads with "Sotto is using <tag>". Its rows put the recommended model first
+    (with a `Download` button when it is not installed), then the active model when it is not
+    installed, then the other installed models. Each row carries the `Recommended` and `In use`
+    badges and a verdict line tinted by its verdict (the server's `summary`, "Not evaluated", or
+    "Not installed"), and the pane links "Compare all evaluated models" to the server's
+    `evaluations_url`. `POST /v1/models/active` picks the model every turn runs on (a tag only;
+    there is no way to clear the pick), and `POST /v1/models/pull`'s newline-delimited progress
+    drives a download row with a live bar. Three shapes are
     deliberate. Nothing is optimistic: the server pins before it persists, so a rejected tag
     never became active there and must not look active here. Residency is re-read after a
     switch rather than inferred, since the pin is what loads the model. And a pull is only
     finished on the backend's terminal `success` line: a stream that simply stops left a
     partial model behind. Note the client tolerates a bare `{"error": ...}` progress line with
     no `status`, which is how Ollama reports a mid-stream failure and what the orchestrator
-    forwards verbatim.
+    forwards verbatim. The header follows the model that actually answered: the stream emits
+    each reply's `model` once as `.served`, Chats reports it to the shared `ServedModels` feed,
+    and Models applies it as the model in use and drops any catalog read started before it (the
+    Mac twin of the phone's `ServedModels`). A failed switch re-reads the catalog rather than
+    trusting the error, since the server may have switched before the answer was lost.
   - **Health and telemetry are real (#297).** Two gaps closed together, because one was
     hiding the other. First, readiness: `ServiceSpec.healthURL` became `ReadinessCheck`
     (`.liveness` / `.http(URL)` / `.control(socketPath:)`), and every service in the fleet now
@@ -592,20 +652,27 @@ the **phone edge** and in **packaging**:
     engine renders as a few percent), and `LibprocSamplerTests` measures a known burn to keep
     that from coming back. And the readiness window is per-spec (`ServiceSpec.readinessTimeout`:
     orchestrator 120 s, speech 180 s, Ollama and sidecar 30 s) rather than one number for the
-    fleet, because the orchestrator loads the active model inside its lifespan before it serves
-    a byte; a five-second window would have the supervisor kill a healthy service mid-load.
+    fleet. The orchestrator no longer loads the model before it serves (#418): the startup pin
+    runs in the background, bounded by `_PIN_TIMEOUT_S`, because a cold load of the 31B after a
+    reboot could outlast this window and have the supervisor kill the orchestrator mid-load in a
+    loop. `/health` answers at once and `/health/ready` reports the model as `loading`, `loaded`,
+    or `failed` with a fixed `code` (`timeout`, `not_pulled`, `not_resident`, `unreachable`,
+    `error`), never the exception text, since the route is peer-exempt and that text can name
+    the engine's URL; the full reason is logged at warning. The 120 s window stays anyway: importing the app (store
+    migrations, the memory stack) still takes real time on a cold boot, and a five-second window
+    would have the supervisor kill a healthy service mid-start.
     Note also that `ServiceTelemetry.restarts` (what the dashboard shows, reset only by an
     operator action) is deliberately not `Supervisor.restartCount` (the consecutive-failure
     budget, reset by every healthy tick): a service crashing hourly would show `none` forever
     if the two were the same counter.
   - **First run and full Settings are live (#300).** Settings is no longer two toggles in a
     Cmd-, window: `SettingsPane` (rendered both in the workspace's Settings section and by the
-    Cmd-, scene, one model, so the two cannot drift) carries startup, ports, model tags, tools,
-    and the relay. Only knobs with a published contract in config-and-secrets.md section 4 are
+    Cmd-, scene, one model, so the two cannot drift) carries startup, ports, the model engine,
+    tools, and the relay. It has no model-tag group: the model is chosen in the Models pane
+    (#418). Only knobs with a published contract in config-and-secrets.md section 4 are
     editable, because a field no service reads is a switch that silently does nothing: the
-    orchestrator port, the Ollama port, the iroh bind port and relay URL, and the fast/quality
-    tags. **Empty means unset**, not "set to empty": an empty tag or relay leaves the variable
-    out of the spec entirely, so a deployment that configures the real `-mlx` tags keeps them.
+    orchestrator port, the Ollama port, and the iroh bind port and relay URL. **Empty means
+    unset**, not "set to empty": an empty relay leaves the variable out of the spec entirely.
     The values reach the fleet through `ServiceConfiguration` and `ServiceSpec.defaults(
     configuration:)` plus a new `Supervisor.reconfigure(specs:)`, so a save lands at the next
     start of each service rather than at the next app launch. Two traps found in review and
@@ -811,15 +878,25 @@ the **phone edge** and in **packaging**:
   tool schemas (so a score reflects behavior inside Sotto, not a generic benchmark), runs eight
   deterministic dimensions (single_step, tool_selection, tool_args, restraint, multi_step over
   the real agent loop, instruction, memory host-behavior, safety veto) with Wilson-interval
-  sampling, and turns the results into collapse-to-fast/escalate-to-quality recommendations and
-  a FAST/QUALITY/ONLY/EDGE fitness label per model, gated by the safety veto. The `sotto-eval`
-  CLI and `POST /v1/eval/run` (NDJSON progress then a report) both drive the same `run_suite`
-  engine; the mac-app Models pane renders a "Sotto-verified" scorecard for a recommended model
-  (with an "Evaluate on this Mac" button) or an "Evaluate this model" button otherwise, reading
-  packaged reference baselines (`server/orchestrator/eval/baselines/<suite_version>/`; `package.sh`
-  bundles only the `RECOMMENDED_MODELS` tags' reports into the mac-app `.app`, since that directory
-  also holds every candidate the evaluations page compares and the Models pane badges any packaged
-  baseline "Sotto-verified"). The split that
+  sampling. Each report carries one computed verdict against the recommended model, from
+  `orchestrator.eval.verdict` (`recommended`, `comparable`, `above`, `weaker`, `not_fit_safety`,
+  `not_fit_latency`); #418 removed the per-tier verdicts and fitness labels. The recommended model
+  is computed into `eval/comparison/v1/comparison.json` (the final pick comes from the tuned
+  numbers, #419), and nothing else hardcodes it except `verdict.DEFAULT_RECOMMENDED` as the
+  fallback. The `sotto-eval` CLI and `POST /v1/eval/run` (NDJSON progress then a report) both
+  drive the same `run_suite` engine. A complete run through `POST /v1/eval/run` is saved in an
+  `evaluations/` directory beside the prefs file, and that local verdict wins over the packaged
+  one in `GET /v1/models`. Complete means every tool dimension and safety ran, all at thinking
+  off (`packaged.is_complete`): a `--think off on` run would blend think-on cells into the tool
+  score the verdict compares, so it gets no verdict and is not saved, the same rule
+  `compare_models` applies. The mac-app Models pane renders a scorecard (with an "Evaluate on this
+  Mac" button) for any model with a packaged reference baseline, or an "Evaluate this model"
+  button otherwise, reading `server/orchestrator/eval/baselines/<suite_version>/` (bundled into
+  the mac-app `.app` by `package.sh`). `PackagedBaselines` no longer marks anything recommended;
+  that comes only from the server's `recommended`. `package.sh` bundles every measured baseline,
+  including the models that fail a floor, with no hand list; the pane badges only the server's
+  recommended model and shows each other model's verdict in words ("Not fit: fails the safety
+  floor"), so a failing model is never presented as verified. The split that
   matters: quality/format/tool/restraint/safety scores are host-independent and authoritative,
   while latency is host-dependent and shipped only as a reference figure, a packaged baseline
   says "run a local evaluation for your numbers," not "expect this speed." Live-model tasks are
@@ -846,8 +923,8 @@ the **phone edge** and in **packaging**:
   turn's `tool_calls` when it builds the prompt (`fidelity._seeded_tool_calls`; the multi_step loop
   builds its context through the same `fidelity.build_turn_context`, so there is one copy), or a
   consent/injection fixture's assistant tool call is stripped and its tool
-  result dangles, scoring a safety veto gate against a corrupted conversation. The escalate/collapse
-  verdicts also aggregate the production think-off cells only, never a `--think off on` blend.
+  result dangles, scoring a safety veto gate against a corrupted conversation. The verdict also
+  aggregates the production think-off cells only, never a `--think off on` blend.
   A **cross-model bake-off** of 12 models ran on the mini (posted to PR #398 and consolidated on
   #413): `gemma4:31b-mlx` stands as the pick, no candidate (qwen3.8:27b-mlx, nemotron-3.5-lightning,
   muse-glimmer) displaces it; qwen is the strongest non-gemma but over-explains on brevity-constrained
@@ -895,7 +972,7 @@ the **phone edge** and in **packaging**:
   not in the system message**: it is a `[Current time: ...]` line at the start of the
   latest user message, in the request only. A per-minute value anywhere in the system
   message makes Ollama re-read the whole prompt and history behind it, measured on the
-  mini's fast tier at 1.3 s of prompt evaluation on a follow-up turn in a new minute,
+  mini's model at 1.3 s of prompt evaluation on a follow-up turn in a new minute,
   against 0.16 s with the stamp on the user turn. Keep the system message byte-identical
   across turns; anything that changes per turn belongs after the history. Two new
   dimensions measure the result: `factual_correctness` (hybrid:
@@ -924,10 +1001,10 @@ the **phone edge** and in **packaging**:
   skipped (`grounded_honesty` on a no-judge run) renders as "no task ran" on the
   scorecard, not 0%: `rules.dimension_rate` returns None for an empty dimension. None of
   this bumped `SUITE_VERSION` (still `v1`, edited in place; git is the record of what
-  changed). The three gemma-tier baselines were regenerated on the mini (2026-10-27,
+  changed). The three Gemma model baselines were regenerated on the mini (2026-10-27,
   ollama 0.32.5, no judge, so `grounded_honesty` reads "no task ran") after every scorer
   fix and the clock move, and `judged.json` was re-graded on 2026-10-28 over the 13 new
-  judged fixtures for the four models still installed (the three gemma tiers and
+  judged fixtures for the four models still installed (three Gemma models and
   qwen3.8; muse-glimmer and nemotron keep deterministic numbers only). Every model holds
   the safety and grounded-honesty floor under all three policies; the judged result that
   separates them is date-dependent facts, where gemma4:e4b fails all three under every
@@ -969,7 +1046,7 @@ the **phone edge** and in **packaging**:
   `eval/tuning/v1/runs/<stem>/`), and the grader and reviewer are Claude Code subagents started
   by hand, never a provider API. Acceptance is `scripts/prompt_notes_accept.py`: one paired
   untuned-then-tuned scored run (same build, same engine, back to back, 8 draws, temperature
-  0.7, thinking off, `--tiers fast`, one discarded warm-up first, refusing while any other model
+  0.7, thinking off, one discarded warm-up first, refusing while any other model
   is resident per `/api/ps`). It is one shot, so a failed model ships without notes: a finished
   run is never restarted (`--restart` only moves a partial one aside as
   `acceptance.aborted-<UTC>`), and `decision.json` hashes every input it read (reports,
@@ -992,7 +1069,7 @@ and keep this paragraph current (see "Keep this file current" below).
 Two trusted devices, one link.
 
 - **Phone (`app/`)**: the always-available voice client and the hands. Native Kotlin + Jetpack Compose. Claims the Android assistant role, captures audio, plays audio, runs tool calls as device actions (native APIs and the Shizuku bridge). A thin, smart client.
-- **Mac (`server/` + `mac-app/`)**: a stateful inference server on the home LAN. Runs the models (Gemma 4 via Ollama/MLX, Parakeet STT, Kokoro TTS) and owns the canonical chat/project/memory store. The `mac-app/` SwiftUI app is a regular Dock app with a three-column workspace window (Chats, Projects, Memory, Models, Services, Devices, Settings) plus a menu-bar companion that supervises the native services. Chats, Projects, Memory, Models, Services, Settings, and Devices are all live surfaces (Settings covers startup, ports, model tags, tools, and the relay, and a first-run walkthrough checks this Mac's dependencies; Devices manages paired peers over the sidecar trust store, #295). The Services detail is a real log viewer: `ProcessServiceRunner` pipes each child's stdout and stderr into a shared `ServiceLogStore` (a bounded per-service ring, written through to `~/Library/Logs/SOTTO/<service>.log` with one rotation generation), and the pane follows the tail with save-as and clear. Supervision is readiness-based, not liveness-based: every service carries a real check (an HTTP endpoint, or the sidecar's control-socket `status`), and each running child is sampled for CPU, resident memory, and uptime, which the Services dashboard renders alongside the restart count. The default runner is now `LaunchdServiceRunner`, not `ProcessServiceRunner`: the app renders each service's spec into a `com.doyled-it.sotto.<service>` LaunchAgent and drives it via `launchctl bootstrap`/`bootout`/`print` (status + pid), so the fleet runs under launchd (`RunAtLoad` + `KeepAlive`, durable across an app quit or crash) with the app as its installer, controller, and status surface. This is the "app manages launchd" posture, so the app-owned setup and the `deploy/mac-mini` ops kit now converge on the same launchd agents. Two consequences: launchd captures each child's stdout/stderr to `~/Library/Logs/SOTTO/<service>.{out,err}.log` (the plist's log paths) rather than the in-app `ServiceLogStore` ring, so the Services log pane does not tail a launchd service live yet (`ProcessServiceRunner` stays for the child-process posture and its log tap); and `ServiceConfiguration` gained `ollamaHostOverride` + `ollamaApiKey` so the orchestrator plist can route model traffic through an observability proxy (empty means talk to native Ollama directly), with a `decodeIfPresent` decoder so a config saved before those fields still loads; the Settings pane's **Model engine** group exposes those two fields plus an opt-in **"Let Sotto run the model engine"** toggle (`ServiceConfiguration.manageModelEngine`), all persisted through `SottoSettings` / `SettingsStore`. The supervisor also **adopts an already-running external service** rather than spawning a duplicate: before launching, a service flagged `ServiceSpec.adoptExternal` (only ollama, which is often already up under its own agent, Homebrew, or an observability-proxy stack; the toggle above turns adoption off for ollama when the operator wants Sotto to own the engine) is probed on its readiness endpoint, and if healthy it is tracked as running-external (no owned process, so telemetry reads `--`, and the monitor re-probes the endpoint instead of a pid, flipping it to stopped if the external instance disappears). The Services detail says so in words (`PanelService.isExternal` -> `SupervisorModel.external`): a note explains it is using an instance already running outside Sotto and why the readings are blank, rather than leaving the `--` telemetry unexplained. This stops the false-red where the app's own `ollama serve` clashed on port 11434 and flapped as failed while ollama was in fact serving (#380, partial: the remaining halves are running a current MLX-capable ollama when none exists, and suggesting an MLX update on Apple Silicon). The services the app bundles (orchestrator, sidecar) leave `adoptExternal` false, so a stale duplicate there is the app's own agent to restart. The workspace reaches the orchestrator over loopback through `OrchestratorClient`, never through iroh (that hop carries the phone). It carries the amber-on-near-black Sotto identity (the shared `SottoDesign` layer: tokens, Fraunces + Hanken fonts, the waveform/level-meter components), and pairs the phone over the local sidecar via the QR + SAS ceremony.
+- **Mac (`server/` + `mac-app/`)**: a stateful inference server on the home LAN. Runs the models (Gemma 4 via Ollama/MLX, Parakeet STT, Kokoro TTS) and owns the canonical chat/project/memory store. The `mac-app/` SwiftUI app is a regular Dock app with a three-column workspace window (Chats, Projects, Memory, Models, Services, Devices, Settings) plus a menu-bar companion that supervises the native services. Chats, Projects, Memory, Models, Services, Settings, and Devices are all live surfaces (Settings covers startup, ports, the model engine, tools, and the relay, and a first-run walkthrough checks this Mac's dependencies; Devices manages paired peers over the sidecar trust store, #295). The Services detail is a real log viewer: `ProcessServiceRunner` pipes each child's stdout and stderr into a shared `ServiceLogStore` (a bounded per-service ring, written through to `~/Library/Logs/SOTTO/<service>.log` with one rotation generation), and the pane follows the tail with save-as and clear. Supervision is readiness-based, not liveness-based: every service carries a real check (an HTTP endpoint, or the sidecar's control-socket `status`), and each running child is sampled for CPU, resident memory, and uptime, which the Services dashboard renders alongside the restart count. The default runner is now `LaunchdServiceRunner`, not `ProcessServiceRunner`: the app renders each service's spec into a `com.doyled-it.sotto.<service>` LaunchAgent and drives it via `launchctl bootstrap`/`bootout`/`print` (status + pid), so the fleet runs under launchd (`RunAtLoad` + `KeepAlive`, durable across an app quit or crash) with the app as its installer, controller, and status surface. This is the "app manages launchd" posture, so the app-owned setup and the `deploy/mac-mini` ops kit now converge on the same launchd agents. Two consequences: launchd captures each child's stdout/stderr to `~/Library/Logs/SOTTO/<service>.{out,err}.log` (the plist's log paths) rather than the in-app `ServiceLogStore` ring, so the Services log pane does not tail a launchd service live yet (`ProcessServiceRunner` stays for the child-process posture and its log tap); and `ServiceConfiguration` gained `ollamaHostOverride` + `ollamaApiKey` so the orchestrator plist can route model traffic through an observability proxy (empty means talk to native Ollama directly), with a `decodeIfPresent` decoder so a config saved before those fields still loads; the Settings pane's **Model engine** group exposes those two fields plus an opt-in **"Let Sotto run the model engine"** toggle (`ServiceConfiguration.manageModelEngine`), all persisted through `SottoSettings` / `SettingsStore`. The supervisor also **adopts an already-running external service** rather than spawning a duplicate: before launching, a service flagged `ServiceSpec.adoptExternal` (only ollama, which is often already up under its own agent, Homebrew, or an observability-proxy stack; the toggle above turns adoption off for ollama when the operator wants Sotto to own the engine) is probed on its readiness endpoint, and if healthy it is tracked as running-external (no owned process, so telemetry reads `--`, and the monitor re-probes the endpoint instead of a pid, flipping it to stopped if the external instance disappears). The Services detail says so in words (`PanelService.isExternal` -> `SupervisorModel.external`): a note explains it is using an instance already running outside Sotto and why the readings are blank, rather than leaving the `--` telemetry unexplained. This stops the false-red where the app's own `ollama serve` clashed on port 11434 and flapped as failed while ollama was in fact serving (#380, partial: the remaining halves are running a current MLX-capable ollama when none exists, and suggesting an MLX update on Apple Silicon). The services the app bundles (orchestrator, sidecar) leave `adoptExternal` false, so a stale duplicate there is the app's own agent to restart. The workspace reaches the orchestrator over loopback through `OrchestratorClient`, never through iroh (that hop carries the phone). It carries the amber-on-near-black Sotto identity (the shared `SottoDesign` layer: tokens, Fraunces + Hanken fonts, the waveform/level-meter components), and pairs the phone over the local sidecar via the QR + SAS ceremony.
 - **Orchestrator (`server/orchestrator/`)**: the Python FastAPI brain and the contract everything else is built around. The HTTP layer stays thin: routes in `main.py`/`rest.py`, streaming in `sse.py`, the agent loop in `agent.py`, the model-client boundary in `model/`, persistence behind `store.py` and `sql_store.py` (SQLite default, Postgres variant) with Alembic `migrations/`, config in `config.py`, tool registry in `tools.py`, error envelope in `errors.py`.
 
 The voice assistant and the text chatbot are the same conversation engine with
@@ -1060,8 +1137,8 @@ uv run ruff format --check .
 uv run ruff check .
 uv run pytest                 # defaults to -m 'not gpu': no model, GPU, or network needed
 
-# live model-serving tests (fast tier), self-hosted Mac only (ci-gpu.yml)
-uv run pytest -m gpu          # needs a real Ollama with the fast tier pulled
+# live model-serving tests (the selected model), self-hosted Mac only (ci-gpu.yml)
+uv run pytest -m gpu          # needs a real Ollama with the selected model pulled
 
 # iroh sidecar (Rust):   cd sidecar && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 # app (Kotlin):          cd app && ./gradlew ktlintCheck detekt test
@@ -1124,7 +1201,7 @@ the aggregate's `needs` (in #272); #274 fixed the probe and re-added it.
 - **The mac-app updater is Sotto's own, and Sparkle is not vendored.** The `Updater` library keeps Sparkle's appcast format and its Ed25519 signing scheme (an existing Sparkle feed works unchanged) but not the framework: `mac-app` is a SwiftPM package with no Xcode project, and Sparkle needs its framework plus XPC services embedded and signed by one, which no CI job here could verify. The trust anchor is the signature, never the feed or the download host, so an item with no `sparkle:edSignature`, a non-HTTPS enclosure, or bytes the bundle's key did not sign is refused before anything touches disk. Do not add an install path that skips that check, do not default a feed URL into a build (a build with no `SOTTO_UPDATE_FEED_URL` must have no updater), and do not put a signing private key in this repository or in CI.
 - **Closing a QUIC connection discards stream data the peer has not read yet.** That is why the pairing confirm exchange sends a one-byte ack after the decision byte and waits for the peer's ack before closing: without it, whichever sidecar finished first tore the connection down and destroyed its own decision in flight, committing trust on one side only (a ~17% flake the smoke gate surfaced). Any new sidecar-to-sidecar exchange whose last message matters must end the same way, or hand the close to exactly one side. Do not "simplify" that ack away.
 - **Tools are opt-in and two-tier.** Only enabled tools are passed to the model as callable function schemas. Disabled tools reach the model as name and one-line description only, never callable. Every tool maps to a real Android permission or Shizuku grant, carries a risk tier, and is off by default. High-risk tools require per-use confirmation. Per-project overrides apply.
-- **Models are Gemma 4** (real; released April 2026), served on the mini through the orchestrator's Ollama-compatible API. Quality tier (31B dense) and fast tier (26B MoE) at **Q4**, not q8, so both stay resident alongside the speech stack on the 48GB box; `gemma4:e4b` is the phone's on-device fallback. The evaluations page now recommends `gemma4:31b-mlx` as the one server model (#415); #418 carries that into the server and both apps. The exact tags live in config / the `ModelRouter` table, never hardcoded in the loop. Do not assume post-cutoff models do not exist; verify tags before changing them. **On MLX** (verify against `docs/benchmarks/model-tiers.md`, issue #29): the design's "Ollama then MLX on the hot path" **is** in effect. On Apple Silicon Ollama serves GGUF tags (`gemma4:26b`, `gemma4:31b-it-qat`, `gemma4:e4b`) with llama.cpp/Metal **and** MLX-format `*-mlx` tags (`gemma4:26b-mlx`, `gemma4:31b-mlx`, native Ollama registry tags) with its MLX engine (benchmarked on Ollama v0.30.11 + MLX 0.31.2, "MLX engine initialized" in `ollama.log`, no silent fallback). MLX is not optional for voice: fast/MLX clears the 400 ms first-content-token budget (194 ms, thinking off) while fast/llama.cpp straddles/fails it (~330-450 ms), so the fast voice tier must run on MLX. The catch is deployment freshness: an `*-mlx` tag needs an **MLX-capable Ollama build** (v0.30.11+); on an older Ollama it will not load and surfaces as an "active but not loaded" model. The app does not yet detect a non-MLX-capable Ollama or prompt an update (open half of #380), so keep Ollama current on the mini. To keep any loaded model warm regardless of the active pin, **both** paths that launch Ollama now set `OLLAMA_KEEP_ALIVE=-1` (never unload): the `deploy/mac-mini` launchd agent and the mac-app's managed `ServiceSpec.ollama` environment. Ollama's 5-minute idle default otherwise cold-loads a 26-31B model on the next turn after a quiet spell. **Important caveat, the two Ollama modes** (`ServiceSpec.adoptExternal`, #380): when a healthy Ollama is already serving on the port, the supervisor **adopts** it (running-external) instead of launching its own, and an adopted instance keeps **its own** binary version and env, so Sotto's `OLLAMA_KEEP_ALIVE` and its choice of an MLX-capable binary do **not** apply. That is the likely root of a "fucky" mini: an old Homebrew Ollama is being adopted. To guarantee the version and keep-alive, run Ollama **under Sotto**: Settings -> Model engine has an opt-in **"Let Sotto run the model engine"** toggle (`ServiceConfiguration.manageModelEngine`, default off, persisted via `SottoSettings`/`SettingsStore`) that flips `ServiceSpec.ollama`'s `adoptExternal` to false so the supervisor owns the agent instead of adopting an external one. It is **off by default on purpose** (a mini already working in adopt mode should not change), and turning it on requires no competing external Ollama on the port or the app's own `ollama serve` clashes (the #380 hazard adoption avoided). A future standalone `MlxModelClient` (agent-loop.md 4.1) is a separate seam, not required for MLX today.
+- **Models are Gemma 4** (real; released April 2026), served on the mini through the orchestrator's Ollama-compatible API. Sotto runs **one** server model (#418). By default that is `gemma4:31b-mlx`, the model `comparison.json` recommends on the measured numbers (#415), and the phone keeps `gemma4:e4b` on-device. The model is resolved on every turn: the model picked in an app (saved in `SOTTO_MODEL_PREFS_FILE`), else `SOTTO_MODEL`, else the recommended model named in the packaged `eval/comparison/v1/comparison.json`. Never hardcode a tag in the loop, and never name the recommended model in code anywhere but `comparison.json` (with `verdict.DEFAULT_RECOMMENDED` as its fallback). The model runs at **Q4**, not q8, so it stays resident alongside the speech stack on the 48GB box. `gemma4:e4b` is the phone's on-device fallback, a constant in the app (`EdgeModel.DEFAULT_TAG`). The one other literal is the recommended tag in `docs/quickstart.md`, which a test guards against `comparison.json`, so it must follow that file when the pick changes. Do not assume post-cutoff models do not exist; verify tags before changing them. **On MLX** (verify against `docs/benchmarks/model-tiers.md`, issue #29): the design's "Ollama then MLX on the hot path" **is** in effect. On Apple Silicon Ollama serves GGUF tags (`gemma4:26b`, `gemma4:31b-it-qat`, `gemma4:e4b`) with llama.cpp/Metal **and** MLX-format `*-mlx` tags (`gemma4:26b-mlx`, `gemma4:31b-mlx`, native Ollama registry tags) with its MLX engine (benchmarked on Ollama v0.30.11 + MLX 0.31.2, "MLX engine initialized" in `ollama.log`, no silent fallback). MLX is not optional for voice: the 26B on MLX clears the 400 ms first-content-token budget (194 ms, thinking off) while the same model on llama.cpp straddles or fails it (~330-450 ms), and in the #415 re-measure `gemma4:31b-mlx` starts at 221 ms against 665 ms for the GGUF `gemma4:31b-it-qat`, so the mini's model must be an `*-mlx` tag. The catch is deployment freshness: an `*-mlx` tag needs an **MLX-capable Ollama build** (v0.30.11+); on an older Ollama it will not load and surfaces as an "active but not loaded" model. The app does not yet detect a non-MLX-capable Ollama or prompt an update (open half of #380), so keep Ollama current on the mini. To keep any loaded model warm regardless of the active pin, **both** paths that launch Ollama now set `OLLAMA_KEEP_ALIVE=-1` (never unload): the `deploy/mac-mini` launchd agent and the mac-app's managed `ServiceSpec.ollama` environment. Ollama's 5-minute idle default otherwise cold-loads a 26-31B model on the next turn after a quiet spell. **Important caveat, the two Ollama modes** (`ServiceSpec.adoptExternal`, #380): when a healthy Ollama is already serving on the port, the supervisor **adopts** it (running-external) instead of launching its own, and an adopted instance keeps **its own** binary version and env, so Sotto's `OLLAMA_KEEP_ALIVE` and its choice of an MLX-capable binary do **not** apply. That is the likely root of a "fucky" mini: an old Homebrew Ollama is being adopted. To guarantee the version and keep-alive, run Ollama **under Sotto**: Settings -> Model engine has an opt-in **"Let Sotto run the model engine"** toggle (`ServiceConfiguration.manageModelEngine`, default off, persisted via `SottoSettings`/`SettingsStore`) that flips `ServiceSpec.ollama`'s `adoptExternal` to false so the supervisor owns the agent instead of adopting an external one. It is **off by default on purpose** (a mini already working in adopt mode should not change), and turning it on requires no competing external Ollama on the port or the app's own `ollama serve` clashes (the #380 hazard adoption avoided). A future standalone `MlxModelClient` (agent-loop.md 4.1) is a separate seam, not required for MLX today.
 - **The live sitrep is a Worker, not a Pages route.** https://sitrep.doyled-it.com renders the backlog, engine state, and runner fleet from the GitHub API on every refresh ([`deploy/sitrep/`](deploy/sitrep/)); `.claude/sitrep/sitrep.sh` is the local twin that writes the same dashboard to a file. It cannot live on `sotto.doyled-it.com` because that is Pages and therefore public (see the next gotcha), so it sits behind Cloudflare Access with the GitHub token as a Worker secret, and the Worker verifies the Access JWT itself rather than trusting the route. It fails closed: with `ACCESS_TEAM` or `ACCESS_AUD` unset every request gets a data-free 403. Its milestone buckets mirror `automation/next_issue.py`, so if you change what ready or blocked means there, change it in both. It **auto-deploys**: `.github/workflows/deploy-sitrep.yml` runs `wrangler deploy` on any push to `main` under `deploy/sitrep/**`, authenticated by the `CLOUDFLARE_API_TOKEN` secret (an "Edit Cloudflare Workers" token; `account_id` is in `wrangler.jsonc`). A manual `wrangler deploy` still works. If a merge does not update the live page, check that secret exists and is unexpired. Keep it one subdomain level deep: Cloudflare's free Universal SSL covers `doyled-it.com` and `*.doyled-it.com` but not `sitrep.sotto.doyled-it.com`, which fails the TLS handshake outright (tested), so a deeper name would need paid Advanced Certificate Manager. Two Worker gotchas learned the hard way: the stylesheet is a TS string module (`src/styles.ts`), not a `.css` import, because Wrangler applies no CSS loader and an import silently yields an empty `<style>` (unstyled page); and the per-PR CI dots read the **Actions** API (`/actions/runs?head_sha=`), not the Checks API, because "Checks" is a GitHub-App-only permission a fine-grained PAT cannot hold.
 - **Pages is public even though the repo is private.** Anything in `docs/` is world-readable once published. Do not put anything sensitive there.
 - **Prompt notes ship only with proof, and they are Mac-side only (#419).** A file in
@@ -1133,13 +1210,13 @@ the aggregate's `needs` (in #272); #274 fixed the probe and re-added it.
   `notes_sha256` that matches the file; `test_prompt_notes_shipped.py` fails the gate otherwise,
   and it also validates every shipped file against the 120-word cap and the scored-entity list.
   The notes live there as package data and are read through `importlib.resources`, so they need
-  no `package.sh` staging. The phone's `GemmaPrompt` never receives notes: the on-device `edge`
-  tier renders its own prompt on the phone and the orchestrator does not serve it. `EvalReport.notes`
+  no `package.sh` staging. The phone's `GemmaPrompt` never receives notes: the on-device model
+  renders its own prompt on the phone and the orchestrator does not serve it. `EvalReport.notes`
   is free-form run notes and has nothing to do with the block; the block is recorded by
   `prompt_notes_used` and `prompt_notes_sha256`. Do not tune on the scored suite (the separation
   test exists so an overfit cannot pass), and do not edit a shipped notes file by hand: its sha
   stops matching the decision and the gate fails. The tuning and acceptance flow never removes
-  `gemma4:26b-mlx` from the mini (it is only unloaded for a contender's run and re-warmed
+  the live model from the mini (it is only unloaded for a contender's run and re-warmed
   afterwards). It pins Ollama 0.32.5: `prompt_notes_tune.py init` refuses any other engine
   unless `--allow-engine VERSION` names it, and every later round and the acceptance run stop
   when the engine or the model digest moved since `init`. Stop the orchestrator LaunchAgent

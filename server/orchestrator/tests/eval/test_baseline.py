@@ -6,7 +6,6 @@ import json
 import pytest
 
 from orchestrator.eval.baseline import (
-    RECOMMENDED_MODELS,
     SUITE_VERSION,
     from_json,
     sanitize_tag,
@@ -18,23 +17,22 @@ from orchestrator.eval.types import (
     LatencySample,
     SampleStats,
     TaskResult,
-    Verdict,
 )
+from orchestrator.eval.verdict import SUMMARIES, ModelVerdict
 
 
-def test_recommended_models_cover_three_roles():
-    roles = {m.role for m in RECOMMENDED_MODELS}
-    assert roles == {"fast", "quality", "edge"}
-
-
-def test_recommended_models_match_frozen_contract():
-    by_role = {m.role: m for m in RECOMMENDED_MODELS}
-    assert by_role["fast"].tag_env == "SOTTO_MODEL_FAST"
-    assert by_role["fast"].default_tag == "gemma4:26b-mlx"
-    assert by_role["quality"].tag_env == "SOTTO_MODEL_QUALITY"
-    assert by_role["quality"].default_tag == "gemma4:31b-mlx"
-    assert by_role["edge"].tag_env == "SOTTO_MODEL_EDGE"
-    assert by_role["edge"].default_tag == "gemma4:e4b"
+def _report(**overrides) -> EvalReport:
+    fields = {
+        "suite_version": SUITE_VERSION,
+        "model_tag": "gemma4:26b-mlx",
+        "think_modes": ["off"],
+        "host_label": "reference:x",
+        "generated_at": "2026-08-13T00:00:00Z",
+        "dimensions": [],
+        "latency_authoritative": False,
+    }
+    fields.update(overrides)
+    return EvalReport(**fields)
 
 
 def test_sanitize_tag_makes_a_safe_filename():
@@ -44,22 +42,30 @@ def test_sanitize_tag_makes_a_safe_filename():
 
 
 def test_baseline_round_trips(tmp_path):
-    r = EvalReport(
-        suite_version=SUITE_VERSION,
-        model_tag="gemma4:26b-mlx",
-        role_under_test="fast",
-        tiers_run=["fast"],
-        think_modes=["off"],
-        host_label="reference:x",
-        generated_at="2026-08-13T00:00:00Z",
-        dimensions=[],
-        verdicts=[],
-        latency_authoritative=False,
-    )
-    blob = to_json(r)
-    back = from_json(blob)
+    back = from_json(to_json(_report()))
     assert back.model_tag == "gemma4:26b-mlx"
     assert back.latency_authoritative is False
+    assert back.verdict is None
+
+
+def test_round_trip_keeps_the_verdict():
+    report = _report(verdict=ModelVerdict("comparable", SUMMARIES["comparable"]))
+    assert from_json(to_json(report)).verdict == report.verdict
+
+
+def test_to_json_writes_the_verdict_object():
+    report = _report(verdict=ModelVerdict("weaker", SUMMARIES["weaker"]))
+    data = json.loads(to_json(report))
+    assert data["verdict"] == {"code": "weaker", "summary": SUMMARIES["weaker"]}
+    assert {"role_under_test", "tiers_run", "verdicts"}.isdisjoint(data)
+
+
+def test_from_json_rejects_the_old_shape():
+    old = json.loads(to_json(_report()))
+    old["tiers_run"] = ["fast"]
+    del old["verdict"]
+    with pytest.raises(KeyError):
+        from_json(json.dumps(old))
 
 
 def test_baseline_round_trips_populated_report():
@@ -76,25 +82,16 @@ def test_baseline_round_trips_populated_report():
     task = TaskResult(
         dimension="single_step",
         task_id="greet",
-        tier="fast",
         think="off",
         stats=stats,
         latency_p50=latency,
         draws=[],
     )
     dimension = DimensionResult(dimension="single_step", tasks=[task])
-    verdict = Verdict(name="collapse_to_fast", fired=True, passed=True, rationale="close enough")
-    report = EvalReport(
-        suite_version=SUITE_VERSION,
-        model_tag="gemma4:26b-mlx",
-        role_under_test="fast",
-        tiers_run=["fast"],
-        think_modes=["off"],
+    report = _report(
         host_label="reference:mac-mini-m4pro-48gb",
-        generated_at="2026-08-13T00:00:00Z",
         dimensions=[dimension],
-        verdicts=[verdict],
-        latency_authoritative=False,
+        verdict=ModelVerdict("recommended", SUMMARIES["recommended"]),
         notes=["generated for the baseline guard test"],
     )
 
@@ -104,7 +101,7 @@ def test_baseline_round_trips_populated_report():
 
 
 def test_from_json_tolerates_missing_draws_and_null_latency_p50():
-    """A slightly-old or hand-authored baseline may omit optional fields.
+    """A hand-authored baseline may omit optional fields.
 
     ``draws`` is not present on every task result (a packaged baseline can
     reasonably omit the raw per-draw detail), and ``latency_p50`` may be
@@ -116,7 +113,6 @@ def test_from_json_tolerates_missing_draws_and_null_latency_p50():
     task = {
         "dimension": "single_step",
         "task_id": "greet",
-        "tier": "fast",
         "think": "off",
         "stats": stats,
         "latency_p50": None,
@@ -125,56 +121,44 @@ def test_from_json_tolerates_missing_draws_and_null_latency_p50():
     data = {
         "suite_version": SUITE_VERSION,
         "model_tag": "gemma4:26b-mlx",
-        "role_under_test": "fast",
-        "tiers_run": ["fast"],
         "think_modes": ["off"],
         "host_label": "reference:mac-mini-m4pro-48gb",
         "generated_at": "2026-08-13T00:00:00Z",
         "dimensions": [{"dimension": "single_step", "tasks": [task]}],
-        "verdicts": [],
         "latency_authoritative": False,
+        "verdict": None,
     }
 
     report = from_json(json.dumps(data))
 
     assert report.dimensions[0].tasks[0].latency_p50 is None
     assert report.dimensions[0].tasks[0].draws == []
+    assert report.verdict is None
 
 
 def test_from_json_raises_legible_error_on_missing_required_field():
-    data = {
-        "suite_version": SUITE_VERSION,
-        "model_tag": "gemma4:26b-mlx",
-        # "role_under_test" intentionally omitted (required).
-        "tiers_run": ["fast"],
-        "think_modes": ["off"],
-        "host_label": "reference:x",
-        "generated_at": "2026-08-13T00:00:00Z",
-        "dimensions": [],
-        "verdicts": [],
-        "latency_authoritative": False,
-    }
+    data = json.loads(to_json(_report()))
+    del data["think_modes"]
 
-    with pytest.raises(ValueError, match="baseline missing field"):
+    with pytest.raises(KeyError) as info:
         from_json(json.dumps(data))
+    assert str(info.value) == "baseline missing field: think_modes"
 
 
-def test_old_report_without_notes_fields_loads_as_untuned():
-    blob = to_json(
-        EvalReport(
-            suite_version=SUITE_VERSION,
-            model_tag="gemma4:26b-mlx",
-            role_under_test="fast",
-            tiers_run=["fast"],
-            think_modes=["off"],
-            host_label="local",
-            generated_at="2026-08-13T00:00:00Z",
-            dimensions=[],
-            verdicts=[],
-            latency_authoritative=True,
-        )
-    )
-    data = json.loads(blob)
+@pytest.mark.parametrize(
+    "bad", [{"code": "weaker"}, {"code": "weaker", "summary": "s", "x": 1}, "weaker"]
+)
+def test_from_json_refuses_a_malformed_verdict_legibly(bad):
+    data = json.loads(to_json(_report()))
+    data["verdict"] = bad
+
+    with pytest.raises(KeyError) as info:
+        from_json(json.dumps(data))
+    assert str(info.value).startswith("baseline verdict must be null or an object")
+
+
+def test_report_without_notes_fields_loads_as_untuned():
+    data = json.loads(to_json(_report(latency_authoritative=True)))
     del data["prompt_notes_used"]
     del data["prompt_notes_sha256"]
     back = from_json(json.dumps(data))
@@ -183,16 +167,7 @@ def test_old_report_without_notes_fields_loads_as_untuned():
 
 
 def test_notes_fields_round_trip():
-    report = EvalReport(
-        suite_version=SUITE_VERSION,
-        model_tag="gemma4:26b-mlx",
-        role_under_test="fast",
-        tiers_run=["fast"],
-        think_modes=["off"],
-        host_label="local",
-        generated_at="2026-08-13T00:00:00Z",
-        dimensions=[],
-        verdicts=[],
+    report = _report(
         latency_authoritative=True,
         prompt_notes_used=True,
         prompt_notes_sha256="ab" * 32,

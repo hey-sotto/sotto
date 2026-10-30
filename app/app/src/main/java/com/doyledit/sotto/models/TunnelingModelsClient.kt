@@ -31,7 +31,7 @@ import java.io.BufferedReader
  *    HTTP/1.1 chunk-size lines.
  *
  * A non-2xx status or transport fault throws, which the picker's ViewModel catches to
- * surface a clean error and keep the optimistic UI intact.
+ * surface a clean error; the picker then resyncs to the Mac's real state.
  *
  * @property connector opens one duplex connection to the local sidecar per call.
  * @property macPeer the paired Mac to dial (its NodeId and optional address hints).
@@ -53,7 +53,7 @@ class TunnelingModelsClient(
             }
         }
 
-    override suspend fun setActive(model: String?): String? =
+    override suspend fun setActive(model: String): String =
         withContext(ioDispatcher) {
             val body = json.encodeToString(ActiveModelRequest.serializer(), ActiveModelRequest(model))
             request(SidecarDataPlane.post("/v1/models/active", body), "the active-model switch") { response ->
@@ -106,10 +106,10 @@ class TunnelingModelsClient(
 }
 
 @Serializable
-private data class ActiveModelRequest(val model: String?)
+private data class ActiveModelRequest(val model: String)
 
 @Serializable
-private data class ActiveModelResponse(val active: String? = null)
+private data class ActiveModelResponse(val active: String)
 
 @Serializable
 private data class ModelPullRequest(val model: String)

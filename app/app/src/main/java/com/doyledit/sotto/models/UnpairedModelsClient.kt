@@ -18,7 +18,7 @@ import kotlinx.coroutines.flow.flow
 object UnpairedModelsClient : ModelsClient {
     override suspend fun catalog(): ModelCatalog = unpaired()
 
-    override suspend fun setActive(model: String?): String? = unpaired()
+    override suspend fun setActive(model: String): String = unpaired()
 
     override fun pull(model: String): Flow<PullProgress> = flow { unpaired() }
 

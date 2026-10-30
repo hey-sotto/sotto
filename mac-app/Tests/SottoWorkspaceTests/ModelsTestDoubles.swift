@@ -16,7 +16,7 @@ import OrchestratorClient
 /// progress are main-actor too, so the accesses are serialized.
 final class FakeModelsService: ModelsService, @unchecked Sendable {
     /// What the next `catalog()` answers. Later reads see whatever the test left here.
-    var catalog = ModelCatalog()
+    var catalog = makeCatalog()
     /// Fails the next `catalog()` call.
     var catalogFailure: Error?
     /// Fails the next `setActive` call.
@@ -31,6 +31,9 @@ final class FakeModelsService: ModelsService, @unchecked Sendable {
     /// When true `catalog()` parks until `releaseCatalog()` is called, so a test can
     /// land a newer read while an older one is still in flight.
     var parksCatalog = false
+    /// When true `setActive` parks until `releaseActive()` is called, so a test can
+    /// act while a switch is still in flight.
+    var parksActive = false
     /// Events the eval run emits before finishing.
     var evalScript: [EvalEvent] = []
     /// Fails the eval stream instead of running the script.
@@ -40,7 +43,7 @@ final class FakeModelsService: ModelsService, @unchecked Sendable {
     var parksEval = false
 
     private(set) var catalogCalls = 0
-    private(set) var activeRequests: [String?] = []
+    private(set) var activeRequests: [String] = []
     private(set) var pulled: [String] = []
     private(set) var pullTerminated = false
     private(set) var evaluated: [EvalRunRequest] = []
@@ -54,6 +57,8 @@ final class FakeModelsService: ModelsService, @unchecked Sendable {
     // and a plain continuation handoff deadlocks whenever the release wins that race.
     private var catalogGate: CheckedContinuation<Void, Never>?
     private var catalogReleased = false
+    private var activeGate: CheckedContinuation<Void, Never>?
+    private var activeReleased = false
 
     func catalog() async throws -> ModelCatalog {
         catalogCalls += 1
@@ -69,6 +74,13 @@ final class FakeModelsService: ModelsService, @unchecked Sendable {
         return answer
     }
 
+    /// Lets a parked (or about to park) `setActive` call finish.
+    func releaseActive() {
+        activeReleased = true
+        activeGate?.resume()
+        activeGate = nil
+    }
+
     /// Lets a parked (or about to park) `catalog()` call finish.
     func releaseCatalog() {
         catalogReleased = true
@@ -76,8 +88,11 @@ final class FakeModelsService: ModelsService, @unchecked Sendable {
         catalogGate = nil
     }
 
-    func setActive(_ model: String?) async throws -> String? {
+    func setActive(_ model: String) async throws -> String {
         activeRequests.append(model)
+        if parksActive, !activeReleased {
+            await withCheckedContinuation { activeGate = $0 }
+        }
         if let activeFailure {
             throw activeFailure
         }
@@ -153,13 +168,34 @@ enum FakeModelsFailure: Error, Equatable {
     case boom
 }
 
+/// The comparison page a scripted catalog points at.
+let testEvaluationsURL = URL(string: "https://sotto.doyled-it.com/evaluations.html")!
+
+/// Builds a catalog for a test. The server always names a model in use and a
+/// recommended one, so the defaults do too.
+func makeCatalog(
+    _ models: [InstalledModel] = [],
+    active: String = "gemma4:26b-mlx",
+    recommended: String = "gemma4:26b-mlx",
+    loaded: [ResidentModel] = []
+) -> ModelCatalog {
+    ModelCatalog(
+        models: models,
+        active: active,
+        recommended: recommended,
+        evaluationsURL: testEvaluationsURL,
+        loaded: loaded
+    )
+}
+
 /// Builds an installed-model value for a test or a preview.
 func makeInstalledModel(
     _ name: String,
     size: Int64? = 17_200_000_000,
-    modifiedAt: String? = "2026-04-02T10:00:00Z"
+    modifiedAt: String? = "2026-04-02T10:00:00Z",
+    evaluation: ModelEvaluation? = nil
 ) -> InstalledModel {
-    InstalledModel(name: name, size: size, modifiedAt: modifiedAt)
+    InstalledModel(name: name, size: size, modifiedAt: modifiedAt, evaluation: evaluation)
 }
 
 /// Builds a resident-model value for a test or a preview.

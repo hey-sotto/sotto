@@ -63,7 +63,7 @@ async def test_chat_completions_ignores_authorization(
     """``/v1/chat/completions`` succeeds regardless of the Authorization header."""
     response = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
         headers=headers,
     )
 
@@ -98,7 +98,7 @@ async def test_missing_peer_header_is_rejected_when_required(
 
     resp = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
     )
     assert resp.status_code == 403
     error = resp.json()["error"]
@@ -113,7 +113,7 @@ async def test_present_peer_header_passes_when_required(
 
     resp = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
         headers={"X-Sotto-Peer": "z-base-32-endpoint-id"},
     )
     assert resp.status_code == 200
@@ -127,7 +127,7 @@ async def test_blank_peer_header_is_rejected_when_required(
 
     resp = await client.post(
         "/v1/chat/completions",
-        json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
         headers={"X-Sotto-Peer": "   "},
     )
     assert resp.status_code == 403

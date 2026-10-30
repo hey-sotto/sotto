@@ -29,7 +29,7 @@ human with physical access does them). Both are below, in order.
 - The three binaries installed and their paths set in `sotto-mini.env`:
   `sotto-orchestrator`, `sotto-sidecar`, and `ollama` (Homebrew on Apple Silicon).
 - `age` for the backups: `brew install age`.
-- The models pulled (`ollama pull ...`) per the deploy config.
+- The model pulled (`ollama pull <tag>`). Pick the model in either app; `SOTTO_MODEL` is optional.
 
 ```bash
 cp sotto-mini.env.example sotto-mini.env

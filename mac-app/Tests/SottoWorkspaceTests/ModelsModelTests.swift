@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 SOTTO contributors
 
+import Foundation
 import OrchestratorClient
 @testable import SottoWorkspace
 import Testing
@@ -10,12 +11,13 @@ import Testing
 struct ModelsModelTests {
     // MARK: - Loading
 
-    @Test("load lists the installed models by name, with the pin and the resident set")
+    @Test("load lists the installed models by name, with the model in use and the resident set")
     func loadListsTheCatalog() async {
         let service = FakeModelsService()
-        service.catalog = ModelCatalog(
-            models: [makeInstalledModel("gemma4:31b"), makeInstalledModel("gemma4:26b")],
+        service.catalog = makeCatalog(
+            [makeInstalledModel("gemma4:31b"), makeInstalledModel("gemma4:26b")],
             active: "gemma4:26b",
+            recommended: "gemma4:26b",
             loaded: [makeResidentModel("gemma4:26b")]
         )
         let model = ModelsModel(service: service)
@@ -26,6 +28,8 @@ struct ModelsModelTests {
         // the picker under the human every time a model is touched.
         #expect(model.installed.map(\.name) == ["gemma4:26b", "gemma4:31b"])
         #expect(model.active == "gemma4:26b")
+        #expect(model.recommended == "gemma4:26b")
+        #expect(model.evaluationsURL == testEvaluationsURL)
         #expect(model.isResident("gemma4:26b"))
         #expect(!model.isResident("gemma4:31b"))
         #expect(model.selection == "gemma4:26b")
@@ -33,28 +37,21 @@ struct ModelsModelTests {
         #expect(model.errorMessage == nil)
     }
 
-    @Test("with no pin the surface reports tier routing rather than a model")
-    func loadWithNoActivePin() async {
-        let service = FakeModelsService()
-        service.catalog = ModelCatalog(models: [makeInstalledModel("gemma4:26b")])
-        let model = ModelsModel(service: service)
-
-        await model.load()
-
-        #expect(model.active == nil)
-        #expect(model.isRouting)
-        // Nothing is pinned, so the first row opens rather than nothing.
-        #expect(model.selection == "gemma4:26b")
-    }
-
-    @Test("an empty catalog selects nothing and is not an error")
+    @Test("an empty catalog opens the recommended row and is not an error")
     func loadWithNoModels() async {
         let model = ModelsModel(service: FakeModelsService())
 
         await model.load()
 
         #expect(model.installed.isEmpty)
-        #expect(model.selection == nil)
+        // The recommended model is a row even with nothing on disk, so a fresh mini
+        // shows what to download rather than an empty list.
+        #expect(model.rows.map(\.tag) == ["gemma4:26b-mlx"])
+        #expect(model.selection == "gemma4:26b-mlx")
+        // The open row is the recommended one even though nothing is on disk, so the
+        // detail can offer its download rather than reading "No model open".
+        #expect(model.selectedRow?.tag == "gemma4:26b-mlx")
+        #expect(model.selectedRow?.installed == nil)
         #expect(model.errorMessage == nil)
         #expect(model.phase == .idle)
     }
@@ -71,45 +68,93 @@ struct ModelsModelTests {
         #expect(model.errorMessage?.contains("connection refused") == true)
     }
 
-    @Test("a reload keeps the open model rather than jumping back to the first")
+    @Test("a reload keeps the open model rather than jumping back to the model in use")
     func reloadKeepsTheSelection() async {
         let service = FakeModelsService()
-        service.catalog = ModelCatalog(
-            models: [makeInstalledModel("gemma4:26b"), makeInstalledModel("gemma4:31b")]
+        service.catalog = makeCatalog(
+            [makeInstalledModel("gemma4:26b"), makeInstalledModel("gemma4:31b")],
+            active: "gemma4:26b"
         )
         let model = ModelsModel(service: service)
         await model.load()
         model.select("gemma4:31b")
 
-        await model.load()
+        await model.reload()
 
         #expect(model.selection == "gemma4:31b")
+        #expect(service.catalogCalls == 2)
     }
 
-    @Test("a model that is gone from the catalog gives the selection back to the first row")
-    func reloadDropsAMissingSelection() async {
+    @Test("a reload picks up a model switched elsewhere")
+    func reloadReadsAFreshCatalog() async {
         let service = FakeModelsService()
-        service.catalog = ModelCatalog(models: [makeInstalledModel("gemma4:26b")])
+        service.catalog = makeCatalog([makeInstalledModel("gemma4:26b")], active: "gemma4:26b")
         let model = ModelsModel(service: service)
         await model.load()
-        model.select("gemma4:26b")
-        service.catalog = ModelCatalog(models: [makeInstalledModel("gemma4:31b")])
+        service.catalog = makeCatalog(
+            [makeInstalledModel("gemma4:26b"), makeInstalledModel("gemma4:31b")],
+            active: "gemma4:31b"
+        )
+
+        await model.reload()
+
+        #expect(model.active == "gemma4:31b")
+        #expect(model.headerText == "Sotto is using gemma4:31b")
+        #expect(model.phase == .idle)
+    }
+
+    @Test("a reload after a landed read is quiet when it fails, and keeps the last catalog")
+    func aReloadFailureAfterALoadIsQuiet() async {
+        let service = FakeModelsService()
+        service.catalog = makeCatalog([makeInstalledModel("gemma4:26b")], active: "gemma4:26b")
+        let model = ModelsModel(service: service)
+        await model.load()
+        service.catalogFailure = OrchestratorError.transport("connection refused")
+
+        await model.reload()
+
+        // It fires every time the app comes forward; a banner for that reads as a fault.
+        #expect(model.errorMessage == nil)
+        #expect(model.installed.map(\.name) == ["gemma4:26b"])
+        #expect(model.headerText == "Sotto is using gemma4:26b")
+    }
+
+    @Test("a reload before any read has landed still reports its failure")
+    func aReloadFailureBeforeALoadReports() async {
+        let service = FakeModelsService()
+        service.catalogFailure = OrchestratorError.transport("connection refused")
+        let model = ModelsModel(service: service)
+
+        await model.reload()
+
+        #expect(model.errorMessage?.contains("connection refused") == true)
+    }
+
+    @Test("a model that is gone from the catalog gives the selection back to the model in use")
+    func reloadDropsAMissingSelection() async {
+        let service = FakeModelsService()
+        service.catalog = makeCatalog(
+            [makeInstalledModel("gemma4:26b"), makeInstalledModel("gemma4:31b")],
+            active: "gemma4:26b"
+        )
+        let model = ModelsModel(service: service)
+        await model.load()
+        model.select("gemma4:31b")
+        service.catalog = makeCatalog([makeInstalledModel("gemma4:26b")], active: "gemma4:26b")
 
         await model.load()
 
-        #expect(model.selection == "gemma4:31b")
+        #expect(model.selection == "gemma4:26b")
     }
-
-    // MARK: - Picking and pinning
 
     @Test("picking a model pins it and re-reads the catalog so residency is honest")
     func pickingAModelPinsIt() async {
         let service = FakeModelsService()
-        service.catalog = ModelCatalog(models: [makeInstalledModel("gemma4:31b")])
+        service.catalog = makeCatalog([makeInstalledModel("gemma4:31b")])
         let model = ModelsModel(service: service)
         await model.load()
-        service.catalog = ModelCatalog(
-            models: [makeInstalledModel("gemma4:31b")],
+        service.catalog = makeCatalog(
+            [makeInstalledModel("gemma4:31b")],
             active: "gemma4:31b",
             loaded: [makeResidentModel("gemma4:31b")]
         )
@@ -127,7 +172,7 @@ struct ModelsModelTests {
     @Test("a rejected pin leaves the previous active model exactly where it was")
     func aRejectedPinChangesNothing() async {
         let service = FakeModelsService()
-        service.catalog = ModelCatalog(models: [makeInstalledModel("gemma4:26b")], active: "gemma4:26b")
+        service.catalog = makeCatalog([makeInstalledModel("gemma4:26b")], active: "gemma4:26b")
         let model = ModelsModel(service: service)
         await model.load()
         service.activeFailure = OrchestratorError.api(
@@ -150,7 +195,7 @@ struct ModelsModelTests {
     @Test("picking the model that is already active does not re-pin it")
     func pickingTheActiveModelIsANoOp() async {
         let service = FakeModelsService()
-        service.catalog = ModelCatalog(models: [makeInstalledModel("gemma4:26b")], active: "gemma4:26b")
+        service.catalog = makeCatalog([makeInstalledModel("gemma4:26b")], active: "gemma4:26b")
         let model = ModelsModel(service: service)
         await model.load()
 
@@ -159,44 +204,61 @@ struct ModelsModelTests {
         #expect(service.activeRequests.isEmpty)
     }
 
-    @Test("handing routing back clears the pin with an explicit null")
-    func restoringTierRouting() async {
+    // MARK: - Evaluating
+
+    @Test("a finished evaluation re-reads the catalog")
+    func evalRefreshesCatalog() async throws {
         let service = FakeModelsService()
-        service.catalog = ModelCatalog(models: [makeInstalledModel("gemma4:26b")], active: "gemma4:26b")
+        service.catalog = makeCatalog([makeInstalledModel("gemma4:31b")])
         let model = ModelsModel(service: service)
         await model.load()
-        service.catalog = ModelCatalog(models: [makeInstalledModel("gemma4:26b")])
+        let verdict = ModelEvaluation(verdict: "comparable", summary: "Comparable to the recommended model")
+        service.catalog = makeCatalog([makeInstalledModel("gemma4:31b", evaluation: verdict)])
+        service.evalScript = try [.report(makeVerdictReport())]
 
-        await model.useTierRouting()
+        model.startEval("gemma4:31b")
+        await model.evalTask?.value
 
-        #expect(service.activeRequests == [String?.none])
-        #expect(model.active == nil)
-        #expect(model.isRouting)
+        // The run saved this Mac's own verdict server-side, so the row shows it now.
+        #expect(service.catalogCalls == 2)
+        #expect(model.rows.first { $0.tag == "gemma4:31b" }?.verdictLine == "Comparable to the recommended model")
     }
 
-    @Test("handing routing back when nothing is pinned sends nothing")
-    func restoringRoutingWhenAlreadyRouting() async {
+    @Test("a failed re-read after a finished evaluation keeps the last catalog quietly")
+    func evalRefreshFailureIsQuiet() async throws {
         let service = FakeModelsService()
-        service.catalog = ModelCatalog(models: [makeInstalledModel("gemma4:26b")])
+        service.catalog = makeCatalog([makeInstalledModel("gemma4:31b")], active: "gemma4:31b")
         let model = ModelsModel(service: service)
         await model.load()
+        service.catalogFailure = OrchestratorError.transport("connection refused")
+        service.evalScript = try [.report(makeVerdictReport())]
 
-        await model.useTierRouting()
+        model.startEval("gemma4:31b")
+        await model.evalTask?.value
 
-        #expect(service.activeRequests.isEmpty)
+        // The run itself succeeded and its scorecard is on screen; a banner about the
+        // follow-up read would read as the evaluation failing.
+        #expect(service.catalogCalls == 2)
+        #expect(model.errorMessage == nil)
+        #expect(model.installed.map(\.name) == ["gemma4:31b"])
+        #expect(model.headerText == "Sotto is using gemma4:31b")
+        guard case .finished = model.eval?.state else {
+            Issue.record("the eval did not finish")
+            return
+        }
     }
 
     @Test("a slow catalog read that lands late does not overwrite a newer one")
     func aLateCatalogReadIsDropped() async {
         let service = FakeModelsService()
-        service.catalog = ModelCatalog(models: [makeInstalledModel("stale:1")])
+        service.catalog = makeCatalog([makeInstalledModel("stale:1")])
         service.parksCatalog = true
         let model = ModelsModel(service: service)
         let slow = Task { await model.load() }
         await settle { service.catalogCalls == 1 }
 
         service.parksCatalog = false
-        service.catalog = ModelCatalog(models: [makeInstalledModel("fresh:1")])
+        service.catalog = makeCatalog([makeInstalledModel("fresh:1")])
         await model.load()
         service.releaseCatalog()
         await slow.value
@@ -205,4 +267,15 @@ struct ModelsModelTests {
         // answer arriving last would repaint the list with models that moved on.
         #expect(model.installed.map(\.name) == ["fresh:1"])
     }
+}
+
+/// Decodes a report carrying a verdict, since `EvalReport` has no public memberwise
+/// initializer outside `OrchestratorClient`.
+private func makeVerdictReport() throws -> EvalReport {
+    let json = """
+    {"suite_version":"v1","model_tag":"gemma4:31b","think_modes":["off"],"host_label":"local",\
+    "generated_at":"2026-08-13T00:00:00Z","dimensions":[],"latency_authoritative":true,\
+    "verdict":{"code":"comparable","summary":"Comparable to the recommended model"},"notes":[]}
+    """
+    return try JSONDecoder().decode(EvalReport.self, from: Data(json.utf8))
 }

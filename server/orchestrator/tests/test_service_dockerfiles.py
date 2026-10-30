@@ -119,6 +119,19 @@ def test_orchestrator_binds_container_interface() -> None:
     assert "EXPOSE 8000" in text
 
 
+def test_orchestrator_image_carries_the_eval_comparison() -> None:
+    """The image ships the packaged comparison and names its directory (#418).
+
+    The image installs the project, so the server cannot rely on finding ``eval/``
+    beside its source; ``SOTTO_EVAL_DATA_DIR`` must point at the copied directory, or
+    every model reads as not evaluated.
+    """
+    text = ORCH_DOCKERFILE.read_text()
+    assert "COPY eval/comparison ./eval/comparison" in text
+    assert "SOTTO_EVAL_DATA_DIR=/app/eval" in text
+    assert (SERVER / "orchestrator" / "eval" / "comparison" / "v1" / "comparison.json").is_file()
+
+
 def test_orchestrator_has_dockerignore_excluding_local_state() -> None:
     assert ORCH_DOCKERIGNORE.is_file(), "orchestrator needs a .dockerignore"
     ignore = ORCH_DOCKERIGNORE.read_text()

@@ -13,7 +13,7 @@ In scope:
 - The `ModelClient` protocol and its mockable boundary (no GPU, no network in CI).
 - The agent loop that replaces `run_agent_turn`, including streaming token output and the tool-call dispatch loop.
 - Inside-out prompt assembly: system, enabled tools plus disabled catalog, project instructions, memories, RAG chunks, recent window.
-- Tier routing across the Gemma 4 sizes (26B default, 31B quality, E4B fallback).
+- Model selection: every turn runs on the one selected server model (#418). The phone's on-device E4B fallback is the app's concern.
 - The deterministic scripted fake model used by tests on both sides of the contract.
 - The OpenAI-compatible streaming wire format the loop emits, including how client-executed tool calls round-trip.
 
@@ -31,7 +31,7 @@ phone (Kotlin app)                 Mac orchestrator (Python)            model ba
 ------------------                 -------------------------            -------------
 ToolExecutor (client tools)        agent loop  ────────────────►  ModelClient.stream()
   SMS / alarm / intent / Shizuku     PromptAssembler                  Ollama  /api/chat (think:false)
-ApiClient over iroh  ◄───SSE────►    ModelRouter (tier -> tag)        MLX server (hot path)
+ApiClient over iroh  ◄───SSE────►    selected_model() (one tag)       MLX server (hot path)
                                      ToolDispatcher                   ScriptedModelClient (CI)
                                        server tools: RAG, web search
                                      ChatStore (SQLite / Postgres)
@@ -121,11 +121,9 @@ Ordering guarantee from any `ModelClient`: zero or more `TextDelta`, then zero o
 ### 3.4 Request to the model client
 
 ```python
-type ModelTier = Literal["fast", "quality", "edge"]
-
 @dataclass(slots=True)
 class ModelRequest:
-    model: str                      # resolved backend tag, e.g. the value the router produced
+    model: str                      # the backend tag, the value selected_model() returned for this turn
     messages: list[ModelMessage]
     tools: list[ToolSpec]           # only enabled tools; disabled ones are already folded into the system prompt
     temperature: float = 0.7
@@ -149,13 +147,13 @@ class ModelClient(Protocol):
         ...
 
     async def health(self) -> bool:
-        """True if the backend is reachable and the routed models are loaded."""
+        """True if the backend is reachable."""
         ...
 ```
 
 This protocol is the single seam that keeps CI GPU-free. Nothing above this line knows whether tokens came from a Mac running Ollama or from a Python list. Rules that make the seam real:
 
-- The agent loop, prompt assembler, router, and dispatcher depend only on `ModelClient`, never on a concrete backend, never on `httpx`, never on an Ollama symbol.
+- The agent loop, prompt assembler, and dispatcher depend only on `ModelClient`, never on a concrete backend, never on `httpx`, never on an Ollama symbol.
 - The concrete `OllamaModelClient` (and a later `MlxModelClient`) live in `orchestrator/model/backends/` and are constructed only in `main.py` wiring and in integration tests marked `@pytest.mark.gpu`. Those markers are deselected by default in CI.
 - Unit tests and the default test suite construct a `ScriptedModelClient` (Section 9). No network, no model, fully deterministic.
 
@@ -170,32 +168,21 @@ Talks to Ollama's **native** endpoint `POST {OLLAMA_HOST}/api/chat` with `stream
 
 The other native `/api/*` endpoints carry model management (tags/ps/generate/pull) and `/v1/models` carries health. `OLLAMA_HOST` defaults to `http://127.0.0.1:11434` on the native Mac and `http://host.docker.internal:11434` in the Mac container variant, per the deploy section of the design; it may also be an observability proxy that forwards `/api/*` and `/v1/*`.
 
-## 5. Tier routing
+## 5. Model selection
 
-Three tiers map to Gemma 4 sizes. The router is the only place that knows concrete model tags, so when the real tags are verified (see Section 12) exactly one table changes.
+Sotto runs one server model (#418). Each turn runs on the tag `selected_model()` returns, and nothing in the loop chooses between models.
 
-```python
-class ModelRouter:
-    def __init__(self, tags: dict[ModelTier, str]) -> None: ...
-    def resolve(self, tier: ModelTier) -> str: ...          # tier -> backend tag
-    def choose(self, ctx: "TurnContext") -> ModelTier: ...   # routing policy
-```
+`selected_model()` (in `main.py`) resolves the tag on every call, first match wins:
 
-Default tag table (placeholders until verified, loaded from config, never hard-coded in the loop):
+1. the model picked in an app, persisted in the preferences file (`SOTTO_MODEL_PREFS_FILE`, `model_prefs.py`);
+2. else `SOTTO_MODEL`;
+3. else the recommended model named in the packaged evaluation data (`eval/comparison/v1/comparison.json`, falling back to `verdict.DEFAULT_RECOMMENDED` when that file is absent).
 
-| Tier | Role | Placeholder tag | Notes |
-| --- | --- | --- | --- |
-| `fast` | Conversational default, 26B MoE, 3.8B active | `gemma4:26b` | The everyday model. Low latency. |
-| `quality` | 31B Dense, harder reasoning and tool planning | `gemma4:31b` | A bit more latency. |
-| `edge` | On-device E4B fallback | `gemma4:e4b` | Runs on the phone, not the Mac. See below. |
+The completion handler reads it **once per turn** and passes the tag to `run_agent_turn(ctx, model=...)`. The same tag drives the model request, selects that model's prompt notes in the assembler, runs any memory capture for the turn, and is reported as the response `model` (api.md section 6), so a pick that changes mid-turn takes effect on the next turn and never splits one reply across two models. The voice path does the same.
 
-Routing policy `choose`, in order, first match wins:
+No tag is hardcoded in the loop. The selection, the residency pin and the download surface are api.md section 6.1.
 
-1. Explicit override: if the request carried a tier (the app's model picker, FIG: setup screen), honor it.
-2. Quality triggers: route `quality` when the turn has any enabled tool with `risk == "high"`, or the assembled prompt exceeds a configurable token budget, or the most recent user message matches a configurable "hard task" heuristic (length and keyword based; keep it dumb and documented, not a model call).
-3. Otherwise `fast`.
-
-The `edge` tier is the client-side safety net: when the iroh link is down, the app serves Thinking from the on-device E4B model and never reaches this orchestrator. The orchestrator therefore does not serve `edge` itself; the tier exists in the enum and table so the app and the loop share one vocabulary, and so a future on-Mac small model could fill it. The orchestrator MUST NOT route a live request to `edge`; if asked, it falls back to `fast` and records a warning.
+The phone's on-device model (`gemma4:e4b`, a constant in the app) is the client-side safety net: when the iroh link is down, the app answers from it and never reaches this orchestrator. The orchestrator does not serve it.
 
 ## 6. The agent loop replaces the echo
 
@@ -212,7 +199,6 @@ class TurnContext:
     project_instructions: str | None = None
     memories: list[str] = field(default_factory=list)     # future; empty until the memory release
     rag_chunks: list["RagChunk"] = field(default_factory=list)
-    tier_override: ModelTier | None = None
     max_tool_iterations: int = 8         # guards the server-side inner loop
     now: datetime | None = None          # tz-aware turn instant for the current-context block (section 7)
 
@@ -220,14 +206,14 @@ async def run_agent_turn(
     ctx: TurnContext,
     *,
     client: ModelClient,
-    router: ModelRouter,
+    model: str,                          # the backend tag selected_model() returned
     assembler: "PromptAssembler",
     dispatcher: "ToolDispatcher",
 ) -> AsyncIterator["AgentEvent"]:
     """Drive one assistant turn, streaming events to the caller."""
     ...
 
-async def run_agent_turn_buffered(ctx, *, client, router, assembler, dispatcher) -> str:
+async def run_agent_turn_buffered(ctx, *, client, model, assembler, dispatcher) -> str:
     """Collect the streamed assistant text into one string. Compatibility shim."""
     ...
 ```
@@ -256,7 +242,7 @@ type AgentEvent = AssistantTextDelta | ClientToolCallRequested | TurnCompleted
 `PromptAssembler.build(ctx: TurnContext, *, model: str | None = None) -> tuple[list[ModelMessage], list[ToolSpec]]` returns the message list and the enabled tool specs to attach. It composes from the inside out, exactly the order in the design's "How a turn is assembled":
 
 1. System prompt (base persona and rules).
-   - The model's notes, if its tag has a notes file: a `## Notes for this model` block of at most 120 words, placed directly after the persona (text or voice) and before the current-context block. `run_agent_turn` resolves the tier to a tag first and passes it as `model`; with `model=None`, or a tag with no notes file, the block is absent and the prompt is exactly what it was without this feature.
+   - The model's notes, if its tag has a notes file: a `## Notes for this model` block of at most 120 words, placed directly after the persona (text or voice) and before the current-context block. `run_agent_turn` always passes the turn's selected tag (section 5) as `model`. When the assembler gets no tag (`build`'s `model=None` default, used outside the loop) or a tag with no notes file, the block is absent and the prompt is exactly what it was without this feature.
 2. The current-context block: a plain statement that the model has no live access to the
    internet or external services except through this turn's tools, and a lookup-preference
    policy telling the model to answer common knowledge directly but use a lookup tool
@@ -266,7 +252,7 @@ type AgentEvent = AssistantTextDelta | ClientToolCallRequested | TurnCompleted
    the start of the latest user message as `[Current time: <weekday>, <date>, <HH:MM>
    <zone>]`, in the request only, never in stored history. A value that changes every
    minute anywhere in the system message makes the backend re-read the whole prompt and
-   history behind it (measured on the fast tier: a follow-up turn in a new minute spent
+   history behind it (measured on the mini's model: a follow-up turn in a new minute spent
    1.3 s in prompt evaluation, against 0.16 s with the stamp on the user turn), so the
    system message must stay byte-identical from turn to turn. When the window holds no
    user message, the stamp falls back to the end of this block.
@@ -344,8 +330,7 @@ Client tools are not executed by the orchestrator at all; they are surfaced to t
 
 ```
 build (messages, tools) via assembler
-tier   = router.choose(ctx)    # choose() honors ctx.tier_override and downgrades edge to fast
-model  = router.resolve(tier)
+# model is the caller's argument: the tag selected_model() returned for this turn (section 5)
 
 for iteration in range(ctx.max_tool_iterations):
     req = ModelRequest(model=model, messages=messages, tools=tools, ...)
@@ -475,7 +460,7 @@ Behavioral guarantees the fake MUST uphold, because tests assert them against re
 - It honors the event ordering in 3.3.
 - With `tool_calls` non-empty it sets `finish_reason="tool_calls"` and emits each as a single fully-decoded `ToolCallEmitted`.
 - It is fully synchronous and deterministic given the same script and request; no sleeps, no randomness, no clock dependence beyond `Usage` defaults.
-- It records the requests it received (`client.calls: list[ModelRequest]`) so tests can assert tier routing, tool attachment, and prompt assembly.
+- It records the requests it received (`client.calls: list[ModelRequest]`) so tests can assert the model tag sent, tool attachment, and prompt assembly.
 
 A trivial `EchoModelClient` (yields the last user message back as text, `finish_reason="stop"`) is also provided for smoke tests and as the literal replacement for today's echo behavior, so `test_chat.py` keeps passing during the cutover.
 
@@ -510,7 +495,7 @@ client = ScriptedModelClient([
 Request:
 
 ```json
-{"model":"fast","stream":true,
+{"model":"sotto","stream":true,
  "messages":[{"role":"user","content":"what's the capital of France?"}]}
 ```
 
@@ -540,14 +525,14 @@ This is the CI enabler, so the test posture is part of the contract:
 - The default suite (`uv run pytest`) constructs only `ScriptedModelClient` / `EchoModelClient`. No network, no Ollama, no GPU. It must pass on a stock GitHub Actions Linux runner.
 - Backend integration tests against a live Ollama are marked `@pytest.mark.gpu` and deselected by default (`-m "not gpu"` in the default `addopts`). They run only on a self-hosted Mac runner, never gate PRs in cloud CI.
 - A `ModelClient` conformance test parametrizes over `ScriptedModelClient` and (when available) `OllamaModelClient`, asserting the 3.3 ordering and tool-call decoding invariants on both, so the fake cannot drift from real backends.
-- Loop tests assert: streaming yields deltas before tool handling; server-tool inner loop appends `role="tool"` and re-queries; client tools surface and stop; the iteration budget caps runaway loops; two-tier tool exposure (7.2); tier routing picks `quality` on a high-risk enabled tool and `fast` otherwise; `edge` is never routed live.
+- Loop tests assert: streaming yields deltas before tool handling; server-tool inner loop appends `role="tool"` and re-queries; client tools surface and stop; the iteration budget caps runaway loops; two-tier tool exposure (7.2); every model request in a turn carries the tag the caller passed as `model`.
 - Use `ruff` for format and lint and `pre-commit`. Google-style docstrings with "Arguments:". Target Python 3.13+.
 
 ## 12. Human-task dependencies
 
-The Gemma 4 tier tags (`gemma4:26b`, `gemma4:31b`, `gemma4:e4b`) and the Parakeet tag are placeholders. They are not yet verified as real, pullable tags. Acquisition and verification of the actual model tags is a human task. The loop must read tags from config (the `ModelRouter` table), so verifying and substituting real tags is a one-line config change with no code edit. Do not hard-code any tag in the loop, the assembler, or the dispatcher.
+The server model is chosen in an app or by `SOTTO_MODEL`, and otherwise defaults to the recommended model in the packaged evaluation data (section 5). Pulling it on the Mac is an operator task. The loop takes the tag as an argument, so changing models is a selection or config change with no code edit. Do not hard-code any tag in the loop, the assembler, or the dispatcher.
 
 ## 13. Checkpoint and integration
 
-Per the project workflow, each issue implementing a slice of this contract (types, `ModelClient` + Ollama backend, router, assembler, dispatcher, loop, SSE adapter, scripted fake) opens a PR into the milestone's phase-N integration branch and is auto-merged on a green gate. The green gate is the GPU-free default suite in Section 11. One final PR per milestone promotes the integration branch to `main`. The two sides of this contract (the loop and a backend, or the loop and the app transport) can therefore land on separate issues and still integrate, because both build against the types in Section 3 and the scripted fake in Section 9.
+Per the project workflow, each issue implementing a slice of this contract (types, `ModelClient` + Ollama backend, assembler, dispatcher, loop, SSE adapter, scripted fake) opens a PR into the milestone's phase-N integration branch and is auto-merged on a green gate. The green gate is the GPU-free default suite in Section 11. One final PR per milestone promotes the integration branch to `main`. The two sides of this contract (the loop and a backend, or the loop and the app transport) can therefore land on separate issues and still integrate, because both build against the types in Section 3 and the scripted fake in Section 9.
 

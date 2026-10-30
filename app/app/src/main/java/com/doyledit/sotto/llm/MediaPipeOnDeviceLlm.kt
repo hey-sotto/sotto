@@ -23,7 +23,7 @@ import java.io.File
 /**
  * The production [OnDeviceLlm]: Gemma 4 E4B executed on the phone through MediaPipe's LLM
  * Inference runtime, so a turn is answered with zero network when the Mac cannot be
- * reached (docs/specs/agent-loop.md section 5, the `edge` tier).
+ * reached (docs/specs/agent-loop.md section 5, the phone's offline model).
  *
  * The engine is expensive to build (it maps a multi-gigabyte bundle), so it is created on
  * the first turn and kept resident for the life of the process. That is a deliberate

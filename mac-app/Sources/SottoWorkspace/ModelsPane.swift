@@ -39,6 +39,11 @@ public struct ModelsPane: View {
         .task {
             await model.load()
         }
+        // The model in use or a verdict may have changed elsewhere (the phone, the CLI)
+        // while the app was in the background, and the pane must name what turns run on.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await model.reload() }
+        }
         .sheet(isPresented: $isDownloading) {
             downloadSheet
         }
@@ -64,23 +69,42 @@ public struct ModelsPane: View {
             // Disabled rather than hidden while one runs, so the reason is visible.
             .disabled(model.download?.isRunning == true)
 
-            routingBanner
-                .padding(.horizontal, 16)
-                .padding(.bottom, 10)
+            if let headerText = model.headerText {
+                inUseHeader(headerText)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
+            }
 
             Divider().overlay(SottoColor.slateDim.opacity(0.4))
 
-            if model.installed.isEmpty {
-                emptyList
+            if model.rows.isEmpty {
+                if model.phase == .loading {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    emptyList
+                }
             } else {
                 ScrollView {
                     VStack(spacing: 2) {
-                        ForEach(model.installed) { installed in
-                            row(installed)
+                        ForEach(model.rows) { modelRow in
+                            row(modelRow)
                         }
                     }
                     .padding(8)
                 }
+            }
+
+            if let evaluationsURL = model.evaluationsURL {
+                Link(destination: evaluationsURL) {
+                    Label("Compare all evaluated models", systemImage: "arrow.up.right.square")
+                        .font(SottoFont.body(size: 11))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .foregroundStyle(SottoColor.amber)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
             }
 
             if let download = model.download {
@@ -94,17 +118,14 @@ public struct ModelsPane: View {
         }
     }
 
-    /// Says which way the brain is currently choosing a model, in one line.
-    ///
-    /// Worth its own line because the two modes behave differently under load: with a
-    /// pin every turn runs on one warm model, without one the router still moves
-    /// between the fast and quality tiers.
-    private var routingBanner: some View {
+    /// Names the model every turn runs on, in one line. Only drawn once the first
+    /// catalog read lands, so it never shows a dot beside nothing.
+    private func inUseHeader(_ text: String) -> some View {
         HStack(spacing: 6) {
             Circle()
-                .fill(model.isRouting ? SottoColor.teal : SottoColor.amber)
+                .fill(SottoColor.amber)
                 .frame(width: 6, height: 6)
-            Text(model.isRouting ? "Routing between tiers" : "Running \(model.active ?? "")")
+            Text(text)
                 .font(SottoFont.body(size: 11))
                 .foregroundStyle(SottoColor.slate)
                 .lineLimit(1)
@@ -126,33 +147,39 @@ public struct ModelsPane: View {
         .padding(.horizontal, 16)
     }
 
-    private func row(_ installed: InstalledModel) -> some View {
-        let isSelected = model.selection == installed.name
-        return Button {
-            model.select(installed.name)
-        } label: {
-            ModelListRow(
-                model: installed,
-                isActive: model.active == installed.name,
-                resident: model.resident(installed.name),
-                isSelected: isSelected
-            )
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+    /// One selectable row. A tap rather than a `Button` selects it, because the row
+    /// for a model that is not installed carries its own `Download` button, and a
+    /// button inside a button's label does not reliably get its own clicks.
+    private func row(_ modelRow: ModelRow) -> some View {
+        let isSelected = model.selection == modelRow.tag
+        return ModelListRow(
+            row: modelRow,
+            resident: model.resident(modelRow.tag),
+            isSelected: isSelected,
+            isDownloading: model.download?.isRunning == true,
+            onDownload: { model.startDownload(modelRow.tag) }
+        )
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture { model.select(modelRow.tag) }
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(isSelected ? SottoColor.amber.opacity(0.3) : Color.clear)
         )
-        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+        .accessibilityAction { model.select(modelRow.tag) }
         .contextMenu {
-            Button("Use this model") {
-                Task { await model.use(installed.name) }
+            // Absent on the row in use (there is nothing to switch to) and on a model
+            // that is not on this Mac (it cannot be pinned until it is downloaded).
+            if modelRow.installed != nil, !modelRow.isInUse {
+                Button("Use this model") {
+                    Task { await model.use(modelRow.tag) }
+                }
+                .disabled(model.phase == .switching)
             }
-            .disabled(model.active == installed.name)
         }
     }
 
@@ -196,21 +223,31 @@ public struct ModelsPane: View {
         .preferredColorScheme(.dark)
 }
 
-/// A canned `ModelsService` so the pane previews with no orchestrator.
+/// A canned `ModelsService` so the pane previews with no orchestrator: the recommended
+/// model is not installed, one installed model is in use and evaluated, and one is not.
 private struct PreviewModelsService: ModelsService {
     func catalog() async throws -> ModelCatalog {
         ModelCatalog(
             models: [
-                InstalledModel(name: "gemma4:26b", size: 17_200_000_000, modifiedAt: "2026-04-02T10:00:00Z"),
-                InstalledModel(name: "gemma4:31b", size: 19_800_000_000, modifiedAt: "2026-04-02T10:00:00Z"),
-                InstalledModel(name: "embeddinggemma:300m", size: 620_000_000, modifiedAt: nil),
+                InstalledModel(
+                    name: "gemma4:31b-mlx",
+                    size: 19_800_000_000,
+                    modifiedAt: "2026-04-02T10:00:00Z",
+                    evaluation: ModelEvaluation(
+                        verdict: "comparable",
+                        summary: "Comparable to the recommended model"
+                    )
+                ),
+                InstalledModel(name: "qwen3.8:27b-mlx", size: 17_200_000_000, modifiedAt: "2026-04-02T10:00:00Z"),
             ],
-            active: "gemma4:26b",
-            loaded: [ResidentModel(name: "gemma4:26b", sizeVRAM: 16_100_000_000)]
+            active: "gemma4:31b-mlx",
+            recommended: "gemma4:26b-mlx",
+            evaluationsURL: URL(string: "https://example.invalid/evaluations.html")!,
+            loaded: [ResidentModel(name: "gemma4:31b-mlx", sizeVRAM: 19_100_000_000)]
         )
     }
 
-    func setActive(_ model: String?) async throws -> String? {
+    func setActive(_ model: String) async throws -> String {
         model
     }
 

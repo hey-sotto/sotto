@@ -18,10 +18,11 @@ struct PackagedBaselinesTests {
             .appendingPathComponent("PackagedBaselinesTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let json = """
-        {"suite_version":"v1","model_tag":"gemma4:26b-mlx","role_under_test":"fast",\
-        "tiers_run":["fast"],"think_modes":["off"],"host_label":"reference-host",\
-        "generated_at":"2026-08-13T00:00:00Z","dimensions":[],"verdicts":[],\
-        "latency_authoritative":false,"notes":[]}
+        {"suite_version":"v1","model_tag":"gemma4:26b-mlx","think_modes":["off"],\
+        "host_label":"reference-host","generated_at":"2026-08-13T00:00:00Z","dimensions":[],\
+        "latency_authoritative":false,"judge_model":null,\
+        "verdict":{"code":"recommended","summary":"Recommended"},"notes":[],\
+        "prompt_notes_used":true,"prompt_notes_sha256":"0f3a"}
         """
         try json.write(
             to: directory.appendingPathComponent("gemma4_26b-mlx.json"),
@@ -42,7 +43,7 @@ struct PackagedBaselinesTests {
         #expect(report.modelTag == "gemma4:26b-mlx")
         #expect(report.hostLabel == "reference-host")
         #expect(report.latencyAuthoritative == false)
-        #expect(baselines.isRecommended(tag: "gemma4:26b-mlx"))
+        #expect(report.verdict?.code == "recommended")
     }
 
     @Test("an unknown tag has no baseline")
@@ -52,7 +53,35 @@ struct PackagedBaselinesTests {
         let baselines = PackagedBaselines(directoryURL: directory)
 
         #expect(baselines.baseline(forTag: "gemma4:31b-mlx") == nil)
-        #expect(baselines.isRecommended(tag: "gemma4:31b-mlx") == false)
+    }
+
+    @Test("an installed `:latest` tag finds a report filed under the bare name")
+    func bareReportMatchesLatestTag() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PackagedBaselinesTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let json = """
+        {"suite_version":"v1","model_tag":"hf.co/org/model","think_modes":["off"],\
+        "host_label":"reference-host","generated_at":"2026-08-13T00:00:00Z","dimensions":[],\
+        "latency_authoritative":false,"judge_model":null,"verdict":null,"notes":[]}
+        """
+        try json.write(
+            to: directory.appendingPathComponent("hf.co_org_model.json"),
+            atomically: true,
+            encoding: .utf8
+        )
+        let baselines = PackagedBaselines(directoryURL: directory)
+
+        #expect(baselines.baseline(forTag: "hf.co/org/model:latest")?.modelTag == "hf.co/org/model")
+        #expect(baselines.baseline(forTag: "hf.co/org/model")?.modelTag == "hf.co/org/model")
+        #expect(baselines.baseline(forTag: "hf.co/org/model:Q4_K_M") == nil)
+    }
+
+    @Test("a registry port is not read as a tag")
+    func registryPortIsUntagged() {
+        #expect(PackagedBaselines.canonicalTag("localhost:5000/org/model") == "localhost:5000/org/model:latest")
+        #expect(PackagedBaselines.canonicalTag("gemma4:26b-mlx") == "gemma4:26b-mlx")
     }
 
     @Test("a missing directory yields no baselines rather than crashing")

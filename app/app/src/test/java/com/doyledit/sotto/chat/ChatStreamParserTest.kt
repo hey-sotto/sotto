@@ -11,9 +11,25 @@ import org.junit.Test
 /**
  * Unit tests for [ChatStreamParser], pinned to the SSE shapes in docs/specs/api.md
  * section 8. Payloads carry only the fields the parser acts on; unknown fields such
- * as `id`, `object`, `created`, `model`, and `index` are ignored by the decoder.
+ * as `id`, `object`, `created`, and `index` are ignored by the decoder. `model` is read
+ * only by [ChatStreamParser.servedModel].
  */
 class ChatStreamParserTest {
+    @Test
+    fun servedModelReadsTheChunkModel() {
+        val line = """data: {"model":"gemma4:26b-mlx","choices":[{"delta":{"role":"assistant"}}]}"""
+        assertEquals("gemma4:26b-mlx", ChatStreamParser.servedModel(line))
+        assertNull(ChatStreamParser.servedModel("data: [DONE]"))
+    }
+
+    @Test
+    fun servedModelIgnoresABlankOrMissingModel() {
+        assertNull(ChatStreamParser.servedModel("""data: {"model":"  ","choices":[{"delta":{"content":"x"}}]}"""))
+        assertNull(ChatStreamParser.servedModel("""data: {"choices":[{"delta":{"content":"x"}}]}"""))
+        assertNull(ChatStreamParser.servedModel(": ping"))
+        assertNull(ChatStreamParser.servedModel("data: not-json"))
+    }
+
     @Test
     fun roleFirstChunkDecodesToRoleStarted() {
         val line = """data: {"choices":[{"delta":{"role":"assistant"}}]}"""

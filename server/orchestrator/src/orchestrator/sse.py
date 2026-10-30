@@ -90,7 +90,7 @@ def _chunk(
     Arguments:
         completion_id: The ``chatcmpl-<hex>`` id, identical across the response.
         created: Unix seconds, identical across the response.
-        model: The resolved model alias, identical across the response.
+        model: The served backend tag, identical across the response.
         delta: The delta object for the single choice, when present.
         finish_reason: The choice finish reason, null except on the terminal chunk.
         choices_override: Replaces the computed choices list (used for the
@@ -134,7 +134,7 @@ async def sse_chat_stream(
         events: The agent loop's event stream for one turn.
         completion_id: The ``chatcmpl-<hex>`` id shared by every chunk.
         created: Unix seconds shared by every chunk.
-        model: The resolved model alias echoed on every chunk.
+        model: The served backend tag echoed on every chunk.
         include_usage: When true, emit one usage-only chunk before ``[DONE]``.
         on_complete: Called once with the full reply text, finish reason, and
             usage after the model finishes generating and before the terminal

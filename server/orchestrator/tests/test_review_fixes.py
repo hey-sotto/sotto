@@ -5,11 +5,11 @@
 
 Each test pins one confirmed finding so the gate catches a regression:
 - #1 non-streaming backend error -> 502 and not persisted; finish_reason echoed.
-- #2 sotto-auto escalates to quality on a high-risk tool (full-context routing).
 - #4 an unexpected fault returns the OpenAI error envelope, not plaintext.
 - #5 SqlChatStore checks chat existence before decoding the cursor (404 vs 400).
 
-(#3 server/.env.example existence is structural; #6 ollama truncation is covered
+(#2, tier escalation, went with the tier router in #418; #3 server/.env.example
+existence is structural; #6 ollama truncation is covered
 in test_ollama_client.py.)
 """
 
@@ -55,7 +55,7 @@ async def test_non_streaming_backend_error_is_502_and_not_persisted(
         resp = await http.post(
             "/v1/chat/completions",
             headers={"X-Sotto-Project-Id": project.id, "X-Sotto-Chat-Id": chat.id},
-            json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+            json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
         )
     finally:
         _reset()
@@ -75,33 +75,13 @@ async def test_non_streaming_finish_reason_is_echoed(http: httpx.AsyncClient) ->
     try:
         resp = await http.post(
             "/v1/chat/completions",
-            json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+            json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
         )
     finally:
         _reset()
 
     assert resp.status_code == 200
     assert resp.json()["choices"][0]["finish_reason"] == "length"
-
-
-async def test_sotto_auto_escalates_to_quality_on_high_risk_tool(
-    http: httpx.AsyncClient,
-) -> None:
-    """sotto-auto routes a high-risk-tool turn to quality, decided on the full
-    context (enabled tools populated). The bug routed it to fast (#2)."""
-    project = store.create_project("review-auto", tool_overrides={"send_sms": True})
-    _use(lambda: ScriptedModelClient([ScriptedStep(text="ok")]))
-    try:
-        resp = await http.post(
-            "/v1/chat/completions",
-            headers={"X-Sotto-Project-Id": project.id},
-            json={"model": "sotto-auto", "messages": [{"role": "user", "content": "hi"}]},
-        )
-    finally:
-        _reset()
-
-    assert resp.status_code == 200
-    assert resp.json()["model"] == "sotto-quality"
 
 
 class _FailingClient:
@@ -121,7 +101,7 @@ async def test_unexpected_exception_returns_enveloped_500(http: httpx.AsyncClien
     try:
         resp = await http.post(
             "/v1/chat/completions",
-            json={"model": "sotto-fast", "messages": [{"role": "user", "content": "hi"}]},
+            json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
         )
     finally:
         _reset()

@@ -37,6 +37,10 @@
 		<string>@SOTTO_ORCH_PORT@</string>
 		<key>SOTTO_SIDECAR_SOCKET</key>
 		<string>@SOTTO_HOME@/run/iroh.sock</string>
+		<!-- The model picked in an app, kept under SOTTO_HOME. Evaluation reports run
+		     on this Mac are saved in config/evaluations/ beside it. -->
+		<key>SOTTO_MODEL_PREFS_FILE</key>
+		<string>@SOTTO_HOME@/config/model_prefs.json</string>
 		<!-- Fail closed if the store volume is not mounted, rather than creating an
 		     empty store on the boot disk (config-and-secrets.md 8.1). -->
 		<key>SOTTO_STORE_REQUIRE_EXISTING</key>

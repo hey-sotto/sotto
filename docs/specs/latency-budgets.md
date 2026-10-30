@@ -15,7 +15,7 @@ For a short command, measured on a Mac mini (Apple Silicon) with the models resi
 | Stage | Metric | Budget | Source |
 | --- | --- | --- | --- |
 | STT (Parakeet V3) | transcription wall-clock for a short utterance | ~100 to 200 ms | design FIG 3, "~100 to 200 ms" |
-| LLM (Gemma 4 26B MoE) | time-to-first-token | ~400 ms | design FIG 3, "TTFT ~400 ms" |
+| LLM (the one server model, Gemma 4 31B) | time-to-first-token | ~400 ms | design FIG 3, "TTFT ~400 ms" |
 | TTS (Kokoro) | time to first audio chunk | ~150 ms | design FIG 3, "chunk ~150 ms" |
 | End to end | perceived first audio for a short command | 1.5 to 2.5 s | design, "First audio back in roughly 1.5 to 2.5 seconds" |
 
@@ -81,7 +81,7 @@ Record the observed numbers (not just pass/fail) in the milestone Decision Log, 
 
 ## 5. Open items (tracked, not blocking)
 
-- A dedicated LLM time-to-first-token harness against the real Gemma tiers, sharing this module's shape; deferred to the model-serving issues.
+- A dedicated LLM time-to-first-token harness against the real Gemma model, sharing this module's shape; deferred to the model-serving issues.
 - Relay-path budgets: the numbers here assume a direct iroh path on the home LAN. The relay fallback adds a network leg and would want its own, looser window; not measured until the relay path is exercised (`docs/specs/testing.md`, Phase 0 `test:manual`).
 - Barge-in responsiveness (time from speech onset to synthesis abort) is a feel judgment today (`test:manual`); a millisecond budget for it can be added here once there is a way to measure it deterministically.
 

@@ -78,13 +78,14 @@ public extension OrchestratorClient {
 
         var decoder = SSEDecoder()
         var sawDone = false
+        var reportedModel = false
         for try await line in response.lines {
             for payload in decoder.consume(line) {
                 if payload == OrchestratorConstants.doneSentinel {
                     sawDone = true
                     break
                 }
-                for event in try decodeStreamPayload(payload) {
+                for event in try decodeStreamPayload(payload) where admit(event, reportedModel: &reportedModel) {
                     continuation.yield(event)
                 }
             }
@@ -100,6 +101,16 @@ public extension OrchestratorClient {
         guard sawDone else {
             throw OrchestratorError.truncatedStream
         }
+    }
+
+    /// Whether to pass an event on. Every chunk names the model, and the caller needs
+    /// it once per turn, so only the first `served` event passes.
+    private func admit(_ event: ChatStreamEvent, reportedModel: inout Bool) -> Bool {
+        guard case .served = event else {
+            return true
+        }
+        defer { reportedModel = true }
+        return !reportedModel
     }
 
     /// Turns one SSE payload into the events it carries.
@@ -136,6 +147,9 @@ public extension OrchestratorClient {
         }
 
         var events: [ChatStreamEvent] = []
+        if let model = chunk.model, !model.isEmpty {
+            events.append(.served(model: model))
+        }
         for choice in chunk.choices ?? [] {
             if let role = choice.delta?.role {
                 events.append(.role(role))

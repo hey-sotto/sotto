@@ -7,9 +7,10 @@ import OrchestratorClient
 /// The reference eval reports staged into the app bundle at build time
 /// (`docs/plans/2026-08-13-sotto-eval.md` Phase F, `scripts/package.sh`).
 ///
-/// A recommended model tag ships with a report generated on Sotto's own reference
-/// host, so a fresh install can show "Sotto-verified" quality numbers with no
-/// orchestrator, no live model, and no wait. Every packaged report carries
+/// Every model measured on Sotto's own reference host ships with its report, so a
+/// fresh install can show its quality numbers with no orchestrator, no live model,
+/// and no wait. Having a baseline says nothing about which model is recommended: that
+/// comes only from the server's `recommended` (`ModelRow.isRecommended`). Every packaged report carries
 /// `latencyAuthoritative == false`: the pass/fail dimensions are real, but the latency
 /// figures came from a different machine and are not this Mac's own performance.
 ///
@@ -52,16 +53,20 @@ public struct PackagedBaselines: Sendable {
 
     /// The packaged baseline for a model tag, or nil when this tag was not evaluated
     /// on the reference host.
+    ///
+    /// Tags match the way Ollama resolves them, as the orchestrator matches them, so an
+    /// installed `org/model:latest` finds a report filed under `org/model`.
     public func baseline(forTag tag: String) -> EvalReport? {
-        byTag[tag]
+        byTag[PackagedBaselines.canonicalTag(tag)]
     }
 
-    /// Whether a tag is one of Sotto's recommended, reference-evaluated models.
-    ///
-    /// A packaged baseline is what "recommended" means today: the reference host only
-    /// ran the suite against the models Sotto actually suggests.
-    public func isRecommended(tag: String) -> Bool {
-        byTag[tag] != nil
+    /// Spells a tag the way Ollama lists it, mirroring the orchestrator's
+    /// `canonical_tag`: an untagged name gains `:latest`. A `:` only separates a tag in
+    /// the last `/`-separated segment, so a registry port such as
+    /// `localhost:5000/org/model` is still untagged.
+    static func canonicalTag(_ tag: String) -> String {
+        let lastSegment = tag.split(separator: "/", omittingEmptySubsequences: false).last ?? Substring(tag)
+        return lastSegment.contains(":") ? tag : tag + ":latest"
     }
 
     /// Decodes every `*.json` report under `directoryURL`, indexed by `modelTag`.
@@ -91,7 +96,7 @@ public struct PackagedBaselines: Sendable {
             else {
                 continue
             }
-            byTag[report.modelTag] = report
+            byTag[canonicalTag(report.modelTag)] = report
         }
         return byTag
     }

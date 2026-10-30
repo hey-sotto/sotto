@@ -38,6 +38,16 @@ import Testing
     }
 }
 
+/// Records the served models a Chats model reports.
+@MainActor
+final class RecordingServedModelSink: ServedModelSink {
+    private(set) var reports: [String] = []
+
+    func report(_ model: String) {
+        reports.append(model)
+    }
+}
+
 /// A scripted `ChatsService`: the whole Chats surface with no orchestrator.
 ///
 /// `@unchecked Sendable` with no lock, like the Supervisor doubles: every call comes

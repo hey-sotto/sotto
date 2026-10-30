@@ -13,7 +13,7 @@ public enum ModelsPhase: Sendable, Equatable {
     case idle
     /// Reading the catalog.
     case loading
-    /// A pin (or a hand back to tier routing) is in flight.
+    /// A switch to another model is in flight.
     case switching
 }
 
@@ -130,12 +130,12 @@ public struct ModelEval: Sendable, Equatable {
         return min(1, max(0, Double(done) / Double(total)))
     }
 
-    /// A short label for the row: which task and tier is being scored right now.
+    /// A short label for the row: which task is being scored right now.
     public var label: String {
         guard let cell else {
             return "Starting..."
         }
-        return "\(cell.dimension) / \(cell.taskID) (\(cell.tier))"
+        return "\(cell.dimension) / \(cell.taskID)"
     }
 
     /// Folds one progress line in.

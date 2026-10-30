@@ -6,8 +6,8 @@ import Foundation
 import XCTest
 
 /// The model-management half of the data-plane client (`docs/specs/api.md` section
-/// 6.1): the Sotto `{models, active, loaded}` listing, the active pin, and the
-/// newline-delimited download stream.
+/// 6.1): the Sotto `{models, active, recommended, evaluations_url, loaded}` listing,
+/// the model in use, and the newline-delimited download stream.
 final class OrchestratorModelsTests: XCTestCase {
     private func makeClient(_ transport: FakeHTTPTransport) -> OrchestratorClient {
         OrchestratorClient(
@@ -17,24 +17,34 @@ final class OrchestratorModelsTests: XCTestCase {
         )
     }
 
-    func testModelCatalogDecodesTheSottoShape() async throws {
+    func testCatalogDecodesRecommendedURLAndEvaluations() async throws {
         let transport = FakeHTTPTransport(responses: [.json(#"""
-        {"models":[{"name":"gemma4:26b","size":17200000000,"modified_at":"2026-04-02T10:00:00Z"},
-                   {"name":"gemma4:31b","size":null,"modified_at":null}],
-         "active":"gemma4:26b",
-         "loaded":[{"name":"gemma4:26b","size_vram":16000000000,"expires_at":"2099-01-01T00:00:00Z"}]}
+        {"models":[{"name":"gemma4:26b-mlx","size":17200000000,"modified_at":"2026-04-02T10:00:00Z",
+                    "evaluation":{"verdict":"recommended","summary":"Recommended"}},
+                   {"name":"gemma4:31b","size":null,"modified_at":null,"evaluation":null}],
+         "active":"gemma4:26b-mlx",
+         "recommended":"gemma4:26b-mlx",
+         "evaluations_url":"https://sotto.doyled-it.com/evaluations.html",
+         "loaded":[{"name":"gemma4:26b-mlx","size_vram":16000000000,"expires_at":"2099-01-01T00:00:00Z"}]}
         """#)])
 
         let catalog = try await makeClient(transport).models()
 
-        XCTAssertEqual(catalog.models.map(\.name), ["gemma4:26b", "gemma4:31b"])
+        XCTAssertEqual(catalog.models.map(\.name), ["gemma4:26b-mlx", "gemma4:31b"])
         XCTAssertEqual(catalog.models.first?.size, 17_200_000_000)
         XCTAssertEqual(catalog.models.first?.modifiedAt, "2026-04-02T10:00:00Z")
-        // The backend omits both fields for some entries, and a null must not fail
-        // the whole listing the picker is built from.
+        XCTAssertEqual(
+            catalog.models.first?.evaluation,
+            ModelEvaluation(verdict: "recommended", summary: "Recommended")
+        )
+        // The backend omits both fields for some entries, and a model nobody has
+        // evaluated carries a null verdict. Neither may fail the whole listing.
         XCTAssertNil(catalog.models.last?.size)
         XCTAssertNil(catalog.models.last?.modifiedAt)
-        XCTAssertEqual(catalog.active, "gemma4:26b")
+        XCTAssertNil(catalog.models.last?.evaluation)
+        XCTAssertEqual(catalog.active, "gemma4:26b-mlx")
+        XCTAssertEqual(catalog.recommended, "gemma4:26b-mlx")
+        XCTAssertEqual(catalog.evaluationsURL, URL(string: "https://sotto.doyled-it.com/evaluations.html"))
         XCTAssertEqual(catalog.loaded.first?.sizeVRAM, 16_000_000_000)
         XCTAssertEqual(catalog.loaded.first?.expiresAt, "2099-01-01T00:00:00Z")
         let recorded = await transport.requests()
@@ -43,40 +53,29 @@ final class OrchestratorModelsTests: XCTestCase {
         XCTAssertEqual(request.url?.path, "/v1/models")
     }
 
-    func testNoActivePinDecodesAsTierRouting() async throws {
-        let transport = FakeHTTPTransport(responses: [.json(#"{"models":[],"active":null,"loaded":[]}"#)])
+    func testAnEvaluationIsOptionalOnTheWire() async throws {
+        let transport = FakeHTTPTransport(responses: [.json(#"""
+        {"models":[{"name":"gemma4:31b"}],"active":"gemma4:31b","recommended":"gemma4:26b-mlx",
+         "evaluations_url":"https://sotto.doyled-it.com/evaluations.html","loaded":[]}
+        """#)])
 
         let catalog = try await makeClient(transport).models()
 
-        XCTAssertNil(catalog.active)
+        XCTAssertNil(catalog.models.first?.evaluation)
     }
 
-    func testSettingTheActiveModelPostsTheTag() async throws {
-        let transport = FakeHTTPTransport(responses: [.json(#"{"active":"gemma4:31b"}"#)])
+    func testSetActiveSendsATagAndReadsTheTagBack() async throws {
+        let transport = FakeHTTPTransport(responses: [.json(#"{"active":"gemma4:31b-mlx"}"#)])
 
-        let active = try await makeClient(transport).setActiveModel("gemma4:31b")
+        let active = try await makeClient(transport).setActiveModel("gemma4:31b-mlx")
 
-        XCTAssertEqual(active, "gemma4:31b")
+        XCTAssertEqual(active, "gemma4:31b-mlx")
         let recorded = await transport.requests()
         let request = try XCTUnwrap(recorded.first)
         XCTAssertEqual(request.httpMethod, "POST")
         XCTAssertEqual(request.url?.path, "/v1/models/active")
         let body = try XCTUnwrap(request.httpBody.flatMap { String(data: $0, encoding: .utf8) })
-        XCTAssertTrue(body.contains(#""model":"gemma4:31b""#), "unexpected body: \(body)")
-    }
-
-    func testRestoringTierRoutingSendsAnExplicitNull() async throws {
-        let transport = FakeHTTPTransport(responses: [.json(#"{"active":null}"#)])
-
-        let active = try await makeClient(transport).setActiveModel(nil)
-
-        XCTAssertNil(active)
-        let recorded = await transport.requests()
-        let request = try XCTUnwrap(recorded.first)
-        let body = try XCTUnwrap(request.httpBody.flatMap { String(data: $0, encoding: .utf8) })
-        // Explicit rather than omitted: null is what api.md 6.1 names as "restore the
-        // fast/quality routing", and an absent key would only work by defaulting.
-        XCTAssertTrue(body.contains(#""model":null"#), "unexpected body: \(body)")
+        XCTAssertEqual(body, #"{"model":"gemma4:31b-mlx"}"#)
     }
 
     func testAnUnknownTagSurfacesModelNotFound() async throws {

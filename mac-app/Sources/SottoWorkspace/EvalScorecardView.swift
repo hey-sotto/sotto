@@ -5,7 +5,7 @@ import OrchestratorClient
 import SottoDesign
 import SwiftUI
 
-/// How one dimension/tier pass rate reads: the color and the one-word band a human
+/// How one task's pass rate reads: the color and the one-word band a human
 /// scans the scorecard for.
 ///
 /// A pure mapping, kept apart from the view for the same reason `ModelListRow` and
@@ -32,52 +32,27 @@ public struct EvalScorePresentation: Equatable, Sendable {
     }
 }
 
-/// How one fitness verdict reads: a fired verdict is pass or fail, and a verdict that
-/// never fired (its precondition did not apply to this run) is neither.
-public struct EvalVerdictPresentation: Equatable, Sendable {
-    /// The badge color.
-    public let color: Color
-    /// The badge label.
-    public let label: String
-
-    /// Derives the presentation for a verdict.
-    ///
-    /// - Parameter verdict: The verdict as the backend reported it.
-    public init(for verdict: EvalVerdict) {
-        // `passed` is nil only when `fired` is false, by contract, so a fired verdict
-        // with a nil `passed` should not happen. But treating that combination as a
-        // fired failure ("Failed", coral) would be actively misleading: it reads as a
-        // real failed check rather than a data shape the backend never promised. Fall
-        // back to the same neutral "Not applicable" a not-fired verdict gets, and
-        // reserve "Failed" for a verdict that both fired and explicitly failed.
-        switch (verdict.fired, verdict.passed) {
-        case (false, _), (true, nil):
-            color = SottoColor.slate
-            label = "Not applicable"
-        case (true, true):
-            color = SottoColor.teal
-            label = "Passed"
-        case (true, false):
-            color = SottoColor.peach
-            label = "Failed"
-        }
-    }
-}
-
-/// The scorecard: what a report's dimensions, tiers, and verdicts say about a model.
+/// The scorecard: the report's verdict, then what each dimension's tasks scored.
 ///
 /// Rendered both from a packaged reference baseline (`PackagedBaselines`) and from a
 /// fresh run this Mac just scored; the two differ only in `report.latencyAuthoritative`
-/// and the badge the caller wraps this in, not in how the numbers are drawn.
+/// and in whether the caller already shows a verdict line, not in how the numbers are
+/// drawn.
 struct EvalScorecardView: View {
     let report: EvalReport
+    /// Whether to lead with the report's own verdict. Off where the caller already
+    /// shows the server's verdict line, so one surface never shows two.
+    var showsVerdict = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            dimensionsBlock
-            if !report.verdicts.isEmpty {
-                verdictsBlock
+            if showsVerdict, let verdict = report.verdict {
+                Text(verdict.summary)
+                    .font(SottoFont.body(size: 12, weight: .semibold))
+                    .foregroundStyle(VerdictPresentation.tint(for: verdict.code))
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            dimensionsBlock
             if !report.latencyAuthoritative {
                 Text("Reference-host latency; run a local evaluation for your numbers.")
                     .font(SottoFont.body(size: 11))
@@ -113,31 +88,9 @@ struct EvalScorecardView: View {
             .font(SottoFont.body(size: 12))
             .monospacedDigit()
         } label: {
-            Text("\(dimension) / \(task.taskID) (\(task.tier))")
+            Text("\(dimension) / \(task.taskID)")
                 .font(SottoFont.body(size: 12))
                 .foregroundStyle(SottoColor.mint)
-        }
-    }
-
-    private var verdictsBlock: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(report.verdicts, id: \.name) { verdict in
-                let presentation = EvalVerdictPresentation(for: verdict)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(verdict.name)
-                            .font(SottoFont.body(size: 12, weight: .semibold))
-                            .foregroundStyle(SottoColor.mint)
-                        Text(presentation.label)
-                            .font(SottoFont.body(size: 11, weight: .semibold))
-                            .foregroundStyle(presentation.color)
-                    }
-                    Text(verdict.rationale)
-                        .font(SottoFont.body(size: 11))
-                        .foregroundStyle(SottoColor.slate)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
         }
     }
 }

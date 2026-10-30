@@ -64,6 +64,23 @@ struct ModelPresentationTests {
         #expect(ModelListRow.stateTint(isActive: false, isResident: false) == SottoColor.slateDim)
     }
 
+    @Test("verdict tints follow the palette")
+    func verdictTints() {
+        #expect(VerdictPresentation.tint(for: "recommended") == SottoColor.teal)
+        #expect(VerdictPresentation.tint(for: "comparable") == SottoColor.teal)
+        #expect(VerdictPresentation.tint(for: "above") == SottoColor.teal)
+        #expect(VerdictPresentation.tint(for: "weaker") == SottoColor.amber)
+        #expect(VerdictPresentation.tint(for: "not_fit_safety") == SottoColor.peach)
+        #expect(VerdictPresentation.tint(for: "not_fit_latency") == SottoColor.peach)
+        #expect(VerdictPresentation.tint(for: nil) == SottoColor.slate)
+    }
+
+    @Test("a verdict code this build does not know reads muted")
+    func unknownVerdictIsMuted() {
+        // A color would claim something the server never said.
+        #expect(VerdictPresentation.tint(for: "something_new") == SottoColor.slate)
+    }
+
     @Test("the bar is indeterminate exactly while the backend is measuring nothing")
     func downloadBarValue() {
         var download = ModelDownload(tag: "gemma4:26b")
@@ -113,7 +130,7 @@ struct ModelPresentationTests {
 private func makeEvalProgress(done: Int, total: Int) throws -> EvalProgress {
     let json = """
     {"type":"progress","cell":{"dimension":"single_step","task_id":"capital_text",\
-    "tier":"fast","think":"off"},"rate":1.0,"done":\(done),"total":\(total)}
+    "think":"off"},"rate":1.0,"done":\(done),"total":\(total)}
     """
     return try JSONDecoder().decode(EvalProgress.self, from: Data(json.utf8))
 }
@@ -121,10 +138,9 @@ private func makeEvalProgress(done: Int, total: Int) throws -> EvalProgress {
 /// Decodes a minimal `EvalReport`, for the same reason.
 private func makeEvalReport() throws -> EvalReport {
     let json = """
-    {"suite_version":"v1","model_tag":"gemma4:26b-mlx","role_under_test":"fast",\
-    "tiers_run":["fast"],"think_modes":["off"],"host_label":"local",\
-    "generated_at":"2026-08-13T00:00:00Z","dimensions":[],"verdicts":[],\
-    "latency_authoritative":true,"notes":[]}
+    {"suite_version":"v1","model_tag":"gemma4:26b-mlx","think_modes":["off"],\
+    "host_label":"local","generated_at":"2026-08-13T00:00:00Z","dimensions":[],\
+    "latency_authoritative":true,"verdict":null,"notes":[]}
     """
     return try JSONDecoder().decode(EvalReport.self, from: Data(json.utf8))
 }

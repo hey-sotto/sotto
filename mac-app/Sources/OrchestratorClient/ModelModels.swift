@@ -3,6 +3,25 @@
 
 import Foundation
 
+/// How an installed model compares with the recommended one (#418).
+///
+/// The server works the verdict out and writes the sentence; the app shows the
+/// `summary` as sent and only reads `verdict` to pick a tint, so the wording and
+/// the thresholds live in one place.
+public struct ModelEvaluation: Sendable, Decodable, Equatable {
+    /// The verdict code: `recommended`, `comparable`, `above`, `weaker`,
+    /// `not_fit_safety`, or `not_fit_latency`.
+    public let verdict: String
+    /// The sentence to show for the verdict.
+    public let summary: String
+
+    /// Creates a value. The server mints these; this exists for previews and doubles.
+    public init(verdict: String, summary: String) {
+        self.verdict = verdict
+        self.summary = summary
+    }
+}
+
 /// One model installed on the mini (`docs/specs/api.md` section 6.1).
 ///
 /// Identified by its backend tag, because that is what the whole management surface
@@ -18,18 +37,27 @@ public struct InstalledModel: Sendable, Decodable, Identifiable, Equatable {
     public let size: Int64?
     /// Last-modified timestamp as the backend renders it, or nil.
     public let modifiedAt: String?
+    /// The model's verdict, or nil when it has not been evaluated.
+    public let evaluation: ModelEvaluation?
 
     /// Creates a value. The server mints these; this exists for previews and doubles.
-    public init(name: String, size: Int64? = nil, modifiedAt: String? = nil) {
+    public init(
+        name: String,
+        size: Int64? = nil,
+        modifiedAt: String? = nil,
+        evaluation: ModelEvaluation? = nil
+    ) {
         self.name = name
         self.size = size
         self.modifiedAt = modifiedAt
+        self.evaluation = evaluation
     }
 
     private enum CodingKeys: String, CodingKey {
         case name
         case size
         case modifiedAt = "modified_at"
+        case evaluation
     }
 }
 
@@ -67,21 +95,41 @@ public struct ResidentModel: Sendable, Decodable, Identifiable, Equatable {
 /// The `GET /v1/models` body (api.md section 6.1).
 ///
 /// Deliberately not OpenAI's `{"object": "list", "data": [...]}`: this shape carries
-/// the active pin and the resident set, which are exactly what a picker needs and
-/// what the OpenAI shape has nowhere to put.
+/// the model in use, the recommended one, and the resident set, which are exactly what
+/// a picker needs and what the OpenAI shape has nowhere to put.
 public struct ModelCatalog: Sendable, Decodable, Equatable {
     /// Every installed model.
     public let models: [InstalledModel]
-    /// The pinned active tag, or nil when the fast/quality tier routing is on.
-    public let active: String?
+    /// The model every turn runs on. Always a tag, whether or not it is installed.
+    public let active: String
+    /// The recommended model's tag, which may not be installed on this Mac.
+    public let recommended: String
+    /// Where the full model comparison is published.
+    public let evaluationsURL: URL
     /// The models currently resident.
     public let loaded: [ResidentModel]
 
     /// Creates a catalog value, for a preview or a double.
-    public init(models: [InstalledModel] = [], active: String? = nil, loaded: [ResidentModel] = []) {
+    public init(
+        models: [InstalledModel] = [],
+        active: String,
+        recommended: String,
+        evaluationsURL: URL,
+        loaded: [ResidentModel] = []
+    ) {
         self.models = models
         self.active = active
+        self.recommended = recommended
+        self.evaluationsURL = evaluationsURL
         self.loaded = loaded
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case models
+        case active
+        case recommended
+        case evaluationsURL = "evaluations_url"
+        case loaded
     }
 }
 
@@ -171,26 +219,15 @@ public struct ModelPullProgress: Sendable, Decodable, Equatable {
     }
 }
 
-/// The `POST /v1/models/active` body (api.md section 6.1).
-///
-/// Hand-encoded so the null is explicit: `{"model": null}` is the documented way to
-/// restore tier routing, and a synthesized encoder would drop the key entirely.
+/// The `POST /v1/models/active` body (api.md section 6.1). The tag is required: a
+/// missing, null, or blank model is a `422`.
 struct ActiveModelBody: Encodable {
-    let model: String?
-
-    private enum CodingKeys: String, CodingKey {
-        case model
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(model, forKey: .model)
-    }
+    let model: String
 }
 
-/// The `POST /v1/models/active` response body (api.md section 6.1).
+/// The `POST /v1/models/active` response body (api.md section 6.1): the model now in use.
 struct ActiveModelResponse: Decodable {
-    let active: String?
+    let active: String
 }
 
 /// The `POST /v1/models/pull` body (api.md section 6.1).

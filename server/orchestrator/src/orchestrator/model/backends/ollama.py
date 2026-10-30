@@ -23,6 +23,7 @@ from typing import Any
 
 import httpx
 
+from orchestrator.model.tags import canonical_tag
 from orchestrator.model.types import (
     Completed,
     ModelEvent,
@@ -71,6 +72,15 @@ class ModelBackendError(RuntimeError):
     def __init__(self, message: str, *, status_code: int | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+
+
+class ModelNotResidentError(ModelBackendError):
+    """The backend accepted a pin but did not keep the model resident.
+
+    Usually a tag that is not pulled, or an ``*-mlx`` tag on an Ollama build too old
+    to run the MLX engine. A ``ModelBackendError`` so every existing handler still
+    catches it; its own type lets a caller tell this case from a rejected request.
+    """
 
 
 def _serialize_message(message: ModelMessage) -> dict[str, Any]:
@@ -145,7 +155,7 @@ def _usage_from_native(payload: dict[str, Any]) -> Usage:
     )
 
 
-def _is_resident(model: str, loaded: list[dict[str, Any]]) -> bool:
+def is_resident(model: str, loaded: list[dict[str, Any]], digest: str | None = None) -> bool:
     """Whether ``model`` appears in the resident set from ``/api/ps``.
 
     Compared by exact name, tolerating Ollama's implicit ``:latest`` tag on either
@@ -153,16 +163,27 @@ def _is_resident(model: str, loaded: list[dict[str, Any]]) -> bool:
     compare so ``gemma4:26b`` is never treated as resident because ``gemma4:26b-mlx``
     happens to be loaded (they are different models, the exact case this guards).
 
+    Ollama keys a loaded runner by its weights, so a second tag for weights already
+    loaded can be listed under the first tag's name. When the requested tag's digest
+    is known, a resident entry carrying that same digest counts too.
+
     Arguments:
         model: The requested tag.
-        loaded: The ``/api/ps`` entries, each carrying a ``name``.
+        loaded: The ``/api/ps`` entries, each carrying a ``name`` and possibly a
+            ``digest``.
+        digest: The requested tag's digest from ``/api/tags``, or None when unknown.
 
     Returns:
-        True if a resident model's name is the same tag.
+        True if a resident model has the same tag, or the same known digest.
     """
     requested = model.removesuffix(":latest")
-    names = {str(entry["name"]).removesuffix(":latest") for entry in loaded if entry.get("name")}
-    return requested in names
+    for entry in loaded:
+        name = entry.get("name")
+        if name and str(name).removesuffix(":latest") == requested:
+            return True
+        if digest is not None and entry.get("digest") == digest:
+            return True
+    return False
 
 
 def _finish_reason(done_reason: str | None, emitted_tool_call: bool) -> str:
@@ -328,8 +349,9 @@ class OllamaModelClient:
         """List installed models via Ollama's native ``/api/tags`` (issue #226).
 
         Returns:
-            One entry per installed model, each ``{"name", "size", "modified_at"}``
-            (missing fields normalized to None), so the app can render the picker.
+            One entry per installed model, each ``{"name", "size", "modified_at",
+            "digest"}`` (missing fields normalized to None), so the app can render the
+            picker and a switch can tell two tags for the same weights apart.
 
         Raises:
             ModelBackendError: If the backend returns a non-2xx status or is
@@ -342,6 +364,7 @@ class OllamaModelClient:
                 "name": entry.get("name"),
                 "size": entry.get("size"),
                 "modified_at": entry.get("modified_at"),
+                "digest": entry.get("digest"),
             }
             for entry in models
             if entry.get("name")
@@ -351,9 +374,10 @@ class OllamaModelClient:
         """List resident models via Ollama's native ``/api/ps`` (issue #226).
 
         Returns:
-            One entry per loaded model, each ``{"name", "size_vram", "expires_at"}``
-            (the ``expires_at`` is Ollama's ``UNTIL``), so the app can show which
-            models are warm and until when.
+            One entry per loaded model, each ``{"name", "size_vram", "expires_at",
+            "digest"}`` (the ``expires_at`` is Ollama's ``UNTIL``), so the app can
+            show which models are warm and until when, and a residency check can
+            match an alias of the same weights.
 
         Raises:
             ModelBackendError: If the backend returns a non-2xx status or is
@@ -366,6 +390,7 @@ class OllamaModelClient:
                 "name": entry.get("name"),
                 "size_vram": entry.get("size_vram"),
                 "expires_at": entry.get("expires_at"),
+                "digest": entry.get("digest"),
             }
             for entry in models
             if entry.get("name")
@@ -409,11 +434,61 @@ class OllamaModelClient:
                 f"backend rejected pin of '{model}' (HTTP {response.status_code})",
                 status_code=response.status_code,
             )
-        if not _is_resident(model, await self.loaded_models()):
-            raise ModelBackendError(
+        loaded = await self.loaded_models()
+        if not is_resident(model, loaded) and not is_resident(
+            model, loaded, await self.digest_of(model)
+        ):
+            raise ModelNotResidentError(
                 f"'{model}' did not become resident after pinning; check the model is "
                 "pulled, and that an '*-mlx' tag is on an MLX-capable Ollama build.",
                 status_code=502,
+            )
+
+    async def digest_of(self, model: str) -> str | None:
+        """Look up a tag's weights digest in ``/api/tags``.
+
+        Arguments:
+            model: The backend tag; a bare name matches its ``:latest`` entry.
+
+        Returns:
+            The digest, or None when the tag is not listed, carries none, or the
+            listing cannot be read.
+        """
+        try:
+            installed = await self.list_models()
+        except ModelBackendError:
+            return None
+        wanted = canonical_tag(model)
+        for entry in installed:
+            if canonical_tag(str(entry["name"])) == wanted:
+                return entry.get("digest") or None
+        return None
+
+    async def unload(self, model: str) -> None:
+        """Release a model from memory via ``/api/generate`` with ``keep_alive: 0``.
+
+        The counterpart of :meth:`pin`: a pinned model is held resident forever, so
+        switching models would otherwise leave the old one resident beside the new
+        one. Posting a generate with no prompt and ``keep_alive: 0`` asks Ollama to
+        unload it now.
+
+        Arguments:
+            model: The backend tag to unload.
+
+        Raises:
+            ModelBackendError: If the backend rejects the request or is unreachable.
+        """
+        try:
+            response = await self._client.post(
+                self._url(_GENERATE_PATH),
+                json={"model": model, "keep_alive": 0, "stream": False},
+            )
+        except httpx.HTTPError as exc:
+            raise ModelBackendError(f"cannot reach the model backend: {exc}") from exc
+        if response.status_code >= 400:
+            raise ModelBackendError(
+                f"backend rejected unload of '{model}' (HTTP {response.status_code})",
+                status_code=response.status_code,
             )
 
     async def pull(self, model: str) -> AsyncIterator[dict[str, Any]]:

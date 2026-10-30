@@ -39,6 +39,6 @@ format.
 
 Round 0 runs with no notes. Each later round runs the reviewer's latest notes. A round
 scores as the mean task pass rate over the deterministic and judged fixtures
-(4 draws each, temperature 0.7, seed 7, thinking off, fast tier). The loop makes at
+(4 draws each, temperature 0.7, seed 7, thinking off, on the model being tuned). The loop makes at
 most 5 revisions, stops early when a round does not beat the best so far, and keeps
 the best eligible round.

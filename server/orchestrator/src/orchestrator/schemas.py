@@ -12,9 +12,21 @@ from __future__ import annotations
 
 import time
 import uuid
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
+
+# The one ``model`` value a chat completion request may send. The orchestrator
+# serves a single selected model, so clients name the service rather than a tag;
+# the response reports the backend tag that actually produced the reply.
+SERVED_MODEL_ALIAS: str = "sotto"
 
 
 class ChatMessage(BaseModel):
@@ -49,7 +61,8 @@ class ChatCompletionRequest(BaseModel):
     section 5.1).
 
     Arguments:
-        model: Model-tier alias or backend tag to use (api.md section 6).
+        model: Must be ``"sotto"`` (:data:`SERVED_MODEL_ALIAS`); the server serves
+            its one selected model and reports that model's tag in the response.
         messages: The conversation history to complete.
         stream: When true, the response is a Server-Sent Events stream of
             ``chat.completion.chunk`` events (api.md section 8); otherwise the
@@ -117,10 +130,9 @@ class ChatCompletionResponse(BaseModel):
         id: Unique identifier for this completion.
         object: Object type discriminator, always "chat.completion".
         created: Unix timestamp (seconds) when the completion was created.
-        model: Resolved model-tier alias that produced the completion (api.md 6).
+        model: The backend tag of the selected model that produced the completion.
         choices: The generated choices.
         usage: Token accounting for the completion.
-        system_fingerprint: Optional raw backend tag behind the resolved alias.
         project_id: SOTTO routing extension: the resolved owning project (api.md 7).
         chat_id: SOTTO routing extension: the resolved target chat (api.md 7), or
             None for a ``store: false`` turn that resolved no chat (api.md 7.5).
@@ -132,7 +144,6 @@ class ChatCompletionResponse(BaseModel):
     model: str
     choices: list[ChatCompletionChoice]
     usage: Usage = Field(default_factory=Usage)
-    system_fingerprint: str | None = None
     project_id: str
     chat_id: str | None
 
@@ -625,6 +636,20 @@ class MemoryList(BaseModel):
     data: list[MemoryOut]
 
 
+class ModelEvaluation(BaseModel):
+    """How an installed model compares with the recommended one (#418).
+
+    Arguments:
+        verdict: One of the six verdict codes (``recommended``, ``comparable``,
+            ``above``, ``weaker``, ``not_fit_safety``, ``not_fit_latency``). A
+            plain string here so this module does not import the eval package.
+        summary: The sentence to show for the verdict, built on the server.
+    """
+
+    verdict: str
+    summary: str
+
+
 class ModelInfo(BaseModel):
     """One installed model on the mini (issue #226, ``GET /v1/models``).
 
@@ -632,11 +657,13 @@ class ModelInfo(BaseModel):
         name: The backend tag, for example ``gemma4:26b``.
         size: On-disk size in bytes, or null when the backend omits it.
         modified_at: Last-modified timestamp string from the backend, or null.
+        evaluation: The model's verdict, or null when it has not been evaluated.
     """
 
     name: str
     size: int | None = None
     modified_at: str | None = None
+    evaluation: ModelEvaluation | None = None
 
 
 class LoadedModel(BaseModel):
@@ -655,42 +682,46 @@ class LoadedModel(BaseModel):
 
 
 class ModelsList(BaseModel):
-    """Response body for ``GET /v1/models`` (issue #226).
+    """Response body for ``GET /v1/models`` (issue #226, #418).
 
     The Sotto model-management shape, distinct from OpenAI's ``{"object": "list",
-    "data": [...]}``: it carries which models are installed, which single model is
-    active (pinned over tier routing), and which are resident.
+    "data": [...]}``: it carries which models are installed (each with its
+    verdict), which single model Sotto is using, which one is recommended, and
+    which are resident.
 
     Arguments:
         models: Every installed model.
-        active: The pinned active-model tag, or null when tier routing is on.
+        active: The model every turn runs on, whether or not it is installed.
+        recommended: The recommended model's tag.
+        evaluations_url: Where the full model comparison is published.
         loaded: The currently resident models.
     """
 
     models: list[ModelInfo]
-    active: str | None
+    active: str
+    recommended: str
+    evaluations_url: str
     loaded: list[LoadedModel]
 
 
 class ActiveModelRequest(BaseModel):
-    """Request body for ``POST /v1/models/active`` (issue #226).
+    """Request body for ``POST /v1/models/active`` (issue #226, #418).
 
     Arguments:
-        model: The backend tag to pin as the single active model, or null to
-            restore the fast/quality tier routing.
+        model: The backend tag to use. Required, and not blank.
     """
 
-    model: str | None = None
+    model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class ActiveModelResponse(BaseModel):
-    """Response body for ``POST /v1/models/active`` (issue #226).
+    """Response body for ``POST /v1/models/active`` (issue #226, #418).
 
     Arguments:
-        active: The active-model tag now in effect, or null when routing is on.
+        active: The model now in use.
     """
 
-    active: str | None
+    active: str
 
 
 class ModelPullRequest(BaseModel):

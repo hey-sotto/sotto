@@ -98,12 +98,9 @@ jobs:
       - name: Smoke-test the orchestrator /health
         run: |
           # Start the image with the SQLite default so the entrypoint migration
-          # runs without a database service. Dummy model tags satisfy the fail-loud
-          # tier validation at start-up; /health never calls the model backend, so
-          # liveness is independent of whether Ollama is reachable.
+          # runs without a database service. /health never calls the model backend,
+          # so liveness is independent of whether Ollama is reachable.
           docker run -d --name orch-smoke -p 8000:8000 \
-            -e SOTTO_MODEL_FAST=gemma4:26b \
-            -e SOTTO_MODEL_QUALITY=gemma4:31b-it-qat \
             -e DATABASE_URL=sqlite+pysqlite:////tmp/sotto.db \
             sotto-orchestrator:ci
 

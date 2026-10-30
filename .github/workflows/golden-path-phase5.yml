@@ -94,8 +94,9 @@ jobs:
       - name: One text completion turn, end to end
         run: |
           # A real turn through the real orchestrator against the stand-in model.
-          # The client alias resolves to the fast tier (api.md section 6); the
-          # stand-in streams a fixed reply the orchestrator aggregates into JSON.
+          # Clients always send model "sotto"; the orchestrator runs the turn on its
+          # selected model, and the stand-in streams a fixed reply the orchestrator
+          # aggregates into JSON.
           $COMPOSE exec -T orchestrator python - <<'PY'
           import json
           import urllib.request
@@ -103,7 +104,7 @@ jobs:
           request = urllib.request.Request(
               "http://127.0.0.1:8000/v1/chat/completions",
               data=json.dumps(
-                  {"model": "sotto-fast", "messages": [{"role": "user", "content": "ping"}]}
+                  {"model": "sotto", "messages": [{"role": "user", "content": "ping"}]}
               ).encode(),
               headers={"content-type": "application/json"},
           )

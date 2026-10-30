@@ -32,6 +32,27 @@ struct ChatsTurnTests {
         #expect(model.phase == .idle)
     }
 
+    @Test("each reply reports the model that served it, and the transcript ignores it")
+    func aReplyReportsItsServedModel() async {
+        let service = FakeChatsService()
+        service.events = [
+            .routing(projectID: nil, chatID: "c1"),
+            .served(model: "gemma4:31b-mlx"),
+            .role("assistant"),
+            .delta("Hi."),
+            .finished(reason: "stop"),
+        ]
+        let sink = RecordingServedModelSink()
+        let model = ChatsModel(service: service, servedModels: sink)
+        model.draft = "hello"
+
+        model.send()
+        await model.turnTask?.value
+
+        #expect(sink.reports == ["gemma4:31b-mlx"])
+        #expect(model.transcript.map(\.text) == ["hello", "Hi."])
+    }
+
     @Test("send adopts the chat id the server echoed, so the next turn is not an orphan")
     func sendAdoptsEchoedChatID() async {
         let service = FakeChatsService()
@@ -77,7 +98,7 @@ struct ChatsTurnTests {
             .assistant("two"),
             .user("three"),
         ])
-        #expect(service.streamed.first?.model == ChatsModel.defaultModelAlias)
+        #expect(service.streamed.first?.model == "sotto")
     }
 
     @Test("an empty draft sends nothing")

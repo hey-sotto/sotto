@@ -22,7 +22,6 @@ from orchestrator.schemas import Usage
 type Role = Literal["system", "user", "assistant", "tool"]
 type ToolExecutor = Literal["server", "client"]
 type RiskTier = Literal["low", "med", "high"]
-type ModelTier = Literal["fast", "quality", "edge"]
 # A per-scope confirmation override (tools.md section 4.2, the ``confirm`` column):
 # "always" forces "ask every time", "never" suppresses it, and None (absent) means
 # inherit the broader scope, then the risk-tier default.
@@ -129,7 +128,7 @@ class ModelRequest:
     """A single completion request to a model backend.
 
     Arguments:
-        model: Resolved backend tag, for example the value the router produced.
+        model: The backend tag to run, the selected model on the live path.
         messages: The conversation to complete.
         tools: Only enabled tools, attached as callable functions.
         temperature: Sampling temperature.
@@ -165,13 +164,12 @@ class RagChunk:
 
 @dataclass(slots=True)
 class TurnContext:
-    """Everything one assistant turn needs to assemble, route, and dispatch.
+    """Everything one assistant turn needs to assemble and dispatch.
 
-    This is the shared input to prompt assembly, tier routing, and the tool
-    dispatch loop (docs/specs/agent-loop.md section 6). It lives here in the
-    core types module, rather than in ``agent.py`` as the spec text sketches, so
-    the router (model layer) can consume it without the model layer depending on
-    the agent layer; the agent loop imports it from here when that slice lands.
+    This is the shared input to prompt assembly and the tool dispatch loop
+    (docs/specs/agent-loop.md section 6). It lives here in the core types
+    module, rather than in ``agent.py`` as the spec text sketches, so the model
+    layer can consume it without depending on the agent layer.
 
     Arguments:
         chat_id: The conversation this turn belongs to, or None for a chatless
@@ -180,13 +178,12 @@ class TurnContext:
         project_id: The owning project, or None for an unscoped chat.
         history: Chronological messages, including the just-received user message.
         enabled_tools: Callable tools passed to the model as functions. Membership
-            here, not a ToolSpec.enabled flag, is authoritative for routing: a
-            caller must not place a disabled tool in this list.
+            here, not a ToolSpec.enabled flag, is authoritative: a caller must
+            not place a disabled tool in this list.
         disabled_tools: Catalog-only tools folded into the system prompt.
         project_instructions: Project-scoped instructions, if any.
         memories: Global memory bullets (empty until the memory release).
         rag_chunks: Retrieved context chunks for this turn.
-        tier_override: An explicit tier request that wins over the heuristics.
         voice: True when the reply will be spoken (a voice turn), selecting the
             plain, brief spoken persona over the Markdown text persona.
         max_tool_iterations: Cap on the server-side tool dispatch loop.
@@ -213,7 +210,6 @@ class TurnContext:
     project_instructions: str | None = None
     memories: list[str] = field(default_factory=list)
     rag_chunks: list[RagChunk] = field(default_factory=list)
-    tier_override: ModelTier | None = None
     voice: bool = False
     max_tool_iterations: int = 8
     confirm_overrides_chat: dict[str, ConfirmPolicy | None] = field(default_factory=dict)

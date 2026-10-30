@@ -47,8 +47,8 @@ def report_fixture_counts(report: EvalReport) -> list[FixtureCount]:
         One deterministic ``FixtureCount`` per task result, in report order.
 
     Raises:
-        ValueError: When a ``(dimension, task_id)`` appears twice, which a
-            multi-tier or think-on run would cause.
+        ValueError: When a ``(dimension, task_id)`` appears twice, which a run
+            over more than one think mode would cause.
     """
     counts: list[FixtureCount] = []
     seen: set[tuple[str, str]] = set()
@@ -58,8 +58,7 @@ def report_fixture_counts(report: EvalReport) -> list[FixtureCount]:
             if cell in seen:
                 raise ValueError(
                     f"duplicate report cell {task.dimension}/{task.task_id} "
-                    f"(tier {task.tier}, think {task.think}); a tuning run uses one tier "
-                    "and think off"
+                    f"(think {task.think}); a tuning run uses think off only"
                 )
             seen.add(cell)
             counts.append(

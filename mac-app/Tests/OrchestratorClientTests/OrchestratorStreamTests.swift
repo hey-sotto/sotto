@@ -24,14 +24,14 @@ final class OrchestratorStreamTests: XCTestCase {
 
     /// One `chat.completion.chunk` carrying a single choice.
     private func chunk(delta: String, finish: String = "null") -> [String] {
-        let head = #"{"id":"c","object":"chat.completion.chunk","created":1,"model":"fast","#
+        let head = #"{"id":"c","object":"chat.completion.chunk","created":1,"model":"gemma4:26b-mlx","#
         let choices = #""choices":[{"index":0,"delta":\#(delta),"finish_reason":\#(finish)}]}"#
         return event(head + choices)
     }
 
     /// Collects every event a turn emits.
     private func drain(_ transport: FakeHTTPTransport) async throws -> [ChatStreamEvent] {
-        let request = ChatCompletionRequest(model: "fast", messages: [.user("hi")])
+        let request = ChatCompletionRequest(model: "sotto", messages: [.user("hi")])
         var events: [ChatStreamEvent] = []
         for try await event in makeClient(transport).stream(request) {
             events.append(event)
@@ -50,10 +50,33 @@ final class OrchestratorStreamTests: XCTestCase {
 
         let events = try await drain(transport)
 
+        // Every chunk names the model, and the served tag is reported once, first.
         XCTAssertEqual(events, [
+            .served(model: "gemma4:26b-mlx"),
             .role("assistant"),
             .delta("Hello"),
             .delta(" there"),
+            .finished(reason: "stop"),
+        ])
+    }
+
+    func testTheServedModelComesFromTheFirstChunkThatNamesOne() async throws {
+        let transport = FakeHTTPTransport(streams: [
+            event(#"{"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}"#)
+                + chunk(delta: #"{"content":"hi"}"#)
+                + event(
+                    #"{"object":"chat.completion.chunk","model":"other:1b","#
+                        + #""choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#
+                )
+                + event(OrchestratorConstants.doneSentinel),
+        ])
+
+        let events = try await drain(transport)
+
+        XCTAssertEqual(events, [
+            .role("assistant"),
+            .served(model: "gemma4:26b-mlx"),
+            .delta("hi"),
             .finished(reason: "stop"),
         ])
     }
@@ -76,7 +99,7 @@ final class OrchestratorStreamTests: XCTestCase {
         let transport = FakeHTTPTransport(streams: [
             event(
                 #"{"id":"c","object":"chat.completion.chunk","created":1,"#
-                    + #""model":"fast","choices":[],"usage":\#(usage)}"#
+                    + #""model":"gemma4:26b-mlx","choices":[],"usage":\#(usage)}"#
             )
                 + event(#"{"object":"sotto.memory.proposals","proposals":[]}"#)
                 + event(OrchestratorConstants.doneSentinel),
@@ -84,7 +107,10 @@ final class OrchestratorStreamTests: XCTestCase {
 
         let events = try await drain(transport)
 
-        XCTAssertEqual(events.first, .usage(TokenUsage(promptTokens: 4, completionTokens: 2, totalTokens: 6)))
+        XCTAssertEqual(Array(events.prefix(2)), [
+            .served(model: "gemma4:26b-mlx"),
+            .usage(TokenUsage(promptTokens: 4, completionTokens: 2, totalTokens: 6)),
+        ])
         guard case let .artifact(object, _) = events.last else {
             return XCTFail("expected a trailing artifact event, got \(String(describing: events.last))")
         }
@@ -158,13 +184,15 @@ final class OrchestratorStreamTests: XCTestCase {
         )
 
         var seen: [ChatStreamEvent] = []
-        let request = ChatCompletionRequest(model: "fast", messages: [.user("hi")])
+        let request = ChatCompletionRequest(model: "sotto", messages: [.user("hi")])
         for try await event in makeClient(transport).stream(request) {
             seen.append(event)
-            break // the caller walked away after the first fragment.
+            if case .delta = event {
+                break // the caller walked away after the first fragment.
+            }
         }
 
-        XCTAssertEqual(seen, [.delta("one")])
+        XCTAssertEqual(seen, [.served(model: "gemma4:26b-mlx"), .delta("one")])
         await fulfillment(of: [torn], timeout: 2)
     }
 
@@ -189,7 +217,7 @@ final class OrchestratorStreamTests: XCTestCase {
 
         let events = try await drain(transport)
 
-        XCTAssertEqual(events, [.delta("hi")])
+        XCTAssertEqual(events, [.served(model: "gemma4:26b-mlx"), .delta("hi")])
     }
 
     func testAnUnparsablePayloadIsIgnoredRatherThanFailingTheTurn() async throws {
@@ -204,7 +232,7 @@ final class OrchestratorStreamTests: XCTestCase {
 
         let events = try await drain(transport)
 
-        XCTAssertEqual(events, [.delta("hi")])
+        XCTAssertEqual(events, [.served(model: "gemma4:26b-mlx"), .delta("hi")])
     }
 
     func testAChunkWithoutTheObjectDiscriminatorStillDelivers() async throws {

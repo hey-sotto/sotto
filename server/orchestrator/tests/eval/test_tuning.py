@@ -49,7 +49,7 @@ def _stats(passes: int, n: int) -> SampleStats:
 
 
 def _result(
-    dim: str, task_id: str, passes: int, n: int, detail: str = "", tier: str = "fast"
+    dim: str, task_id: str, passes: int, n: int, detail: str = "", think: str = "off"
 ) -> TaskResult:
     draws = [
         Draw(
@@ -63,8 +63,7 @@ def _result(
     return TaskResult(
         dimension=dim,
         task_id=task_id,
-        tier=tier,  # type: ignore[arg-type]
-        think="off",
+        think=think,  # type: ignore[arg-type]
         stats=_stats(passes, n),
         latency_p50=None,
         draws=draws,
@@ -78,13 +77,10 @@ def _report(*results: TaskResult) -> EvalReport:
     return EvalReport(
         suite_version=TUNING_TASKSET,
         model_tag="m",
-        role_under_test="fast",
-        tiers_run=["fast"],
         think_modes=["off"],
         host_label="h",
         generated_at="t",
         dimensions=[DimensionResult(dimension=d, tasks=t) for d, t in by_dim.items()],
-        verdicts=[],
         latency_authoritative=False,
     )
 
@@ -93,10 +89,10 @@ def _report_with(*rows: tuple[str, str, int, int, str]) -> EvalReport:
     return _report(*(_result(*row) for row in rows))
 
 
-def _report_two_tiers() -> EvalReport:
+def _report_two_think_modes() -> EvalReport:
     return _report(
-        _result("restraint", "r1", 2, 4, tier="fast"),
-        _result("restraint", "r1", 3, 4, tier="quality"),
+        _result("restraint", "r1", 2, 4, think="off"),
+        _result("restraint", "r1", 3, 4, think="on"),
     )
 
 
@@ -256,7 +252,7 @@ def test_core_prompt_has_both_personas_and_the_context_block():
 
 def test_duplicate_report_cell_is_an_error():
     with pytest.raises(ValueError):
-        report_fixture_counts(_report_two_tiers())
+        report_fixture_counts(_report_two_think_modes())
 
 
 def test_report_counts_one_per_task():

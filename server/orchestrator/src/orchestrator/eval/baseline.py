@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
 
-"""Recommended-models manifest and the packaged-baseline JSON codec (#379).
+"""The packaged-baseline JSON codec (#379).
 
-`RECOMMENDED_MODELS` names the tag Sotto ships per tier so a baseline can be
-generated and displayed consistently. `to_json`/`from_json` round-trip a full
-`EvalReport`, including every nested dataclass, so a packaged baseline file
-can be read back exactly as it was written.
+`to_json`/`from_json` round-trip a full `EvalReport`, including every nested
+dataclass and its verdict, so a packaged baseline file can be read back exactly
+as it was written. `from_json` reads only the current one-model shape: a report
+written before #418 (with the old per-tier fields and no `verdict`) is refused, and
+`scripts/eval_convert_reports.py` converts one.
 
 `SUITE_VERSION` is defined here and re-exported from `orchestrator.eval` so
 there is a single source of truth for it; see the `orchestrator.eval`
@@ -23,41 +24,50 @@ from .types import (
     EvalReport,
     JudgeVerdict,
     LatencySample,
-    ModelTier,
     SampleStats,
     TaskResult,
-    Verdict,
 )
+from .verdict import ModelVerdict
 
 # Bump when the taskset or scorers change in a way that invalidates baselines.
 SUITE_VERSION = "v1"
 
+_VERDICT_KEYS = frozenset({"code", "summary"})
 
-@dataclasses.dataclass(frozen=True, slots=True)
-class RecommendedModel:
-    """One recommended model tag for a tier, as shipped by Sotto.
 
-    Arguments:
-        tag_env: The env var holding the tag, e.g. "SOTTO_MODEL_FAST".
-        default_tag: The tag used when the env var is unset, for baseline
-            file naming and display.
-        role: The tier the model is intended for.
-        label: A human-readable label, e.g. "Fast (26B MoE, MLX)".
+class BaselineFormatError(KeyError):
+    """A report file that is missing a field or carries a malformed one.
+
+    A ``KeyError`` because the usual cause is a missing key (a report in the
+    pre-#418 shape has no ``verdict``), but printed as plain text: a bare
+    ``KeyError`` would quote its message a second time.
     """
 
-    tag_env: str
-    default_tag: str
-    role: ModelTier
-    label: str
+    def __str__(self) -> str:
+        return str(self.args[0]) if self.args else ""
 
 
-RECOMMENDED_MODELS: tuple[RecommendedModel, ...] = (
-    RecommendedModel("SOTTO_MODEL_FAST", "gemma4:26b-mlx", "fast", "Fast (26B MoE, MLX)"),
-    RecommendedModel(
-        "SOTTO_MODEL_QUALITY", "gemma4:31b-mlx", "quality", "Quality (31B Dense, MLX)"
-    ),
-    RecommendedModel("SOTTO_MODEL_EDGE", "gemma4:e4b", "edge", "Edge (E4B, phone fallback)"),
-)
+def _verdict_from_dict(raw: object) -> ModelVerdict | None:
+    """Rebuild a report's verdict, refusing anything but ``{code, summary}``.
+
+    Arguments:
+        raw: The ``verdict`` value from the report JSON.
+
+    Returns:
+        The verdict, or None when the report has none.
+
+    Raises:
+        BaselineFormatError: When the value is neither null nor an object with
+            exactly the keys ``code`` and ``summary``.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) != _VERDICT_KEYS:
+        shape = sorted(raw) if isinstance(raw, dict) else type(raw).__name__
+        raise BaselineFormatError(
+            f"baseline verdict must be null or an object with code and summary, got {shape}"
+        )
+    return ModelVerdict(code=raw["code"], summary=raw["summary"])
 
 
 def to_json(report: EvalReport) -> str:
@@ -80,7 +90,12 @@ def from_json(blob: str) -> EvalReport:
 
     Returns:
         The fully reconstructed EvalReport, including every nested
-        dataclass (dimensions, tasks, stats, latency samples, verdicts).
+        dataclass (dimensions, tasks, stats, latency samples, verdict).
+
+    Raises:
+        BaselineFormatError: When a required field is missing, naming the field
+            (a report in the pre-#418 shape has no ``verdict`` key and fails
+            here), or when the verdict is malformed.
     """
     data = json.loads(blob)
 
@@ -92,26 +107,26 @@ def from_json(blob: str) -> EvalReport:
             )
             for dim in data["dimensions"]
         ]
-        verdicts = [Verdict(**v) for v in data["verdicts"]]
+        verdict = _verdict_from_dict(data["verdict"])
 
         return EvalReport(
             suite_version=data["suite_version"],
             model_tag=data["model_tag"],
-            role_under_test=data["role_under_test"],
-            tiers_run=list(data["tiers_run"]),
             think_modes=list(data["think_modes"]),
             host_label=data["host_label"],
             generated_at=data["generated_at"],
             dimensions=dimensions,
-            verdicts=verdicts,
             latency_authoritative=data["latency_authoritative"],
             judge_model=data.get("judge_model"),
+            verdict=verdict,
             notes=list(data.get("notes", [])),
             prompt_notes_used=bool(data.get("prompt_notes_used", False)),
             prompt_notes_sha256=data.get("prompt_notes_sha256"),
         )
+    except BaselineFormatError:
+        raise
     except KeyError as exc:
-        raise ValueError(f"baseline missing field: {exc}") from exc
+        raise BaselineFormatError(f"baseline missing field: {exc.args[0]}") from exc
 
 
 def _draw_from_dict(d: dict) -> Draw:
@@ -136,7 +151,6 @@ def _task_result_from_dict(t: dict) -> TaskResult:
     return TaskResult(
         dimension=t["dimension"],
         task_id=t["task_id"],
-        tier=t["tier"],
         think=t["think"],
         stats=stats,
         latency_p50=latency_p50,

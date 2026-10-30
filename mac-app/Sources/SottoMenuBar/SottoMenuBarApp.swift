@@ -4,7 +4,6 @@
 import AppKit
 import OrchestratorClient
 import Pairing
-import ServiceManagement
 import SottoDesign
 import SottoWorkspace
 import Supervisor
@@ -30,10 +29,16 @@ struct SottoMenuBarApp: App {
     @StateObject private var model = SupervisorModel(supervisor: SottoMenuBarApp.supervisor)
     @StateObject private var logs = ServiceLogsModel(source: SottoMenuBarApp.logStore)
     @StateObject private var pairing = PairingModel(connect: SottoMenuBarApp.makePairingDriver)
-    @StateObject private var chats = ChatsModel(service: SottoMenuBarApp.makeChatsService())
+    @StateObject private var chats = ChatsModel(
+        service: SottoMenuBarApp.makeChatsService(),
+        servedModels: SottoMenuBarApp.servedModels
+    )
     @StateObject private var projects = ProjectsModel(service: SottoMenuBarApp.makeProjectsService())
     @StateObject private var memories = MemoriesModel(service: SottoMenuBarApp.makeMemoriesService())
-    @StateObject private var models = ModelsModel(service: SottoMenuBarApp.makeModelsService())
+    @StateObject private var models = ModelsModel(
+        service: SottoMenuBarApp.makeModelsService(),
+        servedModels: SottoMenuBarApp.servedModels
+    )
     @StateObject private var settings = SettingsModel(
         store: SottoMenuBarApp.settingsStore,
         applier: AppSettingsApplier(supervisor: SottoMenuBarApp.supervisor),
@@ -64,6 +69,10 @@ struct SottoMenuBarApp: App {
     /// Where the operator's settings live. One instance, so the launch configuration the
     /// supervisor starts with and the values Settings edits are the same values.
     private static let settingsStore = UserDefaultsSettingsStore()
+
+    /// The one feed of served models: Chats reports each reply's model and Models shows
+    /// it as the model in use, so the two surfaces never disagree.
+    private static let servedModels = ServedModels()
 
     /// The one supervisor the app drives, launched with the saved configuration.
     ///
@@ -218,34 +227,6 @@ struct SottoMenuBarApp: App {
     /// The app's marketing version for the `hello` handshake, from the bundle.
     private static var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0-dev"
-    }
-}
-
-/// What a settings save does to the running appliance.
-///
-/// The two effects a settings form cannot express as a stored value: handing the
-/// supervisor the launch specs the new ports, model tags, and relay describe, and
-/// registering the login item. It holds the supervisor actor rather than the main-actor
-/// model that mirrors it, because reconfiguring is the actor's own business.
-struct AppSettingsApplier: SettingsApplier {
-    let supervisor: Supervisor
-
-    func apply(_ configuration: ServiceConfiguration) async {
-        await supervisor.reconfigure(specs: ServiceSpec.defaults(configuration: configuration))
-    }
-
-    /// Registers or unregisters Sotto as a login item.
-    ///
-    /// Registration needs a properly located and signed app bundle, so it can fail
-    /// during local development; the failure is thrown rather than logged, so Settings
-    /// can say so instead of leaving a switch that silently did nothing.
-    func setLoginItem(enabled: Bool) async throws {
-        if enabled, SMAppService.mainApp.status != .enabled {
-            try SMAppService.mainApp.register()
-        } else if !enabled, SMAppService.mainApp.status == .enabled {
-            // Unregistration is the async one of the pair (it waits on launchd).
-            try await SMAppService.mainApp.unregister()
-        }
     }
 }
 

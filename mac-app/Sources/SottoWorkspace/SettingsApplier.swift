@@ -14,7 +14,7 @@ import Supervisor
 public protocol SettingsApplier: Sendable {
     /// Hands the supervisor the launch configuration the new settings describe.
     ///
-    /// - Parameter configuration: The ports, model tags, and relay to launch with.
+    /// - Parameter configuration: The ports and relay to launch with.
     func apply(_ configuration: ServiceConfiguration) async
 
     /// Registers or unregisters Sotto as a login item.

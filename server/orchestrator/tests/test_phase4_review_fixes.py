@@ -23,7 +23,6 @@ import json
 
 from orchestrator.agent import run_agent_turn, run_agent_turn_buffered
 from orchestrator.audit import InMemoryAuditLog
-from orchestrator.model.router import ModelRouter
 from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
 from orchestrator.model.types import (
     ModelMessage,
@@ -35,10 +34,8 @@ from orchestrator.model.types import (
 )
 from orchestrator.schemas import Usage
 
-
-def _router() -> ModelRouter:
-    """Build a router with distinct tags so the resolved tier is observable."""
-    return ModelRouter({"fast": "tag-fast", "quality": "tag-quality", "edge": "tag-edge"})
+# The backend tag the turns in this module run on.
+_MODEL = "tag-x"
 
 
 def _spec(
@@ -120,7 +117,7 @@ async def test_invalid_arguments_are_not_dispatched_and_audited_error() -> None:
     await run_agent_turn_buffered(
         _ctx([ModelMessage(role="user", content="text mom")], [sms]),
         client=client,
-        router=_router(),
+        model=_MODEL,
         dispatcher=dispatcher,
         audit=audit,
     )
@@ -161,7 +158,7 @@ async def test_valid_arguments_are_dispatched() -> None:
     reply = await run_agent_turn_buffered(
         _ctx([ModelMessage(role="user", content="text mom")], [sms]),
         client=client,
-        router=_router(),
+        model=_MODEL,
         dispatcher=dispatcher,
         audit=InMemoryAuditLog(),
     )
@@ -193,7 +190,7 @@ async def test_confirm_override_escalates_low_risk_tool() -> None:
             confirm_overrides_chat={"set_timer": "always"},
         ),
         client=client,
-        router=_router(),
+        model=_MODEL,
         dispatcher=dispatcher,
         audit=audit,
     )
@@ -225,7 +222,7 @@ async def test_confirm_override_never_downgrades_high_risk_tool() -> None:
             confirm_overrides_project={"send_sms": "never"},
         ),
         client=client,
-        router=_router(),
+        model=_MODEL,
         dispatcher=dispatcher,
         audit=InMemoryAuditLog(),
     )
@@ -256,7 +253,7 @@ async def test_usage_accumulates_across_tool_iterations() -> None:
         async for e in run_agent_turn(
             _ctx([ModelMessage(role="user", content="hi")], [web]),
             client=client,
-            router=_router(),
+            model=_MODEL,
             dispatcher=dispatcher,
         )
     ]
@@ -288,7 +285,7 @@ async def test_ok_without_recorded_approval_is_rejected() -> None:
     await run_agent_turn_buffered(
         _ctx([ModelMessage(role="user", content="text")], [sms]),
         client=client,
-        router=_router(),
+        model=_MODEL,
         dispatcher=dispatcher,
         audit=audit,
     )
@@ -319,7 +316,7 @@ async def test_peer_id_is_recorded_on_the_audit_row() -> None:
     await run_agent_turn_buffered(
         _ctx([ModelMessage(role="user", content="hi")], [web], peer_id="node-abc"),
         client=client,
-        router=_router(),
+        model=_MODEL,
         dispatcher=dispatcher,
         audit=audit,
     )

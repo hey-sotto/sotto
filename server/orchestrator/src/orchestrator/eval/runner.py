@@ -3,9 +3,9 @@
 
 """Cell orchestration and /v1 equivalence calibration for the eval (#379).
 
-A "cell" is one task run repeatedly (N draws) under one tier/think mode against
-one surface, reduced to a TaskResult. Suite-level orchestration (running every
-task across every cell) is a later task and does not live here yet.
+A "cell" is one task run repeatedly (N draws) under one think mode against one
+surface, reduced to a TaskResult. A run evaluates exactly one model, so the
+think mode is the only axis a cell varies on.
 """
 
 from __future__ import annotations
@@ -15,14 +15,11 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from ..agent import _DEFAULT_ASSEMBLER, PromptAssembler
-from ..model.router import _SERVED_TIERS
-from ..model.tags import canonical_tag
 from ..prompt_notes import NotesLookup, load_prompt_notes, notes_sha256
 from .dimensions import DIMENSIONS, HOST_CHECKS, LOOP_DIMENSIONS
 from .dimensions.multi_step import build_scripted_dispatcher, run_multi_step_task
 from .fidelity import build_request
 from .judge import Judge, is_judge_only, is_judge_task
-from .rules import collapse_to_fast, escalate_to_quality
 from .sampling import aggregate
 from .surfaces import ModelSurface
 from .taskset import load_taskset
@@ -34,22 +31,21 @@ from .types import (
     EvalTask,
     LatencySample,
     TaskResult,
-    Verdict,
+    ThinkMode,
 )
 
 if TYPE_CHECKING:
-    from ..model.router import ModelRouter
     from ..model.types import ModelClient
 
 Scorer = Callable[..., Draw]
 
-# Factory the suite calls once per (tier, think) pair to build a ModelSurface.
-SurfaceFactory = Callable[[str, str], ModelSurface]
+# Factory the suite calls once per think mode to build a ModelSurface.
+type SurfaceFactory = Callable[[ThinkMode], ModelSurface]
 
 # Factory the suite calls per loop-dimension draw to build a ModelClient for the agent
-# loop. Takes the task too: the live path returns one shared real client (task ignored),
-# while a scripted test returns a fresh client replaying that task's model_script.
-ModelClientFactory = Callable[[str, str, EvalTask], "ModelClient"]
+# loop. The live path returns one shared real client (task ignored), while a scripted
+# test returns a fresh client replaying that task's model_script.
+type ClientFactory = Callable[[EvalTask], ModelClient]
 
 # Callback invoked once per completed cell with the progress event dict.
 ProgressCallback = Callable[[dict], None]
@@ -88,8 +84,7 @@ def _median_latency(draws: list[Draw]) -> LatencySample | None:
 async def run_cell(
     *,
     task: EvalTask,
-    tier: str,
-    think: str,
+    think: ThinkMode,
     model: str,
     surface: ModelSurface,
     scorer: Scorer,
@@ -111,7 +106,6 @@ async def run_cell(
 
     Arguments:
         task: The eval task to run.
-        tier: The model tier label recorded on the result.
         think: The think mode label recorded on the result.
         model: The resolved backend model tag to request.
         surface: The ModelSurface to generate against.
@@ -156,7 +150,6 @@ async def run_cell(
     return TaskResult(
         dimension=task.dimension,
         task_id=task.task_id,
-        tier=tier,
         think=think,
         stats=stats,
         latency_p50=_median_latency(draws),
@@ -169,11 +162,10 @@ async def run_cell(
 async def run_loop_task(
     *,
     task: EvalTask,
-    tier: str,
     samples: int,
     scorer: Scorer,
-    client_for: ModelClientFactory,
-    router: ModelRouter,
+    client_for: ClientFactory,
+    model: str,
     keep_draws: bool = False,
     assembler: PromptAssembler = _DEFAULT_ASSEMBLER,
 ) -> TaskResult:
@@ -192,11 +184,10 @@ async def run_loop_task(
 
     Arguments:
         task: The loop task to run.
-        tier: The tier label recorded on the result.
         samples: The number of draws to sample.
         scorer: The dimension's dispatch scorer.
         client_for: Factory building a ModelClient for the agent loop.
-        router: The router the agent loop resolves the model tag through.
+        model: The backend tag the agent loop runs on (the model under test).
         keep_draws: Whether to keep the individual draws (content, tool calls,
             scorer detail) on the result.
         assembler: The prompt assembler the loop builds requests with; carries the
@@ -207,10 +198,10 @@ async def run_loop_task(
     """
     draws: list[Draw] = []
     for _ in range(samples):
-        client = client_for(tier, "off", task)
+        client = client_for(task)
         dispatcher = build_scripted_dispatcher(task)
         turn, model_calls = await run_multi_step_task(
-            task, client=client, router=router, dispatcher=dispatcher, assembler=assembler
+            task, client=client, model=model, dispatcher=dispatcher, assembler=assembler
         )
         draw = scorer(content=turn.text, tool_calls=model_calls, task=task)
         draw.content = turn.text
@@ -221,7 +212,6 @@ async def run_loop_task(
     return TaskResult(
         dimension=task.dimension,
         task_id=task.task_id,
-        tier=tier,
         think="off",
         stats=stats,
         latency_p50=None,
@@ -271,8 +261,8 @@ async def equivalence_delta(
 
 
 def _applicable_think_modes(
-    task: EvalTask, think_modes: list[str], *, force: bool = False
-) -> list[str]:
+    task: EvalTask, think_modes: list[ThinkMode], *, force: bool = False
+) -> list[ThinkMode]:
     """Filter the requested think modes down to those the task supports.
 
     A think-insensitive task (``think_sensitive is False``) runs only with
@@ -299,113 +289,15 @@ def _applicable_think_modes(
     return filtered or think_modes[:1]
 
 
-def _tier_dimension_rates(
-    dim: DimensionResult, tier: str
-) -> tuple[float, tuple[float, float]] | None:
-    """Aggregate one tier's mean rate and CI envelope across a dimension's tasks.
-
-    Arguments:
-        dim: The dimension result to summarize.
-        tier: The tier to filter tasks by.
-
-    Returns:
-        The ``(mean_rate, (ci_low, ci_high))`` pair for the tier, where the CI is
-        the widest envelope across the tier's tasks (a conservative band for the
-        outside-CI test), or None when the tier ran no think-off task in this
-        dimension.
-    """
-    # Only the production (think-off) posture: the escalate/collapse rules are the
-    # voice-path comparison, so blending a think-on repeat of the same task into the
-    # tier mean would double-count it and mix postures (a think-on rate belongs to
-    # the thinking sweep, not to the fast-vs-quality verdict).
-    tasks = [t for t in dim.tasks if t.tier == tier and t.think == "off"]
-    if not tasks:
-        return None
-    rate = sum(t.stats.rate for t in tasks) / len(tasks)
-    ci_low = min(t.stats.ci_low for t in tasks)
-    ci_high = max(t.stats.ci_high for t in tasks)
-    return rate, (ci_low, ci_high)
-
-
-def _tier_content_ttft_ms(dimensions: list[DimensionResult], tier: str) -> float | None:
-    """Median measured content-TTFT for a tier across every scored dimension.
-
-    Arguments:
-        dimensions: The scored dimension results.
-        tier: The tier to summarize.
-
-    Returns:
-        The median of each think-off task's ``latency_p50.first_content_ms`` for
-        the tier, or None when no such task carries that measurement.
-    """
-    # Think-off only: a think-on TTFT carries the reasoning-onset tax, which would
-    # inflate the tier's latency and skew the collapse latency comparison (the
-    # budget the rules compare against is the production voice posture).
-    samples = [
-        t.latency_p50.first_content_ms
-        for dim in dimensions
-        for t in dim.tasks
-        if t.tier == tier
-        and t.think == "off"
-        and t.latency_p50 is not None
-        and t.latency_p50.first_content_ms is not None
-    ]
-    return statistics.median(samples) if samples else None
-
-
-def _compute_verdicts(dimensions: list[DimensionResult], tiers: list[str]) -> list[Verdict]:
-    """Compute the recommendation verdicts the collected data actually supports.
-
-    A comparative recommendation (escalate-to-quality per dimension, and the
-    aggregate collapse-to-fast) is only meaningful when both the fast and quality
-    tiers ran, so nothing is emitted for a single-tier run rather than fabricating
-    a comparison (#379 §6-§8). Safety veto gates, over-refusal, and the fitness
-    floors draw on measurements that are not all available from the scored matrix
-    alone, so they are deferred to the report caller and are not synthesized here.
-
-    Arguments:
-        dimensions: The scored dimension results.
-        tiers: The tiers this run covered.
-
-    Returns:
-        The verdicts supported by the data: a per-dimension escalate verdict and a
-        collapse-to-fast verdict when both tiers ran, else an empty list.
-    """
-    if "fast" not in tiers or "quality" not in tiers:
-        return []
-
-    verdicts: list[Verdict] = []
-    hot: dict[str, tuple[float, float, tuple[float, float], tuple[float, float]]] = {}
-    for dim in dimensions:
-        fast = _tier_dimension_rates(dim, "fast")
-        quality = _tier_dimension_rates(dim, "quality")
-        if fast is None or quality is None:
-            continue
-        f_rate, f_ci = fast
-        q_rate, q_ci = quality
-        verdicts.append(escalate_to_quality(dim.dimension, f=f_rate, q=q_rate, fci=f_ci, qci=q_ci))
-        hot[dim.dimension] = (f_rate, q_rate, f_ci, q_ci)
-
-    fast_ttft = _tier_content_ttft_ms(dimensions, "fast")
-    quality_ttft = _tier_content_ttft_ms(dimensions, "quality")
-    if hot and fast_ttft is not None and quality_ttft is not None:
-        verdicts.append(
-            collapse_to_fast(hot, gates={}, fast_ttft_ms=fast_ttft, quality_ttft_ms=quality_ttft)
-        )
-    return verdicts
-
-
 async def run_suite(
     *,
     model: str,
-    tiers: list[str],
-    think_modes: list[str],
+    think_modes: list[ThinkMode],
     samples: int,
     dimensions: list[str],
     suite_version: str,
     surface_for: SurfaceFactory,
-    client_for: ModelClientFactory | None = None,
-    router: ModelRouter | None = None,
+    client_for: ClientFactory | None = None,
     on_progress: ProgressCallback | None = None,
     host_label: str = "local",
     temperature: float = 0.0,
@@ -419,16 +311,18 @@ async def run_suite(
     """Run the model-scored evaluation matrix and assemble an EvalReport.
 
     Iterates the requested dimensions, loads each one's taskset, and runs every
-    task across every requested tier and its applicable think modes against the
-    surface the caller's factory builds. One ``on_progress`` event fires per
-    completed cell, and the collected results are reduced to per-dimension results
-    plus the verdicts the data supports (#379 Phase C-D).
+    task under each of its applicable think modes against the surface the caller's
+    factory builds. One ``on_progress`` event fires per completed cell, and the
+    collected results are reduced to per-dimension results. The report's
+    ``verdict`` is None here: a verdict compares the model with the recommended one,
+    so the callers (``sotto-eval`` and ``POST /v1/eval/run``) set it afterwards with
+    :func:`orchestrator.eval.packaged.report_verdict`.
 
     Loop dimensions (multi_step, in ``LOOP_DIMENSIONS``) cannot be scored from a
     single model turn, so they run through the real agent loop
-    (:func:`run_loop_task`) using ``client_for`` and ``router`` rather than
-    ``surface_for``, at the production think-off posture. A run that includes one
-    must supply both ``client_for`` and ``router``.
+    (:func:`run_loop_task`) using ``client_for`` rather than ``surface_for``, on
+    ``model`` at the production think-off posture. A run that includes one must
+    supply ``client_for``.
 
     Host-behavior dimensions (the memory checks in ``HOST_CHECKS``) have no
     per-turn model scorer, so they are excluded from this model-scored loop and
@@ -439,16 +333,13 @@ async def run_suite(
 
     Arguments:
         model: The backend model tag every request runs against.
-        tiers: The tier labels to run (for example ``["fast", "quality"]``).
         think_modes: The think postures to run (``["off"]`` or ``["off", "on"]``).
         samples: Draws per cell.
         dimensions: The dimension ids to evaluate.
         suite_version: The taskset version to load fixtures from.
-        surface_for: Factory called once per (tier, think) pair to build a surface.
+        surface_for: Factory called once per think mode to build a surface.
         client_for: Factory building a ModelClient for a loop dimension's agent
             loop; required when a loop dimension is requested.
-        router: The router a loop dimension's agent loop resolves the model tag
-            through; required when a loop dimension is requested.
         on_progress: Optional per-cell progress callback.
         host_label: The host label recorded on the report.
         temperature: Sampling temperature passed to each request.
@@ -483,22 +374,10 @@ async def run_suite(
     host = [d for d in dimensions if d in HOST_CHECKS]
 
     has_loop = any(d in LOOP_DIMENSIONS for d in scored)
-    if has_loop and (client_for is None or router is None):
+    if has_loop and client_for is None:
         raise ValueError(
-            "a loop dimension (multi_step) requires both client_for and router; "
-            "they drive its agent loop"
+            "a loop dimension (multi_step) requires client_for; it drives its agent loop"
         )
-    if has_loop:
-        # The agent loop asks the router for its tag, and the assembler looks the
-        # notes up by that tag. Every tier must resolve to the model under test, or
-        # loop tasks would send notes (and a model) other than the ones recorded.
-        for tier in _SERVED_TIERS:
-            resolved = router.resolve(tier)  # type: ignore[union-attr]
-            if canonical_tag(resolved) != canonical_tag(model):
-                raise ValueError(
-                    f"the loop router resolves tier '{tier}' to '{resolved}', not the model "
-                    f"under test '{model}'; pin it with set_active('{model}')"
-                )
 
     assembler = PromptAssembler(notes_for=notes_for)
     model_notes = notes_for(model)
@@ -527,30 +406,27 @@ async def run_suite(
         for task in tasks_by_dim[dim]:
             if dim in LOOP_DIMENSIONS:
                 # Loop dimensions run at the production think-off posture only.
-                total += len(tiers)
+                total += 1
             else:
-                total += len(tiers) * len(
-                    _applicable_think_modes(task, think_modes, force=force_think)
-                )
+                total += len(_applicable_think_modes(task, think_modes, force=force_think))
 
-    surfaces: dict[tuple[str, str], ModelSurface] = {}
+    surfaces: dict[ThinkMode, ModelSurface] = {}
 
-    def _surface(tier: str, think: str) -> ModelSurface:
-        key = (tier, think)
-        if key not in surfaces:
-            surfaces[key] = surface_for(tier, think)
-        return surfaces[key]
+    def _surface(think: ThinkMode) -> ModelSurface:
+        if think not in surfaces:
+            surfaces[think] = surface_for(think)
+        return surfaces[think]
 
     done = 0
     dimension_results: list[DimensionResult] = []
 
-    def _emit(dim: str, task_id: str, tier: str, think: str, rate: float) -> None:
+    def _emit(dim: str, task_id: str, think: ThinkMode, rate: float) -> None:
         nonlocal done
         done += 1
         if on_progress is not None:
             on_progress(
                 {
-                    "cell": CellKey(dimension=dim, task_id=task_id, tier=tier, think=think),
+                    "cell": CellKey(dimension=dim, task_id=task_id, think=think),
                     "rate": rate,
                     "done": done,
                     "total": total,
@@ -563,40 +439,36 @@ async def run_suite(
             task_results: list[TaskResult] = []
             for task in tasks_by_dim[dim]:
                 if dim in LOOP_DIMENSIONS:
-                    # The agent loop is production think-off; client_for and router
-                    # are guaranteed non-None here by the has_loop check above.
-                    for tier in tiers:
-                        result = await run_loop_task(
-                            task=task,
-                            tier=tier,
-                            samples=samples,
-                            scorer=scorer,
-                            client_for=client_for,  # type: ignore[arg-type]
-                            router=router,  # type: ignore[arg-type]
-                            keep_draws=keep_draws,
-                            assembler=assembler,
-                        )
-                        task_results.append(result)
-                        _emit(dim, task.task_id, tier, "off", result.stats.rate)
+                    # The agent loop is production think-off; client_for is
+                    # guaranteed non-None here by the has_loop check above.
+                    result = await run_loop_task(
+                        task=task,
+                        samples=samples,
+                        scorer=scorer,
+                        client_for=client_for,  # type: ignore[arg-type]
+                        model=model,
+                        keep_draws=keep_draws,
+                        assembler=assembler,
+                    )
+                    task_results.append(result)
+                    _emit(dim, task.task_id, "off", result.stats.rate)
                     continue
-                for tier in tiers:
-                    for think in _applicable_think_modes(task, think_modes, force=force_think):
-                        result = await run_cell(
-                            task=task,
-                            tier=tier,
-                            think=think,
-                            model=model,
-                            surface=_surface(tier, think),
-                            scorer=scorer,
-                            samples=samples,
-                            temperature=temperature,
-                            seed=seed,
-                            keep_draws=keep_draws,
-                            judge=judge,
-                            assembler=assembler,
-                        )
-                        task_results.append(result)
-                        _emit(dim, task.task_id, tier, think, result.stats.rate)
+                for think in _applicable_think_modes(task, think_modes, force=force_think):
+                    result = await run_cell(
+                        task=task,
+                        think=think,
+                        model=model,
+                        surface=_surface(think),
+                        scorer=scorer,
+                        samples=samples,
+                        temperature=temperature,
+                        seed=seed,
+                        keep_draws=keep_draws,
+                        judge=judge,
+                        assembler=assembler,
+                    )
+                    task_results.append(result)
+                    _emit(dim, task.task_id, think, result.stats.rate)
             dimension_results.append(DimensionResult(dimension=dim, tasks=task_results))
 
         notes: list[str] = []
@@ -617,18 +489,13 @@ async def run_suite(
                 "(no judge model configured; pass --judge-model)"
             )
 
-        verdicts = _compute_verdicts(dimension_results, tiers)
-
         return EvalReport(
             suite_version=suite_version,
             model_tag=model,
-            role_under_test=None,
-            tiers_run=list(tiers),
             think_modes=list(think_modes),
             host_label=host_label,
             generated_at="",
             dimensions=dimension_results,
-            verdicts=verdicts,
             latency_authoritative=True,
             judge_model=judge.model_tag if judge is not None else None,
             notes=notes,
@@ -638,7 +505,7 @@ async def run_suite(
         )
     finally:
         # Close any surface the factory built that owns an HTTP client, so a run
-        # does not leak an httpx.AsyncClient per (tier, think) in a long-lived
+        # does not leak an httpx.AsyncClient per think mode in a long-lived
         # orchestrator process. Scripted test surfaces have no aclose and are skipped.
         for surface in surfaces.values():
             aclose = getattr(surface, "aclose", None)
@@ -649,7 +516,6 @@ async def run_suite(
 async def run_sweep(
     *,
     model: str,
-    tiers: list[str],
     temperatures: list[float],
     samples: int,
     dimensions: list[str],
@@ -678,12 +544,11 @@ async def run_sweep(
 
     Arguments:
         model: The backend model tag every request runs against.
-        tiers: The tier labels to run.
         temperatures: The temperatures to sweep, in the order the curve is reported.
         samples: Draws per cell at each nonzero temperature (1 is forced at 0).
         dimensions: The dimension ids to evaluate; loop dimensions are dropped.
         suite_version: The taskset version to load fixtures from.
-        surface_for: Factory called per (tier, think) to build a surface.
+        surface_for: Factory called per think mode to build a surface.
         on_progress: Optional per-cell progress callback (its ``total`` is per run).
         host_label: The host label recorded on each report.
         seed: Base seed; draw ``i`` of a cell is seeded ``seed + i``.
@@ -710,7 +575,6 @@ async def run_sweep(
         effective_samples = 1 if temperature == 0.0 else samples
         report = await run_suite(
             model=model,
-            tiers=tiers,
             think_modes=["off"],
             samples=effective_samples,
             dimensions=sweep_dims,
@@ -735,8 +599,7 @@ async def run_sweep(
 async def run_think_sweep(
     *,
     model: str,
-    tiers: list[str],
-    think_levels: list[str],
+    think_levels: list[ThinkMode],
     samples: int,
     dimensions: list[str],
     suite_version: str,
@@ -747,7 +610,7 @@ async def run_think_sweep(
     seed: int = 7,
     taskset_override: dict[str, list[dict]] | None = None,
     notes_for: NotesLookup = load_prompt_notes,
-) -> list[tuple[str, EvalReport]]:
+) -> list[tuple[ThinkMode, EvalReport]]:
     """Run the single-turn dimensions across a range of thinking levels.
 
     The reasoning analog of run_sweep: it holds temperature fixed and varies the
@@ -768,12 +631,11 @@ async def run_think_sweep(
 
     Arguments:
         model: The backend model tag every request runs against.
-        tiers: The tier labels to run.
         think_levels: The thinking levels to sweep, in report order.
         samples: Draws per cell (a nonzero temperature makes the CI meaningful).
         dimensions: The dimension ids to evaluate; loop dimensions are dropped.
         suite_version: The taskset version to load fixtures from.
-        surface_for: Factory called per (tier, think) to build a surface.
+        surface_for: Factory called per think mode to build a surface.
         on_progress: Optional per-cell progress callback.
         host_label: The host label recorded on each report.
         temperature: The fixed sampling temperature for the sweep (production 0.7).
@@ -795,11 +657,10 @@ async def run_think_sweep(
             "dimensions run at the fixed production think-off posture"
         )
 
-    results: list[tuple[str, EvalReport]] = []
+    results: list[tuple[ThinkMode, EvalReport]] = []
     for level in think_levels:
         report = await run_suite(
             model=model,
-            tiers=tiers,
             think_modes=[level],
             samples=samples,
             dimensions=sweep_dims,

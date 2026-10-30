@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
 
-"""Live GPU serving tests for the fast tier (issue #25).
+"""Live GPU serving tests for the selected model (issue #25).
 
 These talk to a real Ollama on the Mac mini over its OpenAI-compatible endpoint,
 so they are marked ``gpu`` and deselected from the default cloud suite
 (``-m 'not gpu'``); they run only on the self-hosted Mac runner. They are the
-real-hardware backing for the fast tier and assert the same ModelClient
+real-hardware backing for the selected model and assert the same ModelClient
 invariants the mocked suite asserts (docs/specs/agent-loop.md sections 3.3, 5,
 11): ``health()`` is true against the live backend, a no-tool turn yields zero or
 more ``TextDelta`` then exactly one ``Completed`` with ``finish_reason == "stop"``,
@@ -15,7 +15,8 @@ backend.
 
 The backend URL and model tag come from the environment, never hardcoded, so the
 same test runs against any reachable Ollama: ``OLLAMA_HOST`` (default loopback)
-and ``SOTTO_MODEL_FAST`` (default the verified fast tag, see Decision Log #98).
+and ``SOTTO_MODEL`` (default ``gemma4:26b-mlx``, the tag the mini serves; see Decision
+Log #98).
 """
 
 from __future__ import annotations
@@ -39,7 +40,13 @@ from orchestrator.model.types import (
 pytestmark = pytest.mark.gpu
 
 OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
-FAST_TAG = os.environ.get("SOTTO_MODEL_FAST", "gemma4:26b")
+# tests/conftest.py fills an unset SOTTO_MODEL with a hermetic stand-in that no real
+# backend has, so that value counts as unset here and the live default applies.
+_HERMETIC_MODEL = "sotto-test-model:latest"
+_CONFIGURED_MODEL = os.environ.get("SOTTO_MODEL", "")
+MODEL_TAG = (
+    _CONFIGURED_MODEL if _CONFIGURED_MODEL not in ("", _HERMETIC_MODEL) else "gemma4:26b-mlx"
+)
 
 # Gemma 4 emits reasoning tokens before visible content, so a trivial turn needs
 # enough headroom to finish reasoning and still produce content under the cap.
@@ -49,7 +56,7 @@ _MAX_TOKENS = 512
 def _trivial_request() -> ModelRequest:
     """A short, no-tool completion request used by the live checks."""
     return ModelRequest(
-        model=FAST_TAG,
+        model=MODEL_TAG,
         messages=[
             ModelMessage(
                 role="user", content="In one short sentence, what is the capital of France?"

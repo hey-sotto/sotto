@@ -11,9 +11,8 @@ import Supervisor
 /// itself honors. A field that no service reads would be a switch that does nothing, so
 /// the surface deliberately stops here rather than mirroring the whole `.env`.
 ///
-/// Text fields are "empty means unset": an empty relay is the default community relays
-/// and an empty model tag leaves the orchestrator's own configured tag alone (the
-/// deployment's real `-mlx` tags, which the app must not overwrite with a guess).
+/// Text fields are "empty means unset": an empty relay is the default community relays.
+/// There is no model setting here: the model is chosen in the Models pane.
 public struct SottoSettings: Sendable, Equatable {
     /// Whether Sotto registers itself as a login item.
     public var startAtLogin: Bool
@@ -27,10 +26,6 @@ public struct SottoSettings: Sendable, Equatable {
     public var irohBindPort: Int
     /// The iroh relay URL (`SOTTO_IROH_RELAY_URL`), empty for the default relays.
     public var relayURL: String
-    /// The fast-tier model tag (`SOTTO_MODEL_FAST`), empty to leave it unset.
-    public var fastModel: String
-    /// The quality-tier model tag (`SOTTO_MODEL_QUALITY`), empty to leave it unset.
-    public var qualityModel: String
     /// An explicit `OLLAMA_HOST` the orchestrator sends model requests to, empty to talk
     /// to native Ollama directly. A value routes it through a front such as an
     /// observability proxy that forwards to Ollama.
@@ -50,8 +45,6 @@ public struct SottoSettings: Sendable, Equatable {
         ollamaPort: Int = 11434,
         irohBindPort: Int = 0,
         relayURL: String = "",
-        fastModel: String = "",
-        qualityModel: String = "",
         ollamaHostOverride: String = "",
         ollamaApiKey: String = "",
         manageModelEngine: Bool = false
@@ -62,8 +55,6 @@ public struct SottoSettings: Sendable, Equatable {
         self.ollamaPort = ollamaPort
         self.irohBindPort = irohBindPort
         self.relayURL = relayURL
-        self.fastModel = fastModel
-        self.qualityModel = qualityModel
         self.ollamaHostOverride = ollamaHostOverride
         self.ollamaApiKey = ollamaApiKey
         self.manageModelEngine = manageModelEngine
@@ -76,8 +67,6 @@ public struct SottoSettings: Sendable, Equatable {
             ollamaPort: ollamaPort,
             irohBindPort: irohBindPort,
             relayURL: relayURL,
-            fastModel: fastModel,
-            qualityModel: qualityModel,
             ollamaHostOverride: ollamaHostOverride,
             ollamaApiKey: ollamaApiKey,
             manageModelEngine: manageModelEngine
@@ -112,8 +101,6 @@ public struct SottoSettings: Sendable, Equatable {
     public func sanitized() -> SottoSettings {
         var clean = self
         clean.relayURL = relayURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        clean.fastModel = fastModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        clean.qualityModel = qualityModel.trimmingCharacters(in: .whitespacesAndNewlines)
         clean.ollamaHostOverride = ollamaHostOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         clean.ollamaApiKey = ollamaApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         return clean
@@ -122,8 +109,8 @@ public struct SottoSettings: Sendable, Equatable {
     /// Everything wrong with these settings, in field order. Empty means saveable.
     ///
     /// Validation happens before the save rather than after the launch: a port the app
-    /// cannot bind or a tag the backend cannot pull would otherwise surface as a service
-    /// that fails to start minutes later, with the reason buried in a log.
+    /// cannot bind or a relay URL the sidecar cannot parse would otherwise surface as a
+    /// service that fails to start minutes later, with the reason buried in a log.
     public var issues: [SettingsIssue] {
         let clean = sanitized()
         var issues: [SettingsIssue] = []
@@ -131,7 +118,6 @@ public struct SottoSettings: Sendable, Equatable {
         if let issue = Self.relayIssue(clean.relayURL) {
             issues.append(issue)
         }
-        issues.append(contentsOf: Self.modelIssues(clean))
         return issues
     }
 
@@ -204,18 +190,6 @@ public struct SottoSettings: Sendable, Equatable {
         }
         return nil
     }
-
-    private static func modelIssues(_ settings: SottoSettings) -> [SettingsIssue] {
-        [
-            (SettingsField.fastModel, settings.fastModel),
-            (SettingsField.qualityModel, settings.qualityModel),
-        ].compactMap { field, tag in
-            guard !tag.isEmpty, tag.rangeOfCharacter(from: .whitespacesAndNewlines) != nil else {
-                return nil
-            }
-            return SettingsIssue(field: field, message: "A model tag has no spaces, for example gemma4:26b.")
-        }
-    }
 }
 
 /// One editable settings field, so an issue can point at the control that owns it.
@@ -224,8 +198,6 @@ public enum SettingsField: String, Sendable, CaseIterable, Identifiable {
     case ollamaPort
     case irohBindPort
     case relayURL
-    case fastModel
-    case qualityModel
     case ollamaHostOverride
     case ollamaApiKey
 

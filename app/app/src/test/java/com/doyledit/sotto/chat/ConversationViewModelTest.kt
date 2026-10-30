@@ -4,6 +4,8 @@
 package com.doyledit.sotto.chat
 
 import com.doyledit.sotto.projects.StubProjectsClient
+import com.doyledit.sotto.session.InMemorySessionStateRepository
+import com.doyledit.sotto.transport.StubLinkStatusSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -95,6 +97,35 @@ class ConversationViewModelTest {
             assertEquals("Hello there friend", last.content)
             assertFalse(last.isStreaming)
             assertFalse(viewModel.state.value.isStreaming)
+            assertNull(viewModel.state.value.error)
+        }
+
+    @Test
+    fun aServedByEventIsReported() =
+        runTest(dispatcher) {
+            val fake = FakeClient()
+            val reported = mutableListOf<String>()
+            val viewModel =
+                ConversationViewModel(
+                    client = fake,
+                    projectsClient = StubProjectsClient,
+                    linkStatusSource = StubLinkStatusSource,
+                    sessionStore = InMemorySessionStateRepository(),
+                    servedModels = { reported += it },
+                )
+            viewModel.onIntent(ConversationIntent.InputChanged("Hi"))
+            viewModel.onIntent(ConversationIntent.Send())
+            runCurrent()
+
+            fake.events.send(StreamEvent.ServedBy("gemma4:31b-mlx"))
+            fake.events.send(StreamEvent.RoleStarted)
+            fake.events.send(StreamEvent.Delta("Hello"))
+            fake.events.send(StreamEvent.Done)
+            fake.events.close()
+            advanceUntilIdle()
+
+            assertEquals(listOf("gemma4:31b-mlx"), reported)
+            assertEquals("Hello", viewModel.state.value.messages.last().content)
             assertNull(viewModel.state.value.error)
         }
 

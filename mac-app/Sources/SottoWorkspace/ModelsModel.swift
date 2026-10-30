@@ -5,8 +5,9 @@ import Combine
 import Foundation
 import OrchestratorClient
 
-/// The view model behind the Models pane: which models the mini has, which single one
-/// every turn runs on, which are warm in memory, and the download that adds another.
+/// The view model behind the Models pane: which models the mini has and how each one
+/// compares with the recommended model, which single one every turn runs on, which are
+/// warm in memory, and the download that adds another.
 ///
 /// It owns exactly the state the pane renders and talks to the orchestrator only
 /// through `ModelsService`, so the whole surface (including a complete download) is
@@ -24,8 +25,12 @@ import OrchestratorClient
 public final class ModelsModel: ObservableObject {
     /// Installed models, sorted by tag.
     @Published public private(set) var installed: [InstalledModel] = []
-    /// The pinned active tag, or nil when the fast/quality tier routing is on.
+    /// The model every turn runs on, or nil before the first catalog read lands.
     @Published public private(set) var active: String?
+    /// The recommended model's tag, or nil before the first catalog read lands.
+    @Published public private(set) var recommended: String?
+    /// Where the full model comparison is published, or nil before the first read.
+    @Published public private(set) var evaluationsURL: URL?
     /// The models currently resident on the mini.
     @Published public private(set) var loaded: [ResidentModel] = []
     /// The open model, or nil when none is open.
@@ -46,20 +51,17 @@ public final class ModelsModel: ObservableObject {
     private(set) var downloadTask: Task<Void, Never>?
     /// The running eval, so it can be cancelled and awaited.
     private(set) var evalTask: Task<Void, Never>?
+    /// Whether a catalog read has ever landed, which makes a later reload quiet.
+    private var hasLoadedCatalog = false
+    /// Catalog reads started and not yet answered.
+    private var catalogReadsInFlight = 0
 
-    /// Creates the model over its management seam.
-    public init(service: ModelsService) {
+    /// Creates the model over its management seam, following `servedModels` if given.
+    public init(service: ModelsService, servedModels: ServedModels? = nil) {
         self.service = service
-    }
-
-    /// Whether the brain is routing per tier rather than running one pinned model.
-    public var isRouting: Bool {
-        active == nil
-    }
-
-    /// The open model, or nil.
-    public var selectedModel: InstalledModel? {
-        installed.first { $0.name == selection }
+        servedModels?.observe { [weak self] tag in
+            self?.applyServed(tag)
+        }
     }
 
     /// The resident entry for a tag, or nil when the model is not loaded.
@@ -77,8 +79,8 @@ public final class ModelsModel: ObservableObject {
     /// Reads the catalog.
     ///
     /// Safe to call again (the pane's `task` runs it on appear): it keeps the open
-    /// model rather than jumping back to the first, and only closes it when the mini
-    /// no longer has it (removed elsewhere, or never finished downloading).
+    /// model rather than jumping back, and only moves it when the mini no longer lists
+    /// it (removed elsewhere, or never finished downloading).
     public func load() async {
         let owned = phase == .idle
         if owned {
@@ -90,34 +92,49 @@ public final class ModelsModel: ObservableObject {
         }
     }
 
+    /// Re-reads the catalog without entering the loading phase, for a refresh while the
+    /// pane is showing (the model in use or a verdict may have changed elsewhere).
+    ///
+    /// Quiet once a read has landed: it fires every time the app comes forward, and a
+    /// banner for a background refresh the human never asked for reads as a fault.
+    /// The last catalog stays on screen.
+    public func reload() async {
+        await refreshCatalog(reportsFailure: !hasLoadedCatalog)
+    }
+
     /// Opens a model, or closes the open one with nil.
     public func select(_ name: String?) {
         errorMessage = nil
         selection = name
     }
 
-    // MARK: - Picking the active model
+    // MARK: - Picking the model in use
 
-    /// Pins one model as the single model every turn runs on.
+    /// Makes one model the single model every turn runs on, pinning it resident.
     ///
-    /// - Parameter name: The backend tag to pin.
+    /// - Parameter name: The backend tag to use.
     public func use(_ name: String) async {
-        guard name != active else {
+        // One switch at a time: a second would race the first to the server.
+        guard name != active, phase != .switching else {
             return
         }
         await setActive(name)
     }
 
-    /// Hands the choice back to the fast/quality tier routing (api.md section 6.1).
-    public func useTierRouting() async {
-        guard active != nil else {
-            return
+    /// Applies a reply's served model as the model in use. A read started before the
+    /// reply could carry the model from before a switch, so it is dropped; when that
+    /// drops a read, or the model changed, one quiet read follows.
+    func applyServed(_ tag: String) {
+        let refetch = tag != active || catalogReadsInFlight > 0
+        catalogToken += 1
+        active = tag
+        if refetch {
+            Task { [weak self] in await self?.refreshCatalog(reportsFailure: false) }
         }
-        await setActive(nil)
     }
 
     /// Sends one active-model change and re-reads what it did.
-    private func setActive(_ name: String?) async {
+    private func setActive(_ name: String) async {
         errorMessage = nil
         phase = .switching
         defer { phase = .idle }
@@ -125,6 +142,8 @@ public final class ModelsModel: ObservableObject {
             active = try await service.setActive(name)
         } catch {
             report(error)
+            // The server may have switched before the answer was lost: show what it uses.
+            await refreshCatalog(reportsFailure: false)
             return
         }
         // The pin loaded the model resident, so the residency the pane shows is stale
@@ -220,11 +239,6 @@ public final class ModelsModel: ObservableObject {
 
     // MARK: - Evaluating
 
-    /// The default tiers a run scores against when nothing more specific is known.
-    ///
-    /// The catalog carries no per-model role, so a run defaults to scoring the tag
-    /// against both tiers rather than guessing one.
-    static let defaultEvalTiers = ["fast", "quality"]
     /// The default think modes a run scores. Voice reasoning runs `think: false`
     /// unconditionally (see `CLAUDE.md`), so `off` is what the mac-app exercises.
     static let defaultEvalThink = ["off"]
@@ -247,7 +261,6 @@ public final class ModelsModel: ObservableObject {
         eval = ModelEval(tag: resolved)
         let request = EvalRunRequest(
             model: resolved,
-            tiers: ModelsModel.defaultEvalTiers,
             think: ModelsModel.defaultEvalThink,
             samples: ModelsModel.defaultEvalSamples,
             dimensions: nil
@@ -286,6 +299,9 @@ public final class ModelsModel: ObservableObject {
                     eval?.apply(progress)
                 case let .report(report):
                     finishEval(.finished(report))
+                    // Show this Mac's saved verdict. A failed re-read stays quiet: the
+                    // run succeeded, and a banner would read as the eval failing.
+                    await refreshCatalog(reportsFailure: false)
                     return
                 }
             }
@@ -327,10 +343,13 @@ public final class ModelsModel: ObservableObject {
     /// that re-reads can change what is installed: a load, a switch, and above all a
     /// finished download, which is how the first model on a fresh mini arrives.
     ///
+    /// - Parameter reportsFailure: Whether a failure sets `errorMessage`.
     /// - Returns: Whether this call's read is the one that landed.
-    @discardableResult private func refreshCatalog() async -> Bool {
+    @discardableResult private func refreshCatalog(reportsFailure: Bool = true) async -> Bool {
         catalogToken += 1
         let token = catalogToken
+        catalogReadsInFlight += 1
+        defer { catalogReadsInFlight -= 1 }
         do {
             let catalog = try await service.catalog()
             // A newer read owns the surface now, and its rows must not be overwritten
@@ -340,32 +359,38 @@ public final class ModelsModel: ObservableObject {
             }
             installed = catalog.models.sorted { $0.name < $1.name }
             active = catalog.active
+            recommended = catalog.recommended
+            evaluationsURL = catalog.evaluationsURL
             loaded = catalog.loaded
+            hasLoadedCatalog = true
             reconcileSelection()
             return true
         } catch {
             guard token == catalogToken else {
                 return false
             }
-            report(error)
+            if reportsFailure {
+                report(error)
+            }
             return false
         }
     }
 
     /// Points the surface at something sensible after the catalog changed under it.
     ///
-    /// A selection the new catalog no longer carries falls back to the active model,
-    /// then to the first row. Landing on the active one is the useful default: it is
-    /// the model every turn is actually running on.
+    /// A selection the new rows no longer carry falls back to the model in use, then
+    /// to the recommended one, then to the first row. Landing on the one in use is the
+    /// useful default: it is the model every turn is actually running on, and it always
+    /// has a row (installed or not), so after a landed read that is where this lands.
     private func reconcileSelection() {
-        if let selection, installed.contains(where: { $0.name == selection }) {
-            return
+        let tags = rows.map(\.tag)
+        for candidate in [selection, active, recommended] {
+            if let candidate, tags.contains(candidate) {
+                selection = candidate
+                return
+            }
         }
-        if let active, installed.contains(where: { $0.name == active }) {
-            selection = active
-            return
-        }
-        selection = installed.first?.name
+        selection = tags.first
     }
 
     /// Records a failure in words the pane can show.

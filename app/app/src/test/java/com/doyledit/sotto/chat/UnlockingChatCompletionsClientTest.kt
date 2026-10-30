@@ -125,6 +125,25 @@ class UnlockingChatCompletionsClientTest {
         }
 
     @Test
+    fun aServedByAloneDoesNotBlockTheRetry() =
+        runBlocking {
+            // ServedBy names the model, it shows no reply text, so it never makes a turn
+            // unsafe to retry.
+            val delegate =
+                ScriptedClient(
+                    listOf(
+                        listOf(StreamEvent.ServedBy("gemma4:26b-mlx"), lockedError),
+                        listOf(StreamEvent.RoleStarted, StreamEvent.Delta("ok"), StreamEvent.Done),
+                    ),
+                )
+
+            val events = decorator(delegate, Outcome.Delivered).stream(prompt).toList()
+
+            assertEquals(2, delegate.calls)
+            assertTrue(events.none { it is StreamEvent.Failed })
+        }
+
+    @Test
     fun aSuccessfulTurnPassesThroughUntouched() =
         runBlocking {
             val ok = listOf(StreamEvent.RoleStarted, StreamEvent.Delta("hey"), StreamEvent.Done)

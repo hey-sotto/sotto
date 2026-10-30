@@ -552,7 +552,7 @@ async def test_streaming_completion_passes_through_untouched(harness: _Harness) 
     """A streamed completion arrives as ordered data: chunks ending in [DONE]."""
     payload = json.dumps(
         {
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "stream": True,
         }

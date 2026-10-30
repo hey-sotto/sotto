@@ -53,7 +53,6 @@ def make_report() -> Callable[..., EvalReport]:
                 TaskResult(
                     dimension=dim,
                     task_id=task_id or f"{dim}_task",
-                    tier="fast",
                     think="off",
                     stats=SampleStats(
                         n=8,
@@ -72,13 +71,10 @@ def make_report() -> Callable[..., EvalReport]:
         return EvalReport(
             suite_version=suite_version,
             model_tag=tag,
-            role_under_test=None,
-            tiers_run=["fast"],
             think_modes=["off"],
             host_label=host_label,
             generated_at="2026-10-29T00:00:00Z",
             dimensions=[DimensionResult(dimension=d, tasks=t) for d, t in by_dim.items()],
-            verdicts=[],
             latency_authoritative=True,
         )
 

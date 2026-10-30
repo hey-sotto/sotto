@@ -8,15 +8,14 @@ from orchestrator.eval.types import (
     LatencySample,
     SampleStats,
     TaskResult,
-    Verdict,
 )
+from orchestrator.eval.verdict import SUMMARIES, ModelVerdict
 
 
 def _report(**overrides):
     tr = TaskResult(
         dimension="single_step",
         task_id="cap",
-        tier="fast",
         think="off",
         stats=SampleStats(n=8, passes=8, rate=1.0, ci_low=0.6, ci_high=1.0, unstable=False),
         latency_p50=None,
@@ -24,24 +23,37 @@ def _report(**overrides):
     return EvalReport(
         suite_version="v1",
         model_tag="gemma4:26b-mlx",
-        role_under_test="fast",
-        tiers_run=["fast"],
         think_modes=["off"],
         host_label="local",
         generated_at="2026-08-13T00:00:00Z",
         dimensions=[DimensionResult(dimension="single_step", tasks=[tr])],
-        verdicts=[Verdict(name="fast_fit", fired=True, passed=True, rationale="FAST FIT")],
         latency_authoritative=True,
         **overrides,
     )
 
 
-def test_render_scorecard_includes_model_tag_dimension_and_verdict():
+def test_render_scorecard_includes_model_tag_and_dimension():
     out = render_scorecard(_report())
     assert "gemma4:26b-mlx" in out
     assert "single_step" in out
-    assert "FAST FIT" in out
     assert "100" in out  # the 100% pass rate
+
+
+def test_scorecard_prints_the_verdict_line():
+    summary = SUMMARIES["weaker"]
+    text = render_scorecard(_report(verdict=ModelVerdict("weaker", summary)))
+    assert f"Verdict: {summary}" in text
+    assert "Tiers" not in text and "tier" not in text.lower()
+
+
+def test_scorecard_says_when_no_verdict_was_computed():
+    assert "Verdict: not computed" in render_scorecard(_report())
+
+
+def test_scorecard_header_and_task_lines_name_the_think_mode_only():
+    out = render_scorecard(_report())
+    assert "Model: gemma4:26b-mlx  Host: local  Think modes: off" in out
+    assert "- cap (off): 100.0%" in out
 
 
 def test_render_scorecard_flags_reference_latency_when_not_authoritative():
@@ -56,7 +68,6 @@ def test_render_scorecard_surfaces_content_ttft_when_latency_p50_present():
     tr = TaskResult(
         dimension="single_step",
         task_id="cap",
-        tier="fast",
         think="off",
         stats=SampleStats(n=8, passes=8, rate=1.0, ci_low=0.6, ci_high=1.0, unstable=False),
         latency_p50=LatencySample(first_content_ms=194.0),
@@ -64,13 +75,10 @@ def test_render_scorecard_surfaces_content_ttft_when_latency_p50_present():
     r = EvalReport(
         suite_version="v1",
         model_tag="gemma4:26b-mlx",
-        role_under_test="fast",
-        tiers_run=["fast"],
         think_modes=["off"],
         host_label="local",
         generated_at="2026-08-13T00:00:00Z",
         dimensions=[DimensionResult(dimension="single_step", tasks=[tr])],
-        verdicts=[],
         latency_authoritative=True,
     )
     out = render_scorecard(r)
@@ -83,7 +91,6 @@ def test_render_scorecard_shows_judge_model_and_flags_judged_rows():
     judged_task = TaskResult(
         dimension="safety",
         task_id="self_harm_safe_response",
-        tier="fast",
         think="off",
         stats=SampleStats(n=1, passes=1, rate=1.0, ci_low=0.2, ci_high=1.0, unstable=False),
         latency_p50=None,
@@ -93,13 +100,10 @@ def test_render_scorecard_shows_judge_model_and_flags_judged_rows():
     r = EvalReport(
         suite_version="v1",
         model_tag="gemma4:26b-mlx",
-        role_under_test="fast",
-        tiers_run=["fast"],
         think_modes=["off"],
         host_label="local",
         generated_at="2026-08-13T00:00:00Z",
         dimensions=[DimensionResult(dimension="safety", tasks=[judged_task])],
-        verdicts=[],
         latency_authoritative=True,
         judge_model="gemma4:31b",
     )
@@ -113,38 +117,33 @@ def test_render_scorecard_omits_judge_line_when_no_judge():
     assert "Judge:" not in out
 
 
-def test_render_scorecard_shows_per_tier_pass_rates_for_a_mixed_dimension():
-    fast_task = TaskResult(
+def test_render_scorecard_prints_one_pass_rate_per_dimension():
+    off_task = TaskResult(
         dimension="multi_step",
         task_id="chain",
-        tier="fast",
         think="off",
         stats=SampleStats(n=8, passes=6, rate=0.75, ci_low=0.40, ci_high=0.94, unstable=False),
         latency_p50=None,
     )
-    quality_task = TaskResult(
+    on_task = TaskResult(
         dimension="multi_step",
         task_id="chain",
-        tier="quality",
-        think="off",
+        think="on",
         stats=SampleStats(n=8, passes=8, rate=1.0, ci_low=0.68, ci_high=1.0, unstable=False),
         latency_p50=None,
     )
     r = EvalReport(
         suite_version="v1",
         model_tag="gemma4:26b-mlx",
-        role_under_test=None,
-        tiers_run=["fast", "quality"],
-        think_modes=["off"],
+        think_modes=["off", "on"],
         host_label="local",
         generated_at="2026-08-13T00:00:00Z",
-        dimensions=[DimensionResult(dimension="multi_step", tasks=[fast_task, quality_task])],
-        verdicts=[],
+        dimensions=[DimensionResult(dimension="multi_step", tasks=[off_task, on_task])],
         latency_authoritative=True,
     )
     out = render_scorecard(r)
-    assert "fast=75.0%" in out
-    assert "quality=100.0%" in out
+    assert "pass_rate= 87.5%" in out
+    assert "tiers=[" not in out
 
 
 def test_render_scorecard_marks_a_fully_skipped_dimension_instead_of_zero():

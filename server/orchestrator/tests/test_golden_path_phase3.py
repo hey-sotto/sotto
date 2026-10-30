@@ -247,7 +247,7 @@ async def test_phase3_golden_path(
         "POST",
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": transcript}],
             "stream": True,
         },

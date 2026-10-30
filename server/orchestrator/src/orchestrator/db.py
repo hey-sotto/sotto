@@ -107,22 +107,31 @@ def to_sync_url(db_url: str) -> str:
     return f"{backend}+{sync_driver}://{rest}"
 
 
+def default_data_dir() -> Path:
+    """Return the per-user directory the orchestrator keeps its durable state in.
+
+    On macOS this is the app's Application Support directory; elsewhere it is the
+    XDG data directory. Both are absolute, per-user, per-deployment locations, so a
+    checkout never accumulates state and a service started with ``/`` as its working
+    directory (launchd does that) never tries to write to a read-only root.
+
+    Returns:
+        The absolute path to the data directory. It need not exist yet.
+    """
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "SOTTO"
+    xdg = os.environ.get("XDG_DATA_HOME")
+    return (Path(xdg) if xdg else Path.home() / ".local" / "share") / "sotto"
+
+
 def _default_db_path() -> Path:
     """Return the default SQLite file location, outside the repository tree.
 
-    On macOS this is the app's Application Support directory; elsewhere it is the
-    XDG data directory. Both are per-user, per-deployment locations so a checkout
-    never accumulates a database file.
-
     Returns:
-        The absolute path to the default SQLite database file.
+        The absolute path to the default SQLite database file, in
+        :func:`default_data_dir`.
     """
-    if sys.platform == "darwin":
-        base = Path.home() / "Library" / "Application Support" / "SOTTO"
-    else:
-        xdg = os.environ.get("XDG_DATA_HOME")
-        base = (Path(xdg) if xdg else Path.home() / ".local" / "share") / "sotto"
-    return base / "sotto.db"
+    return default_data_dir() / "sotto.db"
 
 
 def resolve_database_url() -> str:

@@ -69,7 +69,7 @@ cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 swiftformat --lint . && swiftlint && swift test
 ```
 
-The orchestrator `pytest` gate deselects live-backend tests by default (`-m 'not gpu'`), so it needs no model or GPU. The `gpu`-marked suite (`uv run pytest -m gpu`) needs a real Ollama with the fast tier pulled and runs on the self-hosted Mac runner via the `CI (GPU, self-hosted)` workflow; it is a supplementary signal, not the required cloud gate.
+The orchestrator `pytest` gate deselects live-backend tests by default (`-m 'not gpu'`), so it needs no model or GPU. The `gpu`-marked suite (`uv run pytest -m gpu`) needs a real Ollama with the selected model pulled and runs on the self-hosted Mac runner via the `CI (GPU, self-hosted)` workflow; it is a supplementary signal, not the required cloud gate.
 
 The `integration`-marked suite drives the real `sotto-sidecar` binary bridging a live orchestrator on loopback (the Phase 0 data-plane slice). The default `pytest` run still collects these tests, but their fixture skips at runtime when no binary is built, so the gate stays green without Rust. To run them, build the sidecar first and point the tests at it:
 

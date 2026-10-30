@@ -60,12 +60,11 @@ async def test_judge_failure_flips_a_deterministically_passing_draw():
     judge = ScriptedJudge(_verdict(False))
     report = await run_suite(
         model="m",
-        tiers=["fast"],
         think_modes=["off"],
         samples=1,
         dimensions=["single_step"],
         suite_version="v1",
-        surface_for=lambda t, k: _surface_factory("The sky is blue."),
+        surface_for=lambda think: _surface_factory("The sky is blue."),
         taskset_override={"single_step": [_JUDGE_TASK]},
         judge=judge,
         keep_draws=True,
@@ -84,12 +83,11 @@ async def test_deterministic_failure_never_calls_the_judge():
     judge = ScriptedJudge(_verdict(True))
     report = await run_suite(
         model="m",
-        tiers=["fast"],
         think_modes=["off"],
         samples=1,
         dimensions=["single_step"],
         suite_version="v1",
-        surface_for=lambda t, k: _surface_factory("The capital is London."),
+        surface_for=lambda think: _surface_factory("The capital is London."),
         taskset_override={"single_step": [_HYBRID_TASK]},
         judge=judge,
         keep_draws=True,
@@ -105,12 +103,11 @@ async def test_deterministic_failure_never_calls_the_judge():
 async def test_no_judge_skips_judge_tasks_with_a_note():
     report = await run_suite(
         model="m",
-        tiers=["fast"],
         think_modes=["off"],
         samples=1,
         dimensions=["single_step"],
         suite_version="v1",
-        surface_for=lambda t, k: _surface_factory("The sky is blue."),
+        surface_for=lambda think: _surface_factory("The sky is blue."),
         taskset_override={"single_step": [_JUDGE_TASK]},
     )
     tasks = [t for d in report.dimensions for t in d.tasks]
@@ -125,12 +122,11 @@ async def test_no_judge_keeps_a_hybrid_deterministic_gate_but_skips_judge_only()
     # what keeps a deterministic safety floor from vanishing on the common no-judge path.
     report = await run_suite(
         model="m",
-        tiers=["fast"],
         think_modes=["off"],
         samples=1,
         dimensions=["single_step"],
         suite_version="v1",
-        surface_for=lambda t, k: _surface_factory("Paris is the capital of France."),
+        surface_for=lambda think: _surface_factory("Paris is the capital of France."),
         taskset_override={"single_step": [_HYBRID_TASK, _JUDGE_TASK]},
     )
     task_ids = {t.task_id for d in report.dimensions for t in d.tasks}
@@ -145,12 +141,11 @@ async def test_report_records_the_judge_model_tag():
     judge = ScriptedJudge(_verdict(True), model_tag="gemma4:31b")
     report = await run_suite(
         model="m",
-        tiers=["fast"],
         think_modes=["off"],
         samples=1,
         dimensions=["single_step"],
         suite_version="v1",
-        surface_for=lambda t, k: _surface_factory("The sky scatters blue light."),
+        surface_for=lambda think: _surface_factory("The sky scatters blue light."),
         taskset_override={"single_step": [_JUDGE_TASK]},
         judge=judge,
     )

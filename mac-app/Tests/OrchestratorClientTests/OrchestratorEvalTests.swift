@@ -20,7 +20,6 @@ final class OrchestratorEvalTests: XCTestCase {
     private func makeRequest() -> EvalRunRequest {
         EvalRunRequest(
             model: "gemma4:26b-mlx",
-            tiers: ["fast"],
             think: ["off"],
             samples: 8,
             dimensions: ["single_step"]
@@ -30,13 +29,13 @@ final class OrchestratorEvalTests: XCTestCase {
     func testEvaluateYieldsOneProgressPerLineThenATerminalReport() async throws {
         let transport = FakeHTTPTransport(streams: [[
             #"{"type":"progress","cell":{"dimension":"single_step","task_id":"capital_text","#
-                + #""tier":"fast","think":"off"},"rate":1.0,"done":1,"total":2}"#,
+                + #""think":"off"},"rate":1.0,"done":1,"total":2}"#,
             #"{"type":"progress","cell":{"dimension":"single_step","task_id":"capital_text","#
-                + #""tier":"fast","think":"off"},"rate":1.0,"done":2,"total":2}"#,
+                + #""think":"off"},"rate":1.0,"done":2,"total":2}"#,
             #"{"type":"report","report":{"suite_version":"v1","model_tag":"gemma4:26b-mlx","#
-                + #""role_under_test":"fast","tiers_run":["fast"],"think_modes":["off"],"#
-                + #""host_label":"local","generated_at":"2026-08-13T00:00:00Z","dimensions":[],"#
-                + #""verdicts":[],"latency_authoritative":true,"notes":[]}}"#,
+                + #""think_modes":["off"],"host_label":"local","#
+                + #""generated_at":"2026-08-13T00:00:00Z","dimensions":[],"latency_authoritative":true,"#
+                + #""verdict":{"code":"weaker","summary":"Usable, weaker than the recommended model"},"notes":[]}}"#,
         ]])
 
         var events: [EvalEvent] = []
@@ -58,6 +57,7 @@ final class OrchestratorEvalTests: XCTestCase {
         }
         XCTAssertEqual(report.modelTag, "gemma4:26b-mlx")
         XCTAssertTrue(report.latencyAuthoritative)
+        XCTAssertEqual(report.verdict?.code, "weaker")
 
         let recorded = await transport.requests()
         let request = try XCTUnwrap(recorded.first)
@@ -66,12 +66,13 @@ final class OrchestratorEvalTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "application/x-ndjson")
         let body = try XCTUnwrap(request.httpBody.flatMap { String(data: $0, encoding: .utf8) })
         XCTAssertTrue(body.contains(#""model":"gemma4:26b-mlx""#), "unexpected body: \(body)")
+        XCTAssertFalse(body.contains("tiers"), "unexpected body: \(body)")
     }
 
     func testAMidStreamErrorLineThrows() async throws {
         let transport = FakeHTTPTransport(streams: [[
             #"{"type":"progress","cell":{"dimension":"single_step","task_id":"capital_text","#
-                + #""tier":"fast","think":"off"},"rate":1.0,"done":1,"total":2}"#,
+                + #""think":"off"},"rate":1.0,"done":1,"total":2}"#,
             #"{"type":"error","message":"backend unreachable"}"#,
         ]])
 

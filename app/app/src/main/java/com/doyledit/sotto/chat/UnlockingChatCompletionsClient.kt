@@ -64,7 +64,10 @@ class UnlockingChatCompletionsClient(
             }
         }
 
-    /** Whether an event represents shown reply content, which a retry could not un-show. */
+    /**
+     * Whether an event represents shown reply content, which a retry could not un-show.
+     * [StreamEvent.ServedBy] is metadata (the retry reports its own), so it never counts.
+     */
     private fun StreamEvent.isContent(): Boolean =
         this is StreamEvent.RoleStarted ||
             this is StreamEvent.Delta ||

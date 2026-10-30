@@ -17,7 +17,7 @@ Run from `server/orchestrator` (the `uv` env with the `orchestrator` package):
 
 ```bash
 # 1. Dump the model's judged-task replies (thinking off, real prompt assembler).
-#    Gemma tiers need an engine where think:false works (see ollama/ollama#17823);
+#    Gemma models need an engine where think:false works (see ollama/ollama#17823);
 #    a newer model under test may need a newer engine. Capture each on its own engine.
 uv run python ../../scripts/eval_judging_capture.py \
     --host http://localhost:11434 --samples 2 \
@@ -72,3 +72,25 @@ test (no self-preference); grading is **blind**; reliability is measured by
 measures sampling noise. See the methodology README for the full rationale and the v1
 findings (safety floor robust; brevity verdict policy-dependent; the judged axis is a
 floor check, not a ranking).
+
+## Refresh the reports, the comparison, and the pages
+
+Each committed report carries the verdict its `comparison.json` row gives it. A run never
+computes one (`sotto-eval` writes `"verdict": null`), and rebuilding `comparison.json` can
+move a model's verdict, so after adding or replacing a report under `eval/baselines/v1/` or
+`eval/comparison/v1/untuned/`, refresh in this order from `server/orchestrator`:
+
+```bash
+# 1. Convert any pre-#418 report (tiers_run, no verdict) and restamp every verdict.
+uv run python ../../scripts/eval_convert_reports.py eval/baselines/v1 eval/comparison/v1/untuned
+# 2. Rebuild comparison.json from the reports.
+uv run python -m orchestrator.eval.comparison_build
+# 3. Restamp again, so every report carries the rebuilt row's verdict.
+uv run python ../../scripts/eval_convert_reports.py eval/baselines/v1 eval/comparison/v1/untuned
+# 4. Regenerate the evaluations pages.
+uv run python -m orchestrator.eval.pagegen --out-dir ../../docs
+```
+
+Both converter runs are idempotent and rewrite a file only when it changes; an untuned
+report always keeps a null verdict. `tests/eval/test_baseline_artifacts.py` fails the gate
+when a report's verdict differs from its comparison row.

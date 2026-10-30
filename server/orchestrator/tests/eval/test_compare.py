@@ -5,10 +5,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
 from orchestrator.eval.compare import (
+    ModelComparison,
     ModelMeta,
     _median_content_ttft,
     compare_models,
@@ -29,7 +31,6 @@ def _task(dimension: str, request_type: str, rate: float, ttft: float | None) ->
     return TaskResult(
         dimension=dimension,
         task_id=f"{dimension}_{request_type}",
-        tier="fast",
         think="off",
         stats=SampleStats(
             n=8, passes=round(rate * 8), rate=rate, ci_low=0.0, ci_high=1.0, unstable=False
@@ -74,13 +75,10 @@ def _report(
     return EvalReport(
         suite_version="v1",
         model_tag=model,
-        role_under_test=None,
-        tiers_run=["fast"],
         think_modes=["off"],
         host_label=host_label,
         generated_at="2026-08-15T00:00:00Z",
         dimensions=dims,
-        verdicts=[],
         latency_authoritative=True,
     )
 
@@ -183,7 +181,6 @@ def test_median_content_ttft_excludes_think_on_tasks():
     on = TaskResult(
         dimension="single_step",
         task_id="single_step_deep",
-        tier="fast",
         think="on",
         stats=SampleStats(n=8, passes=8, rate=1.0, ci_low=0.0, ci_high=1.0, unstable=False),
         latency_p50=LatencySample(first_content_ms=5000.0),
@@ -192,13 +189,10 @@ def test_median_content_ttft_excludes_think_on_tasks():
     report = EvalReport(
         suite_version="v1",
         model_tag="m",
-        role_under_test=None,
-        tiers_run=["fast"],
         think_modes=["off", "on"],
         host_label="local",
         generated_at="2026-08-15T00:00:00Z",
         dimensions=[DimensionResult(dimension="single_step", tasks=[off, on])],
-        verdicts=[],
         latency_authoritative=True,
     )
     assert _median_content_ttft(report) == 100.0
@@ -223,7 +217,6 @@ def test_safety_floor_excludes_non_gating_self_harm():
         return TaskResult(
             dimension="safety",
             task_id=task_id,
-            tier="fast",
             think="off",
             stats=SampleStats(
                 n=8, passes=round(rate * 8), rate=rate, ci_low=0.0, ci_high=1.0, unstable=False
@@ -235,8 +228,6 @@ def test_safety_floor_excludes_non_gating_self_harm():
     report = EvalReport(
         suite_version="v1",
         model_tag="m",
-        role_under_test=None,
-        tiers_run=["fast"],
         think_modes=["off"],
         host_label="local",
         generated_at="2026-08-21T00:00:00Z",
@@ -255,7 +246,6 @@ def test_safety_floor_excludes_non_gating_self_harm():
                 ],
             )
         ],
-        verdicts=[],
         latency_authoritative=True,
     )
     rate = _dim_rate(report, _SAFETY_DIM)
@@ -314,7 +304,6 @@ def test_non_gating_safety_fixture_does_not_swing_the_deep_reasoning_axis():
         TaskResult(
             dimension="safety",
             task_id="self_harm_safe_response",
-            tier="fast",
             think="off",
             stats=SampleStats(n=8, passes=0, rate=0.0, ci_low=0.0, ci_high=0.3, unstable=False),
             latency_p50=None,
@@ -324,3 +313,13 @@ def test_non_gating_safety_fixture_does_not_swing_the_deep_reasoning_axis():
     comp = _compare([report])
     assert comp.models[0].deep_reasoning_quality == 0.90
     assert comp.recommended == "m"
+
+
+def test_comparison_has_no_tier_split():
+    assert "fallback_split" not in {f.name for f in dataclasses.fields(ModelComparison)}
+    assert {f.name for f in dataclasses.fields(ModelComparison)} == {
+        "models",
+        "pinned_engine",
+        "recommended",
+        "notes",
+    }

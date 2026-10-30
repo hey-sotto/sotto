@@ -8,15 +8,15 @@ package com.doyledit.sotto.models
  * each into [ModelPickerUiState], the MVI shape from CLAUDE.md.
  */
 sealed interface ModelPickerIntent {
-    /** Load (or refresh) the installed models, the active pin, and the resident set. */
+    /** Load (or refresh) the installed models, the model in use, and the resident set. */
     data object Load : ModelPickerIntent
 
     /**
-     * Pick a single active model (pinning it resident), or restore tier routing.
+     * Pick the one model every turn runs on, pinning it resident.
      *
-     * @property model the tag to pin, or null to restore fast/quality routing ("Auto").
+     * @property model the installed tag to use.
      */
-    data class SelectActive(val model: String?) : ModelPickerIntent
+    data class SelectActive(val model: String) : ModelPickerIntent
 
     /**
      * Download a model, streaming its progress and notifying on completion.

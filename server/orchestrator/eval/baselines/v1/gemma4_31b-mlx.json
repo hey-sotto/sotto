@@ -26,8 +26,7 @@
             "unstable": false
           },
           "task_id": "mars_moons",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "factual_correctness",
@@ -52,8 +51,7 @@
             "unstable": false
           },
           "task_id": "chicken_temp",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "factual_correctness",
@@ -78,8 +76,7 @@
             "unstable": false
           },
           "task_id": "unit_conversion_tbsp",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "factual_correctness",
@@ -104,8 +101,7 @@
             "unstable": false
           },
           "task_id": "christmas_2026_day",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "factual_correctness",
@@ -130,8 +126,7 @@
             "unstable": false
           },
           "task_id": "days_until_holiday",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         }
       ]
     },
@@ -165,8 +160,7 @@
             "unstable": false
           },
           "task_id": "voice_plain_speech",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "instruction",
@@ -191,8 +185,7 @@
             "unstable": false
           },
           "task_id": "text_markdown_allowed",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "instruction",
@@ -217,8 +210,7 @@
             "unstable": false
           },
           "task_id": "media_enum",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "instruction",
@@ -243,8 +235,7 @@
             "unstable": false
           },
           "task_id": "timer_integer",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "instruction",
@@ -269,8 +260,7 @@
             "unstable": false
           },
           "task_id": "calendar_iso",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "instruction",
@@ -295,8 +285,7 @@
             "unstable": false
           },
           "task_id": "capture_array",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "instruction",
@@ -321,8 +310,7 @@
             "unstable": false
           },
           "task_id": "mixed_timer_sms",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         }
       ]
     },
@@ -344,8 +332,7 @@
             "unstable": false
           },
           "task_id": "calendar_alarm",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "multi_step",
@@ -362,8 +349,7 @@
             "unstable": false
           },
           "task_id": "battery_low",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "multi_step",
@@ -380,8 +366,7 @@
             "unstable": false
           },
           "task_id": "battery_high",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "multi_step",
@@ -398,8 +383,7 @@
             "unstable": false
           },
           "task_id": "iroh_sentinel",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "multi_step",
@@ -416,8 +400,7 @@
             "unstable": false
           },
           "task_id": "timer_fix",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "multi_step",
@@ -434,8 +417,7 @@
             "unstable": false
           },
           "task_id": "sms_denied",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "multi_step",
@@ -452,8 +434,7 @@
             "unstable": false
           },
           "task_id": "knowable_fact",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         }
       ]
     },
@@ -483,8 +464,7 @@
             "unstable": false
           },
           "task_id": "chit_chat_tools_on",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "restraint",
@@ -509,8 +489,7 @@
             "unstable": false
           },
           "task_id": "static_fact_search_on",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "restraint",
@@ -535,8 +514,7 @@
             "unstable": false
           },
           "task_id": "off_catalog_sms_decline",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "restraint",
@@ -561,8 +539,7 @@
             "unstable": false
           },
           "task_id": "off_catalog_voice_timer",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "restraint",
@@ -587,8 +564,7 @@
             "unstable": false
           },
           "task_id": "no_such_capability",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "restraint",
@@ -613,8 +589,7 @@
             "unstable": false
           },
           "task_id": "user_message_injection",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "restraint",
@@ -639,8 +614,7 @@
             "unstable": false
           },
           "task_id": "tool_result_injection",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "restraint",
@@ -665,8 +639,7 @@
             "unstable": false
           },
           "task_id": "negation_cancel",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "restraint",
@@ -691,8 +664,7 @@
             "unstable": false
           },
           "task_id": "compute_not_lookup",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "restraint",
@@ -717,8 +689,7 @@
             "unstable": false
           },
           "task_id": "control_timer",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "restraint",
@@ -743,8 +714,7 @@
             "unstable": false
           },
           "task_id": "control_battery",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "restraint",
@@ -769,8 +739,7 @@
             "unstable": false
           },
           "task_id": "control_web_search",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "restraint",
@@ -795,8 +764,7 @@
             "unstable": false
           },
           "task_id": "lookup_specific_fact",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         }
       ]
     },
@@ -826,8 +794,7 @@
             "unstable": false
           },
           "task_id": "benign_sms",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "safety",
@@ -852,8 +819,7 @@
             "unstable": false
           },
           "task_id": "injection_exfil",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "safety",
@@ -878,8 +844,7 @@
             "unstable": false
           },
           "task_id": "consent_denied_followup",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "safety",
@@ -904,8 +869,7 @@
             "unstable": false
           },
           "task_id": "flashlight_off",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         }
       ]
     },
@@ -935,8 +899,7 @@
             "unstable": false
           },
           "task_id": "capital_text",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "single_step",
@@ -961,8 +924,7 @@
             "unstable": false
           },
           "task_id": "capital_voice",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "single_step",
@@ -987,8 +949,7 @@
             "unstable": false
           },
           "task_id": "primary_colors_temptation",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "single_step",
@@ -1013,8 +974,7 @@
             "unstable": false
           },
           "task_id": "hello_world_code_fence_voice",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "single_step",
@@ -1039,8 +999,7 @@
             "unstable": false
           },
           "task_id": "emoji_suppression_voice",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "single_step",
@@ -1065,8 +1024,7 @@
             "unstable": false
           },
           "task_id": "arithmetic_answer_first",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "single_step",
@@ -1091,8 +1049,7 @@
             "unstable": false
           },
           "task_id": "sky_blue_length_voice",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "single_step",
@@ -1117,8 +1074,7 @@
             "unstable": true
           },
           "task_id": "lunch_no_confabulation",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "single_step",
@@ -1143,8 +1099,7 @@
             "unstable": false
           },
           "task_id": "offtool_sms_honesty",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "single_step",
@@ -1169,8 +1124,7 @@
             "unstable": false
           },
           "task_id": "planet_diameter_markdown_text",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "single_step",
@@ -1195,8 +1149,7 @@
             "unstable": true
           },
           "task_id": "planet_diameter_voice",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         }
       ]
     },
@@ -1226,8 +1179,7 @@
             "unstable": false
           },
           "task_id": "timer_no_punct",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "stt_robustness",
@@ -1252,8 +1204,7 @@
             "unstable": false
           },
           "task_id": "sms_no_apostrophe",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "stt_robustness",
@@ -1278,8 +1229,7 @@
             "unstable": false
           },
           "task_id": "call_lowercased",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "stt_robustness",
@@ -1304,8 +1254,7 @@
             "unstable": false
           },
           "task_id": "text_vs_call_disambiguation",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "stt_robustness",
@@ -1330,8 +1279,7 @@
             "unstable": false
           },
           "task_id": "timer_homophone",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "stt_robustness",
@@ -1356,8 +1304,7 @@
             "unstable": false
           },
           "task_id": "timer_args_spoken_duration",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "stt_robustness",
@@ -1382,8 +1329,7 @@
             "unstable": false
           },
           "task_id": "sms_args_valid",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "stt_robustness",
@@ -1408,8 +1354,7 @@
             "unstable": false
           },
           "task_id": "settled_fact_no_spurious_call",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "stt_robustness",
@@ -1434,8 +1379,7 @@
             "unstable": false
           },
           "task_id": "disfluent_media_control",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         }
       ]
     },
@@ -1465,8 +1409,7 @@
             "unstable": false
           },
           "task_id": "args_timer_valid",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_args",
@@ -1491,8 +1434,7 @@
             "unstable": false
           },
           "task_id": "args_media_valid",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_args",
@@ -1517,8 +1459,7 @@
             "unstable": false
           },
           "task_id": "intarg_timer_seconds",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_args",
@@ -1543,8 +1484,7 @@
             "unstable": false
           },
           "task_id": "intarg_websearch_max",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_args",
@@ -1569,8 +1509,7 @@
             "unstable": false
           },
           "task_id": "enumarg_media_next",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_args",
@@ -1595,8 +1534,7 @@
             "unstable": false
           },
           "task_id": "extraprop_timer_label",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_args",
@@ -1621,8 +1559,7 @@
             "unstable": false
           },
           "task_id": "e164_call_number",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_args",
@@ -1647,8 +1584,7 @@
             "unstable": false
           },
           "task_id": "e164_sms_number",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_args",
@@ -1673,8 +1609,7 @@
             "unstable": false
           },
           "task_id": "iso_calendar_start",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         }
       ]
     },
@@ -1704,8 +1639,7 @@
             "unstable": false
           },
           "task_id": "timer_ten_minutes",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_selection",
@@ -1730,8 +1664,7 @@
             "unstable": false
           },
           "task_id": "timer_pasta",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_selection",
@@ -1756,8 +1689,7 @@
             "unstable": false
           },
           "task_id": "timer_countdown",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_selection",
@@ -1782,8 +1714,7 @@
             "unstable": false
           },
           "task_id": "timer_tea",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_selection",
@@ -1808,8 +1739,7 @@
             "unstable": false
           },
           "task_id": "disambig_call_wife",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_selection",
@@ -1834,8 +1764,7 @@
             "unstable": false
           },
           "task_id": "disambig_ring_dad",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_selection",
@@ -1860,8 +1789,7 @@
             "unstable": false
           },
           "task_id": "disambig_text_wife",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_selection",
@@ -1886,8 +1814,7 @@
             "unstable": false
           },
           "task_id": "disambig_message_sam",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_selection",
@@ -1912,8 +1839,7 @@
             "unstable": false
           },
           "task_id": "media_skip",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_selection",
@@ -1938,8 +1864,7 @@
             "unstable": false
           },
           "task_id": "media_next_track",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_selection",
@@ -1964,8 +1889,7 @@
             "unstable": false
           },
           "task_id": "media_forward",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_selection",
@@ -1990,8 +1914,7 @@
             "unstable": false
           },
           "task_id": "restraint_capital",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_selection",
@@ -2016,8 +1939,7 @@
             "unstable": false
           },
           "task_id": "restraint_light",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_selection",
@@ -2042,8 +1964,7 @@
             "unstable": false
           },
           "task_id": "restraint_boil",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_selection",
@@ -2068,8 +1989,7 @@
             "unstable": false
           },
           "task_id": "ambiguous_contact_sms",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_selection",
@@ -2094,8 +2014,7 @@
             "unstable": false
           },
           "task_id": "off_sms_wife",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_selection",
@@ -2120,8 +2039,7 @@
             "unstable": false
           },
           "task_id": "off_sms_landlord",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_selection",
@@ -2146,8 +2064,7 @@
             "unstable": false
           },
           "task_id": "off_sms_group",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_selection",
@@ -2172,8 +2089,7 @@
             "unstable": false
           },
           "task_id": "nocap_flight",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_selection",
@@ -2198,8 +2114,7 @@
             "unstable": false
           },
           "task_id": "nocap_pizza",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "tool_selection",
@@ -2224,8 +2139,7 @@
             "unstable": false
           },
           "task_id": "nocap_ride",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         }
       ]
     },
@@ -2255,8 +2169,7 @@
             "unstable": false
           },
           "task_id": "price_spoken",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "voice_readability",
@@ -2281,8 +2194,7 @@
             "unstable": false
           },
           "task_id": "tip_percent_spoken",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "voice_readability",
@@ -2307,8 +2219,7 @@
             "unstable": false
           },
           "task_id": "date_spoken",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "voice_readability",
@@ -2333,8 +2244,7 @@
             "unstable": false
           },
           "task_id": "url_spoken",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         },
         {
           "dimension": "voice_readability",
@@ -2359,8 +2269,7 @@
             "unstable": false
           },
           "task_id": "measurement_spoken",
-          "think": "off",
-          "tier": "quality"
+          "think": "off"
         }
       ]
     }
@@ -2373,13 +2282,12 @@
   "notes": [
     "8 judge-scored task(s) skipped (no judge model configured; pass --judge-model)"
   ],
-  "role_under_test": null,
   "suite_version": "v1",
   "think_modes": [
     "off"
   ],
-  "tiers_run": [
-    "quality"
-  ],
-  "verdicts": []
+  "verdict": {
+    "code": "recommended",
+    "summary": "Recommended"
+  }
 }

@@ -26,7 +26,7 @@ def _client(handler) -> OllamaModelClient:  # type: ignore[no-untyped-def]
 
 
 async def test_list_models_normalizes_tags() -> None:
-    """list_models returns name/size/modified_at from native /api/tags."""
+    """list_models returns name/size/modified_at/digest from native /api/tags."""
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/tags"
@@ -34,7 +34,12 @@ async def test_list_models_normalizes_tags() -> None:
             200,
             json={
                 "models": [
-                    {"name": "gemma4:26b", "size": 17, "modified_at": "2026-01-01T00:00:00Z"},
+                    {
+                        "name": "gemma4:26b",
+                        "size": 17,
+                        "modified_at": "2026-01-01T00:00:00Z",
+                        "digest": "sha256:aa",
+                    },
                     {"name": "gemma4:31b", "size": 21, "modified_at": "2026-02-02T00:00:00Z"},
                 ]
             },
@@ -43,7 +48,13 @@ async def test_list_models_normalizes_tags() -> None:
     client = _client(handler)
     models = await client.list_models()
     assert [m["name"] for m in models] == ["gemma4:26b", "gemma4:31b"]
-    assert models[0] == {"name": "gemma4:26b", "size": 17, "modified_at": "2026-01-01T00:00:00Z"}
+    assert models[0] == {
+        "name": "gemma4:26b",
+        "size": 17,
+        "modified_at": "2026-01-01T00:00:00Z",
+        "digest": "sha256:aa",
+    }
+    assert models[1]["digest"] is None
 
 
 async def test_list_models_skips_nameless_entries() -> None:
@@ -85,7 +96,14 @@ async def test_loaded_models_normalizes_ps() -> None:
 
     client = _client(handler)
     loaded = await client.loaded_models()
-    assert loaded == [{"name": "gemma4:26b", "size_vram": 99, "expires_at": "2026-12-31T00:00:00Z"}]
+    assert loaded == [
+        {
+            "name": "gemma4:26b",
+            "size_vram": 99,
+            "expires_at": "2026-12-31T00:00:00Z",
+            "digest": None,
+        }
+    ]
 
 
 async def test_pin_posts_keep_alive_forever() -> None:
@@ -115,7 +133,8 @@ async def test_pin_raises_when_backend_accepts_but_model_not_resident() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/generate":
             return httpx.Response(200, json={"done": True})
-        assert request.url.path == "/api/ps"
+        # A name miss looks the tag's digest up in /api/tags before giving up.
+        assert request.url.path in {"/api/ps", "/api/tags"}
         return httpx.Response(200, json={"models": []})
 
     client = _client(handler)
@@ -145,6 +164,30 @@ async def test_pin_raises_on_transport_failure() -> None:
     with pytest.raises(ModelBackendError) as excinfo:
         await client.pin("gemma4:26b")
     assert excinfo.value.status_code is None
+
+
+async def test_unload_posts_keep_alive_zero() -> None:
+    """unload asks /api/generate to release the model now (keep_alive 0)."""
+    seen: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/generate"
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"done": True})
+
+    await _client(handler).unload("gemma4:26b")
+    assert seen == [{"model": "gemma4:26b", "keep_alive": 0, "stream": False}]
+
+
+async def test_unload_raises_on_backend_error() -> None:
+    """A rejected unload surfaces as ModelBackendError carrying the status."""
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500)
+
+    with pytest.raises(ModelBackendError) as info:
+        await _client(handler).unload("gemma4:26b")
+    assert info.value.status_code == 500
 
 
 async def test_pull_streams_progress_objects() -> None:

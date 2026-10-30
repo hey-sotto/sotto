@@ -108,10 +108,21 @@ class TunnelingChatCompletionsClient(
         return code
     }
 
-    /** Decode SSE lines into events; return whether a terminal (Done/Failed) event arrived. */
+    /**
+     * Decode SSE lines into events; return whether a terminal (Done/Failed) event arrived.
+     * The first line that names a served model is preceded by one [StreamEvent.ServedBy],
+     * and no later line in the turn emits another.
+     */
     private suspend fun FlowCollector<StreamEvent>.emitSseEvents(reader: BufferedReader): Boolean {
+        var servedReported = false
         while (true) {
             val line = reader.readLine() ?: return false
+            if (!servedReported) {
+                ChatStreamParser.servedModel(line)?.let { served ->
+                    servedReported = true
+                    emit(StreamEvent.ServedBy(served))
+                }
+            }
             val event = ChatStreamParser.parseLine(line) ?: continue
             emit(event)
             if (event is StreamEvent.Done || event is StreamEvent.Failed) return true
@@ -216,7 +227,11 @@ class TunnelingChatCompletionsClient(
          */
         const val ORCHESTRATOR_LOCKED = "orchestrator_locked"
 
-        private const val DEFAULT_MODEL = "sotto-fast"
+        /**
+         * The one model alias the Mac serves; it answers with whichever model is in use
+         * and names it in each chunk's `model`.
+         */
+        private const val DEFAULT_MODEL = "sotto"
         private const val CLIENT_VERSION = "0.3.1"
         private const val DATA_ALPN = "sotto/data/1"
         private const val PROTOCOL_VERSION = 1

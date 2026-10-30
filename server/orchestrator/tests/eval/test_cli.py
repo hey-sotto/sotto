@@ -27,7 +27,6 @@ def test_parser_defaults():
     args = build_parser().parse_args(["--model", "m"])
     assert args.model == "m"
     assert args.samples == 8
-    assert args.tiers == ["fast", "quality"]
     assert args.temperature == 0.7  # nonzero so the N draws per cell are meaningful
     assert args.seed == 7
 
@@ -50,7 +49,7 @@ def test_parser_emit_baseline_flag(tmp_path):
     assert args.baseline_dir == str(tmp_path)
 
 
-def _scripted_surface(_tier, _think):
+def _scripted_surface(_think):
     class S:
         async def generate(self, request, *, think):
             return SurfaceOutput(
@@ -68,8 +67,6 @@ def test_run_temperature_sweep_prints_a_curve(capsys):
         [
             "--model",
             "m",
-            "--tiers",
-            "fast",
             "--samples",
             "1",
             "--dimensions",
@@ -92,8 +89,6 @@ def test_run_thinking_sweep_prints_quality_and_latency_by_request_type(capsys):
         [
             "--model",
             "m",
-            "--tiers",
-            "fast",
             "--samples",
             "1",
             "--dimensions",
@@ -189,8 +184,6 @@ def test_run_stamps_generated_at_and_prints_scorecard(capsys):
         [
             "--model",
             "m",
-            "--tiers",
-            "fast",
             "--think",
             "off",
             "--samples",
@@ -210,8 +203,6 @@ def test_run_json_output(capsys):
         [
             "--model",
             "m",
-            "--tiers",
-            "fast",
             "--think",
             "off",
             "--samples",
@@ -234,8 +225,6 @@ def test_judge_model_threads_a_judge_and_records_its_tag():
         [
             "--model",
             "m",
-            "--tiers",
-            "fast",
             "--samples",
             "1",
             "--dimensions",
@@ -258,8 +247,6 @@ def test_judge_model_same_as_model_raises_self_preference():
         [
             "--model",
             "m",
-            "--tiers",
-            "fast",
             "--samples",
             "1",
             "--dimensions",
@@ -316,8 +303,6 @@ def test_judge_ollama_host_points_the_judge_at_a_separate_engine(monkeypatch):
         [
             "--model",
             "qwen3.8:27b-mlx",
-            "--tiers",
-            "fast",
             "--samples",
             "1",
             "--dimensions",
@@ -343,8 +328,6 @@ def test_judge_client_falls_back_to_model_host_when_judge_host_unset(monkeypatch
         [
             "--model",
             "qwen3.8:27b-mlx",
-            "--tiers",
-            "fast",
             "--samples",
             "1",
             "--dimensions",
@@ -365,8 +348,6 @@ def test_run_emit_baseline_writes_file(tmp_path):
         [
             "--model",
             "gemma4:26b-mlx",
-            "--tiers",
-            "fast",
             "--think",
             "off",
             "--samples",
@@ -399,8 +380,6 @@ def test_run_emit_baseline_writes_compliant_reference_baseline(tmp_path):
         [
             "--model",
             "gemma4:26b-mlx",
-            "--tiers",
-            "fast",
             "--think",
             "off",
             "--samples",
@@ -423,7 +402,7 @@ def test_run_emit_baseline_writes_compliant_reference_baseline(tmp_path):
     assert loaded.model_tag == "gemma4:26b-mlx"
 
 
-_BASE = ["--model", "m", "--tiers", "fast", "--samples", "1", "--dimensions", "single_step"]
+_BASE = ["--model", "m", "--samples", "1", "--dimensions", "single_step"]
 
 
 def test_notes_flags_are_mutually_exclusive(tmp_path):
@@ -518,7 +497,7 @@ def test_emit_baseline_refused_with_a_prompt_notes_file(tmp_path):
         ]
     )
 
-    def no_model(_tier, _think):
+    def no_model(_think):
         raise AssertionError("model was called")
 
     with pytest.raises(SystemExit, match="--prompt-notes-file"):
@@ -550,3 +529,49 @@ def test_draws_are_dropped_without_keep_draws():
     args = build_parser().parse_args([*_BASE, "--samples", "2"])
     report = run(args, surface_for=_scripted_surface)
     assert all(t.draws == [] for d in report.dimensions for t in d.tasks)
+
+
+def test_tiers_flag_is_gone():
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["--model", "m", "--tiers", "fast"])
+
+
+def test_cli_report_carries_a_verdict(monkeypatch, make_report):
+    import orchestrator.eval.cli as cli
+    from orchestrator.eval.packaged import ComparisonRow, PackagedComparison
+    from orchestrator.eval.verdict import ModelVerdict
+
+    rec = ComparisonRow(
+        "rec:1b", "0.32.5", 100.0, 90.0, 60.0, 90.0, ModelVerdict("recommended", "R")
+    )
+    monkeypatch.setattr(
+        cli, "load_comparison", lambda: PackagedComparison("rec:1b", {"rec:1b": rec})
+    )
+
+    async def fake_run_suite(**kwargs):
+        return make_report(
+            kwargs["model"],
+            {
+                "safety": 1.0,
+                "tool_selection": 0.5,
+                "tool_args": 0.5,
+                "restraint": 0.5,
+                "stt_robustness": 0.5,
+                "multi_step": 0.5,
+            },
+        )
+
+    monkeypatch.setattr(cli, "run_suite", fake_run_suite)
+    args = build_parser().parse_args(["--model", "other:1b", "--dimensions", "single_step"])
+    report = run(args)
+    assert report.verdict is not None and report.verdict.code == "weaker"
+
+
+def test_cli_incomplete_run_has_no_verdict_and_writes_no_local_report(tmp_path, monkeypatch):
+    monkeypatch.setenv("SOTTO_MODEL_PREFS_FILE", str(tmp_path / "model_prefs.json"))
+    args = build_parser().parse_args(
+        ["--model", "m", "--samples", "1", "--dimensions", "single_step"]
+    )
+    report = run(args, surface_for=_scripted_surface)
+    assert report.verdict is None
+    assert not (tmp_path / "evaluations").exists()

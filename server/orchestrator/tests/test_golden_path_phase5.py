@@ -123,8 +123,8 @@ def test_job_runs_one_end_to_end_text_turn(workflow: dict[str, Any]) -> None:
     job = _job(workflow)
     script = _run_script(job)
     assert "/v1/chat/completions" in script
-    # The chat surface takes a client alias, never a raw backend tag (api.md 6).
-    assert "sotto-fast" in script
+    # The chat surface takes model "sotto", never a raw backend tag (api.md 6).
+    assert '"model": "sotto"' in script
     # The reply is asserted, not just fetched: the turn must actually complete.
     assert "chat.completion" in script
 
@@ -197,9 +197,8 @@ def test_override_points_the_orchestrator_at_the_fake_model(override: dict[str, 
     env = override["services"]["orchestrator"]["environment"]
     # The one production knob the golden path repoints: OLLAMA_HOST at the stand-in.
     assert env["OLLAMA_HOST"] == "http://fake-model:11434"
-    # The router fails loud on an unset tag, so the served tiers get placeholder tags.
-    assert env["SOTTO_MODEL_FAST"]
-    assert env["SOTTO_MODEL_QUALITY"]
+    # The stand-in ignores the tag, but the orchestrator reports it, so pin one.
+    assert env["SOTTO_MODEL"]
 
 
 def test_override_stands_in_the_speech_services(override: dict[str, Any]) -> None:

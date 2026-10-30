@@ -159,7 +159,7 @@ fi
 
 # Packaged Sotto Evaluation baselines (#379). These are committed reference reports
 # generated on the reference host (docs/benchmarks/model-tiers.md, "Sotto Evaluation
-# baselines"), one per recommended model tag. They ship at Contents/Resources/EvalBaselines
+# baselines"), one per measured model. They ship at Contents/Resources/EvalBaselines
 # so PackagedBaselines.swift can read them with no network and no live model. The suite
 # version is derived from orchestrator.eval.baseline.SUITE_VERSION (best-effort, via uv)
 # so the two cannot drift silently; a packaging box with no uv/orchestrator env falls back
@@ -173,32 +173,36 @@ if [[ -z "$eval_suite_version" ]]; then
     echo "==> Could not derive eval suite version from orchestrator.eval.baseline; falling back to v1"
     eval_suite_version="v1"
 fi
-# The baselines directory also holds the report of every candidate the evaluations page
-# compares (#415), including models that fail the safety floor. The Models pane badges any
-# packaged baseline "Sotto-verified", so only the recommended tags' reports are staged
-# (orchestrator.eval.baseline.RECOMMENDED_MODELS, with the same last-known fallback).
-eval_baseline_stems_raw="$(
-    cd "$orchestrator_dir" 2>/dev/null \
-        && uv run python -c 'from orchestrator.eval.baseline import RECOMMENDED_MODELS, sanitize_tag; print(" ".join(sanitize_tag(m.default_tag) for m in RECOMMENDED_MODELS))' 2>/dev/null
-)"
-if [[ -z "$eval_baseline_stems_raw" ]]; then
-    echo "==> Could not derive the recommended eval baselines; falling back to the last-known tags"
-    eval_baseline_stems_raw="gemma4_26b-mlx gemma4_31b-mlx gemma4_e4b"
-fi
-read -r -a eval_baseline_stems <<< "$eval_baseline_stems_raw"
 eval_baselines_src="$mac_app_dir/../server/orchestrator/eval/baselines/$eval_suite_version"
 eval_baselines_dest="$contents_dir/Resources/EvalBaselines"
 mkdir -p "$eval_baselines_dest"
 staged_baselines=0
 if [[ -d "$eval_baselines_src" ]]; then
-    for stem in "${eval_baseline_stems[@]}"; do
-        baseline_file="$eval_baselines_src/$stem.json"
+    for baseline_file in "$eval_baselines_src"/*.json; do
         [[ -e "$baseline_file" ]] || continue
         cp "$baseline_file" "$eval_baselines_dest/"
         staged_baselines=$((staged_baselines + 1))
     done
 fi
 echo "==> $staged_baselines eval baselines staged"
+
+# The orchestrator's evaluation data (#418): the packaged cross-model comparison it reads
+# to name the recommended model and give each installed model its verdict. A packaged
+# orchestrator is not a source checkout, so it cannot find eval/ beside its own code; the
+# supervisor points SOTTO_EVAL_DATA_DIR at Contents/Resources/EvalData
+# (ServiceSpec.evalDataDirectoryName), laid out as comparison/<suite>/comparison.json, the
+# layout the orchestrator reads. Only comparison.json is read at runtime: models.json is an
+# input to building it, and the baselines above are read by the app, not the orchestrator.
+# A bundle without it would show every model as not evaluated, so its absence fails the build.
+eval_data_dest="$contents_dir/Resources/EvalData"
+eval_comparison_src="$orchestrator_dir/eval/comparison/$eval_suite_version/comparison.json"
+if [[ ! -f "$eval_comparison_src" ]]; then
+    echo "package.sh: missing $eval_comparison_src; the bundle would have no recommended model" >&2
+    exit 1
+fi
+mkdir -p "$eval_data_dest/comparison/$eval_suite_version"
+cp "$eval_comparison_src" "$eval_data_dest/comparison/$eval_suite_version/comparison.json"
+echo "==> Eval comparison staged at $eval_data_dest"
 
 # Sign bottom-up: the nested helpers first, then the outer bundle. codesign does not
 # recurse into non-main executables in Contents/MacOS, so an unsigned staged helper

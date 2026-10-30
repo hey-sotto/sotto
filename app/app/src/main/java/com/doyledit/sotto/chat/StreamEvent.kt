@@ -14,10 +14,17 @@ package com.doyledit.sotto.chat
  * [ServedLocally] is the one variant with no wire counterpart: it is synthesized by the
  * on-device fallback client, never decoded by [ChatStreamParser], so a turn the phone
  * answered by itself cannot be mistaken for one the Mac answered.
+ *
+ * [ServedBy] is metadata, not content: the tunneling client reads it off the chunks'
+ * `model` field and emits it once per turn, before the first event of the first chunk
+ * that names a model. Only the Mac path emits it.
  */
 sealed interface StreamEvent {
     /** The role-first chunk: generation has begun, no content yet. */
     data object RoleStarted : StreamEvent
+
+    /** The Mac is answering this turn with [model], the tag its chunks name. */
+    data class ServedBy(val model: String) : StreamEvent
 
     /** This turn is being answered by the phone's on-device model, not by the Mac. */
     data object ServedLocally : StreamEvent

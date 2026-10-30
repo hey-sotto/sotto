@@ -10,11 +10,13 @@ import OrchestratorClient
 /// double in the unit gate: listing, pinning, and a whole download with its progress
 /// are all exercised with no orchestrator, no Ollama, and no network.
 public protocol ModelsService: Sendable {
-    /// The installed models, the active pin, and the resident set (api.md 6.1).
+    /// The installed models with their verdicts, the model in use, the recommended
+    /// one, and the resident set (api.md 6.1).
     func catalog() async throws -> ModelCatalog
 
-    /// Pins one active model, or restores the tier routing with nil (api.md 6.1).
-    func setActive(_ model: String?) async throws -> String?
+    /// Picks the one model every turn runs on and returns the tag now in use
+    /// (api.md 6.1).
+    func setActive(_ model: String) async throws -> String
 
     /// Downloads a model, yielding progress as it arrives (api.md 6.1).
     ///
@@ -47,7 +49,7 @@ public struct OrchestratorModelsService: ModelsService {
         try await client.models()
     }
 
-    public func setActive(_ model: String?) async throws -> String? {
+    public func setActive(_ model: String) async throws -> String {
         try await client.setActiveModel(model)
     }
 

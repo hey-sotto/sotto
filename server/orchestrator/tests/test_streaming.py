@@ -80,7 +80,7 @@ async def test_adapter_emits_five_step_sequence_with_usage() -> None:
             events,
             completion_id="chatcmpl-test",
             created=1751049601,
-            model="sotto-fast",
+            model="sotto-test-model:latest",
             include_usage=True,
         )
     ]
@@ -421,7 +421,7 @@ async def test_stream_true_returns_event_stream(client: httpx.AsyncClient) -> No
         "POST",
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "stream": True,
         },
@@ -435,13 +435,34 @@ async def test_stream_true_returns_event_stream(client: httpx.AsyncClient) -> No
     assert json.loads(payloads[0])["object"] == "chat.completion.chunk"
 
 
+async def test_every_chunk_names_the_served_tag(client: httpx.AsyncClient) -> None:
+    """Every streamed chunk reports the selected model's tag, never the alias."""
+    _scripted("Hello there friend", chunk_size=4)
+    async with client.stream(
+        "POST",
+        "/v1/chat/completions",
+        json={
+            "model": "sotto",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        },
+    ) as response:
+        assert response.status_code == 200
+        body = "".join([chunk async for chunk in response.aiter_text()])
+
+    chunks = [json.loads(p) for p in _parse_sse(body) if p != "[DONE]"]
+    assert len(chunks) > 2
+    assert all(chunk["model"] == "sotto-test-model:latest" for chunk in chunks)
+
+
 async def test_stream_delta_accumulation_matches_nonstreaming(
     client: httpx.AsyncClient,
 ) -> None:
     """Concatenated stream deltas equal the non-streaming reply for the same input."""
     reply = "The quick brown fox jumps over the lazy dog."
     payload = {
-        "model": "sotto-fast",
+        "model": "sotto",
         "messages": [{"role": "user", "content": "say the sentence"}],
     }
 
@@ -471,7 +492,7 @@ async def test_stream_includes_usage_only_when_requested(client: httpx.AsyncClie
         "POST",
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "stream": True,
             "stream_options": {"include_usage": True},
@@ -509,7 +530,7 @@ async def test_stream_persists_assistant_message(
         "POST",
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "stream": True,
         },
@@ -556,7 +577,7 @@ async def test_stream_backend_error_persists_only_the_user_turn(
         "POST",
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "stream": True,
         },
@@ -576,7 +597,7 @@ async def test_non_streaming_response_unchanged(client: httpx.AsyncClient) -> No
     response = await client.post(
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "stream": False,
         },
@@ -627,16 +648,17 @@ async def test_stream_emits_capture_artifact_when_project_enables_it(
     )
     monkeypatch.setattr("orchestrator.main.store", app_store)
 
-    app.dependency_overrides[get_model_client] = lambda: _capture_backend(
+    backend = _capture_backend(
         "Noted.",
         '[{"content": "Prefers metric units and 24-hour time.", "scope": "global"}]',
     )
+    app.dependency_overrides[get_model_client] = lambda: backend
     async with client.stream(
         "POST",
         "/v1/chat/completions",
         headers={"X-Sotto-Project-Id": project.id},
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "I like metric and 24-hour time."}],
             "stream": True,
         },
@@ -652,6 +674,11 @@ async def test_stream_emits_capture_artifact_when_project_enables_it(
         if p != "[DONE]" and json.loads(p).get("object") == "sotto.memory.proposals"
     ]
     assert len(artifacts) == 1
+    # The reply and the capture extraction both ran on the one served model.
+    assert [call.model for call in backend.calls] == [
+        "sotto-test-model:latest",
+        "sotto-test-model:latest",
+    ]
     assert artifacts[0]["data"] == [
         {
             "content": "Prefers metric units and 24-hour time.",
@@ -674,7 +701,7 @@ async def test_stream_has_no_capture_artifact_by_default(
         "POST",
         "/v1/chat/completions",
         json={
-            "model": "sotto-fast",
+            "model": "sotto",
             "messages": [{"role": "user", "content": "hi"}],
             "stream": True,
         },
@@ -711,7 +738,7 @@ async def test_non_streaming_never_captures_even_when_enabled(
             "/v1/chat/completions",
             headers={"X-Sotto-Project-Id": project.id},
             json={
-                "model": "sotto-fast",
+                "model": "sotto",
                 "messages": [{"role": "user", "content": "hi"}],
                 "stream": False,
             },

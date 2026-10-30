@@ -156,7 +156,7 @@ def _median_content_ttft(report: EvalReport) -> float | None:
     # Think-off only: this is the voice hot-path latency axis, and a think-on TTFT
     # carries the reasoning-onset tax, which would inflate the figure and wrongly
     # disqualify a model from the voice floor (the runner filters think-off for the
-    # same reason in _tier_content_ttft_ms).
+    # same reason as the runner's think-off-only latency samples).
     vals = [
         t.latency_p50.first_content_ms
         for d in report.dimensions
