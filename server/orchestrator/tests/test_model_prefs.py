@@ -48,6 +48,19 @@ def test_set_active_creates_parent_directory(tmp_path: Path) -> None:
     assert ModelPrefs(path).get_active() == "gemma4:26b"
 
 
+def test_a_failed_write_keeps_the_previous_pick(tmp_path: Path) -> None:
+    """A pick that cannot be saved is not served from the cache either."""
+    path = tmp_path / "prefs.json"
+    prefs = ModelPrefs(path)
+    prefs.set_active("gemma4:26b")
+    # A directory where the temp file goes makes the write fail.
+    (tmp_path / "prefs.json.tmp").mkdir()
+    with pytest.raises(OSError):
+        prefs.set_active("gemma4:31b")
+    assert prefs.get_active() == "gemma4:26b"
+    assert ModelPrefs(path).get_active() == "gemma4:26b"
+
+
 def test_malformed_file_degrades_to_no_active(tmp_path: Path) -> None:
     """An unparseable prefs file degrades to no active model rather than raising."""
     path = tmp_path / "prefs.json"

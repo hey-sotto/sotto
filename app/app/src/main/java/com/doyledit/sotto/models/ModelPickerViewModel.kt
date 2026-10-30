@@ -30,7 +30,9 @@ import kotlinx.coroutines.launch
  * model asks the Mac to switch the one model every turn runs on. Nothing is optimistic: the
  * model in use changes only to the tag the Mac confirms, so the phone never names a model the
  * Mac is not using; while the call runs, [ModelPickerUiState.switchingTo] marks the tapped
- * row without moving the in-use mark or the badge. Downloading collects the pull
+ * row without moving the in-use mark or the badge, and a confirmed switch re-reads the
+ * catalog, since the pin and the release of the old model changed the resident set.
+ * Downloading collects the pull
  * stream, folding each progress line into [ModelPickerUiState.download] so the UI renders a
  * progress row, and fires [ModelDownloadNotifier] once the pull completes.
  *
@@ -122,6 +124,9 @@ class ModelPickerViewModel(
                 .onSuccess { active ->
                     confirmedSwitches++
                     _state.update { it.copy(activeModel = active, switchingTo = null) }
+                    // The switch pinned the new model and released the old one, so the
+                    // resident set on screen is stale; read it again, as the Mac app does.
+                    load()
                 }
                 .onFailure {
                     _state.update { state -> state.copy(switchingTo = null) }

@@ -87,6 +87,11 @@ def test_load_comparison_tolerates_missing_and_malformed_files(tmp_path):
     assert recommended_tag(None) == DEFAULT_RECOMMENDED
 
 
+def test_a_bare_recommended_tag_is_spelled_as_ollama_lists_it():
+    """The apps match the recommended tag against installed names, which carry `:latest`."""
+    assert recommended_tag(PackagedComparison("org/m", {})) == "org/m:latest"
+
+
 def test_load_comparison_skips_an_unreadable_row(tmp_path):
     good = {
         "model_tag": "a",
@@ -188,6 +193,14 @@ def test_a_subset_of_the_tool_dimensions_is_incomplete(make_report):
     )
     assert not is_complete(missing_one)
     assert is_complete(make_report("x:1b", _complete_rates(0.9)))
+
+
+def test_a_run_with_a_think_on_cell_is_incomplete(make_report):
+    """A think-on cell would blend into the tool score, so such a run gets no verdict."""
+    report = make_report("x:1b", _complete_rates(0.9))
+    report.dimensions[0].tasks[0].think = "on"
+    assert not is_complete(report)
+    assert report_verdict(report, _comparison()) is None
 
 
 def test_a_subset_local_report_falls_back_to_the_packaged_verdict(make_report):

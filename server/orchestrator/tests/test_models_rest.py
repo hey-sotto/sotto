@@ -393,6 +393,24 @@ async def test_a_failed_pin_unloads_nothing(
     assert prefs.get_active() == "gemma4:26b"
 
 
+async def test_an_unsaved_switch_releases_the_new_model_and_keeps_the_old(
+    http: httpx.AsyncClient,
+    fake_client: FakeManagementClient,
+    prefs: ModelPrefs,
+    tmp_path: Path,
+) -> None:
+    """A pick that cannot be saved fails the switch and leaves the old model in use."""
+    prefs.set_active("gemma4:26b")
+    # A directory where the temp file goes makes the save fail.
+    (tmp_path / "prefs.json.tmp").mkdir()
+    response = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "model_prefs_unwritable"
+    assert fake_client.pinned == ["gemma4:31b"]
+    assert fake_client.unloaded == ["gemma4:31b"]
+    assert prefs.get_active() == "gemma4:26b"
+
+
 async def test_a_bare_name_is_stored_as_latest(
     http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
 ) -> None:

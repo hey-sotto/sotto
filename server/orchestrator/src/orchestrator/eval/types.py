@@ -211,8 +211,9 @@ class EvalReport:
             None when no judge ran.
         verdict: The model's verdict from the cross-model comparison
             (``orchestrator.eval.verdict``), or None when none was computed. A
-            single run cannot compute it: the committed reports carry the verdict
-            their ``comparison.json`` row gives them.
+            fresh run is judged against the packaged recommended model
+            (``orchestrator.eval.packaged.report_verdict``); the committed reports
+            carry the verdict their ``comparison.json`` row gives them.
         notes: Free-form notes about the run.
         prompt_notes_used: Whether the model's prompt notes were in the system
             prompt for this run (see ``orchestrator.prompt_notes``).

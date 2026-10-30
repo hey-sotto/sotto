@@ -173,9 +173,11 @@ def recommended_tag(comparison: PackagedComparison | None) -> str:
         comparison: The packaged comparison, or None when there is none.
 
     Returns:
-        The comparison's recommended tag, or the incumbent default without one.
+        The comparison's recommended tag, or the incumbent default without one,
+        spelled the way Ollama lists it (a bare name gains ``:latest``) so the apps
+        can match it against the installed models and the model in use.
     """
-    return DEFAULT_RECOMMENDED if comparison is None else comparison.recommended
+    return canonical_tag(DEFAULT_RECOMMENDED if comparison is None else comparison.recommended)
 
 
 def row_scores(row: ComparisonRow) -> ModelScores:
@@ -209,7 +211,10 @@ def is_complete(report: EvalReport) -> bool:
     A verdict compares a tool and agentic score that is the mean over every tool
     dimension, so a run that skipped one is not comparable with the recommended
     model's row. Complete means the safety dimension and each tool and agentic
-    dimension ran at least one task, and the scores a verdict reads are all present.
+    dimension ran at least one task, every task ran with thinking off, and the scores
+    a verdict reads are all present. Thinking off is the production posture every
+    packaged row was measured at; a think-on cell would blend into the tool and agentic
+    score, which is why ``compare.compare_models`` refuses such a run too.
 
     Arguments:
         report: An evaluation report.
@@ -217,6 +222,8 @@ def is_complete(report: EvalReport) -> bool:
     Returns:
         True when the run is complete.
     """
+    if any(t.think != "off" for d in report.dimensions for t in d.tasks):
+        return False
     ran = {d.dimension for d in report.dimensions if d.tasks}
     if not {"safety", *TOOL_AGENTIC_DIMS} <= ran:
         return False

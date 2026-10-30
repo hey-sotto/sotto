@@ -55,6 +55,35 @@ struct PackagedBaselinesTests {
         #expect(baselines.baseline(forTag: "gemma4:31b-mlx") == nil)
     }
 
+    @Test("an installed `:latest` tag finds a report filed under the bare name")
+    func bareReportMatchesLatestTag() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PackagedBaselinesTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let json = """
+        {"suite_version":"v1","model_tag":"hf.co/org/model","think_modes":["off"],\
+        "host_label":"reference-host","generated_at":"2026-08-13T00:00:00Z","dimensions":[],\
+        "latency_authoritative":false,"judge_model":null,"verdict":null,"notes":[]}
+        """
+        try json.write(
+            to: directory.appendingPathComponent("hf.co_org_model.json"),
+            atomically: true,
+            encoding: .utf8
+        )
+        let baselines = PackagedBaselines(directoryURL: directory)
+
+        #expect(baselines.baseline(forTag: "hf.co/org/model:latest")?.modelTag == "hf.co/org/model")
+        #expect(baselines.baseline(forTag: "hf.co/org/model")?.modelTag == "hf.co/org/model")
+        #expect(baselines.baseline(forTag: "hf.co/org/model:Q4_K_M") == nil)
+    }
+
+    @Test("a registry port is not read as a tag")
+    func registryPortIsUntagged() {
+        #expect(PackagedBaselines.canonicalTag("localhost:5000/org/model") == "localhost:5000/org/model:latest")
+        #expect(PackagedBaselines.canonicalTag("gemma4:26b-mlx") == "gemma4:26b-mlx")
+    }
+
     @Test("a missing directory yields no baselines rather than crashing")
     func missingDirectoryIsEmpty() {
         let missing = FileManager.default.temporaryDirectory

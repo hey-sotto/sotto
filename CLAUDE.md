@@ -148,7 +148,10 @@ the **phone edge** and in **packaging**:
    and a new model missing from `/api/ps` afterwards is re-pinned; the pin is bounded by
    `_PIN_TIMEOUT_S`, a 502 on expiry, after which the requested tag is unloaded best-effort unless
    it shares the active model's weights; once the pick is saved the cleanup has its own bound,
-   `_CLEANUP_TIMEOUT_S`, and only logs), and `POST /v1/models/pull` (ndjson progress). The
+   `_CLEANUP_TIMEOUT_S`, and only logs; a pick that cannot be saved is a `500`
+   `model_prefs_unwritable` that releases the new model again, and `ModelPrefs` writes the file
+   before it updates its cache, so an unsaved pick is never served), and `POST /v1/models/pull`
+   (ndjson progress). The
   selected model is pinned on startup whatever its source; one that will not load is a warning
   naming the pull command, not a startup failure. The prefs file defaults to `model_prefs.json` in the
   orchestrator's data directory (`db.default_data_dir`, Application Support on macOS), never the
@@ -850,7 +853,10 @@ the **phone edge** and in **packaging**:
   fallback. The `sotto-eval` CLI and `POST /v1/eval/run` (NDJSON progress then a report) both
   drive the same `run_suite` engine. A complete run through `POST /v1/eval/run` is saved in an
   `evaluations/` directory beside the prefs file, and that local verdict wins over the packaged
-  one in `GET /v1/models`. The mac-app Models pane renders a scorecard (with an "Evaluate on this
+  one in `GET /v1/models`. Complete means every tool dimension and safety ran, all at thinking
+  off (`packaged.is_complete`): a `--think off on` run would blend think-on cells into the tool
+  score the verdict compares, so it gets no verdict and is not saved, the same rule
+  `compare_models` applies. The mac-app Models pane renders a scorecard (with an "Evaluate on this
   Mac" button) for any model with a packaged reference baseline, or an "Evaluate this model"
   button otherwise, reading `server/orchestrator/eval/baselines/<suite_version>/` (bundled into
   the mac-app `.app` by `package.sh`). `PackagedBaselines` no longer marks anything recommended;

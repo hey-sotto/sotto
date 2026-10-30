@@ -68,12 +68,19 @@ class ModelPrefs:
     def set_active(self, model: str | None) -> None:
         """Persist the active model tag (or clear it) and update the cache.
 
+        The file is written before the cache changes, so a failed write leaves both
+        on the previous pick rather than serving a pick that a restart would forget.
+
         Arguments:
             model: The backend tag to pin as the single active model, or None to
                 clear the pick.
+
+        Raises:
+            OSError: When the file cannot be written. The cached pick is unchanged.
         """
-        self._active = model or None
-        self._write()
+        active = model or None
+        self._write(active)
+        self._active = active
 
     def _read_active(self) -> str | None:
         """Load the active model from disk, tolerating an absent or bad file."""
@@ -92,14 +99,17 @@ class ModelPrefs:
         active = payload.get(_ACTIVE_KEY) if isinstance(payload, dict) else None
         return active if isinstance(active, str) and active else None
 
-    def _write(self) -> None:
-        """Mirror the cached active model to disk atomically.
+    def _write(self, active: str | None) -> None:
+        """Write the active model to disk atomically.
 
         Writes a sibling temp file and ``os.replace``s it into place, so a crash
         mid-write can never leave a half-written prefs file that would read back as
         corrupt on the next start.
+
+        Arguments:
+            active: The tag to persist, or None for no pick.
         """
         self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._path.with_name(f"{self._path.name}.tmp")
-        tmp.write_text(json.dumps({_ACTIVE_KEY: self._active}), encoding="utf-8")
+        tmp.write_text(json.dumps({_ACTIVE_KEY: active}), encoding="utf-8")
         os.replace(tmp, self._path)

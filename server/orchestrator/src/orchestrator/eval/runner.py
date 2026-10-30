@@ -314,8 +314,9 @@ async def run_suite(
     task under each of its applicable think modes against the surface the caller's
     factory builds. One ``on_progress`` event fires per completed cell, and the
     collected results are reduced to per-dimension results. The report's
-    ``verdict`` is None: a verdict compares models, so it is made across the
-    committed reports by :mod:`orchestrator.eval.comparison_build`.
+    ``verdict`` is None here: a verdict compares the model with the recommended one,
+    so the callers (``sotto-eval`` and ``POST /v1/eval/run``) set it afterwards with
+    :func:`orchestrator.eval.packaged.report_verdict`.
 
     Loop dimensions (multi_step, in ``LOOP_DIMENSIONS``) cannot be scored from a
     single model turn, so they run through the real agent loop

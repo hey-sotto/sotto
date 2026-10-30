@@ -15,7 +15,8 @@ backend.
 
 The backend URL and model tag come from the environment, never hardcoded, so the
 same test runs against any reachable Ollama: ``OLLAMA_HOST`` (default loopback)
-and ``SOTTO_MODEL`` (default the verified recommended tag, see Decision Log #98).
+and ``SOTTO_MODEL`` (default ``gemma4:26b-mlx``, the tag the mini serves; see Decision
+Log #98).
 """
 
 from __future__ import annotations
@@ -39,7 +40,13 @@ from orchestrator.model.types import (
 pytestmark = pytest.mark.gpu
 
 OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
-MODEL_TAG = os.environ.get("SOTTO_MODEL", "gemma4:26b-mlx")
+# tests/conftest.py fills an unset SOTTO_MODEL with a hermetic stand-in that no real
+# backend has, so that value counts as unset here and the live default applies.
+_HERMETIC_MODEL = "sotto-test-model:latest"
+_CONFIGURED_MODEL = os.environ.get("SOTTO_MODEL", "")
+MODEL_TAG = (
+    _CONFIGURED_MODEL if _CONFIGURED_MODEL not in ("", _HERMETIC_MODEL) else "gemma4:26b-mlx"
+)
 
 # Gemma 4 emits reasoning tokens before visible content, so a trivial turn needs
 # enough headroom to finish reasoning and still produce content under the cap.

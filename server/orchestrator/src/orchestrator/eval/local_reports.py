@@ -72,13 +72,20 @@ def load_local_report(tag: str, directory: Path) -> EvalReport | None:
         directory: The store directory.
 
     Returns:
-        The report, or None when there is none or the file cannot be read.
+        The report, or None when there is none, the file cannot be read, or it holds
+        another model's report (two tags can share a file name once ':' and '/' are
+        both written as '_').
     """
     path = _path_for(tag, directory)
     try:
-        return from_json(path.read_text())
+        report = from_json(path.read_text())
     except FileNotFoundError:
         return None
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         logger.warning("ignoring the unreadable evaluation report %s: %s", path, exc)
         return None
+    if not isinstance(report.model_tag, str) or canonical_tag(report.model_tag) != canonical_tag(
+        tag
+    ):
+        return None
+    return report

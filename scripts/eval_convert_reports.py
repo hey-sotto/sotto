@@ -18,9 +18,10 @@ no row. A report in an ``untuned`` directory always gets null: its row's verdict
 describes the tuned run. A file is rewritten only when it was converted or its
 verdict changed, so a second run prints ``0 converted, 0 restamped``.
 
-A run never computes a verdict (``sotto-eval`` writes null), and a rebuilt
-``comparison.json`` can move a model's verdict, so refresh the committed reports
-in this order, from ``server/orchestrator``::
+A fresh run's verdict (``sotto-eval`` judges it against the comparison it ran
+beside) is not its row's verdict, and a rebuilt ``comparison.json`` can move a
+model's verdict, so refresh the committed reports in this order, from
+``server/orchestrator``::
 
     # 1. Convert any old-shape report and restamp from the current comparison.json.
     uv run python ../../scripts/eval_convert_reports.py eval/baselines/v1 \

@@ -249,6 +249,30 @@ def _evaluation_for(
     return ModelEvaluation(verdict=verdict.code, summary=verdict.summary)
 
 
+def _model_infos(
+    installed: list[dict[str, Any]], comparison: PackagedComparison | None, reports_dir: Path
+) -> list[ModelInfo]:
+    """Build the listing's entries, each with its verdict.
+
+    Arguments:
+        installed: The backend's installed models.
+        comparison: The packaged model comparison, or None when there is none.
+        reports_dir: The directory of evaluation reports run on this Mac.
+
+    Returns:
+        One entry per installed model, in the backend's order.
+    """
+    return [
+        ModelInfo(
+            name=entry["name"],
+            size=entry.get("size"),
+            modified_at=entry.get("modified_at"),
+            evaluation=_evaluation_for(entry["name"], comparison, reports_dir),
+        )
+        for entry in installed
+    ]
+
+
 @router.get("", response_model=ModelsList)
 async def list_models(
     client: ModelManagementClient = Depends(get_model_management_client),
@@ -279,15 +303,9 @@ async def list_models(
         installed, loaded = await asyncio.gather(client.list_models(), client.loaded_models())
     except ModelBackendError as exc:
         raise _backend_error(exc) from exc
-    models = [
-        ModelInfo(
-            name=entry["name"],
-            size=entry.get("size"),
-            modified_at=entry.get("modified_at"),
-            evaluation=_evaluation_for(entry["name"], comparison, reports_dir),
-        )
-        for entry in installed
-    ]
+    # Each verdict may read and parse a saved report from disk, so the whole list is
+    # built off the event loop rather than blocking every other request meanwhile.
+    models = await asyncio.to_thread(_model_infos, installed, comparison, reports_dir)
     return ModelsList(
         models=models,
         active=selected,
@@ -335,13 +353,26 @@ async def set_active_model(
 
     Raises:
         APIError: ``404`` for an unknown tag, ``502`` when the backend is
-            unreachable, cannot keep the model resident, or does not answer in time.
+            unreachable, cannot keep the model resident, or does not answer in time,
+            and ``500 model_prefs_unwritable`` when the pick cannot be saved (the new
+            model is then released again and the model in use does not change).
     """
     model = canonical_tag(body.model)
     async with _switch_lock():
         previous = selected()
         await _pin_or_discard(model, previous, client)
-        prefs.set_active(model)
+        try:
+            prefs.set_active(model)
+        except OSError as exc:
+            # The pick was not saved, so the model in use is still `previous`: release
+            # the one just pinned rather than leave both resident.
+            await _discard_failed_pin(model, previous, client)
+            raise APIError(
+                status_code=500,
+                message=f"could not save the switch to '{model}': {exc}",
+                type_="server_error",
+                code="model_prefs_unwritable",
+            ) from exc
         # The switch is done once the pick is saved; cleanup never turns it into a failure.
         try:
             async with asyncio.timeout(_CLEANUP_TIMEOUT_S):
@@ -403,9 +434,7 @@ async def _discard_failed_pin(model: str, previous: str, client: ModelManagement
         return
     try:
         async with asyncio.timeout(_DISCARD_TIMEOUT_S):
-            digests = await _installed_digests(client)
-            digest = digests.get(model)
-            if digest is not None and digest == digests.get(canonical_tag(previous)):
+            if _shares_weights(model, previous, await _installed_digests(client)):
                 return
             await client.unload(model)
     except Exception:
@@ -432,14 +461,28 @@ async def _release_previous(model: str, previous: str, client: ModelManagementCl
     if previous == model:
         return
     digests = await _installed_digests(client)
-    new_digest = digests.get(model)
-    if new_digest is not None and new_digest == digests.get(canonical_tag(previous)):
+    if _shares_weights(model, previous, digests):
         return
     await client.unload(previous)
-    if is_resident(model, await client.loaded_models(), new_digest):
+    if is_resident(model, await client.loaded_models(), digests.get(model)):
         return
     logger.warning("unloading %s also unloaded %s; pinning it again", previous, model)
     await client.pin(model)
+
+
+def _shares_weights(model: str, other: str, digests: dict[str, str]) -> bool:
+    """Whether two canonical tags name the same weights, by their known digests.
+
+    Arguments:
+        model: A canonical tag.
+        other: Another canonical tag.
+        digests: The installed tags' digests (see :func:`_installed_digests`).
+
+    Returns:
+        True only when both digests are known and equal.
+    """
+    digest = digests.get(model)
+    return digest is not None and digest == digests.get(other)
 
 
 async def _installed_digests(client: ModelManagementClient) -> dict[str, str]:

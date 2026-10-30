@@ -95,3 +95,10 @@ def test_a_bare_tag_and_its_latest_spelling_share_one_report(tmp_path, make_repo
     save_local_report(make_report("org/model", _COMPLETE), tmp_path)
     assert load_local_report("org/model:latest", tmp_path) is not None
     assert [p.name for p in tmp_path.iterdir()] == ["org_model_latest.json"]
+
+
+def test_two_tags_that_share_a_file_name_never_read_each_others_report(tmp_path, make_report):
+    # `org/m:1b` and `org_m:1b` both sanitize to `org_m_1b.json`.
+    save_local_report(make_report("org/m:1b", _COMPLETE), tmp_path)
+    assert load_local_report("org/m:1b", tmp_path) is not None
+    assert load_local_report("org_m:1b", tmp_path) is None

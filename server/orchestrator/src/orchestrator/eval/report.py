@@ -85,8 +85,10 @@ def render_scorecard(report: EvalReport) -> str:
                 f"{' UNSTABLE' if stats.unstable else ''}"
             )
     lines.append("")
-    # The verdict is relative to the other evaluated models, so a single run has none;
-    # a committed report carries the one its comparison row gives it.
+    # The verdict is relative to the packaged recommended model: `sotto-eval` and
+    # `POST /v1/eval/run` judge a run against it, and a committed report carries the
+    # one its comparison row gives it. An incomplete run, or one with no comparison
+    # to judge against, has none.
     verdict = report.verdict.summary if report.verdict is not None else "not computed"
     lines.append(f"Verdict: {verdict}")
     if report.notes:

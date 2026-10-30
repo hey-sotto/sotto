@@ -199,20 +199,25 @@ class ModelPickerViewModelTest {
     @Test
     fun aStaleLoadKeepsTheResidentSetAndReadsOnceMore() =
         runTest(dispatcher) {
+            val reports = MutableSharedFlow<String>(extraBufferCapacity = 4)
             val client = FakeClient()
-            val vm = ModelPickerViewModel(client)
+            val vm = ModelPickerViewModel(client = client, servedModels = reports)
             vm.onIntent(ModelPickerIntent.Load)
             advanceUntilIdle()
             assertEquals(setOf("gemma4:26b"), vm.state.value.loaded)
 
-            // A load is in flight, holding a resident set from before the switch.
+            // A load is in flight, holding a resident set from before the Mac switched.
             client.catalog = client.catalog.copy(loaded = emptyList())
             val staleLoad = CompletableDeferred<Unit>()
             client.catalogGate = staleLoad
             vm.onIntent(ModelPickerIntent.Load)
             runCurrent()
 
-            vm.onIntent(ModelPickerIntent.SelectActive("gemma4:31b"))
+            // A reply names the model the Mac switched to (from the Mac app, say), so its
+            // next catalog names that model, resident.
+            client.catalog =
+                client.catalog.copy(active = "gemma4:31b", loaded = listOf(LoadedModel("gemma4:31b")))
+            reports.emit("gemma4:31b")
             advanceUntilIdle()
             // The follow-up read is held, so the stale answer is seen on its own.
             val freshLoad = CompletableDeferred<Unit>()
@@ -232,6 +237,25 @@ class ModelPickerViewModelTest {
             assertEquals(setOf("gemma4:31b"), vm.state.value.loaded)
             assertFalse(vm.state.value.isLoading)
             assertEquals(3, client.catalogCount)
+        }
+
+    @Test
+    fun aConfirmedSwitchRereadsTheResidentSet() =
+        runTest(dispatcher) {
+            val client = FakeClient()
+            val vm = ModelPickerViewModel(client)
+            vm.onIntent(ModelPickerIntent.Load)
+            advanceUntilIdle()
+            assertEquals(setOf("gemma4:26b"), vm.state.value.loaded)
+
+            vm.onIntent(ModelPickerIntent.SelectActive("gemma4:31b"))
+            advanceUntilIdle()
+
+            // The switch pinned the new model and released the old one; the sheet says so.
+            assertEquals(setOf("gemma4:31b"), vm.state.value.loaded)
+            assertEquals("gemma4:31b", vm.state.value.activeModel)
+            assertEquals(2, client.catalogCount)
+            assertFalse(vm.state.value.isLoading)
         }
 
     @Test
