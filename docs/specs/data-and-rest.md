@@ -98,7 +98,7 @@ These are the canonical JSON objects returned by the API. The Pydantic response 
 | --- | --- | --- |
 | `id` | string (uuid) | Server-generated. |
 | `project_id` | string (uuid) or null | The owning project, or `null` for a project-less chat (the design doc's "Recent, no project"). |
-| `title` | string or null | Defaults to `null` for a chat created through `POST /v1/chats`. A chat is auto-titled by the completion turn that stores its first message, whether that turn created the chat or named an existing untitled, empty one (#396): it starts with a stand-in, the first six words of the user's first message on one line (capped at 60 characters), and once the reply is done the same model writes a title of at most five words that replaces the stand-in only if the title is still that stand-in, so a rename made meanwhile wins. See `api.md` section 7.6. Only the first turn of a chat titles it. |
+| `title` | string or null | Defaults to `null` for a chat created through `POST /v1/chats`. A chat is auto-titled by the completion turn that stores its first message, whether that turn created the chat or named an existing untitled, empty one (#396): it starts with a stand-in, the first six words of the user's first message on one line (capped at 60 characters), and once the reply is done the same model writes a title of at most five words that replaces the stand-in unless the chat was renamed meanwhile, so a rename always wins. See `api.md` section 7.6. Only the first turn of a chat titles it. |
 | `created_at` | number | Unix seconds. |
 
 The chat object **does not embed its messages**. Messages are fetched through the messages endpoint (Section 4.7) so chat list and chat get stay bounded in size.

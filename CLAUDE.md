@@ -101,22 +101,26 @@ the **phone edge** and in **packaging**:
   the same model writes a title of at most five words (`chat_titles.generate_title`: tool-free,
   temperature 0.2, 24 tokens, cleaned of quotes, markup, lead-in lines, and `<think>` blocks,
   refused when empty, a refusal or apology, or over five words). It is swapped in through
-  `ChatStore.replace_chat_title`, a compare-and-set on the stand-in, so a `PATCH` rename made
-  meanwhile wins (a rename to exactly the stand-in's words is indistinguishable from it and is
-  replaced). The title call runs in the post-reply phase **before `[DONE]`** (the SSE adapter's
-  `after_reply` hook, after the capture artifact) or before a buffered response returns, under
-  the turn's `model_usage` lease, and is bounded by `_TITLE_TIMEOUT_SECONDS` (5 s); any failure
-  only logs and keeps the stand-in. Before `[DONE]` rather than concurrent because Ollama
-  serializes requests, and so a client that re-reads the list when the turn ends sees the model
-  title: the mac-app `ChatsModel` already did, and the phone's `ConversationViewModel` now calls
-  `ChatManager.refresh()` once per turn the Mac finished (not a locally answered or failed one; a
-  failed refresh is silent). `ChatManager` orders its list reads: a read that a newer read
-  overtook is dropped, and one that a create, rename, or delete overtook is read again, so a
-  stale re-read cannot bring a deleted chat back or revert a rename. Only the first turn titles a
-  chat. A test that counts a fake model's calls must expect the extra title call on a turn that
-  titles its chat (`chat_titles.is_title_request` filters it). The fused `/v1/voice/turn`
-  fallback does not title its chats. Note that until #227 threads the `chat_id`, every phone send
-  still creates (and now titles) a fresh single-turn chat.
+  `ChatStore.replace_chat_title`, a compare-and-set on the stand-in, so a `PATCH` rename (or
+  clear) made meanwhile always wins. The compare-and-set alone cannot see a rename to exactly the
+  stand-in's words, so the process also keeps `chat_titles.pending_titles`, an in-memory record
+  of chats with a title pending (set with the stand-in, ended when the turn ends, however it
+  ends); the `PATCH` route marks a pending chat renamed under the same lock the title write
+  checks it under, and the write then skips it. The SQL conditional write stays the guard against
+  another process. The title call runs in the post-reply phase **before `[DONE]`** (the SSE
+  adapter's `after_reply` hook, after the capture artifact) or before a buffered response
+  returns, under the turn's `model_usage` lease, and is bounded by `_TITLE_TIMEOUT_SECONDS` (5
+  s); any failure only logs and keeps the stand-in. Before `[DONE]` rather than concurrent
+  because Ollama serializes requests, and so a client that re-reads the list when the turn ends
+  sees the model title: the mac-app `ChatsModel` already did, and the phone's
+  `ConversationViewModel` now calls `ChatManager.refresh()` once per turn the Mac finished (not a
+  locally answered or failed one; a failed refresh is silent). `ChatManager` orders its list
+  reads: a read that a newer read overtook is dropped, and one that a create, rename, or delete
+  overtook is read again, so a stale re-read cannot bring a deleted chat back or revert a rename.
+  Only the first turn titles a chat. A test that counts a fake model's calls must expect the
+  extra title call on a turn that titles its chat (`chat_titles.is_title_request` filters it).
+  The fused `/v1/voice/turn` fallback does not title its chats. Note that until #227 threads the
+  `chat_id`, every phone send still creates (and now titles) a fresh single-turn chat.
 - Link status: the chat plane's offline banner and send-gating are real (#291), and the
   navigation drawer's footer now reflects the real link too: `DrawerFooter` took a hardcoded
   `"Connected"` string with an always-lit amber dot, which lied whenever the phone was

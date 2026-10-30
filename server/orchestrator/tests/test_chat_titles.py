@@ -401,6 +401,82 @@ async def test_a_rename_before_the_title_lands_is_kept(
 
 
 @pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("renamed_to", [_FALLBACK, None])
+async def test_a_rename_to_the_stand_in_or_a_clear_during_the_title_call_is_kept(
+    model: _TitleClient,
+    store: InMemoryChatStore,
+    http: httpx.AsyncClient,
+    stream: bool,
+    renamed_to: str | None,
+) -> None:
+    """A PATCH made while the title is generated wins even when it equals the stand-in.
+
+    The stored title then still reads as the stand-in, so only the in-process record
+    of the pending title can tell the rename happened.
+    """
+
+    async def rename() -> None:
+        (chat,) = store.list_chats().items
+        patched = await http.patch(f"/v1/chats/{chat.id}", json={"title": renamed_to})
+        assert patched.status_code == 200, patched.text
+
+    model.on_title = rename
+    response = await _turn(http, stream=stream)
+
+    assert response.status_code == 200
+    assert _title(store, response.headers["X-Sotto-Chat-Id"]) == renamed_to
+    assert chat_titles.pending_titles.pending() == set()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("outcome", ["titled", "title_failed", "turn_failed"])
+async def test_a_pending_title_is_forgotten_when_the_turn_ends(
+    model: _TitleClient,
+    store: InMemoryChatStore,
+    http: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    stream: bool,
+    outcome: str,
+) -> None:
+    """The in-process record of a pending title never outlives its turn."""
+    if outcome == "title_failed":
+
+        def boom() -> None:
+            raise RuntimeError("model fell over")
+
+        model.on_title = boom
+    elif outcome == "turn_failed":
+        original = model._answer
+
+        def fail_reply(request: ModelRequest) -> ScriptedStep:
+            if chat_titles.is_title_request(request):
+                return original(request)
+            return ScriptedStep(text="", finish_reason="error")
+
+        model._matcher = fail_reply
+
+    response = await _turn(http, stream=stream)
+
+    assert response.status_code == (502 if outcome == "turn_failed" and not stream else 200)
+    assert chat_titles.pending_titles.pending() == set()
+
+
+def test_pending_titles_mark_only_a_pending_chat() -> None:
+    """A rename marks a chat only while its title is pending, and ending twice is safe."""
+    pending = chat_titles.PendingTitles()
+    pending.mark_renamed("other")
+    entry = pending.begin("c1")
+    assert entry.renamed is False
+    pending.mark_renamed("c1")
+    assert entry.renamed is True
+    entry.end()
+    entry.end()
+    assert pending.pending() == set()
+    pending.mark_renamed("c1")
+    assert pending.begin("c1").renamed is False
+
+
+@pytest.mark.parametrize("stream", [False, True])
 async def test_a_stateless_turn_creates_no_chat_and_no_title(
     model: _TitleClient, store: InMemoryChatStore, http: httpx.AsyncClient, stream: bool
 ) -> None:

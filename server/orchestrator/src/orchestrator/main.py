@@ -60,7 +60,12 @@ from orchestrator.audio import router as audio_router
 from orchestrator.audio_contract import PEER_HEADER
 from orchestrator.audit import AuditLog, MetadataScrubbingAuditLog
 from orchestrator.audit_rest import router as audit_router
-from orchestrator.chat_titles import fallback_title, generate_title
+from orchestrator.chat_titles import (
+    PendingTitle,
+    fallback_title,
+    generate_title,
+    pending_titles,
+)
 from orchestrator.config import (
     configure_logging,
     load_audit_config,
@@ -1326,25 +1331,30 @@ async def _capture_proposals(
     return proposals_to_artifact(proposals)
 
 
-def _claim_untitled_chat(chat_id: str, stand_in: str) -> bool:
+def _claim_untitled_chat(chat_id: str, stand_in: str) -> PendingTitle | None:
     """Give an existing chat its stand-in title if this turn is its first (#396).
 
     A chat qualifies when it has no title and no messages yet, which is how a chat
     made through ``POST /v1/chats`` without a title starts. The stand-in is written
     with the same compare-and-set the model title uses, so of two first turns racing
-    on one chat only one claims it, and a rename that lands first wins.
+    on one chat only one claims it, and a rename that lands first wins. The write and
+    the pending record are one step against a rename, so no rename can fall between
+    them unrecorded.
 
     Arguments:
         chat_id: The existing chat the turn names.
         stand_in: The stand-in title from the turn's message.
 
     Returns:
-        True when this turn set the stand-in and should title the chat after the
-        reply; False when the chat already has a title or earlier messages.
+        The pending title when this turn set the stand-in and should title the chat
+        after the reply; None when the chat already has a title or earlier messages.
     """
-    if store.list_messages(chat_id, limit=1).items:
-        return False
-    return store.replace_chat_title(chat_id, None, stand_in)
+    with pending_titles.writing():
+        if store.list_messages(chat_id, limit=1).items:
+            return None
+        if not store.replace_chat_title(chat_id, None, stand_in):
+            return None
+        return pending_titles.begin(chat_id)
 
 
 async def _title_new_chat(
@@ -1353,14 +1363,18 @@ async def _title_new_chat(
     first_message: str,
     reply_text: str,
     *,
+    pending: PendingTitle,
     client: ModelClient,
     model: str,
 ) -> None:
     """Give a chat this turn opened the model's title, if the stand-in is still set.
 
     Runs once the reply is done, on the turn's model and under its hold (#396). The
-    model's answer replaces the stand-in only when the chat still carries it, in one
-    conditional write, so a rename made meanwhile always wins. A title is a
+    model's answer replaces the stand-in only when no rename went through this
+    process's ``PATCH`` route meanwhile (``pending.renamed``, which catches a rename to
+    exactly the stand-in's words) and the chat still carries the stand-in, in one
+    conditional write (which catches a writer in another process), so a rename made
+    meanwhile always wins. A title is a
     convenience: a failure, a timeout, or an unusable answer only logs and keeps the
     stand-in, and never fails or holds up the turn past ``_TITLE_TIMEOUT_SECONDS``.
 
@@ -1369,6 +1383,35 @@ async def _title_new_chat(
         stand_in: The stand-in title the turn gave the chat.
         first_message: The user's message that opened the chat.
         reply_text: The assistant's reply to it.
+        pending: The record of this pending title, ended here.
+        client: The model client the turn ran on.
+        model: The backend tag the turn ran on.
+    """
+    try:
+        await _write_model_title(
+            chat_id, stand_in, first_message, reply_text, pending, client, model
+        )
+    finally:
+        pending.end()
+
+
+async def _write_model_title(
+    chat_id: str,
+    stand_in: str,
+    first_message: str,
+    reply_text: str,
+    pending: PendingTitle,
+    client: ModelClient,
+    model: str,
+) -> None:
+    """Generate the model title and swap it in. See :func:`_title_new_chat`.
+
+    Arguments:
+        chat_id: The chat whose first message this turn stored.
+        stand_in: The stand-in title the turn gave the chat.
+        first_message: The user's message that opened the chat.
+        reply_text: The assistant's reply to it.
+        pending: The record of this pending title.
         client: The model client the turn ran on.
         model: The backend tag the turn ran on.
     """
@@ -1386,8 +1429,12 @@ async def _title_new_chat(
     if title == stand_in:
         return
     try:
-        if not store.replace_chat_title(chat_id, stand_in, title):
-            logger.info("chat was renamed or deleted before its title landed; leaving it")
+        with pending_titles.writing():
+            if pending.renamed:
+                logger.info("chat was renamed before its title landed; leaving it")
+                return
+            if not store.replace_chat_title(chat_id, stand_in, title):
+                logger.info("chat was renamed or deleted before its title landed; leaving it")
     except Exception:
         logger.warning("chat title could not be saved, keeping the stand-in", exc_info=True)
 
@@ -1496,6 +1543,8 @@ class _LeaseReleasingStreamingResponse(StreamingResponse):
         lease: The turn's model lease.
         media_type: The response media type.
         headers: The response headers.
+        on_close: Called once sending ends however it ended, before the lease is
+            released (forgets the turn's pending chat title, #396), or None.
     """
 
     def __init__(
@@ -1505,9 +1554,11 @@ class _LeaseReleasingStreamingResponse(StreamingResponse):
         lease: ModelLease,
         media_type: str,
         headers: dict[str, str],
+        on_close: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(content, media_type=media_type, headers=headers)
         self._lease = lease
+        self._on_close = on_close
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Send the response, then release the lease however sending ended.
@@ -1520,6 +1571,8 @@ class _LeaseReleasingStreamingResponse(StreamingResponse):
         try:
             await super().__call__(scope, receive, send)
         finally:
+            if self._on_close is not None:
+                self._on_close()
             self._lease.release()
 
 
@@ -1568,17 +1621,89 @@ async def _complete_on_model(
         chat_header=x_sotto_chat_id,
         new_chat_title=stand_in,
     )
-    title_chat: Callable[[str], Awaitable[None]] | None = None
+    # The pending record lets a rename win even when it equals the stand-in. A chat
+    # this turn created cannot be renamed before its id is echoed, so it is recorded
+    # right after creation; an existing chat is recorded in the same step as its claim.
+    pending: PendingTitle | None = None
     if (
         chat_id is not None
         and request.store is not False
         and stand_in is not None
         and first_message is not None
-        and (created or _claim_untitled_chat(chat_id, stand_in))
+    ):
+        pending = (
+            pending_titles.begin(chat_id) if created else _claim_untitled_chat(chat_id, stand_in)
+        )
+    title_chat: Callable[[str], Awaitable[None]] | None = None
+    if (
+        pending is not None
+        and chat_id is not None
+        and stand_in is not None
+        and first_message is not None
     ):
         title_chat = functools.partial(
-            _title_new_chat, chat_id, stand_in, first_message, client=client, model=model
+            _title_new_chat,
+            chat_id,
+            stand_in,
+            first_message,
+            pending=pending,
+            client=client,
+            model=model,
         )
+    try:
+        return await _run_routed_turn(
+            request,
+            response,
+            ctx,
+            history,
+            project=project,
+            chat_id=chat_id,
+            title_chat=title_chat,
+            pending=pending,
+            client=client,
+            model=model,
+            lease=lease,
+        )
+    except BaseException:
+        # The response never formed (or the buffered turn failed), so no title is
+        # coming: forget the pending record. Ending it twice is a no-op.
+        if pending is not None:
+            pending.end()
+        raise
+
+
+async def _run_routed_turn(
+    request: ChatCompletionRequest,
+    response: Response,
+    ctx: TurnContext,
+    history: list[ModelMessage],
+    *,
+    project: Project,
+    chat_id: str | None,
+    title_chat: Callable[[str], Awaitable[None]] | None,
+    pending: PendingTitle | None,
+    client: ModelClient,
+    model: str,
+    lease: ModelLease,
+) -> ChatCompletionResponse | StreamingResponse:
+    """Run a turn whose project and chat are resolved. See :func:`_complete_on_model`.
+
+    Arguments:
+        request: The chat completion request body.
+        response: The response object, for the echoed id headers.
+        ctx: The turn context.
+        history: The request's messages as model messages.
+        project: The resolved project.
+        chat_id: The resolved chat id, or None for a stateless turn.
+        title_chat: Titles the chat after the reply, or None when this turn does not.
+        pending: The record of the chat's pending title, or None.
+        client: The model client.
+        model: The backend tag the turn runs on.
+        lease: The turn's hold on ``model``.
+
+    Returns:
+        The aggregated completion, or the streamed SSE response.
+    """
 
     project_id = project.id
     ctx.project_id = project_id
@@ -1636,7 +1761,11 @@ async def _complete_on_model(
         if chat_id is not None:
             headers["X-Sotto-Chat-Id"] = chat_id
         return _LeaseReleasingStreamingResponse(
-            body, lease=lease, media_type="text/event-stream", headers=headers
+            body,
+            lease=lease,
+            media_type="text/event-stream",
+            headers=headers,
+            on_close=pending.end if pending is not None else None,
         )
 
     # The lease covers the reply and the new chat's title after it, which runs on
@@ -1666,6 +1795,8 @@ async def _complete_on_model(
         if title_chat is not None:
             await title_chat(reply)
     finally:
+        if pending is not None:
+            pending.end()
         lease.release()
 
     prompt_tokens = sum(len((m.content or "").split()) for m in history)

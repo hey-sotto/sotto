@@ -266,7 +266,8 @@ class SqlChatStore(ChatStore):
         on that exact stored value. Any rename committed in between, even one to the
         same words under encryption, changes the stored value, so the guard misses
         and nothing is written. A rename to exactly the expected words before the
-        read is indistinguishable from no rename, and is treated as none.
+        read is indistinguishable from no rename here; the orchestrator catches that
+        case in-process (``chat_titles.pending_titles``).
         """
         stored = type_coerce(ChatRow.title, Text)  # the raw column, never opened or sealed
         title_type = ChatRow.__table__.c.title.type

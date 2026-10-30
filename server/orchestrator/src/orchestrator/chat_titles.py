@@ -9,6 +9,10 @@ listing. Once the reply is done, :func:`generate_title` asks the same model for 
 title of at most five words, and the caller swaps it in only when the chat still
 carries the stand-in it set, so an owner's rename made meanwhile always wins.
 
+The stored title cannot show a rename to exactly the stand-in's words, so this
+process also keeps :data:`pending_titles`, a record of the chats whose model title is
+still to come, which a rename through ``PATCH /v1/chats/{id}`` marks.
+
 Everything here is pure or behind the :class:`~orchestrator.model.types.ModelClient`
 boundary, so the rules are unit-testable with no model. The caller owns the timeout
 and the error handling: a title is a convenience and must never fail a turn.
@@ -17,6 +21,9 @@ and the error handling: a title is a convenience and must never fail a turn.
 from __future__ import annotations
 
 import re
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from orchestrator.model.types import (
     Completed,
@@ -246,3 +253,95 @@ async def generate_title(
                 return None
             break
     return clean_title("".join(parts))
+
+
+class PendingTitle:
+    """One chat whose model title this process has yet to write (#396).
+
+    Arguments:
+        owner: The registry that issued it.
+        chat_id: The chat it belongs to.
+    """
+
+    def __init__(self, owner: PendingTitles, chat_id: str) -> None:
+        self._owner = owner
+        self.chat_id = chat_id
+        self.renamed = False
+
+    def end(self) -> None:
+        """Forget this pending title. Ending it twice is a no-op."""
+        self._owner._end(self)
+
+
+class PendingTitles:
+    """The chats with a model title pending in this process, and whether each was renamed.
+
+    The auto-title swaps its stand-in for the model's title only while the stored
+    title still equals the stand-in, which cannot tell "never renamed" from "renamed
+    to the same words". The title is written by the process that set the stand-in,
+    before the turn ends, so a rename through this process's ``PATCH`` route marks
+    the pending entry and the title write then skips the chat. The SQL conditional
+    write stays the guard against a writer in another process.
+
+    The ``PATCH`` route runs in a worker thread, so a rename (its write and its mark)
+    and a title write (its check and its write) each run under :meth:`writing`, which
+    makes the two exclusive.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._entries: dict[str, PendingTitle] = {}
+
+    def begin(self, chat_id: str) -> PendingTitle:
+        """Record that a chat now carries a stand-in and awaits its model title.
+
+        Arguments:
+            chat_id: The chat whose stand-in this turn just wrote.
+
+        Returns:
+            The pending entry, which the turn ends when it is done with the title.
+        """
+        entry = PendingTitle(self, chat_id)
+        with self._lock:
+            self._entries[chat_id] = entry
+        return entry
+
+    def mark_renamed(self, chat_id: str) -> None:
+        """Note a rename of a chat, if its title is pending; otherwise do nothing.
+
+        Arguments:
+            chat_id: The renamed chat.
+        """
+        with self._lock:
+            entry = self._entries.get(chat_id)
+            if entry is not None:
+                entry.renamed = True
+
+    @contextmanager
+    def writing(self) -> Iterator[None]:
+        """Hold the registry while a rename or a title write reads and writes.
+
+        Yields:
+            Nothing; the block runs with the registry held.
+        """
+        with self._lock:
+            yield
+
+    def pending(self) -> set[str]:
+        """Return the ids of the chats with a title pending.
+
+        Returns:
+            The chat ids.
+        """
+        with self._lock:
+            return set(self._entries)
+
+    def _end(self, entry: PendingTitle) -> None:
+        with self._lock:
+            if self._entries.get(entry.chat_id) is entry:
+                del self._entries[entry.chat_id]
+
+
+# The process-wide record of pending titles, shared by the completion turn and the
+# chat rename route.
+pending_titles = PendingTitles()
