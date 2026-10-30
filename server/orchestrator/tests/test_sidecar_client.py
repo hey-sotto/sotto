@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from orchestrator import sync
 from orchestrator.sidecar import (
     NodeInfo,
     SidecarClient,
@@ -67,6 +68,8 @@ class FakeSidecar:
         self._server: asyncio.Server | None = None
         self._writers: set[asyncio.StreamWriter] = set()
         self.hello_params: list[dict[str, object]] = []
+        # The params of every control.attach the fake received, in order.
+        self.attach_params: list[dict[str, object]] = []
 
     async def start(self, path: Path) -> None:
         """Bind the server to ``path`` (removing any stale socket first)."""
@@ -200,7 +203,12 @@ class FakeSidecar:
             return
         # Deliver the verified peer NodeId out of band, once, then flip to raw
         # passthrough of the length-prefixed appctrl frames (echo them back).
-        writer.write((json.dumps(_ok(rid, {"node_id": _PEER, "direct": True})) + "\n").encode())
+        params = req.get("params") or {}
+        assert isinstance(params, dict)
+        self.attach_params.append(params)
+        alpn = params.get("alpn") or "sotto/ctrl/1"
+        reply = _ok(rid, {"node_id": _PEER, "direct": True, "alpn": alpn})
+        writer.write((json.dumps(reply) + "\n").encode())
         await writer.drain()
         while True:
             chunk = await reader.read(4096)
@@ -619,5 +627,105 @@ async def test_attach_control_rejected_by_a_dialer(socket_path: Path) -> None:
             with pytest.raises(SidecarRPCError) as excinfo:
                 await client.attach_control()
             assert excinfo.value.code == "unknown_method"
+    finally:
+        await fake.stop()
+
+
+async def test_attach_stream_sends_alpn_and_binds_peer(socket_path: Path) -> None:
+    fake = await _serve(FakeSidecar(role="listen"), socket_path)
+    try:
+        async with SidecarClient(socket_path) as client:
+            stream = await client.attach_stream("sotto/sync/1")
+            try:
+                # The ALPN rides the request; the verified peer is the device id.
+                assert fake.attach_params == [{"alpn": "sotto/sync/1"}]
+                assert stream.peer_device_id == _PEER
+            finally:
+                await stream.aclose()
+            # The tool-control attach is unchanged: no alpn param at all.
+            control = await client.attach_control()
+            await control.aclose()
+            assert fake.attach_params[1] == {}
+    finally:
+        await fake.stop()
+
+
+async def test_attach_stream_rejected_by_a_dialer(socket_path: Path) -> None:
+    fake = await _serve(FakeSidecar(role="dial"), socket_path)
+    try:
+        async with SidecarClient(socket_path) as client:
+            with pytest.raises(SidecarRPCError) as excinfo:
+                await client.attach_stream("sotto/sync/1")
+            assert excinfo.value.code == "unknown_method"
+    finally:
+        await fake.stop()
+
+
+async def test_attach_stream_timeout_is_bounded_when_given(socket_path: Path) -> None:
+    fake = FakeSidecar(role="listen")
+    fake.stall_methods.add("control.attach")
+    await _serve(fake, socket_path)
+    try:
+        async with SidecarClient(socket_path) as client:
+            with pytest.raises(SidecarUnavailableError):
+                await client.attach_stream("sotto/sync/1", timeout=0.1)
+    finally:
+        await fake.stop()
+
+
+async def test_sync_stream_frames_round_trip(socket_path: Path) -> None:
+    fake = await _serve(FakeSidecar(role="listen"), socket_path)
+    try:
+        async with (
+            SidecarClient(socket_path) as client,
+            await client.attach_stream("sotto/sync/1") as stream,
+        ):
+            body = b'{"type":"hello","protocol":1}'
+            await stream.send_frame(body)
+            # The fake echoes the length-prefixed bytes straight back.
+            assert await asyncio.wait_for(stream.recv_frame(), 1.0) == body
+            await stream.send_frame(b"")
+            assert await asyncio.wait_for(stream.recv_frame(), 1.0) == b""
+    finally:
+        await fake.stop()
+
+
+async def test_sync_stream_recv_returns_none_at_clean_end(socket_path: Path) -> None:
+    fake = await _serve(FakeSidecar(role="listen"), socket_path)
+    try:
+        async with SidecarClient(socket_path) as client:
+            stream = await client.attach_stream("sotto/sync/1")
+            stream._writer.write_eof()
+            assert await asyncio.wait_for(stream.recv_frame(), 1.0) is None
+            await stream.aclose()
+    finally:
+        await fake.stop()
+
+
+async def test_sync_stream_rejects_oversize_frame(socket_path: Path) -> None:
+    fake = await _serve(FakeSidecar(role="listen"), socket_path)
+    try:
+        async with (
+            SidecarClient(socket_path) as client,
+            await client.attach_stream("sotto/sync/1") as stream,
+        ):
+            # Sending: refused before any byte is written.
+            with pytest.raises(sync.FrameTooLargeError):
+                await stream.send_frame(b"x" * (sync.MAX_SYNC_FRAME + 1))
+            # Receiving: a header announcing more than the maximum is refused
+            # without allocating the body. The fake echoes the raw header back.
+            stream._writer.write((sync.MAX_SYNC_FRAME + 1).to_bytes(4, "big"))
+            await stream._writer.drain()
+            with pytest.raises(sync.FrameTooLargeError):
+                await asyncio.wait_for(stream.recv_frame(), 1.0)
+    finally:
+        await fake.stop()
+
+
+async def test_own_device_id_is_the_sidecar_node_id(socket_path: Path) -> None:
+    fake = await _serve(FakeSidecar(role="listen"), socket_path)
+    try:
+        async with SidecarClient(socket_path) as client:
+            assert await client.own_device_id() == _NODE
     finally:
         await fake.stop()
