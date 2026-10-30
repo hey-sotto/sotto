@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.chat
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -37,6 +38,25 @@ internal class ChatManager(
             runCatching { chatsClient.list() }
                 .onSuccess { chats -> state.update { reduceChatsLoaded(it, chats) } }
                 .onFailure { onFailure(it) }
+        }
+    }
+
+    /**
+     * Re-read the chat list after a turn the Mac answered, so the drawer shows the chat the
+     * turn created and the title the Mac gave it (#396). Unlike [load], a failure here is
+     * dropped: the turn already worked, and the drawer keeps the list it had.
+     */
+    @Suppress("TooGenericExceptionCaught")
+    fun refresh() {
+        scope.launch {
+            try {
+                val chats = chatsClient.list()
+                state.update { reduceChatsLoaded(it, chats) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (ignored: Exception) {
+                // Best-effort: the next load or turn reads the list again.
+            }
         }
     }
 

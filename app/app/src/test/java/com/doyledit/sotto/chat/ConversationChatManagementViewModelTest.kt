@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -295,5 +296,131 @@ class ConversationChatManagementViewModelTest {
             assertEquals("a", vm.state.value.selectedChatId)
             assertEquals(aTurns, vm.state.value.messages)
             assertTrue(vm.state.value.chats.any { it.id == "new" })
+        }
+
+    /**
+     * A [ChatsClient] whose listing is whatever the test sets, counting each read, so a
+     * test can see the drawer re-read the list and pick up a title the Mac wrote (#396).
+     */
+    private class CountingChatsClient(var listing: List<Chat>) : ChatsClient {
+        var listCalls = 0
+        var failList = false
+
+        override suspend fun list(): List<Chat> {
+            listCalls++
+            if (failList) error("the Mac went away")
+            return listing
+        }
+
+        override suspend fun create(title: String?): Chat = error("unused in this test")
+
+        override suspend fun rename(
+            id: String,
+            title: String?,
+        ): Chat = error("unused in this test")
+
+        override suspend fun delete(id: String) = error("unused in this test")
+
+        override suspend fun messages(id: String): List<ChatMessage> = emptyList()
+    }
+
+    private fun turnClient(vararg events: StreamEvent) =
+        object : ChatCompletionsClient {
+            override fun stream(
+                messages: List<ChatMessage>,
+                voice: Boolean,
+            ): Flow<StreamEvent> = flowOf(*events)
+        }
+
+    private fun viewModel(
+        chats: ChatsClient,
+        completions: ChatCompletionsClient,
+    ) = ConversationViewModel(
+        client = completions,
+        projectsClient = StubProjectsClient,
+        linkStatusSource = StubLinkStatusSource,
+        sessionStore = InMemorySessionStateRepository(),
+        chatsClient = chats,
+    )
+
+    private val completedTurn =
+        arrayOf(
+            StreamEvent.RoleStarted,
+            StreamEvent.Delta("Pack light layers."),
+            StreamEvent.Completed("stop"),
+            StreamEvent.Done,
+        )
+
+    @Test
+    fun aCompletedTurnReReadsTheChatListOnce() =
+        runTest(dispatcher) {
+            // The Mac creates the chat and titles it during the turn, so the drawer only
+            // learns the title by reading the list again once the turn is done.
+            val chats = CountingChatsClient(emptyList())
+            val vm = viewModel(chats, turnClient(*completedTurn))
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+            val before = chats.listCalls
+            chats.listing = listOf(Chat("c1", "Lisbon weekend trip", 1.0))
+
+            vm.onIntent(ConversationIntent.InputChanged("Help me plan a weekend in Lisbon"))
+            vm.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+
+            assertEquals(before + 1, chats.listCalls)
+            assertEquals(listOf(Chat("c1", "Lisbon weekend trip", 1.0)), vm.state.value.chats)
+        }
+
+    @Test
+    fun aTurnThePhoneAnsweredItselfDoesNotReReadTheChatList() =
+        runTest(dispatcher) {
+            // An on-device answer never reached the Mac, so there is nothing new to list.
+            val chats = CountingChatsClient(emptyList())
+            val vm = viewModel(chats, turnClient(StreamEvent.ServedLocally, *completedTurn))
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+            val before = chats.listCalls
+
+            vm.onIntent(ConversationIntent.InputChanged("Hi"))
+            vm.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+
+            assertEquals(before, chats.listCalls)
+        }
+
+    @Test
+    fun aFailedTurnDoesNotReReadTheChatList() =
+        runTest(dispatcher) {
+            val chats = CountingChatsClient(emptyList())
+            val vm = viewModel(chats, turnClient(StreamEvent.RoleStarted, StreamEvent.Failed("boom", null)))
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+            val before = chats.listCalls
+
+            vm.onIntent(ConversationIntent.InputChanged("Hi"))
+            vm.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+
+            assertEquals(before, chats.listCalls)
+        }
+
+    @Test
+    fun aFailedReReadAfterATurnShowsNoError() =
+        runTest(dispatcher) {
+            // The reply already landed; a list read that fails afterwards is not worth a
+            // banner over a turn that worked. The drawer keeps what it had.
+            val kept = listOf(Chat("c0", "Earlier", 1.0))
+            val chats = CountingChatsClient(kept)
+            val vm = viewModel(chats, turnClient(*completedTurn))
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+            chats.failList = true
+
+            vm.onIntent(ConversationIntent.InputChanged("Hi"))
+            vm.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+
+            assertNull(vm.state.value.error)
+            assertEquals(kept, vm.state.value.chats)
         }
 }

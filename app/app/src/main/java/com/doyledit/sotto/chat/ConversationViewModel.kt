@@ -217,6 +217,7 @@ class ConversationViewModel(
         voice: Boolean,
     ) {
         var sawDone = false
+        var servedLocally = false
         var firstToken = true
         val startNs = System.nanoTime()
         Log.i(TIMING_TAG, "turn sent")
@@ -245,13 +246,19 @@ class ConversationViewModel(
                     }
                     // The phone only answers a turn the Mac produced nothing for, so this
                     // is itself evidence the link moved since the last check.
-                    StreamEvent.ServedLocally -> linkStatusSource.recheck()
+                    StreamEvent.ServedLocally -> {
+                        servedLocally = true
+                        linkStatusSource.recheck()
+                    }
                     is StreamEvent.ServedBy -> servedModels.report(event.model)
                     else -> Unit
                 }
                 _state.update { reduceStreamEvent(it, event) }
             }
         if (!sawDone && _state.value.error == null) failTurn(history)
+        // A turn the Mac finished may have created a chat and titled it before [DONE]
+        // (#396), so the drawer reads the list once more. A local answer never reached it.
+        if (sawDone && !servedLocally) chatManager.refresh()
     }
 
     private fun failTurn(history: List<ChatMessage>) {
