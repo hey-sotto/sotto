@@ -175,6 +175,13 @@ def test_load_verdicts_rejects_a_bad_verdict(tmp_path):
         load_verdicts(p)
 
 
+def test_load_verdicts_rejects_a_line_without_an_id(tmp_path):
+    p = tmp_path / "v.jsonl"
+    p.write_text('{"analysis": "x", "verdict": "PASS", "score": 1.0}\n')
+    with pytest.raises(ValueError, match="no item id"):
+        load_verdicts(p)
+
+
 def test_load_verdicts_rejects_a_duplicate_id(tmp_path):
     p = tmp_path / "v.jsonl"
     row = '{"id": "item_000", "analysis": "x", "verdict": "PASS", "score": 1.0}\n'

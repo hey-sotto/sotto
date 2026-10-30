@@ -159,7 +159,7 @@ fi
 
 # Packaged Sotto Evaluation baselines (#379). These are committed reference reports
 # generated on the reference host (docs/benchmarks/model-tiers.md, "Sotto Evaluation
-# baselines"), one per recommended model tag. They ship at Contents/Resources/EvalBaselines
+# baselines"), one per measured model. They ship at Contents/Resources/EvalBaselines
 # so PackagedBaselines.swift can read them with no network and no live model. The suite
 # version is derived from orchestrator.eval.baseline.SUITE_VERSION (best-effort, via uv)
 # so the two cannot drift silently; a packaging box with no uv/orchestrator env falls back

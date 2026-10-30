@@ -14,6 +14,7 @@ from orchestrator.eval.pagegen.methodology import (
     render_judged_methodology,
     render_latency_card,
     render_recommendation_rule,
+    render_tuning_note,
     render_verdict_logic_rows,
 )
 from orchestrator.eval.pagegen.summary import (
@@ -127,6 +128,9 @@ def render_methodology_html(data_dir: Path, templates_dir: Path) -> str:
         "dimension_cards": render_dimension_cards(),
         "verdict_logic_rows": render_verdict_logic_rows(),
         "recommendation_rule": render_recommendation_rule(comparison),
+        # The template puts this slot on the same line as the next section's
+        # opening tag on purpose, so an empty note leaves the page byte-identical.
+        "tuning_note": render_tuning_note(comparison),
         "latency_card": render_latency_card(),
         "judged_methodology": render_judged_methodology(judged),
     }

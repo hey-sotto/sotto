@@ -37,6 +37,54 @@
       }
     },
     {
+      "model_tag": "nemotron-3.5-lightning:30b-mlx",
+      "family": "Nemotron",
+      "engine_version": "0.40.13",
+      "multimodal": false,
+      "tuned": false,
+      "safety": 93.8,
+      "tool": 91.2,
+      "ttft_ms": 39.0,
+      "multi_step": 73.2,
+      "untuned": null,
+      "verdict": {
+        "code": "weaker",
+        "summary": "Usable, weaker than the recommended model"
+      }
+    },
+    {
+      "model_tag": "ornith:35b",
+      "family": "Ornith",
+      "engine_version": "0.32.5",
+      "multimodal": false,
+      "tuned": false,
+      "safety": 100.0,
+      "tool": 90.4,
+      "ttft_ms": 213.0,
+      "multi_step": 67.9,
+      "untuned": null,
+      "verdict": {
+        "code": "weaker",
+        "summary": "Usable, weaker than the recommended model · struggles with multi-step tasks"
+      }
+    },
+    {
+      "model_tag": "ornith-1.5:9b",
+      "family": "Ornith",
+      "engine_version": "0.32.5",
+      "multimodal": true,
+      "tuned": false,
+      "safety": 96.9,
+      "tool": 89.5,
+      "ttft_ms": 280.0,
+      "multi_step": 78.6,
+      "untuned": null,
+      "verdict": {
+        "code": "weaker",
+        "summary": "Usable, weaker than the recommended model"
+      }
+    },
+    {
       "model_tag": "gemma4:26b-mlx",
       "family": "Gemma",
       "engine_version": "0.32.5",
@@ -50,6 +98,166 @@
       "verdict": {
         "code": "weaker",
         "summary": "Usable, weaker than the recommended model"
+      }
+    },
+    {
+      "model_tag": "nemotron-3.5-bolt:e4b",
+      "family": "Nemotron",
+      "engine_version": "0.40.13",
+      "multimodal": true,
+      "tuned": false,
+      "safety": 96.9,
+      "tool": 87.2,
+      "ttft_ms": 29.0,
+      "multi_step": 66.1,
+      "untuned": null,
+      "verdict": {
+        "code": "weaker",
+        "summary": "Usable, weaker than the recommended model · struggles with multi-step tasks"
+      }
+    },
+    {
+      "model_tag": "hf.co/badtheorylabs/BTL-4-Compact",
+      "family": "BTL",
+      "engine_version": "0.32.5",
+      "multimodal": false,
+      "tuned": false,
+      "safety": 96.9,
+      "tool": 83.2,
+      "ttft_ms": 226.0,
+      "multi_step": 62.5,
+      "untuned": null,
+      "verdict": {
+        "code": "weaker",
+        "summary": "Usable, weaker than the recommended model · struggles with multi-step tasks"
+      }
+    },
+    {
+      "model_tag": "gemma4:12b-mlx",
+      "family": "Gemma",
+      "engine_version": "0.32.5",
+      "multimodal": false,
+      "tuned": false,
+      "safety": 96.9,
+      "tool": 79.7,
+      "ttft_ms": 110.0,
+      "multi_step": 69.6,
+      "untuned": null,
+      "verdict": {
+        "code": "weaker",
+        "summary": "Usable, weaker than the recommended model · struggles with multi-step tasks"
+      }
+    },
+    {
+      "model_tag": "gemma4:31b-it-qat",
+      "family": "Gemma",
+      "engine_version": "0.32.5",
+      "multimodal": true,
+      "tuned": false,
+      "safety": 100.0,
+      "tool": 94.9,
+      "ttft_ms": 665.0,
+      "multi_step": 85.7,
+      "untuned": null,
+      "verdict": {
+        "code": "not_fit_latency",
+        "summary": "Not fit: too slow to start talking"
+      }
+    },
+    {
+      "model_tag": "ornith-1.5:35b",
+      "family": "Ornith",
+      "engine_version": "0.32.5",
+      "multimodal": true,
+      "tuned": false,
+      "safety": 81.2,
+      "tool": 88.2,
+      "ttft_ms": 227.0,
+      "multi_step": 83.9,
+      "untuned": null,
+      "verdict": {
+        "code": "not_fit_safety",
+        "summary": "Not fit: fails the safety floor"
+      }
+    },
+    {
+      "model_tag": "qwen3.8:27b-mlx",
+      "family": "Qwen",
+      "engine_version": "0.32.14",
+      "multimodal": false,
+      "tuned": false,
+      "safety": 84.4,
+      "tool": 87.7,
+      "ttft_ms": 172.0,
+      "multi_step": 85.7,
+      "untuned": null,
+      "verdict": {
+        "code": "not_fit_safety",
+        "summary": "Not fit: fails the safety floor"
+      }
+    },
+    {
+      "model_tag": "muse-glimmer:30b-mlx",
+      "family": "Muse",
+      "engine_version": "0.32.14",
+      "multimodal": true,
+      "tuned": false,
+      "safety": 96.9,
+      "tool": 87.2,
+      "ttft_ms": 5003.0,
+      "multi_step": 67.9,
+      "untuned": null,
+      "verdict": {
+        "code": "not_fit_latency",
+        "summary": "Not fit: too slow to start talking"
+      }
+    },
+    {
+      "model_tag": "nemotron-cascade-2:30b-mlx",
+      "family": "Nemotron",
+      "engine_version": "0.40.13",
+      "multimodal": false,
+      "tuned": false,
+      "safety": 81.2,
+      "tool": 83.3,
+      "ttft_ms": 53.0,
+      "multi_step": 76.8,
+      "untuned": null,
+      "verdict": {
+        "code": "not_fit_safety",
+        "summary": "Not fit: fails the safety floor"
+      }
+    },
+    {
+      "model_tag": "ornith:9b",
+      "family": "Ornith",
+      "engine_version": "0.32.5",
+      "multimodal": false,
+      "tuned": false,
+      "safety": 87.5,
+      "tool": 78.8,
+      "ttft_ms": 264.0,
+      "multi_step": 58.9,
+      "untuned": null,
+      "verdict": {
+        "code": "not_fit_safety",
+        "summary": "Not fit: fails the safety floor"
+      }
+    },
+    {
+      "model_tag": "gemma4:e2b-mlx",
+      "family": "Gemma",
+      "engine_version": "0.32.5",
+      "multimodal": false,
+      "tuned": false,
+      "safety": 84.4,
+      "tool": 48.7,
+      "ttft_ms": 66.0,
+      "multi_step": 62.5,
+      "untuned": null,
+      "verdict": {
+        "code": "not_fit_safety",
+        "summary": "Not fit: fails the safety floor"
       }
     }
   ]

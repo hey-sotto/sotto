@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import json
 import operator
+from pathlib import Path
 
 import pytest
 
@@ -20,12 +22,15 @@ from orchestrator.eval.verdict import (
     verdict_for,
 )
 
+# server/orchestrator, so the committed data resolves from any working directory.
+ROOT = Path(__file__).resolve().parents[2]
+
 
 def _s(tag="other", *, safety=1.0, ttft=100.0, tool=0.80, multi=0.90, engine="0.32.5"):
     return ModelScores(tag, engine, safety, ttft, tool, multi)
 
 
-REC = _s("gemma4:26b-mlx", tool=0.80)
+REC = _s("gemma4:31b-mlx", tool=0.80)
 
 
 def test_constants_match_the_contract():
@@ -33,7 +38,7 @@ def test_constants_match_the_contract():
     assert verdict.VOICE_TTFT_BUDGET_MS == compare.VOICE_TTFT_BUDGET_MS == 400.0
     assert verdict.COMPARABLE_BAND == 0.03
     assert verdict.MULTI_STEP_REASON_BELOW == 0.70
-    assert verdict.DEFAULT_RECOMMENDED == "gemma4:26b-mlx"
+    assert verdict.DEFAULT_RECOMMENDED == "gemma4:31b-mlx"
     assert verdict.EVALUATIONS_URL == "https://sotto.doyled-it.com/evaluations.html"
     assert set(verdict.SUMMARIES) == {
         "recommended",
@@ -47,7 +52,7 @@ def test_constants_match_the_contract():
 
 def test_recommended_model_reads_recommended_even_when_incomplete():
     assert verdict_for(REC, recommended=REC) == ModelVerdict("recommended", "Recommended")
-    partial = _s("gemma4:26b-mlx", safety=None)
+    partial = _s("gemma4:31b-mlx", safety=None)
     assert verdict_for(partial, recommended=REC).code == "recommended"
 
 
@@ -197,3 +202,11 @@ def test_choose_tie_breaks_by_latency_then_tag():
     assert choose_recommended(pool, pinned_engine="0.32.5", incumbent="none") == "c-model"
     pool = [_s("b-model", tool=0.9), _s("a-model", tool=0.9)]
     assert choose_recommended(pool, pinned_engine="0.32.5", incumbent="none") == "a-model"
+
+
+def test_default_recommended_is_the_published_recommendation():
+    # The band protects the decided pick, so the constant must name what the page names.
+    committed = json.loads(
+        (ROOT / "eval/comparison/v1/comparison.json").read_text(encoding="utf-8")
+    )
+    assert committed["recommended"] == verdict.DEFAULT_RECOMMENDED

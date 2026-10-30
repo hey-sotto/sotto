@@ -299,6 +299,34 @@ def test_score_keeps_an_improving_round_as_best(tmp_path, monkeypatch, capsys):
     assert best["notes_sha256"]
 
 
+def test_a_round_after_a_stop_is_neither_run_nor_scored(tmp_path, monkeypatch, capsys):
+    mod, run = _initialized(tmp_path, monkeypatch)
+    _write_canned_round(run / "round-0")
+    mod.main(["score", "--model", "m:1", "--round", "0", "--runs-root", str(tmp_path)])
+    _write_canned_round(run / "round-1", notes="Prefer a search for live facts.")
+    mod.main(["score", "--model", "m:1", "--round", "1", "--runs-root", str(tmp_path)])
+    assert "NEXT: stop" in capsys.readouterr().out
+
+    _write_canned_round(run / "round-2", judged_pass=True, notes="Search for anything live.")
+    with pytest.raises(SystemExit, match="ended the loop"):
+        mod.main(["score", "--model", "m:1", "--round", "2", "--runs-root", str(tmp_path)])
+    assert len(json.loads((run / "rounds.json").read_text())) == 2
+    assert json.loads((run / "best.json").read_text())["round"] == 0
+
+    monkeypatch.setattr(mod.cli, "run", lambda *a, **k: pytest.fail("model was called"))
+    with pytest.raises(SystemExit, match="ended the loop"):
+        mod.main(["run", "--model", "m:1", "--round", "2", "--runs-root", str(tmp_path)])
+
+
+def test_redo_message_keeps_the_round_notes(tmp_path, monkeypatch):
+    mod, run = _initialized(tmp_path, monkeypatch)
+    (run / "round-1").mkdir()
+    (run / "round-1" / "notes.txt").write_text("Prefer a search for live facts.")
+    (run / "round-1" / "report.json").write_text("{}")
+    with pytest.raises(SystemExit, match=r"keep notes\.txt"):
+        mod.main(["run", "--model", "m:1", "--round", "1", "--runs-root", str(tmp_path)])
+
+
 def test_score_refuses_to_skip_a_round(tmp_path, monkeypatch):
     mod, run = _initialized(tmp_path, monkeypatch)
     _write_canned_round(run / "round-1", notes="Prefer a search for live facts.")
@@ -411,6 +439,14 @@ def test_decide_requires_the_captures(tmp_path, monkeypatch):
     mod, run = _accept_graded(tmp_path, monkeypatch)
     (run / "acceptance" / "capture_tuned.out").unlink()
     with pytest.raises(SystemExit, match="capture_tuned"):
+        mod.main(_decide_argv(tmp_path))
+    assert not (run / "acceptance" / "decision.json").exists()
+
+
+def test_decide_requires_the_tested_notes(tmp_path, monkeypatch):
+    mod, run = _accept_graded(tmp_path, monkeypatch)
+    (run / "acceptance" / "notes.txt").unlink()
+    with pytest.raises(SystemExit, match=r"notes\.txt is missing"):
         mod.main(_decide_argv(tmp_path))
     assert not (run / "acceptance" / "decision.json").exists()
 
@@ -585,7 +621,7 @@ def test_resident_models_reads_api_ps(monkeypatch):
         body = {"models": [{"name": "m:1", "model": "m:1"}, {"model": "gemma4:26b-mlx"}]}
         return _Response(json.dumps(body).encode())
 
-    monkeypatch.setattr(mod.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(mod.tune.urllib.request, "urlopen", fake_urlopen)
     assert mod.resident_models("http://mini:11434/") == ["m:1", "gemma4:26b-mlx"]
     assert seen == ["http://mini:11434/api/ps"]
 

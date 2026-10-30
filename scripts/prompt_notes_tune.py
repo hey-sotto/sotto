@@ -74,6 +74,27 @@ PINNED_ENGINE = "0.32.5"
 _HTTP_TIMEOUT_S = 10
 
 
+def get_json(host: str, path: str) -> dict:
+    """Read one JSON endpoint of the Ollama host.
+
+    Arguments:
+        host: The Ollama base URL.
+        path: The endpoint path, for example ``/api/ps``.
+
+    Returns:
+        The decoded JSON body.
+
+    Raises:
+        SystemExit: When the host is unreachable or answers with something unreadable.
+    """
+    url = f"{host.rstrip('/')}{path}"
+    try:
+        with urllib.request.urlopen(url, timeout=_HTTP_TIMEOUT_S) as response:
+            return json.load(response)
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise SystemExit(f"cannot read {url}: {exc}") from exc
+
+
 def fetch_model_facts(host: str, tag: str) -> dict[str, str]:
     """Read the model build and engine version a tuning run is pinned to.
 
@@ -88,21 +109,13 @@ def fetch_model_facts(host: str, tag: str) -> dict[str, str]:
     Raises:
         SystemExit: When the host is unreachable or does not list the model.
     """
-    base = host.rstrip("/")
-
-    def get(path: str) -> dict:
-        try:
-            with urllib.request.urlopen(f"{base}{path}", timeout=_HTTP_TIMEOUT_S) as response:
-                return json.load(response)
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            raise SystemExit(f"cannot read {base}{path}: {exc}") from exc
-
     wanted = canonical_tag(tag)
-    for entry in get("/api/tags").get("models", []):
+    for entry in get_json(host, "/api/tags").get("models", []):
         name = entry.get("name") or entry.get("model") or ""
         if canonical_tag(name) == wanted:
-            return {"digest": str(entry["digest"]), "engine": str(get("/api/version")["version"])}
-    raise SystemExit(f"{base} does not list model {tag!r}; pull it first")
+            engine = get_json(host, "/api/version")["version"]
+            return {"digest": str(entry["digest"]), "engine": str(engine)}
+    raise SystemExit(f"{host.rstrip('/')} does not list model {tag!r}; pull it first")
 
 
 def _stem(tag: str) -> str:
@@ -187,19 +200,61 @@ def _check_pinned(model: dict[str, str], facts: dict[str, str]) -> None:
             )
 
 
-def _eval_args(args: argparse.Namespace, notes_flag: list[str]) -> argparse.Namespace:
+def eval_args(model: str, host: str, *, samples: int, extra: list[str]) -> argparse.Namespace:
+    """Parse the sotto-eval flags every tuning round and acceptance leg shares.
+
+    Arguments:
+        model: The model tag under test.
+        host: The Ollama base URL.
+        samples: Draws per cell.
+        extra: Further flags, such as the taskset, ``--keep-draws`` and the notes choice.
+
+    Returns:
+        The parsed eval arguments: thinking off, the tuning temperature and seed, and
+        the mini's host label.
+    """
     flags = [
-        ("--model", args.model),
-        ("--taskset", TUNING_TASKSET),
+        ("--model", model),
         ("--think", "off"),
-        ("--samples", str(TUNING_SAMPLES)),
+        ("--samples", str(samples)),
         ("--temperature", str(TUNING_TEMPERATURE)),
         ("--seed", str(TUNING_SEED)),
         ("--host-label", HOST_LABEL),
-        ("--ollama-host", args.host),
+        ("--ollama-host", host),
     ]
     argv = [part for pair in flags for part in pair]
-    return cli.build_parser().parse_args([*argv, "--keep-draws", *notes_flag])
+    return cli.build_parser().parse_args([*argv, *extra])
+
+
+def _eval_args(args: argparse.Namespace, notes_flag: list[str]) -> argparse.Namespace:
+    return eval_args(
+        args.model,
+        args.host,
+        samples=TUNING_SAMPLES,
+        extra=["--taskset", TUNING_TASKSET, "--keep-draws", *notes_flag],
+    )
+
+
+def _refuse_after_stop(earlier: list[RoundRecord], round_number: int) -> None:
+    """Refuse a round the loop has already ended before.
+
+    ``next_action`` says stop after the last allowed revision, after an ineligible
+    round, and after a round that did not beat the best one before it. A round past
+    that point must not run or be scored, or it could become the best round and reach
+    acceptance outside the published stop rule.
+
+    Arguments:
+        earlier: The scored rounds before this one, round 0 first.
+        round_number: The round being run or scored.
+
+    Raises:
+        SystemExit: When the last earlier round ended the loop.
+    """
+    if earlier and next_action(earlier) == "stop":
+        raise SystemExit(
+            f"round {earlier[-1].round} ended the loop (NEXT: stop), so round "
+            f"{round_number} is not run or scored"
+        )
 
 
 async def capture_to_file(
@@ -248,6 +303,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     run = _run_dir(args)
     round_dir = run / f"round-{args.round}"
     model = _load_model_json(run)
+    _refuse_after_stop([r for r in _load_rounds(run) if r.round < args.round], args.round)
     notes_path = round_dir / "notes.txt"
     if args.round == 0:
         notes_flag = ["--no-prompt-notes"]
@@ -257,11 +313,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
         _check_notes(notes_path.read_text(encoding="utf-8"))
         notes_flag = ["--prompt-notes-file", str(notes_path)]
     if (round_dir / "report.json").exists():
-        raise SystemExit(f"round {args.round} already has a report; remove {round_dir} to redo it")
+        # Name the outputs, not the directory: the round directory also holds the
+        # reviewer's notes.txt, which a redo must keep.
+        raise SystemExit(
+            f"round {args.round} already has a report; to redo it, remove report.json, "
+            f"capture.out and grade/ from {round_dir} (keep notes.txt)"
+        )
     _check_pinned(model, fetch_model_facts(args.host, args.model))
 
-    eval_args = _eval_args(args, notes_flag)
-    report = cli.run(eval_args)
+    parsed = _eval_args(args, notes_flag)
+    report = cli.run(parsed)
     round_dir.mkdir(parents=True, exist_ok=True)
     (round_dir / "report.json").write_text(to_json(report), encoding="utf-8")  # type: ignore[arg-type]
 
@@ -271,7 +332,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             args.host,
             args.model,
             args.model,
-            eval_args,
+            parsed,
             judged_tasks(TUNING_TASKSET),
             TUNING_SAMPLES,
             capture_path,
@@ -333,6 +394,7 @@ def _cmd_score(args: argparse.Namespace) -> int:
     earlier = [r for r in _load_rounds(run) if r.round < args.round]
     if [r.round for r in earlier] != list(range(args.round)):
         raise SystemExit(f"score rounds in order: rounds 0..{args.round - 1} are not all scored")
+    _refuse_after_stop(earlier, args.round)
     baseline = earlier[0] if earlier else None
 
     counts = report_fixture_counts(report) + judged_fixture_counts(key, verdicts, args.model)  # type: ignore[arg-type]

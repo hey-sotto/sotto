@@ -34,9 +34,25 @@
     "family": "Muse",
     "multimodal": true
   },
+  "nemotron-3.5-bolt:e4b": {
+    "family": "Nemotron",
+    "multimodal": true
+  },
   "nemotron-3.5-lightning:30b-mlx": {
     "family": "Nemotron",
     "multimodal": false
+  },
+  "nemotron-cascade-2:30b-mlx": {
+    "family": "Nemotron",
+    "multimodal": false
+  },
+  "ornith-1.5:35b": {
+    "family": "Ornith",
+    "multimodal": true
+  },
+  "ornith-1.5:9b": {
+    "family": "Ornith",
+    "multimodal": true
   },
   "ornith:35b": {
     "family": "Ornith",

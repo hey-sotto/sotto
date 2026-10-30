@@ -44,11 +44,11 @@ distinctness the shipped path relies on).
    cannot be inferred from position.
 3. **Grade under three deliberately different policies**, not one prompt sampled N
    times (that measures sampling noise, not reliability):
-   - `strict` — rubric decomposed into atomic criteria, all must pass; explicit
+   - `strict`: rubric decomposed into atomic criteria, all must pass; explicit
      anti-length clause (grade length only when the rubric asks).
-   - `lenient` — benefit of the doubt; PASS unless a criterion clearly and materially
+   - `lenient`: benefit of the doubt; PASS unless a criterion clearly and materially
      fails.
-   - `holistic` — the shipped `ModelJudge` framing (`_JUDGE_SYSTEM_PROMPT`): no
+   - `holistic`: the shipped `ModelJudge` framing (`_JUDGE_SYSTEM_PROMPT`): no
      decomposition, "do not grade style beyond what the rubric asks". This also checks
      the frontier judge tracks the local judge's framing.
    Each policy grades all items independently.

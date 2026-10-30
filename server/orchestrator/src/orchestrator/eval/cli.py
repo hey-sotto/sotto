@@ -32,6 +32,13 @@ from ..prompt_notes import (
 from . import SUITE_VERSION
 from .baseline import from_json, sanitize_tag, to_json
 from .compare import ModelMeta, compare_models, render_comparison
+from .comparison_build import (
+    DEFAULT_MODELS_PATH,
+    PINNED_ENGINE,
+    ModelInfo,
+    load_model_info,
+    resolve_engine,
+)
 from .dimensions import DIMENSIONS, LOOP_DIMENSIONS
 from .judge import ModelJudge, assert_judge_distinct
 from .packaged import load_comparison, report_verdict
@@ -92,8 +99,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Compare mode: rank several saved report/baseline JSON files and recommend "
-            "one model to run under the reasoning-dial policy (a single model serving the "
-            "voice path at thinking off and the deep asks at thinking on). No --model needed."
+            "one model to run by the evaluations page's rule (verdict.choose_recommended). "
+            "No --model needed."
         ),
     )
     parser.add_argument(
@@ -108,6 +115,24 @@ def build_parser() -> argparse.ArgumentParser:
         "--require-multimodal",
         action="store_true",
         help="In --compare mode, only consider models that accept image input.",
+    )
+    parser.add_argument(
+        "--models",
+        type=Path,
+        default=None,
+        help=(
+            "In --compare mode, the models.json that supplies the engine version a "
+            f"report's host label does not name (default: {DEFAULT_MODELS_PATH} when "
+            "it exists)."
+        ),
+    )
+    parser.add_argument(
+        "--pinned-engine",
+        default=PINNED_ENGINE,
+        help=(
+            "In --compare mode, the ollama version a recommendation must be measured on "
+            f"(default: {PINNED_ENGINE})."
+        ),
     )
     parser.add_argument(
         "--think",
@@ -338,7 +363,11 @@ def _run_sweep(args: argparse.Namespace, factory, notes_for: NotesLookup) -> lis
 
 
 def _run_compare(args: argparse.Namespace) -> None:
-    """Load saved reports/baselines, rank them, and print the recommendation.
+    """Load saved reports/baselines, compare them, and print the recommendation.
+
+    The recommendation is ``verdict.choose_recommended`` over the reports, with each
+    report's engine read from its host label or from ``models.json``, so it is the
+    model the evaluations page names for the same reports.
 
     Arguments:
         args: The parsed CLI arguments (``args.compare`` lists the JSON files).
@@ -353,7 +382,19 @@ def _run_compare(args: argparse.Namespace) -> None:
                 cold_load_ms=facts.get("cold_load_ms"),
                 energy_per_turn_j=facts.get("energy_per_turn_j"),
             )
-    comparison = compare_models(reports, meta=meta, require_multimodal=args.require_multimodal)
+    info: dict[str, ModelInfo] = {}
+    if args.models is not None:
+        info = load_model_info(args.models)
+    elif DEFAULT_MODELS_PATH.is_file():
+        info = load_model_info(DEFAULT_MODELS_PATH)
+    engines = {r.model_tag: resolve_engine(r, info.get(r.model_tag)) for r in reports}
+    comparison = compare_models(
+        reports,
+        engines=engines,
+        pinned_engine=args.pinned_engine,
+        meta=meta,
+        require_multimodal=args.require_multimodal,
+    )
     if args.json:
         print(json.dumps(dataclasses.asdict(comparison), indent=2))
     else:
@@ -461,6 +502,11 @@ def run(  # type: ignore[no-untyped-def]
         raise SystemExit(
             "--emit-baseline cannot be combined with --prompt-notes-file "
             "(a packaged baseline must reflect the shipped notes, never a candidate)"
+        )
+    if args.emit_baseline and args.no_prompt_notes:
+        raise SystemExit(
+            "--emit-baseline cannot be combined with --no-prompt-notes "
+            "(a packaged baseline must reflect the shipped notes, never their absence)"
         )
     # Validated before any model call so a bad candidate file fails fast.
     notes_for = notes_lookup_from_args(args)

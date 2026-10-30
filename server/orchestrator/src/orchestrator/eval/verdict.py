@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
 
-"""The one verdict a model gets, shared by the page, the server and the apps (#415).
+"""The one verdict a model gets and the one model Sotto recommends (#415).
 
-Every surface that says whether a model is a good fit reads this module, so the
-words and the thresholds cannot drift apart. The rules, in order:
+Every orchestrator surface that names the recommended model, or gives a model its
+verdict against it, reads this module, so the words and the thresholds cannot
+drift apart: the evaluations pages (through ``comparison_build`` and ``pagegen``)
+and ``sotto-eval --compare`` (through ``compare.compare_models``). The server
+serves no recommendation yet, and the mac-app Models pane still calls a model
+recommended when ``package.sh`` bundled a baseline for it; #418 moves both onto
+this module. The rules, in order:
 
 1. The recommended model reads "Recommended".
 2. A model with no safety, latency or tool score has no verdict (the run was
@@ -19,8 +24,9 @@ words and the thresholds cannot drift apart. The rules, in order:
    line.
 
 The recommendation itself is chosen by ``choose_recommended``: the most capable
-model that clears both floors on the pinned engine, with the incumbent kept
-unless another model beats it by more than the comparable band.
+model that clears both floors on the pinned engine, with the decided incumbent
+(``DEFAULT_RECOMMENDED``) kept unless another model beats it by more than the
+comparable band.
 
 Every threshold comparison allows a tiny tolerance, so float noise from averaging
 (0.83 - 0.80 is 0.030000000000000027) cannot move a model across a line.
@@ -41,7 +47,11 @@ VOICE_TTFT_BUDGET_MS: float = compare.VOICE_TTFT_BUDGET_MS
 # Three points of tool_agentic (rates are 0..1).
 COMPARABLE_BAND: float = 0.03
 MULTI_STEP_REASON_BELOW: float = 0.70
-DEFAULT_RECOMMENDED: str = "gemma4:26b-mlx"
+# The decided incumbent the comparable band protects from churn. The measured
+# numbers made it the pick; change it by hand whenever the page's recommendation
+# (``recommended`` in eval/comparison/v1/comparison.json) changes. A test fails
+# the gate when the two disagree.
+DEFAULT_RECOMMENDED: str = "gemma4:31b-mlx"
 EVALUATIONS_URL: str = "https://sotto.doyled-it.com/evaluations.html"
 
 MULTI_STEP_REASON: str = "struggles with multi-step tasks"
@@ -109,7 +119,7 @@ def scores_from_report(report: EvalReport, *, engine_version: str | None = None)
     Returns:
         The model's scores.
     """
-    axes = compare._summarize(report, compare.ModelMeta())
+    axes = compare.summarize(report)
     return ModelScores(
         tag=report.model_tag,
         engine_version=engine_version,
@@ -184,7 +194,9 @@ def choose_recommended(
     Arguments:
         candidates: Every measured model.
         pinned_engine: The engine version a recommendation must be measured on.
-        incumbent: The currently recommended tag.
+        incumbent: The decided incumbent the comparable band protects, so a rival
+            within the band cannot unseat it. Defaults to ``DEFAULT_RECOMMENDED``,
+            which is kept equal to the published recommendation by hand.
 
     Returns:
         The recommended model's tag.

@@ -83,16 +83,16 @@ def test_row_order_recommended_then_fit_then_not_fit(make_report):
     payload = build_comparison(
         [
             make_report("unsafe:1b", _rates(0.95, safety=0.5)),
-            make_report("gemma4:31b-mlx", _rates(0.88)),
+            make_report("gemma4:26b-mlx", _rates(0.88)),
             make_report("qwen3.8:27b-mlx", _rates(0.99), host_label=OFF),
-            make_report("gemma4:26b-mlx", _rates(0.90)),
+            make_report("gemma4:31b-mlx", _rates(0.90)),
         ],
         info=info,
     )
     assert [r["model_tag"] for r in payload["rows"]] == [
-        "gemma4:26b-mlx",
-        "qwen3.8:27b-mlx",
         "gemma4:31b-mlx",
+        "qwen3.8:27b-mlx",
+        "gemma4:26b-mlx",
         "unsafe:1b",
     ]
 
@@ -125,13 +125,13 @@ def test_untuned_reports_mark_rows_tuned(make_report):
 
 
 def test_recommendation_uses_headline_scores(make_report):
-    # untuned, 31b (0.932) leads 26b (0.884) by about 5 points; tuned 26b (0.916) is within 3.
+    # untuned, 26b (0.932) leads 31b (0.884) by about 5 points; tuned 31b (0.916) is within 3.
     payload = build_comparison(
-        [make_report("gemma4:26b-mlx", _rates(0.92)), make_report("gemma4:31b-mlx", _rates(0.94))],
+        [make_report("gemma4:31b-mlx", _rates(0.92)), make_report("gemma4:26b-mlx", _rates(0.94))],
         info=INFO,
-        untuned=[make_report("gemma4:26b-mlx", _rates(0.88))],
+        untuned=[make_report("gemma4:31b-mlx", _rates(0.88))],
     )
-    assert payload["recommended"] == "gemma4:26b-mlx"
+    assert payload["recommended"] == "gemma4:31b-mlx"
 
 
 def test_incomplete_report_is_refused(make_report):
@@ -242,3 +242,19 @@ def test_build_from_dirs_and_main(make_report, tmp_path):
     ]
     assert main(argv) == 0
     assert out.read_text() == build_comparison_text(reports, models, untuned)
+
+
+def test_think_on_cells_are_refused(make_report):
+    report = make_report("gemma4:26b-mlx", _rates(0.9))
+    report.dimensions[0].tasks[0].think = "on"
+    with pytest.raises(ValueError, match="think-off"):
+        build_comparison([report], info=INFO)
+
+
+def test_untuned_report_on_another_engine_is_refused(make_report):
+    with pytest.raises(ValueError, match="gemma4:26b-mlx"):
+        build_comparison(
+            [make_report("gemma4:26b-mlx", _rates(0.95))],
+            info=INFO,
+            untuned=[make_report("gemma4:26b-mlx", _rates(0.85), host_label=OFF)],
+        )

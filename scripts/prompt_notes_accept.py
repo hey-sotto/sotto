@@ -23,12 +23,9 @@ import argparse
 import asyncio
 import dataclasses
 import hashlib
-import json
 import os
 import shutil
 import sys
-import urllib.error
-import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -61,7 +58,6 @@ DEFAULT_NOTES_ROOT = (
 )
 POLICIES = ("strict", "lenient", "holistic")
 EXIT_REJECTED = 3
-_HTTP_TIMEOUT_S = 10
 
 
 def _untuned_label(tag: str) -> str:
@@ -69,17 +65,7 @@ def _untuned_label(tag: str) -> str:
 
 
 def _eval_args(args: argparse.Namespace, notes_flag: list[str]) -> argparse.Namespace:
-    flags = [
-        ("--model", args.model),
-        ("--think", "off"),
-        ("--samples", str(ACCEPTANCE_SAMPLES)),
-        ("--temperature", str(TUNING_TEMPERATURE)),
-        ("--seed", str(TUNING_SEED)),
-        ("--host-label", tune.HOST_LABEL),
-        ("--ollama-host", args.host),
-    ]
-    argv = [part for pair in flags for part in pair]
-    return cli.build_parser().parse_args([*argv, *notes_flag])
+    return tune.eval_args(args.model, args.host, samples=ACCEPTANCE_SAMPLES, extra=notes_flag)
 
 
 def _best_round(run: Path) -> dict:
@@ -101,12 +87,7 @@ def resident_models(host: str) -> list[str]:
     Raises:
         SystemExit: When the host is unreachable or answers with something unreadable.
     """
-    url = f"{host.rstrip('/')}/api/ps"
-    try:
-        with urllib.request.urlopen(url, timeout=_HTTP_TIMEOUT_S) as response:
-            body = json.load(response)
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        raise SystemExit(f"cannot read {url}: {exc}") from exc
+    body = tune.get_json(host, "/api/ps")
     return [str(m.get("name") or m.get("model") or "") for m in body.get("models", [])]
 
 
@@ -271,6 +252,7 @@ def _cmd_decide(args: argparse.Namespace) -> int:
         raise SystemExit(f"{decision_path} exists; acceptance is one shot and is decided")
     grade = acceptance / "grade"
     for needed in (
+        acceptance / "notes.txt",
         acceptance / "untuned.json",
         acceptance / "tuned.json",
         acceptance / "capture_untuned.out",

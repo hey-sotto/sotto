@@ -32,7 +32,7 @@ from math import comb
 
 from ..prompt_notes import notes_sha256
 from .baseline import SUITE_VERSION
-from .compare import GUARDED_DIMENSIONS, TOOL_AGENTIC_DIMS, ModelAxes, compare_models
+from .compare import GUARDED_DIMENSIONS, TOOL_AGENTIC_DIMS, ModelAxes, summarize
 from .fixture_counts import FixtureCount, judged_fixture_counts, report_fixture_counts
 from .types import EvalReport
 
@@ -130,6 +130,11 @@ def _require_full_draws(what: str, counts: list[FixtureCount], side: str) -> Non
 def _check_reports(untuned: EvalReport, tuned: EvalReport, sha: str) -> None:
     if untuned.model_tag != tuned.model_tag:
         raise ValueError(f"model tags differ: {untuned.model_tag!r} vs {tuned.model_tag!r}")
+    # The latency rule compares the two legs directly, so they must share a host.
+    if untuned.host_label != tuned.host_label:
+        raise ValueError(f"host labels differ: {untuned.host_label!r} vs {tuned.host_label!r}")
+    if untuned.tiers_run != tuned.tiers_run:
+        raise ValueError(f"tiers differ: {untuned.tiers_run!r} vs {tuned.tiers_run!r}")
     for side, report in (("untuned", untuned), ("tuned", tuned)):
         if report.suite_version != SUITE_VERSION:
             raise ValueError(
@@ -193,7 +198,7 @@ def _collect(
 
 
 def _axes(report: EvalReport) -> ModelAxes:
-    return compare_models([report]).models[0]
+    return summarize(report)
 
 
 def _tool_agentic(axes: ModelAxes, side: str) -> float:
@@ -235,7 +240,7 @@ def decide(
 
     Raises:
         ValueError: When the pair is not a sound comparison (differing models,
-            suite versions or fixture sets, thinking on, wrong notes, a draw
+            hosts, tiers, suite versions or fixture sets, thinking on, wrong notes, a draw
             count other than 8, or a missing verdict or label).
     """
     sha = notes_sha256(notes_text)

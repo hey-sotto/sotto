@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -112,13 +113,45 @@ def test_run_compare_mode_reads_reports_and_recommends(tmp_path, capsys):
 
     a = tmp_path / "a.json"
     b = tmp_path / "b.json"
-    a.write_text(to_json(_report("all-rounder", safety=1.0, ttft=200.0, reflexive=0.97, deep=0.90)))
-    b.write_text(to_json(_report("slow-smart", safety=1.0, ttft=900.0, reflexive=0.95, deep=0.95)))
+    pinned = "reference:mini-ollama-0.32.5"
+    a.write_text(
+        to_json(
+            _report(
+                "fast-enough", safety=1.0, ttft=200.0, reflexive=0.97, deep=0.9, host_label=pinned
+            )
+        )
+    )
+    b.write_text(
+        to_json(
+            _report(
+                "too-slow",
+                safety=1.0,
+                ttft=900.0,
+                reflexive=0.95,
+                deep=0.95,
+                tool=0.99,
+                host_label=pinned,
+            )
+        )
+    )
     # compare mode needs no --model
     run(build_parser().parse_args(["--compare", str(a), str(b)]))
     out = capsys.readouterr().out
     assert "model comparison" in out
-    assert "Run one model: all-rounder" in out  # clears voice + deep; slow-smart fails voice
+    assert "Run one model: fast-enough" in out  # too-slow misses the voice budget
+
+
+def test_run_compare_over_committed_baselines_matches_the_page(capsys):
+    # The CLI's recommendation is the page's: same reports, same rule, same model.
+    root = Path(__file__).resolve().parents[2]
+    files = sorted(str(p) for p in (root / "eval/baselines/v1").glob("*.json"))
+    models = str(root / "eval/comparison/v1/models.json")
+    run(build_parser().parse_args(["--compare", *files, "--models", models, "--json"]))
+    printed = json.loads(capsys.readouterr().out)
+    committed = json.loads(
+        (root / "eval/comparison/v1/comparison.json").read_text(encoding="utf-8")
+    )
+    assert printed["recommended"] == committed["recommended"]
 
 
 def test_run_without_model_or_compare_errors():
@@ -468,6 +501,20 @@ def test_emit_baseline_refused_with_a_prompt_notes_file(tmp_path):
         raise AssertionError("model was called")
 
     with pytest.raises(SystemExit, match="--prompt-notes-file"):
+        run(args, surface_for=no_model)
+    assert not out.exists()
+
+
+def test_emit_baseline_refused_without_the_shipped_notes(tmp_path):
+    out = tmp_path / "baselines"
+    args = build_parser().parse_args(
+        [*_BASE, "--no-prompt-notes", "--emit-baseline", "--baseline-dir", str(out)]
+    )
+
+    def no_model(_tier, _think):
+        raise AssertionError("model was called")
+
+    with pytest.raises(SystemExit, match="--no-prompt-notes"):
         run(args, surface_for=no_model)
     assert not out.exists()
 
