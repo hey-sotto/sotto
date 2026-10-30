@@ -1334,3 +1334,260 @@ async def test_a_change_accepted_during_the_hello_read_is_not_lost() -> None:
 
     stream.end()
     await asyncio.wait_for(serving, timeout=5)
+
+
+class _StallingStream(FakeSyncStream):
+    """A stream whose writes park once armed, like a flow-control-blocked peer."""
+
+    def __init__(self, peer_device_id: str = PHONE) -> None:
+        """Start unarmed, so the handshake and drain go through."""
+        super().__init__(peer_device_id)
+        self.stalled = False
+        self.attempts = 0
+
+    async def send_frame(self, payload: bytes) -> None:
+        """Park forever when stalled, otherwise record the frame."""
+        if self.stalled:
+            self.attempts += 1
+            await asyncio.Event().wait()
+        await super().send_frame(payload)
+
+    async def aclose(self) -> None:
+        """Close, and unblock the reader the way a real closed stream would."""
+        await super().aclose()
+        self.end()
+
+
+async def _attach(session: SyncSession, stream: FakeSyncStream) -> asyncio.Task[None]:
+    """Serve a stream in the background, through hello and the initial drain."""
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    task = asyncio.create_task(session.serve(stream))
+    await _await_message(stream, "hello_ack")
+    await _drain(stream)
+    return task
+
+
+async def test_a_stalled_session_does_not_delay_another_push_or_a_publish() -> None:
+    """The ordering lock covers apply and enqueue only, never a peer's network write."""
+    store = InMemorySyncStore()
+    hub = SyncHub(store)
+    stalled_stream = _StallingStream(peer_device_id=FOREIGN)
+    stalled = SyncSession(store, device_id=MAC, hub=hub, send_timeout=60)
+    stalled_task = await _attach(stalled, stalled_stream)
+    stalled_stream.stalled = True
+
+    other_stream = FakeSyncStream(peer_device_id=PHONE)
+    other = SyncSession(store, device_id=MAC, hub=hub)
+    other_task = await _attach(other, other_stream)
+
+    await asyncio.wait_for(hub.publish(_mac_message("0190d3a0-2222-7000-8000-0000000000c1", 1)), 1)
+    other_stream.push({"type": "push", "changes": [_message()]})
+    await asyncio.wait_for(_await_message(other_stream, "push_ack"), 1)
+    await asyncio.wait_for(hub.publish(_mac_message("0190d3a0-2222-7000-8000-0000000000c2", 2)), 1)
+
+    # The stalled writer is parked in its first send, and nothing else waited on it.
+    assert stalled_stream.attempts == 1
+    for stream, task in ((other_stream, other_task), (stalled_stream, stalled_task)):
+        stream.end()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_a_session_whose_queue_overflows_is_dropped_and_others_stay_ordered() -> None:
+    """A full per-session queue closes that session; everyone else keeps ascending order."""
+    store = InMemorySyncStore()
+    hub = SyncHub(store)
+    stalled_stream = _StallingStream(peer_device_id=FOREIGN)
+    stalled = SyncSession(store, device_id=MAC, hub=hub, send_timeout=60, queue_limit=2)
+    stalled_task = await _attach(stalled, stalled_stream)
+    stalled_stream.stalled = True
+    other_stream = FakeSyncStream(peer_device_id=PHONE)
+    other = SyncSession(store, device_id=MAC, hub=hub)
+    other_task = await _attach(other, other_stream)
+
+    for n in range(6):
+        await asyncio.wait_for(
+            hub.publish(_mac_message(f"0190d3a0-2222-7000-8000-0000000000d{n}", n + 1)), 1
+        )
+
+    await asyncio.wait_for(asyncio.shield(stalled_task), 5)
+    assert stalled_stream.closed
+    await _await_message(other_stream, "batch", 7)
+    cursors = [b["next_cursor"] for b in other_stream.of_type("batch")]
+    assert cursors == sorted(cursors) and cursors[-1] == 6
+    other_stream.end()
+    await asyncio.wait_for(other_task, 5)
+
+
+async def test_a_send_that_does_not_complete_in_time_drops_the_session() -> None:
+    """A peer that accepts no bytes within the send timeout is closed."""
+    store = InMemorySyncStore()
+    hub = SyncHub(store)
+    stream = _StallingStream()
+    session = SyncSession(store, device_id=MAC, hub=hub, send_timeout=0.05)
+    task = await _attach(session, stream)
+    stream.stalled = True
+
+    await hub.publish(_mac_message(MESSAGE_ID, 1))
+
+    await asyncio.wait_for(task, 5)
+    assert stream.closed
+    assert hub.sessions == ()
+
+
+async def test_a_push_over_the_change_cap_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An oversized push is an error frame and a close, and applies nothing."""
+    monkeypatch.setattr("orchestrator.sync_engine.MAX_PUSH_CHANGES", 2)
+    store = InMemorySyncStore()
+    session = _session(store)
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push({"type": "push", "changes": [_message(updated_at=n) for n in range(1, 4)]})
+
+    await _serve(session, stream)
+
+    assert stream.of_type("error")[0]["code"] == "bad_request"
+    assert stream.of_type("push_ack") == []
+    assert store.head() == 0
+
+
+async def test_the_hello_reread_is_capped_and_leaves_the_session_undrained() -> None:
+    """A log that keeps moving cannot hold the handshake in a loop."""
+    store = _CallbackHeadStore()
+    hub = SyncHub(store)
+    store.apply_change(_chat_change())
+    loop = asyncio.get_running_loop()
+    counter = iter(range(100))
+
+    def publish_one() -> None:
+        n = next(counter)
+        asyncio.run_coroutine_threadsafe(
+            hub.publish(_mac_message(f"0190d3a0-2222-7000-8000-0000000000e{n:x}", 10 + n)), loop
+        ).result(5)
+
+    store.after_head = publish_one
+    session = _session(store, hub=hub)
+    stream = FakeSyncStream()
+    stream.push(
+        {
+            "type": "hello",
+            "protocol_version": 1,
+            "device_id": PHONE,
+            "cursor": 1,
+            "epoch": store.epoch(),
+        }
+    )
+    serving = asyncio.create_task(session.serve(stream))
+    ack = await _await_message(stream, "hello_ack")
+
+    assert store.head_reads == 3
+    # The head of the last read, taken before the third publish landed.
+    assert ack["head"] == 3
+    store.after_head = None
+    await hub.publish(_mac_message("0190d3a0-2222-7000-8000-0000000000f0", 99))
+    await asyncio.sleep(0.05)
+    # Not caught up: nothing is streamed until the phone pulls.
+    assert stream.of_type("batch") == []
+
+    stream.end()
+    await asyncio.wait_for(serving, timeout=5)
+
+
+class _CallbackHeadStore(InMemorySyncStore):
+    """A store that runs a callback in the worker thread after each head() read."""
+
+    def __init__(self) -> None:
+        """Start with no callback."""
+        super().__init__()
+        self.after_head: Any = None
+        self.head_reads = 0
+
+    def head(self) -> int:
+        """Answer, then (when set) run the callback so a write lands mid-read."""
+        value = super().head()
+        if self.after_head is not None:
+            self.head_reads += 1
+            self.after_head()
+        return value
+
+
+class _FailingAckStream(FakeSyncStream):
+    """A stream whose write of the push_ack fails, as a broken pusher link would."""
+
+    async def send_frame(self, payload: bytes) -> None:
+        """Fail on the ack."""
+        if json.loads(payload)["type"] == "push_ack":
+            raise OSError("connection reset")
+        await super().send_frame(payload)
+
+
+async def test_a_pusher_that_breaks_on_its_ack_does_not_strand_other_sessions() -> None:
+    """The fan-out is queued before the ack is written, so a lost ack loses nothing."""
+    store = InMemorySyncStore()
+    hub = SyncHub(store)
+    watcher = FakeSyncStream(peer_device_id=FOREIGN)
+    watching = SyncSession(store, device_id=MAC, hub=hub)
+    watching_task = await _attach(watching, watcher)
+
+    pusher = _FailingAckStream(peer_device_id=PHONE)
+    pushing = SyncSession(store, device_id=MAC, hub=hub)
+    pusher.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    pusher.push({"type": "push", "changes": [_message()]})
+    await _serve(pushing, pusher)
+
+    live = await _await_message(watcher, "batch", 2)
+    assert [c["id"] for c in live["changes"]] == [MESSAGE_ID]
+    watcher.end()
+    await asyncio.wait_for(watching_task, 5)
+
+
+async def test_a_hook_that_publishes_raises_instead_of_hanging() -> None:
+    """The ordering lock is not re-entrant, so the guard turns a deadlock into an error."""
+    store = InMemorySyncStore()
+    caught: list[BaseException] = []
+    hub: SyncHub
+
+    async def on_applied(change: Change) -> None:
+        try:
+            await hub.publish(_mac_message("0190d3a0-2222-7000-8000-0000000000aa", 5000))
+        except RuntimeError as exc:
+            caught.append(exc)
+
+    hub = SyncHub(store, on_applied=on_applied)
+    await asyncio.wait_for(hub.publish(_mac_message(MESSAGE_ID, 1)), 2)
+    assert len(caught) == 1
+
+    # The same guard covers a session's push, whose hook runs under the same lock.
+    caught.clear()
+    session = SyncSession(store, device_id=MAC, hub=hub, on_applied=on_applied)
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push({"type": "push", "changes": [_message(updated_at=7000)]})
+    await _serve(session, stream)
+    assert len(caught) == 1
+
+
+async def test_a_cancelled_publish_still_runs_the_hook_and_the_broadcast() -> None:
+    """The worker thread commits the seq whether or not the caller is still waiting."""
+    store = _SlowStore()
+    seen: list[Change] = []
+
+    async def on_applied(change: Change) -> None:
+        seen.append(change)
+
+    hub = SyncHub(store, on_applied=on_applied)
+    watcher = FakeSyncStream(peer_device_id=FOREIGN)
+    watching = SyncSession(store, device_id=MAC, hub=hub)
+    watching_task = await _attach(watching, watcher)
+
+    publishing = asyncio.create_task(hub.publish(_chat_change()))
+    await asyncio.sleep(0.05)
+    publishing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await publishing
+
+    live = await _await_message(watcher, "batch", 2)
+    assert [c["id"] for c in live["changes"]] == [CHAT_ID]
+    assert [c.id for c in seen] == [CHAT_ID]
+    watcher.end()
+    await asyncio.wait_for(watching_task, 5)

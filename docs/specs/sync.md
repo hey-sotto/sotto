@@ -182,6 +182,8 @@ The phone applies each change to Room under the LWW rule, then advances its curs
 }
 ```
 
+A `push` carries at most **1000** changes (the pull page ceiling). A larger one is refused whole: the Mac sends `error` with code `bad_request` and closes the stream, applying nothing, so a phone with more dirty records than that must send them in several pushes.
+
 Changes carry no `seq`. The phone sends every locally dirty record. Order within a batch should be parent-before-child (project, then chat, then message) but the Mac must not rely on order for correctness (see Section 7.6 on dangling references).
 
 ### 5.6 `push_ack` (Mac to phone)
@@ -239,6 +241,8 @@ A phone is fully caught up when, after draining pulls, its cursor equals the `he
 ### 6.3 Live (server-initiated) updates
 
 After the initial drain, while the session is open, the Mac sends a `batch` for every change it accepts from any source (its own agent loop, the mac-app, or another phone). This is how a Mac-side edit reaches the phone without polling. The phone applies and advances cursor exactly as for a pulled batch. The phone keeps pushing its own dirty records as the user makes them. The session is therefore a long-lived bidirectional stream, not a poll loop, while a chat is open; a background WorkManager job opens a short session to drain and push when no chat is open.
+
+Live delivery never waits on a slow phone. Every message the Mac initiates on a session (live `batch`es and `push_ack`s) goes through a bounded per-session queue drained by a writer, in the order the changes were sequenced. A session that falls behind (the queue holds 64 unsent messages) or whose write does not complete within 5 seconds is dropped: the Mac closes the stream without an `error` frame and the phone reconnects and re-drains from its durable cursor. The `hello` read is repeated up to 3 times if a live change lands inside it; if the log is still moving after that, the Mac reports the latest `head` read and does not start live streaming until the phone has pulled, so the phone's first drain finds the change.
 
 ## 7. Per-entity field schemas
 

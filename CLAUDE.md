@@ -174,9 +174,13 @@ the **phone edge** and in **packaging**:
   hook awaited for each change the log accepted as the winner plus each cascade tombstone, in
   `seq` order (a hook fault is logged, never fatal; a hook must not call `SyncHub.publish`). Because
   store calls run on worker threads, the hub holds one ordering lock from a write's apply until its
-  live batch is queued (so batches reach a phone in `seq` order), a pull reports `has_more` rather
-  than arm live streaming over a change `send_live` skipped mid-read, and a hello registers with
-  the hub first and re-reads the log until nothing was skipped. Still open: the orchestrator never
+  live batch is queued (so batches reach a phone in `seq` order; it is never held across a network
+  write, and a hook that calls `publish` raises). Each session sends through a bounded queue and a
+  writer task, and a phone that stalls (64 unsent messages, or a 5 s write) is dropped and left to
+  re-drain. A push is capped at 1000 changes (the phone's `pushLoop` does not chunk yet, so a
+  phone with more dirty records than that cannot sync until it does). A pull reports `has_more`
+  rather than arm live streaming over a change `send_live` skipped mid-read, and a hello
+  registers with the hub first and re-reads the log (at most 3 times) until nothing was skipped. Still open: the orchestrator never
   calls that attach or constructs a `SyncSession` (no acceptor in `main.py`), so an admitted sync
   stream just waits in the sidecar's queue. Also open: the phone mirror is in-memory only, so it
   backfills from `cursor = 0` each launch (the Room mirror the spec calls for is a drop-in behind

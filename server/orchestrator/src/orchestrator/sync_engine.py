@@ -39,7 +39,7 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 from orchestrator import sync
@@ -67,6 +67,22 @@ type AppliedHook = Callable[[Change], Awaitable[None]]
 UPDATED_BY_MISMATCH = "updated_by_mismatch"
 """The ``push_ack`` reject reason for a change not stamped with the peer's id."""
 
+MAX_PUSH_CHANGES = 1000
+"""The most changes one ``push`` may carry (sync.md 5.5); a larger one is refused.
+
+The whole push is applied under the hub's ordering lock, so an unbounded one would
+hold every other writer. It matches the pull page ceiling.
+"""
+
+SEND_TIMEOUT_S = 5.0
+"""How long one queued write may take before the peer is judged stalled and dropped."""
+
+QUEUE_LIMIT = 64
+"""How many unsent server-initiated messages a session may hold before it is dropped."""
+
+HELLO_READ_ATTEMPTS = 3
+"""How many times a ``hello`` re-reads the log while live changes land inside the read."""
+
 
 class SyncSession:
     """One phone's sync session over an attached ``sotto/sync/1`` stream."""
@@ -78,6 +94,8 @@ class SyncSession:
         device_id: str,
         hub: SyncHub | None = None,
         on_applied: AppliedHook | None = None,
+        send_timeout: float = SEND_TIMEOUT_S,
+        queue_limit: int = QUEUE_LIMIT,
     ) -> None:
         """Bind a session to the canonical store.
 
@@ -91,6 +109,10 @@ class SyncSession:
                 the winner (sequenced) and for each cascade tombstone it
                 triggered. Stale and rejected changes never reach it. A hook that
                 raises is logged and does not end the session.
+            send_timeout: Seconds one queued write may take before the peer is
+                treated as stalled and the session is dropped.
+            queue_limit: Server-initiated messages (live batches and push acks) a
+                session may hold unsent before it is dropped as too slow.
         """
         self._store = store
         self._device_id = device_id
@@ -98,6 +120,13 @@ class SyncSession:
         self._on_applied = on_applied
         self._stream: SyncStreamLike | None = None
         self._write_lock = asyncio.Lock()
+        # Everything the Mac initiates (live batches, push acks) goes through one
+        # bounded queue drained by a writer task, so no caller ever awaits a peer's
+        # flow control, and enqueue order is the wire order.
+        self._outbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=queue_limit)
+        self._send_timeout = send_timeout
+        self._writer: asyncio.Task[None] | None = None
+        self._closing: set[asyncio.Task[None]] = set()
         # Live streaming starts only after the phone has drained its pulls
         # (section 6.3); until then a live batch would carry a next_cursor above
         # changes it has not pulled, and the phone would skip them.
@@ -125,10 +154,15 @@ class SyncSession:
             stream: The attached, peer-verified sync stream.
         """
         self._stream = stream
+        self._writer = asyncio.create_task(self._write_outbox())
+        flush = True
         try:
             if not await self._handshake(stream):
                 return
             await self._run(stream)
+        except asyncio.CancelledError:
+            flush = False
+            raise
         except FrameTooLargeError as exc:
             # A frame past the ceiling has its own code, and the stream is desynced
             # past it either way, so the session ends (sections 2.1, 5.8).
@@ -147,8 +181,67 @@ class SyncSession:
         finally:
             if self._hub is not None:
                 self._hub.unregister(self)
+            await self._stop_writer(flush=flush and self._stream is not None)
             self._stream = None
             await stream.aclose()
+
+    async def _stop_writer(self, *, flush: bool) -> None:
+        """End the writer task, first letting it send what is already queued."""
+        writer, self._writer = self._writer, None
+        if writer is None:
+            return
+        if flush:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._outbox.join(), self._send_timeout)
+        writer.cancel()
+        await asyncio.gather(writer, return_exceptions=True)
+
+    async def _write_outbox(self) -> None:
+        """Send queued messages in order; a stalled or broken peer drops the session."""
+        while True:
+            message = await self._outbox.get()
+            try:
+                stream = self._stream
+                if stream is not None:
+                    await asyncio.wait_for(self._send(stream, message), self._send_timeout)
+            except (OSError, RuntimeError, TimeoutError) as exc:
+                # A lost message is not recoverable by the next one: the log is
+                # compacted, so its row now sits below any later cursor. End the
+                # session; the phone reconnects and re-drains from its cursor.
+                self._drop(f"a write failed: {exc!r}")
+            except Exception:
+                _logger.exception("sync writer failed")
+                self._drop("the writer failed")
+            finally:
+                self._outbox.task_done()
+
+    def _drop(self, reason: str) -> None:
+        """End live delivery and close the stream, without waiting on the peer."""
+        stream, self._stream = self._stream, None
+        self._caught_up = False
+        while not self._outbox.empty():
+            self._outbox.get_nowait()
+            self._outbox.task_done()
+        if stream is None:
+            return
+        _logger.info("dropping sync session: %s", reason)
+        closing = asyncio.create_task(stream.aclose())
+        self._closing.add(closing)
+        closing.add_done_callback(self._closing.discard)
+
+    def enqueue(self, message: dict[str, Any]) -> bool:
+        """Queue one server-initiated message; drop the session if it is too far behind.
+
+        Never waits on the peer. Returns whether the message was queued.
+        """
+        if self._stream is None:
+            return False
+        try:
+            self._outbox.put_nowait(message)
+        except asyncio.QueueFull:
+            self._drop("the peer is too slow: its send queue is full")
+            return False
+        return True
 
     async def send_live(self, changes: list[Change]) -> None:
         """Push a server-initiated batch to this session (section 6.3).
@@ -158,32 +251,20 @@ class SyncSession:
         it, so streaming ahead of the drain would strand every change in between.
         The drain the phone is already running picks the change up instead.
 
-        A closed or broken stream is logged and dropped rather than raised: the
-        phone reconnects and pulls from its durable cursor, so a lost live batch
-        costs a round trip, never data.
+        Only queues the batch (see :meth:`enqueue`): the writer task does the
+        network write, so a stalled peer never holds the caller. A peer that
+        cannot keep up is dropped; the phone reconnects and pulls from its durable
+        cursor, so a lost live batch costs a round trip, never data.
 
         Arguments:
             changes: The already-applied, already-sequenced changes to stream.
         """
-        stream = self._stream
-        if stream is None or not changes:
+        if self._stream is None or not changes:
             return
         if not self._caught_up:
             self._live_skipped = True
             return
-        try:
-            await self._send(
-                stream, _batch(changes, next_cursor=changes[-1].seq or 0, has_more=False)
-            )
-        except (OSError, RuntimeError) as exc:
-            # A lost batch is not recoverable by the next one: the log is
-            # compacted, so this change's row now sits below whatever cursor a
-            # later batch would hand the phone. Stop streaming and drop the
-            # stream; the phone reconnects and re-drains from its durable cursor.
-            _logger.info("sync stream failed mid-batch, ending live delivery: %s", exc)
-            self._caught_up = False
-            self._stream = None
-            await stream.aclose()
+        self.enqueue(_batch(changes, next_cursor=changes[-1].seq or 0, has_more=False))
 
     async def _handshake(self, stream: SyncStreamLike) -> bool:
         """Run the ``hello`` exchange; return whether the session may continue."""
@@ -211,7 +292,7 @@ class SyncSession:
         # (a session the hub cannot see would simply never hear about it).
         if self._hub is not None:
             self._hub.register(self)
-        while True:
+        for _ in range(HELLO_READ_ATTEMPTS):
             self._live_skipped = False
             head, epoch, gc_watermark = await asyncio.to_thread(self._log_position)
             if not self._live_skipped:
@@ -219,6 +300,8 @@ class SyncSession:
             # A change landed inside the read and was skipped (this session was
             # not caught up), so `head` may sit below it. Read again rather than
             # report a head the phone would then trust over a change it never got.
+            # Bounded: a log that keeps moving leaves `_live_skipped` set, which
+            # keeps live streaming off, so the phone drains by pull instead.
         cursor = message.get("cursor") or 0
         cursor = cursor if isinstance(cursor, int) and not isinstance(cursor, bool) else 0
         full_resync = _needs_full_resync(
@@ -318,9 +401,17 @@ class SyncSession:
             await self._send_error(stream, "bad_request", "push.changes must be an array")
             return
 
+        if len(raw_changes) > MAX_PUSH_CHANGES:
+            # The push runs under the hub's ordering lock, so its size is bounded.
+            # Reported as a protocol error (the phone must send smaller pushes).
+            raise ValueError(
+                f"push carries {len(raw_changes)} changes, over the limit of {MAX_PUSH_CHANGES}"
+            )
+
         # With a hub, the hub's ordering lock is held from the first apply until the
-        # batch is queued on every session, so two writers' live batches reach a
-        # phone in the order their seqs were assigned.
+        # batches are queued on every session (never across a network write), so
+        # two writers' live batches reach a phone in the order their seqs were
+        # assigned.
         guard = self._hub.ordering() if self._hub is not None else contextlib.nullcontext()
         async with guard:
             await self._apply_push(stream, raw_changes)
@@ -330,51 +421,53 @@ class SyncSession:
         results: list[dict[str, Any]] = []
         accepted: list[Change] = []
         cascaded: list[Change] = []
-        for raw in raw_changes:
-            try:
-                change = Change.from_wire(raw)
-            except ChangeError as exc:
-                results.append({"id": _raw_id(raw), "status": "rejected", "reason": str(exc)})
-                continue
-            if change.updated_by != stream.peer_device_id:
-                # `updated_by` is the LWW tiebreak, so it must be the verified
-                # peer's own id: a claimed one would let this peer win ties as
-                # another device. Refused before the log sees it.
-                _logger.warning(
-                    "sync push from %s stamped updated_by %s; rejecting %s %s",
-                    stream.peer_device_id,
-                    change.updated_by,
-                    change.entity,
-                    change.id,
-                )
-                results.append(
-                    {"id": change.id, "status": "rejected", "reason": UPDATED_BY_MISMATCH}
-                )
-                continue
-            outcome = await asyncio.to_thread(self._store.apply_change, change)
-            results.append(_push_result(change, outcome))
-            if outcome.status == "applied":
-                accepted.append(_sequenced(change, outcome.seq))
-                cascaded.extend(outcome.cascade)
+        try:
+            for raw in raw_changes:
+                try:
+                    change = Change.from_wire(raw)
+                except ChangeError as exc:
+                    results.append({"id": _raw_id(raw), "status": "rejected", "reason": str(exc)})
+                    continue
+                if change.updated_by != stream.peer_device_id:
+                    # `updated_by` is the LWW tiebreak, so it must be the verified
+                    # peer's own id: a claimed one would let this peer win ties as
+                    # another device. Refused before the log sees it.
+                    _logger.warning(
+                        "sync push from %s stamped updated_by %s; rejecting %s %s",
+                        stream.peer_device_id,
+                        change.updated_by,
+                        change.entity,
+                        change.id,
+                    )
+                    results.append(
+                        {"id": change.id, "status": "rejected", "reason": UPDATED_BY_MISMATCH}
+                    )
+                    continue
+                outcome = await asyncio.to_thread(self._store.apply_change, change)
+                results.append(_push_result(change, outcome))
+                if outcome.status == "applied":
+                    accepted.append(_sequenced(change, outcome.seq))
+                    cascaded.extend(outcome.cascade)
+        finally:
+            # Whatever was applied is mirrored and fanned out even if a later change
+            # in the push faulted: the log already holds it, and the other sessions
+            # would otherwise never hear of it. In seq order: a cascade tombstone
+            # seq-ordered below a later pushed change must reach the hook (and every
+            # batch) before it, or a projection would delete a row the log keeps.
+            ordered = _by_seq(accepted + cascaded)
+            await _notify_applied(self._on_applied, ordered)
+            if self._hub is not None and ordered:
+                await self._hub.broadcast(ordered, exclude=self)
 
-        # Mirrored before the ack so a fault writing the ack cannot leave an
-        # applied change unmirrored; a hook fault never blocks the ack itself.
-        # In seq order: a cascade tombstone seq-ordered below a later pushed
-        # change must reach the hook (and every batch) before it, or a projection
-        # would delete a row the log keeps.
-        ordered = _by_seq(accepted + cascaded)
-        await _notify_applied(self._on_applied, ordered)
-        await self._send(stream, {"type": PUSH_ACK, "results": results})
-
-        # The pusher already holds its own changes, but not the cascade the Mac
-        # performed on its behalf, so that comes straight back (section 9.1 and the
-        # section 11 transcript). It goes through the same drain gate as any live
-        # batch: a phone that pushed before draining pulls the cascade instead of
-        # being handed a cursor above everything it has not seen.
+        # The ack and the pusher's own cascade take the same queue as every other
+        # message, after the others' fan-out and in seq order, so a pusher whose link
+        # breaks on its ack has already cost nobody a change. The pusher holds its
+        # own changes but not the cascade the Mac performed on its behalf, so that
+        # comes straight back (section 9.1 and the section 11 transcript) through the
+        # same drain gate as any live batch.
+        self.enqueue({"type": PUSH_ACK, "results": results})
         if cascaded:
             await self.send_live(_by_seq(cascaded))
-        if self._hub is not None and ordered:
-            await self._hub.broadcast(ordered, exclude=self)
 
     async def _recv(self, stream: SyncStreamLike) -> dict[str, Any] | None:
         """Read and decode one message, or None at a clean end of stream."""
@@ -394,7 +487,11 @@ class SyncSession:
 
     async def _send_error(self, stream: SyncStreamLike, code: ErrorCode, detail: str) -> None:
         """Send one ``error`` message before the stream closes (section 5.8)."""
-        await self._send(stream, {"type": ERROR, "code": code, "message": detail})
+        try:
+            await self._send(stream, {"type": ERROR, "code": code, "message": detail})
+        except (OSError, RuntimeError) as exc:
+            # The stream is already gone; the error was a courtesy.
+            _logger.info("could not report %s to the peer: %r", code, exc)
 
 
 class SyncHub:
@@ -414,6 +511,8 @@ class SyncHub:
         self._on_applied = on_applied
         self._sessions: list[SyncSession] = []
         self._ordering = asyncio.Lock()
+        self._owner: asyncio.Task[Any] | None = None
+        self._writes: set[asyncio.Future[ApplyResult]] = set()
 
     @property
     def sessions(self) -> tuple[SyncSession, ...]:
@@ -429,17 +528,35 @@ class SyncHub:
         if session in self._sessions:
             self._sessions.remove(session)
 
-    def ordering(self) -> asyncio.Lock:
-        """Return the lock that orders apply-through-enqueue across writers.
+    @contextlib.asynccontextmanager
+    async def ordering(self) -> AsyncIterator[None]:
+        """Hold the lock that orders apply-through-enqueue across writers.
 
         Applies run on worker threads, so two writers' coroutines can resume in
         either order; without this lock the one holding the higher seq could queue
         its live batch first, and a stream that broke between the two would leave
-        the phone with a cursor above a change it never received. Held across the
-        apply, the ``on_applied`` hook, and the fan-out, so a hook must not call
-        :meth:`publish` (the lock is not re-entrant).
+        the phone with a cursor above a change it never received. It is held across
+        the apply, the ``on_applied`` hook, and the *enqueue* of each session's
+        batch, and never across a peer's network write (each session's writer task
+        does that), so a stalled phone cannot hold up another writer.
+
+        The lock is not re-entrant. A hook runs under it, so a hook must not call
+        :meth:`publish` (that raises :class:`RuntimeError` rather than hang), and
+        it must keep blocking work off the event loop (``asyncio.to_thread``),
+        since the loop it blocks is every session's.
+
+        Raises:
+            RuntimeError: If the current task already holds the lock.
         """
-        return self._ordering
+        task = asyncio.current_task()
+        if task is not None and self._owner is task:
+            raise RuntimeError("SyncHub.publish was called from an on_applied hook")
+        async with self._ordering:
+            self._owner = task
+            try:
+                yield
+            finally:
+                self._owner = None
 
     async def publish(self, change: Change) -> ApplyResult:
         """Apply one Mac-side change and stream it to every open session.
@@ -449,14 +566,31 @@ class SyncHub:
         change goes through the same LWW rule as a pushed one, so a Mac write that
         loses to a newer phone write is dropped rather than forced.
 
+        Once started the write runs to completion even if the caller is cancelled
+        (a REST handler on client disconnect, say): the worker thread commits the
+        seq regardless, so the hook and the fan-out must follow or the change would
+        sit in the log unmirrored and unstreamed.
+
         Arguments:
             change: The Mac-side change, already stamped with ``updated_at`` and
                 ``updated_by``.
 
         Returns:
             The store's :class:`ApplyResult`.
+
+        Raises:
+            RuntimeError: If called from an ``on_applied`` hook (see :meth:`ordering`).
         """
-        async with self._ordering:
+        if self._owner is asyncio.current_task():
+            raise RuntimeError("SyncHub.publish was called from an on_applied hook")
+        write = asyncio.ensure_future(self._publish(change))
+        self._writes.add(write)
+        write.add_done_callback(self._writes.discard)
+        return await asyncio.shield(write)
+
+    async def _publish(self, change: Change) -> ApplyResult:
+        """Apply, mirror and fan out one change under the ordering lock."""
+        async with self.ordering():
             result = await asyncio.to_thread(self._store.apply_change, change)
             if result.status != "applied":
                 return result
