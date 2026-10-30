@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.models
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -68,9 +70,23 @@ class ModelPickerViewModelTest {
         var pull: Flow<PullProgress> = flowOf(PullProgress("success"))
         var pullCount = 0
 
-        override suspend fun catalog(): ModelCatalog = catalogError?.let { throw it } ?: catalog
+        /** When set, a catalog read answers with what the Mac said at call time, then waits. */
+        var catalogGate: CompletableDeferred<Unit>? = null
+
+        /** When set, a switch waits on it before the Mac confirms. */
+        var setActiveGate: CompletableDeferred<Unit>? = null
+        var setActiveCount = 0
+
+        override suspend fun catalog(): ModelCatalog {
+            catalogError?.let { throw it }
+            val answer = catalog
+            catalogGate?.await()
+            return answer
+        }
 
         override suspend fun setActive(model: String): String {
+            setActiveCount++
+            setActiveGate?.await()
             setActiveError?.let { throw it }
             lastSetActive = model
             return confirmed ?: model
@@ -142,6 +158,55 @@ class ModelPickerViewModelTest {
             assertTrue(vm.state.value.rows.first { it.tag == "gemma4:26b" }.inUse)
             advanceUntilIdle()
 
+            assertEquals("gemma4:31b", client.lastSetActive)
+            assertEquals("gemma4:31b", vm.state.value.activeModel)
+            assertNull(vm.state.value.switchingTo)
+        }
+
+    @Test
+    fun aLoadThatStartedBeforeAConfirmedSwitchCannotUndoIt() =
+        runTest(dispatcher) {
+            val client = FakeClient()
+            val vm = ModelPickerViewModel(client)
+            vm.onIntent(ModelPickerIntent.Load)
+            advanceUntilIdle()
+
+            // A load is in flight, holding the Mac's answer from before the switch.
+            val staleLoad = CompletableDeferred<Unit>()
+            client.catalogGate = staleLoad
+            vm.onIntent(ModelPickerIntent.Load)
+            runCurrent()
+
+            vm.onIntent(ModelPickerIntent.SelectActive("gemma4:31b"))
+            advanceUntilIdle()
+            assertEquals("gemma4:31b", vm.state.value.activeModel)
+
+            // The stale read lands last, still naming the previous model.
+            staleLoad.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals("gemma4:31b", vm.state.value.activeModel)
+            assertEquals("gemma4:31b", vm.state.value.activeLabel)
+            assertFalse(vm.state.value.isLoading)
+        }
+
+    @Test
+    fun aSecondSelectWhileOneIsPendingIsIgnored() =
+        runTest(dispatcher) {
+            val client = FakeClient()
+            val vm = ModelPickerViewModel(client)
+            vm.onIntent(ModelPickerIntent.Load)
+            advanceUntilIdle()
+            val pending = CompletableDeferred<Unit>()
+            client.setActiveGate = pending
+
+            vm.onIntent(ModelPickerIntent.SelectActive("gemma4:31b"))
+            runCurrent()
+            vm.onIntent(ModelPickerIntent.SelectActive("gemma4:26b-mlx"))
+            pending.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(1, client.setActiveCount)
             assertEquals("gemma4:31b", client.lastSetActive)
             assertEquals("gemma4:31b", vm.state.value.activeModel)
             assertNull(vm.state.value.switchingTo)

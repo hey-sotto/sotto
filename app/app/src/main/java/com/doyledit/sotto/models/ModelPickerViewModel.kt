@@ -46,6 +46,14 @@ class ModelPickerViewModel(
     private val _state = MutableStateFlow(ModelPickerUiState())
     val state: StateFlow<ModelPickerUiState> = _state.asStateFlow()
 
+    /**
+     * Counts the switches the Mac has confirmed. A load records it when it starts, and a
+     * catalog that comes back after a newer confirmation does not touch the model in use:
+     * its `active` was read before the switch, and taking it would show the previous model
+     * while the Mac runs the new one. Read and written on the main thread only.
+     */
+    private var confirmedSwitches = 0
+
     fun onIntent(intent: ModelPickerIntent) {
         when (intent) {
             ModelPickerIntent.Load -> load()
@@ -60,13 +68,15 @@ class ModelPickerViewModel(
      */
     private fun load(retainError: Boolean = false) {
         _state.update { it.copy(isLoading = true, error = if (retainError) it.error else null) }
+        val startedAfter = confirmedSwitches
         viewModelScope.launch {
             runCatching { client.catalog() }
                 .onSuccess { catalog ->
+                    val stale = startedAfter != confirmedSwitches
                     _state.update {
                         it.copy(
                             installed = catalog.models,
-                            activeModel = catalog.active,
+                            activeModel = if (stale) it.activeModel else catalog.active,
                             recommended = catalog.recommended,
                             evaluationsUrl = catalog.evaluationsUrl,
                             loaded = catalog.loaded.map(LoadedModel::name).toSet(),
@@ -87,7 +97,10 @@ class ModelPickerViewModel(
         _state.update { it.copy(switchingTo = model, error = null) }
         viewModelScope.launch {
             runCatching { client.setActive(model) }
-                .onSuccess { active -> _state.update { it.copy(activeModel = active, switchingTo = null) } }
+                .onSuccess { active ->
+                    confirmedSwitches++
+                    _state.update { it.copy(activeModel = active, switchingTo = null) }
+                }
                 .onFailure {
                     _state.update { state -> state.copy(switchingTo = null) }
                     surface(it, SWITCH_FAILED)
