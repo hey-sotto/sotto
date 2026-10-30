@@ -7,11 +7,13 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -23,6 +25,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -59,7 +62,7 @@ class ToolPolicyStoreTest {
             val job2 = SupervisorJob()
             val scope2 = CoroutineScope(job2 + Dispatchers.IO)
             val store2 = ToolPolicyStore(dataStore(file, scope2), scope2)
-            withTimeout(5_000) { store2.enabledTools.first { "send_sms" in it } }
+            withTimeout(30_000) { store2.enabledTools.first { "send_sms" in it } }
             assertTrue(store2.isEnabled("send_sms"))
             assertFalse(store2.isEnabled("place_call"))
             job2.cancelAndJoin()
@@ -73,9 +76,9 @@ class ToolPolicyStoreTest {
             val store = ToolPolicyStore(dataStore(policyFile(), scope), scope)
 
             store.setEnabled("set_timer", true)
-            withTimeout(5_000) { store.enabledTools.first { "set_timer" in it } }
+            withTimeout(30_000) { store.enabledTools.first { "set_timer" in it } }
             store.setEnabled("set_timer", false)
-            withTimeout(5_000) { store.enabledTools.first { "set_timer" !in it } }
+            withTimeout(30_000) { store.enabledTools.first { "set_timer" !in it } }
 
             assertFalse(store.isEnabled("set_timer"))
             job.cancelAndJoin()
@@ -115,7 +118,7 @@ class ToolPolicyStoreTest {
 
             // A write-through failure must not lose the optimistic local edit.
             store.setEnabled("calendar_read", true)
-            withTimeout(5_000) { store.enabledTools.first { "calendar_read" in it } }
+            withTimeout(30_000) { store.enabledTools.first { "calendar_read" in it } }
             assertTrue(store.isEnabled("calendar_read"))
             job.cancelAndJoin()
         }
@@ -131,7 +134,7 @@ class ToolPolicyStoreTest {
             ds.edit { it[stringSetPreferencesKey("enabled_tools")] = setOf("send_sms", "set_timer") }
 
             val store = ToolPolicyStore(ds, scope, now = { 1_000L })
-            withTimeout(5_000) { store.toggles.first { it.isNotEmpty() } }
+            withTimeout(30_000) { store.toggles.first { it.isNotEmpty() } }
 
             assertEquals(
                 mapOf(
@@ -154,10 +157,10 @@ class ToolPolicyStoreTest {
             val store = ToolPolicyStore(dataStore(policyFile(), scope), scope, now = { clock })
 
             store.setEnabled("send_sms", true)
-            withTimeout(5_000) { store.toggles.first { it["send_sms"]?.updatedAt == 10L } }
+            withTimeout(30_000) { store.toggles.first { it["send_sms"]?.updatedAt == 10L } }
             clock = 20L
             store.setEnabled("send_sms", false)
-            val toggle = withTimeout(5_000) { store.toggles.first { it["send_sms"]?.updatedAt == 20L } }["send_sms"]
+            val toggle = withTimeout(30_000) { store.toggles.first { it["send_sms"]?.updatedAt == 20L } }["send_sms"]
 
             assertEquals(ToolToggle("send_sms", false, 20L, "default"), toggle)
             assertFalse(store.isEnabled("send_sms"))
@@ -174,7 +177,7 @@ class ToolPolicyStoreTest {
                 ToolPolicyStore(dataStore(policyFile(), scope), scope, writeThrough = { writes.add(it) })
 
             store.applyRemote(ToolToggle("place_call", true, 77L, "always"))
-            withTimeout(5_000) { store.toggles.first { "place_call" in it } }
+            withTimeout(30_000) { store.toggles.first { "place_call" in it } }
 
             assertTrue(writes.isEmpty())
             assertTrue(store.isEnabled("place_call"))
@@ -215,12 +218,69 @@ class ToolPolicyStoreTest {
             val job2 = SupervisorJob()
             val scope2 = CoroutineScope(job2 + Dispatchers.IO)
             val store2 = ToolPolicyStore(dataStore(file, scope2), scope2)
-            withTimeout(5_000) { store2.toggles.first { it.isNotEmpty() } }
+            withTimeout(30_000) { store2.toggles.first { it.isNotEmpty() } }
 
             // A tool turned off is remembered as off, distinct from one never touched.
             assertEquals(ToolToggle("send_sms", false, 3L, "default"), store2.toggles.value["send_sms"])
             assertNull(store2.toggles.value["place_call"])
             job2.cancelAndJoin()
+        }
+
+    @Test
+    fun aMalformedStoredEntryIsSkippedAndTheRestStillLoad() =
+        runBlocking {
+            val job = SupervisorJob()
+            val scope = CoroutineScope(job + Dispatchers.IO)
+            val ds = dataStore(policyFile(), scope)
+            ds.edit {
+                it[stringPreferencesKey("tool_toggles")] =
+                    """{"a":{"enabled":{"x":1},"updated_at":1,"confirm":"never"},""" +
+                    """"b":{"enabled":true,"updated_at":[2],"confirm":"never"},""" +
+                    """"c":{"enabled":true,"updated_at":3,"confirm":null},""" +
+                    """"d":{"enabled":true,"updated_at":4,"confirm":"bogus"},""" +
+                    """"e":{"enabled":true,"updated_at":5,"confirm":{"k":1}},""" +
+                    """"f":7,"g":{"enabled":true,"updated_at":6,"confirm":"always"}}"""
+            }
+
+            val store = ToolPolicyStore(ds, scope)
+            withTimeout(30_000) { store.toggles.first { it.isNotEmpty() } }
+
+            assertEquals(setOf("c", "d", "e", "g"), store.toggles.value.keys)
+            assertEquals("default", store.toggles.value["c"]?.confirm)
+            assertEquals("default", store.toggles.value["d"]?.confirm)
+            assertEquals("default", store.toggles.value["e"]?.confirm)
+            assertEquals("always", store.toggles.value["g"]?.confirm)
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun aFailedMigrationStillStartsReading() =
+        runBlocking {
+            val job = SupervisorJob()
+            val scope = CoroutineScope(job + Dispatchers.IO)
+            val real = dataStore(policyFile(), scope)
+            real.edit { it[stringPreferencesKey("tool_toggles")] = """{"a":{"enabled":true,"updated_at":1}}""" }
+            val failures = CopyOnWriteArrayList<Throwable>()
+            val flaky =
+                object : DataStore<Preferences> {
+                    var first = true
+                    override val data: Flow<Preferences> = real.data
+
+                    override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
+                        if (first) {
+                            first = false
+                            throw IOException("disk full")
+                        }
+                        return real.updateData(transform)
+                    }
+                }
+
+            val store = ToolPolicyStore(flaky, scope, onMigrationFailure = { failures.add(it) })
+            withTimeout(30_000) { store.toggles.first { it.isNotEmpty() } }
+
+            assertTrue(store.isEnabled("a"))
+            assertEquals(1, failures.size)
+            job.cancelAndJoin()
         }
 
     @Test

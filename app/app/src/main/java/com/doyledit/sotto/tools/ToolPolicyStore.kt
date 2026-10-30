@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.tools
 
+import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
@@ -18,13 +19,15 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import java.io.IOException
 
 /**
  * One tool's global toggle as the phone keeps it: the switch, when it was last edited and
@@ -102,12 +105,15 @@ fun interface ToolPolicyWriteThrough {
  *     scope: The scope the DataStore flow is collected on for the whole store lifetime.
  *     writeThrough: The Mac write-through binding; defaults to a no-op.
  *     now: The wall clock stamped on an edit and on the migration, in milliseconds.
+ *     onMigrationFailure: Told when the first-run migration edit throws; the store still
+ *         starts reading, since a failed migration must not leave the veto stuck empty.
  */
 class ToolPolicyStore(
     private val dataStore: DataStore<Preferences>,
     scope: CoroutineScope,
     private val writeThrough: ToolPolicyWriteThrough = ToolPolicyWriteThrough.NONE,
     private val now: () -> Long = System::currentTimeMillis,
+    private val onMigrationFailure: (Throwable) -> Unit = ::logMigrationFailure,
 ) : ToolPolicy {
     private val mutableToggles = MutableStateFlow<Map<String, ToolToggle>>(emptyMap())
     private val mutableEnabledTools = MutableStateFlow<Set<String>>(emptySet())
@@ -123,7 +129,12 @@ class ToolPolicyStore(
 
     init {
         scope.launch {
-            dataStore.edit { prefs -> migrate(prefs) }
+            try {
+                dataStore.edit { prefs -> migrate(prefs) }
+            } catch (failure: IOException) {
+                // Keep going: the collector below must still run, and the next edit retries.
+                onMigrationFailure(failure)
+            }
             dataStore.data.map { prefs -> decode(prefs[TOGGLES]) }.collect { map ->
                 val enabled = map.values.filter { it.enabled }.mapTo(mutableSetOf()) { it.tool }
                 cached = enabled
@@ -238,16 +249,26 @@ class ToolPolicyStore(
         tool: String,
         value: JsonElement,
     ): Pair<String, ToolToggle>? {
+        // A malformed entry is treated as absent: nothing here may throw, or the collector dies.
         val obj = value as? JsonObject
-        val enabled = obj?.get("enabled")?.jsonPrimitive?.booleanOrNull
-        val updatedAt = obj?.get("updated_at")?.jsonPrimitive?.longOrNull
-        val confirm = obj?.get("confirm")?.jsonPrimitive?.content ?: ToolToggle.CONFIRM_DEFAULT
+        val enabled = (obj?.get("enabled") as? JsonPrimitive)?.booleanOrNull
+        val updatedAt = (obj?.get("updated_at") as? JsonPrimitive)?.longOrNull
+        val rawConfirm = (obj?.get("confirm") as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
+        val confirm = rawConfirm?.takeIf { it in CONFIRM_VALUES } ?: ToolToggle.CONFIRM_DEFAULT
         return if (enabled == null || updatedAt == null) null else tool to ToolToggle(tool, enabled, updatedAt, confirm)
     }
 
     companion object {
         /** The DataStore file under the app's files dir, cleared by the settings data reset. */
         const val FILE_NAME: String = "tool_policy.preferences_pb"
+
+        private val CONFIRM_VALUES = setOf("always", "never", ToolToggle.CONFIRM_DEFAULT)
+        private const val TAG = "ToolPolicyStore"
+
+        private fun logMigrationFailure(failure: Throwable) {
+            // android.util.Log is absent on a plain JVM; never let logging fail the store.
+            runCatching { Log.w(TAG, "tool policy migration failed; reading the store as is", failure) }
+        }
 
         private val LEGACY_ENABLED_TOOLS = stringSetPreferencesKey("enabled_tools")
         private val TOGGLES = stringPreferencesKey("tool_toggles")
