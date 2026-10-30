@@ -20,14 +20,17 @@ import re
 
 import pytest
 
+from orchestrator.store import ResolvedToolPolicy
 from orchestrator.tools import (
     DECLARED_TOOLS,
     TOOL_REGISTRY,
     ToolDescriptor,
+    effective_enabled,
     is_registered_tool,
     requires_confirmation,
     resolve_exposure,
     resolve_tools,
+    resolve_turn_tools,
     to_openai_function,
 )
 
@@ -497,3 +500,120 @@ def test_null_override_inherits_the_broader_scope() -> None:
     )
     # A null at every scope falls all the way through to the tier default.
     assert requires_confirmation(sms, chat={"send_sms": None}) is True
+
+
+# --- resolve_turn_tools: layered policy, narrowest scope wins (tools.md 4.2) ---
+
+
+def _policy(
+    *,
+    chat: dict[str, bool] | None = None,
+    project: dict[str, bool] | None = None,
+    global_: dict[str, bool] | None = None,
+) -> ResolvedToolPolicy:
+    return ResolvedToolPolicy(
+        enabled_chat=chat or {},
+        enabled_project=project or {},
+        enabled_global=global_ or {},
+        confirm_chat={},
+        confirm_project={},
+        confirm_global={},
+    )
+
+
+def _names(specs: list) -> set[str]:
+    return {s.name for s in specs}
+
+
+def test_global_on_is_callable() -> None:
+    enabled, disabled = resolve_turn_tools(
+        _policy(global_={"set_timer": True}), web_search_configured=True
+    )
+    assert "set_timer" in _names(enabled)
+    assert "set_timer" not in _names(disabled)
+
+
+def test_project_off_beats_global_on() -> None:
+    enabled, disabled = resolve_turn_tools(
+        _policy(global_={"set_timer": True}, project={"set_timer": False}),
+        web_search_configured=True,
+    )
+    assert "set_timer" not in _names(enabled)
+    assert "set_timer" in _names(disabled)
+
+
+def test_project_on_cannot_enable_phone_tool() -> None:
+    enabled, disabled = resolve_turn_tools(
+        _policy(project={"send_sms": True}), web_search_configured=True
+    )
+    assert "send_sms" not in _names(enabled)
+    assert "send_sms" in _names(disabled)
+
+
+def test_chat_on_cannot_enable_phone_tool_but_inherits_global() -> None:
+    enabled, _ = resolve_turn_tools(
+        _policy(chat={"send_sms": True}, global_={"send_sms": True}),
+        web_search_configured=True,
+    )
+    assert "send_sms" in _names(enabled)
+    enabled, _ = resolve_turn_tools(_policy(chat={"send_sms": True}), web_search_configured=True)
+    assert "send_sms" not in _names(enabled)
+
+
+def test_project_on_enables_mac_tool() -> None:
+    enabled, _ = resolve_turn_tools(
+        _policy(project={"web_search": True}), web_search_configured=True
+    )
+    assert "web_search" in _names(enabled)
+
+
+def test_chat_off_beats_project_on_for_mac_tool() -> None:
+    enabled, disabled = resolve_turn_tools(
+        _policy(chat={"web_search": False}, project={"web_search": True}),
+        web_search_configured=True,
+    )
+    assert "web_search" not in _names(enabled)
+    assert "web_search" in _names(disabled)
+
+
+def test_phone_tool_off_at_project_still_applies() -> None:
+    enabled, disabled = resolve_turn_tools(
+        _policy(project={"send_sms": False}, global_={"send_sms": True}),
+        web_search_configured=True,
+    )
+    assert "send_sms" not in _names(enabled)
+    assert "send_sms" in _names(disabled)
+
+
+def test_web_search_withheld_without_url() -> None:
+    enabled, disabled = resolve_turn_tools(
+        _policy(global_={"web_search": True}), web_search_configured=False
+    )
+    assert "web_search" not in _names(enabled)
+    assert "web_search" not in _names(disabled)
+
+
+def test_unavailable_descriptor_never_listed() -> None:
+    enabled, disabled = resolve_turn_tools(
+        _policy(global_={"knowledge_search": True}),
+        web_search_configured=True,
+        registry=DECLARED_TOOLS,
+    )
+    assert "knowledge_search" not in _names(enabled)
+    assert "knowledge_search" not in _names(disabled)
+
+
+def test_turn_tools_partition_and_sort() -> None:
+    enabled, disabled = resolve_turn_tools(
+        _policy(global_={"set_timer": True, "web_search": True}), web_search_configured=True
+    )
+    assert _names(enabled) | _names(disabled) == AVAILABLE_TOOL_NAMES
+    assert _names(enabled).isdisjoint(_names(disabled))
+    assert [s.name for s in enabled] == sorted(_names(enabled))
+    assert [s.name for s in disabled] == sorted(_names(disabled))
+
+
+def test_effective_enabled_defaults_off() -> None:
+    by_name = {d.name: d for d in TOOL_REGISTRY}
+    assert effective_enabled(by_name["set_timer"], _policy()) is False
+    assert effective_enabled(by_name["set_timer"], _policy(global_={"set_timer": True})) is True

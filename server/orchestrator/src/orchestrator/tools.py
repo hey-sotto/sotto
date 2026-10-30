@@ -43,9 +43,12 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from orchestrator.model.types import ConfirmPolicy, RiskTier, ToolExecutor, ToolSpec
+
+if TYPE_CHECKING:
+    from orchestrator.store import ResolvedToolPolicy
 
 type DescriptorExecutor = Literal["mac", "phone"]
 type DescriptorRisk = Literal["low", "medium", "high"]
@@ -742,6 +745,72 @@ def resolve_tools(
         if not descriptor.available:
             continue
         is_on = overrides.get(descriptor.name, False)
+        target = enabled if is_on else disabled
+        target.append(to_spec(descriptor, enabled=is_on))
+    enabled.sort(key=lambda t: t.name)
+    disabled.sort(key=lambda t: t.name)
+    return enabled, disabled
+
+
+def effective_enabled(descriptor: ToolDescriptor, policy: ResolvedToolPolicy) -> bool:
+    """Decide whether one tool is callable on a turn, from layered policy.
+
+    The narrowest scope that states a verdict wins (chat, then project, then
+    global, else off). A phone tool is the exception: it only runs where the
+    owner granted it on the phone, so a chat or project ``True`` is treated as
+    absent (inherit) and cannot widen access; a ``False`` at any scope still
+    narrows it.
+
+    Arguments:
+        descriptor: The tool being resolved.
+        policy: The per-scope enablement rows applicable to the turn.
+
+    Returns:
+        True when the tool is enabled for the turn.
+    """
+    name = descriptor.name
+    phone = descriptor.executor == "phone"
+    for scope in (policy.enabled_chat, policy.enabled_project):
+        verdict = scope.get(name)
+        if verdict is None or (phone and verdict):
+            continue
+        return verdict
+    return policy.enabled_global.get(name, False)
+
+
+def resolve_turn_tools(
+    policy: ResolvedToolPolicy,
+    *,
+    web_search_configured: bool,
+    registry: list[ToolDescriptor] | None = None,
+) -> tuple[list[ToolSpec], list[ToolSpec]]:
+    """Split the registry into callable and catalog-only specs for one turn.
+
+    Enablement comes from :func:`effective_enabled`. ``web_search`` is withheld
+    from both tiers when no search backend is configured, so the model is never
+    told about a tool that could only fail. Both tiers are sorted by name so
+    prompt composition is deterministic.
+
+    Arguments:
+        policy: The per-scope enablement rows applicable to the turn.
+        web_search_configured: Whether a web search backend is configured.
+        registry: The candidate descriptors; defaults to ``TOOL_REGISTRY``. A
+            descriptor with ``available=False`` is skipped whatever list is passed
+            (section 6.3).
+
+    Returns:
+        A pair ``(enabled, disabled)`` of runtime ``ToolSpec``s that partition
+        the exposed registry, each sorted by name.
+    """
+    tools = TOOL_REGISTRY if registry is None else registry
+    enabled: list[ToolSpec] = []
+    disabled: list[ToolSpec] = []
+    for descriptor in tools:
+        if not descriptor.available:
+            continue
+        if descriptor.name == "web_search" and not web_search_configured:
+            continue
+        is_on = effective_enabled(descriptor, policy)
         target = enabled if is_on else disabled
         target.append(to_spec(descriptor, enabled=is_on))
     enabled.sort(key=lambda t: t.name)
