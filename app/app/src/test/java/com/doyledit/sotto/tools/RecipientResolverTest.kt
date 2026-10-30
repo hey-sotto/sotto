@@ -74,4 +74,28 @@ class RecipientResolverTest {
             assertEquals("permission_missing", failure.code)
             assertTrue(failure.message, failure.message.contains("Tools screen"))
         }
+
+    @Test
+    fun oneContactWithManyNumbersAsksWhichKindNotWhichContact() =
+        runBlocking {
+            val kinds = listOf("mobile", "home", "work", "other", "main", "fax")
+            val numbers = kinds.mapIndexed { i, kind -> ContactNumber("415-555-010$i", kind) }
+            val many = ContactEntry("Mom", emptyList(), numbers)
+
+            val failure = rejection(resolver(many).resolve("mom"))
+
+            assertEquals("ambiguous", failure.code)
+            assertTrue(failure.message, failure.message.contains("too many numbers"))
+            assertTrue(failure.message, failure.message.contains("which kind"))
+            assertFalse(failure.message, failure.message.contains("too many contacts"))
+        }
+
+    @Test
+    fun aNumberInAFailureMessageIsMasked() =
+        runBlocking {
+            val failure = rejection(resolver().resolve("Pizza 555-0100"))
+
+            assertEquals("bad_arguments", failure.code)
+            assertFalse(failure.message, failure.message.contains("555"))
+        }
 }

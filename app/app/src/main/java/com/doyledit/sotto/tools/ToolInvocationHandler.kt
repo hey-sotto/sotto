@@ -296,7 +296,7 @@ internal fun ToolOutcome.toEvaluated(decision: Decision? = null): Evaluated =
             Evaluated(
                 ResultStatus.ERROR,
                 output = JsonNull,
-                error = ToolError(code, message),
+                error = ToolError(code, PhoneNumberMask.mask(message)),
                 decision = decision,
             )
         is ToolOutcome.Unavailable ->

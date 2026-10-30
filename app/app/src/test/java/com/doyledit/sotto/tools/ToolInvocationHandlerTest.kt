@@ -197,6 +197,31 @@ class ToolInvocationHandlerTest {
         }
 
     @Test
+    fun everyFailureMessageSentToTheMacHasPhoneNumbersMasked() =
+        runTest {
+            // A platform exception can echo the destination; the Mac must never receive it, whichever
+            // executor raised it and whichever way it was reported.
+            val stream = FakeControlStream()
+            val executors =
+                listOf(
+                    DeviceToolExecutor { _, _ -> throw IllegalStateException("send to +14155550123 refused") },
+                    DeviceToolExecutor { _, _ -> ToolOutcome.Failed("call_failed", "cannot dial (415) 555-0123") },
+                )
+            for ((index, executor) in executors.withIndex()) {
+                val job = launch { handler(stream, executor = executor).run() }
+                val call = invoke("set_timer", Risk.LOW, requiresConfirmation = false, invocationId = "call_$index")
+                stream.deliver(call)
+                runCurrent()
+                job.cancel()
+            }
+
+            val messages = stream.sent().results().map { it.error?.message.orEmpty() }
+            assertEquals(2, messages.size)
+            assertTrue(messages.toString(), messages.none { "555" in it })
+            assertTrue(messages.toString(), messages.all { "[number]" in it })
+        }
+
+    @Test
     fun nonConfirmingToolExecutesAndReturnsOk() =
         runTest {
             val stream = FakeControlStream()

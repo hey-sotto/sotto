@@ -3,6 +3,12 @@
 
 package com.doyledit.sotto.ui.tools
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -40,6 +46,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -73,10 +80,8 @@ fun ToolsScreen(
     // Enabling a tool is what asks the OS for its grant: the toggle is the user's intent, and the
     // dialog is where that intent becomes a real capability the loop can report (tools.md 4.3).
     // The result only re-probes; a denial leaves the tool enabled but not callable, by design.
-    val permissionLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            listViewModel.onPermissionResult()
-        }
+    val context = LocalContext.current
+    val permissionLauncher = rememberPermissionLauncher(listViewModel)
     val onToggle: (CatalogTool, Boolean) -> Unit = { tool, on ->
         listViewModel.setEnabled(tool.name, on)
         val permissions = if (on) listViewModel.permissionsFor(tool) else emptyList()
@@ -85,8 +90,11 @@ fun ToolsScreen(
     // A tool enabled before the app asked for its companion grant (contacts, for texting and
     // calling) never sees the enable-time dialog, so its row offers the grant itself.
     val onAllow: (CatalogTool) -> Unit = { tool ->
-        listViewModel.missingPermissionsFor(tool).takeIf { it.isNotEmpty() }
-            ?.let { permissionLauncher.launch(it.toTypedArray()) }
+        when (val action = listViewModel.allowActionFor(tool)) {
+            is AllowAction.Request -> permissionLauncher.launch(action.permissions.toTypedArray())
+            AllowAction.OpenSettings -> context.openAppSettings()
+            null -> Unit
+        }
     }
     Scaffold(
         modifier = modifier,
@@ -288,3 +296,34 @@ private fun ToolRow(
         Switch(checked = enabled, onCheckedChange = null)
     }
 }
+
+private tailrec fun Context.findActivity(): Activity? =
+    when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findActivity()
+        else -> null
+    }
+
+private fun Context.openAppSettings() {
+    val intent =
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    startActivity(intent)
+}
+
+/**
+ * The launcher for a tool's runtime permissions. A denial with no rationale left to show is the
+ * "don't ask again" state: the system answers a later request instantly, so the result reports it
+ * and the row sends the owner to settings instead.
+ */
+@Composable
+private fun rememberPermissionLauncher(viewModel: ToolsListViewModel) =
+    LocalContext.current.let { context ->
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+            val activity = context.findActivity()
+            val blocked =
+                results.filterValues { !it }.keys
+                    .filter { activity != null && !ActivityCompat.shouldShowRequestPermissionRationale(activity, it) }
+            viewModel.onPermissionResult(blocked)
+        }
+    }

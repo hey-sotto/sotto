@@ -36,6 +36,8 @@ data class ToolRiskGroup(
  *     fromCache: True when the Mac could not be reached and [tools] is its last copy.
  *     error: Why there is nothing to list, or null.
  *     granted: The capability keys the phone holds right now.
+ *     blocked: Capability keys whose runtime permission was denied with no dialog left to show,
+ *         so only the system settings page can grant them.
  */
 data class ToolsListState(
     val loading: Boolean = true,
@@ -43,6 +45,7 @@ data class ToolsListState(
     val fromCache: Boolean = false,
     val error: String? = null,
     val granted: Set<String> = emptySet(),
+    val blocked: Set<String> = emptySet(),
 ) {
     /** [tools] grouped by risk, lowest tier first, skipping tiers with no tool. */
     val groups: List<ToolRiskGroup>
@@ -55,7 +58,16 @@ data class ToolsListState(
     fun statusOf(tool: CatalogTool): String = toolStatusLabel(tool, granted)
 
     /** The row prompt for a grant [tool] is missing, or null (see [companionAccessNote]). */
-    fun accessNoteOf(tool: CatalogTool): String? = companionAccessNote(tool, granted)
+    fun accessNoteOf(tool: CatalogTool): String? = companionAccessNote(tool, granted, blocked)
+}
+
+/** What tapping a row's "Contacts access off" line does. */
+sealed interface AllowAction {
+    /** Ask the system for [permissions]. */
+    data class Request(val permissions: List<String>) : AllowAction
+
+    /** Open the app's system settings page: the system will not show the dialog again. */
+    data object OpenSettings : AllowAction
 }
 
 /**
@@ -144,8 +156,9 @@ class ToolsListViewModel(
      * that result to the UI, not to the tool loop, so the screen is the only place that knows a
      * grant may have just moved.
      */
-    fun onPermissionResult() {
-        mutableState.update { it.copy(granted = grantedCapabilities()) }
+    fun onPermissionResult(permanentlyDenied: Collection<String> = emptyList()) {
+        val newlyBlocked = permanentlyDenied.mapNotNull(CapabilityProbe::capabilityForPermission)
+        mutableState.update { it.withGrants(grantedCapabilities(), newlyBlocked) }
         onCapabilitiesChanged()
     }
 
@@ -155,8 +168,28 @@ class ToolsListViewModel(
      * through its own signals, so it is not poked here.
      */
     fun onResume() {
-        mutableState.update { it.copy(granted = grantedCapabilities()) }
+        mutableState.update { it.withGrants(grantedCapabilities()) }
     }
+
+    /**
+     * What tapping [tool]'s "Contacts access off" line should do, or null when it has no such line.
+     * The settings page when the system has stopped asking, otherwise the request itself.
+     */
+    fun allowActionFor(tool: CatalogTool): AllowAction? {
+        val state = mutableState.value
+        val missing = CapabilityProbe.companionCapabilities(tool.capability).filter { it !in state.granted }
+        return when {
+            missing.isEmpty() -> null
+            missing.any { it in state.blocked } -> AllowAction.OpenSettings
+            else -> AllowAction.Request(missingPermissionsFor(tool))
+        }
+    }
+
+    // Fresh grants, with a key dropped from [ToolsListState.blocked] once it is granted.
+    private fun ToolsListState.withGrants(
+        granted: Set<String>,
+        newlyBlocked: Collection<String> = emptyList(),
+    ) = copy(granted = granted, blocked = (blocked + newlyBlocked) - granted)
 
     private fun runtimePermissions(capability: String?) = CapabilityProbe.runtimePermissionsForCapability(capability)
 

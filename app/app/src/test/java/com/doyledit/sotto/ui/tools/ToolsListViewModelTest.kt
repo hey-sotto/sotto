@@ -183,6 +183,40 @@ class ToolsListViewModelTest {
         }
 
     @Test
+    fun aPermanentlyDeniedGrantSendsTheRowToSettingsInsteadOfARequestThatDoesNothing() =
+        runTest {
+            granted = setOf("sms")
+            val vm = viewModel(FakeClient(everything))
+            val contacts = RecipientResolver.READ_CONTACTS_PERMISSION
+            assertEquals(AllowAction.Request(listOf(contacts)), vm.allowActionFor(sms))
+
+            // A denial the system will not show a dialog for again.
+            vm.onPermissionResult(permanentlyDenied = listOf(contacts))
+
+            assertEquals("Contacts access off, open settings to allow", vm.state.value.accessNoteOf(sms))
+            assertEquals(AllowAction.OpenSettings, vm.allowActionFor(sms))
+
+            // The owner allowed it in settings and came back.
+            granted = setOf("sms", "contacts")
+            vm.onResume()
+
+            assertNull(vm.state.value.accessNoteOf(sms))
+            assertNull(vm.allowActionFor(sms))
+        }
+
+    @Test
+    fun aDenialThatCanBeAskedAgainStaysATap() =
+        runTest {
+            granted = setOf("sms")
+            val vm = viewModel(FakeClient(everything))
+
+            vm.onPermissionResult(permanentlyDenied = emptyList())
+
+            assertEquals("Contacts access off, tap to allow", vm.state.value.accessNoteOf(sms))
+            assertTrue(vm.allowActionFor(sms) is AllowAction.Request)
+        }
+
+    @Test
     fun aToolWithNoCompanionAccessHasNoRowPrompt() =
         runTest {
             granted = setOf("device_status")

@@ -123,7 +123,7 @@ class SmsToolExecutor(
             // A non-Exception Throwable (an Error) or a coroutine cancellation is unrecoverable;
             // propagate it rather than masking it as a Failed result, matching the handler.
             if (failure is CancellationException || failure !is Exception) throw failure
-            ToolOutcome.Failed("send_failed", failure.message ?: "The SMS could not be sent.")
+            ToolOutcome.Failed("send_failed", PhoneNumberMask.mask(failure.message ?: "The SMS could not be sent."))
         }
 
     companion object {

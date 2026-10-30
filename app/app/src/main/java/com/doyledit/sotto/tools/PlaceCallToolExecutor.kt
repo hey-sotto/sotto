@@ -89,7 +89,7 @@ class PlaceCallToolExecutor(
             ToolOutcome.Ok(buildJsonObject { put("placed", true) })
         }.getOrElse { failure ->
             if (failure is CancellationException || failure !is Exception) throw failure
-            ToolOutcome.Failed("call_failed", failure.message ?: "The call could not be placed.")
+            ToolOutcome.Failed("call_failed", PhoneNumberMask.mask(failure.message ?: "The call could not be placed."))
         }
 
     companion object {

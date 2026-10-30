@@ -59,9 +59,11 @@ sealed interface ContactResolution {
      * More than one contact or number fits. Never guessed: the model asks the owner which.
      *
      * Arguments:
-     *     choices: One label per candidate, such as `Mom (mobile)`.
+     *     choices: One label per candidate, such as `Mom (mobile)`. Safe to send to the Mac: a
+     *         phone number typed into a name is masked.
+     *     singleContact: Whether every candidate is a number of one contact.
      */
-    data class Ambiguous(val choices: List<String>) : ContactResolution
+    data class Ambiguous(val choices: List<String>, val singleContact: Boolean = false) : ContactResolution
 
     /** Nothing in the address book fits. */
     data object NotFound : ContactResolution
@@ -94,18 +96,25 @@ class ContactResolver(private val source: ContactSource) {
             val number = normalizeNumber(to)
             return ContactResolution.Number(number, number)
         }
-        val wanted = foldName(to)
-        return if (wanted.isEmpty()) ContactResolution.NotFound else resolveName(wanted)
+        return resolveName(foldName(to), foldLabel(to))
     }
 
     /** Exact name, then an offered choice repeated back, then leading whole words: the first tier with a hit wins. */
-    private fun resolveName(wanted: String): ContactResolution {
+    private fun resolveName(
+        wanted: String,
+        wantedLabel: String,
+    ): ContactResolution {
         val candidates = source.all().filter { it.numbers.isNotEmpty() }
         val numbers = labelled(candidates)
-        val words = wanted.split(' ')
+        // A one-letter word is no name: punctuation splits "D'Angelo" and "J. Smith" into "d" and
+        // "j", which would let a single letter pick a contact. The exact tier still matches them.
+        val words = wanted.split(' ').takeIf { list -> list.all { it.length >= MIN_WORD_LENGTH } }.orEmpty()
         val byName = candidates.indices.filter { wanted in names(candidates[it]) }
-        val byLabel = numbers.filter { wanted == foldName(it.label) || wanted == foldName(it.plainLabel) }
-        val byWords = candidates.indices.filter { index -> names(candidates[index]).any { startsWithWords(it, words) } }
+        val byLabel = numbers.filter { wantedLabel == foldLabel(it.label) || wantedLabel == foldLabel(it.plainLabel) }
+        val byWords =
+            candidates.indices.filter { index ->
+                words.isNotEmpty() && names(candidates[index]).any { startsWithWords(it, words) }
+            }
         return when {
             byName.isNotEmpty() -> fromNumbers(numbers.filter { it.owner in byName })
             byLabel.isNotEmpty() -> fromNumbers(byLabel)
@@ -132,7 +141,7 @@ class ContactResolver(private val source: ContactSource) {
         return when (unique.size) {
             0 -> ContactResolution.NotFound
             1 -> unique.single().let { ContactResolution.Number(it.e164, it.label) }
-            else -> ContactResolution.Ambiguous(unique.map { it.label })
+            else -> ContactResolution.Ambiguous(unique.map { it.label }, unique.map { it.owner }.distinct().size == 1)
         }
     }
 
@@ -147,13 +156,17 @@ class ContactResolver(private val source: ContactSource) {
             contacts.flatMapIndexed { index, contact ->
                 contact.numbers.map { number ->
                     val kind = number.label.trim().ifEmpty { "other" }
-                    Labelled(contact.displayName.trim(), kind, normalizeNumber(number.number), index)
+                    // Masked at the source: these labels go to the Mac, and a number can sit in a name.
+                    val name = PhoneNumberMask.mask(contact.displayName.trim())
+                    Labelled(name, PhoneNumberMask.mask(kind), normalizeNumber(number.number), index)
                 }
             }.distinctBy { it.plainLabel to it.dedupeKey }
         val clashing = all.groupBy { it.plainLabel }.filterValues { it.size > 1 }
         return all.map { entry ->
             val group = clashing[entry.plainLabel] ?: return@map entry
-            entry.copy(ordinal = group.sortedBy { it.e164 }.indexOf(entry) + 1)
+            // Sorted on the significant digits, not the string: the provider's formatting of one
+            // number ("+1 415..." or "415...") must not move a sibling's ordinal.
+            entry.copy(ordinal = group.sortedBy { it.dedupeKey }.indexOf(entry) + 1)
         }
     }
 
@@ -167,8 +180,8 @@ class ContactResolver(private val source: ContactSource) {
         /** The label before any ordinal, such as `Mom (mobile)`. */
         val plainLabel: String get() = "$name ($kind)"
 
-        /** The label the model sees: `Mom (mobile)`, or `Mom (mobile 2)` when two would match. */
-        val label: String get() = if (ordinal == null) plainLabel else "$name ($kind $ordinal)"
+        /** The label the model sees: `Mom (mobile)`, or `Mom (mobile, #2)` when two would match. */
+        val label: String get() = if (ordinal == null) plainLabel else "$name ($kind, #$ordinal)"
 
         /** Two stored copies of one number (different formatting, a synced duplicate) are one. */
         val dedupeKey: String get() = e164.filter(Char::isDigit).takeLast(SIGNIFICANT_DIGITS)
@@ -184,6 +197,13 @@ class ContactResolver(private val source: ContactSource) {
         private val NUMBER_SHAPE = Regex("""\+?[\d\s().\-]+""")
         private val COMBINING_MARKS = Regex("""\p{Mn}+""")
         private val NOT_NAME_CHARACTERS = Regex("""[^\p{L}\p{N}\s]+""")
+
+        // A label keeps its "#", so the ordinal "(mobile, #2)" cannot fold to the same text as a
+        // custom type that is literally called "mobile 2".
+        private val NOT_LABEL_CHARACTERS = Regex("""[^\p{L}\p{N}\s#]+""")
+
+        /** Shortest word the whole-word tier accepts. */
+        private const val MIN_WORD_LENGTH = 2
         private val WHITESPACE = Regex("""\s+""")
 
         /** Whether [raw] is a phone number as typed or spoken, not a name. */
@@ -200,9 +220,17 @@ class ContactResolver(private val source: ContactSource) {
         }
 
         /** Fold a name for comparison: no accents, case, punctuation, or emoji; single spaces. */
-        internal fun foldName(raw: String): String {
+        internal fun foldName(raw: String): String = fold(raw, NOT_NAME_CHARACTERS)
+
+        /** Like [foldName] but keeping "#", for comparing a label the model repeated back. */
+        internal fun foldLabel(raw: String): String = fold(raw, NOT_LABEL_CHARACTERS)
+
+        private fun fold(
+            raw: String,
+            dropped: Regex,
+        ): String {
             val unaccented = COMBINING_MARKS.replace(Normalizer.normalize(raw, Normalizer.Form.NFD), "")
-            return NOT_NAME_CHARACTERS.replace(unaccented.lowercase(Locale.ROOT), " ")
+            return dropped.replace(unaccented.lowercase(Locale.ROOT), " ")
                 .let { WHITESPACE.replace(it, " ") }
                 .trim()
         }
@@ -231,7 +259,9 @@ class ContentResolverContactSource(context: Context) : ContactSource {
                 ContactsContract.CommonDataKinds.Phone.LABEL,
             )
         val phoneUri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
-        resolver.query(phoneUri, projection, null, null, null)?.use { cursor ->
+        // A fixed order, so which copy of a duplicated number is read first does not vary.
+        val order = "${ContactsContract.CommonDataKinds.Phone.CONTACT_ID} ASC, ${ContactsContract.Data._ID} ASC"
+        resolver.query(phoneUri, projection, null, null, order)?.use { cursor ->
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(0)
                 val number = cursor.getString(2).orEmpty()
@@ -312,7 +342,7 @@ internal class RecipientResolver(
         return when (val resolution = withContext(Dispatchers.IO) { contacts.resolve(to) }) {
             is ContactResolution.Number -> Recipient.Resolved(resolution.e164, resolution.label)
             is ContactResolution.NotFound -> reject("bad_arguments", "I couldn't find \"$to\" in your contacts.")
-            is ContactResolution.Ambiguous -> reject("ambiguous", ambiguousMessage(to, resolution.choices))
+            is ContactResolution.Ambiguous -> reject("ambiguous", ambiguousMessage(to, resolution))
         }
     }
 
@@ -342,20 +372,25 @@ internal class RecipientResolver(
     private fun reject(
         code: String,
         message: String,
-    ): Recipient.Rejected = Recipient.Rejected(ToolOutcome.Failed(code, message))
+    ): Recipient.Rejected = Recipient.Rejected(ToolOutcome.Failed(code, PhoneNumberMask.mask(message)))
 
     private fun ambiguousMessage(
         to: String,
-        choices: List<String>,
-    ): String =
-        if (choices.size > MAX_CHOICES) {
+        ambiguous: ContactResolution.Ambiguous,
+    ): String {
+        val choices = ambiguous.choices
+        return when {
             // Naming a dozen contacts to the model would hand it a slice of the address book to
             // answer one question. Ask for a fuller name instead.
-            "\"$to\" matches too many contacts to list. Ask the owner for a more specific name."
-        } else {
-            "\"$to\" fits more than one number: ${choices.joinToString(", ") { "\"$it\"" }}. " +
-                "Ask which one, then call again with that choice as written."
+            choices.size > MAX_CHOICES && !ambiguous.singleContact ->
+                "\"$to\" matches too many contacts to list. Ask the owner for a more specific name."
+            choices.size > MAX_CHOICES ->
+                "\"$to\" has too many numbers to list. Ask the owner which kind (mobile, home, work)."
+            else ->
+                "\"$to\" fits more than one number: ${choices.joinToString(", ") { "\"$it\"" }}. " +
+                    "Ask which one, then call again with that choice as written."
         }
+    }
 
     companion object {
         /** The runtime permission contact names are resolved under. */

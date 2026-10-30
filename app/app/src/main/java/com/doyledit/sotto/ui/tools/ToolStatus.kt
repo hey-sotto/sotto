@@ -38,15 +38,23 @@ fun toolStatusLabel(
  * Arguments:
  *     tool: The catalog tool.
  *     granted: The capability keys the phone holds right now.
+ *     blocked: Capability keys whose permission the system will no longer ask for.
  */
 fun companionAccessNote(
     tool: CatalogTool,
     granted: Set<String>,
-): String? =
-    CapabilityProbe.companionCapabilities(tool.capability.takeIf { tool.runsOnPhone })
-        .filter { it !in granted }
-        .takeIf { it.isNotEmpty() }
-        ?.let { "Contacts access off, tap to allow" }
+    blocked: Set<String> = emptySet(),
+): String? {
+    val missing =
+        CapabilityProbe.companionCapabilities(tool.capability.takeIf { tool.runsOnPhone })
+            .filter { it !in granted }
+    return when {
+        missing.isEmpty() -> null
+        // The system will not show its dialog again, so a tap has to go to the settings page.
+        missing.any { it in blocked } -> "Contacts access off, open settings to allow"
+        else -> "Contacts access off, tap to allow"
+    }
+}
 
 /**
  * What the notice above the Tools list says, or null when there is nothing to say: loading,

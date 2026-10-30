@@ -161,6 +161,16 @@ class SmsToolExecutorTest {
         }
 
     @Test
+    fun aPlatformErrorThatEchoesTheDestinationIsMaskedBeforeItLeavesThePhone() =
+        runBlocking {
+            val sender = RecordingSender().apply { throwOnSend = IllegalStateException("no route to +14155550123") }
+
+            val outcome = executor(sender = sender).execute("send_sms", textTo("+14155550123")) as ToolOutcome.Failed
+
+            assertEquals("no route to [number]", outcome.message)
+        }
+
+    @Test
     fun sendFailureMapsToError() =
         runBlocking {
             val sender = RecordingSender().apply { throwOnSend = IllegalStateException("no SIM") }

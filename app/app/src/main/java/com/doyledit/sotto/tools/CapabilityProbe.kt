@@ -95,6 +95,10 @@ class CapabilityProbe(
                 Capability.PHONE_CALL to listOf(Capability.CONTACTS),
             )
 
+        /** The capability key whose runtime permission is [permission], or null. */
+        fun capabilityForPermission(permission: String): String? =
+            CAPABILITY_PERMISSIONS.entries.firstOrNull { it.value == permission }?.key
+
         /** The companion capability keys [capability] is better with, or empty. */
         fun companionCapabilities(capability: String?): List<String> = COMPANION_CAPABILITIES[capability].orEmpty()
 

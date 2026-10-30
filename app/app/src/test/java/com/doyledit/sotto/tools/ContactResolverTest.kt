@@ -78,7 +78,7 @@ class ContactResolverTest {
             resolver(contact("Mom", "mobile" to "415-555-0123", "home" to "415-555-0124"))
 
         assertEquals(
-            ContactResolution.Ambiguous(listOf("Mom (mobile)", "Mom (home)")),
+            ContactResolution.Ambiguous(listOf("Mom (mobile)", "Mom (home)"), singleContact = true),
             resolver.resolve("mom"),
         )
     }
@@ -148,8 +148,8 @@ class ContactResolverTest {
 
     @Test
     fun aNameOfOnlyEmojiIsNeverAMatch() {
-        // A normally named contact is in the book, so an empty folded name that slipped through the
-        // guard would match something (every name starts with the empty string).
+        // A normally named contact is in the book, so a matcher that treated an empty folded name as
+        // "starts with nothing" would match it.
         val resolver =
             resolver(
                 contact("❤️", "mobile" to "415-555-0123"),
@@ -192,12 +192,59 @@ class ContactResolverTest {
 
         val ambiguous = resolver.resolve("mom") as ContactResolution.Ambiguous
         // Numbered by a stable sort on the number, so the same book always gives the same ordinals.
-        assertEquals(listOf("Mom (mobile 2)", "Mom (mobile 1)"), ambiguous.choices)
+        assertEquals(listOf("Mom (mobile, #2)", "Mom (mobile, #1)"), ambiguous.choices)
         assertTrue(ambiguous.choices.none { choice -> "555" in choice })
-        assertEquals(number("4155550124", "Mom (mobile 2)"), resolver.resolve("Mom (mobile 2)"))
-        assertEquals(number("4155550123", "Mom (mobile 1)"), resolver.resolve("mom mobile 1"))
+        assertEquals(number("4155550124", "Mom (mobile, #2)"), resolver.resolve("Mom (mobile, #2)"))
+        assertEquals(number("4155550123", "Mom (mobile, #1)"), resolver.resolve("mom mobile #1"))
         // The un-numbered label is still ambiguous, never a guess.
         assertTrue(resolver.resolve("Mom (mobile)") is ContactResolution.Ambiguous)
+    }
+
+    @Test
+    fun ordinalsFollowTheNumberNotHowTheProviderFormattedIt() {
+        // Sorting on the formatted string would put "+1 415 555 0200" ahead of "415-555-0100"
+        // ('+' sorts first), then flip when the provider drops the "+1". The digits do not move.
+        val plus = resolver(contact("Mom", "mobile" to "+1 415 555 0200", "mobile" to "415-555-0100"))
+        val bare = resolver(contact("Mom", "mobile" to "415 555 0200", "mobile" to "+1 (415) 555-0100"))
+
+        for (book in listOf(plus, bare)) {
+            assertEquals("0100", (book.resolve("Mom (mobile, #1)") as ContactResolution.Number).e164.takeLast(4))
+            assertEquals("0200", (book.resolve("Mom (mobile, #2)") as ContactResolution.Number).e164.takeLast(4))
+        }
+    }
+
+    @Test
+    fun aCustomTypeThatLooksLikeAnOrdinalIsNotConfusedWithOne() {
+        val resolver =
+            resolver(
+                contact("Mom", "mobile 2" to "415-555-0100"),
+                contact("Mom", "mobile" to "415-555-0101"),
+                contact("Mom", "mobile" to "415-555-0102"),
+            )
+
+        val ambiguous = resolver.resolve("mom") as ContactResolution.Ambiguous
+        assertEquals(listOf("Mom (mobile 2)", "Mom (mobile, #1)", "Mom (mobile, #2)"), ambiguous.choices)
+        assertEquals(number("4155550100", "Mom (mobile 2)"), resolver.resolve("Mom (mobile 2)"))
+        assertEquals(number("4155550102", "Mom (mobile, #2)"), resolver.resolve("Mom (mobile, #2)"))
+    }
+
+    @Test
+    fun aOneLetterWordNeverMatchesAFragmentOfAName() {
+        val resolver =
+            resolver(
+                contact("D'Angelo Russell", "mobile" to "415-555-0123"),
+                contact("J. Smith", "mobile" to "415-555-0124"),
+                contact("Mom", "mobile" to "415-555-0125"),
+            )
+
+        // Punctuation splits a name into words, so "d" and "j" are words here; they must not
+        // stand in for a whole name.
+        for (letter in listOf("d", "j", "d angelo", "j smith x", "m")) {
+            assertEquals("\"$letter\"", ContactResolution.NotFound, resolver.resolve(letter))
+        }
+        // The full name is an exact match and still works.
+        assertEquals(number("4155550124", "J. Smith (mobile)"), resolver.resolve("J. Smith"))
+        assertEquals(number("4155550123", "D'Angelo Russell (mobile)"), resolver.resolve("d'angelo russell"))
     }
 
     @Test
@@ -207,5 +254,22 @@ class ContactResolverTest {
 
         assertEquals(number("4155550142", "Robert Boyle (work)"), resolver.resolve("bob"))
         assertEquals(number("4155550142", "Robert Boyle (work)"), resolver.resolve("bobby"))
+    }
+
+    @Test
+    fun aNumberTypedIntoANameNeverAppearsInAChoice() {
+        val resolver =
+            resolver(
+                contact("Joe's Pizza 555-0100", "work" to "415-555-0100"),
+                contact("Joe's Pizza 555-0199", "work" to "415-555-0199"),
+            )
+
+        val ambiguous = resolver.resolve("joe") as ContactResolution.Ambiguous
+
+        assertEquals(listOf("Joe's Pizza [number] (work, #1)", "Joe's Pizza [number] (work, #2)"), ambiguous.choices)
+        assertEquals(
+            number("4155550199", "Joe's Pizza [number] (work, #2)"),
+            resolver.resolve("Joe's Pizza [number] (work, #2)"),
+        )
     }
 }

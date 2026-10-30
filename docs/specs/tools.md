@@ -408,7 +408,7 @@ code as a plain failure and reads `message`):
 | Code | Status | Meaning |
 | --- | --- | --- |
 | `bad_arguments` | `error` | An argument is missing or malformed, or `to` names no contact ("I couldn't find \"Mom\" in your contacts."). The model can correct itself or say so. |
-| `ambiguous` | `error` | `to` fits more than one number (two numbers on one contact, or two contacts). The message lists the choices by label only, exactly like `"Mom (mobile)", "Mom (home)"` (two labels that would read the same are numbered `"Mom (mobile 1)", "Mom (mobile 2)"`, by a stable sort), and never a phone number: the message is relayed off the phone. The model asks the owner which one, then calls again with that label as written. With more than 5 matches the message says there are too many to list and to ask for a more specific name, naming nobody. Never guessed, and no confirmation is shown for it. |
+| `ambiguous` | `error` | `to` fits more than one number (two numbers on one contact, or two contacts). The message lists the choices by label only, exactly like `"Mom (mobile)", "Mom (home)"` (two labels that would read the same are numbered `"Mom (mobile, #1)", "Mom (mobile, #2)"`, by a stable sort on the number's digits), and never a phone number: the message is relayed off the phone, so any run of four or more digits (with spaces, dots, dashes, parentheses, or a plus between them) in a label or in any failure message is replaced with `[number]`, whether it came from a display name or from a platform exception that echoed a destination. The model asks the owner which one, then calls again with that label as written. With more than 5 matches the message says there are too many to list and to ask for a more specific name, naming nobody; one contact with more than 5 numbers gets "too many numbers to list, ask which kind" instead. Never guessed, and no confirmation is shown for it. |
 | `permission_missing` | `error` | `to` is a name but the phone does not hold contacts access, so it cannot be looked up. A number still works. (The same code with status `unavailable` means the tool's own OS permission is missing.) |
 | `send_failed`, `call_failed`, `execution_failed` | `error` | The platform refused or the action threw; `message` says why. |
 | `user_denied`, `confirmation_timeout` | `denied`, `timeout` | The owner declined, or no decision arrived in the 120 s window. |
@@ -770,10 +770,11 @@ the orchestrator registry.
   phone resolves a name (the address book never leaves it). Number-shaped input ("+1 (415)
   555-0123", "415.555.0123") is normalized and used as is. Otherwise `to` matches a display
   name or nickname exactly, then a number label the owner was just offered (`Mom (mobile)`,
-  or `Mom (mobile 2)`), then whole leading words of a name, ignoring case, accents,
+  or `Mom (mobile, #2)`), then whole leading words of a name, ignoring case, accents,
   punctuation, and emoji: "jose" finds "José García" and "mom" finds "Mom Smith", but "dan"
-  never finds "Daniela" and a single letter finds nothing, so a fragment cannot text the wrong
-  person or list the address book. No match is `bad_arguments`; more than one number is
+  never finds "Daniela". Every word of the query must be at least 2 characters (punctuation
+  splits "D'Angelo" and "J. Smith" into one-letter words, which never match), so a fragment
+  cannot text the wrong person or list the address book. A full name still matches exactly. No match is `bad_arguments`; more than one number is
   `ambiguous` (section 3.6). Resolution happens
   before the owner is asked to confirm, so the confirmation names the real recipient and an
   ambiguous or unknown name is refused without a card. Needs `READ_CONTACTS` (the `contacts`
