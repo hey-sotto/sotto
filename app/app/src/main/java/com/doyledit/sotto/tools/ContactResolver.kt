@@ -110,7 +110,7 @@ class ContactResolver(private val source: ContactSource) {
         // "j", which would let a single letter pick a contact. The exact tier still matches them.
         val words = wanted.split(' ').takeIf { list -> list.all { it.length >= MIN_WORD_LENGTH } }.orEmpty()
         val byName = candidates.indices.filter { wanted in names(candidates[it]) }
-        val byLabel = numbers.filter { wantedLabel == foldLabel(it.label) || wantedLabel == foldLabel(it.plainLabel) }
+        val byLabel = numbers.filter { wantedLabel.isNotEmpty() && it.matchesLabel(wantedLabel) }
         val byWords =
             candidates.indices.filter { index ->
                 words.isNotEmpty() && names(candidates[index]).any { startsWithWords(it, words) }
@@ -141,7 +141,7 @@ class ContactResolver(private val source: ContactSource) {
         return when (unique.size) {
             0 -> ContactResolution.NotFound
             1 -> unique.single().let { ContactResolution.Number(it.e164, it.label) }
-            else -> ContactResolution.Ambiguous(unique.map { it.label }, unique.map { it.owner }.distinct().size == 1)
+            else -> ContactResolution.Ambiguous(unique.map { it.shared }, unique.map { it.owner }.distinct().size == 1)
         }
     }
 
@@ -156,14 +156,14 @@ class ContactResolver(private val source: ContactSource) {
             contacts.flatMapIndexed { index, contact ->
                 contact.numbers.map { number ->
                     val kind = number.label.trim().ifEmpty { "other" }
-                    // Masked at the source: these labels go to the Mac, and a number can sit in a name.
-                    val name = PhoneNumberMask.mask(contact.displayName.trim())
-                    Labelled(name, PhoneNumberMask.mask(kind), normalizeNumber(number.number), index)
+                    Labelled(contact.displayName.trim(), kind, normalizeNumber(number.number), index)
                 }
             }.distinctBy { it.plainLabel to it.dedupeKey }
-        val clashing = all.groupBy { it.plainLabel }.filterValues { it.size > 1 }
+        // Grouped on the masked label: two names that differ only in a typed number read the same
+        // to the Mac, so they need ordinals to be told apart there.
+        val clashing = all.groupBy { it.sharedPlain }.filterValues { it.size > 1 }
         return all.map { entry ->
-            val group = clashing[entry.plainLabel] ?: return@map entry
+            val group = clashing[entry.sharedPlain] ?: return@map entry
             // Sorted on the significant digits, not the string: the provider's formatting of one
             // number ("+1 415..." or "415...") must not move a sibling's ordinal.
             entry.copy(ordinal = group.sortedBy { it.dedupeKey }.indexOf(entry) + 1)
@@ -180,8 +180,24 @@ class ContactResolver(private val source: ContactSource) {
         /** The label before any ordinal, such as `Mom (mobile)`. */
         val plainLabel: String get() = "$name ($kind)"
 
-        /** The label the model sees: `Mom (mobile)`, or `Mom (mobile, #2)` when two would match. */
+        /** The label as saved: `Mom (mobile)`, or `Mom (mobile, #2)` when two would read the same. */
         val label: String get() = if (ordinal == null) plainLabel else "$name ($kind, #$ordinal)"
+
+        /** [label] with any phone number masked: the form that goes to the Mac. */
+        val shared: String get() = PhoneNumberMask.mask(label)
+
+        /** [plainLabel] with any phone number masked. */
+        val sharedPlain: String get() = PhoneNumberMask.mask(plainLabel)
+
+        /**
+         * Whether [wanted] (a folded label the model repeated back) names this number: the label
+         * with or without its ordinal, as saved or as masked for the Mac. A contact whose name
+         * folds to nothing (emoji only) is never matched this way, or its bare type word
+         * ("mobile") would pick it.
+         */
+        fun matchesLabel(wanted: String): Boolean =
+            foldName(name).isNotEmpty() &&
+                listOf(label, plainLabel, shared, sharedPlain).any { foldLabel(it) == wanted }
 
         /** Two stored copies of one number (different formatting, a synced duplicate) are one. */
         val dedupeKey: String get() = e164.filter(Char::isDigit).takeLast(SIGNIFICANT_DIGITS)

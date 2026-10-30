@@ -266,10 +266,29 @@ class ContactResolverTest {
 
         val ambiguous = resolver.resolve("joe") as ContactResolution.Ambiguous
 
+        // The choices go to the Mac, so the number is masked there...
         assertEquals(listOf("Joe's Pizza [number] (work, #1)", "Joe's Pizza [number] (work, #2)"), ambiguous.choices)
+        // ...the model repeats the masked form, it resolves, and the phone-side label (shown on the
+        // confirmation card) keeps the real name.
         assertEquals(
-            number("4155550199", "Joe's Pizza [number] (work, #2)"),
+            number("4155550199", "Joe's Pizza 555-0199 (work, #2)"),
             resolver.resolve("Joe's Pizza [number] (work, #2)"),
         )
+    }
+
+    @Test
+    fun anEmojiOnlyNameAndTypeNeverMatchAnEmptyOrKindOnlyQuery() {
+        val resolver =
+            resolver(
+                contact("❤️", "mobile" to "415-555-0123"),
+                contact("😀", "📱" to "415-555-0124"),
+                contact("Mom", "home" to "415-555-0125"),
+            )
+
+        // A query that folds to nothing matches a label that folds to nothing...
+        assertEquals(ContactResolution.NotFound, resolver.resolve("👍"))
+        // ...and a bare type word must not pick the emoji-named contact whose label folds to it.
+        assertEquals(ContactResolution.NotFound, resolver.resolve("mobile"))
+        assertEquals(ContactResolution.NotFound, resolver.resolve("home"))
     }
 }

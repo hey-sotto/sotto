@@ -94,7 +94,7 @@ the **phone edge** and in **packaging**:
   only, never a phone number (labels that would read the same are numbered, "Mom (mobile, #2)", and a number typed into a display name or echoed by a platform error is masked to `[number]` by `PhoneNumberMask` in every label and failure message; more
   than 5 matches is "too many", naming nobody), so the model asks the owner which, and is never
   guessed. A tool enabled before the app asked for contacts shows "Contacts access off, tap to
-  allow" on its Tools row and requests it from that tap (or opens the app's settings page, "open settings to allow", once the system has stopped showing the dialog). A one-letter word never matches in the whole-word tier. The resolution runs in a new
+  allow" on its Tools row and requests it from that tap (or opens the app's settings page, "open settings to allow", once the system has stopped showing the dialog; that state is remembered across restarts in `BlockedGrantStore`). A one-letter word never matches in the whole-word tier. The resolution runs in a new
   `DeviceToolExecutor.prepare` hook that `ToolInvocationHandler` calls before the confirmation card,
   so an ambiguous or unknown name is refused with no card, and the card's `ConfirmationRequest.recipient`
   names the real number. The Tools screen asks for `READ_CONTACTS` together with `SEND_SMS` or

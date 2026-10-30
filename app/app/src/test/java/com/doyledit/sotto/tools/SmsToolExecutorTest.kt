@@ -3,6 +3,9 @@
 
 package com.doyledit.sotto.tools
 
+import com.doyledit.sotto.notify.AlertCenter
+import com.doyledit.sotto.notify.RecordingNotifier
+import com.doyledit.sotto.notify.SottoAlert
 import com.doyledit.sotto.tools.control.ControlMessage
 import com.doyledit.sotto.tools.control.ControlStream
 import com.doyledit.sotto.tools.control.Decision
@@ -161,13 +164,57 @@ class SmsToolExecutorTest {
         }
 
     @Test
-    fun aPlatformErrorThatEchoesTheDestinationIsMaskedBeforeItLeavesThePhone() =
+    fun aPlatformErrorThatEchoesTheDestinationStaysRawOnThePhone() =
         runBlocking {
+            // Local text: the failure notification shows the owner what happened. Only the result
+            // sent to the Mac is masked, by the handler.
             val sender = RecordingSender().apply { throwOnSend = IllegalStateException("no route to +14155550123") }
 
             val outcome = executor(sender = sender).execute("send_sms", textTo("+14155550123")) as ToolOutcome.Failed
 
-            assertEquals("no route to [number]", outcome.message)
+            assertEquals("no route to +14155550123", outcome.message)
+        }
+
+    @Test
+    fun theMacGetsTheMaskedErrorWhileTheLocalAlertKeepsTheRawOne() =
+        runTest {
+            val notifier = RecordingNotifier()
+            val sender = RecordingSender().apply { throwOnSend = IllegalStateException("no route to +14155550123") }
+            val alerting =
+                AlertingToolExecutor(
+                    DeviceToolExecutorRegistry(mapOf("send_sms" to executor(sender = sender))),
+                    AlertCenter(notifier),
+                )
+            val stream = FakeControlStream()
+            val snapshot = CapabilitySnapshot(setOf(Capability.SMS), shizuku = false)
+            val job =
+                launch {
+                    ToolInvocationHandler(
+                        stream = stream,
+                        availability = ToolAvailability.of({ true }, { snapshot }),
+                        executor = alerting,
+                        prompter = { Decision.APPROVED },
+                        elevated = { _, _ -> ElevatedActionDecision.Allow },
+                        config = HandlerConfig(ids = { "id" }, now = { 0.0 }),
+                    ).run()
+                }
+            stream.deliver(sendSmsInvoke())
+            stream.endInbound()
+            job.join()
+
+            assertEquals("no route to [number]", stream.sent().results().single().error?.message)
+            val alert = notifier.posted.single() as SottoAlert.ActionFailed
+            assertEquals("no route to +14155550123", alert.reason)
+        }
+
+    @Test
+    fun theConfirmationCardNamesTheContactAsSavedEvenWithANumberInTheName() =
+        runBlocking {
+            val pizza = ContactEntry("Joe's Pizza 555-0100", emptyList(), listOf(ContactNumber("415-555-0100", "work")))
+
+            val ready = executor(contacts = listOf(pizza)).prepare("send_sms", textTo("joe")) as ToolPreparation.Ready
+
+            assertEquals("Joe's Pizza 555-0100 (work) 4155550100", ready.recipient)
         }
 
     @Test

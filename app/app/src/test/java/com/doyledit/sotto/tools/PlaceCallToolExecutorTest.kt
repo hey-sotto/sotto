@@ -81,14 +81,14 @@ class PlaceCallToolExecutorTest {
         }
 
     @Test
-    fun aPlatformErrorThatEchoesTheNumberIsMaskedBeforeItLeavesThePhone() =
+    fun aPlatformErrorThatEchoesTheNumberStaysRawOnThePhone() =
         runBlocking {
             val placer = RecordingPlacer().apply { throwOn = SecurityException("cannot dial +14155550123") }
 
             val outcome =
                 executor(placer = placer).execute("place_call", buildJsonObject { put("to", "+14155550123") })
 
-            assertEquals("cannot dial [number]", (outcome as ToolOutcome.Failed).message)
+            assertEquals("cannot dial +14155550123", (outcome as ToolOutcome.Failed).message)
         }
 
     @Test

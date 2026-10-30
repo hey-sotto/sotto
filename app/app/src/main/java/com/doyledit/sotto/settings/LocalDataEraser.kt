@@ -11,6 +11,7 @@ import com.doyledit.sotto.transport.MacPeerStore
 import com.doyledit.sotto.transport.SidecarHost
 import com.doyledit.sotto.transport.SidecarTrustClient
 import com.doyledit.sotto.ui.onboarding.OnboardingCompletionStore
+import com.doyledit.sotto.ui.tools.BlockedGrantStore
 import com.doyledit.sotto.voice.VoicePreferencesStore
 import kotlinx.coroutines.CancellationException
 import java.io.File
@@ -114,6 +115,7 @@ class LocalDataEraser(
                         AppPreferencesStore.CHAT_FILE,
                         VoicePreferencesStore.FILE,
                         OnboardingCompletionStore.FILE,
+                        BlockedGrantStore.FILE,
                     ).map { PreferenceBackend.forFile(app, it) },
                 revoker = { nodeId -> trust.revoke(nodeId) },
                 liveStores =

@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.ui.tools
 
+import com.doyledit.sotto.settings.FakePreferenceBackend
 import com.doyledit.sotto.tools.CatalogTool
 import com.doyledit.sotto.tools.InMemoryToolCatalogCache
 import com.doyledit.sotto.tools.RecipientResolver
@@ -63,12 +64,14 @@ class ToolsListViewModelTest {
     private fun viewModel(
         client: ToolCatalogClient,
         cache: InMemoryToolCatalogCache = InMemoryToolCatalogCache(),
+        blockedStore: BlockedGrantStore = BlockedGrantStore(FakePreferenceBackend()),
     ) = ToolsListViewModel(
         source = ToolCatalogSource(client, cache),
         enabledTools = enabled,
         persist = { tool, on -> persisted += tool to on },
         grantedCapabilities = { granted },
         onCapabilitiesChanged = { capabilityPokes += 1 },
+        blockedStore = blockedStore,
     )
 
     @Test
@@ -202,6 +205,37 @@ class ToolsListViewModelTest {
 
             assertNull(vm.state.value.accessNoteOf(sms))
             assertNull(vm.allowActionFor(sms))
+        }
+
+    @Test
+    fun aPermanentDenialSurvivesARestart() =
+        runTest {
+            granted = setOf("sms")
+            val backend = FakePreferenceBackend()
+            val first = viewModel(FakeClient(everything), blockedStore = BlockedGrantStore(backend))
+            first.onPermissionResult(permanentlyDenied = listOf(RecipientResolver.READ_CONTACTS_PERMISSION))
+
+            // A new process: a new ViewModel over the same stored preference.
+            val second = viewModel(FakeClient(everything), blockedStore = BlockedGrantStore(backend))
+
+            assertEquals("Contacts access off, open settings to allow", second.state.value.accessNoteOf(sms))
+            assertEquals(AllowAction.OpenSettings, second.allowActionFor(sms))
+        }
+
+    @Test
+    fun aGrantMadeInSettingsClearsTheStoredDenial() =
+        runTest {
+            granted = setOf("sms")
+            val backend = FakePreferenceBackend()
+            val vm = viewModel(FakeClient(everything), blockedStore = BlockedGrantStore(backend))
+            vm.onPermissionResult(permanentlyDenied = listOf(RecipientResolver.READ_CONTACTS_PERMISSION))
+
+            granted = setOf("sms", "contacts")
+            vm.onResume()
+            granted = setOf("sms") // revoked again later: the dialog is available once more
+            val restarted = viewModel(FakeClient(everything), blockedStore = BlockedGrantStore(backend))
+
+            assertEquals("Contacts access off, tap to allow", restarted.state.value.accessNoteOf(sms))
         }
 
     @Test

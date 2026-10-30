@@ -82,6 +82,7 @@ sealed interface AllowAction {
  *     persist: Stores a toggle edit, which also writes it through to the Mac.
  *     grantedCapabilities: The capability keys the phone holds right now, read fresh.
  *     onCapabilitiesChanged: Tells the tool loop a grant may have moved, so it re-reports.
+ *     blockedStore: Remembers the permissions the system will no longer ask for, across restarts.
  */
 class ToolsListViewModel(
     private val source: ToolCatalogSource,
@@ -89,8 +90,14 @@ class ToolsListViewModel(
     private val persist: suspend (tool: String, enabled: Boolean) -> Unit,
     private val grantedCapabilities: () -> Set<String>,
     private val onCapabilitiesChanged: () -> Unit,
+    private val blockedStore: BlockedGrantStore,
 ) : ViewModel() {
-    private val mutableState = MutableStateFlow(ToolsListState(granted = grantedCapabilities()))
+    private val mutableState =
+        MutableStateFlow(
+            grantedCapabilities().let { granted ->
+                ToolsListState(granted = granted, blocked = blockedStore.load() - granted)
+            },
+        )
 
     /** The list the screen renders. */
     val state: StateFlow<ToolsListState> = mutableState.asStateFlow()
@@ -159,6 +166,7 @@ class ToolsListViewModel(
     fun onPermissionResult(permanentlyDenied: Collection<String> = emptyList()) {
         val newlyBlocked = permanentlyDenied.mapNotNull(CapabilityProbe::capabilityForPermission)
         mutableState.update { it.withGrants(grantedCapabilities(), newlyBlocked) }
+        blockedStore.save(mutableState.value.blocked)
         onCapabilitiesChanged()
     }
 
@@ -169,6 +177,7 @@ class ToolsListViewModel(
      */
     fun onResume() {
         mutableState.update { it.withGrants(grantedCapabilities()) }
+        blockedStore.save(mutableState.value.blocked)
     }
 
     /**
@@ -207,6 +216,7 @@ class ToolsListViewModel(
                         persist = toolLoop.policyStore::setEnabled,
                         grantedCapabilities = toolLoop::grantedCapabilities,
                         onCapabilitiesChanged = toolLoop::notifyCapabilitiesChanged,
+                        blockedStore = BlockedGrantStore.forContext(context.applicationContext),
                     )
                 }
             }
