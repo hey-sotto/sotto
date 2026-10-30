@@ -56,7 +56,7 @@ Consequences for the HTTP contract:
 | `POST` | `/v1/models/active` | Pick and pin the model every turn runs on (section 6.1). |
 | `POST` | `/v1/models/pull` | Download a model, streaming newline-delimited progress (section 6.1). |
 | `GET` | `/v1/tools` | The tool catalog: every tool this build can run, without enablement (tools.md 4.5). |
-| `GET` | `/v1/tools/policy` | Each tool's stored row and effective enablement at `scope=global` or `scope=project&scope_id=<id>` (tools.md 4.4). |
+| `GET` | `/v1/tools/policy` | Each tool's stored row and effective enablement at `scope=global` or `scope=project&scope_id=<id>` (tools.md 4.4); `effective` is false for every tool while tool dispatch is off. |
 | `PUT` | `/v1/tools/policy` | Write one tool toggle through to the canonical policy store (tools.md 4.4). |
 
 All request and response bodies are UTF-8 JSON unless the response is an SSE stream (section 8). The base path is `/v1` to mirror OpenAI.

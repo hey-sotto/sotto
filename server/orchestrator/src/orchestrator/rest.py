@@ -773,7 +773,12 @@ def get_tool_policy(
         policy = store.resolve_tool_policy()
         rows, confirms = policy.enabled_global, policy.confirm_global
 
+    from orchestrator import main
+
     web_search_configured = load_tools_config().searxng_url is not None
+    # With no dispatcher nothing can run, so nothing is effective whatever the rows say
+    # (the turn resolver demotes every tool to catalog-only in the same case).
+    dispatch_enabled = main._tool_dispatcher is not None
     entries = []
     for descriptor in TOOL_REGISTRY:
         name = descriptor.name
@@ -785,7 +790,7 @@ def get_tool_policy(
         # resolve_turn_tools withholds web_search entirely without a backend, so it
         # is not callable here either whatever the rows say.
         withheld = is_withheld(descriptor, web_search_configured=web_search_configured)
-        effective = effective_enabled(descriptor, policy) and not withheld
+        effective = effective_enabled(descriptor, policy) and not withheld and dispatch_enabled
         entries.append(
             EffectiveToolPolicyEntry(
                 name=name, executor=descriptor.executor, row=row, effective=effective

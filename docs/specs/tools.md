@@ -627,7 +627,9 @@ that scope states nothing for the tool (it inherits). `effective` is what a turn
 that scope would decide: the same `effective_enabled` layering the turn uses
 (section 4.2, narrowest scope first, a phone tool's project `true` ignored), and
 `false` for `web_search` while no search backend is configured, since the turn
-withholds it from both tiers. So a project view with no row for a globally enabled
+withholds it from both tiers. `effective` is also `false` for every tool while tool
+dispatch is off (section 2.3): nothing can run, so no turn would call it, whatever the
+rows say. So a project view with no row for a globally enabled
 tool reads `row: null, effective: true`.
 
 `chat` is not readable here and, like a `scope_id` that does not match the scope

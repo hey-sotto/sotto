@@ -28,6 +28,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
+# Migrations depend on this name (the live registry decides which keys are copied),
+# so it must not be renamed or moved.
 from orchestrator.tools import is_registered_tool
 
 logger = logging.getLogger("alembic.runtime.migration")

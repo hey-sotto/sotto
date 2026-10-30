@@ -95,6 +95,7 @@ def test_apply_turn_tools_without_dispatch_exposes_catalog_only(
         dispatch_enabled=False,
     )
 
+    assert ctx.dispatch_enabled is False
     assert ctx.enabled_tools == []
     assert "set_timer" in {t.name for t in ctx.disabled_tools}
     assert all(not t.enabled for t in ctx.disabled_tools)

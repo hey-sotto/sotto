@@ -47,6 +47,12 @@ def isolated_store(
     yield fresh
 
 
+@pytest.fixture(autouse=True)
+def dispatcher_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the process a tool dispatcher, since policy is only effective where one runs."""
+    monkeypatch.setattr("orchestrator.main._tool_dispatcher", object())
+
+
 def _error(body: dict) -> dict:
     assert "error" in body, body
     return body["error"]
@@ -308,6 +314,22 @@ async def test_policy_read_reports_a_withheld_web_search_as_not_effective(
     web_search = _by_name(resp.json())["web_search"]
     assert web_search["row"] == {"enabled": True, "confirm": None}
     assert web_search["effective"] is False
+
+
+async def test_policy_read_reports_nothing_effective_without_a_dispatcher(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("orchestrator.main._tool_dispatcher", None)
+    isolated_store.set_tool_policy("send_sms", "global", None, True)
+
+    resp = await client.get("/v1/tools/policy", params={"scope": "global"})
+
+    tools = _by_name(resp.json())
+    assert tools["send_sms"]["row"] == {"enabled": True, "confirm": None}
+    assert tools["send_sms"]["effective"] is False
+    assert not any(entry["effective"] for entry in resp.json()["tools"])
 
 
 async def test_policy_read_defaults_to_global_scope(client: httpx.AsyncClient) -> None:

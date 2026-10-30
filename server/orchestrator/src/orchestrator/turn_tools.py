@@ -53,6 +53,7 @@ def apply_turn_tools(
     ctx.enabled_tools, ctx.disabled_tools = resolve_turn_tools(
         policy, web_search_configured=web_search_configured
     )
+    ctx.dispatch_enabled = dispatch_enabled
     if not dispatch_enabled:
         ctx.disabled_tools = sorted(
             [*ctx.disabled_tools, *(replace(t, enabled=False) for t in ctx.enabled_tools)],
