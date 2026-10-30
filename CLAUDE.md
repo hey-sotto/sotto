@@ -153,7 +153,9 @@ the **phone edge** and in **packaging**:
   `*-mlx` tag on an Ollama build too old to have the MLX engine, answers the empty generate without
   loading), so `pin` re-reads `/api/ps` and raises if the model is not resident, rather than letting
   a phantom "active but not loaded" model be persisted (the `is_resident` compare is exact, not a
-  prefix, so `gemma4:26b-mlx` is never counted resident because `gemma4:26b` is loaded). The Mac companion side is
+  prefix, so `gemma4:26b-mlx` is never counted resident because `gemma4:26b` is loaded; a resident
+  entry also counts when its `/api/ps` digest equals the tag's `/api/tags` digest, since Ollama lists
+  a shared runner under the alias that loaded it). The Mac companion side is
   done too (#294, see the mac-app bullet). The app side is wired too (#226, #418): the top bar's
   `ModelPickerBadge` shows the tag the Mac confirmed or last served. It is re-read when the sheet
   opens and on resume, and each reply's `model` updates it. Tapping it opens a `ModalBottomSheet`
