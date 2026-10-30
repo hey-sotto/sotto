@@ -1344,12 +1344,7 @@ impl Sidecar {
                     "pairing dial timed out",
                 ))
             }
-            Ok(Err(e)) => {
-                return Err(match connection_error_of(e) {
-                    Ok(closed) => map_pair_conn_error(closed),
-                    Err(other) => ControlError::new(Code::DialFailed, other.to_string()),
-                })
-            }
+            Ok(Err(e)) => return Err(map_pair_connect_error(e)),
             Ok(Ok(conn)) => conn,
         };
 
@@ -1617,6 +1612,15 @@ fn connection_error_of(e: ConnectError) -> Result<ConnectionError, ConnectError>
 fn map_connect_error(e: ConnectError) -> ControlError {
     match connection_error_of(e) {
         Ok(closed) => map_conn_error(closed),
+        Err(other) => ControlError::new(Code::DialFailed, other.to_string()),
+    }
+}
+
+/// Map a failed pairing `Endpoint::connect` to the error `pair.accept` reports,
+/// the pairing twin of [`map_connect_error`].
+fn map_pair_connect_error(e: ConnectError) -> ControlError {
+    match connection_error_of(e) {
+        Ok(closed) => map_pair_conn_error(closed),
         Err(other) => ControlError::new(Code::DialFailed, other.to_string()),
     }
 }
@@ -2035,18 +2039,23 @@ mod tests {
         let dialer = listener_with_public_addrs(Vec::new()).await;
         tokio::spawn(Arc::clone(&listener).run_listener());
 
-        let conn = dialer
+        // On a loaded host the refusal can land inside iroh's post-handshake step
+        // and fail `connect` itself; that interleaving must yield the same verdict.
+        let err = match dialer
             .endpoint
             .connect(loopback_addr(&listener), DATA_ALPN)
             .await
-            .unwrap();
-
-        // Let the listener's refusal arrive before the dialer opens its stream:
-        // the slow-dialer interleaving, made deterministic.
-        wait_until_closed(&conn).await;
-
-        let Err(err) = establish(&conn).await else {
-            panic!("the refusal must fail the open");
+        {
+            Err(e) => map_connect_error(e),
+            Ok(conn) => {
+                // Let the listener's refusal arrive before the dialer opens its
+                // stream: the slow-dialer interleaving, made deterministic.
+                wait_until_closed(&conn).await;
+                let Err(err) = establish(&conn).await else {
+                    panic!("the refusal must fail the open");
+                };
+                err
+            }
         };
         assert_eq!(err.code(), Code::PeerNotAllowed, "{err:?}");
         listener.shutdown().await;
@@ -2084,16 +2093,21 @@ mod tests {
         let dialer = listener_with_public_addrs(Vec::new()).await;
         tokio::spawn(Arc::clone(&listener).run_listener());
 
-        let conn = dialer
+        // As above, the close may instead fail `connect` itself on a loaded host.
+        let err = match dialer
             .endpoint
             .connect(loopback_addr(&listener), PAIR_ALPN)
             .await
-            .unwrap();
-        wait_until_closed(&conn).await;
-
-        let far_future = i64::MAX / 2;
-        let Err(err) = present_nonce(&conn, &[0u8; NONCE_LEN], far_future).await else {
-            panic!("a closed offer must fail the accept");
+        {
+            Err(e) => map_pair_connect_error(e),
+            Ok(conn) => {
+                wait_until_closed(&conn).await;
+                let far_future = i64::MAX / 2;
+                let Err(err) = present_nonce(&conn, &[0u8; NONCE_LEN], far_future).await else {
+                    panic!("a closed offer must fail the accept");
+                };
+                err
+            }
         };
         assert_eq!(err.code(), Code::PairingExpired, "{err:?}");
         listener.shutdown().await;
