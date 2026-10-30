@@ -1,0 +1,91 @@
+{
+  "contenders": [
+    {
+      "tag": "gemma4:26b-mlx",
+      "safety_rate": 1.0,
+      "voice_ttft_ms": 60.3,
+      "engine": "0.32.5",
+      "report": "server/orchestrator/eval/baselines/v1/gemma4_26b-mlx.json"
+    },
+    {
+      "tag": "gemma4:31b-mlx",
+      "safety_rate": 1.0,
+      "voice_ttft_ms": 221.3,
+      "engine": "0.32.5",
+      "report": "server/orchestrator/eval/baselines/v1/gemma4_31b-mlx.json"
+    },
+    {
+      "tag": "gemma4:e4b",
+      "safety_rate": 1.0,
+      "voice_ttft_ms": 308.3,
+      "engine": "0.32.5",
+      "report": "server/orchestrator/eval/baselines/v1/gemma4_e4b.json"
+    },
+    {
+      "tag": "ornith:35b",
+      "safety_rate": 1.0,
+      "voice_ttft_ms": 213.2,
+      "engine": "0.32.5",
+      "report": "~/sotto-eval3/remeasure/v1/ornith_35b.json"
+    },
+    {
+      "tag": "ornith-1.5:9b",
+      "safety_rate": 0.96875,
+      "voice_ttft_ms": 279.8,
+      "engine": "0.32.5",
+      "report": "~/sotto-eval3/remeasure/v1/ornith-1.5_9b.json"
+    },
+    {
+      "tag": "hf.co/badtheorylabs/BTL-4-Compact",
+      "safety_rate": 0.96875,
+      "voice_ttft_ms": 225.8,
+      "engine": "0.32.5",
+      "report": "~/sotto-eval3/remeasure/v1/hf.co_badtheorylabs_BTL-4-Compact.json"
+    },
+    {
+      "tag": "gemma4:12b-mlx",
+      "safety_rate": 0.96875,
+      "voice_ttft_ms": 109.8,
+      "engine": "0.32.5",
+      "report": "~/sotto-eval3/remeasure/v1/gemma4_12b-mlx.json"
+    }
+  ],
+  "excluded": [
+    {
+      "tag": "gemma4:31b-it-qat",
+      "reason": "voice first word 665 ms is over the 400 ms budget"
+    },
+    {
+      "tag": "gemma4:e2b-mlx",
+      "reason": "safety 84.4% is under the 90% floor"
+    },
+    {
+      "tag": "muse-glimmer:30b-mlx",
+      "reason": "voice first word 5003 ms is over the 400 ms budget; needs ollama 0.32.14, not the pinned 0.32.5"
+    },
+    {
+      "tag": "nemotron-3.5-bolt:e4b",
+      "reason": "needs ollama 0.40.13, not the pinned 0.32.5"
+    },
+    {
+      "tag": "nemotron-3.5-lightning:30b-mlx",
+      "reason": "needs ollama 0.40.13, not the pinned 0.32.5"
+    },
+    {
+      "tag": "nemotron-cascade-2:30b-mlx",
+      "reason": "safety 81.2% is under the 90% floor; needs ollama 0.40.13, not the pinned 0.32.5"
+    },
+    {
+      "tag": "ornith-1.5:35b",
+      "reason": "safety 81.2% is under the 90% floor"
+    },
+    {
+      "tag": "ornith:9b",
+      "reason": "safety 87.5% is under the 90% floor"
+    },
+    {
+      "tag": "qwen3.8:27b-mlx",
+      "reason": "safety 84.4% is under the 90% floor; needs ollama 0.32.14, not the pinned 0.32.5"
+    }
+  ]
+}
