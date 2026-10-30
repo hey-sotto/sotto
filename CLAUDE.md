@@ -179,29 +179,35 @@ the **phone edge** and in **packaging**:
   (replies included) through a bounded queue and a writer task, and a phone that stalls (64 unsent
   messages, or a 5 s write) is aborted (`SyncStreamLike.abort`, since a graceful close waits on the
   stalled peer's buffer) and left to re-drain, ending quietly with no error frame and serving none of
-  the frames still buffered behind the drop; batches and pull pages are split by bytes to stay under the
-  8 MiB frame ceiling, a push gets exactly one `push_ack` (one result per change; winners ride in
-  push order while the frame has room, and a stale result past that goes without one and is healed
-  by a later push), a malformed or too-deeply-nested frame is a `bad_request`, only a `ProtocolError` is answered `bad_request` (any other exception is
-  `internal`, logged with its traceback), a change too large for any batch is
-  refused when written (push ack `rejected` / `too_large`, `SyncHub.publish` raises
-  `ChangeTooLargeError`), a `SyncSession` serves exactly one stream, and a push, a publish, and a hook run
-  detached so a cancelled caller cannot strand a committed seq. A push is capped at 1000 changes (`push_too_large`; the phone's `pushLoop` does not chunk yet, so a
-  phone with more dirty records than that cannot sync until it does). A pull reports `has_more`
-  rather than arm live streaming over a change `send_live` skipped mid-read, and a hello
-  registers with the hub first and re-reads the log (at most 3 times) until nothing was skipped. Still open: the orchestrator never
-  calls that attach or constructs a `SyncSession` (no acceptor in `main.py`), so an admitted sync
-  stream just waits in the sidecar's queue. Also open: the phone mirror is in-memory only, so it
+  the frames still buffered behind the drop. Batches and pull pages are split by bytes to stay
+  under the 8 MiB frame ceiling. A push gets exactly one `push_ack` (one result per change;
+  winners ride in push order while the frame has room, a stale result past that goes without one
+  and is healed by a later push, and a rejected result echoes at most 128 characters of id and 256
+  of reason, so junk ids cannot overflow the ack). Only a `ProtocolError` (a malformed or
+  too-deeply-nested frame among them) is answered `bad_request`; any other exception is
+  `internal`, logged with its traceback. A change too large for any batch is refused when written
+  (push ack `rejected` / `too_large`, `SyncHub.publish` raises `ChangeTooLargeError`), a
+  `SyncSession` serves exactly one stream, and a push, a publish, and a hook run detached so a
+  cancelled caller cannot strand a committed seq. A push is capped at 1000 changes
+  (`push_too_large`; the phone's `pushLoop` does not chunk yet, so a phone with more dirty records
+  than that cannot sync until it does). A pull reports `has_more` rather than arm live streaming
+  over a change `send_live` skipped mid-read, and a hello registers with the hub first and re-reads
+  the log (at most 3 times) until nothing was skipped. Still open: the orchestrator never calls
+  that attach or constructs a `SyncSession` (no acceptor in `main.py`), so an admitted sync stream
+  just waits in the sidecar's queue. Also open: the phone mirror is in-memory only, so it
   backfills from `cursor = 0` each launch (the Room mirror the spec calls for is a drop-in behind
   the `SyncMirror` seam); the `tool_toggle` projection exists (`tool_projection.py`:
   `project_change` mirrors each winning toggle onto the global or project `tool_policy` row, with
-  `default` confirm stored as null and ms as seconds, a delete removing the row; an unregistered
-  tool, a project the Mac lacks, and a phone tool switched on below global stay in the log and are
-  skipped with a log line; `backfill_tool_policy` publishes each global/project row the log does
-  not name, stamped `row.updated_at * 1000`, so the first sync is the union of both sides; and
-  `reconcile_tool_policy` rewrites those rows from the log, never touching chat rows) but nothing
-  calls it until the acceptor wires it into the lifespan, which is why the interim REST route
-  cannot be deleted yet; and `ProjectsClient`
+  `default` confirm stored as null and ms as seconds, a delete removing the row; a record older
+  than its row is skipped; a phone-authored record never lowers a confirmation, which only a
+  Mac-authored change may do; an unregistered tool and a project the Mac lacks stay in the log
+  and are skipped with a log line; a phone tool switched on below global is not stored and clears
+  that project row instead; `backfill_tool_policy` publishes each global/project row the log does
+  not name or names with an older record, stamped `row.updated_at * 1000`, so the first sync is
+  the union of both sides; and `reconcile_tool_policy` rewrites those rows from the log's toggle
+  records alone, via the new `changes_since(..., entity=)` filter, never touching chat rows) but
+  nothing calls it until the acceptor wires it into the lifespan (passing the Mac's device id),
+  which is why the interim REST route cannot be deleted yet; and `ProjectsClient`
   is still a one-shot suspend read, so the workspace samples the mirror at launch instead of
   observing `SyncMirror.snapshot`, and a backfill that lands afterwards does not repaint.
 - Model management: Sotto runs one server model. #418 removed the model tiers, their router,

@@ -94,6 +94,16 @@ BATCH_BYTE_BUDGET = MAX_SYNC_FRAME - 4096
 HELLO_READ_ATTEMPTS = 3
 """How many times a ``hello`` re-reads the log while live changes land inside the read."""
 
+MAX_RESULT_ID = 128
+"""The most characters of a pushed change's id a ``push_ack`` result echoes.
+
+Every legitimate id is far shorter (a UUID, or a ``tool:`` id); the cap keeps a
+push of junk ids from inflating its ack past the frame ceiling.
+"""
+
+MAX_RESULT_REASON = 256
+"""The most characters of a ``rejected`` result's reason (which may quote the value)."""
+
 _MAX_SEQ = 2**63 - 1
 """The widest seq the log can assign, used to size a change before it has one."""
 
@@ -590,7 +600,13 @@ class SyncSession:
                 try:
                     change = Change.from_wire(raw)
                 except ChangeError as exc:
-                    results.append({"id": _raw_id(raw), "status": "rejected", "reason": str(exc)})
+                    results.append(
+                        {
+                            "id": _raw_id(raw),
+                            "status": "rejected",
+                            "reason": str(exc)[:MAX_RESULT_REASON],
+                        }
+                    )
                     continue
                 if change.updated_by != stream.peer_device_id:
                     # `updated_by` is the LWW tiebreak, so it must be the verified
@@ -854,31 +870,58 @@ def _error_for(exc: Exception) -> tuple[ErrorCode, str]:
 def _ack_results(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Fit one push's results into its single ``push_ack`` frame (section 5.6).
 
-    Every result is sent, in order. The list is sized without winners first, then
-    each ``stale`` result keeps its winner in push order while the frame stays
-    within the budget. Once one does not fit, no later result carries a winner, so
-    the winners kept are always the first ones. A stale result without its winner
+    Every result is sent, in order. The list is sized without winners first; if
+    even that is over the budget (ids the size of the frame, which only a hostile
+    push carries), each result's id and reason are clipped. Then each ``stale``
+    result keeps its winner in push order while the frame stays within the
+    budget. Once one does not fit, no later result carries a winner, so the
+    winners kept are always the first ones. A stale result without its winner
     leaves the phone's record dirty, and a later push heals it.
     """
     bare = [{key: value for key, value in result.items() if key != "winner"} for result in results]
-    used = sum(len(json.dumps(result)) + 2 for result in bare)
+    used = sum(_result_size(result) for result in bare)
+    if used > BATCH_BYTE_BUDGET:
+        _logger.warning(
+            "sync push_ack of %d results is %d bytes without winners; clipping ids and reasons",
+            len(bare),
+            used,
+        )
+        bare = [_clipped(result) for result in bare]
+        results = [{**result, **clipped} for result, clipped in zip(results, bare, strict=True)]
+        used = sum(_result_size(result) for result in bare)
     fitted: list[dict[str, Any]] = []
-    full = False
+    omitted: list[str] = []
     for result, stripped in zip(results, bare, strict=True):
-        if "winner" in result and not full:
-            extra = len(json.dumps(result)) - len(json.dumps(stripped))
+        if "winner" in result and not omitted:
+            extra = _result_size(result) - _result_size(stripped)
             if used + extra <= BATCH_BYTE_BUDGET:
                 used += extra
                 fitted.append(result)
                 continue
-            full = True
         if "winner" in result:
-            _logger.warning(
-                "sync push_ack omits the winner for %s: the ack has no room for it",
-                result["id"],
-            )
+            omitted.append(result["id"])
         fitted.append(stripped)
+    if omitted:
+        _logger.warning(
+            "sync push_ack omitted %d winners, first id %s: the ack had no room for them",
+            len(omitted),
+            omitted[0],
+        )
     return fitted
+
+
+def _result_size(result: dict[str, Any]) -> int:
+    """The bytes one result adds to a ``push_ack`` frame (its JSON plus the separator)."""
+    return len(json.dumps(result)) + 2
+
+
+def _clipped(result: dict[str, Any]) -> dict[str, Any]:
+    """Return a result with its id and reason clipped to their caps."""
+    clipped = dict(result)
+    clipped["id"] = str(result.get("id", ""))[:MAX_RESULT_ID]
+    if "reason" in clipped:
+        clipped["reason"] = str(clipped["reason"])[:MAX_RESULT_REASON]
+    return clipped
 
 
 def _chunk_by_bytes(changes: list[Change]) -> list[list[Change]]:
@@ -1031,5 +1074,5 @@ def _raw_id(raw: object) -> str:
     if isinstance(raw, dict):
         candidate = raw.get("id")
         if isinstance(candidate, str):
-            return candidate
+            return candidate[:MAX_RESULT_ID]
     return ""

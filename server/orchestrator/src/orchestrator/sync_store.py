@@ -145,12 +145,16 @@ class SyncStore(ABC):
         """
 
     @abstractmethod
-    def changes_since(self, since: int, limit: int = DEFAULT_PULL_LIMIT) -> list[Change]:
+    def changes_since(
+        self, since: int, limit: int = DEFAULT_PULL_LIMIT, *, entity: str | None = None
+    ) -> list[Change]:
         """Return changes with ``seq`` greater than ``since``, ascending.
 
         Arguments:
             since: The client's cursor; 0 means "from the beginning".
             limit: Advisory page size, capped at :data:`MAX_PULL_LIMIT`.
+            entity: Only this entity's records, when given. A reader that wants one
+                entity uses it so no other record's payload is read (or decrypted).
 
         Returns:
             The page of changes, upserts and tombstones alike, each carrying its
@@ -256,10 +260,16 @@ class InMemorySyncStore(SyncStore):
         return ApplyResult(status="applied", seq=self._rows[change.id].change.seq, cascade=cascade)
 
     @_locked
-    def changes_since(self, since: int, limit: int = DEFAULT_PULL_LIMIT) -> list[Change]:
+    def changes_since(
+        self, since: int, limit: int = DEFAULT_PULL_LIMIT, *, entity: str | None = None
+    ) -> list[Change]:
         """Return the next page of changes. See SyncStore.changes_since."""
         rows = sorted(
-            (row.change for row in self._rows.values() if (row.change.seq or 0) > since),
+            (
+                row.change
+                for row in self._rows.values()
+                if (row.change.seq or 0) > since and entity in (None, row.change.entity)
+            ),
             key=lambda change: change.seq or 0,
         )
         return [_copy(change) for change in rows[: _page_size(limit)]]
@@ -389,12 +399,15 @@ class SqlSyncStore(SyncStore):
                 time.sleep(_APPLY_BACKOFF_S * (attempt + 1))
         raise RuntimeError("unreachable: the retry loop returns or raises")
 
-    def changes_since(self, since: int, limit: int = DEFAULT_PULL_LIMIT) -> list[Change]:
+    def changes_since(
+        self, since: int, limit: int = DEFAULT_PULL_LIMIT, *, entity: str | None = None
+    ) -> list[Change]:
         """Return the next page of changes. See SyncStore.changes_since."""
+        stmt = select(SyncRecordRow).where(SyncRecordRow.seq > since)
+        if entity is not None:
+            stmt = stmt.where(SyncRecordRow.entity == entity)
         stmt = (
-            select(SyncRecordRow)
-            .where(SyncRecordRow.seq > since)
-            .order_by(SyncRecordRow.seq)
+            stmt.order_by(SyncRecordRow.seq)
             .limit(_page_size(limit))
             # The payload is deferred on the mapper; a pull is the one place that
             # wants every row's, so ask for it up front rather than per row.

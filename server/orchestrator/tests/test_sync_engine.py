@@ -2253,3 +2253,89 @@ async def test_a_malformed_frame_buffered_behind_a_drop_is_not_an_error(
 
     assert stream.attempts == 1
     assert not [r for r in caplog.records if r.levelname in ("ERROR", "WARNING")]
+
+
+async def test_a_push_of_huge_junk_ids_still_gets_one_ack_within_the_frame() -> None:
+    """Rejected results cap the echoed id and reason, so junk cannot overflow the ack.
+
+    A rejected change's reason quotes the raw value, so without caps about 4 MiB of
+    junk ids would make an ack over the frame ceiling, the write would fail, and the
+    valid change in the same push would go unacknowledged.
+    """
+    from orchestrator.sync import MAX_SYNC_FRAME
+
+    store = InMemorySyncStore()
+    session = _session(store)
+    stream = FakeSyncStream()
+    junk = [dict(_message(), id=f"{n:04d}" + "j" * 8000) for n in range(999)]
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push({"type": "push", "changes": [*junk, _message(updated_at=1300)]})
+
+    await _serve(session, stream)
+
+    acks = stream.of_type("push_ack")
+    assert len(acks) == 1
+    assert all(size <= MAX_SYNC_FRAME for size in stream.sizes)
+    results = acks[0]["results"]
+    assert len(results) == 1000
+    assert all(r["status"] == "rejected" for r in results[:-1])
+    assert all(len(r["id"]) <= 128 and len(r["reason"]) <= 256 for r in results[:-1])
+    assert results[-1] == {"id": MESSAGE_ID, "status": "applied", "seq": 1}
+
+
+async def test_an_ack_over_budget_without_winners_clips_its_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Even results with no winner are clipped when they alone would overflow the ack."""
+    monkeypatch.setattr("orchestrator.sync_engine.BATCH_BYTE_BUDGET", 4096)
+    session = _session()
+    stream = FakeSyncStream()
+    toggles = [
+        {
+            "entity": "tool_toggle",
+            "id": f"tool:global:{n}{'t' * 1500}",
+            "op": "upsert",
+            "updated_at": 1000,
+            "updated_by": PHONE,
+            "fields": {
+                "tool_id": f"{n}{'t' * 1500}",
+                "scope": "global",
+                "enabled": True,
+                "confirm": "default",
+            },
+        }
+        for n in range(3)
+    ]
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push({"type": "push", "changes": toggles})
+
+    await _serve(session, stream)
+
+    acks = stream.of_type("push_ack")
+    assert len(acks) == 1
+    results = acks[0]["results"]
+    assert [r["status"] for r in results] == ["applied"] * 3
+    assert all(len(r["id"]) <= 128 for r in results)
+    assert all(size <= 4096 + 128 for size in stream.sizes[1:])
+
+
+async def test_omitted_winners_are_logged_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One summary warning names how many winners were left out and the first one."""
+    monkeypatch.setattr("orchestrator.sync_engine.BATCH_BYTE_BUDGET", 4096)
+    store, ids = _store_with_big_winners(6, 1500)
+    session = _session(store)
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push({"type": "push", "changes": [_stale_push(i) for i in ids]})
+
+    with caplog.at_level("WARNING", logger="orchestrator.sync_engine"):
+        await _serve(session, stream)
+
+    results = stream.of_type("push_ack")[0]["results"]
+    omitted = [r["id"] for r in results if "winner" not in r]
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert f"omitted {len(omitted)} winners" in warnings[0]
+    assert omitted[0] in warnings[0]

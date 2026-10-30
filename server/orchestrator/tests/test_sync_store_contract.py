@@ -363,6 +363,21 @@ def test_tool_toggle_id_encoding_mismatch_is_rejected(store: SyncStore) -> None:
     assert store.get(bad.id) is None
 
 
+def test_changes_since_filters_by_entity(store: SyncStore) -> None:
+    """An entity filter reads only that entity's records, still ascending by seq."""
+    store.apply_change(_project())
+    store.apply_change(_toggle(tool="send_sms"))
+    store.apply_change(_chat())
+    store.apply_change(_toggle(tool="get_battery"))
+    store.apply_change(_message())
+
+    toggles = store.changes_since(0, entity="tool_toggle")
+
+    assert [(c.entity, c.seq) for c in toggles] == [("tool_toggle", 2), ("tool_toggle", 4)]
+    assert [c.seq for c in store.changes_since(2, entity="tool_toggle")] == [4]
+    assert [c.seq for c in store.changes_since(0, 1, entity="tool_toggle")] == [2]
+
+
 def test_changes_since_is_ascending_and_capped(store: SyncStore) -> None:
     """pull ordering: ascending by seq, above the cursor, capped at 1000."""
     store.apply_change(_project())

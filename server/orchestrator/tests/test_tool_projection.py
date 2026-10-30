@@ -27,12 +27,11 @@ from orchestrator.tool_projection import (
     project_change,
     reconcile_tool_policy,
 )
-from orchestrator.tools import TOOL_REGISTRY
 
 MAC = "bb" * 32
 PHONE = "aa" * 32
 JULY_30 = 1_785_412_800.0
-"""2026-07-30 00:00 UTC, the day the owner switched the mini's tools on."""
+"""2026-07-30 12:00 UTC, the day the owner switched the mini's tools on."""
 
 
 @dataclass
@@ -52,6 +51,7 @@ def stores(request: pytest.FixtureRequest, tmp_path) -> Iterator[Stores]:
     chat = build_store(f"sqlite+pysqlite:///{tmp_path / 'chat.db'}")
     log = build_sync_store(f"sqlite+pysqlite:///{tmp_path / 'sync.db'}")
     yield Stores(chat=chat, log=log)
+    chat.close()
     log.close()
 
 
@@ -88,7 +88,11 @@ def _tombstone(scope: str, tool_id: str, *, updated_at: int = 1_790_000_100_000)
 
 async def test_global_upsert_projects_row(stores: Stores) -> None:
     """A global toggle lands on the global row; `default` is stored as null, ms as s."""
-    await project_change(_toggle("global", "web_search", updated_at=1_790_000_000_123), stores.chat)
+    await project_change(
+        _toggle("global", "web_search", updated_at=1_790_000_000_123),
+        stores.chat,
+        mac_device_id=MAC,
+    )
 
     row = stores.chat.get_tool_policy("web_search", "global", None)
     assert row is not None
@@ -102,7 +106,9 @@ async def test_project_upsert_projects_row(stores: Stores) -> None:
     project = stores.chat.create_project("Home")
 
     await project_change(
-        _toggle(project.id, "web_search", enabled=False, confirm="always"), stores.chat
+        _toggle(project.id, "web_search", enabled=False, confirm="always"),
+        stores.chat,
+        mac_device_id=MAC,
     )
 
     row = stores.chat.get_tool_policy("web_search", "project", project.id)
@@ -114,12 +120,12 @@ async def test_project_upsert_projects_row(stores: Stores) -> None:
 
 async def test_delete_removes_row(stores: Stores) -> None:
     """A tombstone removes the row, so the scope inherits again."""
-    stores.chat.set_tool_policy("web_search", "global", None, True)
+    stores.chat.set_tool_policy("web_search", "global", None, True, updated_at=10.0)
     project = stores.chat.create_project("Home")
-    stores.chat.set_tool_policy("web_search", "project", project.id, False)
+    stores.chat.set_tool_policy("web_search", "project", project.id, False, updated_at=10.0)
 
-    await project_change(_tombstone("global", "web_search"), stores.chat)
-    await project_change(_tombstone(project.id, "web_search"), stores.chat)
+    await project_change(_tombstone("global", "web_search"), stores.chat, mac_device_id=MAC)
+    await project_change(_tombstone(project.id, "web_search"), stores.chat, mac_device_id=MAC)
 
     assert stores.chat.get_tool_policy("web_search", "global", None) is None
     assert stores.chat.get_tool_policy("web_search", "project", project.id) is None
@@ -130,7 +136,7 @@ async def test_unknown_tool_is_not_projected_and_logged(
 ) -> None:
     """A tool the registry does not know stays in the log only, and says so."""
     with caplog.at_level(logging.WARNING, logger="orchestrator.tool_projection"):
-        await project_change(_toggle("global", "teleport"), stores.chat)
+        await project_change(_toggle("global", "teleport"), stores.chat, mac_device_id=MAC)
 
     assert stores.chat.list_tool_policies() == []
     assert any("teleport" in record.getMessage() for record in caplog.records)
@@ -141,7 +147,7 @@ async def test_missing_project_is_skipped(stores: Stores, caplog: pytest.LogCapt
     missing = new_uuid7()
 
     with caplog.at_level(logging.WARNING, logger="orchestrator.tool_projection"):
-        await project_change(_toggle(missing, "web_search"), stores.chat)
+        await project_change(_toggle(missing, "web_search"), stores.chat, mac_device_id=MAC)
 
     assert stores.chat.list_tool_policies() == []
     assert any(missing in record.getMessage() for record in caplog.records)
@@ -154,14 +160,159 @@ async def test_a_phone_tool_switched_on_below_global_is_skipped(
     project = stores.chat.create_project("Home")
 
     with caplog.at_level(logging.WARNING, logger="orchestrator.tool_projection"):
-        await project_change(_toggle(project.id, "send_sms", enabled=True), stores.chat)
-        await project_change(_toggle(project.id, "get_battery", enabled=False), stores.chat)
+        await project_change(
+            _toggle(project.id, "send_sms", enabled=True), stores.chat, mac_device_id=MAC
+        )
+        await project_change(
+            _toggle(project.id, "get_battery", enabled=False), stores.chat, mac_device_id=MAC
+        )
 
     assert stores.chat.get_tool_policy("send_sms", "project", project.id) is None
     off = stores.chat.get_tool_policy("get_battery", "project", project.id)
     assert off is not None
     assert off.enabled is False
     assert any("send_sms" in record.getMessage() for record in caplog.records)
+
+
+async def test_a_phone_tool_on_below_global_clears_the_project_row(stores: Stores) -> None:
+    """Skipping the "on" also drops the old project row, so the scope inherits global.
+
+    Otherwise the Mac would keep a stale project row while the phone's mirror holds
+    the "on" record, and the two would disagree about that key.
+    """
+    project = stores.chat.create_project("Home")
+    stores.chat.set_tool_policy("send_sms", "project", project.id, False, updated_at=10.0)
+
+    await project_change(
+        _toggle(project.id, "send_sms", enabled=True), stores.chat, mac_device_id=MAC
+    )
+
+    assert stores.chat.get_tool_policy("send_sms", "project", project.id) is None
+
+
+@pytest.mark.parametrize("lower", ["default", "never"])
+async def test_a_phone_record_cannot_lower_a_confirm_escalation(
+    stores: Stores, caplog: pytest.LogCaptureFixture, lower: str
+) -> None:
+    """A phone-authored toggle keeps an "always" confirm; the rest of it still applies."""
+    stores.chat.set_tool_policy("web_search", "global", None, True, "always", updated_at=10.0)
+
+    with caplog.at_level(logging.WARNING, logger="orchestrator.tool_projection"):
+        await project_change(
+            _toggle("global", "web_search", enabled=False, confirm=lower),
+            stores.chat,
+            mac_device_id=MAC,
+        )
+
+    row = stores.chat.get_tool_policy("web_search", "global", None)
+    assert row is not None
+    assert (row.enabled, row.confirm) == (False, "always")
+    assert any("always" in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.parametrize("existing", [None, "default"])
+async def test_a_phone_record_cannot_set_never_below_the_tier_default(
+    stores: Stores, existing: str | None
+) -> None:
+    """`never` from a phone is a downgrade from the tier default, row or no row."""
+    if existing is not None:
+        stores.chat.set_tool_policy("web_search", "global", None, False, None, updated_at=10.0)
+
+    await project_change(
+        _toggle("global", "web_search", confirm="never"), stores.chat, mac_device_id=MAC
+    )
+
+    row = stores.chat.get_tool_policy("web_search", "global", None)
+    assert row is not None
+    assert (row.enabled, row.confirm) == (True, None)
+
+
+async def test_a_phone_tombstone_cannot_drop_a_confirm_escalation(stores: Stores) -> None:
+    """Removing an "always" row would lower its escalation too, so a phone cannot."""
+    stores.chat.set_tool_policy("web_search", "global", None, True, "always", updated_at=10.0)
+
+    await project_change(_tombstone("global", "web_search"), stores.chat, mac_device_id=MAC)
+
+    row = stores.chat.get_tool_policy("web_search", "global", None)
+    assert row is not None
+    assert row.confirm == "always"
+
+
+async def test_a_phone_record_may_raise_a_confirm_escalation(stores: Stores) -> None:
+    """Raising the confirmation is always allowed, from either side."""
+    stores.chat.set_tool_policy("web_search", "global", None, True, None, updated_at=10.0)
+
+    await project_change(
+        _toggle("global", "web_search", confirm="always"), stores.chat, mac_device_id=MAC
+    )
+
+    row = stores.chat.get_tool_policy("web_search", "global", None)
+    assert row is not None
+    assert row.confirm == "always"
+
+
+@pytest.mark.parametrize("lower", ["default", "never"])
+async def test_a_mac_record_may_lower_a_confirm_escalation(stores: Stores, lower: str) -> None:
+    """Only a change the Mac authored may lower the confirmation."""
+    stores.chat.set_tool_policy("web_search", "global", None, True, "always", updated_at=10.0)
+
+    await project_change(
+        _toggle("global", "web_search", confirm=lower, updated_by=MAC),
+        stores.chat,
+        mac_device_id=MAC,
+    )
+
+    row = stores.chat.get_tool_policy("web_search", "global", None)
+    assert row is not None
+    assert row.confirm == (None if lower == "default" else lower)
+
+
+async def test_a_record_older_than_the_row_is_skipped(
+    stores: Stores, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A row written outside the log after the record is not clobbered by it."""
+    stores.chat.set_tool_policy("web_search", "global", None, True, updated_at=1_795_000_000.0)
+
+    with caplog.at_level(logging.WARNING, logger="orchestrator.tool_projection"):
+        await project_change(
+            _toggle("global", "web_search", enabled=False, updated_by=MAC),
+            stores.chat,
+            mac_device_id=MAC,
+        )
+        await project_change(_tombstone("global", "web_search"), stores.chat, mac_device_id=MAC)
+
+    row = stores.chat.get_tool_policy("web_search", "global", None)
+    assert row is not None
+    assert (row.enabled, row.updated_at) == (True, 1_795_000_000.0)
+    assert any("older" in record.getMessage() for record in caplog.records)
+
+
+class _EntitySpyLog(InMemorySyncStore):
+    """A change log that records the entity filter of every read."""
+
+    def __init__(self) -> None:
+        """Start with no reads recorded."""
+        super().__init__()
+        self.filters: list[str | None] = []
+
+    def changes_since(
+        self, since: int, limit: int = 500, *, entity: str | None = None
+    ) -> list[Change]:
+        """Record the filter, then read as usual."""
+        self.filters.append(entity)
+        return super().changes_since(since, limit, entity=entity)
+
+
+def test_reconcile_reads_only_tool_toggle_records() -> None:
+    """Reconcile asks the log for toggles only, so no other payload is decrypted."""
+    log = _EntitySpyLog()
+    log.apply_change(_toggle("global", "web_search"))
+    chat = InMemoryChatStore()
+
+    reconcile_tool_policy(log, chat, mac_device_id=MAC)
+
+    assert log.filters
+    assert set(log.filters) == {"tool_toggle"}
 
 
 async def test_other_entities_are_ignored(stores: Stores) -> None:
@@ -175,7 +326,7 @@ async def test_other_entities_are_ignored(stores: Stores) -> None:
         fields={"name": "Home", "created_at": 1},
     )
 
-    await project_change(project, stores.chat)
+    await project_change(project, stores.chat, mac_device_id=MAC)
 
     assert stores.chat.list_tool_policies() == []
 
@@ -190,13 +341,15 @@ def test_reconcile_rewrites_from_log_and_spares_chat_rows(stores: Stores) -> Non
     stores.chat.set_tool_policy("web_search", "chat", chat.id, False, updated_at=10.0)
     # A row the log does not name is left alone (the backfill gives it a record).
     stores.chat.set_tool_policy("set_timer", "global", None, True, updated_at=10.0)
-    stores.log.apply_change(_toggle("global", "web_search", enabled=True, confirm="never"))
+    stores.log.apply_change(
+        _toggle("global", "web_search", enabled=True, confirm="never", updated_by=MAC)
+    )
     stores.log.apply_change(_toggle("global", "get_battery"))
     stores.log.apply_change(_tombstone("global", "get_battery"))
     stores.log.apply_change(_toggle(project.id, "web_search", enabled=False))
     stores.log.apply_change(_toggle("global", "teleport"))
 
-    written = reconcile_tool_policy(stores.log, stores.chat)
+    written = reconcile_tool_policy(stores.log, stores.chat, mac_device_id=MAC)
 
     assert written == 3
     web = stores.chat.get_tool_policy("web_search", "global", None)
@@ -213,7 +366,7 @@ def test_reconcile_rewrites_from_log_and_spares_chat_rows(stores: Stores) -> Non
     assert stores.chat.get_tool_policy("set_timer", "global", None) is not None
     assert stores.chat.get_tool_policy("teleport", "global", None) is None
     # Idempotent: a second pass finds nothing to write.
-    assert reconcile_tool_policy(stores.log, stores.chat) == 0
+    assert reconcile_tool_policy(stores.log, stores.chat, mac_device_id=MAC) == 0
 
 
 async def test_backfill_publishes_rows_without_log_records_once(stores: Stores) -> None:
@@ -256,15 +409,49 @@ async def test_backfill_publishes_rows_without_log_records_once(stores: Stores) 
     assert stores.log.head() == 3
 
 
+async def test_backfill_publishes_a_row_newer_than_its_log_record(stores: Stores) -> None:
+    """A row written outside the log after its record is published, so the log catches up."""
+    hub = SyncHub(stores.log)
+    stores.log.apply_change(_toggle("global", "web_search", enabled=False))
+    stores.chat.set_tool_policy("web_search", "global", None, True, updated_at=1_795_000_000.0)
+
+    assert await backfill_tool_policy(hub, stores.chat, mac_device_id=MAC) == 1
+
+    record = stores.log.get(tool_toggle_id("global", "web_search"))
+    assert record is not None
+    assert (record.updated_at, record.updated_by) == (1_795_000_000_000, MAC)
+    assert record.fields is not None
+    assert record.fields["enabled"] is True
+    assert await backfill_tool_policy(hub, stores.chat, mac_device_id=MAC) == 0
+
+
 async def test_backfill_keeps_the_15_july_rows_on(stores: Stores) -> None:
     """The mini's 15 global rows, all on, enter the log on and stay on (the union)."""
-    names = [tool.name for tool in TOOL_REGISTRY][:15]
+    names = [
+        "web_search",
+        "get_battery",
+        "write_clipboard",
+        "read_clipboard",
+        "share_content",
+        "start_navigation",
+        "open_app",
+        "calendar_read",
+        "calendar_write",
+        "set_alarm",
+        "set_timer",
+        "read_notifications",
+        "send_sms",
+        "place_call",
+        "media_control",
+    ]
     for name in names:
         stores.chat.set_tool_policy(name, "global", None, True, None, updated_at=JULY_30)
-    hub = SyncHub(stores.log, on_applied=lambda change: project_change(change, stores.chat))
+    hub = SyncHub(
+        stores.log, on_applied=lambda change: project_change(change, stores.chat, mac_device_id=MAC)
+    )
 
     assert await backfill_tool_policy(hub, stores.chat, mac_device_id=MAC) == 15
-    reconcile_tool_policy(stores.log, stores.chat)
+    reconcile_tool_policy(stores.log, stores.chat, mac_device_id=MAC)
 
     records = [stores.log.get(tool_toggle_id("global", name)) for name in names]
     assert all(record is not None for record in records)
