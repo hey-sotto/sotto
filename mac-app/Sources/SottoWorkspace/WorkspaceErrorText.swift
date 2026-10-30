@@ -47,10 +47,7 @@ let olderBrainMessage =
 /// A 404 on that route means the orchestrator predates it (a global read never names a
 /// missing project), so say that instead of a bare "Not Found".
 func describePolicyReadError(_ error: Error) -> String {
-    if case OrchestratorError.api(404, _, _, _, _) = error {
-        return olderBrainMessage
-    }
-    return describeWorkspaceError(error)
+    isOlderBrain(error) ? olderBrainMessage : describeWorkspaceError(error)
 }
 
 /// Whether a failed policy read means the brain is older than this app.

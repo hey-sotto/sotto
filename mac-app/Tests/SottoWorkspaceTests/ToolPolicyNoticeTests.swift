@@ -76,7 +76,26 @@ struct ToolPolicyNoticeTests {
         #expect(model.isToolEnabled("send_sms"))
     }
 
-    @Test("Projects explains an older brain instead of a bare Not Found")
+    @Test("Settings drops a stale error when the older-brain notice takes over")
+    func olderBrainNoticeClearsAStaleError() async {
+        let tools = FakeToolPolicyService()
+        tools.catalog = [makeToolEntry("send_sms")]
+        tools.policy = [makePolicyEntry("send_sms", row: false, effective: false)]
+        tools.writeFailure = OrchestratorError.transport("no route")
+        let model = SettingsModel(store: FakeSettingsStore(), applier: FakeSettingsApplier(), tools: tools)
+        await model.loadTools()
+        await model.setTool("send_sms", enabled: true)
+        #expect(model.errorMessage != nil)
+
+        tools.writeFailure = nil
+        tools.policyFailure = oldBrain
+        await model.loadTools()
+
+        #expect(model.toolsNotice == olderBrainMessage)
+        #expect(model.errorMessage == nil)
+    }
+
+    @Test("Projects keeps the older-brain explanation on screen as a notice, not a banner")
     func projectsExplainsAnOlderBrain() async {
         let service = FakeProjectsService()
         service.projects = [makeProject("a")]
@@ -85,7 +104,39 @@ struct ToolPolicyNoticeTests {
         let model = ProjectsModel(service: service)
 
         await model.load()
+        await model.setOverride(tool: "web_search", to: .enabled)
 
-        #expect(model.errorMessage == olderBrainMessage)
+        #expect(model.toolsNotice == olderBrainMessage)
+        #expect(model.errorMessage == nil)
+        #expect(model.label(for: .inherit, tool: "web_search") == "Default")
+    }
+
+    @Test("the Projects notice clears once the policy read works again")
+    func projectsNoticeClears() async {
+        let service = FakeProjectsService()
+        service.projects = [makeProject("a")]
+        service.tools = [makeTool("web_search", executor: "mac")]
+        service.globalPolicyFailure = oldBrain
+        let model = ProjectsModel(service: service)
+        await model.load()
+
+        service.globalPolicyFailure = nil
+        await model.load()
+
+        #expect(model.toolsNotice == nil)
+    }
+
+    @Test("an override edit is refused, not sent as a partial map, when the catalog is unread")
+    func overrideEditNeedsTheCatalog() async {
+        let service = FakeProjectsService()
+        service.projects = [makeProject("a", toolOverrides: ["ghost_tool": true, "place_call": false])]
+        service.toolsFailure = OrchestratorError.transport("no route")
+        let model = ProjectsModel(service: service)
+        await model.load()
+
+        await model.setOverride(tool: "web_search", to: .enabled)
+
+        #expect(service.edits.isEmpty)
+        #expect(model.errorMessage != nil)
     }
 }

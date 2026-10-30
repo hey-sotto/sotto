@@ -38,6 +38,9 @@ public final class ProjectsModel: ObservableObject {
     @Published public private(set) var phase: ProjectsPhase = .idle
     /// The last failure, in words safe to show, or nil.
     @Published public private(set) var errorMessage: String?
+    /// Set (and kept on screen) when the brain has no policy route, so the override
+    /// editor can explain its plain "Default" segments. Cleared by a policy read that works.
+    @Published public private(set) var toolsNotice: String?
     /// The instructions editor's text for the open project.
     @Published public var instructionsDraft = ""
 
@@ -260,9 +263,16 @@ public final class ProjectsModel: ObservableObject {
         // A name the catalog does not list (a tool since removed, or a stale key from an
         // older install) is dropped for the same reason: the server answers it
         // `unknown_tool`, so resending it would lock the project out of every edit.
+        //
+        // Without the catalog there is nothing to check names against, and the endpoint
+        // replaces the whole map, so a partial one would silently erase overrides.
+        guard !tools.isEmpty else {
+            errorMessage = "The tool list could not be read, so overrides cannot be edited yet."
+            return
+        }
         let catalogNames = Set(tools.map(\.name))
         var overrides = project.toolOverrides.filter { name, enabled in
-            (catalogNames.isEmpty || catalogNames.contains(name)) && !(enabled && isPhoneTool(name))
+            catalogNames.contains(name) && !(enabled && isPhoneTool(name))
         }
         if let value = state.storedValue {
             overrides[tool] = value
@@ -351,9 +361,15 @@ public final class ProjectsModel: ObservableObject {
                 entries.map { ($0.name, $0.effective) },
                 uniquingKeysWith: { _, latest in latest }
             )
+            toolsNotice = nil
         } catch {
             globalEffective = [:]
-            errorMessage = describePolicyReadError(error)
+            if isOlderBrain(error) {
+                toolsNotice = olderBrainMessage
+            } else {
+                toolsNotice = nil
+                errorMessage = describePolicyReadError(error)
+            }
         }
     }
 

@@ -98,6 +98,11 @@ struct ProjectDetailView: View {
             Text("Default follows the account-wide Tools setting in Settings. On and Off override it for this project.")
                 .font(SottoFont.body(size: 11))
                 .foregroundStyle(SottoColor.slate)
+            if let notice = model.toolsNotice {
+                Text(notice)
+                    .font(SottoFont.body(size: 11))
+                    .foregroundStyle(SottoColor.peach)
+            }
             if model.tools.isEmpty {
                 Text("The tool catalog is not available.")
                     .font(SottoFont.body(size: 12))

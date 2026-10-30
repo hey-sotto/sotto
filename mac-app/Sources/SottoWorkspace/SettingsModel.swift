@@ -256,6 +256,7 @@ public final class SettingsModel: ObservableObject {
                 // Not a fault to retry: say what to do, and the pane shows this in place
                 // of toggles that would all read off whatever the store holds.
                 toolsNotice = olderBrainMessage
+                errorMessage = nil
             } else {
                 toolsNotice = nil
                 errorMessage = describeWorkspaceError(error)
