@@ -20,7 +20,8 @@
 //!    ends, `pair.confirm` on both, and each trust store gains the other's NodeId.
 //! 3. **Allowlist enforcement (negative).** A third, unpaired sidecar's
 //!    `tunnel.open` is rejected with `peer_not_allowed` and the listener emits no
-//!    `tunnel.accepted`.
+//!    `tunnel.accepted`. The same intruder dialing the sync ALPN is refused the
+//!    same way, and a sync consumer attached on the listener receives zero bytes.
 //! 4. **Tunnel plus a test service.** The dialer `GET /health` over the tunnel and
 //!    receives the service's body byte for byte.
 //! 5. **Streaming passthrough.** An SSE response arrives as separate `data:`
@@ -30,8 +31,11 @@
 //!    a tunnel rendezvoused through a self-hosted relay.
 //! 7. **Direct upgrade.** The tunnel reports `direct = true` within a bounded
 //!    settle time.
-//! 8. **Revocation.** `trust.revoke` with a live tunnel open tears it down
-//!    (`torn_down >= 1`) and the next `tunnel.open` returns `peer_revoked`.
+//! 8. **Revocation.** `trust.revoke` with a live tunnel and a live sync stream
+//!    open (the sync stream first carries a frame each way through
+//!    `control.attach {"alpn": "sotto/sync/1"}`) tears both down
+//!    (`torn_down >= 2`), and the next `tunnel.open` on either ALPN returns
+//!    `peer_revoked`.
 //!
 //! Steps 1 to 5 and 8 ([`REQUIRED_STEPS`]) are deterministic on a single host and
 //! are the required green gate. Step 6 needs a relay the harness cannot start
@@ -83,6 +87,9 @@ const DIRECT_SETTLE: Duration = Duration::from_secs(5);
 
 /// How long step 8 waits for a revoked peer's live tunnel to be torn down.
 const TEARDOWN_WINDOW: Duration = Duration::from_secs(10);
+
+/// The sync ALPN as the local socket spells it (transport spec 10).
+const SYNC_ALPN: &str = "sotto/sync/1";
 
 /// Run counter making each default work directory unique within a process.
 static NEXT_RUN: AtomicU64 = AtomicU64::new(0);
@@ -530,6 +537,10 @@ impl Harness {
         let mut watch = Control::connect(&self.listener.socket, deadline).await?;
         watch.call("hello", "hello", json!({}), deadline).await?;
 
+        // A sync consumer waits on the listener, so a sync stream that slipped past
+        // the allowlist would show up as bytes on it.
+        let mut sync_consumer = attach_stream(&self.listener.socket, SYNC_ALPN, deadline).await?;
+
         let (response, _socket) = open_tunnel(
             &self.intruder.socket,
             &self.listener.node_id,
@@ -552,8 +563,35 @@ impl Harness {
             bail!("the listener announced tunnel.accepted for an unpaired peer");
         }
 
+        // The sync ALPN sits behind the same allowlist.
+        let (response, _sync_socket) = open_tunnel_alpn(
+            &self.intruder.socket,
+            &self.listener.node_id,
+            &self.listener_hint,
+            Some(SYNC_ALPN),
+            deadline,
+        )
+        .await?;
+        if response["ok"] != Value::Bool(false) {
+            bail!("an unpaired peer's sync tunnel.open was not rejected: {response}");
+        }
+        let code = response["error"]["code"].as_str().unwrap_or_default();
+        if code != "peer_not_allowed" {
+            bail!("expected peer_not_allowed on the sync ALPN, got {code:?}: {response}");
+        }
+        let mut byte = [0u8; 1];
+        match tokio::time::timeout(NEGATIVE_EVENT_WINDOW, sync_consumer.read(&mut byte)).await {
+            Err(_) => {}
+            Ok(Ok(0)) => bail!("the listener closed a waiting sync consumer"),
+            Ok(Ok(_)) => bail!("bytes reached the sync consumer from an unpaired peer"),
+            Ok(Err(e)) => bail!("the waiting sync consumer failed: {e}"),
+        }
+        // Abandon the consumer. It must not swallow the sync stream step 8 opens.
+        drop(sync_consumer);
+
         Ok(format!(
-            "unpaired {} rejected with peer_not_allowed and no tunnel.accepted",
+            "unpaired {} rejected with peer_not_allowed on the data and sync ALPNs, \
+             no tunnel.accepted, and zero bytes to the sync consumer",
             short(&self.intruder.node_id)
         ))
     }
@@ -748,6 +786,29 @@ impl Harness {
             .await
             .context("the held tunnel never delivered any bytes")?;
 
+        // A live sync stream, attached on the listener, with a frame each way.
+        let mut consumer = attach_stream(&self.listener.socket, SYNC_ALPN, deadline).await?;
+        let (response, mut phone) = open_tunnel_alpn(
+            &self.dialer.socket,
+            &self.listener.node_id,
+            &self.listener_hint,
+            Some(SYNC_ALPN),
+            deadline,
+        )
+        .await?;
+        ok_result(response, "tunnel.open on the sync ALPN")?;
+        let hello = sync_frame(br#"{"type":"hello"}"#);
+        phone.get_mut().write_all(&hello).await?;
+        let attached = read_line_json(&mut consumer, deadline, "control.attach").await?;
+        let attached = ok_result(attached, "control.attach on the sync ALPN")?;
+        if attached["alpn"] != SYNC_ALPN || attached["node_id"] != self.dialer.node_id.as_str() {
+            bail!("control.attach surfaced the wrong stream: {attached}");
+        }
+        expect_exact(&mut consumer, &hello, deadline, "the phone's sync frame").await?;
+        let ack = sync_frame(br#"{"type":"hello_ack"}"#);
+        consumer.get_mut().write_all(&ack).await?;
+        expect_exact(&mut phone, &ack, deadline, "the Mac's sync frame").await?;
+
         let mut listener_ctl = Control::connect(&self.listener.socket, deadline).await?;
         let revoke = listener_ctl
             .call(
@@ -758,8 +819,11 @@ impl Harness {
             )
             .await?;
         let torn_down = revoke["torn_down"].as_u64().unwrap_or(0);
-        if torn_down < 1 {
-            bail!("trust.revoke reported torn_down = {torn_down} with a live tunnel open");
+        if torn_down < 2 {
+            bail!(
+                "trust.revoke reported torn_down = {torn_down} with a live tunnel and a \
+                 live sync stream open"
+            );
         }
 
         // The held tunnel must die rather than keep streaming.
@@ -771,6 +835,18 @@ impl Harness {
             })?
             .ok();
         drop(held);
+        let mut drain = Vec::new();
+        tokio::time::timeout(TEARDOWN_WINDOW, consumer.read_to_end(&mut drain))
+            .await
+            .map_err(|_| {
+                anyhow!("the revoked peer's sync stream was still open after {TEARDOWN_WINDOW:?}")
+            })?
+            .ok();
+        if !drain.is_empty() {
+            bail!("bytes reached the sync consumer after the revoke");
+        }
+        drop(consumer);
+        drop(phone);
 
         // And the next dial is refused with the code that says why.
         let (retry, _socket) = open_tunnel(
@@ -787,9 +863,22 @@ impl Harness {
         if code != "peer_revoked" {
             bail!("expected peer_revoked after revocation, got {code:?}: {retry}");
         }
+        let (retry, _socket) = open_tunnel_alpn(
+            &self.dialer.socket,
+            &self.listener.node_id,
+            &self.listener_hint,
+            Some(SYNC_ALPN),
+            deadline,
+        )
+        .await?;
+        let code = retry["error"]["code"].as_str().unwrap_or_default();
+        if retry["ok"] != Value::Bool(false) || code != "peer_revoked" {
+            bail!("expected peer_revoked on the sync ALPN after revocation: {retry}");
+        }
 
         Ok(format!(
-            "trust.revoke tore down {torn_down} live tunnel(s); the next dial returned peer_revoked"
+            "a sync frame crossed each way; trust.revoke tore down {torn_down} live \
+             connection(s); the next dial on either ALPN returned peer_revoked"
         ))
     }
 
@@ -1207,27 +1296,96 @@ async fn open_tunnel(
     hint: &Value,
     deadline: Duration,
 ) -> Result<(Value, BufReader<UnixStream>)> {
+    open_tunnel_alpn(socket, peer, hint, None, deadline).await
+}
+
+/// [`open_tunnel`] with an explicit ALPN (transport spec 8.3), the way the phone
+/// opens a sync stream. `None` uses the dialer's configured data ALPN.
+async fn open_tunnel_alpn(
+    socket: &Path,
+    peer: &str,
+    hint: &Value,
+    alpn: Option<&str>,
+    deadline: Duration,
+) -> Result<(Value, BufReader<UnixStream>)> {
+    wait_for_socket(socket, deadline).await?;
+    let mut stream = UnixStream::connect(socket)
+        .await
+        .with_context(|| format!("connecting to {}", socket.display()))?;
+    let mut params = json!({"node_id": peer, "node_addr": hint});
+    if let Some(alpn) = alpn {
+        params["alpn"] = json!(alpn);
+    }
+    let mut request =
+        json!({"id": "tunnel", "method": "tunnel.open", "params": params}).to_string();
+    request.push('\n');
+    stream.write_all(request.as_bytes()).await?;
+
+    let mut reader = BufReader::new(stream);
+    let response = read_line_json(&mut reader, deadline, "tunnel.open").await?;
+    Ok((response, reader))
+}
+
+/// Send `control.attach` for `alpn` on the listener's socket and return the
+/// socket. The answer arrives only once a matching peer stream is surfaced, so the
+/// caller reads it with [`read_line_json`] when it expects one.
+async fn attach_stream(
+    socket: &Path,
+    alpn: &str,
+    deadline: Duration,
+) -> Result<BufReader<UnixStream>> {
     wait_for_socket(socket, deadline).await?;
     let mut stream = UnixStream::connect(socket)
         .await
         .with_context(|| format!("connecting to {}", socket.display()))?;
     let mut request =
-        json!({"id": "tunnel", "method": "tunnel.open", "params": {"node_id": peer, "node_addr": hint}})
-            .to_string();
+        json!({"id": "attach", "method": "control.attach", "params": {"alpn": alpn}}).to_string();
     request.push('\n');
     stream.write_all(request.as_bytes()).await?;
+    Ok(BufReader::new(stream))
+}
 
-    let mut reader = BufReader::new(stream);
+/// Read one NDJSON response line within `deadline`.
+async fn read_line_json(
+    reader: &mut BufReader<UnixStream>,
+    deadline: Duration,
+    what: &str,
+) -> Result<Value> {
     let mut line = String::new();
     let read = tokio::time::timeout(deadline, reader.read_line(&mut line))
         .await
-        .map_err(|_| anyhow!("tunnel.open did not answer within {deadline:?}"))??;
+        .map_err(|_| anyhow!("{what} did not answer within {deadline:?}"))??;
     if read == 0 {
-        bail!("the control socket closed before answering tunnel.open");
+        bail!("the control socket closed before answering {what}");
     }
-    let response: Value = serde_json::from_str(line.trim_end())
-        .with_context(|| format!("parsing tunnel.open response {line:?}"))?;
-    Ok((response, reader))
+    serde_json::from_str(line.trim_end())
+        .with_context(|| format!("parsing {what} response {line:?}"))
+}
+
+/// Frame `body` the way the sync endpoints do (sync.md 2.1): a 4-byte big-endian
+/// length, then the body. The sidecar relays it opaquely.
+fn sync_frame(body: &[u8]) -> Vec<u8> {
+    let mut out = (body.len() as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(body);
+    out
+}
+
+/// Read exactly `expected.len()` bytes within `deadline` and require a match.
+async fn expect_exact(
+    reader: &mut BufReader<UnixStream>,
+    expected: &[u8],
+    deadline: Duration,
+    what: &str,
+) -> Result<()> {
+    let mut got = vec![0u8; expected.len()];
+    tokio::time::timeout(deadline, reader.read_exact(&mut got))
+        .await
+        .map_err(|_| anyhow!("{what} did not arrive within {deadline:?}"))?
+        .with_context(|| format!("reading {what}"))?;
+    if got != expected {
+        bail!("{what} arrived altered: {got:?}");
+    }
+    Ok(())
 }
 
 /// Read lines until the next SSE `data:` frame and return its payload.

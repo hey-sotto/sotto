@@ -20,7 +20,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use data_encoding::HEXLOWER;
 use iroh::endpoint::{
-    presets, Connection, ConnectionError, Incoming, RecvStream, SendStream, VarInt,
+    presets, ConnectError, ConnectingError, Connection, ConnectionError, Incoming, RecvStream,
+    SendStream, VarInt,
 };
 use iroh::{Endpoint, EndpointAddr, RelayMode as IrohRelayMode, RelayUrl, Watcher};
 use serde_json::{json, Value};
@@ -35,8 +36,9 @@ use crate::pair::{
     self, ack, gate, sas_digits, signal, Ticket, DEFAULT_WINDOW_S, NONCE_LEN, PAIR_METHOD,
 };
 use crate::protocol::{event_line, NodeAddrWire, NodeInfoResult, StatusResult};
+use crate::routing::{route_alpn, AlpnRoute, AppStreamKind};
 use crate::trust::TrustStore;
-use crate::{CTRL_ALPN, PAIR_ALPN};
+use crate::{CTRL_ALPN, PAIR_ALPN, SYNC_ALPN};
 
 /// How long a finished tunnel waits for the peer to close the connection before
 /// giving up and dropping it. Used by both the listener and the dialer so neither
@@ -60,6 +62,36 @@ const CLOSE_PEER_NOT_ALLOWED: u32 = 1;
 const CLOSE_PEER_REVOKED: u32 = 2;
 /// QUIC application close code for a pairing dial with no open offer to accept it.
 const CLOSE_NO_OFFER: u32 = 3;
+/// QUIC application close code for a connection whose ALPN no route serves. The
+/// endpoint only negotiates the ALPNs it advertises, so this is defense in depth:
+/// a protocol added to the advertised list without a route is closed rather than
+/// falling through to the HTTP data bridge.
+const CLOSE_UNKNOWN_ALPN: u32 = 4;
+
+/// One accepted-stream queue: the listener produces into `tx`; the consumer takes
+/// `rx` once, either in process ([`Sidecar::take_app_streams`]) or through the
+/// local socket's `control.attach`, which parks it in `attach_rx`.
+struct AppStreamQueue {
+    tx: mpsc::Sender<ControlStream>,
+    /// Taken once by the consumer. Behind a plain mutex so the take is a cheap
+    /// non-async operation.
+    rx: std::sync::Mutex<Option<mpsc::Receiver<ControlStream>>>,
+    /// The receiver held for the `control.attach` path, filled from `rx` on first
+    /// attach. Behind an async mutex so successive attaches `recv().await` the next
+    /// accepted stream in turn without ever double-taking the receiver.
+    attach_rx: Mutex<Option<mpsc::Receiver<ControlStream>>>,
+}
+
+impl AppStreamQueue {
+    fn new() -> Self {
+        let (tx, rx) = mpsc::channel(64);
+        Self {
+            tx,
+            rx: std::sync::Mutex::new(Some(rx)),
+            attach_rx: Mutex::new(None),
+        }
+    }
+}
 
 /// The role a sidecar instance plays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,13 +206,17 @@ impl Tunnel {
     }
 }
 
-/// An open app-control message stream to a peer (tools.md section 3): the QUIC
-/// connection plus its bidirectional stream, framed length-prefixed by
-/// [`crate::appctrl`].
+/// An open app-level message stream to a peer: the QUIC connection plus its
+/// bidirectional stream. It carries either the app-control plane (tools.md
+/// section 3, framed length-prefixed by [`crate::appctrl`]) or the replication
+/// plane (sync.md section 2.1); [`ControlStream::kind`] says which.
 ///
 /// The sidecar relays frames opaquely, so an unknown future message `type` still
-/// crosses the link; callers that speak the protocol (de)serialize frames with
-/// [`crate::appctrl::encode`] / [`crate::appctrl::decode`].
+/// crosses the link; callers that speak the control protocol (de)serialize frames
+/// with [`crate::appctrl::encode`] / [`crate::appctrl::decode`]. The
+/// [`ControlStream::send_frame`] / [`ControlStream::recv_frame`] helpers use the
+/// control plane's 1 MiB framing and are not for a sync stream, whose endpoints
+/// frame their own messages (8 MiB maximum).
 ///
 /// Dropping the stream drops the [`Connection`], which closes it. A graceful
 /// mutual teardown that guarantees a final frame is drained before the close is a
@@ -195,6 +231,8 @@ pub struct ControlStream {
     /// Whether the path is direct (hole-punched) rather than relayed.
     pub direct: bool,
     peer_node_id: String,
+    /// Which app-level plane this stream belongs to.
+    kind: AppStreamKind,
     /// Keeps the connection registered for revocation teardown until the stream is
     /// dropped. `None` on a dialer-held stream: as with a data-plane tunnel, only the
     /// listener tracks live connections for revocation teardown; the dialer closes its
@@ -208,6 +246,11 @@ impl ControlStream {
     /// section 3.1).
     pub fn peer_node_id(&self) -> &str {
         &self.peer_node_id
+    }
+
+    /// Which app-level plane this stream belongs to (its ALPN).
+    pub fn kind(&self) -> AppStreamKind {
+        self.kind
     }
 
     /// Send one length-prefixed control frame to the peer.
@@ -284,17 +327,12 @@ pub struct Sidecar {
     pairing: Arc<Mutex<Option<PairingSlot>>>,
     /// Monotonic generation source for pairing sessions.
     next_pairing_gen: AtomicU64,
-    /// Accepted, allowlist-passed inbound control streams (tools.md section 3),
-    /// handed to the local consumer through [`Sidecar::take_control_streams`].
-    control_tx: mpsc::Sender<ControlStream>,
-    /// The receiver end, taken once by the consumer. Behind a plain mutex so the
-    /// take is a cheap non-async operation.
-    control_rx: std::sync::Mutex<Option<mpsc::Receiver<ControlStream>>>,
-    /// The receiver held for the local-socket `control.attach` path, lazily filled
-    /// from [`Sidecar::take_control_streams`] on first attach. Behind an async mutex
-    /// so successive `control.attach` calls can `recv().await` the next accepted
-    /// stream in turn without ever double-taking the receiver.
-    control_attach_rx: Mutex<Option<mpsc::Receiver<ControlStream>>>,
+    /// Accepted, allowlist-passed inbound app-control streams (tools.md section 3).
+    ctrl_streams: AppStreamQueue,
+    /// Accepted, allowlist-passed inbound sync streams (sync.md section 2). A
+    /// separate queue from `ctrl_streams`, so neither plane's consumer can ever be
+    /// handed the other's stream.
+    sync_streams: AppStreamQueue,
 }
 
 impl Sidecar {
@@ -337,13 +375,29 @@ impl Sidecar {
             }
         };
 
-        // Advertise the data ALPN, the pairing ALPN, and the app-control ALPN. The
-        // listener accepts pairing connections while an offer is open, and gates
-        // every inbound data or control connection by the NodeId allowlist before
-        // any bytes flow (transport spec 4.4, 5.2; tools.md section 3.1).
+        // The data ALPN is configurable, so refuse one that collides with an ALPN
+        // routed elsewhere: it would either never reach the bridge or, worse, make a
+        // trust-gated plane ambiguous (transport spec 10).
+        if [PAIR_ALPN, CTRL_ALPN, SYNC_ALPN].contains(&alpn.as_slice()) {
+            anyhow::bail!(
+                "the data ALPN {:?} is reserved for another plane",
+                String::from_utf8_lossy(&alpn)
+            );
+        }
+
+        // Advertise the data, pairing, app-control, and sync ALPNs. The listener
+        // accepts pairing connections while an offer is open, and gates every
+        // inbound data, control, or sync connection by the NodeId allowlist before
+        // any bytes flow (transport spec 4.4, 5.2; tools.md section 3.1). Every
+        // advertised ALPN has a route in `handle_incoming`; anything else is closed.
         let mut builder = Endpoint::builder(presets::Minimal)
             .secret_key(secret_key)
-            .alpns(vec![alpn.clone(), PAIR_ALPN.to_vec(), CTRL_ALPN.to_vec()])
+            .alpns(vec![
+                alpn.clone(),
+                PAIR_ALPN.to_vec(),
+                CTRL_ALPN.to_vec(),
+                SYNC_ALPN.to_vec(),
+            ])
             .relay_mode(relay_mode);
         if let Some(addr) = bind_addr {
             builder = builder
@@ -353,7 +407,6 @@ impl Sidecar {
         let endpoint = builder.bind().await.map_err(|e| anyhow::anyhow!("{e}"))?;
 
         let (events, _) = broadcast::channel(64);
-        let (control_tx, control_rx) = mpsc::channel(64);
         Ok(Arc::new(Self {
             endpoint,
             role,
@@ -368,9 +421,8 @@ impl Sidecar {
             next_live_id: AtomicU64::new(0),
             pairing: Arc::new(Mutex::new(None)),
             next_pairing_gen: AtomicU64::new(0),
-            control_tx,
-            control_rx: std::sync::Mutex::new(Some(control_rx)),
-            control_attach_rx: Mutex::new(None),
+            ctrl_streams: AppStreamQueue::new(),
+            sync_streams: AppStreamQueue::new(),
         }))
     }
 
@@ -467,16 +519,25 @@ impl Sidecar {
     async fn handle_incoming(self: Arc<Self>, incoming: Incoming) -> anyhow::Result<()> {
         let conn = incoming.accept()?.await?;
 
-        // Route by ALPN: a pairing dial is handled by the open offer (if any), an
-        // app-control dial is handed to the tool-dispatch relay, and everything
-        // else is a data-plane tunnel. All three gate on the allowlist.
-        if conn.alpn() == PAIR_ALPN {
-            return self.handle_pairing_incoming(conn).await;
+        // Route by ALPN, exhaustively: a pairing dial is handled by the open offer
+        // (if any), an app-control or sync dial is queued for its own local
+        // consumer, the data ALPN is bridged to the backend, and anything else is
+        // closed. The data, control, and sync routes all gate on the allowlist.
+        match route_alpn(conn.alpn(), &self.alpn) {
+            AlpnRoute::Pair => self.handle_pairing_incoming(conn).await,
+            AlpnRoute::App(kind) => self.handle_app_stream_incoming(conn, kind).await,
+            AlpnRoute::Data => self.handle_data_incoming(conn).await,
+            AlpnRoute::Unknown => {
+                debug!(alpn = %String::from_utf8_lossy(conn.alpn()), "closing an unrouted ALPN");
+                conn.close(VarInt::from_u32(CLOSE_UNKNOWN_ALPN), b"unknown_alpn");
+                Ok(())
+            }
         }
-        if conn.alpn() == CTRL_ALPN {
-            return self.handle_control_incoming(conn).await;
-        }
+    }
 
+    /// Admit one inbound data-plane connection by the allowlist and bridge it to
+    /// the backend (transport spec 5.2).
+    async fn handle_data_incoming(self: Arc<Self>, conn: Connection) -> anyhow::Result<()> {
         let remote = conn.remote_id();
         let remote_hex = node_id_hex(&remote);
 
@@ -585,70 +646,14 @@ impl Sidecar {
         hint: Option<NodeAddrWire>,
         alpn: Option<&str>,
     ) -> Result<Tunnel, ControlError> {
-        let peer = parse_node_id_hex(node_id_hex)
-            .map_err(|e| ControlError::new(Code::BadParams, e.to_string()))?;
-
-        // A dialer only dials peers it trusts. Distinguish a revoked peer from one
-        // that was never paired so the UI can say which (transport spec 5.3).
-        {
-            let trust = self.trust.lock().await;
-            if trust.is_revoked(node_id_hex) {
-                return Err(ControlError::new(Code::PeerRevoked, "peer was revoked"));
-            }
-            if !trust.is_allowed(node_id_hex) {
-                return Err(ControlError::new(
-                    Code::NotPaired,
-                    "peer is not in the trust store",
-                ));
-            }
-        }
-
-        let mut addr = EndpointAddr::new(peer);
-        let mut relay_url = None;
-        if let Some(hint) = hint {
-            for direct in hint.direct_addresses {
-                if let Ok(sock) = direct.parse::<SocketAddr>() {
-                    addr = addr.with_ip_addr(sock);
-                }
-            }
-            if let Some(url) = hint.relay_url {
-                if let Ok(parsed) = url.parse::<RelayUrl>() {
-                    addr = addr.with_relay_url(parsed.clone());
-                    relay_url = Some(url);
-                }
-            }
-        }
-
-        // An explicit ALPN (transport spec 8.3) selects the data-plane protocol;
-        // an absent or empty value falls back to this sidecar's configured ALPN.
+        // An explicit ALPN (transport spec 8.3) selects the protocol; an absent or
+        // empty value falls back to this sidecar's configured data ALPN.
         let alpn_bytes: &[u8] = match alpn {
             Some(a) if !a.is_empty() => a.as_bytes(),
             _ => &self.alpn,
         };
-
-        let timeout = Duration::from_millis(self.config.connect.dial_timeout_ms);
-        let conn =
-            match tokio::time::timeout(timeout, self.endpoint.connect(addr, alpn_bytes)).await {
-                Err(_) => {
-                    return Err(ControlError::new(
-                        Code::DialTimeout,
-                        "dial deadline exceeded",
-                    ))
-                }
-                Ok(Err(e)) => return Err(ControlError::new(Code::DialFailed, e.to_string())),
-                Ok(Ok(conn)) => conn,
-            };
-
-        let (send, recv) = conn
-            .open_bi()
-            .await
-            .map_err(|e| ControlError::new(Code::DialFailed, e.to_string()))?;
-
-        // Wait for the listener's acceptance ack, or a rejection close whose code
-        // says why. This resolves promptly on both paths, so the allowlist verdict
-        // (transport spec 5.2, 5.3) is known before `tunnel.open` returns.
-        wait_for_accept(&conn).await?;
-
+        let (conn, send, recv, relay_url) =
+            self.dial_admitted(node_id_hex, hint, alpn_bytes).await?;
         let direct = conn_is_direct(&conn);
         Ok(Tunnel {
             conn,
@@ -682,11 +687,37 @@ impl Sidecar {
         node_id_hex: &str,
         hint: Option<NodeAddrWire>,
     ) -> Result<ControlStream, ControlError> {
+        let (conn, send, recv, _relay_url) =
+            self.dial_admitted(node_id_hex, hint, CTRL_ALPN).await?;
+        let direct = conn_is_direct(&conn);
+        Ok(ControlStream {
+            _conn: conn,
+            send,
+            recv,
+            direct,
+            peer_node_id: node_id_hex.to_string(),
+            kind: AppStreamKind::Ctrl,
+            _live: None,
+        })
+    }
+
+    /// Dial a trusted peer on `alpn`, open the bidirectional stream, and wait for
+    /// the listener's admission verdict (dialer side; transport spec 5.2, 5.3).
+    ///
+    /// Shared by every dialer-side open so the trust check and the verdict mapping
+    /// exist once. Returns the connection, the stream halves, and the relay URL the
+    /// hint named (if any).
+    async fn dial_admitted(
+        &self,
+        node_id_hex: &str,
+        hint: Option<NodeAddrWire>,
+        alpn: &[u8],
+    ) -> Result<(Connection, SendStream, RecvStream, Option<String>), ControlError> {
         let peer = parse_node_id_hex(node_id_hex)
             .map_err(|e| ControlError::new(Code::BadParams, e.to_string()))?;
 
-        // A dialer only reaches peers it trusts. Distinguish a revoked peer from
-        // one that was never paired so the UI can say which (transport spec 5.3).
+        // A dialer only dials peers it trusts. Distinguish a revoked peer from one
+        // that was never paired so the UI can say which (transport spec 5.3).
         {
             let trust = self.trust.lock().await;
             if trust.is_revoked(node_id_hex) {
@@ -701,6 +732,7 @@ impl Sidecar {
         }
 
         let mut addr = EndpointAddr::new(peer);
+        let mut relay_url = None;
         if let Some(hint) = hint {
             for direct in hint.direct_addresses {
                 if let Ok(sock) = direct.parse::<SocketAddr>() {
@@ -710,43 +742,33 @@ impl Sidecar {
             if let Some(url) = hint.relay_url {
                 if let Ok(parsed) = url.parse::<RelayUrl>() {
                     addr = addr.with_relay_url(parsed);
+                    relay_url = Some(url);
                 }
             }
         }
 
         let timeout = Duration::from_millis(self.config.connect.dial_timeout_ms);
-        let conn = match tokio::time::timeout(timeout, self.endpoint.connect(addr, CTRL_ALPN)).await
-        {
+        let conn = match tokio::time::timeout(timeout, self.endpoint.connect(addr, alpn)).await {
             Err(_) => {
                 return Err(ControlError::new(
                     Code::DialTimeout,
                     "dial deadline exceeded",
                 ))
             }
-            Ok(Err(e)) => return Err(ControlError::new(Code::DialFailed, e.to_string())),
+            Ok(Err(e)) => return Err(map_connect_error(e)),
             Ok(Ok(conn)) => conn,
         };
 
-        let (send, recv) = conn
-            .open_bi()
-            .await
-            .map_err(|e| ControlError::new(Code::DialFailed, e.to_string()))?;
+        let (send, recv) = establish(&conn).await?;
+        Ok((conn, send, recv, relay_url))
+    }
 
-        // The same acceptance handshake as the data plane: a uni ack means
-        // admitted, a rejection close carries the allowlist verdict, so the
-        // caller learns it is trusted before it ships the first frame to a peer
-        // that would only reject it (transport spec 5.2, 5.3).
-        wait_for_accept(&conn).await?;
-
-        let direct = conn_is_direct(&conn);
-        Ok(ControlStream {
-            _conn: conn,
-            send,
-            recv,
-            direct,
-            peer_node_id: node_id_hex.to_string(),
-            _live: None,
-        })
+    /// The accepted-stream queue for `kind`.
+    fn app_queue(&self, kind: AppStreamKind) -> &AppStreamQueue {
+        match kind {
+            AppStreamKind::Ctrl => &self.ctrl_streams,
+            AppStreamKind::Sync => &self.sync_streams,
+        }
     }
 
     /// Take the receiver of accepted inbound control streams (tools.md section 3),
@@ -754,55 +776,91 @@ impl Sidecar {
     /// orchestrator-side bridge) drains it to service tool dispatch. Only the
     /// listener ever produces on it.
     pub fn take_control_streams(&self) -> Option<mpsc::Receiver<ControlStream>> {
-        self.control_rx
+        self.take_app_streams(AppStreamKind::Ctrl)
+    }
+
+    /// Take the receiver of accepted inbound streams of `kind`, returning it once;
+    /// later calls return `None`. Each kind has its own receiver, so a consumer of
+    /// one plane never sees the other's streams. Only the listener produces on it.
+    pub fn take_app_streams(&self, kind: AppStreamKind) -> Option<mpsc::Receiver<ControlStream>> {
+        self.app_queue(kind)
+            .rx
             .lock()
             .ok()
             .and_then(|mut guard| guard.take())
     }
 
     /// Await the next accepted inbound control stream for the local-socket
-    /// `control.attach` path (tools.md section 3). Blocks until the listener
-    /// surfaces a stream, so the caller answers its local socket only once a real
-    /// peer stream exists to relay.
-    ///
-    /// The receiver is taken from [`Sidecar::take_control_streams`] on first call
-    /// and held on the sidecar, so successive `control.attach` calls pull
-    /// successive streams. The two consumption paths are mutually exclusive by
-    /// deployment: if an in-process Rust consumer already took the receiver, this
-    /// returns an internal error rather than racing it.
+    /// `control.attach` path (tools.md section 3). Equivalent to
+    /// [`Sidecar::accept_app_stream`] with [`AppStreamKind::Ctrl`].
     pub async fn accept_control_stream(&self) -> Result<ControlStream, ControlError> {
-        let mut guard = self.control_attach_rx.lock().await;
-        if guard.is_none() {
-            *guard = Some(self.take_control_streams().ok_or_else(|| {
-                ControlError::new(Code::Internal, "control-stream receiver already taken")
-            })?);
-        }
-        let rx = guard
-            .as_mut()
-            .expect("control-attach receiver filled above");
-        rx.recv()
-            .await
-            .ok_or_else(|| ControlError::new(Code::Internal, "control stream channel closed"))
+        self.accept_app_stream(AppStreamKind::Ctrl).await
     }
 
-    /// Accept one inbound app-control connection, enforce the allowlist, and hand
-    /// the framed stream to the local consumer (tools.md section 3.1). The same
-    /// NodeId gate as the data plane runs before any frame flows.
-    async fn handle_control_incoming(self: Arc<Self>, conn: Connection) -> anyhow::Result<()> {
+    /// Await the next accepted inbound stream of `kind` for the local-socket
+    /// `control.attach` path. Blocks until the listener surfaces one, so the caller
+    /// answers its local socket only once a real peer stream exists to relay.
+    ///
+    /// The receiver is taken from [`Sidecar::take_app_streams`] on first call and
+    /// held on the sidecar, so successive attaches pull successive streams. The two
+    /// consumption paths are mutually exclusive by deployment: if an in-process Rust
+    /// consumer already took the receiver, this returns an internal error rather
+    /// than racing it.
+    ///
+    /// A queued stream whose connection has already closed (the peer left, or
+    /// `trust.revoke` tore it down while it waited) is discarded rather than handed
+    /// out, so a consumer is never attached to a peer the listener no longer admits.
+    ///
+    /// Cancel-safe: dropping the future (as `control.attach` does when its local
+    /// client disconnects) takes no stream, and the receiver stays on the sidecar
+    /// for the next attach.
+    pub async fn accept_app_stream(
+        &self,
+        kind: AppStreamKind,
+    ) -> Result<ControlStream, ControlError> {
+        let mut guard = self.app_queue(kind).attach_rx.lock().await;
+        if guard.is_none() {
+            *guard = Some(self.take_app_streams(kind).ok_or_else(|| {
+                ControlError::new(Code::Internal, "app-stream receiver already taken")
+            })?);
+        }
+        let rx = guard.as_mut().expect("attach receiver filled above");
+        loop {
+            let stream = rx
+                .recv()
+                .await
+                .ok_or_else(|| ControlError::new(Code::Internal, "app-stream channel closed"))?;
+            if stream._conn.close_reason().is_some() {
+                debug!(peer = %stream.peer_node_id, kind = ?kind, "discarding a closed queued stream");
+                continue;
+            }
+            return Ok(stream);
+        }
+    }
+
+    /// Accept one inbound app-level connection of `kind`, enforce the allowlist,
+    /// and queue the stream for that kind's local consumer (tools.md section 3.1,
+    /// sync.md section 2). The same NodeId gate as the data plane runs before any
+    /// byte flows, and both kinds share every step of it.
+    async fn handle_app_stream_incoming(
+        self: Arc<Self>,
+        conn: Connection,
+        kind: AppStreamKind,
+    ) -> anyhow::Result<()> {
         let remote_hex = node_id_hex(&conn.remote_id());
 
         // Allowlist enforcement, holding the trust lock across registration so a
         // concurrent `trust.revoke` cannot slip a revoked peer past the check and
-        // leave a control stream bridged (transport spec 5.2, 5.3).
+        // leave a stream bridged (transport spec 5.2, 5.3).
         let (live_guard, stamped) = {
             let mut trust = self.trust.lock().await;
             if trust.is_revoked(&remote_hex) {
-                debug!(peer = %remote_hex, "rejecting revoked peer on control plane");
+                debug!(peer = %remote_hex, kind = ?kind, "rejecting revoked peer");
                 conn.close(VarInt::from_u32(CLOSE_PEER_REVOKED), b"peer_revoked");
                 return Ok(());
             }
             if !trust.is_allowed(&remote_hex) {
-                debug!(peer = %remote_hex, "rejecting unknown peer on control plane");
+                debug!(peer = %remote_hex, kind = ?kind, "rejecting unknown peer");
                 conn.close(
                     VarInt::from_u32(CLOSE_PEER_NOT_ALLOWED),
                     b"peer_not_allowed",
@@ -818,20 +876,20 @@ impl Sidecar {
         }
 
         // Signal acceptance on a uni stream, mirroring the data plane, so the
-        // dialer's `open_control_stream` resolves before the first tool frame and
-        // an allowlist rejection is told apart from a slow start.
+        // dialer resolves before its first frame and an allowlist rejection is told
+        // apart from a slow start.
         match conn.open_uni().await {
             Ok(mut ack) => {
                 // A failed ack write means the connection is already gone; do not fall
                 // through to accept_bi (which would only wait out the deadline).
                 if let Err(e) = ack.write_all(&[1u8]).await {
-                    debug!(peer = %remote_hex, error = %e, "could not write control accept ack");
+                    debug!(peer = %remote_hex, kind = ?kind, error = %e, "could not write accept ack");
                     return Ok(());
                 }
                 let _ = ack.finish();
             }
             Err(e) => {
-                debug!(peer = %remote_hex, error = %e, "could not open control accept ack");
+                debug!(peer = %remote_hex, kind = ?kind, error = %e, "could not open accept ack");
                 return Ok(());
             }
         }
@@ -842,12 +900,12 @@ impl Sidecar {
         let (send, recv) = match tokio::time::timeout(deadline, conn.accept_bi()).await {
             Ok(Ok(streams)) => streams,
             Ok(Err(e)) => {
-                debug!(peer = %remote_hex, error = %e, "control stream setup failed");
+                debug!(peer = %remote_hex, kind = ?kind, error = %e, "stream setup failed");
                 return Ok(());
             }
             Err(_) => {
-                debug!(peer = %remote_hex, "control stream setup timed out");
-                conn.close(VarInt::from_u32(0), b"control stream idle");
+                debug!(peer = %remote_hex, kind = ?kind, "stream setup timed out");
+                conn.close(VarInt::from_u32(0), b"stream idle");
                 return Ok(());
             }
         };
@@ -859,24 +917,37 @@ impl Sidecar {
             recv,
             direct,
             peer_node_id: remote_hex.clone(),
+            kind,
             _live: Some(live_guard),
         };
-        // Hand the stream to the local consumer. A full channel means the consumer is
-        // slow or not draining yet (the orchestrator bridge may be unattached); log it
-        // rather than stalling silently, then apply backpressure by awaiting instead of
-        // dropping a trusted peer. A closed channel means no consumer will ever take it,
-        // so drop the connection (the phone reconnects and resends its caps.report).
-        match self.control_tx.try_send(stream) {
+        // Hand the stream to this kind's local consumer. A full channel means the
+        // consumer is slow or not draining yet (the orchestrator may be unattached);
+        // log it rather than stalling silently, then apply backpressure by awaiting
+        // instead of dropping a trusted peer. A closed channel means no consumer will
+        // ever take it, so drop the connection (the phone reconnects).
+        let tx = &self.app_queue(kind).tx;
+        match tx.try_send(stream) {
             Ok(()) => {}
             Err(mpsc::error::TrySendError::Full(stream)) => {
-                warn!(peer = %remote_hex, "control stream consumer is not keeping up; applying backpressure");
-                let _ = self.control_tx.send(stream).await;
+                warn!(peer = %remote_hex, kind = ?kind, "stream consumer is not keeping up; applying backpressure");
+                let _ = tx.send(stream).await;
             }
             Err(mpsc::error::TrySendError::Closed(_)) => {
-                warn!(peer = %remote_hex, "no control stream consumer attached; dropping the control connection");
+                warn!(peer = %remote_hex, kind = ?kind, "no stream consumer attached; dropping the connection");
             }
         }
         Ok(())
+    }
+
+    /// Whether a dialer-side `tunnel.open` with this `alpn` opens a data tunnel:
+    /// an absent or empty ALPN means this sidecar's configured data ALPN. Only data
+    /// tunnels count toward `status.active_tunnels`; a sync stream the phone opens
+    /// through `tunnel.open` does not (transport spec 2.6).
+    pub fn is_data_alpn(&self, alpn: Option<&str>) -> bool {
+        match alpn {
+            Some(a) if !a.is_empty() => a.as_bytes() == self.alpn.as_slice(),
+            _ => true,
+        }
     }
 
     /// Acquire an active-tunnel gauge guard for a dialer-side tunnel. The count
@@ -1273,34 +1344,11 @@ impl Sidecar {
                     "pairing dial timed out",
                 ))
             }
-            Ok(Err(e)) => return Err(ControlError::new(Code::DialFailed, e.to_string())),
+            Ok(Err(e)) => return Err(map_pair_connect_error(e)),
             Ok(Ok(conn)) => conn,
         };
 
-        let (mut send, mut recv) = conn
-            .open_bi()
-            .await
-            .map_err(|e| ControlError::new(Code::DialFailed, e.to_string()))?;
-
-        // Present the nonce, then read the offerer's gate byte. A `NO` or a closed
-        // stream means the offer was absent, expired, or already consumed.
-        send.write_all(&nonce)
-            .await
-            .map_err(|e| ControlError::new(Code::DialFailed, e.to_string()))?;
-        let mut gate_byte = [0u8; 1];
-        // Bound the gate read by the ticket's remaining life so an unresponsive
-        // offerer cannot hang the dialer's `pair.accept` indefinitely.
-        let gate_read = tokio::time::timeout(
-            pair_stream_deadline(ticket.expires_at),
-            recv.read_exact(&mut gate_byte),
-        )
-        .await;
-        if !matches!(gate_read, Ok(Ok(_))) || gate_byte[0] != gate::OK {
-            return Err(ControlError::new(
-                Code::PairingExpired,
-                "the offer is no longer open",
-            ));
-        }
+        let (send, recv) = present_nonce(&conn, &nonce, ticket.expires_at).await?;
 
         let digits = self.derive_sas(&conn)?;
         let peer_id = node_id_hex(&conn.remote_id());
@@ -1478,6 +1526,21 @@ impl Sidecar {
     }
 }
 
+/// Open the dialer's bidirectional stream on an established connection and wait
+/// for the listener's admission verdict: a uni-stream ack means admitted, a close
+/// carries the allowlist decision (transport spec 5.2, 5.3).
+///
+/// The listener refuses a peer by closing the connection the moment the
+/// handshake completes, so a dialer that is slow to get here finds the connection
+/// already closed and `open_bi` itself fails. That failure carries the same close
+/// code as a refusal seen while waiting, so it goes through the same mapping:
+/// the verdict a dialer reports must not depend on scheduling.
+async fn establish(conn: &Connection) -> Result<(SendStream, RecvStream), ControlError> {
+    let (send, recv) = conn.open_bi().await.map_err(map_conn_error)?;
+    wait_for_accept(conn).await?;
+    Ok((send, recv))
+}
+
 /// Wait for the listener's acceptance ack on a dedicated uni stream, or map a
 /// rejection close to the allowlist verdict it carries.
 async fn wait_for_accept(conn: &Connection) -> Result<(), ControlError> {
@@ -1529,8 +1592,92 @@ fn conn_is_direct(conn: &Connection) -> bool {
         .unwrap_or(false)
 }
 
+/// The connection close inside a failed `Endpoint::connect`, if it carries one.
+///
+/// iroh finishes its own bookkeeping after the QUIC handshake, and a listener's
+/// refusal can close the connection inside that window, so `connect` itself can
+/// fail with the refusal's close. The verdict is read out of it like any other.
+fn connection_error_of(e: ConnectError) -> Result<ConnectionError, ConnectError> {
+    match e {
+        ConnectError::Connection { source, .. }
+        | ConnectError::Connecting {
+            source: ConnectingError::ConnectionError { source, .. },
+            ..
+        } => Ok(source),
+        other => Err(other),
+    }
+}
+
+/// Map a failed `Endpoint::connect` to the control error it should surface.
+fn map_connect_error(e: ConnectError) -> ControlError {
+    match connection_error_of(e) {
+        Ok(closed) => map_conn_error(closed),
+        Err(other) => ControlError::new(Code::DialFailed, other.to_string()),
+    }
+}
+
+/// Map a failed pairing `Endpoint::connect` to the error `pair.accept` reports,
+/// the pairing twin of [`map_connect_error`].
+fn map_pair_connect_error(e: ConnectError) -> ControlError {
+    match connection_error_of(e) {
+        Ok(closed) => map_pair_conn_error(closed),
+        Err(other) => ControlError::new(Code::DialFailed, other.to_string()),
+    }
+}
+
+/// Map a pairing connection's close to the error `pair.accept` reports. The
+/// offerer closes with [`CLOSE_NO_OFFER`] when no offer can take this dial (none
+/// open, expired, consumed, wrong nonce), which is `pairing_expired` however early
+/// the dialer sees it; any other close is a failed dial.
+fn map_pair_conn_error(e: ConnectionError) -> ControlError {
+    if let ConnectionError::ApplicationClosed(app) = &e {
+        if app.error_code == VarInt::from_u32(CLOSE_NO_OFFER) {
+            return ControlError::new(Code::PairingExpired, "the offer is no longer open");
+        }
+    }
+    ControlError::new(Code::DialFailed, e.to_string())
+}
+
+/// Open the pairing stream, present the ticket's nonce, and read the offerer's
+/// gate byte (dialer side, transport spec 4.4).
+///
+/// A `NO`, a closed stream, or a [`CLOSE_NO_OFFER`] close at any point means the
+/// offer was absent, expired, or already consumed, and all of them report
+/// `pairing_expired`: an offerer that refuses quickly closes the connection right
+/// after the handshake, so a slow dialer sees the refusal on `open_bi` or the
+/// nonce write rather than on the gate read, and must not report it differently.
+async fn present_nonce(
+    conn: &Connection,
+    nonce: &[u8; NONCE_LEN],
+    expires_at: i64,
+) -> Result<(SendStream, RecvStream), ControlError> {
+    let (mut send, mut recv) = conn.open_bi().await.map_err(map_pair_conn_error)?;
+    if let Err(e) = send.write_all(nonce).await {
+        return Err(match conn.close_reason() {
+            Some(closed) => map_pair_conn_error(closed),
+            None => ControlError::new(Code::DialFailed, e.to_string()),
+        });
+    }
+    let mut gate_byte = [0u8; 1];
+    // Bound the gate read by the ticket's remaining life so an unresponsive
+    // offerer cannot hang the dialer's `pair.accept` indefinitely.
+    let gate_read = tokio::time::timeout(
+        pair_stream_deadline(expires_at),
+        recv.read_exact(&mut gate_byte),
+    )
+    .await;
+    if !matches!(gate_read, Ok(Ok(_))) || gate_byte[0] != gate::OK {
+        return Err(ControlError::new(
+            Code::PairingExpired,
+            "the offer is no longer open",
+        ));
+    }
+    Ok((send, recv))
+}
+
 /// Map a QUIC connection-close error to the control error it should surface,
-/// distinguishing a revoked peer from an unknown one by close code.
+/// distinguishing a revoked peer from an unknown one by close code; any other
+/// close is a failed dial.
 fn map_conn_error(e: ConnectionError) -> ControlError {
     if let ConnectionError::ApplicationClosed(app) = &e {
         if app.error_code == VarInt::from_u32(CLOSE_PEER_REVOKED) {
@@ -1877,6 +2024,94 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    /// The dialer-side verdict must not depend on how fast the dialer is. A
+    /// listener refuses an unpaired peer by closing the connection right after the
+    /// handshake, so a dialer that is slow to open its stream (a busy runtime, a
+    /// loaded CI host) finds the connection already closed when it calls `open_bi`.
+    /// That close still carries the allowlist verdict and must surface as
+    /// `peer_not_allowed`, not `dial_failed` (the recurring
+    /// `test_unpaired_dialer_is_rejected_with_no_acceptance` flake).
+    #[tokio::test]
+    async fn a_refusal_that_lands_before_open_bi_still_reports_the_verdict() {
+        let listener = listener_with_public_addrs(Vec::new()).await;
+        let dialer = listener_with_public_addrs(Vec::new()).await;
+        tokio::spawn(Arc::clone(&listener).run_listener());
+
+        // On a loaded host the refusal can land inside iroh's post-handshake step
+        // and fail `connect` itself; that interleaving must yield the same verdict.
+        let err = match dialer
+            .endpoint
+            .connect(loopback_addr(&listener), DATA_ALPN)
+            .await
+        {
+            Err(e) => map_connect_error(e),
+            Ok(conn) => {
+                // Let the listener's refusal arrive before the dialer opens its
+                // stream: the slow-dialer interleaving, made deterministic.
+                wait_until_closed(&conn).await;
+                let Err(err) = establish(&conn).await else {
+                    panic!("the refusal must fail the open");
+                };
+                err
+            }
+        };
+        assert_eq!(err.code(), Code::PeerNotAllowed, "{err:?}");
+        listener.shutdown().await;
+        dialer.shutdown().await;
+    }
+
+    /// Wait until the listener's close reaches `conn`, bounded so a listener that
+    /// never refuses fails the test instead of hanging it.
+    async fn wait_until_closed(conn: &Connection) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while conn.close_reason().is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the listener never closed the connection"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The dial address of a test listener on loopback.
+    fn loopback_addr(sidecar: &Sidecar) -> EndpointAddr {
+        let mut addr = EndpointAddr::new(sidecar.endpoint.id());
+        for bound in sidecar.endpoint.bound_sockets() {
+            addr = addr.with_ip_addr(SocketAddr::new([127, 0, 0, 1].into(), bound.port()));
+        }
+        addr
+    }
+
+    /// The pairing twin of the refusal race: an offerer with no open offer closes
+    /// with `CLOSE_NO_OFFER` right after the handshake, and a dialer that only gets
+    /// to `open_bi` afterwards must still report `pairing_expired`.
+    #[tokio::test]
+    async fn a_no_offer_close_that_lands_before_open_bi_is_pairing_expired() {
+        let listener = listener_with_public_addrs(Vec::new()).await;
+        let dialer = listener_with_public_addrs(Vec::new()).await;
+        tokio::spawn(Arc::clone(&listener).run_listener());
+
+        // As above, the close may instead fail `connect` itself on a loaded host.
+        let err = match dialer
+            .endpoint
+            .connect(loopback_addr(&listener), PAIR_ALPN)
+            .await
+        {
+            Err(e) => map_pair_connect_error(e),
+            Ok(conn) => {
+                wait_until_closed(&conn).await;
+                let far_future = i64::MAX / 2;
+                let Err(err) = present_nonce(&conn, &[0u8; NONCE_LEN], far_future).await else {
+                    panic!("a closed offer must fail the accept");
+                };
+                err
+            }
+        };
+        assert_eq!(err.code(), Code::PairingExpired, "{err:?}");
+        listener.shutdown().await;
+        dialer.shutdown().await;
     }
 
     #[tokio::test]
