@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.29.1] - 2026-10-30
+
+### Changed
+
+- fix: keep non-chat models out of the model picker and clear the nav bar (#423) (@doyled-it)
+
 ## [0.29.0] - 2026-10-30
 
 ### Changed
