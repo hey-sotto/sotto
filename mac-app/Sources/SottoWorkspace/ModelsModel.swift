@@ -53,10 +53,15 @@ public final class ModelsModel: ObservableObject {
     private(set) var evalTask: Task<Void, Never>?
     /// Whether a catalog read has ever landed, which makes a later reload quiet.
     private var hasLoadedCatalog = false
+    /// Catalog reads started and not yet answered.
+    private var catalogReadsInFlight = 0
 
-    /// Creates the model over its management seam.
-    public init(service: ModelsService) {
+    /// Creates the model over its management seam, following `servedModels` if given.
+    public init(service: ModelsService, servedModels: ServedModels? = nil) {
         self.service = service
+        servedModels?.observe { [weak self] tag in
+            self?.applyServed(tag)
+        }
     }
 
     /// The resident entry for a tag, or nil when the model is not loaded.
@@ -109,10 +114,23 @@ public final class ModelsModel: ObservableObject {
     ///
     /// - Parameter name: The backend tag to use.
     public func use(_ name: String) async {
-        guard name != active else {
+        // One switch at a time: a second would race the first to the server.
+        guard name != active, phase != .switching else {
             return
         }
         await setActive(name)
+    }
+
+    /// Applies a reply's served model as the model in use. A read started before the
+    /// reply could carry the model from before a switch, so it is dropped; when that
+    /// drops a read, or the model changed, one quiet read follows.
+    func applyServed(_ tag: String) {
+        let refetch = tag != active || catalogReadsInFlight > 0
+        catalogToken += 1
+        active = tag
+        if refetch {
+            Task { [weak self] in await self?.refreshCatalog(reportsFailure: false) }
+        }
     }
 
     /// Sends one active-model change and re-reads what it did.
@@ -124,6 +142,8 @@ public final class ModelsModel: ObservableObject {
             active = try await service.setActive(name)
         } catch {
             report(error)
+            // The server may have switched before the answer was lost: show what it uses.
+            await refreshCatalog(reportsFailure: false)
             return
         }
         // The pin loaded the model resident, so the residency the pane shows is stale
@@ -328,6 +348,8 @@ public final class ModelsModel: ObservableObject {
     @discardableResult private func refreshCatalog(reportsFailure: Bool = true) async -> Bool {
         catalogToken += 1
         let token = catalogToken
+        catalogReadsInFlight += 1
+        defer { catalogReadsInFlight -= 1 }
         do {
             let catalog = try await service.catalog()
             // A newer read owns the surface now, and its rows must not be overwritten

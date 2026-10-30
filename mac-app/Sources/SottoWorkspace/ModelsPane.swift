@@ -178,6 +178,7 @@ public struct ModelsPane: View {
                 Button("Use this model") {
                     Task { await model.use(modelRow.tag) }
                 }
+                .disabled(model.phase == .switching)
             }
         }
     }

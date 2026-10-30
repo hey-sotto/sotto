@@ -31,6 +31,9 @@ final class FakeModelsService: ModelsService, @unchecked Sendable {
     /// When true `catalog()` parks until `releaseCatalog()` is called, so a test can
     /// land a newer read while an older one is still in flight.
     var parksCatalog = false
+    /// When true `setActive` parks until `releaseActive()` is called, so a test can
+    /// act while a switch is still in flight.
+    var parksActive = false
     /// Events the eval run emits before finishing.
     var evalScript: [EvalEvent] = []
     /// Fails the eval stream instead of running the script.
@@ -54,6 +57,8 @@ final class FakeModelsService: ModelsService, @unchecked Sendable {
     // and a plain continuation handoff deadlocks whenever the release wins that race.
     private var catalogGate: CheckedContinuation<Void, Never>?
     private var catalogReleased = false
+    private var activeGate: CheckedContinuation<Void, Never>?
+    private var activeReleased = false
 
     func catalog() async throws -> ModelCatalog {
         catalogCalls += 1
@@ -69,6 +74,13 @@ final class FakeModelsService: ModelsService, @unchecked Sendable {
         return answer
     }
 
+    /// Lets a parked (or about to park) `setActive` call finish.
+    func releaseActive() {
+        activeReleased = true
+        activeGate?.resume()
+        activeGate = nil
+    }
+
     /// Lets a parked (or about to park) `catalog()` call finish.
     func releaseCatalog() {
         catalogReleased = true
@@ -78,6 +90,9 @@ final class FakeModelsService: ModelsService, @unchecked Sendable {
 
     func setActive(_ model: String) async throws -> String {
         activeRequests.append(model)
+        if parksActive, !activeReleased {
+            await withCheckedContinuation { activeGate = $0 }
+        }
         if let activeFailure {
             throw activeFailure
         }

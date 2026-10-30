@@ -52,6 +52,7 @@ public final class ChatsModel: ObservableObject {
     @Published public var draft = ""
 
     private let service: ChatsService
+    private let servedModels: ServedModelSink?
     private var turnToken = 0
     private var loadToken = 0
     private var localEntryCount = 0
@@ -63,9 +64,12 @@ public final class ChatsModel: ObservableObject {
 
     /// Creates the model.
     ///
-    /// - Parameter service: The data-plane seam.
-    public init(service: ChatsService) {
+    /// - Parameters:
+    ///   - service: The data-plane seam.
+    ///   - servedModels: Where each reply's served model is reported, or nil.
+    public init(service: ChatsService, servedModels: ServedModelSink? = nil) {
         self.service = service
+        self.servedModels = servedModels
     }
 
     /// Whether a turn can be sent right now.
@@ -260,6 +264,9 @@ public final class ChatsModel: ObservableObject {
             if let projectID {
                 selectedProjectID = projectID
             }
+        case let .served(model):
+            // The Models surface shows the model that actually answered.
+            servedModels?.report(model)
         case let .delta(text):
             guard let index = transcript.firstIndex(where: { $0.id == replyID }) else {
                 return
