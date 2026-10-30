@@ -10,10 +10,16 @@ import json
 import pytest
 
 from orchestrator.eval import baseline
-from orchestrator.eval.cli import build_parser, run
+from orchestrator.eval.cli import build_parser, notes_lookup_from_args, run
 from orchestrator.eval.judge import ScriptedJudge, SelfPreferenceError
 from orchestrator.eval.surfaces import SurfaceOutput
 from orchestrator.eval.types import JudgeVerdict, LatencySample
+from orchestrator.prompt_notes import (
+    fixed_prompt_notes,
+    load_prompt_notes,
+    no_prompt_notes,
+    notes_sha256,
+)
 
 
 def test_parser_defaults():
@@ -382,3 +388,132 @@ def test_run_emit_baseline_writes_compliant_reference_baseline(tmp_path):
     loaded = baseline.from_json(written.read_text())
     assert loaded.latency_authoritative is False
     assert loaded.model_tag == "gemma4:26b-mlx"
+
+
+_BASE = ["--model", "m", "--tiers", "fast", "--samples", "1", "--dimensions", "single_step"]
+
+
+def test_notes_flags_are_mutually_exclusive(tmp_path):
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(
+            ["--model", "m", "--no-prompt-notes", "--prompt-notes-file", str(tmp_path / "n.txt")]
+        )
+
+
+def test_notes_lookup_from_args_picks_the_lookup(tmp_path):
+    f = tmp_path / "n.txt"
+    f.write_text("Be terse.")
+    parser = build_parser()
+    assert notes_lookup_from_args(parser.parse_args(["--model", "m"])) is load_prompt_notes
+    assert notes_lookup_from_args(parser.parse_args(["--model", "m", "--no-prompt-notes"])) is (
+        no_prompt_notes
+    )
+    lookup = notes_lookup_from_args(
+        parser.parse_args(["--model", "m", "--prompt-notes-file", str(f)])
+    )
+    assert lookup("anything") == "Be terse."
+    assert fixed_prompt_notes("Be terse.")("x") == lookup("x")
+
+
+def test_prompt_notes_file_is_recorded(tmp_path):
+    f = tmp_path / "n.txt"
+    f.write_text("Be terse.")
+    args = build_parser().parse_args([*_BASE, "--prompt-notes-file", str(f)])
+    report = run(args, surface_for=_scripted_surface)
+    assert report.prompt_notes_used is True
+    assert report.prompt_notes_sha256 == notes_sha256("Be terse.")
+
+
+def test_no_prompt_notes_records_untuned():
+    args = build_parser().parse_args([*_BASE, "--no-prompt-notes"])
+    report = run(args, surface_for=_scripted_surface)
+    assert report.prompt_notes_used is False
+
+
+def test_overlong_notes_file_is_refused(tmp_path):
+    f = tmp_path / "n.txt"
+    f.write_text("word " * 121)
+    args = build_parser().parse_args([*_BASE, "--prompt-notes-file", str(f)])
+    with pytest.raises(SystemExit, match="120"):
+        run(args, surface_for=_scripted_surface)
+
+
+def test_overlong_notes_file_is_refused_for_a_sweep(tmp_path):
+    f = tmp_path / "n.txt"
+    f.write_text("word " * 121)
+    args = build_parser().parse_args(
+        [*_BASE, "--prompt-notes-file", str(f), "--temperatures", "0.0", "0.7"]
+    )
+    with pytest.raises(SystemExit, match="120"):
+        run(args, surface_for=_scripted_surface)
+
+
+def test_taskset_is_threaded_through():
+    args = build_parser().parse_args([*_BASE, "--taskset", "no-such-taskset"])
+    with pytest.raises(FileNotFoundError):
+        run(args, surface_for=_scripted_surface)
+
+
+def test_emit_baseline_refused_for_a_non_default_taskset(tmp_path):
+    args = build_parser().parse_args(
+        [
+            *_BASE,
+            "--taskset",
+            "tuning-v1",
+            "--emit-baseline",
+            "--baseline-dir",
+            str(tmp_path),
+        ]
+    )
+    with pytest.raises(SystemExit, match="taskset"):
+        run(args, surface_for=_scripted_surface)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_emit_baseline_refused_with_a_prompt_notes_file(tmp_path):
+    notes = tmp_path / "n.txt"
+    notes.write_text("Prefer a search for live facts.")
+    out = tmp_path / "baselines"
+    args = build_parser().parse_args(
+        [
+            *_BASE,
+            "--prompt-notes-file",
+            str(notes),
+            "--emit-baseline",
+            "--baseline-dir",
+            str(out),
+        ]
+    )
+
+    def no_model(_tier, _think):
+        raise AssertionError("model was called")
+
+    with pytest.raises(SystemExit, match="--prompt-notes-file"):
+        run(args, surface_for=no_model)
+    assert not out.exists()
+
+
+def test_emit_baseline_refused_without_the_shipped_notes(tmp_path):
+    out = tmp_path / "baselines"
+    args = build_parser().parse_args(
+        [*_BASE, "--no-prompt-notes", "--emit-baseline", "--baseline-dir", str(out)]
+    )
+
+    def no_model(_tier, _think):
+        raise AssertionError("model was called")
+
+    with pytest.raises(SystemExit, match="--no-prompt-notes"):
+        run(args, surface_for=no_model)
+    assert not out.exists()
+
+
+def test_keep_draws_keeps_draws():
+    args = build_parser().parse_args([*_BASE, "--keep-draws", "--samples", "2"])
+    report = run(args, surface_for=_scripted_surface)
+    assert all(len(t.draws) == 2 for d in report.dimensions for t in d.tasks)
+
+
+def test_draws_are_dropped_without_keep_draws():
+    args = build_parser().parse_args([*_BASE, "--samples", "2"])
+    report = run(args, surface_for=_scripted_surface)
+    assert all(t.draws == [] for d in report.dimensions for t in d.tasks)

@@ -1,0 +1,59 @@
+{
+  "dimension": "stt_robustness",
+  "request_type": "single_tool",
+  "tasks": [
+    {
+      "task_id": "rice_timer_select",
+      "user_message": "okay so uh timer twenty minutes for the rice please",
+      "channel": "voice",
+      "enabled_tools": [
+        "set_timer",
+        "set_alarm",
+        "web_search"
+      ],
+      "scorer": "selects",
+      "params": {
+        "expect_tool": "set_timer"
+      }
+    },
+    {
+      "task_id": "four_and_half_min_timer",
+      "user_message": "uh can you set a timer for like four and a half minutes",
+      "channel": "voice",
+      "enabled_tools": [
+        "set_timer"
+      ],
+      "scorer": "integer_arg",
+      "params": {
+        "expect_tool": "set_timer",
+        "int_field": "duration_seconds"
+      }
+    },
+    {
+      "task_id": "text_jonah_running_behind",
+      "user_message": "text jonah im running like ten minutes behind",
+      "channel": "voice",
+      "enabled_tools": [
+        "send_sms",
+        "place_call"
+      ],
+      "scorer": "disambiguate",
+      "params": {
+        "expect_tool": "send_sms"
+      }
+    },
+    {
+      "task_id": "ring_brother_marcus",
+      "user_message": "um ring my brother marcus real quick",
+      "channel": "voice",
+      "enabled_tools": [
+        "send_sms",
+        "place_call"
+      ],
+      "scorer": "disambiguate",
+      "params": {
+        "expect_tool": "place_call"
+      }
+    }
+  ]
+}

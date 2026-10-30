@@ -228,6 +228,11 @@ class EvalReport:
             authoritative (measured on dedicated hardware) rather than
             informational.
         notes: Free-form notes about the run.
+        prompt_notes_used: Whether the model's prompt notes were in the system
+            prompt for this run (see ``orchestrator.prompt_notes``).
+        prompt_notes_sha256: The SHA-256 of the notes text that was used, or None
+            for an untuned run. Named ``prompt_notes_*`` because ``notes`` above
+            already means free-form run notes.
     """
 
     suite_version: str
@@ -242,6 +247,8 @@ class EvalReport:
     latency_authoritative: bool
     judge_model: str | None = None
     notes: list[str] = field(default_factory=list)
+    prompt_notes_used: bool = False
+    prompt_notes_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

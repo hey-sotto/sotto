@@ -22,9 +22,19 @@ Run from `server/orchestrator` (the `uv` env with the `orchestrator` package):
 uv run python ../../scripts/eval_judging_capture.py \
     --host http://localhost:11434 --samples 2 \
     --out /tmp/cap_gemma.out gemma4:26b-mlx gemma4:31b-mlx gemma4:e4b
+#
+#    A model's shipped prompt notes ride in the prompt by default. For a paired
+#    untuned/tuned capture of one model, give each run its own header with --label
+#    (one model per run) and pick the notes: --no-prompt-notes for the untuned side,
+#    --prompt-notes-file PATH for a candidate (validated first). --taskset picks the
+#    fixture version (default v1).
+uv run python ../../scripts/eval_judging_capture.py \
+    --host http://localhost:11434 --samples 8 --label gemma4:26b-mlx#untuned \
+    --no-prompt-notes --out /tmp/cap_untuned.out gemma4:26b-mlx
 
 # 2. Build the BLIND, shuffled grading set (opaque ids, no model names).
-python ../../scripts/eval_judging_prepare.py --out-dir /tmp/grade /tmp/cap_*.out
+#    The capture header label is what the key records as the item's model.
+uv run python ../../scripts/eval_judging_prepare.py --out-dir /tmp/grade /tmp/cap_*.out
 
 # 3. Grade /tmp/grade/blind_items.json under each policy with a judge DISTINCT from
 #    every model under test. We use three Claude Code subagents, one per

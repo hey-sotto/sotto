@@ -23,6 +23,13 @@ from pathlib import Path
 from ..config import DEFAULT_OLLAMA_HOST
 from ..model.backends.ollama import OllamaModelClient
 from ..model.router import ModelRouter
+from ..prompt_notes import (
+    NotesLookup,
+    fixed_prompt_notes,
+    load_prompt_notes,
+    no_prompt_notes,
+    validate_notes,
+)
 from . import SUITE_VERSION
 from .baseline import from_json, sanitize_tag, to_json
 from .compare import ModelMeta, compare_models, render_comparison
@@ -155,6 +162,37 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--seed", type=int, default=7, help="Base sampling seed (default: 7).")
+    notes = parser.add_mutually_exclusive_group()
+    notes.add_argument(
+        "--no-prompt-notes",
+        action="store_true",
+        help=(
+            "Run without the per-model prompt notes (the untuned side of a paired run). "
+            "Default: the shipped notes for --model, if any."
+        ),
+    )
+    notes.add_argument(
+        "--prompt-notes-file",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Run with the notes in this file in place of the shipped notes (a tuning "
+            "candidate). The file is validated against the shipped-notes rules first."
+        ),
+    )
+    parser.add_argument(
+        "--taskset",
+        default=SUITE_VERSION,
+        help=(
+            f"Task-set directory to load (default: {SUITE_VERSION}). A non-default "
+            "taskset is for tuning and cannot be combined with --emit-baseline."
+        ),
+    )
+    parser.add_argument(
+        "--keep-draws",
+        action="store_true",
+        help="Keep every draw's reply on the report (needed to read failures while tuning).",
+    )
     parser.add_argument(
         "--judge-model",
         default=None,
@@ -204,6 +242,35 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def notes_lookup_from_args(args: argparse.Namespace) -> NotesLookup:
+    """Pick the prompt-notes lookup the parsed flags ask for.
+
+    Arguments:
+        args: The parsed CLI arguments.
+
+    Returns:
+        ``no_prompt_notes`` for ``--no-prompt-notes``; a lookup returning the file's
+        text for ``--prompt-notes-file``; otherwise the shipped lookup.
+
+    Raises:
+        SystemExit: When ``--prompt-notes-file`` is unreadable or fails
+            ``validate_notes``, listing every problem.
+    """
+    if args.no_prompt_notes:
+        return no_prompt_notes
+    if args.prompt_notes_file is None:
+        return load_prompt_notes
+    try:
+        text = Path(args.prompt_notes_file).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise SystemExit(f"--prompt-notes-file cannot be read: {exc}") from exc
+    problems = validate_notes(text)
+    if problems:
+        listed = "\n".join(f"  - {problem}" for problem in problems)
+        raise SystemExit(f"--prompt-notes-file {args.prompt_notes_file} is not valid:\n{listed}")
+    return fixed_prompt_notes(text)
+
+
 def _write_baseline(report: EvalReport, baseline_dir: str) -> Path:
     """Write a report as a packaged baseline artifact and return its path.
 
@@ -228,12 +295,13 @@ def _write_baseline(report: EvalReport, baseline_dir: str) -> Path:
     return path
 
 
-def _run_sweep(args: argparse.Namespace, factory) -> list:  # type: ignore[no-untyped-def]
+def _run_sweep(args: argparse.Namespace, factory, notes_for: NotesLookup) -> list:  # type: ignore[no-untyped-def]
     """Run a temperature sweep for parsed arguments and print the curve.
 
     Arguments:
         args: The parsed CLI arguments (``args.temperatures`` is the sweep).
         factory: The surface factory single-turn dimensions run against.
+        notes_for: The prompt-notes lookup the sweep scores with.
 
     Returns:
         The ordered ``(temperature, EvalReport)`` pairs from run_sweep.
@@ -254,9 +322,10 @@ def _run_sweep(args: argparse.Namespace, factory) -> list:  # type: ignore[no-un
             temperatures=args.temperatures,
             samples=args.samples,
             dimensions=args.dimensions,
-            suite_version=SUITE_VERSION,
+            suite_version=args.taskset,
             surface_for=factory,
             host_label=args.host_label,
+            notes_for=notes_for,
             seed=args.seed,
         )
     )
@@ -298,12 +367,13 @@ def _run_compare(args: argparse.Namespace) -> None:
         print(render_comparison(comparison))
 
 
-def _run_think_sweep(args: argparse.Namespace, factory) -> list:  # type: ignore[no-untyped-def]
+def _run_think_sweep(args: argparse.Namespace, factory, notes_for: NotesLookup) -> list:  # type: ignore[no-untyped-def]
     """Run a thinking-effort sweep for parsed arguments and print the curve.
 
     Arguments:
         args: The parsed CLI arguments (``args.think_levels`` is the sweep).
         factory: The surface factory single-turn dimensions run against.
+        notes_for: The prompt-notes lookup the sweep scores with.
 
     Returns:
         The ordered ``(think_level, EvalReport)`` pairs from run_think_sweep.
@@ -324,9 +394,10 @@ def _run_think_sweep(args: argparse.Namespace, factory) -> list:  # type: ignore
             think_levels=args.think_levels,
             samples=args.samples,
             dimensions=args.dimensions,
-            suite_version=SUITE_VERSION,
+            suite_version=args.taskset,
             surface_for=factory,
             host_label=args.host_label,
+            notes_for=notes_for,
             temperature=args.temperature,
             seed=args.seed,
         )
@@ -390,6 +461,24 @@ def run(  # type: ignore[no-untyped-def]
     if args.model is None:
         raise SystemExit("one of --model or --compare is required")
 
+    if args.emit_baseline and args.taskset != SUITE_VERSION:
+        raise SystemExit(
+            f"--emit-baseline cannot be combined with --taskset {args.taskset} "
+            f"(only the {SUITE_VERSION} taskset produces a baseline; a tuning report is not one)"
+        )
+    if args.emit_baseline and args.prompt_notes_file is not None:
+        raise SystemExit(
+            "--emit-baseline cannot be combined with --prompt-notes-file "
+            "(a packaged baseline must reflect the shipped notes, never a candidate)"
+        )
+    if args.emit_baseline and args.no_prompt_notes:
+        raise SystemExit(
+            "--emit-baseline cannot be combined with --no-prompt-notes "
+            "(a packaged baseline must reflect the shipped notes, never their absence)"
+        )
+    # Validated before any model call so a bad candidate file fails fast.
+    notes_for = notes_lookup_from_args(args)
+
     factory = surface_for
     if factory is None:
 
@@ -398,11 +487,11 @@ def run(  # type: ignore[no-untyped-def]
 
     if args.temperatures:
         # A temperature sweep is a deterministic reliability curve; it does not judge.
-        return _run_sweep(args, factory)
+        return _run_sweep(args, factory, notes_for)
 
     if args.think_levels:
         # A thinking sweep charts quality-and-latency vs reasoning level per request type.
-        return _run_think_sweep(args, factory)
+        return _run_think_sweep(args, factory, notes_for)
 
     async def _execute() -> EvalReport:
         loop_router = router
@@ -440,8 +529,10 @@ def run(  # type: ignore[no-untyped-def]
                 think_modes=args.think_modes,
                 samples=args.samples,
                 dimensions=args.dimensions,
-                suite_version=SUITE_VERSION,
+                suite_version=args.taskset,
                 surface_for=factory,
+                notes_for=notes_for,
+                keep_draws=args.keep_draws,
                 client_for=client_factory,
                 router=loop_router,
                 host_label=args.host_label,

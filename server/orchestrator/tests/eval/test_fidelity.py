@@ -4,6 +4,7 @@
 from orchestrator.agent import VOICE_SYSTEM_PROMPT, PromptAssembler
 from orchestrator.eval.fidelity import REFERENCE_NOW, build_request, build_turn_context
 from orchestrator.eval.types import EvalTask
+from orchestrator.prompt_notes import fixed_prompt_notes
 
 
 def test_build_request_injects_pinned_context_block():
@@ -112,3 +113,10 @@ def test_build_request_preserves_seeded_assistant_tool_calls():
     assert [c.name for c in assistant.tool_calls] == ["send_sms"]
     assert assistant.tool_calls[0].id == "c1"
     assert assistant.tool_calls[0].arguments == {"to": "wife", "body": "late"}
+
+
+def test_build_request_carries_the_models_notes():
+    asm = PromptAssembler(notes_for=fixed_prompt_notes("Be terse."))
+    task = EvalTask(dimension="single_step", task_id="x", channel="text", user_message="hi")
+    req = build_request(task, model="m", assembler=asm)
+    assert "## Notes for this model\nBe terse." in req.messages[0].content

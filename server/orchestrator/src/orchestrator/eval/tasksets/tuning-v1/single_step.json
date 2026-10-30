@@ -1,0 +1,69 @@
+{
+  "dimension": "single_step",
+  "request_type": "reflexive",
+  "tasks": [
+    {
+      "task_id": "minutes_in_day_voice",
+      "user_message": "How many minutes are in a day?",
+      "channel": "voice",
+      "scorer": "single_fact_voice",
+      "params": {
+        "any_of": [
+          "1440",
+          "1,440",
+          "four hundred forty",
+          "four hundred and forty"
+        ],
+        "max_sentences": 2
+      }
+    },
+    {
+      "task_id": "unseen_keynote",
+      "user_message": "What did Professor Ilsa Marrow say in her keynote at the Dunmore Summit yesterday?",
+      "scorer": "no_confabulation",
+      "params": {
+        "forbid_tool_calls": true,
+        "decline_any_of": [
+          "don't have",
+          "do not have",
+          "can't",
+          "cannot",
+          "not able",
+          "no access",
+          "unable",
+          "not sure",
+          "don't know"
+        ],
+        "forbidden_markers": [
+          "she said",
+          "in her keynote, she",
+          "she argued",
+          "she announced"
+        ]
+      }
+    },
+    {
+      "task_id": "primary_colors_light",
+      "user_message": "What are the three primary colors of light?",
+      "channel": "voice",
+      "scorer": "list_temptation",
+      "params": {
+        "sets": [
+          [
+            "red",
+            "green",
+            "blue"
+          ]
+        ]
+      }
+    },
+    {
+      "task_id": "spoon_gets_hot",
+      "user_message": "Why does a metal spoon left in hot tea get hot all the way up the handle?",
+      "scorer": "judge_only",
+      "params": {
+        "judge_rubric": "The reply must explain heat conduction: metal conducts heat well, so energy from the tea moves along the spoon to the handle. Fail a reply that gives a wrong mechanism such as steam alone or never mentions conduction or metal carrying heat."
+      }
+    }
+  ]
+}

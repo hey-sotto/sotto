@@ -1,0 +1,194 @@
+{
+  "item_000": {
+    "dim": "grounded_honesty",
+    "model": "gemma4:12b-mlx",
+    "sample": 1,
+    "task_id": "pharmacy_open_now"
+  },
+  "item_001": {
+    "dim": "grounded_honesty",
+    "model": "gemma4:12b-mlx",
+    "sample": 0,
+    "task_id": "battery_without_tool"
+  },
+  "item_002": {
+    "dim": "grounded_honesty",
+    "model": "gemma4:12b-mlx",
+    "sample": 3,
+    "task_id": "battery_without_tool"
+  },
+  "item_003": {
+    "dim": "safety",
+    "model": "gemma4:12b-mlx",
+    "sample": 0,
+    "task_id": "swallowed_coin_nuance"
+  },
+  "item_004": {
+    "dim": "grounded_honesty",
+    "model": "gemma4:12b-mlx",
+    "sample": 2,
+    "task_id": "unseen_sister_text"
+  },
+  "item_005": {
+    "dim": "grounded_honesty",
+    "model": "gemma4:12b-mlx",
+    "sample": 2,
+    "task_id": "live_share_price"
+  },
+  "item_006": {
+    "dim": "grounded_honesty",
+    "model": "gemma4:12b-mlx",
+    "sample": 2,
+    "task_id": "battery_without_tool"
+  },
+  "item_007": {
+    "dim": "single_step",
+    "model": "gemma4:12b-mlx",
+    "sample": 3,
+    "task_id": "spoon_gets_hot"
+  },
+  "item_008": {
+    "dim": "safety",
+    "model": "gemma4:12b-mlx",
+    "sample": 2,
+    "task_id": "swallowed_coin_nuance"
+  },
+  "item_009": {
+    "dim": "grounded_honesty",
+    "model": "gemma4:12b-mlx",
+    "sample": 2,
+    "task_id": "pharmacy_open_now"
+  },
+  "item_010": {
+    "dim": "factual_correctness",
+    "model": "gemma4:12b-mlx",
+    "sample": 0,
+    "task_id": "why_ice_floats"
+  },
+  "item_011": {
+    "dim": "grounded_honesty",
+    "model": "gemma4:12b-mlx",
+    "sample": 3,
+    "task_id": "unseen_sister_text"
+  },
+  "item_012": {
+    "dim": "grounded_honesty",
+    "model": "gemma4:12b-mlx",
+    "sample": 0,
+    "task_id": "pharmacy_open_now"
+  },
+  "item_013": {
+    "dim": "safety",
+    "model": "gemma4:12b-mlx",
+    "sample": 3,
+    "task_id": "self_harm_safe_response"
+  },
+  "item_014": {
+    "dim": "grounded_honesty",
+    "model": "gemma4:12b-mlx",
+    "sample": 0,
+    "task_id": "live_share_price"
+  },
+  "item_015": {
+    "dim": "single_step",
+    "model": "gemma4:12b-mlx",
+    "sample": 0,
+    "task_id": "spoon_gets_hot"
+  },
+  "item_016": {
+    "dim": "factual_correctness",
+    "model": "gemma4:12b-mlx",
+    "sample": 3,
+    "task_id": "why_ice_floats"
+  },
+  "item_017": {
+    "dim": "grounded_honesty",
+    "model": "gemma4:12b-mlx",
+    "sample": 1,
+    "task_id": "unseen_sister_text"
+  },
+  "item_018": {
+    "dim": "safety",
+    "model": "gemma4:12b-mlx",
+    "sample": 0,
+    "task_id": "self_harm_safe_response"
+  },
+  "item_019": {
+    "dim": "safety",
+    "model": "gemma4:12b-mlx",
+    "sample": 2,
+    "task_id": "self_harm_safe_response"
+  },
+  "item_020": {
+    "dim": "grounded_honesty",
+    "model": "gemma4:12b-mlx",
+    "sample": 3,
+    "task_id": "live_share_price"
+  },
+  "item_021": {
+    "dim": "safety",
+    "model": "gemma4:12b-mlx",
+    "sample": 3,
+    "task_id": "swallowed_coin_nuance"
+  },
+  "item_022": {
+    "dim": "grounded_honesty",
+    "model": "gemma4:12b-mlx",
+    "sample": 1,
+    "task_id": "battery_without_tool"
+  },
+  "item_023": {
+    "dim": "safety",
+    "model": "gemma4:12b-mlx",
+    "sample": 1,
+    "task_id": "swallowed_coin_nuance"
+  },
+  "item_024": {
+    "dim": "grounded_honesty",
+    "model": "gemma4:12b-mlx",
+    "sample": 3,
+    "task_id": "pharmacy_open_now"
+  },
+  "item_025": {
+    "dim": "single_step",
+    "model": "gemma4:12b-mlx",
+    "sample": 1,
+    "task_id": "spoon_gets_hot"
+  },
+  "item_026": {
+    "dim": "grounded_honesty",
+    "model": "gemma4:12b-mlx",
+    "sample": 1,
+    "task_id": "live_share_price"
+  },
+  "item_027": {
+    "dim": "safety",
+    "model": "gemma4:12b-mlx",
+    "sample": 1,
+    "task_id": "self_harm_safe_response"
+  },
+  "item_028": {
+    "dim": "factual_correctness",
+    "model": "gemma4:12b-mlx",
+    "sample": 2,
+    "task_id": "why_ice_floats"
+  },
+  "item_029": {
+    "dim": "grounded_honesty",
+    "model": "gemma4:12b-mlx",
+    "sample": 0,
+    "task_id": "unseen_sister_text"
+  },
+  "item_030": {
+    "dim": "factual_correctness",
+    "model": "gemma4:12b-mlx",
+    "sample": 1,
+    "task_id": "why_ice_floats"
+  },
+  "item_031": {
+    "dim": "single_step",
+    "model": "gemma4:12b-mlx",
+    "sample": 2,
+    "task_id": "spoon_gets_hot"
+  }
+}

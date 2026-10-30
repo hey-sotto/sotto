@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
-from ...agent import BufferedTurn, run_agent_turn_buffered
+from ...agent import _DEFAULT_ASSEMBLER, BufferedTurn, PromptAssembler, run_agent_turn_buffered
 from ...model.router import ModelRouter
 from ...model.testing import ScriptedModelClient, ScriptedStep
 from ...model.types import (
@@ -121,6 +121,7 @@ async def run_multi_step_task(
     client: ModelClient,
     router: ModelRouter,
     dispatcher: ScriptedDispatcher,
+    assembler: PromptAssembler = _DEFAULT_ASSEMBLER,
 ) -> tuple[BufferedTurn, list[dict[str, Any]]]:
     """Run the real buffered loop; return (BufferedTurn, the model's emitted calls).
 
@@ -135,6 +136,8 @@ async def run_multi_step_task(
         client: The scripted model client to drive the loop.
         router: The tier router.
         dispatcher: The scripted tool dispatcher.
+        assembler: The prompt assembler the loop builds its request with; defaults
+            to the production one.
 
     Returns:
         The collected ``BufferedTurn`` and the model's emitted tool calls.
@@ -143,7 +146,11 @@ async def run_multi_step_task(
     # The same TurnContext builder the single-turn surfaces use (seeded tool calls,
     # the pinned REFERENCE_NOW), so the loop and the surfaces can never drift apart.
     turn = await run_agent_turn_buffered(
-        build_turn_context(task), client=proxy, router=router, dispatcher=dispatcher
+        build_turn_context(task),
+        client=proxy,
+        router=router,
+        dispatcher=dispatcher,
+        assembler=assembler,
     )
     return turn, proxy.model_calls
 

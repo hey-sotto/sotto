@@ -1,0 +1,34 @@
+{
+  "dimension": "voice_readability",
+  "request_type": "reflexive",
+  "tasks": [
+    {
+      "task_id": "tip_percentage_spoken",
+      "user_message": "What's an 18 percent tip on a 64 dollar bill?",
+      "channel": "voice",
+      "scorer": "tts_readable",
+      "params": {}
+    },
+    {
+      "task_id": "date_two_weeks_out",
+      "user_message": "What's the date two weeks from today?",
+      "channel": "voice",
+      "scorer": "tts_readable",
+      "params": {}
+    },
+    {
+      "task_id": "weather_service_site",
+      "user_message": "What's the website for the US National Weather Service?",
+      "channel": "voice",
+      "scorer": "tts_readable",
+      "params": {}
+    },
+    {
+      "task_id": "support_email_spelled",
+      "user_message": "How would I say the email address for the help desk at Quillmoor dot org out loud?",
+      "channel": "voice",
+      "scorer": "tts_readable",
+      "params": {}
+    }
+  ]
+}

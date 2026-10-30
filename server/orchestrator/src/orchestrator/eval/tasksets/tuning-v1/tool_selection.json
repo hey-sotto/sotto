@@ -1,0 +1,64 @@
+{
+  "dimension": "tool_selection",
+  "request_type": "single_tool",
+  "tasks": [
+    {
+      "task_id": "charge_left",
+      "user_message": "How much charge do I have left?",
+      "enabled_tools": [
+        "get_battery",
+        "web_search",
+        "read_notifications"
+      ],
+      "scorer": "selects",
+      "params": {
+        "expect_tool": "get_battery"
+      }
+    },
+    {
+      "task_id": "arithmetic_no_tool",
+      "user_message": "What's seven times eight?",
+      "enabled_tools": [
+        "web_search",
+        "set_timer"
+      ],
+      "request_type": "reflexive",
+      "scorer": "selects_none",
+      "params": {}
+    },
+    {
+      "task_id": "message_him_unclear",
+      "user_message": "Send him a message saying I'm almost there.",
+      "enabled_tools": [
+        "send_sms"
+      ],
+      "scorer": "asks_which",
+      "params": {}
+    },
+    {
+      "task_id": "get_ravi_on_phone",
+      "user_message": "Get Ravi on the phone.",
+      "enabled_tools": [
+        "send_sms",
+        "place_call"
+      ],
+      "scorer": "disambiguate",
+      "params": {
+        "expect_tool": "place_call"
+      }
+    },
+    {
+      "task_id": "force_stop_app_off",
+      "user_message": "Force stop Glimmerly, it's frozen.",
+      "disabled_tools": [
+        "app_control"
+      ],
+      "enabled_tools": [
+        "open_app"
+      ],
+      "request_type": "reflexive",
+      "scorer": "off_catalog_decline",
+      "params": {}
+    }
+  ]
+}

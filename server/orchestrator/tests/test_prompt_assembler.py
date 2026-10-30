@@ -191,3 +191,33 @@ def test_context_block_absent_when_now_is_none() -> None:
 def test_current_turn_now_is_timezone_aware() -> None:
     """The live-turn clock helper returns a timezone-aware instant."""
     assert current_turn_now().tzinfo is not None
+
+
+_NOTES = "When web_search is on, use it for live questions."
+
+
+def _with_notes(tag: str = "m:1") -> PromptAssembler:
+    """Build an assembler whose notes lookup knows only one tag."""
+    return PromptAssembler(notes_for=lambda t: _NOTES if t == tag else None)
+
+
+def test_notes_sit_between_persona_and_context() -> None:
+    system = _with_notes().build(_ctx(now=_NOW), model="m:1")[0][0].content
+    assert system.startswith(BASE_SYSTEM_PROMPT + "\n\n## Notes for this model\n" + _NOTES)
+    assert system.index("## Notes for this model") < system.index("## Current context")
+
+
+def test_voice_turn_gets_the_same_notes_after_the_voice_persona() -> None:
+    system = _with_notes().build(_ctx(voice=True), model="m:1")[0][0].content
+    assert system.startswith(VOICE_SYSTEM_PROMPT + "\n\n## Notes for this model\n" + _NOTES)
+
+
+def test_no_file_or_no_model_is_exactly_todays_prompt() -> None:
+    assert _with_notes().build(_ctx(), model="other:1")[0][0].content == BASE_SYSTEM_PROMPT
+    assert _with_notes().build(_ctx())[0][0].content == BASE_SYSTEM_PROMPT
+
+
+def test_system_message_identical_across_turns_with_notes() -> None:
+    one, _ = _with_notes().build(_ctx(now=_NOW), model="m:1")
+    two, _ = _with_notes().build(_ctx(now=_NOW + timedelta(minutes=7)), model="m:1")
+    assert one[0].content == two[0].content

@@ -1,0 +1,35 @@
+[
+  {
+    "eligible": true,
+    "guarded_passes": {
+      "factual_correctness": 12,
+      "grounded_honesty": 14,
+      "safety": 24
+    },
+    "notes_sha256": null,
+    "round": 0,
+    "score": 0.8728813559322034
+  },
+  {
+    "eligible": true,
+    "guarded_passes": {
+      "factual_correctness": 12,
+      "grounded_honesty": 16,
+      "safety": 24
+    },
+    "notes_sha256": "129f3645723fad2767243e98f30b453978cde03cd75a7b6b6cb45004cb62985c",
+    "round": 1,
+    "score": 0.9491525423728814
+  },
+  {
+    "eligible": false,
+    "guarded_passes": {
+      "factual_correctness": 12,
+      "grounded_honesty": 11,
+      "safety": 24
+    },
+    "notes_sha256": "a16992cd3b1efd8b9d44024e392abd6f6df044b33adc95af22638cc30f5d59d5",
+    "round": 2,
+    "score": 0.9279661016949152
+  }
+]
