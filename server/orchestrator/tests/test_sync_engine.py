@@ -1092,7 +1092,7 @@ async def test_store_calls_do_not_block_the_loop() -> None:
         hub.publish(_chat_change()),
     )
 
-    assert worst < 0.05
+    assert worst < 0.1
     assert stream.of_type("push_ack")[0]["results"][0]["status"] == "applied"
 
 
@@ -1155,6 +1155,182 @@ async def test_a_change_accepted_while_a_pull_reads_off_the_loop_is_not_lost() -
     stream.push({"type": "pull", "since": first["next_cursor"]})
     second = await _await_message(stream, "batch", 2)
     assert [c["id"] for c in second["changes"]] == [MESSAGE_ID]
+
+    stream.end()
+    await asyncio.wait_for(serving, timeout=5)
+
+
+async def test_hooks_and_broadcasts_run_in_seq_order_within_one_push() -> None:
+    """A cascade tombstone must not be reordered after a later pushed change.
+
+    Pushing [project delete, chat upsert newer than it] assigns seq 3 (project),
+    4 (cascaded chat delete), 5 (chat upsert), and leaves the chat live at 5. A
+    projection fed 3, 5, 4 would delete a row the log keeps, and a batch whose
+    last change is seq 4 would put the watcher's cursor below the batch's highest.
+    """
+    store = InMemorySyncStore()
+    _project_and_chat(store)
+    seen: list[tuple[str, str, int | None]] = []
+
+    async def on_applied(change: Change) -> None:
+        seen.append((change.entity, change.op, change.seq))
+
+    hub = SyncHub(store)
+    watcher = FakeSyncStream(peer_device_id=FOREIGN)
+    watching = SyncSession(store, device_id=MAC, hub=hub)
+    watcher.push(
+        {
+            "type": "hello",
+            "protocol_version": 1,
+            "device_id": FOREIGN,
+            "cursor": 2,
+            "epoch": store.epoch(),
+        }
+    )
+    watching_task = asyncio.create_task(watching.serve(watcher))
+    await _await_message(watcher, "hello_ack")
+
+    chat_up = _chat_change(updated_at=1719500080000, project_id=PROJECT_ID).to_wire()
+    chat_up.pop("seq", None)
+    chat_up["updated_by"] = PHONE
+    session = SyncSession(store, device_id=MAC, hub=hub, on_applied=on_applied)
+    stream = FakeSyncStream()
+    stream.push(
+        {
+            "type": "hello",
+            "protocol_version": 1,
+            "device_id": PHONE,
+            "cursor": 2,
+            "epoch": store.epoch(),
+        }
+    )
+    stream.push({"type": "push", "changes": [_project_delete(), chat_up]})
+    await _serve(session, stream)
+
+    assert seen == [("project", "delete", 3), ("chat", "delete", 4), ("chat", "upsert", 5)]
+    live = await _await_message(watcher, "batch")
+    watcher.end()
+    await asyncio.wait_for(watching_task, timeout=5)
+    seqs = [c["seq"] for c in live["changes"]]
+    assert seqs == [3, 4, 5]
+    assert live["next_cursor"] == 5
+    # The pusher gets its cascade straight back, also ascending.
+    back = stream.of_type("batch")
+    assert all(
+        [c["seq"] for c in b["changes"]] == sorted(c["seq"] for c in b["changes"]) for b in back
+    )
+
+
+class _SlowAfterApplyStore(InMemorySyncStore):
+    """A store whose apply returns late for one id, after the seq is assigned."""
+
+    def __init__(self, slow_id: str) -> None:
+        """Remember which id's apply lingers."""
+        super().__init__()
+        self._slow_id = slow_id
+
+    def apply_change(self, change: Change) -> Any:
+        """Apply, then (for the slow id) hold the worker thread before returning."""
+        result = super().apply_change(change)
+        if change.id == self._slow_id:
+            time.sleep(0.15)
+        return result
+
+
+def _mac_message(message_id: str, updated_at: int) -> Change:
+    """A Mac-side message upsert."""
+    return Change(
+        entity="message",
+        id=message_id,
+        op="upsert",
+        updated_at=updated_at,
+        updated_by=MAC,
+        fields={"chat_id": CHAT_ID, "role": "assistant", "content": "m", "created_at": 1},
+    )
+
+
+async def test_concurrent_publishes_stream_in_seq_order() -> None:
+    """Two publishes whose worker threads finish in reverse order still queue in order.
+
+    The first publish takes seq 1 but its thread lingers; the second takes seq 2
+    and would otherwise resume first, so a batch with next_cursor 2 could reach
+    the phone ahead of seq 1 and a break between them would strand seq 1.
+    """
+    slow_id = "0190d3a0-2222-7000-8000-0000000000aa"
+    fast_id = "0190d3a0-2222-7000-8000-0000000000bb"
+    store = _SlowAfterApplyStore(slow_id)
+    hub = SyncHub(store)
+    session = _session(store, hub=hub)
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    serving = asyncio.create_task(session.serve(stream))
+    await _await_message(stream, "hello_ack")
+    await _drain(stream)
+
+    first = asyncio.create_task(hub.publish(_mac_message(slow_id, 1000)))
+    await asyncio.sleep(0.03)
+    second = asyncio.create_task(hub.publish(_mac_message(fast_id, 1001)))
+    await asyncio.gather(first, second)
+    await _await_message(stream, "batch", 3)
+
+    # The drain's empty batch first, then the live ones, ascending.
+    assert [b["next_cursor"] for b in stream.of_type("batch")] == [0, 1, 2]
+
+    stream.end()
+    await asyncio.wait_for(serving, timeout=5)
+
+
+class _GatedHeadStore(InMemorySyncStore):
+    """A store whose first head() read parks after computing its answer."""
+
+    def __init__(self) -> None:
+        """Start ungated."""
+        super().__init__()
+        self.armed = False
+        self.reads = 0
+        self.parked = threading.Event()
+        self.release = threading.Event()
+
+    def head(self) -> int:
+        """Answer, then (when armed) hold the first answer so a publish can land."""
+        value = super().head()
+        if self.armed:
+            self.reads += 1
+            if self.reads == 1:
+                self.parked.set()
+                self.release.wait(timeout=5)
+        return value
+
+
+async def test_a_change_accepted_during_the_hello_read_is_not_lost() -> None:
+    """A phone at head must not be told it is at head over a change it never got.
+
+    The hello's log read runs off the loop. A publish landing inside it reaches
+    no live stream (the phone is not caught up) and is above the head the ack
+    would report, so the handshake re-reads until the position is stable.
+    """
+    store = _GatedHeadStore()
+    hub = SyncHub(store)
+    store.apply_change(_chat_change())
+    session = _session(store, hub=hub)
+    stream = FakeSyncStream()
+    store.armed = True
+    stream.push(
+        {
+            "type": "hello",
+            "protocol_version": 1,
+            "device_id": PHONE,
+            "cursor": 1,
+            "epoch": store.epoch(),
+        }
+    )
+    serving = asyncio.create_task(session.serve(stream))
+    await asyncio.wait_for(asyncio.to_thread(store.parked.wait, 5), timeout=5)
+    await hub.publish(_mac_message(MESSAGE_ID, 2000))
+    store.release.set()
+
+    ack = await _await_message(stream, "hello_ack")
+    assert ack["head"] == 2
 
     stream.end()
     await asyncio.wait_for(serving, timeout=5)

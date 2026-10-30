@@ -36,6 +36,7 @@ iroh stream in production and an in-memory duplex in tests.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from collections.abc import Awaitable, Callable
@@ -124,13 +125,9 @@ class SyncSession:
             stream: The attached, peer-verified sync stream.
         """
         self._stream = stream
-        registered = False
         try:
             if not await self._handshake(stream):
                 return
-            if self._hub is not None:
-                self._hub.register(self)
-                registered = True
             await self._run(stream)
         except FrameTooLargeError as exc:
             # A frame past the ceiling has its own code, and the stream is desynced
@@ -148,7 +145,7 @@ class SyncSession:
             _logger.exception("sync session failed")
             await self._send_error(stream, "internal", "the canonical store failed")
         finally:
-            if registered and self._hub is not None:
+            if self._hub is not None:
                 self._hub.unregister(self)
             self._stream = None
             await stream.aclose()
@@ -209,7 +206,19 @@ class SyncSession:
         # The phone's claimed ``device_id`` is deliberately not read: the peer's
         # real identity is the verified endpoint the sidecar attached, and a
         # claimed one would only be a way to spoof an LWW tiebreak (section 2).
-        head, epoch, gc_watermark = await asyncio.to_thread(self._log_position)
+        # Registered before the log is read, not after the ack: the read runs off
+        # the loop, so a change accepted meanwhile must find this session to flag
+        # (a session the hub cannot see would simply never hear about it).
+        if self._hub is not None:
+            self._hub.register(self)
+        while True:
+            self._live_skipped = False
+            head, epoch, gc_watermark = await asyncio.to_thread(self._log_position)
+            if not self._live_skipped:
+                break
+            # A change landed inside the read and was skipped (this session was
+            # not caught up), so `head` may sit below it. Read again rather than
+            # report a head the phone would then trust over a change it never got.
         cursor = message.get("cursor") or 0
         cursor = cursor if isinstance(cursor, int) and not isinstance(cursor, bool) else 0
         full_resync = _needs_full_resync(
@@ -221,7 +230,9 @@ class SyncSession:
         )
         # A phone that arrives already at head with nothing to resync has no drain
         # to run, so live streaming may start immediately (section 6.2).
-        self._caught_up = not full_resync and cursor == head
+        # No await since the loop above, so nothing can be skipped between the
+        # stable read and arming live streaming here.
+        self._caught_up = not full_resync and cursor == head and not self._live_skipped
         await self._send(
             stream,
             {
@@ -307,6 +318,15 @@ class SyncSession:
             await self._send_error(stream, "bad_request", "push.changes must be an array")
             return
 
+        # With a hub, the hub's ordering lock is held from the first apply until the
+        # batch is queued on every session, so two writers' live batches reach a
+        # phone in the order their seqs were assigned.
+        guard = self._hub.ordering() if self._hub is not None else contextlib.nullcontext()
+        async with guard:
+            await self._apply_push(stream, raw_changes)
+
+    async def _apply_push(self, stream: SyncStreamLike, raw_changes: list[Any]) -> None:
+        """Apply, mirror, acknowledge and fan out one push (caller holds the hub guard)."""
         results: list[dict[str, Any]] = []
         accepted: list[Change] = []
         cascaded: list[Change] = []
@@ -339,7 +359,11 @@ class SyncSession:
 
         # Mirrored before the ack so a fault writing the ack cannot leave an
         # applied change unmirrored; a hook fault never blocks the ack itself.
-        await _notify_applied(self._on_applied, accepted + cascaded)
+        # In seq order: a cascade tombstone seq-ordered below a later pushed
+        # change must reach the hook (and every batch) before it, or a projection
+        # would delete a row the log keeps.
+        ordered = _by_seq(accepted + cascaded)
+        await _notify_applied(self._on_applied, ordered)
         await self._send(stream, {"type": PUSH_ACK, "results": results})
 
         # The pusher already holds its own changes, but not the cascade the Mac
@@ -348,9 +372,9 @@ class SyncSession:
         # batch: a phone that pushed before draining pulls the cascade instead of
         # being handed a cursor above everything it has not seen.
         if cascaded:
-            await self.send_live(cascaded)
-        if self._hub is not None and (accepted or cascaded):
-            await self._hub.broadcast(accepted + cascaded, exclude=self)
+            await self.send_live(_by_seq(cascaded))
+        if self._hub is not None and ordered:
+            await self._hub.broadcast(ordered, exclude=self)
 
     async def _recv(self, stream: SyncStreamLike) -> dict[str, Any] | None:
         """Read and decode one message, or None at a clean end of stream."""
@@ -389,6 +413,7 @@ class SyncHub:
         self._store = store
         self._on_applied = on_applied
         self._sessions: list[SyncSession] = []
+        self._ordering = asyncio.Lock()
 
     @property
     def sessions(self) -> tuple[SyncSession, ...]:
@@ -403,6 +428,18 @@ class SyncHub:
         """Remove a session whose stream has ended."""
         if session in self._sessions:
             self._sessions.remove(session)
+
+    def ordering(self) -> asyncio.Lock:
+        """Return the lock that orders apply-through-enqueue across writers.
+
+        Applies run on worker threads, so two writers' coroutines can resume in
+        either order; without this lock the one holding the higher seq could queue
+        its live batch first, and a stream that broke between the two would leave
+        the phone with a cursor above a change it never received. Held across the
+        apply, the ``on_applied`` hook, and the fan-out, so a hook must not call
+        :meth:`publish` (the lock is not re-entrant).
+        """
+        return self._ordering
 
     async def publish(self, change: Change) -> ApplyResult:
         """Apply one Mac-side change and stream it to every open session.
@@ -419,12 +456,13 @@ class SyncHub:
         Returns:
             The store's :class:`ApplyResult`.
         """
-        result = await asyncio.to_thread(self._store.apply_change, change)
-        if result.status != "applied":
-            return result
-        applied = [_sequenced(change, result.seq), *result.cascade]
-        await _notify_applied(self._on_applied, applied)
-        await self.broadcast(applied)
+        async with self._ordering:
+            result = await asyncio.to_thread(self._store.apply_change, change)
+            if result.status != "applied":
+                return result
+            applied = _by_seq([_sequenced(change, result.seq), *result.cascade])
+            await _notify_applied(self._on_applied, applied)
+            await self.broadcast(applied)
         return result
 
     async def broadcast(self, changes: list[Change], exclude: SyncSession | None = None) -> None:
@@ -440,6 +478,11 @@ class SyncHub:
             if session is exclude:
                 continue
             await session.send_live(changes)
+
+
+def _by_seq(changes: list[Change]) -> list[Change]:
+    """Order applied changes by the seq the log assigned (stable for equal seqs)."""
+    return sorted(changes, key=lambda change: change.seq or 0)
 
 
 async def _notify_applied(hook: AppliedHook | None, changes: list[Change]) -> None:

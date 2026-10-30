@@ -30,10 +30,13 @@ is why a child edited more recently elsewhere survives its parent's delete.
 
 from __future__ import annotations
 
+import functools
+import threading
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from typing import Final, Literal
+from typing import Any, Concatenate, Final, Literal
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -199,6 +202,17 @@ class _Row:
     parent_id: str | None
 
 
+def _locked[**P, R](method: Callable[Concatenate[Any, P], R]) -> Callable[Concatenate[Any, P], R]:
+    """Run an :class:`InMemorySyncStore` method under the store's re-entrant lock."""
+
+    @functools.wraps(method)
+    def wrapper(self: Any, *args: P.args, **kwargs: P.kwargs) -> R:
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
 class InMemorySyncStore(SyncStore):
     """In-memory sync store for development and tests."""
 
@@ -208,7 +222,11 @@ class InMemorySyncStore(SyncStore):
         self._seq = 0
         self._epoch = new_uuid7()
         self._gc_watermark = 0
+        # Sessions call the store from worker threads, so every public method
+        # takes this lock. Re-entrant because the cascade re-enters apply_change.
+        self._lock = threading.RLock()
 
+    @_locked
     def apply_change(self, change: Change) -> ApplyResult:
         """Apply one change. See SyncStore.apply_change."""
         try:
@@ -237,6 +255,7 @@ class InMemorySyncStore(SyncStore):
             cascade = self._catch_up_cascade(change, parent_id)
         return ApplyResult(status="applied", seq=self._rows[change.id].change.seq, cascade=cascade)
 
+    @_locked
     def changes_since(self, since: int, limit: int = DEFAULT_PULL_LIMIT) -> list[Change]:
         """Return the next page of changes. See SyncStore.changes_since."""
         rows = sorted(
@@ -245,23 +264,28 @@ class InMemorySyncStore(SyncStore):
         )
         return [_copy(change) for change in rows[: _page_size(limit)]]
 
+    @_locked
     def head(self) -> int:
         """Return the current maximum seq. See SyncStore.head."""
         return self._seq
 
+    @_locked
     def epoch(self) -> str:
         """Return the store epoch. See SyncStore.epoch."""
         return self._epoch
 
+    @_locked
     def bump_epoch(self) -> str:
         """Regenerate the store epoch. See SyncStore.bump_epoch."""
         self._epoch = new_uuid7()
         return self._epoch
 
+    @_locked
     def gc_watermark(self) -> int:
         """Return the collected-tombstone watermark. See SyncStore.gc_watermark."""
         return self._gc_watermark
 
+    @_locked
     def gc_tombstones(
         self, now_ms: int | None = None, horizon_ms: int = TOMBSTONE_HORIZON_MS
     ) -> int:
@@ -277,6 +301,7 @@ class InMemorySyncStore(SyncStore):
             del self._rows[row.change.id]
         return len(expired)
 
+    @_locked
     def get(self, entity_id: str) -> Change | None:
         """Return one stored record. See SyncStore.get."""
         row = self._rows.get(entity_id)

@@ -171,9 +171,12 @@ the **phone edge** and in **packaging**:
   (`updated_by` is the LWW tiebreak, so a mismatch is a `rejected` / `updated_by_mismatch` ack and
   never reaches the log), every store call runs off the event loop (`asyncio.to_thread`, since the
   SQL store retries with a blocking sleep), and `SyncSession` / `SyncHub` take an `on_applied`
-  hook awaited for each change the log accepted as the winner plus each cascade tombstone (a hook
-  fault is logged, never fatal). Because a pull now reads on a worker thread, `send_live` records
-  a skipped batch and the pull reports `has_more` rather than arm live streaming over it. Still open: the orchestrator never
+  hook awaited for each change the log accepted as the winner plus each cascade tombstone, in
+  `seq` order (a hook fault is logged, never fatal; a hook must not call `SyncHub.publish`). Because
+  store calls run on worker threads, the hub holds one ordering lock from a write's apply until its
+  live batch is queued (so batches reach a phone in `seq` order), a pull reports `has_more` rather
+  than arm live streaming over a change `send_live` skipped mid-read, and a hello registers with
+  the hub first and re-reads the log until nothing was skipped. Still open: the orchestrator never
   calls that attach or constructs a `SyncSession` (no acceptor in `main.py`), so an admitted sync
   stream just waits in the sidecar's queue. Also open: the phone mirror is in-memory only, so it
   backfills from `cursor = 0` each launch (the Room mirror the spec calls for is a drop-in behind
