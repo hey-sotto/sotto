@@ -143,13 +143,16 @@ the **phone edge** and in **packaging**:
   and `models_rest.py` exposes `GET /v1/models` (`{models, active, recommended, evaluations_url,
   loaded}`, each model carrying its `evaluation` verdict or null), `POST /v1/models/active` (a tag
   only, `null` is a `422`; pin-then-persist, serialized by a lock, then unload the previous model
-   with `keep_alive: 0` so two models are never both resident, a failed unload only logged), and `POST /v1/models/pull` (ndjson progress). The
+   with `keep_alive: 0` so two models are never both resident, a failed unload only logged; the
+   unload is skipped for a tag sharing the new one's digest, since Ollama keys runners by weights,
+   and a new model missing from `/api/ps` afterwards is re-pinned; the whole switch is bounded by
+   `_SWITCH_TIMEOUT_S`, a 502 on expiry), and `POST /v1/models/pull` (ndjson progress). The
   selected model is pinned on startup whatever its source; one that will not load is a warning
   naming the pull command, not a startup failure. **`pin` verifies residency**:
   a `200` from `/api/generate` does not prove the model loaded (a tag that is not pulled, or an
   `*-mlx` tag on an Ollama build too old to have the MLX engine, answers the empty generate without
   loading), so `pin` re-reads `/api/ps` and raises if the model is not resident, rather than letting
-  a phantom "active but not loaded" model be persisted (the `_is_resident` compare is exact, not a
+  a phantom "active but not loaded" model be persisted (the `is_resident` compare is exact, not a
   prefix, so `gemma4:26b-mlx` is never counted resident because `gemma4:26b` is loaded). The Mac companion side is
   done too (#294, see the mac-app bullet). The app side is wired too (#226, #418): the top bar's
   `ModelPickerBadge` shows the tag the Mac confirmed or last served. It is re-read when the sheet
