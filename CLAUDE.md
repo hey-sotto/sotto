@@ -144,6 +144,16 @@ the **phone edge** and in **packaging**:
   loaded}`, each model carrying its `evaluation` verdict or null), `POST /v1/models/active` (a tag
   only, `null` is a `422`; pin-then-persist, serialized by a lock, then unload the previous model
    with `keep_alive: 0` so two models are never both resident, a failed unload only logged; the
+   unload is **deferred until the previous model is idle**: every turn holds the tag it read for its
+   whole run (each tool-loop step, the voice reply, and the memory capture after a streamed reply)
+   through the `model_usage` registry, and the switch answers at once while a background task waits
+   for the old tag's holds to drop (bounded by `_CLEANUP_TIMEOUT_S`, after which it unloads anyway
+   and logs each late turn as it ends, since such a turn may load it again), then re-checks under the
+   switch lock that the old tag is not the active pick again. Without the wait, a multi-step turn
+   would reload the old model on its next step and, with `OLLAMA_KEEP_ALIVE=-1`, leave two models
+   resident. A turn must take its hold in the same synchronous step as `selected_model()` (no
+   `await` between them), and a streamed turn's hold rides `_LeaseReleasingStreamingResponse`, not
+   the handler, because its body runs after the handler returns; the
    unload is skipped for a tag sharing the new one's digest, since Ollama keys runners by weights,
    and a new model missing from `/api/ps` afterwards is re-pinned; the pin is bounded by
    `_PIN_TIMEOUT_S`, a 502 on expiry, after which the requested tag is unloaded best-effort unless

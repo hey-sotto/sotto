@@ -51,6 +51,7 @@ from fastapi import Depends, FastAPI, Header, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.types import Receive, Scope, Send
 
 from orchestrator import crypto, panic
 from orchestrator.__about__ import __version__
@@ -88,7 +89,8 @@ from orchestrator.memory_retrieval import MemoryRetriever
 from orchestrator.model.backends.ollama import ModelBackendError, OllamaModelClient
 from orchestrator.model.types import ModelClient, ModelMessage, TurnContext
 from orchestrator.model_prefs import ModelPrefs, resolve_selected_model
-from orchestrator.models_rest import ModelManagementClient
+from orchestrator.model_usage import ModelLease, model_usage
+from orchestrator.models_rest import ModelManagementClient, cancel_pending_releases
 from orchestrator.models_rest import router as models_router
 from orchestrator.rest import router as rest_router
 from orchestrator.schemas import (
@@ -295,6 +297,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         for sweeper in sweepers:
             with contextlib.suppress(asyncio.CancelledError):
                 await sweeper
+        await cancel_pending_releases()
 
 
 app = FastAPI(
@@ -1241,9 +1244,99 @@ async def chat_completions(
             code="model_not_found",
         )
     # Read the selection once per turn: the loop, the capture extraction, and the
-    # reported model all name the same tag even if the pick changes mid-turn.
+    # reported model all name the same tag even if the pick changes mid-turn. The turn
+    # holds that tag until it ends, so a switch meanwhile defers unloading it; the hold
+    # is taken in the same step as the read, so no switch can land between the two.
     model = selected_model()
+    lease = model_usage.acquire(model)
+    try:
+        return await _complete_on_model(
+            request,
+            response,
+            ctx,
+            history,
+            client=client,
+            model=model,
+            lease=lease,
+            x_sotto_project_id=x_sotto_project_id,
+            x_sotto_chat_id=x_sotto_chat_id,
+        )
+    except BaseException:
+        lease.release()
+        raise
 
+
+class _LeaseReleasingStreamingResponse(StreamingResponse):
+    """A streamed reply that releases its turn's model lease once it is fully sent.
+
+    The body (the agent loop and the memory capture) runs after the handler returns,
+    so the lease cannot be released in the handler. Releasing it here covers every
+    way the response ends: completed, failed, or cut off by a client disconnect.
+
+    Arguments:
+        content: The body iterator.
+        lease: The turn's model lease.
+        media_type: The response media type.
+        headers: The response headers.
+    """
+
+    def __init__(
+        self,
+        content: AsyncIterator[str],
+        *,
+        lease: ModelLease,
+        media_type: str,
+        headers: dict[str, str],
+    ) -> None:
+        super().__init__(content, media_type=media_type, headers=headers)
+        self._lease = lease
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Send the response, then release the lease however sending ended.
+
+        Arguments:
+            scope: The ASGI scope.
+            receive: The ASGI receive channel.
+            send: The ASGI send channel.
+        """
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._lease.release()
+
+
+async def _complete_on_model(
+    request: ChatCompletionRequest,
+    response: Response,
+    ctx: TurnContext,
+    history: list[ModelMessage],
+    *,
+    client: ModelClient,
+    model: str,
+    lease: ModelLease,
+    x_sotto_project_id: str | None,
+    x_sotto_chat_id: str | None,
+) -> ChatCompletionResponse | StreamingResponse:
+    """Run a completion turn on ``model``, which the turn holds through ``lease``.
+
+    A buffered turn releases the lease before returning; a streamed turn hands it
+    to the response, which releases it after the last byte (memory capture
+    included). The caller releases it if this raises.
+
+    Arguments:
+        request: The chat completion request body.
+        response: The response object, for the echoed id headers.
+        ctx: The turn context, routed here.
+        history: The request's messages as model messages.
+        client: The model client.
+        model: The backend tag the turn runs on.
+        lease: The turn's hold on ``model``.
+        x_sotto_project_id: The ``X-Sotto-Project-Id`` routing header.
+        x_sotto_chat_id: The ``X-Sotto-Chat-Id`` routing header.
+
+    Returns:
+        The aggregated completion, or the streamed SSE response.
+    """
     project, chat_id = _resolve_routing(
         request, project_header=x_sotto_project_id, chat_header=x_sotto_chat_id
     )
@@ -1301,11 +1394,16 @@ async def chat_completions(
         # mistake "" for a real chat and pin its cache to it (api.md 7.5).
         if chat_id is not None:
             headers["X-Sotto-Chat-Id"] = chat_id
-        return StreamingResponse(body, media_type="text/event-stream", headers=headers)
+        return _LeaseReleasingStreamingResponse(
+            body, lease=lease, media_type="text/event-stream", headers=headers
+        )
 
-    turn = await run_agent_turn_buffered(
-        ctx, client=client, model=model, dispatcher=_tool_dispatcher, audit=_audit_log
-    )
+    try:
+        turn = await run_agent_turn_buffered(
+            ctx, client=client, model=model, dispatcher=_tool_dispatcher, audit=_audit_log
+        )
+    finally:
+        lease.release()
     # A backend that failed mid-turn yields finish_reason "error". Surface it as a
     # 502 rather than a 200 with empty content, and return before persisting so a
     # failed generation never pollutes the canonical store (api.md section 9.1).

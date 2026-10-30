@@ -58,6 +58,7 @@ from orchestrator.model.types import (
     TurnCompleted,
     TurnContext,
 )
+from orchestrator.model_usage import model_usage
 from orchestrator.ogg import OggOpusConcatenator
 from orchestrator.store import Message
 from orchestrator.stt.types import (
@@ -627,18 +628,24 @@ async def _drive_turn(
         # (main._recall_memories): best-effort, scope-filtered, and off by default,
         # so a voice turn recalls exactly what a text turn in the same project would.
         ctx.memories = await main._recall_memories(ctx, memory_overrides)
+        # The reply holds the model it read until generation ends, so a switch
+        # meanwhile defers unloading it (see orchestrator.model_usage). The hold is
+        # taken in the same step as the read, with no await between them.
         model = main.selected_model()
 
         worker = asyncio.create_task(synth_worker())
-        async with aclosing(
-            run_agent_turn(
-                ctx,
-                client=model_client,
-                model=model,
-                dispatcher=main._tool_dispatcher,
-                audit=main._audit_log,
-            )
-        ) as events:
+        async with (
+            model_usage.hold(model),
+            aclosing(
+                run_agent_turn(
+                    ctx,
+                    client=model_client,
+                    model=model,
+                    dispatcher=main._tool_dispatcher,
+                    audit=main._audit_log,
+                )
+            ) as events,
+        ):
             async for event in events:
                 if isinstance(event, AssistantTextDelta):
                     if not event.text:

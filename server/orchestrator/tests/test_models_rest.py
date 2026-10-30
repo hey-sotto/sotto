@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
@@ -37,10 +38,14 @@ from orchestrator.eval.verdict import DEFAULT_RECOMMENDED, EVALUATIONS_URL, SUMM
 from orchestrator.main import app
 from orchestrator.model.backends.ollama import ModelBackendError
 from orchestrator.model_prefs import ModelPrefs
+from orchestrator.model_usage import model_usage
 from orchestrator.models_rest import (
+    _switch_lock,
+    cancel_pending_releases,
     get_eval_reports_dir,
     get_model_management_client,
     get_packaged_comparison,
+    wait_for_pending_releases,
 )
 
 _COMPLETE_DIMS = ("tool_selection", "tool_args", "restraint", "stt_robustness", "multi_step")
@@ -305,6 +310,7 @@ async def test_set_active_pins_then_persists(
 ) -> None:
     """POST /v1/models/active pins the model and persists it as the active choice."""
     response = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    await wait_for_pending_releases()
     assert response.status_code == 200
     assert response.json()["active"] == "gemma4:31b"
     assert fake_client.pinned == ["gemma4:31b"]
@@ -321,6 +327,7 @@ async def test_setting_no_model_is_rejected(
     """A null, missing or empty model is a validation error and changes nothing."""
     prefs.set_active("gemma4:31b")
     response = await http.post("/v1/models/active", json=body)
+    await wait_for_pending_releases()
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "schema_validation"
     assert prefs.get_active() == "gemma4:31b"
@@ -332,6 +339,7 @@ async def test_set_active_becomes_the_selected_model(
 ) -> None:
     """After a switch, the selected model every turn runs on is the active tag."""
     await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    await wait_for_pending_releases()
     from orchestrator.main import selected_model
 
     assert selected_model() == "gemma4:31b"
@@ -343,6 +351,7 @@ async def test_set_active_bad_tag_is_404_and_does_not_persist(
     """An unknown tag returns 404 model_not_found and leaves no active persisted."""
     fake_client.pin_error = ModelBackendError("model 'nope' not found", status_code=404)
     response = await http.post("/v1/models/active", json={"model": "nope"})
+    await wait_for_pending_releases()
     assert response.status_code == 404
     error = response.json()["error"]
     assert error["code"] == "model_not_found"
@@ -355,6 +364,7 @@ async def test_set_active_unloads_the_previous_model(
     """A switch releases the model it replaces, after the new one is resident."""
     prefs.set_active("gemma4:26b")
     response = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    await wait_for_pending_releases()
     assert response.status_code == 200
     assert fake_client.pinned == ["gemma4:31b"]
     assert fake_client.unloaded == ["gemma4:26b"]
@@ -366,6 +376,7 @@ async def test_reselecting_the_model_in_use_unloads_nothing(
     """Picking the model already in use re-pins it and never unloads it."""
     prefs.set_active("gemma4:31b")
     await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    await wait_for_pending_releases()
     assert fake_client.pinned == ["gemma4:31b"]
     assert fake_client.unloaded == []
 
@@ -377,6 +388,7 @@ async def test_a_failed_unload_does_not_fail_the_switch(
     prefs.set_active("gemma4:26b")
     fake_client.unload_error = ModelBackendError("backend down", status_code=502)
     response = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    await wait_for_pending_releases()
     assert response.status_code == 200
     assert response.json()["active"] == "gemma4:31b"
     assert prefs.get_active() == "gemma4:31b"
@@ -389,6 +401,7 @@ async def test_a_failed_pin_unloads_nothing(
     prefs.set_active("gemma4:26b")
     fake_client.pin_error = ModelBackendError("model 'nope' not found", status_code=404)
     await http.post("/v1/models/active", json={"model": "nope:1b"})
+    await wait_for_pending_releases()
     assert fake_client.unloaded == []
     assert prefs.get_active() == "gemma4:26b"
 
@@ -404,6 +417,7 @@ async def test_an_unsaved_switch_releases_the_new_model_and_keeps_the_old(
     # A directory where the temp file goes makes the save fail.
     (tmp_path / "prefs.json.tmp").mkdir()
     response = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    await wait_for_pending_releases()
     assert response.status_code == 500
     assert response.json()["error"]["code"] == "model_prefs_unwritable"
     assert fake_client.pinned == ["gemma4:31b"]
@@ -416,6 +430,7 @@ async def test_a_bare_name_is_stored_as_latest(
 ) -> None:
     """A tagless pick is pinned, saved and reported as `name:latest`, as Ollama lists it."""
     response = await http.post("/v1/models/active", json={"model": "foo"})
+    await wait_for_pending_releases()
     assert response.json()["active"] == "foo:latest"
     assert fake_client.pinned == ["foo:latest"]
     assert prefs.get_active() == "foo:latest"
@@ -435,6 +450,7 @@ async def test_concurrent_switches_never_pin_at_once(
     await asyncio.sleep(0.05)
     gate.set()
     responses = await asyncio.gather(first, second)
+    await wait_for_pending_releases()
     assert [r.status_code for r in responses] == [200, 200]
     assert fake_client.max_pins_in_flight == 1
     assert prefs.get_active() == fake_client.pinned[-1]
@@ -451,6 +467,7 @@ async def test_a_digest_sharing_alias_is_not_unloaded(
     ]
     prefs.set_active("gemma4:latest")
     response = await http.post("/v1/models/active", json={"model": "gemma4:26b"})
+    await wait_for_pending_releases()
     assert response.status_code == 200
     assert fake_client.unloaded == []
     assert fake_client.pinned == ["gemma4:26b"]
@@ -466,16 +483,18 @@ async def test_different_digests_still_unload(
     ]
     prefs.set_active("gemma4:26b")
     await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    await wait_for_pending_releases()
     assert fake_client.unloaded == ["gemma4:26b"]
 
 
 async def test_a_model_dropped_by_the_unload_is_pinned_again(
     http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
 ) -> None:
-    """If the unload took the new model with it, the switch pins it again before answering."""
+    """If the unload took the new model with it, the release pins it again."""
     prefs.set_active("gemma4:26b")
     fake_client.unload_drops_all = True
     response = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    await wait_for_pending_releases()
     assert response.status_code == 200
     assert fake_client.unloaded == ["gemma4:26b"]
     assert fake_client.pinned == ["gemma4:31b", "gemma4:31b"]
@@ -494,6 +513,7 @@ async def test_the_new_model_resident_under_an_alias_is_not_pinned_again(
     fake_client.loaded_after_unload = [{"name": "big:latest", "digest": "sha256:b"}]
     prefs.set_active("gemma4:26b")
     response = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    await wait_for_pending_releases()
     assert response.status_code == 200
     assert fake_client.unloaded == ["gemma4:26b"]
     assert fake_client.pinned == ["gemma4:31b"]
@@ -511,6 +531,7 @@ async def test_a_similar_name_with_another_digest_is_pinned_again(
     fake_client.loaded_after_unload = [{"name": "gemma4:26b-mlx", "digest": "sha256:mlx"}]
     prefs.set_active("old:1b")
     response = await http.post("/v1/models/active", json={"model": "gemma4:26b"})
+    await wait_for_pending_releases()
     assert response.status_code == 200
     assert fake_client.pinned == ["gemma4:26b", "gemma4:26b"]
 
@@ -526,6 +547,7 @@ async def test_a_hung_switch_times_out_and_frees_the_lock(
     prefs.set_active("gemma4:26b")
     fake_client.pin_gate = asyncio.Event()  # never set: the pin hangs
     response = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    await wait_for_pending_releases()
     assert response.status_code == 502
     assert response.json()["error"]["code"] == "model_backend_unavailable"
     assert prefs.get_active() == "gemma4:26b"
@@ -534,6 +556,7 @@ async def test_a_hung_switch_times_out_and_frees_the_lock(
 
     fake_client.pin_gate = None
     second = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    await wait_for_pending_releases()
     assert second.status_code == 200
     assert prefs.get_active() == "gemma4:31b"
 
@@ -672,12 +695,14 @@ async def test_a_hung_cleanup_still_reports_the_saved_switch(
     prefs.set_active("gemma4:26b")
     fake_client.unload_gate = asyncio.Event()  # never set: the unload hangs
     response = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    await wait_for_pending_releases()
     assert response.status_code == 200
     assert response.json()["active"] == "gemma4:31b"
     assert prefs.get_active() == "gemma4:31b"
 
     fake_client.unload_gate = None
     second = await http.post("/v1/models/active", json={"model": "gemma4:26b"})
+    await wait_for_pending_releases()
     assert second.status_code == 200
     assert prefs.get_active() == "gemma4:26b"
 
@@ -690,6 +715,7 @@ async def test_a_failed_discard_still_returns_the_502(
     fake_client.pin_error = ModelBackendError("did not become resident", status_code=502)
     fake_client.unload_error = ModelBackendError("backend down", status_code=502)
     response = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    await wait_for_pending_releases()
     assert response.status_code == 502
     assert prefs.get_active() == "gemma4:26b"
 
@@ -705,7 +731,9 @@ async def test_a_failed_pin_of_the_active_weights_unloads_nothing(
     prefs.set_active("gemma4:26b")
     fake_client.pin_error = ModelBackendError("did not become resident", status_code=502)
     alias = await http.post("/v1/models/active", json={"model": "gemma4:latest"})
+    await wait_for_pending_releases()
     same = await http.post("/v1/models/active", json={"model": "gemma4:26b"})
+    await wait_for_pending_releases()
     assert (alias.status_code, same.status_code) == (502, 502)
     assert fake_client.unloaded == []
 
@@ -717,4 +745,113 @@ async def test_a_failed_pin_unloads_a_different_model(
     prefs.set_active("gemma4:26b")
     fake_client.pin_error = ModelBackendError("did not become resident", status_code=502)
     await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    await wait_for_pending_releases()
     assert fake_client.unloaded == ["gemma4:31b"]
+
+
+async def test_a_switch_waits_for_turns_on_the_old_model_before_unloading_it(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """A turn still running on the old model keeps it loaded until the turn ends."""
+    prefs.set_active("gemma4:26b")
+    turn = model_usage.acquire("gemma4:26b")
+    try:
+        response = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+        assert response.status_code == 200
+        assert prefs.get_active() == "gemma4:31b"
+        await asyncio.sleep(0.05)
+        assert fake_client.unloaded == []
+    finally:
+        turn.release()
+    await wait_for_pending_releases()
+    assert fake_client.unloaded == ["gemma4:26b"]
+
+
+async def test_a_turn_that_outlasts_the_wait_is_unloaded_anyway_and_logged(
+    http: httpx.AsyncClient,
+    fake_client: FakeManagementClient,
+    prefs: ModelPrefs,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A wait that times out unloads the old model and names the late turn as it ends."""
+    monkeypatch.setattr("orchestrator.models_rest._CLEANUP_TIMEOUT_S", 0.05)
+    prefs.set_active("gemma4:26b")
+    turn = model_usage.acquire("gemma4:26b")
+    with caplog.at_level(logging.WARNING):
+        try:
+            await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+            await wait_for_pending_releases()
+            assert fake_client.unloaded == ["gemma4:26b"]
+            assert "gemma4:26b is still in use by 1 turn(s)" in caplog.text
+        finally:
+            turn.release()
+    assert "finished after gemma4:26b was unloaded" in caplog.text
+
+
+async def test_switching_back_before_the_release_keeps_the_model(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """A switch back to the old model before its deferred unload runs keeps it loaded."""
+    prefs.set_active("gemma4:26b")
+    turn = model_usage.acquire("gemma4:26b")
+    try:
+        await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+        back = await http.post("/v1/models/active", json={"model": "gemma4:26b"})
+        assert back.status_code == 200
+    finally:
+        turn.release()
+    await wait_for_pending_releases()
+    assert "gemma4:26b" not in fake_client.unloaded
+    assert fake_client.unloaded == ["gemma4:31b"]
+
+
+async def test_a_release_skips_a_model_new_turns_hold_again(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """A model switched away, back, and away again is released once its last turn ends."""
+    prefs.set_active("gemma4:26b")
+    first = model_usage.acquire("gemma4:26b")
+    await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    await http.post("/v1/models/active", json={"model": "gemma4:26b"})
+    second = model_usage.acquire("gemma4:26b")
+    await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    first.release()
+    await asyncio.sleep(0.05)
+    assert "gemma4:26b" not in fake_client.unloaded
+    second.release()
+    await wait_for_pending_releases()
+    assert fake_client.unloaded.count("gemma4:26b") == 1
+
+
+async def test_shutdown_cancels_a_release_still_waiting(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """Cancelling the pending releases leaves nothing running and unloads nothing."""
+    prefs.set_active("gemma4:26b")
+    turn = model_usage.acquire("gemma4:26b")
+    try:
+        await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+        await cancel_pending_releases()
+        await wait_for_pending_releases()
+    finally:
+        turn.release()
+    assert fake_client.unloaded == []
+
+
+async def test_a_hold_taken_before_the_unload_resumes_the_wait(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """A turn that takes the old model between the wait ending and the unload is waited for."""
+    prefs.set_active("gemma4:26b")
+    first = model_usage.acquire("gemma4:26b")
+    await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    async with _switch_lock():
+        first.release()
+        await asyncio.sleep(0.01)
+        late = model_usage.acquire("gemma4:26b")
+    await asyncio.sleep(0.05)
+    assert fake_client.unloaded == []
+    late.release()
+    await wait_for_pending_releases()
+    assert fake_client.unloaded == ["gemma4:26b"]

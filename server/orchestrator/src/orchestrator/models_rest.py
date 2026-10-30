@@ -37,6 +37,7 @@ from orchestrator.eval.verdict import EVALUATIONS_URL
 from orchestrator.model.backends.ollama import ModelBackendError, is_resident
 from orchestrator.model.tags import canonical_tag
 from orchestrator.model_prefs import ModelPrefs
+from orchestrator.model_usage import model_usage
 from orchestrator.schemas import (
     ActiveModelRequest,
     ActiveModelResponse,
@@ -165,7 +166,8 @@ def get_eval_reports_dir() -> Path:
 # A cold pin of the largest model Sotto runs (a 31B at Q4 read from disk into unified
 # memory) takes tens of seconds; five minutes leaves wide headroom while still freeing the
 # switch lock if the backend hangs, so one stuck pin cannot block every later switch. The
-# cleanup after a saved switch can re-pin, a cold load too, so it gets the same bound.
+# cleanup after a saved switch can re-pin, a cold load too, so it gets the same bound, and
+# the same bound caps how long the cleanup waits for the turns still on the old model.
 _PIN_TIMEOUT_S = 300.0
 _CLEANUP_TIMEOUT_S = 300.0
 # Discarding a failed pin is one tags read and one unload, never a load.
@@ -175,6 +177,11 @@ _DISCARD_TIMEOUT_S = 30.0
 # persist in either order, leaving the saved pick and the resident model apart.
 # asyncio locks belong to the loop that first waits on them, so one is kept per loop.
 _switch_locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
+
+
+# The deferred release of each replaced model still waiting for its turns to finish,
+# by tag: at most one per tag, referenced until it ends so shutdown can cancel it.
+_pending_releases: dict[str, asyncio.Task[None]] = {}
 
 
 def _switch_lock() -> asyncio.Lock:
@@ -189,6 +196,37 @@ def _switch_lock() -> asyncio.Lock:
         _switch_locks.clear()
         lock = _switch_locks[loop] = asyncio.Lock()
     return lock
+
+
+async def wait_for_pending_releases() -> None:
+    """Wait until every deferred release scheduled so far has finished.
+
+    Each release logs its own failures, so this never raises for one.
+    """
+    while _pending_releases:
+        await asyncio.gather(*list(_pending_releases.values()), return_exceptions=True)
+
+
+async def cancel_pending_releases() -> None:
+    """Cancel the deferred releases still waiting, for a clean shutdown."""
+    tasks = list(_pending_releases.values())
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def _cancel_release(tag: str) -> None:
+    """Cancel the deferred release of ``tag``, if one is waiting.
+
+    Only called under the switch lock, so the release cannot be mid-unload: it is
+    either waiting for the tag's turns to finish or waiting for the lock.
+
+    Arguments:
+        tag: The canonical tag whose release is no longer wanted.
+    """
+    task = _pending_releases.pop(tag, None)
+    if task is not None:
+        task.cancel()
 
 
 def _backend_error(exc: ModelBackendError) -> APIError:
@@ -329,18 +367,19 @@ async def set_active_model(
     prefs: ModelPrefs = Depends(get_model_prefs),
     selected: Callable[[], str] = Depends(get_selected_model_resolver),
 ) -> ActiveModelResponse:
-    """Pin the model every turn uses, loading it resident, then unload the old one.
+    """Pin the model every turn uses, loading it resident, then release the old one.
 
     The pin happens first: a bad tag fails here before the preference is persisted,
     so a failed switch never leaves a broken active model. A missing, null or empty
     model fails request validation (``422``) and changes nothing. A bare name is
     stored as ``name:latest``, the spelling Ollama lists. Switches run one at a
-    time. Once the new model is resident and saved, the previous one is unloaded so
-    the two are not both held in memory (unless both tags name the same weights); a
-    failed unload is logged and the switch still succeeds. The pin is bounded by
+    time. Once the new model is resident and saved, the switch answers, and the
+    previous model is unloaded in the background as soon as the turns still running
+    on it finish (see :func:`_release_when_idle`), so the two are not both held in
+    memory (unless both tags name the same weights). The pin is bounded by
     ``_PIN_TIMEOUT_S``, so a hung backend fails it rather than holding the lock, and a
     failed pin is unloaded again on a best-effort basis. Once the pick is saved, the
-    cleanup has its own bound and only ever logs.
+    cleanup never turns the switch into a failure; it only ever logs.
 
     Arguments:
         body: The requested model.
@@ -373,15 +412,85 @@ async def set_active_model(
                 type_="server_error",
                 code="model_prefs_unwritable",
             ) from exc
-        # The switch is done once the pick is saved; cleanup never turns it into a failure.
-        try:
-            async with asyncio.timeout(_CLEANUP_TIMEOUT_S):
-                await _release_previous(model, previous, client)
-        except Exception:
-            logger.warning(
-                "switched to %s, but releasing %s did not finish", model, previous, exc_info=True
-            )
+        # The switch is done once the pick is saved. Turns that read `previous` before
+        # the save may still be running on it, so its unload waits for them in the
+        # background rather than here.
+        _schedule_release(previous, model, client, selected)
     return ActiveModelResponse(active=model)
+
+
+def _schedule_release(
+    previous: str, model: str, client: ModelManagementClient, selected: Callable[[], str]
+) -> None:
+    """Start the background release of ``previous`` after a saved switch to ``model``.
+
+    Called under the switch lock. ``model`` is in use again, so a release of it still
+    waiting from an earlier switch is cancelled. A release of ``previous`` still
+    waiting is replaced by this one, which gets a fresh wait.
+
+    Arguments:
+        previous: The model in use before the switch.
+        model: The model the switch saved.
+        client: The model-management client.
+        selected: Reads the model in use when the release finally runs.
+    """
+    _cancel_release(model)
+    if previous == model:
+        return
+    _cancel_release(previous)
+    task = asyncio.create_task(_release_when_idle(previous, client, selected))
+    _pending_releases[previous] = task
+
+    def _forget(done: asyncio.Task[None]) -> None:
+        if _pending_releases.get(previous) is done:
+            del _pending_releases[previous]
+
+    task.add_done_callback(_forget)
+
+
+async def _release_when_idle(
+    previous: str, client: ModelManagementClient, selected: Callable[[], str]
+) -> None:
+    """Unload ``previous`` once the turns still using it finish.
+
+    The wait is bounded by ``_CLEANUP_TIMEOUT_S``. On a timeout the model is unloaded
+    anyway and the late turns are logged as they end, since one may load it again.
+    The unload itself takes the switch lock and re-checks under it, so a later switch
+    cannot race it: nothing is unloaded when ``previous`` is the model in use again (a
+    switch back), and when a new turn took a hold between the wait ending and the
+    lock, the wait resumes within the same bound. Every failure is logged; the switch
+    it follows has already succeeded.
+
+    Arguments:
+        previous: The model to release.
+        client: The model-management client.
+        selected: Reads the model in use at the moment of the unload.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _CLEANUP_TIMEOUT_S
+    try:
+        while True:
+            idle = await model_usage.wait_idle(previous, max(deadline - loop.time(), 0.0))
+            async with _switch_lock():
+                current = selected()
+                if current == previous:
+                    return
+                if idle and model_usage.in_use(previous):
+                    continue
+                if not idle:
+                    logger.warning(
+                        "%s is still in use by %d turn(s) after %g s; unloading it anyway, "
+                        "and a turn that sends it another request will load it again",
+                        previous,
+                        model_usage.in_use(previous),
+                        _CLEANUP_TIMEOUT_S,
+                    )
+                    model_usage.note_unloaded_while_in_use(previous)
+                async with asyncio.timeout(_CLEANUP_TIMEOUT_S):
+                    await _release_previous(current, previous, client)
+                return
+    except Exception:
+        logger.warning("releasing %s after a switch did not finish", previous, exc_info=True)
 
 
 async def _pin_or_discard(model: str, previous: str, client: ModelManagementClient) -> None:
@@ -442,7 +551,7 @@ async def _discard_failed_pin(model: str, previous: str, client: ModelManagement
 
 
 async def _release_previous(model: str, previous: str, client: ModelManagementClient) -> None:
-    """Unload ``previous`` after a saved switch, keeping ``model`` resident.
+    """Unload ``previous``, keeping ``model``, the model now in use, resident.
 
     Ollama keys a loaded model by its weights, not its name, so unloading an alias of
     the same weights would unload the model just pinned. The unload is skipped when
