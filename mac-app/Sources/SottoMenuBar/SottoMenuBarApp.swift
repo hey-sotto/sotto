@@ -4,7 +4,6 @@
 import AppKit
 import OrchestratorClient
 import Pairing
-import ServiceManagement
 import SottoDesign
 import SottoWorkspace
 import Supervisor
@@ -228,34 +227,6 @@ struct SottoMenuBarApp: App {
     /// The app's marketing version for the `hello` handshake, from the bundle.
     private static var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0-dev"
-    }
-}
-
-/// What a settings save does to the running appliance.
-///
-/// The two effects a settings form cannot express as a stored value: handing the
-/// supervisor the launch specs the new ports and relay describe, and
-/// registering the login item. It holds the supervisor actor rather than the main-actor
-/// model that mirrors it, because reconfiguring is the actor's own business.
-struct AppSettingsApplier: SettingsApplier {
-    let supervisor: Supervisor
-
-    func apply(_ configuration: ServiceConfiguration) async {
-        await supervisor.reconfigure(specs: ServiceSpec.defaults(configuration: configuration))
-    }
-
-    /// Registers or unregisters Sotto as a login item.
-    ///
-    /// Registration needs a properly located and signed app bundle, so it can fail
-    /// during local development; the failure is thrown rather than logged, so Settings
-    /// can say so instead of leaving a switch that silently did nothing.
-    func setLoginItem(enabled: Bool) async throws {
-        if enabled, SMAppService.mainApp.status != .enabled {
-            try SMAppService.mainApp.register()
-        } else if !enabled, SMAppService.mainApp.status == .enabled {
-            // Unregistration is the async one of the pair (it waits on launchd).
-            try await SMAppService.mainApp.unregister()
-        }
     }
 }
 
