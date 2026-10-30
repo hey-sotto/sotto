@@ -772,17 +772,22 @@ def _recording_argument_content() -> bool:
 # Name of the implicit project a stock client with no SOTTO routing falls back to.
 DEFAULT_PROJECT_NAME = "default"
 
-# Cached id of the default project, created lazily on first use.
+# Cached id of the default project, resolved lazily on first use.
 _default_project_id: str | None = None
+
+# Page size when scanning every project for an existing default on a cold start.
+_DEFAULT_LOOKUP_PAGE_SIZE = 200
 
 
 def _default_project() -> Project:
-    """Return the default project, creating it once if absent.
+    """Return the default project, reusing the stored one across restarts.
 
     A stock OpenAI SDK client that knows nothing about SOTTO projects sends no
     project id, so its turns fall back to this single implicit project (api.md
     section 7.3). The id is cached process-wide and recreated if the backing store
-    no longer has it (for example after a test swaps in a fresh store).
+    no longer has it (for example after a test swaps in a fresh store). On a cold
+    start the store is searched for an existing default project before creating
+    one, so a restart does not mint a new "default" each time.
 
     Returns:
         The default project.
@@ -792,9 +797,32 @@ def _default_project() -> Project:
         existing = store.get_project(_default_project_id)
         if existing is not None:
             return existing
-    project = store.create_project(DEFAULT_PROJECT_NAME)
+    project = _oldest_default_project() or store.create_project(DEFAULT_PROJECT_NAME)
     _default_project_id = project.id
     return project
+
+
+def _oldest_default_project() -> Project | None:
+    """Find the oldest project named as the default, across every page of projects.
+
+    Duplicates left by earlier restarts are not deleted or merged here; the oldest
+    one is simply the one that is used.
+
+    Returns:
+        The default project with the earliest ``created_at``, or None if there is none.
+    """
+    oldest: Project | None = None
+    cursor: str | None = None
+    while True:
+        page = store.list_projects(limit=_DEFAULT_LOOKUP_PAGE_SIZE, cursor=cursor)
+        for project in page.items:
+            if project.name != DEFAULT_PROJECT_NAME:
+                continue
+            if oldest is None or project.created_at < oldest.created_at:
+                oldest = project
+        if page.next_cursor is None:
+            return oldest
+        cursor = page.next_cursor
 
 
 def _resolve_routing(
