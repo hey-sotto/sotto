@@ -8,6 +8,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -98,6 +103,82 @@ class SyncEngineTest {
             runCurrent()
 
             assertEquals(2, opens)
+        }
+
+    @Test
+    fun `pausing for an erase ends the live session so a late ack cannot write into the erased mirror`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val outbox = SyncOutbox(mirror)
+            val heard = mutableListOf<SyncChange>()
+            val listener =
+                object : SyncSessionListener {
+                    override suspend fun onRemote(change: SyncChange) {
+                        heard += change
+                    }
+                }
+            val stream = FakeSyncStream()
+            var opens = 0
+            val engine =
+                SyncEngine(
+                    opener = {
+                        opens += 1
+                        if (opens == 1) stream else throw SyncStreamException("unpaired")
+                    },
+                    sessionFactory = {
+                        SyncSession(it, mirror, outbox, pingIntervalMillis = 1_000_000_000L, listener = listener)
+                    },
+                )
+            backgroundScope.launch { engine.run() }
+            runCurrent()
+            stream.reply(message("hello_ack") { put("epoch", "e1") })
+            stream.reply(
+                message("batch") {
+                    putJsonArray("changes") {}
+                    put("next_cursor", 0)
+                    put("has_more", false)
+                },
+            )
+            runCurrent()
+            outbox.write(SyncChange(SyncEntity.Chat, "c1", SyncOp.Upsert, 9L, "", fields = JsonObject(emptyMap())))
+            runCurrent()
+            assertEquals(1, stream.sentOfType("push").size)
+
+            engine.withSessionsPaused { mirror.reset(keepDirty = emptySet()) }
+            // The Mac's answer to the pre-erase push arrives late.
+            stream.reply(staleAck("c1"))
+            runCurrent()
+
+            assertTrue(stream.closed)
+            assertTrue(mirror.snapshot.value.records.isEmpty())
+            assertEquals(0L, mirror.cursor())
+            assertTrue(heard.isEmpty())
+        }
+
+    /** A `push_ack` saying [id] lost to a newer Mac record, which it carries. */
+    private fun staleAck(id: String): JsonObject {
+        val fields = JsonObject(emptyMap())
+        val winner = SyncChange(SyncEntity.Chat, id, SyncOp.Upsert, 20L, "mac", seq = 5, fields = fields)
+        return message("push_ack") {
+            putJsonArray("results") {
+                add(
+                    buildJsonObject {
+                        put("id", id)
+                        put("status", "stale")
+                        put("winner", winner.toWire())
+                    },
+                )
+            }
+        }
+    }
+
+    private fun message(
+        type: String,
+        body: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit,
+    ): JsonObject =
+        buildJsonObject {
+            put("type", type)
+            body()
         }
 
     private fun session(stream: SyncStream): SyncSession {

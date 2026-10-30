@@ -72,20 +72,24 @@ class ToolToggleSync(
      * switch them back on. Every tool with a global record on the phone or in the mirror is
      * recorded off, stamped now, and written through the outbox, so the off beats the Mac's
      * older rows on both sides on the next sync instead of the next drain reading an empty
-     * store as "never touched" and re-applying them (default deny).
-     *
-     * Returns:
-     *     The ids of the off records it wrote, which the caller keeps when it then empties
-     *     the mirror ([SyncMirror.reset]).
+     * store as "never touched" and re-applying them (default deny). The mirror is then
+     * emptied ([SyncMirror.reset]) keeping only those offs, so no other unpushed record or
+     * dead letter reaches the next paired Mac. Run it with no sync session live
+     * ([SyncEngine.withSessionsPaused]), or a late ack could write into the erased state.
      */
-    suspend fun erase(): Set<String> {
-        val mirrored =
-            mirror.snapshot.value
-                .live(SyncEntity.ToolToggle)
-                .mapNotNull(RemoteToggle::from)
-                .mapTo(mutableSetOf()) { it.toggle.tool }
-        val written = store.clearAll(alsoTools = mirrored)
-        return written.mapTo(mutableSetOf()) { toolToggleId(SyncScope.GLOBAL, it.tool) }
+    suspend fun erase() {
+        // One step under the policy lock: read the mirror's tools, clear the store, reset the
+        // mirror. A reconcile that slipped in between could apply a Mac "on" to the store whose
+        // mirror record the reset then drops, leaving the tool on with nothing to correct it.
+        store.withPolicyLock {
+            val mirrored =
+                mirror.snapshot.value
+                    .live(SyncEntity.ToolToggle)
+                    .mapNotNull(RemoteToggle::from)
+                    .mapTo(mutableSetOf()) { it.toggle.tool }
+            val written = store.clearAllLocked(alsoTools = mirrored)
+            mirror.reset(keepDirty = written.mapTo(mutableSetOf()) { toolToggleId(SyncScope.GLOBAL, it.tool) })
+        }
     }
 
     override suspend fun afterDrain() {

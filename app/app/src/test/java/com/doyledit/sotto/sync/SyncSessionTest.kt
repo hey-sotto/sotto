@@ -382,6 +382,46 @@ class SyncSessionTest {
             assertEquals(listOf("live"), mirror.snapshot.value.live(SyncEntity.Chat).map { it.id })
         }
 
+    @Test
+    fun `more than 500 dirty records go out in pushes of at most 500, each after the previous ack`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val outbox = SyncOutbox(mirror)
+            repeat(1_200) { i -> outbox.write(localChat("local-$i", updatedAt = 10L + i)) }
+            val stream = FakeSyncStream()
+            backgroundScope.launch { session(stream, mirror, outbox).run() }
+            drain(stream)
+
+            var seq = 0L
+            repeat(3) { round ->
+                val pushes = stream.sentOfType("push")
+                assertEquals("push ${round + 1} waits for the previous ack", round + 1, pushes.size)
+                val changes = pushes.last()["changes"]?.jsonArray.orEmpty()
+                val ids = changes.map { it.jsonObject["id"]?.jsonPrimitive?.content }
+                assertEquals(if (round < 2) 500 else 200, ids.size)
+                stream.reply(
+                    buildJsonObject {
+                        put("type", "push_ack")
+                        putJsonArray("results") {
+                            ids.forEach { id ->
+                                add(
+                                    buildJsonObject {
+                                        put("id", id)
+                                        put("status", "applied")
+                                        put("seq", ++seq)
+                                    },
+                                )
+                            }
+                        }
+                    },
+                )
+                runCurrent()
+            }
+
+            assertEquals(3, stream.sentOfType("push").size)
+            assertTrue(mirror.pending().isEmpty())
+        }
+
     /** Walk a fresh session through its handshake and empty drain. */
     private fun kotlinx.coroutines.test.TestScope.drain(stream: FakeSyncStream) {
         runCurrent()

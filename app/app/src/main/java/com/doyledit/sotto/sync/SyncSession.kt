@@ -6,6 +6,7 @@ package com.doyledit.sotto.sync
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -90,6 +91,10 @@ class SyncSession(
     private val listener: SyncSessionListener = SyncSessionListener.NONE,
 ) {
     private val drained = CompletableDeferred<Unit>()
+
+    // One signal per push_ack, so the pusher sends the next chunk only after the last one
+    // was answered.
+    private val acks = Channel<Unit>(Channel.UNLIMITED)
 
     // Written by the pusher and read by the reader, so it is shared across two coroutines.
     private val inFlight = ConcurrentHashMap<String, SyncChange>()
@@ -207,27 +212,37 @@ class SyncSession(
                 else -> Unit
             }
         }
+        acks.trySend(Unit)
     }
 
-    /** Push dirty records once the drain finishes, then on every local write (step 5). */
+    /**
+     * Push dirty records once the drain finishes, then on every local write (step 5). A push
+     * carries at most [MAX_PUSH_CHANGES] records, because the Mac refuses a larger one
+     * (sync.md section 5.5); the next chunk goes out only after the previous `push_ack`, when
+     * the acknowledged records are no longer dirty.
+     */
     private suspend fun pushLoop() {
         drained.await()
         while (true) {
             outbox.drainSignals()
-            val pending = mirror.pending()
-            if (pending.isNotEmpty()) {
-                // Stamp this phone's endpoint id: a local write is authored before the
-                // sidecar is asked who we are, and the Mac requires a non-empty writer.
-                val stamped = pending.map { it.copy(updatedBy = it.updatedBy.ifBlank { stream.deviceId }) }
-                stamped.forEach { inFlight[it.id] = it }
-                stream.send(
-                    buildJsonObject {
-                        put("type", PUSH)
-                        putJsonArray("changes") { stamped.forEach { add(it.toWire()) } }
-                    },
-                )
+            val chunk = mirror.pending().take(MAX_PUSH_CHANGES)
+            if (chunk.isEmpty()) {
+                outbox.awaitWrite()
+                continue
             }
-            outbox.awaitWrite()
+            // Stamp this phone's endpoint id: a local write is authored before the sidecar
+            // is asked who we are, and the Mac requires a non-empty writer.
+            val stamped = chunk.map { it.copy(updatedBy = it.updatedBy.ifBlank { stream.deviceId }) }
+            stamped.forEach { inFlight[it.id] = it }
+            stream.send(
+                buildJsonObject {
+                    put("type", PUSH)
+                    putJsonArray("changes") { stamped.forEach { add(it.toWire()) } }
+                },
+            )
+            // Read the mirror again only once this push is answered: by then its records
+            // are clean, so the next read holds the next chunk and any write made meanwhile.
+            acks.receive()
         }
     }
 
@@ -289,6 +304,9 @@ class SyncSession(
     companion object {
         /** The advisory page size for a `pull`; the Mac caps it at 1000 (section 5.3). */
         const val DEFAULT_PULL_LIMIT: Int = 500
+
+        /** The most records one `push` carries; the Mac refuses more than 1000 (section 5.5). */
+        const val MAX_PUSH_CHANGES: Int = 500
 
         /** The idle keepalive interval the spec recommends: 20 s (section 5.7). */
         const val DEFAULT_PING_INTERVAL_MILLIS: Long = 20_000L

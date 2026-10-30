@@ -62,7 +62,9 @@ class SyncGraph private constructor(context: Context) {
      * no other unpushed record or dead letter reaches the next paired Mac.
      */
     suspend fun eraseLocalState() {
-        mirror.reset(keepDirty = toolToggles.erase())
+        // End the live session first and hold new ones off, so nothing the pre-erase session
+        // still has in flight (a late push_ack, a buffered batch) writes into the erased state.
+        engine.withSessionsPaused { toolToggles.erase() }
     }
 
     /**

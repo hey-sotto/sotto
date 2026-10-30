@@ -310,24 +310,38 @@ class ToolPolicyStore(
      * Returns:
      *     The off toggles it recorded.
      */
-    suspend fun clearAll(alsoTools: Set<String> = emptySet()): List<ToolToggle> =
-        policyLock.withLock {
-            var written: List<ToolToggle> = emptyList()
-            dataStore.edit { prefs ->
-                migrate(prefs)
-                val stored = decode(prefs[TOGGLES])
-                val stamp = now()
-                val offs =
-                    (stored.keys + alsoTools).associateWith { tool ->
-                        val after = stored[tool]?.let { maxOf(stamp, it.updatedAt + 1) } ?: stamp
-                        ToolToggle(tool, false, after)
-                    }
-                prefs[TOGGLES] = encode(offs)
-                written = offs.values.toList()
-            }
-            written.forEach { toggle -> writeThroughBestEffort(toggle) }
-            written
+    suspend fun clearAll(alsoTools: Set<String> = emptySet()): List<ToolToggle> {
+        return policyLock.withLock { clearAllLocked(alsoTools) }
+    }
+
+    /**
+     * [clearAll] for a caller that already holds [withPolicyLock], so the erase can read the
+     * mirror, clear the store and reset the mirror as one step. Calling it without the lock
+     * would let a reconcile see the offs in the store before they reach the mirror.
+     *
+     * Arguments:
+     *     alsoTools: Tools with a record elsewhere (the sync mirror) to record off as well.
+     *
+     * Returns:
+     *     The off toggles it recorded.
+     */
+    internal suspend fun clearAllLocked(alsoTools: Set<String>): List<ToolToggle> {
+        var written: List<ToolToggle> = emptyList()
+        dataStore.edit { prefs ->
+            migrate(prefs)
+            val stored = decode(prefs[TOGGLES])
+            val stamp = now()
+            val offs =
+                (stored.keys + alsoTools).associateWith { tool ->
+                    val after = stored[tool]?.let { maxOf(stamp, it.updatedAt + 1) } ?: stamp
+                    ToolToggle(tool, false, after)
+                }
+            prefs[TOGGLES] = encode(offs)
+            written = offs.values.toList()
         }
+        written.forEach { toggle -> writeThroughBestEffort(toggle) }
+        return written
+    }
 
     /**
      * Move the legacy enabled-id set into toggles, once. Each id becomes an enabled toggle

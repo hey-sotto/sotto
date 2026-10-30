@@ -330,9 +330,9 @@ class ToolToggleSyncTest {
             mirror.applyBatch(listOf(macToggle("web_search", true, 100L, seq = 1)), nextCursor = 1)
             store.setEnabled("send_sms", true)
 
-            // Settings "erase everything", composed the way SyncGraph.eraseLocalState does.
+            // Settings "erase everything" (the toggles and the mirror in one step).
             clock = 1_000L
-            mirror.reset(keepDirty = sync.erase())
+            sync.erase()
 
             // Re-paired later; the drain carries the Mac's older "on" rows.
             val pushed =
@@ -355,6 +355,35 @@ class ToolToggleSyncTest {
         }
 
     @Test
+    fun aRemoteApplyDuringTheEraseCannotLeaveTheStoreOn() =
+        runBlocking {
+            var remote: Job? = null
+            // The mirror's reset first gives a racing apply its chance to finish, so an erase
+            // that does not hold the policy lock through the reset loses the race every time.
+            val mirror = GraceResetMirror(InMemorySyncMirror()) { remote }
+            val outbox = SyncOutbox(mirror) { PHONE }
+            lateinit var hooked: EditHookDataStore
+            val store =
+                store(clock = { 1_000L }, writeThrough = SyncToolPolicyWriteThrough(outbox)) {
+                    EditHookDataStore(it).also { wrapped -> hooked = wrapped }
+                }
+            val sync = sync(store, mirror, outbox)
+            val macOn = macToggle("set_timer", true, 100L, seq = 1)
+            // While the erase is clearing the store, a batch lands in the mirror (after the
+            // erase read the mirror's tools) and the session tries to apply it.
+            hooked.beforeEdit(1) {
+                mirror.applyBatch(listOf(macOn), nextCursor = 1)
+                remote = launch(Dispatchers.IO) { sync.onRemote(macOn) }
+            }
+
+            sync.erase()
+            withTimeout(WAIT) { checkNotNull(remote).join() }
+
+            assertFalse(store.current()["set_timer"]?.enabled ?: false)
+            assertFalse(store.isEnabled("set_timer"))
+        }
+
+    @Test
     fun eraseDropsEveryOtherUnpushedRecordAndTheDeadLetters() =
         runBlocking {
             val mirror = InMemorySyncMirror()
@@ -371,7 +400,7 @@ class ToolToggleSyncTest {
             )
             mirror.deadLetter("c2", "rejected by the Mac")
 
-            mirror.reset(keepDirty = sync.erase())
+            sync.erase()
 
             val pending = mirror.pending()
             assertEquals(listOf("tool:global:send_sms"), pending.map { it.id })
@@ -668,5 +697,24 @@ class EditHookDataStore(
             }
         }
         return real.updateData(transform)
+    }
+}
+
+/**
+ * A mirror whose reset first waits (up to a grace period) for a racing job to finish, so a
+ * test can make "the racer runs before the reset" the outcome whenever the code under test
+ * allows it at all.
+ */
+class GraceResetMirror(
+    private val real: InMemorySyncMirror,
+    private val racer: () -> Job?,
+) : SyncMirror by real {
+    override suspend fun reset(keepDirty: Set<String>) {
+        withTimeoutOrNull(RESET_GRACE_MILLIS) { racer()?.join() }
+        real.reset(keepDirty)
+    }
+
+    private companion object {
+        const val RESET_GRACE_MILLIS = 1_000L
     }
 }
