@@ -29,3 +29,17 @@ fun toolStatusLabel(
         else -> "Permission needed"
     }
 }
+
+/**
+ * What the notice above the Tools list says, or null when there is nothing to say: loading,
+ * the reason there is nothing to list, a refresh that failed while older tools are still shown,
+ * or that the list is the Mac's last copy.
+ */
+fun catalogNotice(list: ToolsListState): String? =
+    when {
+        list.loading && list.tools.isEmpty() -> "Loading the tool list from your Mac."
+        list.error != null && list.tools.isEmpty() -> list.error
+        list.error != null -> "Could not refresh the list: ${list.error}"
+        list.fromCache -> "Your Mac is out of reach. This is the list it last sent."
+        else -> null
+    }

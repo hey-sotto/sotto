@@ -108,22 +108,26 @@ class CapabilityProbeTest {
     }
 
     @Test
-    fun runtimePermissionForMapsAToolToTheGrantTheToolsScreenMustRequest() {
-        assertEquals(SmsToolExecutor.SEND_SMS_PERMISSION, CapabilityProbe.runtimePermissionFor("send_sms"))
-        assertEquals(PlaceCallToolExecutor.CALL_PHONE_PERMISSION, CapabilityProbe.runtimePermissionFor("place_call"))
+    fun runtimePermissionForCapabilityMapsAKeyToTheGrantTheToolsScreenMustRequest() {
+        assertEquals(SmsToolExecutor.SEND_SMS_PERMISSION, CapabilityProbe.runtimePermissionForCapability("sms"))
+        assertEquals(
+            PlaceCallToolExecutor.CALL_PHONE_PERMISSION,
+            CapabilityProbe.runtimePermissionForCapability("phone_call"),
+        )
         assertEquals(
             CalendarToolExecutor.READ_CALENDAR_PERMISSION,
-            CapabilityProbe.runtimePermissionFor("calendar_read"),
+            CapabilityProbe.runtimePermissionForCapability("calendar_read"),
         )
         assertEquals(
             CalendarToolExecutor.WRITE_CALENDAR_PERMISSION,
-            CapabilityProbe.runtimePermissionFor("calendar_write"),
+            CapabilityProbe.runtimePermissionForCapability("calendar_write"),
         )
-        // Tools with no requestable runtime permission: the ungated ones, the notification
-        // listener (a settings-screen special access), and the Shizuku-backed ones.
-        assertEquals(null, CapabilityProbe.runtimePermissionFor("set_timer"))
-        assertEquals(null, CapabilityProbe.runtimePermissionFor("read_notifications"))
-        assertEquals(null, CapabilityProbe.runtimePermissionFor("toggle_setting"))
-        assertEquals(null, CapabilityProbe.runtimePermissionFor("no_such_tool"))
+        // Keys with no requestable runtime permission: the ungated ones, the notification
+        // listener (a settings-screen special access), Shizuku, and a Mac-side tool (null).
+        assertEquals(null, CapabilityProbe.runtimePermissionForCapability("alarms"))
+        assertEquals(null, CapabilityProbe.runtimePermissionForCapability("notifications"))
+        assertEquals(null, CapabilityProbe.runtimePermissionForCapability("shizuku"))
+        assertEquals(null, CapabilityProbe.runtimePermissionForCapability("no_such_capability"))
+        assertEquals(null, CapabilityProbe.runtimePermissionForCapability(null))
     }
 }

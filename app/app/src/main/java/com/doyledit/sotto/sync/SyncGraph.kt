@@ -10,6 +10,9 @@ import com.doyledit.sotto.tools.ToolPolicyWriteThrough
 import com.doyledit.sotto.transport.LocalSocketConnector
 import com.doyledit.sotto.transport.MacPeerStore
 import com.doyledit.sotto.transport.SidecarHost
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 /**
  * The process-scoped sync graph (docs/specs/sync.md sections 1 and 10). One mirror, one
@@ -59,6 +62,14 @@ class SyncGraph private constructor(context: Context) {
         ToolToggleSync(toolLoop.policyStore, mirror, outbox, toolLoop.catalogSource::cachedNames) { deviceId }
     }
 
+    // Refreshes the cached tool catalog once per drained session, off the session's own path.
+    // Process-lifetime scope: each refresh is one short request and dies with the process.
+    private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val catalogRefreshing: SyncSessionListener by lazy {
+        CatalogRefreshingListener(toolToggles, refreshScope, ToolLoop.getInstance(appContext).catalogSource::refresh)
+    }
+
     /**
      * The sync half of the settings "erase everything": record every tool toggle off and
      * write the offs through the outbox, then empty the mirror keeping only those offs, so
@@ -83,7 +94,7 @@ class SyncGraph private constructor(context: Context) {
                     macPeer = { MacPeerStore.forContext(appContext).load() },
                     onDeviceId = { deviceId = it },
                 ),
-            sessionFactory = { stream -> SyncSession(stream, mirror, outbox, listener = toolToggles) },
+            sessionFactory = { stream -> SyncSession(stream, mirror, outbox, listener = catalogRefreshing) },
         )
 
     companion object {

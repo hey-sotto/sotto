@@ -181,4 +181,37 @@ class ToolsListViewModelTest {
             assertEquals("Needs Shizuku", state.statusOf(sms.copy(capability = "shizuku")))
             assertNotNull(state.groups)
         }
+
+    @Test
+    fun aFailedRefreshWithNoCacheKeepsTheToolsAndSurfacesTheError() =
+        runTest {
+            val client = FakeClient(everything)
+            // A cache that never keeps anything, so the failed refresh has nothing to fall back to.
+            val vm = viewModel(client, InMemoryToolCatalogCache(discardWrites = true))
+            assertEquals(everything.size, vm.state.value.tools.size)
+
+            client.tools = null
+            vm.refresh()
+
+            assertEquals(everything.size, vm.state.value.tools.size)
+            assertEquals("the Mac is unreachable", vm.state.value.error)
+            assertEquals(
+                "Could not refresh the list: the Mac is unreachable",
+                catalogNotice(vm.state.value),
+            )
+        }
+
+    @Test
+    fun resumingReReadsGrantsWithoutReFetchingOrPokingTheToolLoop() =
+        runTest {
+            val vm = viewModel(FakeClient(everything))
+            assertEquals("Permission needed", vm.state.value.statusOf(sms))
+
+            // The user granted it in system settings and came back.
+            granted = setOf("sms")
+            vm.onResume()
+
+            assertEquals("Permission granted", vm.state.value.statusOf(sms))
+            assertEquals(0, capabilityPokes)
+        }
 }

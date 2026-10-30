@@ -63,7 +63,10 @@ the **phone edge** and in **packaging**:
   toggled. The last catalog is cached in a DataStore (`ToolCatalogSource`), so the list still renders
   offline, and a settings erase records an off for every cached catalog tool as well, so a Mac "on" row
   that has not drained yet cannot come back. The permission requested on enable comes from the catalog's
-  own `capability` key, not a static map. The audit trail now
+  own `capability` key, not a static map. Each row's dot follows its risk tier (teal low, amber medium,
+  coral high, with the tier word in the heading and the spoken description; only high is "sensitive"),
+  and the catalog is also refetched once per drained sync session (`CatalogRefreshingListener`, off the
+  push path) so the erase's catalog-wide offs do not depend on the Tools screen having been opened. The audit trail now
   carries its retention + privacy layer (#237, tools.md 7.4): `SOTTO_AUDIT_RETENTION` (off by default
   and recording nothing, a `30m`/`24h`/`14d` window, or `indefinite`) gates whether the log is built
   at all, records are metadata-only (argument values null) unless `SOTTO_AUDIT_DEBUG` opts into PII

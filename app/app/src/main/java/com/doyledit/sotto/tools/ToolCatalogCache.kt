@@ -105,6 +105,18 @@ class ToolCatalogSource(
         return LoadedCatalog(cached, fromCache = true)
     }
 
+    /**
+     * Fetch the catalog and cache it, best effort: an unreachable or unpaired Mac is not an
+     * error here. Run once per sync session so the cache (which the erase reads) is current
+     * without the user opening the Tools screen.
+     */
+    suspend fun refresh() {
+        val live = runCatching { client.catalog() }
+        live.exceptionOrNull()?.rethrowIfCancelled()
+        val tools = live.getOrNull() ?: return
+        runCatching { cache.write(tools) }.exceptionOrNull()?.rethrowIfCancelled()
+    }
+
     /** The tool names in the cached catalog, empty when there is none. */
     suspend fun cachedNames(): Set<String> {
         val cached = runCatching { cache.read() }.getOrNull().orEmpty()

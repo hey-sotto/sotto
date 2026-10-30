@@ -137,6 +137,15 @@ class ToolsListViewModel(
         onCapabilitiesChanged()
     }
 
+    /**
+     * Re-read the grants when the screen comes back to the foreground, so a grant made in system
+     * settings (notification access, say) updates its row. The tool loop already hears of those
+     * through its own signals, so it is not poked here.
+     */
+    fun onResume() {
+        mutableState.update { it.copy(granted = grantedCapabilities()) }
+    }
+
     companion object {
         private const val LOAD_FAILED = "Could not load the tool list from your Mac."
 

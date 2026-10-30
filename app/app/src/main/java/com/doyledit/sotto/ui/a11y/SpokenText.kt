@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.ui.a11y
 
+import com.doyledit.sotto.tools.control.Risk
 import com.doyledit.sotto.transport.LinkStatus
 
 /**
@@ -64,16 +65,22 @@ object SpokenText {
         }
 
     /**
-     * Names a tool, restating the coral sensitivity dot as a word.
+     * Names a tool with its risk tier, restating the tier dot as words. Only a high-risk tool is
+     * also called sensitive, matching the coral dot reserved for that tier.
      *
      * Arguments:
      *     label: The tool's display name.
-     *     sensitive: Whether it carries the high-risk marker.
+     *     risk: The tool's risk tier.
      */
     fun tool(
         label: String,
-        sensitive: Boolean,
-    ): String = if (sensitive) "$label, sensitive" else label
+        risk: Risk,
+    ): String =
+        when (risk) {
+            Risk.LOW -> "$label, low risk"
+            Risk.MEDIUM -> "$label, medium risk"
+            Risk.HIGH -> "$label, high risk, sensitive"
+        }
 
     /**
      * Says what the bare tier number in the top bar refers to.

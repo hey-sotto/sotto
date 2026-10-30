@@ -99,17 +99,10 @@ class CapabilityProbe(
             )
 
         /**
-         * The runtime permission the Tools screen must request when the user enables [tool], or
-         * null when there is nothing to request: the tool is ungated, or its grant is not a
-         * runtime permission (the notification listener is a settings-screen special access, and
-         * Shizuku has its own request path on the elevated card).
-         */
-        fun runtimePermissionFor(tool: String): String? = CAPABILITY_PERMISSIONS[Capability.forTool(tool)]
-
-        /**
-         * The runtime permission behind [capability] (a catalog tool's own `capability` key), or
-         * null when the key is ungated, a special access, Shizuku, or absent. The catalog names
-         * the key for every tool, including ones this build's static map predates.
+         * The runtime permission the Tools screen must request when the user enables a tool whose
+         * catalog `capability` key is [capability], or null when there is nothing to request: the
+         * key is ungated, a special access (the notification listener), Shizuku, or absent. The
+         * catalog names the key for every tool, so this covers tools newer than this build.
          */
         fun runtimePermissionForCapability(capability: String?): String? = capability?.let(CAPABILITY_PERMISSIONS::get)
 

@@ -39,39 +39,23 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.doyledit.sotto.tools.CatalogTool
 import com.doyledit.sotto.tools.ShizukuGrantState
-import com.doyledit.sotto.tools.control.Risk
 import com.doyledit.sotto.ui.a11y.SpokenText
 import com.doyledit.sotto.ui.a11y.announces
 import com.doyledit.sotto.ui.a11y.readsAs
 
 /**
- * How a group title reads out loud. The middle dot is a visual separator; spoken literally it
- * becomes the words "middle dot" in the middle of the heading.
- */
-private fun spokenGroupTitle(title: String): String = title.replace(" · ", ", ")
-
-/** The heading of a risk tier's group. */
-private fun riskTitle(risk: Risk): String =
-    when (risk) {
-        Risk.LOW -> "Low risk"
-        Risk.MEDIUM -> "Medium risk"
-        Risk.HIGH -> "High risk"
-    }
-
-/** A tool above the lowest tier carries the coral marker (a high-risk one asks every time). */
-private fun CatalogTool.sensitive(): Boolean = risk != Risk.LOW
-
-/**
  * The tools-and-permissions control panel (design: one of the four core screens).
  * It lists every tool in the Mac's catalog (docs/specs/tools.md section 4.5), grouped by risk,
  * each with its permission state. Every tool is off by default (default-deny); toggling one on
- * is what makes it callable by the model. Sensitive tools are marked in coral. Toggles persist
- * in the DataStore-backed policy store and are written through to the Mac authority
- * (section 4.1).
+ * is what makes it callable by the model. Each tool carries a dot in its risk tier colour
+ * (teal, amber, coral). Toggles persist in the DataStore-backed policy store and are written
+ * through to the Mac authority (section 4.1).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,6 +67,8 @@ fun ToolsScreen(
 ) {
     val enabled by listViewModel.enabledTools.collectAsStateWithLifecycle()
     val list by listViewModel.state.collectAsStateWithLifecycle()
+    // A grant made in system settings (notification access) lands while the app is away.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { listViewModel.onResume() }
     // Enabling a tool is what asks the OS for its grant: the toggle is the user's intent, and the
     // dialog is where that intent becomes a real capability the loop can report (tools.md 4.3).
     // The result only re-probes; a denial leaves the tool enabled but not callable, by design.
@@ -196,13 +182,7 @@ private fun CatalogNotice(
     list: ToolsListState,
     onRetry: () -> Unit,
 ) {
-    val message =
-        when {
-            list.loading && list.tools.isEmpty() -> "Loading the tool list from your Mac."
-            list.error != null && list.tools.isEmpty() -> list.error
-            list.fromCache -> "Your Mac is out of reach. This is the list it last sent."
-            else -> null
-        } ?: return
+    val message = catalogNotice(list) ?: return
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -232,7 +212,7 @@ private fun ToolGroup(
         title,
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 4.dp, bottom = 6.dp).readsAs(spokenGroupTitle(title), heading = true),
+        modifier = Modifier.padding(start = 4.dp, bottom = 6.dp).readsAs(title, heading = true),
     )
     Card(modifier = Modifier.fillMaxWidth()) {
         Column {
@@ -248,7 +228,7 @@ private fun ToolRow(
     status: String,
     onToggle: (Boolean) -> Unit,
 ) {
-    // One row, one reader stop: the coral dot, the name, the grant it costs, and the switch all
+    // One row, one reader stop: the risk dot, the name, the grant it costs, and the switch all
     // describe a single decision. Toggling the row is how a screen reader flips it, so the
     // toggle lives on the row and the switch itself is left out of the traversal.
     Row(
@@ -261,21 +241,19 @@ private fun ToolRow(
                 // system's own language, which a hardcoded English pair would override.
                 .semantics(mergeDescendants = true) {
                     contentDescription =
-                        SpokenText.tool(tool.displayName, tool.sensitive()) + ", " + tool.description + ", " + status
+                        SpokenText.tool(tool.displayName, tool.risk) + ", " + tool.description + ", " + status
                 },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (tool.sensitive()) {
-            Icon(
-                Icons.Filled.Circle,
-                // Restated in the row's own description; a bare "sensitive" stop would only
-                // repeat it, and the dot has no meaning apart from the tool it marks.
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(8.dp).clip(CircleShape),
-            )
-        }
+        Icon(
+            Icons.Filled.Circle,
+            // Restated in words by the row's own description ("high risk"); a bare colour stop
+            // would only repeat it, and the dot has no meaning apart from the tool it marks.
+            contentDescription = null,
+            tint = riskColor(tool.risk),
+            modifier = Modifier.size(8.dp).clip(CircleShape),
+        )
         Column(modifier = Modifier.weight(1f)) {
             Text(tool.displayName, style = MaterialTheme.typography.bodyLarge)
             Text(

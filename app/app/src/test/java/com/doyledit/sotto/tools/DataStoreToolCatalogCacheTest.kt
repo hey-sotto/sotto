@@ -74,4 +74,16 @@ class DataStoreToolCatalogCacheTest {
             val offline = ToolCatalogSource(ToolCatalogClient { error("offline") }, cache)
             assertEquals(setOf("web_search", "send_sms"), offline.cachedNames())
         }
+
+    @Test
+    fun refreshCachesTheLiveCatalogAndSwallowsAnOfflineMac() =
+        runBlocking {
+            val cache = InMemoryToolCatalogCache()
+
+            ToolCatalogSource(ToolCatalogClient { error("offline") }, cache).refresh()
+            assertNull(cache.read())
+
+            ToolCatalogSource(ToolCatalogClient { tools }, cache).refresh()
+            assertEquals(tools, cache.read())
+        }
 }

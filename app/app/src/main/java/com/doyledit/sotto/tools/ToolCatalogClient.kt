@@ -52,6 +52,7 @@ fun interface ToolCatalogClient {
      *
      * @return The live catalog.
      * @throws IllegalStateException when the Mac cannot be reached or refuses the read.
+     * @throws kotlinx.serialization.SerializationException when the body is not a catalog.
      */
     suspend fun catalog(): List<CatalogTool>
 }
