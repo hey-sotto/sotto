@@ -57,7 +57,13 @@ the **phone edge** and in **packaging**:
   trail (#253). The `caps.report` `granted` list is now the live `CapabilityProbe` (runtime
   permissions, the notification-listener binding, the Shizuku grant), re-emitted whenever a grant
   moves, and the Tools screen requests a tool's runtime permission when you enable it, so an
-  enabled + granted tool finally passes the gate and executes end to end (#268). The audit trail now
+  enabled + granted tool finally passes the gate and executes end to end (#268). The Tools screen no longer lists nine hardcoded tools: it renders the
+  Mac's `GET /v1/tools` catalog (`ToolCatalogClient` over `SidecarDataPlane`, `ToolsListViewModel`),
+  grouped by risk with each tool's permission state, so web search and every other registry tool can be
+  toggled. The last catalog is cached in a DataStore (`ToolCatalogSource`), so the list still renders
+  offline, and a settings erase records an off for every cached catalog tool as well, so a Mac "on" row
+  that has not drained yet cannot come back. The permission requested on enable comes from the catalog's
+  own `capability` key, not a static map. The audit trail now
   carries its retention + privacy layer (#237, tools.md 7.4): `SOTTO_AUDIT_RETENTION` (off by default
   and recording nothing, a `30m`/`24h`/`14d` window, or `indefinite`) gates whether the log is built
   at all, records are metadata-only (argument values null) unless `SOTTO_AUDIT_DEBUG` opts into PII

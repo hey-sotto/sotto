@@ -150,9 +150,17 @@ interface SyncMirror {
      */
     suspend fun overwrite(winner: SyncChange)
 
-    /** Move a `rejected` push to the dead-letter list; it is never retried automatically. */
+    /**
+     * Move a `rejected` push to the dead-letter list; it is never retried automatically.
+     *
+     * Arguments:
+     *     pushed: The record as it was pushed. A local edit made while the push was in flight
+     *         leaves a newer record under the same id, and that one is still unsent: the
+     *         rejection answers the edit that was sent, not the one that replaced it.
+     *     reason: The Mac's reason for refusing it.
+     */
     suspend fun deadLetter(
-        id: String,
+        pushed: SyncChange,
         reason: String,
     )
 }

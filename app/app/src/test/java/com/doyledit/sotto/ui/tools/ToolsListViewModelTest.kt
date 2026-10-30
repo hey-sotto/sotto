@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.ui.tools
+
+import com.doyledit.sotto.tools.CatalogTool
+import com.doyledit.sotto.tools.InMemoryToolCatalogCache
+import com.doyledit.sotto.tools.SmsToolExecutor
+import com.doyledit.sotto.tools.ToolCatalogClient
+import com.doyledit.sotto.tools.ToolCatalogSource
+import com.doyledit.sotto.tools.control.Risk
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * The Tools screen's list is the Mac's catalog (docs/specs/tools.md section 4.5), not a
+ * hardcoded set: every catalog tool is listed, grouped by risk, toggleable, and still listed
+ * from the cached copy when the Mac is out of reach. `test:ci`: fakes for the Mac and the store.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class ToolsListViewModelTest {
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    private val sms = CatalogTool("send_sms", "Send SMS", "Text someone.", Risk.HIGH, "phone", "sms")
+    private val battery =
+        CatalogTool("get_battery", "Battery status", "Charge level.", Risk.LOW, "phone", "device_status")
+    private val clipboard =
+        CatalogTool("read_clipboard", "Read clipboard", "What you copied.", Risk.MEDIUM, "phone", "clipboard_read")
+    private val webSearch = CatalogTool("web_search", "Search the web", "Look it up.", Risk.LOW, "mac", null)
+    private val everything = listOf(sms, battery, clipboard, webSearch)
+
+    private class FakeClient(var tools: List<CatalogTool>?) : ToolCatalogClient {
+        override suspend fun catalog(): List<CatalogTool> = tools ?: error("the Mac is unreachable")
+    }
+
+    private val enabled = MutableStateFlow<Set<String>>(emptySet())
+    private val persisted = mutableListOf<Pair<String, Boolean>>()
+    private var granted = emptySet<String>()
+    private var capabilityPokes = 0
+
+    private fun viewModel(
+        client: ToolCatalogClient,
+        cache: InMemoryToolCatalogCache = InMemoryToolCatalogCache(),
+    ) = ToolsListViewModel(
+        source = ToolCatalogSource(client, cache),
+        enabledTools = enabled,
+        persist = { tool, on -> persisted += tool to on },
+        grantedCapabilities = { granted },
+        onCapabilitiesChanged = { capabilityPokes += 1 },
+    )
+
+    @Test
+    fun rendersEveryCatalogTool() =
+        runTest {
+            val vm = viewModel(FakeClient(everything))
+
+            val state = vm.state.value
+
+            assertEquals(everything.map { it.name }, state.tools.map { it.name })
+            assertFalse(state.loading)
+            assertFalse(state.fromCache)
+            assertNull(state.error)
+            // Grouped by risk, lowest tier first, each tool in exactly one group.
+            assertEquals(listOf(Risk.LOW, Risk.MEDIUM, Risk.HIGH), state.groups.map { it.risk })
+            assertEquals(listOf("get_battery", "web_search"), state.groups[0].tools.map { it.name })
+            assertEquals(listOf("read_clipboard"), state.groups[1].tools.map { it.name })
+            assertEquals(listOf("send_sms"), state.groups[2].tools.map { it.name })
+        }
+
+    @Test
+    fun fallsBackToCachedCatalogOffline() =
+        runTest {
+            val vm = viewModel(FakeClient(null), InMemoryToolCatalogCache(everything))
+
+            val state = vm.state.value
+
+            assertEquals(everything.map { it.name }, state.tools.map { it.name })
+            assertTrue(state.fromCache)
+            assertNull(state.error)
+        }
+
+    @Test
+    fun aSuccessfulReadRefreshesTheCacheForTheNextOfflineStart() =
+        runTest {
+            val cache = InMemoryToolCatalogCache()
+            viewModel(FakeClient(everything), cache)
+
+            val offline = viewModel(FakeClient(null), cache)
+
+            assertEquals(everything.map { it.name }, offline.state.value.tools.map { it.name })
+            assertTrue(offline.state.value.fromCache)
+        }
+
+    @Test
+    fun noCatalogAndNoCacheSaysSoAndRetryRecovers() =
+        runTest {
+            val client = FakeClient(null)
+            val vm = viewModel(client)
+
+            assertTrue(vm.state.value.tools.isEmpty())
+            assertEquals("the Mac is unreachable", vm.state.value.error)
+            assertFalse(vm.state.value.loading)
+
+            client.tools = everything
+            vm.refresh()
+
+            assertEquals(everything.size, vm.state.value.tools.size)
+            assertNull(vm.state.value.error)
+        }
+
+    @Test
+    fun webSearchIsToggleable() =
+        runTest {
+            val vm = viewModel(FakeClient(everything))
+
+            vm.setEnabled("web_search", true)
+
+            assertEquals(listOf("web_search" to true), persisted)
+            // A Mac-side tool has no OS grant to ask for.
+            assertNull(vm.permissionFor(webSearch))
+        }
+
+    @Test
+    fun enablingAPhoneToolWithARuntimePermissionAsksForIt() =
+        runTest {
+            val vm = viewModel(FakeClient(everything))
+
+            assertEquals(SmsToolExecutor.SEND_SMS_PERMISSION, vm.permissionFor(sms))
+            // Ungated and special-access capabilities have no runtime permission to request.
+            assertNull(vm.permissionFor(battery))
+        }
+
+    @Test
+    fun aPermissionResultReReadsGrantsAndTellsTheToolLoop() =
+        runTest {
+            val vm = viewModel(FakeClient(everything))
+            assertEquals("Permission needed", vm.state.value.statusOf(sms))
+
+            granted = setOf("sms")
+            vm.onPermissionResult()
+
+            assertEquals("Permission granted", vm.state.value.statusOf(sms))
+            assertEquals(1, capabilityPokes)
+        }
+
+    @Test
+    fun everyToolShowsItsPermissionState() =
+        runTest {
+            granted = setOf("device_status")
+            val vm = viewModel(FakeClient(everything))
+            val state = vm.state.value
+
+            assertEquals("Runs on your Mac", state.statusOf(webSearch))
+            assertEquals("No permission needed", state.statusOf(battery))
+            assertEquals("Permission needed", state.statusOf(clipboard.copy(capability = "calendar_read")))
+            assertEquals(
+                "Needs notification access",
+                state.statusOf(sms.copy(capability = "notifications")),
+            )
+            assertEquals("Needs Shizuku", state.statusOf(sms.copy(capability = "shizuku")))
+            assertNotNull(state.groups)
+        }
+}

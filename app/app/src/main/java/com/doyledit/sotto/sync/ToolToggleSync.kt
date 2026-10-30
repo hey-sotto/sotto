@@ -37,12 +37,15 @@ import kotlinx.serialization.json.booleanOrNull
  *     store: The Tools-screen toggles.
  *     mirror: The sync mirror holding the Mac's records.
  *     outbox: The local write path the seed goes through.
+ *     catalogTools: The tool names in the cached Mac catalog, read on erase so a tool the
+ *         Mac has a row for that has not drained yet is recorded off as well.
  *     deviceId: This phone's endpoint id, the tiebreaker for a stored toggle.
  */
 class ToolToggleSync(
     private val store: ToolPolicyStore,
     private val mirror: SyncMirror,
     private val outbox: SyncOutbox,
+    private val catalogTools: suspend () -> Set<String> = { emptySet() },
     private val deviceId: suspend () -> String,
 ) : SyncSessionListener {
     override suspend fun onRemote(change: SyncChange) {
@@ -69,8 +72,9 @@ class ToolToggleSync(
 
     /**
      * Erase the Tools-screen toggles (Settings "erase everything") without letting the Mac
-     * switch them back on. Every tool with a global record on the phone or in the mirror is
-     * recorded off, stamped now, and written through the outbox, so the off beats the Mac's
+     * switch them back on. Every tool with a global record on the phone or in the mirror, and
+     * every tool in the cached Mac catalog (the Mac may hold an "on" row for one that has not
+     * drained yet), is recorded off, stamped now, and written through the outbox, so the off beats the Mac's
      * older rows on both sides on the next sync instead of the next drain reading an empty
      * store as "never touched" and re-applying them (default deny). The mirror is then
      * emptied ([SyncMirror.reset]) keeping only those offs, so no other unpushed record or
@@ -81,13 +85,14 @@ class ToolToggleSync(
         // One step under the policy lock: read the mirror's tools, clear the store, reset the
         // mirror. A reconcile that slipped in between could apply a Mac "on" to the store whose
         // mirror record the reset then drops, leaving the tool on with nothing to correct it.
+        val cataloged = catalogTools()
         store.withPolicyLock {
             val mirrored =
                 mirror.snapshot.value
                     .live(SyncEntity.ToolToggle)
                     .mapNotNull(RemoteToggle::from)
                     .mapTo(mutableSetOf()) { it.toggle.tool }
-            val written = store.clearAllLocked(alsoTools = mirrored)
+            val written = store.clearAllLocked(alsoTools = mirrored + cataloged)
             mirror.reset(keepDirty = written.mapTo(mutableSetOf()) { toolToggleId(SyncScope.GLOBAL, it.tool) })
         }
     }
@@ -192,7 +197,7 @@ class ToolToggleSync(
                     tool != null &&
                         fields?.let { string(it["scope"]) } == SyncScope.GLOBAL &&
                         change.id == toolToggleId(SyncScope.GLOBAL, tool)
-                if (!global || tool == null || enabled == null) return null
+                if (!global || enabled == null) return null
                 val confirm = fields?.let { string(it["confirm"]) }?.takeIf { it in CONFIRM_VALUES }
                 return RemoteToggle(
                     ToolToggle(tool, enabled, change.updatedAt, confirm ?: ToolToggle.CONFIRM_DEFAULT),

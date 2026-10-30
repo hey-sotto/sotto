@@ -80,7 +80,8 @@ class ToolToggleSyncTest {
         store: ToolPolicyStore,
         mirror: SyncMirror,
         outbox: SyncOutbox = SyncOutbox(mirror) { PHONE },
-    ) = ToolToggleSync(store, mirror, outbox) { PHONE }
+        catalogTools: Set<String> = emptySet(),
+    ) = ToolToggleSync(store, mirror, outbox, catalogTools = { catalogTools }) { PHONE }
 
     @Test
     fun firstSyncIsUnion() =
@@ -384,6 +385,24 @@ class ToolToggleSyncTest {
         }
 
     @Test
+    fun eraseRecordsOffForEveryCachedCatalogTool() =
+        runBlocking {
+            val mirror = InMemorySyncMirror()
+            val outbox = SyncOutbox(mirror) { PHONE }
+            val store = store(clock = { 1_000L }, writeThrough = SyncToolPolicyWriteThrough(outbox))
+            // web_search was never touched here and the Mac's row for it has not drained yet,
+            // so neither the store nor the mirror knows it; only the cached catalog does.
+            val sync = sync(store, mirror, outbox, catalogTools = setOf("web_search", "get_battery"))
+
+            sync.erase()
+
+            val pending = mirror.pending().associateBy { it.id }
+            assertEquals(setOf("tool:global:web_search", "tool:global:get_battery"), pending.keys)
+            pending.values.forEach { assertEquals(false, it.fields?.get("enabled")?.jsonPrimitive?.booleanOrNull) }
+            assertEquals(setOf("web_search", "get_battery"), store.current().keys)
+        }
+
+    @Test
     fun eraseDropsEveryOtherUnpushedRecordAndTheDeadLetters() =
         runBlocking {
             val mirror = InMemorySyncMirror()
@@ -398,7 +417,7 @@ class ToolToggleSyncTest {
             outbox.write(
                 SyncChange(SyncEntity.Chat, "c2", SyncOp.Upsert, 900L, "", fields = JsonObject(emptyMap())),
             )
-            mirror.deadLetter("c2", "rejected by the Mac")
+            mirror.deadLetter(mirror.snapshot.value.records.getValue("c2").change, "rejected by the Mac")
 
             sync.erase()
 
@@ -508,7 +527,12 @@ class ToolToggleSyncTest {
             val sync = sync(store, mirror)
             sync.afterDrain()
             // The Mac rejected the seeded row.
-            mirror.deadLetter("tool:global:send_sms", "rejected by the Mac")
+            mirror.deadLetter(
+                mirror.snapshot.value.records
+                    .getValue("tool:global:send_sms")
+                    .change,
+                "rejected by the Mac",
+            )
 
             sync.afterDrain()
             sync.afterDrain()

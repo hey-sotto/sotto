@@ -34,13 +34,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.doyledit.sotto.tools.CatalogTool
 import com.doyledit.sotto.tools.ShizukuGrantState
+import com.doyledit.sotto.tools.control.Risk
 import com.doyledit.sotto.ui.a11y.SpokenText
 import com.doyledit.sotto.ui.a11y.announces
 import com.doyledit.sotto.ui.a11y.readsAs
@@ -51,46 +54,24 @@ import com.doyledit.sotto.ui.a11y.readsAs
  */
 private fun spokenGroupTitle(title: String): String = title.replace(" · ", ", ")
 
-/**
- * One tool the model may be granted, grouped and risk-tiered per tools.md. [id] is the
- * canonical registry `name` (tools.md section 6), which is what the policy store persists
- * and writes through, so a toggle here maps to exactly one registry tool.
- */
-private data class ToolInfo(
-    val id: String,
-    val label: String,
-    val detail: String,
-    val sensitive: Boolean,
-)
+/** The heading of a risk tier's group. */
+private fun riskTitle(risk: Risk): String =
+    when (risk) {
+        Risk.LOW -> "Low risk"
+        Risk.MEDIUM -> "Medium risk"
+        Risk.HIGH -> "High risk"
+    }
 
-private val TOOL_GROUPS =
-    listOf(
-        "Communication" to
-            listOf(
-                ToolInfo("send_sms", "Send SMS", "permission: SMS", sensitive = true),
-                ToolInfo("read_notifications", "Read notifications", "notification listener", sensitive = true),
-                ToolInfo("place_call", "Place calls", "permission: phone", sensitive = true),
-            ),
-        "Time & calendar" to
-            listOf(
-                ToolInfo("set_timer", "Set a timer", "AlarmManager", sensitive = false),
-                ToolInfo("set_alarm", "Set an alarm", "AlarmManager", sensitive = false),
-                ToolInfo("calendar_read", "Read calendar", "permission: calendar", sensitive = false),
-                ToolInfo("calendar_write", "Write calendar", "permission: calendar", sensitive = false),
-            ),
-        "Device · via Shizuku" to
-            listOf(
-                ToolInfo("toggle_setting", "Toggle settings", "ADB-level, Shizuku", sensitive = true),
-                ToolInfo("set_location_mode", "Location", "ADB-level, Shizuku", sensitive = true),
-            ),
-    )
+/** A tool above the lowest tier carries the coral marker (a high-risk one asks every time). */
+private fun CatalogTool.sensitive(): Boolean = risk != Risk.LOW
 
 /**
  * The tools-and-permissions control panel (design: one of the four core screens).
- * Every capability is off by default (default-deny, tools.md); toggling one on is
- * what makes it callable by the model. Sensitive capabilities are marked in coral.
- * Toggles persist in the DataStore-backed policy store and are written through to the
- * Mac authority (docs/specs/tools.md section 4.1).
+ * It lists every tool in the Mac's catalog (docs/specs/tools.md section 4.5), grouped by risk,
+ * each with its permission state. Every tool is off by default (default-deny); toggling one on
+ * is what makes it callable by the model. Sensitive tools are marked in coral. Toggles persist
+ * in the DataStore-backed policy store and are written through to the Mac authority
+ * (section 4.1).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -98,18 +79,20 @@ fun ToolsScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: ToolsViewModel = viewModel(),
+    listViewModel: ToolsListViewModel = viewModel(factory = ToolsListViewModel.factory(LocalContext.current)),
 ) {
-    val enabled by viewModel.enabledTools.collectAsStateWithLifecycle()
+    val enabled by listViewModel.enabledTools.collectAsStateWithLifecycle()
+    val list by listViewModel.state.collectAsStateWithLifecycle()
     // Enabling a tool is what asks the OS for its grant: the toggle is the user's intent, and the
     // dialog is where that intent becomes a real capability the loop can report (tools.md 4.3).
     // The result only re-probes; a denial leaves the tool enabled but not callable, by design.
     val permissionLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-            viewModel.onPermissionResult()
+            listViewModel.onPermissionResult()
         }
-    val onToggle: (String, Boolean) -> Unit = { tool, on ->
-        viewModel.setEnabled(tool, on)
-        if (on) viewModel.permissionFor(tool)?.let(permissionLauncher::launch)
+    val onToggle: (CatalogTool, Boolean) -> Unit = { tool, on ->
+        listViewModel.setEnabled(tool.name, on)
+        if (on) listViewModel.permissionFor(tool)?.let(permissionLauncher::launch)
     }
     Scaffold(
         modifier = modifier,
@@ -138,11 +121,13 @@ fun ToolsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             ShizukuCard(viewModel)
-            for ((group, tools) in TOOL_GROUPS) {
+            CatalogNotice(list, onRetry = listViewModel::refresh)
+            for (group in list.groups) {
                 ToolGroup(
-                    title = group,
-                    tools = tools,
+                    title = riskTitle(group.risk),
+                    tools = group.tools,
                     isEnabled = { it in enabled },
+                    statusOf = list::statusOf,
                     onToggle = onToggle,
                 )
             }
@@ -205,12 +190,43 @@ private fun ShizukuCard(viewModel: ToolsViewModel) {
     }
 }
 
+/** Says why the list is short or stale: loading, an unreachable Mac, or an older copy. */
+@Composable
+private fun CatalogNotice(
+    list: ToolsListState,
+    onRetry: () -> Unit,
+) {
+    val message =
+        when {
+            list.loading && list.tools.isEmpty() -> "Loading the tool list from your Mac."
+            list.error != null && list.tools.isEmpty() -> list.error
+            list.fromCache -> "Your Mac is out of reach. This is the list it last sent."
+            else -> null
+        } ?: return
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            message,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            // The list arrives (or fails to) well after the screen opened, away from the
+            // reader's focus, so the notice announces itself.
+            modifier = Modifier.weight(1f).announces(message),
+        )
+        if (!list.loading) OutlinedButton(onClick = onRetry) { Text("Retry") }
+    }
+}
+
 @Composable
 private fun ToolGroup(
     title: String,
-    tools: List<ToolInfo>,
+    tools: List<CatalogTool>,
     isEnabled: (String) -> Boolean,
-    onToggle: (String, Boolean) -> Unit,
+    statusOf: (CatalogTool) -> String,
+    onToggle: (CatalogTool, Boolean) -> Unit,
 ) {
     Text(
         title,
@@ -220,15 +236,16 @@ private fun ToolGroup(
     )
     Card(modifier = Modifier.fillMaxWidth()) {
         Column {
-            tools.forEach { tool -> ToolRow(tool, isEnabled(tool.id)) { onToggle(tool.id, it) } }
+            tools.forEach { tool -> ToolRow(tool, isEnabled(tool.name), statusOf(tool)) { onToggle(tool, it) } }
         }
     }
 }
 
 @Composable
 private fun ToolRow(
-    tool: ToolInfo,
+    tool: CatalogTool,
     enabled: Boolean,
+    status: String,
     onToggle: (Boolean) -> Unit,
 ) {
     // One row, one reader stop: the coral dot, the name, the grant it costs, and the switch all
@@ -243,12 +260,13 @@ private fun ToolRow(
                 // No stateDescription: `toggleable` already exposes the on/off state, in the
                 // system's own language, which a hardcoded English pair would override.
                 .semantics(mergeDescendants = true) {
-                    contentDescription = SpokenText.tool(tool.label, tool.sensitive) + ", " + tool.detail
+                    contentDescription =
+                        SpokenText.tool(tool.displayName, tool.sensitive()) + ", " + tool.description + ", " + status
                 },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (tool.sensitive) {
+        if (tool.sensitive()) {
             Icon(
                 Icons.Filled.Circle,
                 // Restated in the row's own description; a bare "sensitive" stop would only
@@ -259,10 +277,15 @@ private fun ToolRow(
             )
         }
         Column(modifier = Modifier.weight(1f)) {
-            Text(tool.label, style = MaterialTheme.typography.bodyLarge)
+            Text(tool.displayName, style = MaterialTheme.typography.bodyLarge)
             Text(
-                tool.detail,
+                tool.description,
                 style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                status,
+                style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }

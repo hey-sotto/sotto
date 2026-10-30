@@ -147,13 +147,16 @@ class InMemorySyncMirror : SyncMirror {
         }
 
     override suspend fun deadLetter(
-        id: String,
+        pushed: SyncChange,
         reason: String,
     ) = mutex.withLock {
         state.update { current ->
-            val stored = current.records[id] ?: return@update current
+            val stored = current.records[pushed.id] ?: return@update current
+            // Same guard as markApplied: a newer local edit is still unsent and must not be
+            // dead-lettered by the rejection of the edit it replaced.
+            if (stored.change.updatedAt != pushed.updatedAt) return@update current
             val records = current.records.toMutableMap()
-            records.remove(id)
+            records.remove(pushed.id)
             current.copy(
                 records = records,
                 deadLetters = current.deadLetters + DeadLetter(stored.change, reason),

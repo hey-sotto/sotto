@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.ui.tools
+
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.doyledit.sotto.tools.CapabilityProbe
+import com.doyledit.sotto.tools.CatalogTool
+import com.doyledit.sotto.tools.ToolCatalogSource
+import com.doyledit.sotto.tools.ToolLoop
+import com.doyledit.sotto.tools.control.Risk
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/** The tools of one risk tier, in the Mac's registry order. */
+data class ToolRiskGroup(
+    val risk: Risk,
+    val tools: List<CatalogTool>,
+)
+
+/**
+ * What the Tools list shows.
+ *
+ * Arguments:
+ *     loading: True while the first catalog read is in flight.
+ *     tools: Every tool in the Mac's catalog (the live copy, or the cached one offline).
+ *     fromCache: True when the Mac could not be reached and [tools] is its last copy.
+ *     error: Why there is nothing to list, or null.
+ *     granted: The capability keys the phone holds right now.
+ */
+data class ToolsListState(
+    val loading: Boolean = true,
+    val tools: List<CatalogTool> = emptyList(),
+    val fromCache: Boolean = false,
+    val error: String? = null,
+    val granted: Set<String> = emptySet(),
+) {
+    /** [tools] grouped by risk, lowest tier first, skipping tiers with no tool. */
+    val groups: List<ToolRiskGroup>
+        get() =
+            Risk.entries
+                .map { risk -> ToolRiskGroup(risk, tools.filter { it.risk == risk }) }
+                .filter { it.tools.isNotEmpty() }
+
+    /** The permission line for [tool] under the current grants. */
+    fun statusOf(tool: CatalogTool): String = toolStatusLabel(tool, granted)
+}
+
+/**
+ * Drives the Tools screen's list: the Mac's tool catalog (docs/specs/tools.md section 4.5), the
+ * persisted toggles shared with the tool loop, and each tool's permission state. The catalog is
+ * read when the screen opens and again on [refresh]; offline, the last copy the Mac sent is
+ * listed instead, so a tool can still be toggled (the toggle syncs when the Mac is back).
+ *
+ * Arguments:
+ *     source: The catalog read and its cached copy.
+ *     enabledTools: The enabled tool ids, from the shared policy store.
+ *     persist: Stores a toggle edit, which also writes it through to the Mac.
+ *     grantedCapabilities: The capability keys the phone holds right now, read fresh.
+ *     onCapabilitiesChanged: Tells the tool loop a grant may have moved, so it re-reports.
+ */
+class ToolsListViewModel(
+    private val source: ToolCatalogSource,
+    val enabledTools: StateFlow<Set<String>>,
+    private val persist: suspend (tool: String, enabled: Boolean) -> Unit,
+    private val grantedCapabilities: () -> Set<String>,
+    private val onCapabilitiesChanged: () -> Unit,
+) : ViewModel() {
+    private val mutableState = MutableStateFlow(ToolsListState(granted = grantedCapabilities()))
+
+    /** The list the screen renders. */
+    val state: StateFlow<ToolsListState> = mutableState.asStateFlow()
+
+    init {
+        refresh()
+    }
+
+    /** Read the catalog again, keeping what is listed until the new answer lands. */
+    fun refresh() {
+        viewModelScope.launch {
+            mutableState.update { it.copy(loading = true, granted = grantedCapabilities()) }
+            try {
+                val loaded = source.load()
+                mutableState.update {
+                    it.copy(loading = false, tools = loaded.tools, fromCache = loaded.fromCache, error = null)
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (
+                @Suppress("TooGenericExceptionCaught") failure: Exception,
+            ) {
+                // Nothing live and nothing cached: say why, but keep any tools already on screen.
+                mutableState.update { it.copy(loading = false, error = failure.message ?: LOAD_FAILED) }
+            }
+        }
+    }
+
+    /**
+     * Flip a tool's enablement: persist it locally and write it through to the Mac.
+     *
+     * Arguments:
+     *     tool: The tool's canonical registry `name`.
+     *     enabled: The new enablement.
+     */
+    fun setEnabled(
+        tool: String,
+        enabled: Boolean,
+    ) {
+        viewModelScope.launch { persist(tool, enabled) }
+    }
+
+    /**
+     * The runtime permission to request when the user enables [tool], or null when it has none
+     * to request. Enabling is policy and granting is capability, two separate axes (tools.md
+     * section 4.3): a denied dialog still leaves the tool enabled, and the Mac keeps it
+     * annotated `(permission needed)` (section 2.2). The catalog's own `capability` key names
+     * the grant, so this covers every tool the Mac lists, not a fixed set.
+     */
+    fun permissionFor(tool: CatalogTool): String? = CapabilityProbe.runtimePermissionForCapability(tool.capability)
+
+    /**
+     * Re-read the grants and re-report them after a permission dialog resolves. Android hands
+     * that result to the UI, not to the tool loop, so the screen is the only place that knows a
+     * grant may have just moved.
+     */
+    fun onPermissionResult() {
+        mutableState.update { it.copy(granted = grantedCapabilities()) }
+        onCapabilitiesChanged()
+    }
+
+    companion object {
+        private const val LOAD_FAILED = "Could not load the tool list from your Mac."
+
+        /** A factory over the process-wide tool-loop graph (its policy store and catalog). */
+        fun factory(context: Context): ViewModelProvider.Factory =
+            viewModelFactory {
+                initializer {
+                    val toolLoop = ToolLoop.getInstance(context.applicationContext)
+                    ToolsListViewModel(
+                        source = toolLoop.catalogSource,
+                        enabledTools = toolLoop.policyStore.enabledTools,
+                        persist = toolLoop.policyStore::setEnabled,
+                        grantedCapabilities = toolLoop::grantedCapabilities,
+                        onCapabilitiesChanged = toolLoop::notifyCapabilitiesChanged,
+                    )
+                }
+            }
+    }
+}

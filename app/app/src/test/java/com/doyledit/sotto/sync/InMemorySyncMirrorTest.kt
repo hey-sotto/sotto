@@ -175,12 +175,29 @@ class InMemorySyncMirrorTest {
     fun `a rejected push is dead-lettered and not retried`() =
         runTest {
             val mirror = InMemorySyncMirror()
-            mirror.record(chat("c1", updatedAt = 5))
+            val pushed = chat("c1", updatedAt = 5)
+            mirror.record(pushed)
 
-            mirror.deadLetter("c1", reason = "bad id")
+            mirror.deadLetter(pushed, reason = "bad id")
 
             assertTrue(mirror.pending().isEmpty())
             assertEquals("bad id", mirror.snapshot.value.deadLetters.single().reason)
+        }
+
+    @Test
+    fun `a stray rejection of an older edit does not dead-letter a newer one`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val pushed = chat("c1", title = "First", updatedAt = 5)
+            mirror.record(pushed)
+            // The user edits again while the first push is in flight.
+            mirror.record(chat("c1", title = "Second", updatedAt = 6))
+
+            mirror.deadLetter(pushed, reason = "rejected")
+
+            assertTrue(mirror.snapshot.value.deadLetters.isEmpty())
+            assertEquals("Second", title(mirror, "c1"))
+            assertEquals(listOf("c1"), mirror.pending().map { it.id })
         }
 
     @Test
@@ -224,8 +241,9 @@ class InMemorySyncMirrorTest {
             mirror.rememberEpoch("e1")
             mirror.record(chat("keep", updatedAt = 5))
             mirror.record(chat("drop", updatedAt = 6))
-            mirror.record(chat("letter", updatedAt = 7))
-            mirror.deadLetter("letter", "rejected")
+            val letter = chat("letter", updatedAt = 7)
+            mirror.record(letter)
+            mirror.deadLetter(letter, "rejected")
 
             mirror.reset(keepDirty = setOf("keep", "mac"))
 

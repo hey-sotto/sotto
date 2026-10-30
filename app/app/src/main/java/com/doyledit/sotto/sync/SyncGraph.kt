@@ -53,7 +53,10 @@ class SyncGraph private constructor(context: Context) {
      * first session both graphs exist.
      */
     val toolToggles: ToolToggleSync by lazy {
-        ToolToggleSync(ToolLoop.getInstance(appContext).policyStore, mirror, outbox) { deviceId }
+        val toolLoop = ToolLoop.getInstance(appContext)
+        // The cached catalog names every tool the Mac may hold a row for, so an erase records
+        // them off even when neither the store nor the mirror has seen them yet.
+        ToolToggleSync(toolLoop.policyStore, mirror, outbox, toolLoop.catalogSource::cachedNames) { deviceId }
     }
 
     /**

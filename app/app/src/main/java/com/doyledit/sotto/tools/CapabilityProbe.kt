@@ -107,6 +107,13 @@ class CapabilityProbe(
         fun runtimePermissionFor(tool: String): String? = CAPABILITY_PERMISSIONS[Capability.forTool(tool)]
 
         /**
+         * The runtime permission behind [capability] (a catalog tool's own `capability` key), or
+         * null when the key is ungated, a special access, Shizuku, or absent. The catalog names
+         * the key for every tool, including ones this build's static map predates.
+         */
+        fun runtimePermissionForCapability(capability: String?): String? = capability?.let(CAPABILITY_PERMISSIONS::get)
+
+        /**
          * Build the on-device probe: the app's live permission grants, the notification listener's
          * binding, and the caller's view of the Shizuku bridge.
          *

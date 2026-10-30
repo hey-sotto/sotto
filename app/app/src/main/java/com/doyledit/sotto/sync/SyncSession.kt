@@ -213,7 +213,7 @@ class SyncSession(
                         tell { listener.onRemote(winner) }
                     }
                 "rejected" ->
-                    mirror.deadLetter(id, result["reason"]?.jsonPrimitive?.content ?: "rejected by the Mac")
+                    mirror.deadLetter(pushed, result["reason"]?.jsonPrimitive?.content ?: "rejected by the Mac")
                 else -> Unit
             }
         }
