@@ -139,7 +139,11 @@ public struct SettingsPane: View {
                 placeholder: "no web search",
                 value: $model.draft.searxngURL
             )
-            if model.tools.isEmpty {
+            if let notice = model.toolsNotice {
+                Text(notice)
+                    .font(SottoFont.body(size: 12))
+                    .foregroundStyle(SottoColor.peach)
+            } else if model.tools.isEmpty {
                 Text("The tool list comes from the brain. Start the orchestrator to see it.")
                     .font(SottoFont.body(size: 12))
                     .foregroundStyle(SottoColor.slate)

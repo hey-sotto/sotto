@@ -36,6 +36,9 @@ public final class SettingsModel: ObservableObject {
     @Published public private(set) var saved: SottoSettings
     /// The tool registry, in declaration order. Empty without an orchestrator seam.
     @Published public private(set) var tools: [ToolCatalogEntry] = []
+    /// Set instead of an error when the brain has no policy route, so the Tools group can
+    /// replace its toggles with a plain instruction to update the brain.
+    @Published public private(set) var toolsNotice: String?
     /// What the surface is doing.
     @Published public private(set) var phase: SettingsPhase = .idle
     /// The last failure, in words safe to show, or nil.
@@ -229,13 +232,34 @@ public final class SettingsModel: ObservableObject {
         await refreshPolicy(from: toolPolicy)
     }
 
+    /// A short reason a switch that is on is not in effect, or nil when nothing needs
+    /// saying. Today that is `web_search` stored on while no SearXNG URL is configured:
+    /// the orchestrator withholds it, so the toggle alone would promise a search that
+    /// cannot happen.
+    ///
+    /// - Parameter name: The tool's registry name.
+    public func toolNote(_ name: String) -> String? {
+        guard name == "web_search", let entry = policy[name], entry.row?.enabled == true, !entry.effective else {
+            return nil
+        }
+        return "needs a SearXNG URL"
+    }
+
     private func refreshPolicy(from toolPolicy: ToolPolicyService) async {
         do {
             let entries = try await toolPolicy.policy()
             policy = Dictionary(entries.map { ($0.name, $0) }, uniquingKeysWith: { _, latest in latest })
+            toolsNotice = nil
         } catch {
             policy = [:]
-            errorMessage = describeWorkspaceError(error)
+            if isOlderBrain(error) {
+                // Not a fault to retry: say what to do, and the pane shows this in place
+                // of toggles that would all read off whatever the store holds.
+                toolsNotice = olderBrainMessage
+            } else {
+                toolsNotice = nil
+                errorMessage = describeWorkspaceError(error)
+            }
         }
     }
 

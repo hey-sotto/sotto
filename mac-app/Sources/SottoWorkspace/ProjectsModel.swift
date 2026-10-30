@@ -353,7 +353,7 @@ public final class ProjectsModel: ObservableObject {
             )
         } catch {
             globalEffective = [:]
-            report(error)
+            errorMessage = describePolicyReadError(error)
         }
     }
 
