@@ -32,7 +32,7 @@ class PairedModelsClient(
 ) : ModelsClient {
     override suspend fun catalog(): ModelCatalog = withContext(ioDispatcher) { delegate().catalog() }
 
-    override suspend fun setActive(model: String?): String? = withContext(ioDispatcher) { delegate().setActive(model) }
+    override suspend fun setActive(model: String): String = withContext(ioDispatcher) { delegate().setActive(model) }
 
     override fun pull(model: String): Flow<PullProgress> = flow { emitAll(delegate().pull(model)) }.flowOn(ioDispatcher)
 

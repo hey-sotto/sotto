@@ -9,7 +9,6 @@ import com.doyledit.sotto.transport.SidecarConnector
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,6 +19,7 @@ private const val MAC = "5660d5c84571639dddf3f692262f183f0842ab0c36f246bf1deaece
 private const val HELLO_OK =
     """{"id":"1","ok":true,"result":{"protocol_version":1,"role":"dial",""" +
         """"node_id":"$MAC","sidecar_version":"0.1.0","tcp_port":0}}"""
+private const val EVALUATIONS_URL = "https://sotto.doyled-it.com/evaluations.html"
 private const val TUNNEL_OK = """{"id":"2","ok":true,"result":{"direct":true,"relay_url":null}}"""
 private const val TUNNEL_ERR =
     """{"id":"2","ok":false,"error":{"code":"dial_timeout","message":"dial deadline exceeded"}}"""
@@ -72,8 +72,9 @@ class TunnelingModelsClientTest {
     fun catalogParsesInstalledActiveAndLoaded() =
         runBlocking {
             val body =
-                """{"models":[{"name":"gemma4:26b","size":42,"modified_at":"2026-01-01T00:00:00Z"}],""" +
-                    """"active":"gemma4:26b",""" +
+                """{"models":[{"name":"gemma4:26b","size":42,"modified_at":"2026-01-01T00:00:00Z",""" +
+                    """"evaluation":null}],""" +
+                    """"active":"gemma4:26b","recommended":"gemma4:26b","evaluations_url":"$EVALUATIONS_URL",""" +
                     """"loaded":[{"name":"gemma4:26b","size_vram":7,"expires_at":"2099-01-01T00:00:00Z"}]}"""
 
             val catalog = client(server(jsonResponse(body))).catalog()
@@ -84,9 +85,40 @@ class TunnelingModelsClientTest {
         }
 
     @Test
+    fun catalogDecodesRecommendedUrlAndEvaluations() =
+        runBlocking {
+            val body =
+                """{"models":[""" +
+                    """{"name":"gemma4:26b-mlx","size":1,"modified_at":null,""" +
+                    """"evaluation":{"verdict":"recommended","summary":"Recommended"}},""" +
+                    """{"name":"qwen3:8b","size":2,"modified_at":null,""" +
+                    """"evaluation":{"verdict":"weaker","summary":"Usable, weaker than the recommended model"}},""" +
+                    """{"name":"llama3:8b","size":3,"modified_at":null,"evaluation":null}],""" +
+                    """"active":"qwen3:8b","recommended":"gemma4:26b-mlx",""" +
+                    """"evaluations_url":"$EVALUATIONS_URL","loaded":[]}"""
+
+            val catalog = client(server(jsonResponse(body))).catalog()
+
+            assertEquals("gemma4:26b-mlx", catalog.recommended)
+            assertEquals(EVALUATIONS_URL, catalog.evaluationsUrl)
+            assertEquals("qwen3:8b", catalog.active)
+            assertEquals(
+                listOf(
+                    ModelEvaluation("recommended", "Recommended"),
+                    ModelEvaluation("weaker", "Usable, weaker than the recommended model"),
+                    null,
+                ),
+                catalog.models.map(InstalledModel::evaluation),
+            )
+        }
+
+    @Test
     fun catalogSendsHandshakeAndTargetsTheModelsEndpoint() =
         runBlocking {
-            val connector = FakeConnector(server(jsonResponse("""{"models":[],"active":null,"loaded":[]}""")))
+            val body =
+                """{"models":[],"active":"gemma4:26b","recommended":"gemma4:26b",""" +
+                    """"evaluations_url":"$EVALUATIONS_URL","loaded":[]}"""
+            val connector = FakeConnector(server(jsonResponse(body)))
             TunnelingModelsClient(connector, MacPeer(MAC)).catalog()
 
             val sent = connector.sent.toByteArray().decodeToString()
@@ -108,14 +140,14 @@ class TunnelingModelsClientTest {
         }
 
     @Test
-    fun setActiveNullRestoresRoutingAndReturnsNull() =
-        runBlocking {
-            val connector = FakeConnector(server(jsonResponse("""{"active":null}""")))
-            val active = TunnelingModelsClient(connector, MacPeer(MAC)).setActive(null)
-
-            assertNull(active)
-            assertTrue(connector.sent.toByteArray().decodeToString().contains("\"model\":null"))
+    fun setActiveThrowsWhenTheMacRejectsTheTag() {
+        // A blank or missing tag is a 422 on the Mac; the client surfaces it as a failure
+        // rather than reporting a model that was never put in use.
+        val http = "HTTP/1.1 422 Unprocessable Entity\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { client(server(http)).setActive("gemma4:31b") }
         }
+    }
 
     @Test
     fun pullStreamsEachProgressLine() =

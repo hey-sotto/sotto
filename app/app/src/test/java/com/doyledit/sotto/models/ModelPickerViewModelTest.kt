@@ -46,22 +46,34 @@ class ModelPickerViewModelTest {
     private class FakeClient : ModelsClient {
         var catalog =
             ModelCatalog(
-                models = listOf(InstalledModel("gemma4:26b"), InstalledModel("gemma4:31b")),
+                models =
+                    listOf(
+                        InstalledModel("gemma4:26b"),
+                        InstalledModel(
+                            "gemma4:31b",
+                            evaluation = ModelEvaluation("weaker", "Usable, weaker than the recommended model"),
+                        ),
+                    ),
                 active = "gemma4:26b",
+                recommended = "gemma4:26b-mlx",
+                evaluationsUrl = EVALUATIONS_URL,
                 loaded = listOf(LoadedModel("gemma4:26b")),
             )
         var catalogError: Throwable? = null
         var setActiveError: Throwable? = null
-        var lastSetActive: String? = "unset"
+        var lastSetActive: String? = null
+
+        /** What the Mac confirms; null echoes the requested tag. */
+        var confirmed: String? = null
         var pull: Flow<PullProgress> = flowOf(PullProgress("success"))
         var pullCount = 0
 
         override suspend fun catalog(): ModelCatalog = catalogError?.let { throw it } ?: catalog
 
-        override suspend fun setActive(model: String?): String? {
+        override suspend fun setActive(model: String): String {
             setActiveError?.let { throw it }
             lastSetActive = model
-            return model
+            return confirmed ?: model
         }
 
         override fun pull(model: String): Flow<PullProgress> {
@@ -95,6 +107,25 @@ class ModelPickerViewModelTest {
         }
 
     @Test
+    fun loadFoldsRecommendedAndTheEvaluationsLink() =
+        runTest(dispatcher) {
+            val vm = ModelPickerViewModel(FakeClient())
+
+            vm.onIntent(ModelPickerIntent.Load)
+            advanceUntilIdle()
+
+            val state = vm.state.value
+            assertEquals("gemma4:26b-mlx", state.recommended)
+            assertEquals(EVALUATIONS_URL, state.evaluationsUrl)
+            // The recommended model leads even though it is not installed, then the rest.
+            assertEquals(listOf("gemma4:26b-mlx", "gemma4:26b", "gemma4:31b"), state.rows.map { it.tag })
+            assertEquals(
+                "Usable, weaker than the recommended model",
+                state.rows.first { it.tag == "gemma4:31b" }.verdictLine,
+            )
+        }
+
+    @Test
     fun selectActiveSwitchesOptimisticallyAndConfirms() =
         runTest(dispatcher) {
             val client = FakeClient()
@@ -109,16 +140,19 @@ class ModelPickerViewModelTest {
         }
 
     @Test
-    fun selectAutoRestoresTierRouting() =
+    fun selectActiveSendsATagAndKeepsTheConfirmedTag() =
         runTest(dispatcher) {
-            val client = FakeClient()
+            // The Mac answers with the model now in use; that echo, not the request, is
+            // what the chip shows, so the phone and the Mac name the same model.
+            val client = FakeClient().apply { confirmed = "gemma4:31b-mlx" }
             val vm = ModelPickerViewModel(client)
 
-            vm.onIntent(ModelPickerIntent.SelectActive(null))
+            vm.onIntent(ModelPickerIntent.SelectActive("gemma4:31b"))
             advanceUntilIdle()
 
-            assertNull(client.lastSetActive)
-            assertNull(vm.state.value.activeModel)
+            assertEquals("gemma4:31b", client.lastSetActive)
+            assertEquals("gemma4:31b-mlx", vm.state.value.activeModel)
+            assertEquals("gemma4:31b-mlx", vm.state.value.activeLabel)
         }
 
     @Test
@@ -236,4 +270,8 @@ class ModelPickerViewModelTest {
             assertFalse(vm.state.value.isLoading)
             assertEquals("offline", vm.state.value.error)
         }
+
+    private companion object {
+        const val EVALUATIONS_URL = "https://sotto.doyled-it.com/evaluations.html"
+    }
 }

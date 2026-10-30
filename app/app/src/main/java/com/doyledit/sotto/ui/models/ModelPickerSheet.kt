@@ -26,18 +26,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.doyledit.sotto.models.InstalledModel
 import com.doyledit.sotto.models.ModelPickerIntent
+import com.doyledit.sotto.models.ModelPickerRow
 import com.doyledit.sotto.models.ModelPickerUiState
+import com.doyledit.sotto.ui.theme.Amber
+import com.doyledit.sotto.ui.theme.Coral
+import com.doyledit.sotto.ui.theme.Muted
+import com.doyledit.sotto.ui.theme.Teal
 
 /**
- * The model picker's sheet content (issue #226): the "Auto" choice, every model installed
- * on the mini, and a row to download a new one.
+ * The model picker's sheet content (issue #226, #418): one row per model, the recommended
+ * model first (installed or not), each with its one-line verdict, then a field to download
+ * another model and a link to the published comparison.
  *
- * Picking a model both switches every turn to it and pins it resident, so the row marks
- * which models are currently loaded. "Auto" restores the fast/quality tier routing. The
+ * Sotto runs one model on the Mac. Picking an installed row makes it the model every turn
+ * runs on and pins it resident; a row that is not installed offers a download instead. The
  * composable is a pure function of [state]; every action leaves through [onIntent].
  */
 @Composable
@@ -62,57 +69,98 @@ fun ModelPickerSheet(
                 modifier = Modifier.padding(top = 8.dp),
             )
         }
-        ModelRow(
-            label = ModelPickerUiState.AUTO_LABEL,
-            detail = "Route each turn to the fast or quality tier",
-            selected = state.activeModel == null,
-            onSelect = { onIntent(ModelPickerIntent.SelectActive(null)) },
-        )
-        state.installed.forEach { model ->
+        val sizes = state.installed.associate { it.name to it.size }
+        state.rows.forEach { row ->
             ModelRow(
-                label = model.name,
-                detail = modelDetail(model, resident = state.isLoaded(model.name)),
-                selected = state.activeModel == model.name,
-                onSelect = { onIntent(ModelPickerIntent.SelectActive(model.name)) },
+                row = row,
+                detail = modelDetail(sizes[row.tag], resident = row.isLoaded),
+                downloadEnabled = state.download == null,
+                onIntent = onIntent,
             )
         }
         DownloadSection(state = state, onIntent = onIntent)
+        state.evaluationsUrl?.let { url ->
+            val uriHandler = LocalUriHandler.current
+            TextButton(
+                onClick = { uriHandler.openUri(url) },
+                modifier = Modifier.padding(top = 8.dp),
+            ) {
+                Text("Compare all evaluated models")
+            }
+        }
     }
 }
 
-/** One selectable model (or "Auto"), checked when it is the active pick. */
+/**
+ * One model. An installed row is selectable and checked when it is in use; a row that is not
+ * installed (the recommended model on a fresh mini, or a model in use that was removed) is
+ * not selectable and offers a download.
+ */
 @Composable
 private fun ModelRow(
-    label: String,
-    detail: String,
-    selected: Boolean,
-    onSelect: () -> Unit,
+    row: ModelPickerRow,
+    detail: String?,
+    downloadEnabled: Boolean,
+    onIntent: (ModelPickerIntent) -> Unit,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier =
             Modifier
                 .fillMaxWidth()
-                .selectable(selected = selected, onClick = onSelect)
-                .padding(vertical = 12.dp),
+                .selectable(
+                    selected = row.inUse,
+                    enabled = row.isInstalled,
+                    onClick = { onIntent(ModelPickerIntent.SelectActive(row.tag)) },
+                ).padding(vertical = 12.dp),
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(row.tag, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (row.isRecommended) {
+                Text("Recommended", style = MaterialTheme.typography.labelMedium, color = Teal)
+            }
             Text(
-                detail,
+                row.verdictLine,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = verdictTint(row.evaluation?.verdict),
             )
+            detail?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
-        if (selected) {
-            Icon(
-                Icons.Filled.Check,
-                contentDescription = "Active model",
-                tint = MaterialTheme.colorScheme.primary,
-            )
+        if (!row.isInstalled) {
+            TextButton(
+                onClick = { onIntent(ModelPickerIntent.Download(row.tag)) },
+                enabled = downloadEnabled,
+            ) {
+                Text("Download")
+            }
+        } else if (row.inUse) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                // Decorative: the "In use" text beside it says the same thing.
+                Icon(Icons.Filled.Check, contentDescription = null, tint = Amber)
+                Text("In use", style = MaterialTheme.typography.labelMedium, color = Amber)
+            }
         }
     }
 }
+
+/**
+ * The tint of a row's verdict line, keyed by the Mac's verdict code. The Mac app uses the
+ * same table, so a verdict reads the same color on both.
+ *
+ * @param verdict the verdict code, or null when the model has no evaluation.
+ */
+internal fun verdictTint(verdict: String?): Color =
+    when (verdict) {
+        "recommended", "comparable", "above" -> Teal
+        "weaker" -> Amber
+        "not_fit_safety", "not_fit_latency" -> Coral
+        else -> Muted
+    }
 
 /** Enter a tag to pull, and watch a running download's progress. */
 @Composable
@@ -170,12 +218,12 @@ private fun DownloadSection(
 }
 
 private fun modelDetail(
-    model: InstalledModel,
+    size: Long?,
     resident: Boolean,
-): String {
-    val size = model.size?.let { "${it / BYTES_PER_GB} GB" }
+): String? {
+    val gigabytes = size?.let { "${it / BYTES_PER_GB} GB" }
     val residency = if (resident) "Loaded" else null
-    return listOfNotNull(size, residency).joinToString(" - ").ifEmpty { "Installed" }
+    return listOfNotNull(gigabytes, residency).joinToString(" - ").ifEmpty { null }
 }
 
 private const val BYTES_PER_GB = 1_000_000_000L

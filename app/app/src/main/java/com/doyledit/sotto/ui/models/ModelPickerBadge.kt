@@ -20,20 +20,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.doyledit.sotto.models.ModelPickerIntent
 import com.doyledit.sotto.models.ModelPickerViewModel
 
 /**
- * The top bar's model badge (issue #226): it shows the active model (or "Auto" when the
- * fast/quality tier routing is on) and opens the [ModelPickerSheet] on tap.
+ * The top bar's model badge (issue #226, #418): it shows the model Sotto is using and opens
+ * the [ModelPickerSheet] on tap.
  *
- * This replaces the static `26B` label. The catalog is fetched once when the badge first
- * composes, so the chip reports the Mac's real pin instead of claiming "Auto" until the user
- * happens to open the sheet, and again on each open so the list and residency are fresh.
+ * The catalog is fetched when the badge first composes and again on every return to the
+ * foreground, so the chip names the same model the Mac does even after it was switched from
+ * the Mac; it is fetched again on each open so the list and residency are fresh. Until the
+ * first read lands the chip shows a placeholder, never a made-up model name.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -44,7 +48,10 @@ fun ModelPickerBadge(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var open by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { viewModel.onIntent(ModelPickerIntent.Load) }
+    LifecycleResumeEffect(Unit) {
+        viewModel.onIntent(ModelPickerIntent.Load)
+        onPauseOrDispose { }
+    }
     LaunchedEffect(open) {
         if (open) viewModel.onIntent(ModelPickerIntent.Load)
     }
@@ -60,7 +67,16 @@ fun ModelPickerBadge(
             style = MaterialTheme.typography.labelLarge,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            modifier =
+                Modifier
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .then(
+                        if (state.activeModel == null) {
+                            Modifier.semantics { contentDescription = "Model not known yet" }
+                        } else {
+                            Modifier
+                        },
+                    ),
         )
     }
     if (open) {

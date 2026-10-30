@@ -53,7 +53,7 @@ class TunnelingModelsClient(
             }
         }
 
-    override suspend fun setActive(model: String?): String? =
+    override suspend fun setActive(model: String): String =
         withContext(ioDispatcher) {
             val body = json.encodeToString(ActiveModelRequest.serializer(), ActiveModelRequest(model))
             request(SidecarDataPlane.post("/v1/models/active", body), "the active-model switch") { response ->
@@ -106,10 +106,10 @@ class TunnelingModelsClient(
 }
 
 @Serializable
-private data class ActiveModelRequest(val model: String?)
+private data class ActiveModelRequest(val model: String)
 
 @Serializable
-private data class ActiveModelResponse(val active: String? = null)
+private data class ActiveModelResponse(val active: String)
 
 @Serializable
 private data class ModelPullRequest(val model: String)

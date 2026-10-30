@@ -24,9 +24,10 @@ import kotlinx.coroutines.launch
  * Drives the model picker (issue #226): it reduces [ModelPickerIntent]s into an immutable
  * [ModelPickerUiState] exposed as a [StateFlow] (the MVI shape from CLAUDE.md).
  *
- * Loading fetches the catalog through [ModelsClient]. Selecting a model switches the active
- * pin optimistically, then confirms with the Mac (a single active model overrides the
- * fast/quality routing for every turn; "Auto" restores it). Downloading collects the pull
+ * Loading fetches the catalog through [ModelsClient]: the installed models with their
+ * verdicts, the model in use, the recommended model, and the evaluations link. Selecting a
+ * model switches the one model every turn runs on optimistically, then keeps the tag the Mac
+ * confirms, so the phone shows the same model the Mac does. Downloading collects the pull
  * stream, folding each progress line into [ModelPickerUiState.download] so the UI renders a
  * progress row, and fires [ModelDownloadNotifier] once the pull completes.
  *
@@ -64,6 +65,8 @@ class ModelPickerViewModel(
                         it.copy(
                             installed = catalog.models,
                             activeModel = catalog.active,
+                            recommended = catalog.recommended,
+                            evaluationsUrl = catalog.evaluationsUrl,
                             loaded = catalog.loaded.map(LoadedModel::name).toSet(),
                             isLoading = false,
                         )
@@ -73,7 +76,7 @@ class ModelPickerViewModel(
         }
     }
 
-    private fun selectActive(model: String?) {
+    private fun selectActive(model: String) {
         // Optimistic switch: the chip and the checked row update at once, then the Mac
         // confirms the pin (or reports a failure the load resyncs).
         _state.update { it.copy(activeModel = model, error = null) }
