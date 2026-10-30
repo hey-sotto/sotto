@@ -43,6 +43,7 @@ import base64
 import contextlib
 import functools
 import logging
+import threading
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -778,6 +779,9 @@ _default_project_id: str | None = None
 # Page size when scanning every project for an existing default on a cold start.
 _DEFAULT_LOOKUP_PAGE_SIZE = 200
 
+# Invariant: on an empty store, concurrent first resolutions create exactly one default.
+_default_project_lock = threading.Lock()
+
 
 def _default_project() -> Project:
     """Return the default project, reusing the stored one across restarts.
@@ -793,13 +797,14 @@ def _default_project() -> Project:
         The default project.
     """
     global _default_project_id
-    if _default_project_id is not None:
-        existing = store.get_project(_default_project_id)
-        if existing is not None:
-            return existing
-    project = _oldest_default_project() or store.create_project(DEFAULT_PROJECT_NAME)
-    _default_project_id = project.id
-    return project
+    with _default_project_lock:
+        if _default_project_id is not None:
+            existing = store.get_project(_default_project_id)
+            if existing is not None:
+                return existing
+        project = _oldest_default_project() or store.create_project(DEFAULT_PROJECT_NAME)
+        _default_project_id = project.id
+        return project
 
 
 def _oldest_default_project() -> Project | None:

@@ -5,12 +5,14 @@
 
 from __future__ import annotations
 
+import contextlib
+import threading
 from dataclasses import replace
 
 import pytest
 
 from orchestrator import main
-from orchestrator.store import InMemoryChatStore, ProjectId
+from orchestrator.store import InMemoryChatStore, Page, Project, ProjectId
 
 
 @pytest.fixture
@@ -34,6 +36,7 @@ def _backdate(store: InMemoryChatStore, project_id: ProjectId, created_at: float
         project_id: The project to backdate.
         created_at: The Unix timestamp to record.
     """
+    # Private access: ChatStore.create_project takes no created_at, so the row is restamped here.
     store._projects[project_id] = replace(store._projects[project_id], created_at=created_at)
 
 
@@ -68,8 +71,6 @@ def test_default_project_reuses_existing_after_restart(fresh_store: InMemoryChat
     _backdate(fresh_store, newer.id, 2_000.0)
     before = _project_count(fresh_store)
 
-    # Simulate a fresh process: the in-process cache starts empty.
-    main._default_project_id = None
     resolved = main._default_project()
 
     assert resolved.id == older.id
@@ -89,12 +90,19 @@ def test_default_project_created_when_absent(fresh_store: InMemoryChatStore) -> 
     assert _project_count(fresh_store) == 1
 
 
-def test_default_project_finds_oldest_across_pages(fresh_store: InMemoryChatStore) -> None:
-    """The oldest default is found even when it sits beyond the first page of projects.
+def test_default_project_finds_oldest_across_pages(
+    fresh_store: InMemoryChatStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The oldest default is found beyond the first page, so the walk follows cursors.
+
+    The page size is shrunk so 62 projects span several pages, and the oldest default
+    (last in newest-first order) only appears on a page after the first.
 
     Arguments:
         fresh_store: The empty store the app is pointed at.
+        monkeypatch: Pytest fixture used to shrink the page size and count page reads.
     """
+    monkeypatch.setattr("orchestrator.main._DEFAULT_LOOKUP_PAGE_SIZE", 10)
     oldest = fresh_store.create_project("default")
     _backdate(fresh_store, oldest.id, 1_000.0)
     for index in range(60):
@@ -103,7 +111,59 @@ def test_default_project_finds_oldest_across_pages(fresh_store: InMemoryChatStor
     newer = fresh_store.create_project("default")
     _backdate(fresh_store, newer.id, 3_000.0)
 
+    real_list_projects = fresh_store.list_projects
+    page_reads: list[str | None] = []
+
+    def counting_list_projects(limit: int = 50, cursor: str | None = None) -> Page[Project]:
+        page_reads.append(cursor)
+        return real_list_projects(limit=limit, cursor=cursor)
+
+    monkeypatch.setattr(fresh_store, "list_projects", counting_list_projects)
+
     assert main._default_project().id == oldest.id
+    assert len(page_reads) > 1
+    assert page_reads[0] is None
+    assert all(cursor is not None for cursor in page_reads[1:])
+
+
+def test_default_project_concurrent_first_turns_create_one(
+    fresh_store: InMemoryChatStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two threads resolving the default on an empty store create exactly one project.
+
+    Each thread reads the empty project listing and then waits at a two-party barrier,
+    so without the lock both would see nothing and each would create its own default.
+    With the lock the second thread cannot read until the first has finished, so the
+    barrier simply times out and is ignored.
+
+    Arguments:
+        fresh_store: The empty store the app is pointed at.
+        monkeypatch: Pytest fixture used to hold each lookup at the barrier.
+    """
+    real_list_projects = fresh_store.list_projects
+    rendezvous = threading.Barrier(2)
+
+    def paused_list_projects(limit: int = 50, cursor: str | None = None) -> Page[Project]:
+        page = real_list_projects(limit=limit, cursor=cursor)
+        with contextlib.suppress(threading.BrokenBarrierError):
+            rendezvous.wait(timeout=0.5)
+        return page
+
+    monkeypatch.setattr(fresh_store, "list_projects", paused_list_projects)
+    resolved: list[str] = []
+
+    def resolve() -> None:
+        resolved.append(main._default_project().id)
+
+    threads = [threading.Thread(target=resolve) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5)
+
+    assert len(resolved) == 2
+    assert resolved[0] == resolved[1]
+    assert _project_count(fresh_store) == 1
 
 
 def test_default_project_is_cached_in_process(fresh_store: InMemoryChatStore) -> None:
