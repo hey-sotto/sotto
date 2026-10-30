@@ -105,7 +105,7 @@ class LocalDataEraser(
         fun forContext(context: Context): LocalDataEraser {
             val app = context.applicationContext
             val trust = SidecarTrustClient(LocalSocketConnector(SidecarHost.socketPath(app)))
-            val syncMirror = SyncGraph.getInstance(app).mirror
+            val syncGraph = SyncGraph.getInstance(app)
             return LocalDataEraser(
                 filesDir = app.filesDir,
                 preferences =
@@ -118,13 +118,11 @@ class LocalDataEraser(
                 revoker = { nodeId -> trust.revoke(nodeId) },
                 liveStores =
                     listOf(
-                        // Records every tool off and writes the offs through the outbox (it
-                        // reads the mirror, so it runs before the mirror is emptied below).
-                        ClearableStore { SyncGraph.getInstance(app).toolToggles.erase() },
-                        // The mirrored chats and projects the Mac sent this session live only in
-                        // memory (docs/specs/sync.md section 1), so an erase has to empty them or
-                        // the conversation would repaint them after the user was sent to onboarding.
-                        ClearableStore { syncMirror.replaceAll(emptyList(), 0, null) },
+                        // Records every tool off and writes the offs through the outbox, then
+                        // empties the sync mirror keeping only those offs: the chats and projects
+                        // the Mac sent live only in memory (docs/specs/sync.md section 1), and no
+                        // other unpushed phone record may reach the next paired Mac.
+                        ClearableStore { syncGraph.eraseLocalState() },
                     ),
             )
         }

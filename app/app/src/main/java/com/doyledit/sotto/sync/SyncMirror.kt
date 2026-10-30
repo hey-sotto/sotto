@@ -114,6 +114,17 @@ interface SyncMirror {
      */
     suspend fun seed(change: SyncChange): Boolean
 
+    /**
+     * Empty the mirror for the settings erase: drop every record, the cursor, the epoch and
+     * the dead letters, keeping only the dirty records named in [keepDirty]. Unlike
+     * [replaceAll], unpushed local writes are dropped too, so nothing the phone authored
+     * before the erase reaches the next paired Mac except what the erase itself kept.
+     *
+     * Arguments:
+     *     keepDirty: Ids of dirty records to keep (the erase's tool-toggle offs).
+     */
+    suspend fun reset(keepDirty: Set<String>)
+
     /** Every dirty record awaiting a push, parents before children (sync.md section 5.5). */
     suspend fun pending(): List<SyncChange>
 

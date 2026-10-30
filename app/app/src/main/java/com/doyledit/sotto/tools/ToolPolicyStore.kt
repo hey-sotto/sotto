@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -118,6 +120,7 @@ fun interface ToolPolicyWriteThrough {
  *         doubling to about a minute), so a transient read error never freezes the veto for
  *         the rest of the process.
  */
+@Suppress("TooManyFunctions") // the store's API plus its private JSON codec and migration
 class ToolPolicyStore(
     private val dataStore: DataStore<Preferences>,
     scope: CoroutineScope,
@@ -137,6 +140,10 @@ class ToolPolicyStore(
 
     @Volatile
     private var cached: Set<String> = emptySet()
+
+    // Held across a local edit's store write AND its write-through, so a sync reconcile that
+    // takes it (withPolicyLock) never sees a tap that is in the store but not yet in the mirror.
+    private val policyLock = Mutex()
 
     init {
         scope.launch {
@@ -189,7 +196,7 @@ class ToolPolicyStore(
     suspend fun setEnabled(
         tool: String,
         enabled: Boolean,
-    ) {
+    ) = policyLock.withLock {
         var written: ToolToggle? = null
         dataStore.edit { prefs ->
             migrate(prefs)
@@ -205,9 +212,24 @@ class ToolPolicyStore(
             prefs[TOGGLES] = encode(map)
             written = toggle
         }
-        val toggle = written ?: return
-        writeThroughBestEffort(toggle)
+        written?.let { toggle -> writeThroughBestEffort(toggle) }
+        Unit
     }
+
+    /**
+     * Run [block] while no local edit is between its store write and its write-through.
+     * [setEnabled] and [clearAll] hold this lock across both steps, so a sync reconcile that
+     * reads the store, checks the mirror and applies under it sees every local edit either
+     * nowhere or in both places. Inside [block], call only the non-locking reads and writes
+     * ([current], [applyRemote]); calling [setEnabled] or [clearAll] there would deadlock.
+     *
+     * Arguments:
+     *     block: The read, decide and apply sequence to run.
+     *
+     * Returns:
+     *     What [block] returns.
+     */
+    suspend fun <T> withPolicyLock(block: suspend () -> T): T = policyLock.withLock { block() }
 
     /**
      * Best effort: a dropped link must not lose the optimistic local edit, but a cancellation
@@ -284,23 +306,28 @@ class ToolPolicyStore(
      *
      * Arguments:
      *     alsoTools: Tools with a record elsewhere (the sync mirror) to record off as well.
+     *
+     * Returns:
+     *     The off toggles it recorded.
      */
-    suspend fun clearAll(alsoTools: Set<String> = emptySet()) {
-        var written: Collection<ToolToggle> = emptyList()
-        dataStore.edit { prefs ->
-            migrate(prefs)
-            val stored = decode(prefs[TOGGLES])
-            val stamp = now()
-            val offs =
-                (stored.keys + alsoTools).associateWith { tool ->
-                    val after = stored[tool]?.let { maxOf(stamp, it.updatedAt + 1) } ?: stamp
-                    ToolToggle(tool, false, after)
-                }
-            prefs[TOGGLES] = encode(offs)
-            written = offs.values
+    suspend fun clearAll(alsoTools: Set<String> = emptySet()): List<ToolToggle> =
+        policyLock.withLock {
+            var written: List<ToolToggle> = emptyList()
+            dataStore.edit { prefs ->
+                migrate(prefs)
+                val stored = decode(prefs[TOGGLES])
+                val stamp = now()
+                val offs =
+                    (stored.keys + alsoTools).associateWith { tool ->
+                        val after = stored[tool]?.let { maxOf(stamp, it.updatedAt + 1) } ?: stamp
+                        ToolToggle(tool, false, after)
+                    }
+                prefs[TOGGLES] = encode(offs)
+                written = offs.values.toList()
+            }
+            written.forEach { toggle -> writeThroughBestEffort(toggle) }
+            written
         }
-        written.forEach { toggle -> writeThroughBestEffort(toggle) }
-    }
 
     /**
      * Move the legacy enabled-id set into toggles, once. Each id becomes an enabled toggle
@@ -347,7 +374,10 @@ class ToolPolicyStore(
     }
 
     companion object {
-        /** The DataStore file under the app's files dir, cleared by the settings data reset. */
+        /**
+         * The DataStore file under the app's files dir. The settings data reset keeps it and
+         * rewrites it to explicit offs ([clearAll]), so those survive until they sync.
+         */
         const val FILE_NAME: String = "tool_policy.preferences_pb"
 
         private val CONFIRM_VALUES = setOf("always", "never", ToolToggle.CONFIRM_DEFAULT)

@@ -99,6 +99,13 @@ class InMemorySyncMirror : SyncMirror {
             stored
         }
 
+    override suspend fun reset(keepDirty: Set<String>) =
+        mutex.withLock {
+            state.update { current ->
+                MirrorSnapshot(records = current.records.filter { (id, record) -> record.dirty && id in keepDirty })
+            }
+        }
+
     override suspend fun pending(): List<SyncChange> =
         state.value.records.values
             .filter { it.dirty }

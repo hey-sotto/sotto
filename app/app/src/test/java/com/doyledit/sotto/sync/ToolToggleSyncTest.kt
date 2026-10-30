@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.Preferences
 import com.doyledit.sotto.tools.ToolPolicyStore
 import com.doyledit.sotto.tools.ToolPolicyWriteThrough
 import com.doyledit.sotto.tools.ToolToggle
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
@@ -250,33 +252,34 @@ class ToolToggleSyncTest {
         }
 
     @Test
-    fun aTapDuringARemoteApplyIsNotReverted() =
+    fun aTapDuringARemoteApplyWaitsForItAndWins() =
         runBlocking {
             val race = RaceSetup()
 
-            // The tap lands between onRemote reading the stored toggle and its apply.
-            race.hooked.beforeEdit(2) { race.store.setEnabled("send_sms", true) }
+            // The tap starts between onRemote reading the stored toggle and its apply.
+            race.hooked.beforeEdit(2) { race.tapIn(this@runBlocking) }
             race.sync.onRemote(race.macOff)
 
-            race.assertTapKept()
+            race.assertTapSerializedAfterTheReconcile()
         }
 
     @Test
-    fun aTapDuringADrainApplyIsNotReverted() =
+    fun aTapDuringADrainApplyWaitsForItAndWins() =
         runBlocking {
             val race = RaceSetup()
 
-            // The tap lands between afterDrain reading the stored toggles and its apply.
-            race.hooked.beforeEdit(2) { race.store.setEnabled("send_sms", true) }
+            // The tap starts between afterDrain reading the stored toggles and its apply.
+            race.hooked.beforeEdit(2) { race.tapIn(this@runBlocking) }
             race.sync.afterDrain()
 
-            race.assertTapKept()
+            race.assertTapSerializedAfterTheReconcile()
         }
 
     /**
      * The store holds on@100 (synced), the mirror already holds the Mac's off@500 that the
-     * store has not applied, and the phone's clock reads 200. A tap stamps on@200 in the
-     * store and the mirror nudges the same edit to on@501, which is what the Mac will keep.
+     * store has not applied, and the phone's clock reads 200. A tap that starts while a
+     * reconcile holds the policy lock waits for it, so it is stamped against the Mac's off
+     * the reconcile applied (on@501) and wins in the store and the mirror alike.
      */
     private inner class RaceSetup {
         val mirror = InMemorySyncMirror()
@@ -288,6 +291,7 @@ class ToolToggleSyncTest {
             }
         val sync = sync(store, mirror, outbox)
         val macOff = macToggle("send_sms", false, 500L, seq = 2)
+        private var tap: Job? = null
 
         init {
             runBlocking {
@@ -296,14 +300,19 @@ class ToolToggleSyncTest {
             }
         }
 
-        suspend fun assertTapKept() {
-            // The apply was refused, so the store keeps the tap rather than the Mac's off.
-            assertEquals(ToolToggle("send_sms", true, 200L), store.current()["send_sms"])
+        /** Start a tap without waiting for it: it has to wait for the reconcile's lock. */
+        fun tapIn(scope: CoroutineScope) {
+            tap = scope.launch(Dispatchers.IO) { store.setEnabled("send_sms", true) }
+        }
+
+        suspend fun assertTapSerializedAfterTheReconcile() {
+            withTimeout(WAIT) { checkNotNull(tap).join() }
+            assertEquals(ToolToggle("send_sms", true, 501L), store.current()["send_sms"])
             val pushed = mirror.pending().single()
             assertEquals(501L, pushed.updatedAt)
             assertEquals(true, pushed.fields?.get("enabled")?.jsonPrimitive?.booleanOrNull)
 
-            // The next reconcile adopts the mirror's nudged copy of the same tap.
+            // Both sides already agree, so the next reconcile changes nothing.
             sync.afterDrain()
             assertEquals(ToolToggle("send_sms", true, 501L), store.current()["send_sms"])
             assertTrue(store.isEnabledEventually("send_sms"))
@@ -321,10 +330,9 @@ class ToolToggleSyncTest {
             mirror.applyBatch(listOf(macToggle("web_search", true, 100L, seq = 1)), nextCursor = 1)
             store.setEnabled("send_sms", true)
 
-            // Settings "erase everything": the toggles, then the mirror, as LocalDataEraser does.
+            // Settings "erase everything", composed the way SyncGraph.eraseLocalState does.
             clock = 1_000L
-            sync.erase()
-            mirror.replaceAll(emptyList(), 0, null)
+            mirror.reset(keepDirty = sync.erase())
 
             // Re-paired later; the drain carries the Mac's older "on" rows.
             val pushed =
@@ -345,6 +353,121 @@ class ToolToggleSyncTest {
                 offs.map { it["id"]?.jsonPrimitive?.content }.toSet(),
             )
         }
+
+    @Test
+    fun eraseDropsEveryOtherUnpushedRecordAndTheDeadLetters() =
+        runBlocking {
+            val mirror = InMemorySyncMirror()
+            val outbox = SyncOutbox(mirror) { PHONE }
+            val store = store(clock = { 1_000L }, writeThrough = SyncToolPolicyWriteThrough(outbox))
+            val sync = sync(store, mirror, outbox)
+            store.setEnabled("send_sms", true)
+            // Phone-authored state that must not reach the next paired Mac.
+            outbox.write(
+                SyncChange(SyncEntity.Chat, "c1", SyncOp.Upsert, 900L, "", fields = JsonObject(emptyMap())),
+            )
+            outbox.write(
+                SyncChange(SyncEntity.Chat, "c2", SyncOp.Upsert, 900L, "", fields = JsonObject(emptyMap())),
+            )
+            mirror.deadLetter("c2", "rejected by the Mac")
+
+            mirror.reset(keepDirty = sync.erase())
+
+            val pending = mirror.pending()
+            assertEquals(listOf("tool:global:send_sms"), pending.map { it.id })
+            assertEquals(false, pending.single().fields?.get("enabled")?.jsonPrimitive?.booleanOrNull)
+            assertTrue(mirror.snapshot.value.deadLetters.isEmpty())
+            assertEquals(0L, mirror.cursor())
+        }
+
+    @Test
+    fun aTapParkedBeforeItsWriteThroughIsNotRevertedByOnRemote() =
+        runBlocking {
+            val race = ParkedTapSetup()
+            race.parkTap(this)
+
+            val reconcile = launch(Dispatchers.IO) { race.sync.onRemote(race.macOff) }
+            race.releaseTapAfter(reconcile)
+
+            race.assertTapKept()
+        }
+
+    @Test
+    fun aTapParkedBeforeItsWriteThroughIsNotRevertedByAfterDrain() =
+        runBlocking {
+            val race = ParkedTapSetup()
+            race.parkTap(this)
+
+            val reconcile = launch(Dispatchers.IO) { race.sync.afterDrain() }
+            race.releaseTapAfter(reconcile)
+
+            race.assertTapKept()
+        }
+
+    /**
+     * The same race as [RaceSetup], one step later: the tap's store edit has landed but its
+     * write-through is parked on a gate, so the mirror has not seen it yet. A reconcile that
+     * runs now must not revert the store while the tap is on its way to the Mac.
+     */
+    private inner class ParkedTapSetup {
+        val mirror = InMemorySyncMirror()
+        val outbox = SyncOutbox(mirror) { PHONE }
+        private val reached = CompletableDeferred<Unit>()
+        private val gate = CompletableDeferred<Unit>()
+        private val real = SyncToolPolicyWriteThrough(outbox)
+        private var parkNext = false
+        val store =
+            store(
+                clock = { 200L },
+                writeThrough = { toggle ->
+                    if (parkNext) {
+                        parkNext = false
+                        reached.complete(Unit)
+                        gate.await()
+                    }
+                    real.write(toggle)
+                },
+            )
+        val sync = sync(store, mirror, outbox)
+        val macOff = macToggle("send_sms", false, 500L, seq = 2)
+        private lateinit var tap: Job
+
+        init {
+            runBlocking {
+                store.applyRemote(ToolToggle("send_sms", true, 100L))
+                mirror.applyBatch(listOf(macToggle("send_sms", true, 100L, seq = 1), macOff), nextCursor = 2)
+            }
+        }
+
+        /** Start a tap and wait until its store edit is done and its write-through is parked. */
+        suspend fun parkTap(scope: CoroutineScope) {
+            parkNext = true
+            tap = scope.launch(Dispatchers.IO) { store.setEnabled("send_sms", true) }
+            withTimeout(WAIT) { reached.await() }
+        }
+
+        /**
+         * Give the reconcile its chance to run while the tap is parked, then let the tap go.
+         * A reconcile that does not wait for the tap finishes inside the grace period, which
+         * is the race; one that waits is still blocked when the gate opens.
+         */
+        suspend fun releaseTapAfter(reconcile: Job) {
+            withTimeoutOrNull(GRACE) { reconcile.join() }
+            gate.complete(Unit)
+            withTimeout(WAIT) {
+                tap.join()
+                reconcile.join()
+            }
+        }
+
+        suspend fun assertTapKept() {
+            assertEquals(true, store.current()["send_sms"]?.enabled)
+            val pushed = mirror.pending().single()
+            assertEquals(501L, pushed.updatedAt)
+            assertEquals(true, pushed.fields?.get("enabled")?.jsonPrimitive?.booleanOrNull)
+            assertTrue(store.isEnabledEventually("send_sms"))
+        }
+    }
 
     @Test
     fun aDeadLetteredSeedIsNotReseeded() =
@@ -506,6 +629,9 @@ class ToolToggleSyncTest {
         const val PHONE = "phone-endpoint"
         const val WAIT = 30_000L
         const val POLL = 5L
+
+        /** How long a racing reconcile is given to run while the tap is parked. */
+        const val GRACE = 1_000L
         const val FOREVER = 1_000_000_000L
     }
 }

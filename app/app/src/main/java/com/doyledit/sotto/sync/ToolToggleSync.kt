@@ -47,9 +47,18 @@ class ToolToggleSync(
 ) : SyncSessionListener {
     override suspend fun onRemote(change: SyncChange) {
         val remote = RemoteToggle.from(change) ?: return
-        // Read the stored toggle before the winner check, so the apply below can refuse if a
-        // tap lands in between (compare-and-set): the tap's own write-through then lets the
-        // mirror decide, and the next reconcile settles the store on that.
+        // Under the store's policy lock, a tap is either wholly before this (in the store and
+        // in the mirror, where it beats or nudges past the Mac's record) or wholly after it:
+        // never in the store with its write-through still on the way to the mirror.
+        store.withPolicyLock { reconcileRemote(change, remote) }
+    }
+
+    private suspend fun reconcileRemote(
+        change: SyncChange,
+        remote: RemoteToggle,
+    ) {
+        // Read the stored toggle before the winner check, and apply only if it is unchanged
+        // (compare-and-set), as a second guard behind the lock.
         val stored = store.current()[remote.toggle.tool]
         // Only the mirror's winner speaks for the Mac: a record that lost there to a newer
         // local edit (still dirty, or nudged past it) must not reach the store.
@@ -64,17 +73,28 @@ class ToolToggleSync(
      * recorded off, stamped now, and written through the outbox, so the off beats the Mac's
      * older rows on both sides on the next sync instead of the next drain reading an empty
      * store as "never touched" and re-applying them (default deny).
+     *
+     * Returns:
+     *     The ids of the off records it wrote, which the caller keeps when it then empties
+     *     the mirror ([SyncMirror.reset]).
      */
-    suspend fun erase() {
+    suspend fun erase(): Set<String> {
         val mirrored =
             mirror.snapshot.value
                 .live(SyncEntity.ToolToggle)
                 .mapNotNull(RemoteToggle::from)
                 .mapTo(mutableSetOf()) { it.toggle.tool }
-        store.clearAll(alsoTools = mirrored)
+        val written = store.clearAll(alsoTools = mirrored)
+        return written.mapTo(mutableSetOf()) { toolToggleId(SyncScope.GLOBAL, it.tool) }
     }
 
     override suspend fun afterDrain() {
+        // Under the policy lock for the same reason as [onRemote]: the reads of the store and
+        // the mirror, and every apply and seed, see each local edit in both or in neither.
+        store.withPolicyLock { reconcileAll() }
+    }
+
+    private suspend fun reconcileAll() {
         val me = deviceId()
         val local = store.current()
         val remote =
@@ -114,9 +134,10 @@ class ToolToggleSync(
 
     /**
      * Store [remote] only if the stored toggle, read inside the same edit, is still
-     * [expected] (what the caller compared against) and does not beat [remote]. The
-     * compare-and-set is what keeps a tap that lands between the caller's read and this
-     * write from being overwritten: the tap stamps against the store, not the mirror, so it
+     * [expected] (what the caller compared against) and does not beat [remote]. The policy
+     * lock already keeps a tap out of the window between the caller's read and this write;
+     * the compare-and-set is a second guard against any other store writer. A tap matters
+     * here because it stamps against the store, not the mirror, so it
      * can sit below [remote] here while the mirror has nudged the same edit above it.
      */
     private suspend fun apply(

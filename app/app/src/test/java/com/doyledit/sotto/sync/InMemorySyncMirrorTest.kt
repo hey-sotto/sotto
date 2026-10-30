@@ -173,6 +173,27 @@ class InMemorySyncMirrorTest {
         }
 
     @Test
+    fun `a reset keeps only the named dirty records and drops the rest, the cursor and the dead letters`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            mirror.applyBatch(listOf(chat("mac", seq = 4)), nextCursor = 4)
+            mirror.rememberEpoch("e1")
+            mirror.record(chat("keep", updatedAt = 5))
+            mirror.record(chat("drop", updatedAt = 6))
+            mirror.record(chat("letter", updatedAt = 7))
+            mirror.deadLetter("letter", "rejected")
+
+            mirror.reset(keepDirty = setOf("keep", "mac"))
+
+            // "mac" is not dirty, so naming it keeps nothing.
+            assertEquals(listOf("keep"), mirror.snapshot.value.records.keys.toList())
+            assertEquals(listOf("keep"), mirror.pending().map { it.id })
+            assertEquals(0L, mirror.cursor())
+            assertNull(mirror.epoch())
+            assertTrue(mirror.snapshot.value.deadLetters.isEmpty())
+        }
+
+    @Test
     fun `pending orders parents before children`() =
         runTest {
             val mirror = InMemorySyncMirror()

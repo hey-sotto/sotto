@@ -57,6 +57,15 @@ class SyncGraph private constructor(context: Context) {
     }
 
     /**
+     * The sync half of the settings "erase everything": record every tool toggle off and
+     * write the offs through the outbox, then empty the mirror keeping only those offs, so
+     * no other unpushed record or dead letter reaches the next paired Mac.
+     */
+    suspend fun eraseLocalState() {
+        mirror.reset(keepDirty = toolToggles.erase())
+    }
+
+    /**
      * Drives the session to the Mac; run in the foreground service's scope. The peer is
      * resolved per dial rather than captured, so pairing mid-session takes effect on the
      * next reconnect instead of the next launch.
