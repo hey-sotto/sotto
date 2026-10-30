@@ -31,7 +31,7 @@ import java.io.BufferedReader
  *    HTTP/1.1 chunk-size lines.
  *
  * A non-2xx status or transport fault throws, which the picker's ViewModel catches to
- * surface a clean error and keep the optimistic UI intact.
+ * surface a clean error; the picker then resyncs to the Mac's real state.
  *
  * @property connector opens one duplex connection to the local sidecar per call.
  * @property macPeer the paired Mac to dial (its NodeId and optional address hints).

@@ -26,8 +26,10 @@ import kotlinx.coroutines.launch
  *
  * Loading fetches the catalog through [ModelsClient]: the installed models with their
  * verdicts, the model in use, the recommended model, and the evaluations link. Selecting a
- * model switches the one model every turn runs on optimistically, then keeps the tag the Mac
- * confirms, so the phone shows the same model the Mac does. Downloading collects the pull
+ * model asks the Mac to switch the one model every turn runs on. Nothing is optimistic: the
+ * model in use changes only to the tag the Mac confirms, so the phone never names a model the
+ * Mac is not using; while the call runs, [ModelPickerUiState.switchingTo] marks the tapped
+ * row without moving the in-use mark or the badge. Downloading collects the pull
  * stream, folding each progress line into [ModelPickerUiState.download] so the UI renders a
  * progress row, and fires [ModelDownloadNotifier] once the pull completes.
  *
@@ -77,13 +79,17 @@ class ModelPickerViewModel(
     }
 
     private fun selectActive(model: String) {
-        // Optimistic switch: the chip and the checked row update at once, then the Mac
-        // confirms the pin (or reports a failure the load resyncs).
-        _state.update { it.copy(activeModel = model, error = null) }
+        val current = _state.value
+        // Re-picking the model in use is a no-op, and one switch runs at a time.
+        if (model == current.activeModel || current.switchingTo != null) return
+        // Not optimistic: the in-use mark and the badge keep the Mac's current model until
+        // the Mac confirms the switch. Only the pending marker moves now.
+        _state.update { it.copy(switchingTo = model, error = null) }
         viewModelScope.launch {
             runCatching { client.setActive(model) }
-                .onSuccess { active -> _state.update { it.copy(activeModel = active) } }
+                .onSuccess { active -> _state.update { it.copy(activeModel = active, switchingTo = null) } }
                 .onFailure {
+                    _state.update { state -> state.copy(switchingTo = null) }
                     surface(it, SWITCH_FAILED)
                     // Resync to the Mac's real active model, keeping the reason on screen.
                     load(retainError = true)

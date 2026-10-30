@@ -24,7 +24,7 @@ import java.io.IOException
 
 /**
  * Unit tests for [ModelPickerViewModel]: loading folds the catalog into state, selecting a
- * model switches the active pin optimistically then confirms it, and a download streams
+ * model changes the model in use only once the Mac confirms it, and a download streams
  * progress, fires the completion notifier once, and refreshes the catalog. Failures surface
  * as [ModelPickerUiState.error] without crashing the scope. These are the `test:ci`
  * assertions for the app half of issue #226.
@@ -126,17 +126,40 @@ class ModelPickerViewModelTest {
         }
 
     @Test
-    fun selectActiveSwitchesOptimisticallyAndConfirms() =
+    fun selectActiveKeepsTheOldModelUntilTheMacConfirms() =
         runTest(dispatcher) {
             val client = FakeClient()
             val vm = ModelPickerViewModel(client)
+            vm.onIntent(ModelPickerIntent.Load)
+            advanceUntilIdle()
 
             vm.onIntent(ModelPickerIntent.SelectActive("gemma4:31b"))
-            assertEquals("gemma4:31b", vm.state.value.activeModel) // optimistic, before the call resolves
+            // Not optimistic: before the call resolves the in-use model and the badge still
+            // name what the Mac is using; only the pending marker moves.
+            assertEquals("gemma4:26b", vm.state.value.activeModel)
+            assertEquals("gemma4:26b", vm.state.value.activeLabel)
+            assertEquals("gemma4:31b", vm.state.value.switchingTo)
+            assertTrue(vm.state.value.rows.first { it.tag == "gemma4:26b" }.inUse)
             advanceUntilIdle()
 
             assertEquals("gemma4:31b", client.lastSetActive)
             assertEquals("gemma4:31b", vm.state.value.activeModel)
+            assertNull(vm.state.value.switchingTo)
+        }
+
+    @Test
+    fun selectingTheModelInUseSendsNothing() =
+        runTest(dispatcher) {
+            val client = FakeClient()
+            val vm = ModelPickerViewModel(client)
+            vm.onIntent(ModelPickerIntent.Load)
+            advanceUntilIdle()
+
+            vm.onIntent(ModelPickerIntent.SelectActive("gemma4:26b"))
+            advanceUntilIdle()
+
+            assertNull(client.lastSetActive)
+            assertNull(vm.state.value.switchingTo)
         }
 
     @Test
@@ -250,12 +273,14 @@ class ModelPickerViewModelTest {
             val vm = ModelPickerViewModel(client)
 
             vm.onIntent(ModelPickerIntent.SelectActive("gemma4:70b"))
+            assertNull("nothing moves before the Mac answers", vm.state.value.activeModel)
             advanceUntilIdle()
 
             // The resync restores the Mac's real active model, and the reason the switch
             // failed survives it rather than being cleared by the reload.
             assertEquals("gemma4:26b", vm.state.value.activeModel)
             assertEquals("no such model", vm.state.value.error)
+            assertNull(vm.state.value.switchingTo)
         }
 
     @Test

@@ -8,11 +8,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -73,6 +75,7 @@ fun ModelPickerSheet(
         state.rows.forEach { row ->
             ModelRow(
                 row = row,
+                presentation = ModelRowPresentation.of(row, state.switchingTo),
                 detail = modelDetail(sizes[row.tag], resident = row.isLoaded),
                 downloadEnabled = state.download == null,
                 onIntent = onIntent,
@@ -92,13 +95,15 @@ fun ModelPickerSheet(
 }
 
 /**
- * One model. An installed row is selectable and checked when it is in use; a row that is not
- * installed (the recommended model on a fresh mini, or a model in use that was removed) is
- * not selectable and offers a download.
+ * One model. An installed row not in use is selectable; a row that is not installed (the
+ * recommended model on a fresh mini, or a model in use that was removed) offers a download
+ * instead. The `In use` mark follows the Mac's answer alone, beside a download when the
+ * model in use is not installed. [presentation] holds every one of those decisions.
  */
 @Composable
 private fun ModelRow(
     row: ModelPickerRow,
+    presentation: ModelRowPresentation,
     detail: String?,
     downloadEnabled: Boolean,
     onIntent: (ModelPickerIntent) -> Unit,
@@ -111,12 +116,12 @@ private fun ModelRow(
                 .selectable(
                     selected = row.inUse,
                     enabled = row.isInstalled,
-                    onClick = { onIntent(ModelPickerIntent.SelectActive(row.tag)) },
+                    onClick = { if (presentation.selectable) onIntent(ModelPickerIntent.SelectActive(row.tag)) },
                 ).padding(vertical = 12.dp),
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(row.tag, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (row.isRecommended) {
+            if (presentation.showsRecommendedLabel) {
                 Text("Recommended", style = MaterialTheme.typography.labelMedium, color = Teal)
             }
             Text(
@@ -128,21 +133,26 @@ private fun ModelRow(
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        if (!row.isInstalled) {
-            TextButton(
-                onClick = { onIntent(ModelPickerIntent.Download(row.tag)) },
-                enabled = downloadEnabled,
-            ) {
-                Text("Download")
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (presentation.isSwitching) {
+                // The Mac has not confirmed yet, so the in-use mark stays where it was.
+                CircularProgressIndicator(modifier = Modifier.size(SWITCHING_INDICATOR_SIZE), strokeWidth = 2.dp)
             }
-        } else if (row.inUse) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
+            if (presentation.showsInUse) {
                 // Decorative: the "In use" text beside it says the same thing.
                 Icon(Icons.Filled.Check, contentDescription = null, tint = Amber)
                 Text("In use", style = MaterialTheme.typography.labelMedium, color = Amber)
+            }
+            if (presentation.showsDownload) {
+                TextButton(
+                    onClick = { onIntent(ModelPickerIntent.Download(row.tag)) },
+                    enabled = downloadEnabled,
+                ) {
+                    Text("Download")
+                }
             }
         }
     }
@@ -227,3 +237,4 @@ private fun modelDetail(
 }
 
 private const val BYTES_PER_GB = 1_000_000_000L
+private val SWITCHING_INDICATOR_SIZE = 16.dp

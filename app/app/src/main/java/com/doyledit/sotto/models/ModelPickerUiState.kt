@@ -46,6 +46,8 @@ data class ModelPickerRow(
  * @property evaluationsUrl where the full model comparison is published, or null until the
  *     first read.
  * @property loaded the tags currently resident on the mini.
+ * @property switchingTo the tag a switch has been asked for and the Mac has not yet confirmed,
+ *     or null. It never moves the in-use mark or the badge; only [activeModel] does.
  * @property isLoading true while the catalog is being fetched.
  * @property error a human-readable message when the last operation failed, else null.
  * @property download the in-flight download's progress, or null when none is running.
@@ -56,6 +58,7 @@ data class ModelPickerUiState(
     val recommended: String? = null,
     val evaluationsUrl: String? = null,
     val loaded: Set<String> = emptySet(),
+    val switchingTo: String? = null,
     val isLoading: Boolean = false,
     val error: String? = null,
     val download: DownloadUiState? = null,
