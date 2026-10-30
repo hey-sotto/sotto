@@ -868,10 +868,19 @@ class SyncStream:
         return await sync.read_frame(self._reader)
 
     async def aclose(self) -> None:
-        """Close the stream connection."""
+        """Close the stream connection gracefully."""
         self._writer.close()
         with contextlib.suppress(OSError, asyncio.TimeoutError):
             await self._writer.wait_closed()
+
+    def abort(self) -> None:
+        """Close the connection abruptly, dropping any unsent bytes.
+
+        ``wait_closed`` waits for the write buffer to drain, which a peer that is
+        not reading never allows; aborting ends the transport at once and unblocks
+        a pending read.
+        """
+        self._writer.transport.abort()
 
     async def __aenter__(self) -> SyncStream:
         return self

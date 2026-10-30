@@ -76,7 +76,12 @@ ERROR: Final = "error"
 
 # The closed set of error codes (section 5.8).
 type ErrorCode = Literal[
-    "unauthorized", "protocol_version", "frame_too_large", "bad_request", "internal"
+    "unauthorized",
+    "protocol_version",
+    "frame_too_large",
+    "bad_request",
+    "push_too_large",
+    "internal",
 ]
 
 # The literal scope meaning "not scoped to a project" for toggles and memories.
@@ -122,7 +127,14 @@ class SyncStreamLike(Protocol):
         """Read one frame body, or None at a clean end of stream."""
 
     async def aclose(self) -> None:
-        """Close the stream."""
+        """Close the stream gracefully (may wait on a peer that is not reading)."""
+
+    def abort(self) -> None:
+        """Close the stream abruptly, discarding unsent bytes; never waits.
+
+        A graceful close waits for the write buffer to drain, which a stalled peer
+        never allows, so a session that gives up on a peer must abort.
+        """
 
 
 def now_ms() -> int:

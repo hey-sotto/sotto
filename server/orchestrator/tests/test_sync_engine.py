@@ -16,6 +16,7 @@ import asyncio
 import json
 import threading
 import time
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -39,6 +40,7 @@ class FakeSyncStream:
         self._peer_device_id = peer_device_id
         self._inbound: asyncio.Queue[bytes | None] = asyncio.Queue()
         self.sent: list[dict[str, Any]] = []
+        self.sizes: list[int] = []
         self.closed = False
 
     @property
@@ -48,6 +50,7 @@ class FakeSyncStream:
 
     async def send_frame(self, payload: bytes) -> None:
         """Record one outbound frame body."""
+        self.sizes.append(len(payload))
         self.sent.append(json.loads(payload))
 
     async def recv_frame(self) -> bytes | None:
@@ -57,6 +60,11 @@ class FakeSyncStream:
     async def aclose(self) -> None:
         """Mark the stream closed."""
         self.closed = True
+
+    def abort(self) -> None:
+        """Close abruptly, which also unblocks a pending read."""
+        self.closed = True
+        self.end()
 
     def push(self, message: dict[str, Any]) -> None:
         """Queue one inbound message from the phone."""
@@ -1353,7 +1361,14 @@ class _StallingStream(FakeSyncStream):
         await super().send_frame(payload)
 
     async def aclose(self) -> None:
-        """Close, and unblock the reader the way a real closed stream would."""
+        """Model a graceful close: it waits for the stalled write buffer to drain.
+
+        CPython's selector transport defers connection_lost while its write buffer
+        is non-empty, so `wait_closed` never returns and the reader stays blocked;
+        only `abort` ends a stalled stream.
+        """
+        if self.stalled:
+            await asyncio.Event().wait()
         await super().aclose()
         self.end()
 
@@ -1446,7 +1461,7 @@ async def test_a_push_over_the_change_cap_is_refused(monkeypatch: pytest.MonkeyP
 
     await _serve(session, stream)
 
-    assert stream.of_type("error")[0]["code"] == "bad_request"
+    assert stream.of_type("error")[0]["code"] == "push_too_large"
     assert stream.of_type("push_ack") == []
     assert store.head() == 0
 
@@ -1591,3 +1606,225 @@ async def test_a_cancelled_publish_still_runs_the_hook_and_the_broadcast() -> No
     assert [c.id for c in seen] == [CHAT_ID]
     watcher.end()
     await asyncio.wait_for(watching_task, 5)
+
+
+async def test_a_dropped_stalled_session_finishes_over_a_real_socket() -> None:
+    """Over a real transport, a graceful close hangs on a stalled peer; the drop aborts.
+
+    The peer never reads, so the kernel buffers fill and the write buffer stays
+    non-empty. `wait_closed` would wait on it forever; the session must abort the
+    transport so the reader unblocks, the writer task ends, and `serve` returns.
+    """
+    import socket
+
+    from orchestrator.sidecar.client import ControlAttachInfo, SyncStream
+    from orchestrator.sync import read_frame, write_frame
+
+    ours, theirs = socket.socketpair()
+    reader, writer = await asyncio.open_connection(sock=ours)
+    peer_reader, peer_writer = await asyncio.open_connection(sock=theirs)
+    stream = SyncStream(reader, writer, ControlAttachInfo(node_id=PHONE, direct=True, alpn="x"))
+    store = InMemorySyncStore()
+    hub = SyncHub(store)
+    session = SyncSession(store, device_id=MAC, hub=hub, send_timeout=0.3)
+    serving = asyncio.create_task(session.serve(stream))
+
+    await write_frame(
+        peer_writer, json.dumps({"type": "hello", "protocol_version": 1, "cursor": 0}).encode()
+    )
+    assert json.loads(await read_frame(peer_reader) or b"")["type"] == "hello_ack"
+    await write_frame(peer_writer, json.dumps({"type": "pull", "since": 0}).encode())
+    assert json.loads(await read_frame(peer_reader) or b"")["type"] == "batch"
+    # From here the peer reads nothing.
+    big = "x" * (1024 * 1024)
+    for n in range(12):
+        message = _mac_message(f"0190d3a0-2222-7000-8000-0000000000{n:02x}", n + 1)
+        assert message.fields is not None
+        message.fields["content"] = big
+        await hub.publish(message)
+
+    await asyncio.wait_for(serving, timeout=5)
+    assert session._writer is None
+    assert hub.sessions == ()
+    peer_writer.transport.abort()
+
+
+async def test_a_cancelled_serve_over_a_stalled_peer_does_not_hang() -> None:
+    """Cancelling a session whose peer is stalled aborts rather than waiting to close."""
+    store = InMemorySyncStore()
+    hub = SyncHub(store)
+    stream = _StallingStream()
+    session = SyncSession(store, device_id=MAC, hub=hub, send_timeout=60)
+    task = await _attach(session, stream)
+    stream.stalled = True
+    await hub.publish(_mac_message(MESSAGE_ID, 1))
+
+    task.cancel()
+    await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=2)
+    assert stream.closed
+
+
+async def test_a_push_cancelled_mid_apply_still_hooks_and_broadcasts() -> None:
+    """The seq commits on the worker thread, so the hook and fan-out must still run."""
+    store = _SlowStore()
+    seen: list[Change] = []
+
+    async def on_applied(change: Change) -> None:
+        seen.append(change)
+
+    hub = SyncHub(store)
+    watcher = FakeSyncStream(peer_device_id=FOREIGN)
+    watching = SyncSession(store, device_id=MAC, hub=hub)
+    watching_task = await _attach(watching, watcher)
+
+    pusher = FakeSyncStream(peer_device_id=PHONE)
+    pushing = SyncSession(store, device_id=MAC, hub=hub, on_applied=on_applied)
+    pusher.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    pusher.push({"type": "push", "changes": [_message()]})
+    serving = asyncio.create_task(pushing.serve(pusher))
+    await _await_message(pusher, "hello_ack")
+    await asyncio.sleep(0.05)
+    serving.cancel()
+    await asyncio.gather(serving, return_exceptions=True)
+
+    live = await _await_message(watcher, "batch", 2)
+    assert [c["id"] for c in live["changes"]] == [MESSAGE_ID]
+    assert [c.id for c in seen] == [MESSAGE_ID]
+    watcher.end()
+    await asyncio.wait_for(watching_task, 5)
+
+
+class _FailingSlowStore(InMemorySyncStore):
+    """A store whose apply lingers and then fails, after the caller has gone."""
+
+    def apply_change(self, change: Change) -> Any:
+        """Sleep, then fail."""
+        time.sleep(0.1)
+        raise RuntimeError("late store failure")
+
+
+async def test_an_orphaned_publish_failure_is_logged_and_aclose_waits(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A cancelled caller's failed write is logged, and hub.aclose awaits pending writes."""
+    hub = SyncHub(_FailingSlowStore())
+    publishing = asyncio.create_task(hub.publish(_chat_change()))
+    await asyncio.sleep(0.02)
+    publishing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await publishing
+
+    with caplog.at_level("ERROR", logger="orchestrator.sync_engine"):
+        await asyncio.wait_for(hub.aclose(), timeout=5)
+        await asyncio.sleep(0)
+
+    assert any("late store failure" in (r.exc_text or "") for r in caplog.records)
+    assert hub._writes == set()
+
+
+async def test_the_writer_is_cancelled_even_if_the_flush_is_interrupted() -> None:
+    """A second cancellation during a clean-end flush must not leak the writer task."""
+    store = InMemorySyncStore()
+    stream = _StallingStream()
+    session = SyncSession(store, device_id=MAC, send_timeout=60)
+    task = await _attach(session, stream)
+    stream.stalled = True
+    session.enqueue({"type": "pong", "t": 1})
+    await asyncio.sleep(0.02)
+    writer = session._writer
+    assert writer is not None
+
+    stopping = asyncio.create_task(session._stop_writer(flush=True))
+    await asyncio.sleep(0.02)
+    stopping.cancel()
+    await asyncio.gather(stopping, return_exceptions=True)
+
+    assert writer.done()
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+def _big_message(n: int, megabytes: int) -> Change:
+    """A Mac-side message whose content is about `megabytes` MiB."""
+    message = _mac_message(f"0190d3a0-2222-7000-8000-0000000001{n:02x}", n + 1)
+    assert message.fields is not None
+    message.fields["content"] = "y" * (megabytes * 1024 * 1024)
+    return message
+
+
+async def test_live_batches_are_split_to_fit_the_frame_ceiling() -> None:
+    """Three 3 MiB changes in one fan-out cannot share one 8 MiB frame."""
+    from orchestrator.sync import MAX_SYNC_FRAME
+
+    store = InMemorySyncStore()
+    session = _session(store)
+    stream = FakeSyncStream()
+    stream.push(
+        {
+            "type": "hello",
+            "protocol_version": 1,
+            "device_id": PHONE,
+            "cursor": 0,
+            "epoch": store.epoch(),
+        }
+    )
+    serving = asyncio.create_task(session.serve(stream))
+    await _await_message(stream, "hello_ack")
+    changes = []
+    for n in range(3):
+        change = _big_message(n, 3)
+        result = store.apply_change(change)
+        changes.append(replace(change, seq=result.seq))
+    await session.send_live(changes)
+    await _await_message(stream, "batch", 2)
+    await asyncio.sleep(0.05)
+
+    batches = stream.of_type("batch")
+    assert len(batches) >= 2
+    assert all(size <= MAX_SYNC_FRAME for size in stream.sizes)
+    assert [c["seq"] for b in batches for c in b["changes"]] == [1, 2, 3]
+    assert [b["next_cursor"] for b in batches][-1] == 3
+    stream.end()
+    await asyncio.wait_for(serving, 5)
+
+
+async def test_pull_pages_are_trimmed_to_the_frame_ceiling() -> None:
+    """A page of large records stops at the byte budget and reports has_more."""
+    from orchestrator.sync import MAX_SYNC_FRAME
+
+    store = InMemorySyncStore()
+    for n in range(3):
+        store.apply_change(_big_message(n, 3))
+    session = _session(store)
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push({"type": "pull", "since": 0})
+    stream.push({"type": "pull", "since": 2})
+
+    await _serve(session, stream)
+
+    first, second = stream.of_type("batch")
+    assert [c["seq"] for c in first["changes"]] == [1, 2]
+    assert first["next_cursor"] == 2 and first["has_more"] is True
+    assert [c["seq"] for c in second["changes"]] == [3]
+    assert second["has_more"] is False
+    assert all(size <= MAX_SYNC_FRAME for size in stream.sizes)
+
+
+async def test_the_error_frame_is_the_last_frame_before_close() -> None:
+    """Queued acks are flushed before an error frame, never after it."""
+    store = InMemorySyncStore()
+    session = _session(store)
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push({"type": "push", "changes": [_message()]})
+    stream.push({"type": "pull", "since": "not an int", "limit": 1})
+    # A frame that is valid JSON but not an object ends the session with an error.
+    stream._inbound.put_nowait(b"[1, 2]")
+    # Anything queued after it is never read.
+    stream.push({"type": "ping", "t": 1})
+
+    await _serve(session, stream)
+
+    assert stream.sent[-1]["type"] == "error"
+    assert stream.of_type("push_ack")

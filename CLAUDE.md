@@ -176,8 +176,10 @@ the **phone edge** and in **packaging**:
   store calls run on worker threads, the hub holds one ordering lock from a write's apply until its
   live batch is queued (so batches reach a phone in `seq` order; it is never held across a network
   write, and a hook that calls `publish` raises). Each session sends through a bounded queue and a
-  writer task, and a phone that stalls (64 unsent messages, or a 5 s write) is dropped and left to
-  re-drain. A push is capped at 1000 changes (the phone's `pushLoop` does not chunk yet, so a
+  writer task, and a phone that stalls (64 unsent messages, or a 5 s write) is aborted (`SyncStreamLike.abort`,
+  since a graceful close waits on the stalled peer's buffer) and left to re-drain; batches and pull
+  pages are split by bytes to stay under the 8 MiB frame ceiling, and a push, a publish, and a hook run
+  detached so a cancelled caller cannot strand a committed seq. A push is capped at 1000 changes (`push_too_large`; the phone's `pushLoop` does not chunk yet, so a
   phone with more dirty records than that cannot sync until it does). A pull reports `has_more`
   rather than arm live streaming over a change `send_live` skipped mid-read, and a hello
   registers with the hub first and re-reads the log (at most 3 times) until nothing was skipped. Still open: the orchestrator never

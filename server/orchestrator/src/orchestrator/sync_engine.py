@@ -48,6 +48,7 @@ from orchestrator.sync import (
     ERROR,
     HELLO,
     HELLO_ACK,
+    MAX_SYNC_FRAME,
     PONG,
     PUSH_ACK,
     SYNC_PROTOCOL_VERSION,
@@ -80,8 +81,18 @@ SEND_TIMEOUT_S = 5.0
 QUEUE_LIMIT = 64
 """How many unsent server-initiated messages a session may hold before it is dropped."""
 
+CLOSE_TIMEOUT_S = 1.0
+"""How long a graceful close may take before the stream is aborted instead."""
+
+BATCH_BYTE_BUDGET = MAX_SYNC_FRAME - 4096
+"""The most change bytes one ``batch`` frame carries, leaving room for its envelope."""
+
 HELLO_READ_ATTEMPTS = 3
 """How many times a ``hello`` re-reads the log while live changes land inside the read."""
+
+
+class PushTooLargeError(ValueError):
+    """A ``push`` carried more than :data:`MAX_PUSH_CHANGES` changes."""
 
 
 class SyncSession:
@@ -126,7 +137,10 @@ class SyncSession:
         self._outbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=queue_limit)
         self._send_timeout = send_timeout
         self._writer: asyncio.Task[None] | None = None
-        self._closing: set[asyncio.Task[None]] = set()
+        # Set once the session is ending on an error frame: nothing may be queued
+        # behind it, so the error is the last frame the peer sees.
+        self._failed = False
+        self._pushes: set[asyncio.Future[None]] = set()
         # Live streaming starts only after the phone has drained its pulls
         # (section 6.3); until then a live batch would carry a next_cursor above
         # changes it has not pulled, and the phone would skip them.
@@ -156,45 +170,76 @@ class SyncSession:
         self._stream = stream
         self._writer = asyncio.create_task(self._write_outbox())
         flush = True
+        cancelled = False
         try:
             if not await self._handshake(stream):
                 return
             await self._run(stream)
         except asyncio.CancelledError:
+            cancelled = True
             flush = False
             raise
         except FrameTooLargeError as exc:
             # A frame past the ceiling has its own code, and the stream is desynced
             # past it either way, so the session ends (sections 2.1, 5.8).
-            await self._send_error(stream, "frame_too_large", str(exc))
+            flush = False
+            await self._fail(stream, "frame_too_large", str(exc))
+        except PushTooLargeError as exc:
+            flush = False
+            await self._fail(stream, "push_too_large", str(exc))
         except ValueError as exc:
             # A malformed frame (bad JSON, a non-object body, an invalid record) is
             # a protocol error, not a crash: report it and close.
-            await self._send_error(stream, "bad_request", str(exc))
+            flush = False
+            await self._fail(stream, "bad_request", str(exc))
         except Exception:
             # A store fault (a locked database, a serialization failure) must not
             # end the session mute: without an answer the phone cannot tell which
             # of its pushed changes landed. `push` is idempotent under LWW, so the
             # retry after its reconnect is safe (section 5.8's `internal`).
             _logger.exception("sync session failed")
-            await self._send_error(stream, "internal", "the canonical store failed")
+            flush = False
+            await self._fail(stream, "internal", "the canonical store failed")
         finally:
             if self._hub is not None:
                 self._hub.unregister(self)
             await self._stop_writer(flush=flush and self._stream is not None)
+            dropped = self._stream is None
             self._stream = None
-            await stream.aclose()
+            if cancelled or dropped:
+                # Torn down, or given up on as stalled: a graceful close would wait
+                # on the peer's receive window, so abort.
+                stream.abort()
+            else:
+                await _close(stream)
+
+    async def _fail(self, stream: SyncStreamLike, code: ErrorCode, detail: str) -> None:
+        """End the session on an error frame that is the last frame the peer receives.
+
+        Registration is dropped and the queue sealed first, so no live batch can
+        follow it; what is already queued is sent before it.
+        """
+        self._failed = True
+        self._caught_up = False
+        if self._hub is not None:
+            self._hub.unregister(self)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._outbox.join(), self._send_timeout)
+        await self._send_error(stream, code, detail)
 
     async def _stop_writer(self, *, flush: bool) -> None:
         """End the writer task, first letting it send what is already queued."""
         writer, self._writer = self._writer, None
         if writer is None:
             return
-        if flush:
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._outbox.join(), self._send_timeout)
-        writer.cancel()
-        await asyncio.gather(writer, return_exceptions=True)
+        try:
+            if flush:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._outbox.join(), self._send_timeout)
+        finally:
+            # Even if this wait is itself cancelled, the writer must not outlive it.
+            writer.cancel()
+            await asyncio.gather(writer, return_exceptions=True)
 
     async def _write_outbox(self) -> None:
         """Send queued messages in order; a stalled or broken peer drops the session."""
@@ -225,16 +270,16 @@ class SyncSession:
         if stream is None:
             return
         _logger.info("dropping sync session: %s", reason)
-        closing = asyncio.create_task(stream.aclose())
-        self._closing.add(closing)
-        closing.add_done_callback(self._closing.discard)
+        # Abortive, not graceful: the write buffer is non-empty on a stall, so a
+        # graceful close would never complete and the reader would stay parked.
+        stream.abort()
 
     def enqueue(self, message: dict[str, Any]) -> bool:
         """Queue one server-initiated message; drop the session if it is too far behind.
 
         Never waits on the peer. Returns whether the message was queued.
         """
-        if self._stream is None:
+        if self._stream is None or self._failed:
             return False
         try:
             self._outbox.put_nowait(message)
@@ -264,7 +309,9 @@ class SyncSession:
         if not self._caught_up:
             self._live_skipped = True
             return
-        self.enqueue(_batch(changes, next_cursor=changes[-1].seq or 0, has_more=False))
+        for chunk in _chunk_by_bytes(changes):
+            if not self.enqueue(_batch(chunk, next_cursor=chunk[-1].seq or 0, has_more=False)):
+                return
 
     async def _handshake(self, stream: SyncStreamLike) -> bool:
         """Run the ``hello`` exchange; return whether the session may continue."""
@@ -343,8 +390,28 @@ class SyncSession:
         and collecting a tombstone that held the newest seq leaves it above every
         surviving row, which would tell the phone to pull again forever.
         """
-        changes = self._store.changes_since(since, limit)
-        next_cursor = changes[-1].seq or since if changes else since
+        fetched = self._store.changes_since(since, limit)
+        # Held to the frame ceiling by bytes, not only by count: the page stops at
+        # the byte budget and `has_more` (asked of the log) sends the phone back.
+        changes: list[Change] = []
+        used = 0
+        next_cursor = since
+        for change in fetched:
+            size = _wire_size(change)
+            if size > BATCH_BYTE_BUDGET:
+                _logger.error(
+                    "sync change %s %s is %d bytes, over the frame limit; it cannot be sent",
+                    change.entity,
+                    change.id,
+                    size,
+                )
+                next_cursor = change.seq or next_cursor
+                continue
+            if changes and used + size > BATCH_BYTE_BUDGET:
+                break
+            changes.append(change)
+            used += size
+            next_cursor = change.seq or next_cursor
         return changes, next_cursor, bool(self._store.changes_since(next_cursor, 1))
 
     async def _run(self, stream: SyncStreamLike) -> None:
@@ -404,7 +471,7 @@ class SyncSession:
         if len(raw_changes) > MAX_PUSH_CHANGES:
             # The push runs under the hub's ordering lock, so its size is bounded.
             # Reported as a protocol error (the phone must send smaller pushes).
-            raise ValueError(
+            raise PushTooLargeError(
                 f"push carries {len(raw_changes)} changes, over the limit of {MAX_PUSH_CHANGES}"
             )
 
@@ -412,6 +479,23 @@ class SyncSession:
         # batches are queued on every session (never across a network write), so
         # two writers' live batches reach a phone in the order their seqs were
         # assigned.
+        # Detached from this task: the apply runs on a worker thread and commits its
+        # seq whether or not the session is still here, so the hook and the fan-out
+        # must follow even if serve is cancelled mid-push.
+        work = asyncio.ensure_future(self._guarded_push(stream, raw_changes))
+        if self._hub is not None:
+            self._hub.track(work)
+        else:
+            self._pushes.add(work)
+            work.add_done_callback(self._pushes.discard)
+        try:
+            await asyncio.shield(work)
+        except asyncio.CancelledError:
+            work.add_done_callback(_log_orphaned)
+            raise
+
+    async def _guarded_push(self, stream: SyncStreamLike, raw_changes: list[Any]) -> None:
+        """Run one push under the hub's ordering lock, when there is a hub."""
         guard = self._hub.ordering() if self._hub is not None else contextlib.nullcontext()
         async with guard:
             await self._apply_push(stream, raw_changes)
@@ -488,8 +572,11 @@ class SyncSession:
     async def _send_error(self, stream: SyncStreamLike, code: ErrorCode, detail: str) -> None:
         """Send one ``error`` message before the stream closes (section 5.8)."""
         try:
-            await self._send(stream, {"type": ERROR, "code": code, "message": detail})
-        except (OSError, RuntimeError) as exc:
+            await asyncio.wait_for(
+                self._send(stream, {"type": ERROR, "code": code, "message": detail}),
+                self._send_timeout,
+            )
+        except (OSError, RuntimeError, TimeoutError) as exc:
             # The stream is already gone; the error was a courtesy.
             _logger.info("could not report %s to the peer: %r", code, exc)
 
@@ -512,7 +599,7 @@ class SyncHub:
         self._sessions: list[SyncSession] = []
         self._ordering = asyncio.Lock()
         self._owner: asyncio.Task[Any] | None = None
-        self._writes: set[asyncio.Future[ApplyResult]] = set()
+        self._writes: set[asyncio.Future[Any]] = set()
 
     @property
     def sessions(self) -> tuple[SyncSession, ...]:
@@ -527,6 +614,16 @@ class SyncHub:
         """Remove a session whose stream has ended."""
         if session in self._sessions:
             self._sessions.remove(session)
+
+    def track(self, write: asyncio.Future[Any]) -> None:
+        """Keep a detached write alive until it finishes, so :meth:`aclose` can wait."""
+        self._writes.add(write)
+        write.add_done_callback(self._writes.discard)
+
+    async def aclose(self) -> None:
+        """Wait for every detached write to finish (for an orderly shutdown)."""
+        while self._writes:
+            await asyncio.gather(*list(self._writes), return_exceptions=True)
 
     @contextlib.asynccontextmanager
     async def ordering(self) -> AsyncIterator[None]:
@@ -584,9 +681,13 @@ class SyncHub:
         if self._owner is asyncio.current_task():
             raise RuntimeError("SyncHub.publish was called from an on_applied hook")
         write = asyncio.ensure_future(self._publish(change))
-        self._writes.add(write)
-        write.add_done_callback(self._writes.discard)
-        return await asyncio.shield(write)
+        self.track(write)
+        try:
+            return await asyncio.shield(write)
+        except asyncio.CancelledError:
+            # The caller is gone, so nobody will see a failure: log it here.
+            write.add_done_callback(_log_orphaned)
+            raise
 
     async def _publish(self, change: Change) -> ApplyResult:
         """Apply, mirror and fan out one change under the ordering lock."""
@@ -612,6 +713,57 @@ class SyncHub:
             if session is exclude:
                 continue
             await session.send_live(changes)
+
+
+def _wire_size(change: Change) -> int:
+    """The bytes one change adds to a ``batch`` frame (its JSON plus the separator)."""
+    return len(json.dumps(change.to_wire())) + 2
+
+
+def _chunk_by_bytes(changes: list[Change]) -> list[list[Change]]:
+    """Split changes into runs that each fit one frame, preserving order.
+
+    A single change larger than the frame limit cannot be sent at all; it is logged
+    and omitted rather than wedging the session in a loop of failed sends.
+    """
+    chunks: list[list[Change]] = []
+    current: list[Change] = []
+    used = 0
+    for change in changes:
+        size = _wire_size(change)
+        if size > BATCH_BYTE_BUDGET:
+            _logger.error(
+                "sync change %s %s is %d bytes, over the frame limit; it cannot be sent",
+                change.entity,
+                change.id,
+                size,
+            )
+            continue
+        if current and used + size > BATCH_BYTE_BUDGET:
+            chunks.append(current)
+            current, used = [], 0
+        current.append(change)
+        used += size
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+async def _close(stream: SyncStreamLike) -> None:
+    """Close gracefully, falling back to an abort if the peer will not let it finish."""
+    try:
+        await asyncio.wait_for(stream.aclose(), CLOSE_TIMEOUT_S)
+    except (TimeoutError, OSError):
+        stream.abort()
+
+
+def _log_orphaned(write: asyncio.Future[Any]) -> None:
+    """Log the failure of a detached write whose caller was cancelled."""
+    if write.cancelled():
+        return
+    exc = write.exception()
+    if exc is not None:
+        _logger.error("a sync write failed after its caller was cancelled", exc_info=exc)
 
 
 def _by_seq(changes: list[Change]) -> list[Change]:
