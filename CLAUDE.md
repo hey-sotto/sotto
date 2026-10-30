@@ -927,8 +927,16 @@ the **phone edge** and in **packaging**:
   matched by stem so "confirmed" or "approval" count too), and `PromptAssembler` places it
   as `## Notes for this model` after the persona and before `## Current context`, one block
   for text and voice. It is static per model, so prompt caching holds. A model with no file gets exactly the prompt it got
-  before, and **no model ships notes yet**: the mechanism is in, the operational runs that earn
-  a file are not. The eval threads a notes lookup (`sotto-eval --no-prompt-notes`,
+  before, and **no model ships notes**. The runs are done, and none earned a file. Seven
+  contenders were tuned on the mini (Ollama 0.32.5). Five reached acceptance and all five
+  failed it: gemma4:26b-mlx (tool/agentic +2.6 but sign test p = 0.31 and safety fell),
+  gemma4:31b-mlx (tool/agentic fell 8.3 points, so the tuning-set gain did not carry over),
+  gemma4:e4b (+4.0 but p = 0.39 and a factual fixture fell from 3 to 0), ornith:35b (fell 1.8,
+  consent follow-up 8 to 5) and gemma4:12b-mlx (fell 2.0). ornith-1.5:9b and BTL-4-Compact
+  were best at round 0 and never reached acceptance. The lesson worth keeping is that notes
+  which lift the tuning set by 5 to 9 points mostly fail to beat noise on the scored suite, and
+  the gains they do get tend to cost a guarded fixture. Retry only with a larger tuning set or a
+  different reviewer brief, not by rerunning acceptance. The eval threads a notes lookup (`sotto-eval --no-prompt-notes`,
   `--prompt-notes-file`, `--taskset`, `--keep-draws`) and records `prompt_notes_used` and
   `prompt_notes_sha256` on the report. The notes are tuned on a **separate taskset**,
   `tasksets/tuning-v1` (59 tasks, written blind by a subagent that never saw the scored suite),
