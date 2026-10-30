@@ -206,6 +206,50 @@ struct ProjectsSettingsTests {
         #expect(model.overrideState(for: "web_search") == .enabled)
     }
 
+    @Test("editing another tool drops a stale phone true, which the server would refuse")
+    func stalePhoneTrueIsNotResent() async {
+        // A phone tool stored as on (from before the rule existed) shows as Default, so the
+        // user cannot clear it, and the server 422s a map that still carries it.
+        let service = FakeProjectsService()
+        service.projects = [makeProject("a", toolOverrides: ["send_sms": true, "place_call": false])]
+        service.tools = [
+            makeTool("send_sms"), makeTool("place_call"), makeTool("web_search", executor: "mac"),
+        ]
+        let model = ProjectsModel(service: service)
+        await model.load()
+
+        await model.setOverride(tool: "web_search", to: .enabled)
+
+        #expect(service.edits.first?.edit.toolOverrides == ["place_call": false, "web_search": true])
+    }
+
+    @Test("choosing Off for a phone tool with a stale true still sends false")
+    func offForAPhoneToolStillSendsFalse() async {
+        let service = FakeProjectsService()
+        service.projects = [makeProject("a", toolOverrides: ["send_sms": true])]
+        service.tools = [makeTool("send_sms")]
+        let model = ProjectsModel(service: service)
+        await model.load()
+
+        await model.setOverride(tool: "send_sms", to: .disabled)
+
+        #expect(service.edits.first?.edit.toolOverrides == ["send_sms": false])
+    }
+
+    @Test("a failed global policy read is reported, and Default stays plain")
+    func policyReadFailureIsReported() async {
+        let service = FakeProjectsService()
+        service.projects = [makeProject("a")]
+        service.tools = [makeTool("web_search", executor: "mac")]
+        service.globalPolicyFailure = OrchestratorError.transport("no route")
+        let model = ProjectsModel(service: service)
+
+        await model.load()
+
+        #expect(model.errorMessage == "Could not reach the brain: no route")
+        #expect(model.label(for: .inherit, tool: "web_search") == "Default")
+    }
+
     @Test("each tool's segments follow its executor")
     func optionsFollowTheExecutor() async {
         let service = FakeProjectsService()

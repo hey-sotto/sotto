@@ -30,13 +30,14 @@ promotion. Most work is produced by the autonomous engine (see "How this repo bu
 itself"). The version lives in `VERSION`, do not read a number off this file.
 
 The Mac brain (orchestrator + sidecar) is substantially complete and wired end to end:
-the tool dispatcher and audit log run on the live `/v1/chat/completions` endpoint (turns read
-the layered `tool_policy` rows; dispatch is on in both deployments via `SOTTO_TOOLS_ENABLED`,
-and `web_search` needs `SOTTO_SEARXNG_URL`, a mac-app Settings field and a `sotto-mini.env`
-value), memory recall is injected into both text and voice turns with the capture (propose)
-path riding the SSE stream, a durable `SqlMemoryStore` (sqlite-vec / pgvector) is the default, and the
-Android dialer/pairing screens sit behind a real `SottoNavHost`. (Earlier drafts of this
-file listed those five as gaps; they are closed. Memory is spec-correct off by default.)
+the tool dispatcher and audit log run on the live `/v1/chat/completions` endpoint (turns
+read the layered `tool_policy` rows; dispatch is on in every deployment via
+`SOTTO_TOOLS_ENABLED`, and `web_search` needs `SOTTO_SEARXNG_URL`, a mac-app Settings
+field, a `sotto-mini.env` value, and a Compose passthrough), memory recall is injected
+into both text and voice turns with the capture (propose) path riding the SSE stream, a
+durable `SqlMemoryStore` (sqlite-vec / pgvector) is the default, and the Android
+dialer/pairing screens sit behind a real `SottoNavHost`. (Earlier drafts of this file
+listed those five as gaps; they are closed. Memory is spec-correct off by default.)
 
 Known completeness gaps (present but not wired end to end, hence pre-1.0) now cluster on
 the **phone edge** and in **packaging**:
@@ -618,10 +619,14 @@ the **phone edge** and in **packaging**:
     off."), a stored project `true` for a phone tool reads as Default because the loop
     ignores it, and the Default segment names what it resolves to ("Default (on)" or
     "Default (off)") from the global `GET /v1/tools/policy` read's `effective` value. Tool
-    dispatch needs `SOTTO_TOOLS_ENABLED`, which the orchestrator defaults off; both
-    deployments now set it (the `deploy/mac-mini` plist, and the mac-app via
-    `ServiceConfiguration.toolsEnabled`, default on and `decodeIfPresent` so an older saved
-    configuration loads with tools on). Override keys
+    dispatch needs `SOTTO_TOOLS_ENABLED`, which the orchestrator defaults off; every
+    deployment now sets it (both Compose stacks, the `deploy/mac-mini` plist, and the mac-app
+    via `ServiceConfiguration.toolsEnabled`, default on and `decodeIfPresent` so an older
+    saved configuration loads with tools on). `SOTTO_SEARXNG_URL` is passed through the same
+    way and left out when empty (the mini's renderer, `deploy/mac-mini/render.sh`, escapes
+    it for sed and XML and omits the plist key). `setOverride` drops a stale phone-tool
+    `true` from the map it sends, since the picker shows it as Default and the server would
+    refuse the whole map. Override keys
     are checked against the registry (an unknown name is `422` `unknown_tool`, as on
     `PUT /v1/tools/policy`, which also refuses a project-scope phone tool `true`),
     `GET /v1/tools/policy?scope=global|project&scope_id=` reports each tool's stored row and

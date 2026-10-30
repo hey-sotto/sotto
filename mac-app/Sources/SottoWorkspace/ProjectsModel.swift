@@ -252,7 +252,13 @@ public final class ProjectsModel: ObservableObject {
         guard let project = selectedProject else {
             return
         }
-        var overrides = project.toolOverrides
+        // A phone tool stored as on is dropped from the map: the loop ignores it, the
+        // picker shows it as Default so the user cannot clear it, and the server refuses
+        // a map that still carries it (`invalid_tool_policy`). Re-sending it would make
+        // every edit to such a project fail.
+        var overrides = project.toolOverrides.filter { name, enabled in
+            !(enabled && isPhoneTool(name))
+        }
         if let value = state.storedValue {
             overrides[tool] = value
         } else {
@@ -326,7 +332,8 @@ public final class ProjectsModel: ObservableObject {
     /// A catalog failure is reported but not fatal: the project list, its chats, and its
     /// instructions are all still usable, and only the override editor has nothing to
     /// draw. Treating it as fatal would make a tools-endpoint hiccup blank the pane. The
-    /// policy read is softer still: without it a Default segment just says "Default".
+    /// policy read is reported too, but its fallback is only a plainer label: without it a
+    /// Default segment just says "Default".
     private func refreshTools() async {
         do {
             tools = try await service.tools()
@@ -341,6 +348,7 @@ public final class ProjectsModel: ObservableObject {
             )
         } catch {
             globalEffective = [:]
+            report(error)
         }
     }
 

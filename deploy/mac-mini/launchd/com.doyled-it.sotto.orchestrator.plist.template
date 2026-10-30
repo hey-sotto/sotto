@@ -42,10 +42,10 @@
 		     sotto-mini.env to withhold every tool. -->
 		<key>SOTTO_TOOLS_ENABLED</key>
 		<string>@SOTTO_TOOLS_ENABLED@</string>
-		<!-- The SearXNG instance behind web_search. Empty means unset: web_search is
-		     withheld from the model. Set SOTTO_SEARXNG_URL in sotto-mini.env. -->
-		<key>SOTTO_SEARXNG_URL</key>
-		<string>@SOTTO_SEARXNG_URL@</string>
+		<!-- The SearXNG instance behind web_search. Rendered from SOTTO_SEARXNG_URL in
+		     sotto-mini.env, and left out entirely when that is unset: web_search is then
+		     withheld from the model. -->
+		@SOTTO_SEARXNG_ENV@
 		<!-- The model picked in an app, kept under SOTTO_HOME. Evaluation reports run
 		     on this Mac are saved in config/evaluations/ beside it. -->
 		<key>SOTTO_MODEL_PREFS_FILE</key>
