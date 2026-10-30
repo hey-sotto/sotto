@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.31.0] - 2026-10-30
+
+### Changed
+
+- feat(sidecar): serve the sync protocol behind the trust check (#427) (@doyled-it)
+
 ## [0.30.0] - 2026-10-30
 
 ### Changed
