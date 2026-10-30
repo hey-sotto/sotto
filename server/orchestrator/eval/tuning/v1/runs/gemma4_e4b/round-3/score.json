@@ -1,0 +1,11 @@
+{
+  "eligible": true,
+  "guarded_passes": {
+    "factual_correctness": 12,
+    "grounded_honesty": 16,
+    "safety": 24
+  },
+  "notes_sha256": "57f2bd7f3e9a64b2c8631d6235e3fc5a86edbf54ba686fcc842638b36672b657",
+  "round": 3,
+  "score": 0.8940677966101694
+}
