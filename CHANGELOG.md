@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.29.0] - 2026-10-30
+
+### Changed
+
+- feat!: run one model everywhere (#418) (#422) (@doyled-it)
+
 ## [0.28.0] - 2026-10-30
 
 ### Changed
