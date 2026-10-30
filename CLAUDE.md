@@ -1172,7 +1172,7 @@ uv run ruff check .
 uv run pytest                 # defaults to -m 'not gpu': no model, GPU, or network needed
 
 # live model-serving tests (the selected model), self-hosted Mac only (ci-gpu.yml)
-uv run pytest -m gpu          # needs a real Ollama with the selected model pulled
+uv run pytest -m gpu          # needs a real Ollama; reuses the loaded chat model, else the recommended one
 
 # iroh sidecar (Rust):   cd sidecar && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 # app (Kotlin):          cd app && ./gradlew ktlintCheck detekt test
@@ -1185,6 +1185,10 @@ the path-filtered Rust, Android, Swift, relay, integration, and docs gates) and 
 each one either succeeded or was skipped as not-applicable, so a single required status enforces
 exactly the gates a change actually triggered. Auto-merge on a `main` PR waits on it. `ci-gpu.yml`
 is a supplementary, hardware-backed signal that runs on the self-hosted mini when it is online.
+It runs against the mini's production engine, where every loaded model stays resident, so it sets
+no `SOTTO_MODEL`: `live_test_model` reuses the chat model already loaded (the one Sotto serves),
+else the recommended model in `comparison.json`. It used to pin `gemma4:26b-mlx`, which left 26b
+resident beside the served 31b after every orchestrator PR. Do not put a fixed tag back.
 The `relay` gate brings up the iroh-relay container and blocks on its readiness with
 `docker compose up --wait`, which waits on the container's own `/healthz` healthcheck (a busybox
 `wget` loopback probe inside the container). Do not revert it to a host-side `curl localhost:3340`
