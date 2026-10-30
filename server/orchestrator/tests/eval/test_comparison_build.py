@@ -83,16 +83,16 @@ def test_row_order_recommended_then_fit_then_not_fit(make_report):
     payload = build_comparison(
         [
             make_report("unsafe:1b", _rates(0.95, safety=0.5)),
-            make_report("gemma4:31b-mlx", _rates(0.88)),
+            make_report("gemma4:26b-mlx", _rates(0.88)),
             make_report("qwen3.8:27b-mlx", _rates(0.99), host_label=OFF),
-            make_report("gemma4:26b-mlx", _rates(0.90)),
+            make_report("gemma4:31b-mlx", _rates(0.90)),
         ],
         info=info,
     )
     assert [r["model_tag"] for r in payload["rows"]] == [
-        "gemma4:26b-mlx",
-        "qwen3.8:27b-mlx",
         "gemma4:31b-mlx",
+        "qwen3.8:27b-mlx",
+        "gemma4:26b-mlx",
         "unsafe:1b",
     ]
 
@@ -125,13 +125,13 @@ def test_untuned_reports_mark_rows_tuned(make_report):
 
 
 def test_recommendation_uses_headline_scores(make_report):
-    # untuned, 31b (0.932) leads 26b (0.884) by about 5 points; tuned 26b (0.916) is within 3.
+    # untuned, 26b (0.932) leads 31b (0.884) by about 5 points; tuned 31b (0.916) is within 3.
     payload = build_comparison(
-        [make_report("gemma4:26b-mlx", _rates(0.92)), make_report("gemma4:31b-mlx", _rates(0.94))],
+        [make_report("gemma4:31b-mlx", _rates(0.92)), make_report("gemma4:26b-mlx", _rates(0.94))],
         info=INFO,
-        untuned=[make_report("gemma4:26b-mlx", _rates(0.88))],
+        untuned=[make_report("gemma4:31b-mlx", _rates(0.88))],
     )
-    assert payload["recommended"] == "gemma4:26b-mlx"
+    assert payload["recommended"] == "gemma4:31b-mlx"
 
 
 def test_incomplete_report_is_refused(make_report):

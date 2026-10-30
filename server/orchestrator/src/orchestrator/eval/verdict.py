@@ -19,8 +19,9 @@ words and the thresholds cannot drift apart. The rules, in order:
    line.
 
 The recommendation itself is chosen by ``choose_recommended``: the most capable
-model that clears both floors on the pinned engine, with the incumbent kept
-unless another model beats it by more than the comparable band.
+model that clears both floors on the pinned engine, with the decided incumbent
+(``DEFAULT_RECOMMENDED``) kept unless another model beats it by more than the
+comparable band.
 
 Every threshold comparison allows a tiny tolerance, so float noise from averaging
 (0.83 - 0.80 is 0.030000000000000027) cannot move a model across a line.
@@ -41,7 +42,11 @@ VOICE_TTFT_BUDGET_MS: float = compare.VOICE_TTFT_BUDGET_MS
 # Three points of tool_agentic (rates are 0..1).
 COMPARABLE_BAND: float = 0.03
 MULTI_STEP_REASON_BELOW: float = 0.70
-DEFAULT_RECOMMENDED: str = "gemma4:26b-mlx"
+# The decided incumbent the comparable band protects from churn. The measured
+# numbers made it the pick; change it by hand whenever the page's recommendation
+# (``recommended`` in eval/comparison/v1/comparison.json) changes. A test fails
+# the gate when the two disagree.
+DEFAULT_RECOMMENDED: str = "gemma4:31b-mlx"
 EVALUATIONS_URL: str = "https://sotto.doyled-it.com/evaluations.html"
 
 MULTI_STEP_REASON: str = "struggles with multi-step tasks"
@@ -184,7 +189,9 @@ def choose_recommended(
     Arguments:
         candidates: Every measured model.
         pinned_engine: The engine version a recommendation must be measured on.
-        incumbent: The currently recommended tag.
+        incumbent: The decided incumbent the comparable band protects, so a rival
+            within the band cannot unseat it. Defaults to ``DEFAULT_RECOMMENDED``,
+            which is kept equal to the published recommendation by hand.
 
     Returns:
         The recommended model's tag.
