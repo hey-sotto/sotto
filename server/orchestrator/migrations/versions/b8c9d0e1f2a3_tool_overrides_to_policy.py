@@ -6,9 +6,10 @@
 ``projects.tool_overrides`` was a second source of truth beside the layered
 ``tool_policies`` table (tools.md section 4.2). This copies each project's JSON
 overrides into ``scope='project'`` rows, one per tool, so the turn resolver, the
-policy routes, and sync all read the same rows. A row that already exists for a
-(tool, project) pair is left alone, so the migration is safe to repeat and never
-overwrites a newer edit. The JSON column stays in the schema, unread, so the
+policy routes, and sync all read the same rows. A name that is not a registered
+tool is skipped and logged, since a row for it could never be edited. A row that
+already exists for a (tool, project) pair is left alone, so the migration is safe to
+repeat and never overwrites a newer edit. The JSON column stays in the schema, unread, so the
 migration is reversible and autogenerate stays diff-free. Written with lightweight
 table constructs so it runs on SQLite and Postgres alike.
 
@@ -19,12 +20,17 @@ Create Date: 2026-10-30
 
 from __future__ import annotations
 
+import logging
 import time
 import uuid
 from collections.abc import Sequence
 
 import sqlalchemy as sa
 from alembic import op
+
+from orchestrator.tools import is_registered_tool
+
+logger = logging.getLogger("alembic.runtime.migration")
 
 # revision identifiers, used by Alembic.
 revision: str = "b8c9d0e1f2a3"
@@ -64,6 +70,13 @@ def upgrade() -> None:
             continue
         for tool_name, enabled in overrides.items():
             if not isinstance(enabled, bool) or (tool_name, project.id) in existing:
+                continue
+            if not is_registered_tool(tool_name):
+                # A stale name (a removed or misspelled tool) would make the policy
+                # routes reject every later edit to this project as unknown_tool.
+                logger.warning(
+                    "skipping unregistered tool override %r on project %s", tool_name, project.id
+                )
                 continue
             new_rows.append(
                 {

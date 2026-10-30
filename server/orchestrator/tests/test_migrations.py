@@ -132,6 +132,32 @@ def test_migration_does_not_overwrite_an_existing_row(
     assert _project_rows(db_url) == {"web_search": False, "send_sms": False}
 
 
+def test_migration_skips_unregistered_tool_names(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A JSON key naming no registered tool is not copied (it would 422 later edits)."""
+    db_url = f"sqlite+pysqlite:///{tmp_path / 'stale.db'}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    config = make_alembic_config(db_url)
+    command.upgrade(config, "f1a2b3c4d5e6")
+    engine = make_engine(db_url)
+    with engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                "INSERT INTO projects (id, name, instructions, tool_overrides, memory_overrides,"
+                " created_at) VALUES ('p1', 'Work', NULL, :overrides, '{}', 1.0)"
+            ),
+            {"overrides": json.dumps({"set_timer": False, "ghost_tool": True})},
+        )
+    engine.dispose()
+
+    with caplog.at_level("WARNING"):
+        command.upgrade(config, "head")
+
+    assert _project_rows(db_url) == {"set_timer": False}
+    assert "ghost_tool" in caplog.text
+
+
 def test_migration_downgrade_restores_the_json_column(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

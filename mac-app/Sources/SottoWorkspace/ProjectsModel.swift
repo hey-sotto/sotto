@@ -256,8 +256,13 @@ public final class ProjectsModel: ObservableObject {
         // picker shows it as Default so the user cannot clear it, and the server refuses
         // a map that still carries it (`invalid_tool_policy`). Re-sending it would make
         // every edit to such a project fail.
+        //
+        // A name the catalog does not list (a tool since removed, or a stale key from an
+        // older install) is dropped for the same reason: the server answers it
+        // `unknown_tool`, so resending it would lock the project out of every edit.
+        let catalogNames = Set(tools.map(\.name))
         var overrides = project.toolOverrides.filter { name, enabled in
-            !(enabled && isPhoneTool(name))
+            (catalogNames.isEmpty || catalogNames.contains(name)) && !(enabled && isPhoneTool(name))
         }
         if let value = state.storedValue {
             overrides[tool] = value
