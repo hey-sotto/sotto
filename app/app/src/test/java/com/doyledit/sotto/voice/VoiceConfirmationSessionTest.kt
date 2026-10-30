@@ -16,15 +16,18 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
  * Unit tests for [VoiceConfirmationSession], the hands-free half of a high-risk confirmation:
- * it speaks the read-back, plays the listening earcon, and listens for a yes or a no. Every way
- * the conversation can go wrong (silence, a second unclear answer, a recognizer or voice failure,
- * the overlay closing mid-question) ends in DENIED, so nothing runs without a clear yes. The TTS,
- * the recognizer, and the earcon are fakes; the 8 s listen window runs on virtual time.
+ * it speaks the read-back, listens (chiming the moment the mic is hot), and hears a yes or a no.
+ * Every way the conversation can go wrong (silence, a second unclear answer, a recognizer or voice
+ * failure, the overlay closing mid-question) ends in DENIED, so nothing runs without a clear yes.
+ * A surface that may not ask out loud (locked, hidden, muted, or the turn was typed) hands the
+ * question back to the card, as null. The TTS, the recognizer, and the earcon are fakes; the 8 s
+ * listen window runs on virtual time.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class VoiceConfirmationSessionTest {
@@ -40,10 +43,11 @@ class VoiceConfirmationSessionTest {
             readBack = "Text Mom's mobile: I'm on my way home. Send it?",
         )
 
-    /** Records what was said and the order of speech, chimes, and listens. */
+    /** Records what was said and the order of speech, listens, and chimes. */
     private class Script(
         vararg answers: suspend () -> String?,
         private val sayFails: Boolean = false,
+        private val onSay: () -> Unit = {},
     ) {
         val events = mutableListOf<String>()
         private val queue = ArrayDeque(answers.toList())
@@ -51,18 +55,23 @@ class VoiceConfirmationSessionTest {
         val tts =
             ConfirmationSpeech { text ->
                 events += "say:$text"
+                onSay()
                 if (sayFails) error("voice not loaded")
             }
         val earcon = ConfirmationEarcon { events += "chime" }
         val dictation =
-            ConfirmationDictation {
+            ConfirmationDictation { onMicHot ->
                 events += "listen"
+                onMicHot()
                 val next = queue.removeFirstOrNull() ?: awaitCancellation()
                 next()
             }
     }
 
-    private fun session(script: Script) = VoiceConfirmationSession(script.tts, script.dictation, script.earcon)
+    private fun session(
+        script: Script,
+        mayAsk: () -> Boolean = { true },
+    ) = VoiceConfirmationSession(script.tts, script.dictation, script.earcon, mayAsk = mayAsk)
 
     @Test
     fun yesApproves() =
@@ -70,7 +79,8 @@ class VoiceConfirmationSessionTest {
             val script = Script({ "Yes, send it." })
 
             assertEquals(Decision.APPROVED, session(script).ask(request))
-            assertEquals(listOf("say:${request.readBack}", "chime", "listen"), script.events)
+            // The chime plays once the mic is hot, after listening began, never before.
+            assertEquals(listOf("say:${request.readBack}", "listen", "chime"), script.events)
         }
 
     @Test
@@ -89,7 +99,7 @@ class VoiceConfirmationSessionTest {
             assertEquals(Decision.DENIED, session(script).ask(request))
             // One listen, given up after the 8 s window, with no second ask.
             assertEquals(VoiceConfirmationSession.LISTEN_TIMEOUT_MS, currentTime)
-            assertEquals(listOf("say:${request.readBack}", "chime", "listen"), script.events)
+            assertEquals(listOf("say:${request.readBack}", "listen", "chime"), script.events)
         }
 
     @Test
@@ -109,11 +119,11 @@ class VoiceConfirmationSessionTest {
             assertEquals(
                 listOf(
                     "say:${request.readBack}",
-                    "chime",
                     "listen",
-                    "say:${VoiceConfirmationSession.REASK}",
                     "chime",
+                    "say:Sorry, send it or cancel?",
                     "listen",
+                    "chime",
                 ),
                 script.events,
             )
@@ -126,6 +136,16 @@ class VoiceConfirmationSessionTest {
 
             assertEquals(Decision.APPROVED, session(script).ask(request))
             assertEquals("say:Sorry, send it or cancel?", script.events[3])
+        }
+
+    @Test
+    fun theReAskForACallNamesTheCallButCallIsNotAYes() =
+        runTest {
+            val call = request.copy(tool = "place_call", readBack = "Call Mom's mobile?")
+            val script = Script({ "Hmm?" }, { "Call." })
+
+            assertEquals(Decision.DENIED, session(script).ask(call))
+            assertEquals("say:Sorry, call or cancel?", script.events[3])
         }
 
     @Test
@@ -158,8 +178,55 @@ class VoiceConfirmationSessionTest {
 
             assertEquals(Decision.DENIED, answer.await())
             assertEquals(ConfirmationVoiceState.IDLE, subject.state.value)
-            // A closed session answers nothing it is asked afterwards.
+            // A closed session answers nothing it is asked afterwards, and takes no new questions.
             assertEquals(Decision.DENIED, subject.ask(request))
+            assertFalse(subject.canAsk(request))
+        }
+
+    @Test
+    fun mutingMidQuestionHandsItToTheCard() =
+        runTest {
+            var listening = true
+            val script =
+                Script({
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        listening = false
+                    }
+                })
+            val subject = session(script)
+            val answer = async { subject.ask(request) }
+            runCurrent()
+
+            subject.withdraw()
+
+            assertNull("a withdrawn question goes to the card, it is not answered", answer.await())
+            assertFalse("the mic must close with the question", listening)
+            assertEquals(ConfirmationVoiceState.IDLE, subject.state.value)
+            // Withdrawing is not closing: the next question is asked out loud again.
+            assertTrue(subject.canAsk(request))
+        }
+
+    @Test
+    fun aSurfaceThatMayNotAskHandsTheQuestionToTheCard() =
+        runTest {
+            val script = Script({ "yes" })
+            val subject = session(script, mayAsk = { false })
+
+            assertFalse(subject.canAsk(request))
+            assertNull(subject.ask(request))
+            assertTrue("nothing is spoken on a locked or hidden surface", script.events.isEmpty())
+        }
+
+    @Test
+    fun aDeviceLockedWhileTheQuestionPlaysHandsItToTheCard() =
+        runTest {
+            var unlocked = true
+            val script = Script({ "yes" }, onSay = { unlocked = false })
+
+            assertNull(session(script, mayAsk = { unlocked }).ask(request))
+            assertFalse("a locked phone must not take a spoken yes", "listen" in script.events)
         }
 
     @Test

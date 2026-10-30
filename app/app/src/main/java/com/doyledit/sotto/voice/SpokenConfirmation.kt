@@ -11,9 +11,14 @@ enum class SpokenAnswer { YES, NO, UNCLEAR }
  * spoken confirmation): the read-back the phone speaks before it listens, and the matcher that
  * turns what the owner said into [SpokenAnswer].
  *
- * The matcher works on whole words, so "yesterday" is not a yes and "nobody" is not a no, and it
- * never guesses: an answer that names both sides ("don't send it", "yes no") or neither is
- * [SpokenAnswer.UNCLEAR], which the session asks about once more and then treats as a no.
+ * The matcher works on whole words and approves only a plain yes. Every word of the answer must
+ * be a yes word ("yes", "send it", "go ahead") or filler ("please", "um", "Sotto"), so "send it
+ * to Dad instead" or "sure, but change it" is never a yes, and neither is an echo of the
+ * read-back ("Text Mom: ... Send it?"). A negation or hesitation word anywhere ("no", "not",
+ * "wait", "instead", "later") is [SpokenAnswer.NO]. Anything else is [SpokenAnswer.UNCLEAR], which
+ * the session asks about once more and then treats as a no. "Call" is deliberately not a yes
+ * word: the read-back for a call says "Call Mom's mobile?", so a mic that caught it would
+ * otherwise approve its own question.
  */
 object SpokenConfirmation {
     // Declared before the phrase lists, which are built with them.
@@ -23,13 +28,16 @@ object SpokenConfirmation {
     private val sentenceEnd = charArrayOf('.', '!', '?')
 
     private val yesPhrases =
-        listOf(
-            "yes", "yeah", "yep", "send", "send it", "do it", "go ahead", "call", "call them", "sure",
-            "ok", "okay",
-        ).map(::words)
+        listOf("yes", "yeah", "yep", "yup", "sure", "ok", "okay", "send", "send it", "do it", "go ahead")
+            .map(::words)
+
+    private val fillerPhrases = listOf("please", "just", "it", "that", "them", "sotto", "um", "uh").map(::words)
 
     private val noPhrases =
-        listOf("no", "nope", "cancel", "stop", "don't", "dont", "do not", "never mind").map(::words)
+        listOf(
+            "no", "nope", "not", "cancel", "stop", "don't", "dont", "do not", "never mind", "wait", "hold",
+            "hold on", "later", "instead", "maybe", "unsure", "don't know",
+        ).map(::words)
 
     /**
      * Classify a final transcript as a yes, a no, or unclear.
@@ -39,14 +47,27 @@ object SpokenConfirmation {
      */
     fun classify(transcript: String): SpokenAnswer {
         val heard = words(transcript)
-        val yes = yesPhrases.any { heard.containsPhrase(it) }
-        val no = noPhrases.any { heard.containsPhrase(it) }
         return when {
-            yes && !no -> SpokenAnswer.YES
-            no && !yes -> SpokenAnswer.NO
+            noPhrases.any { heard.containsPhrase(it) } -> SpokenAnswer.NO
+            isPlainYes(heard) -> SpokenAnswer.YES
             else -> SpokenAnswer.UNCLEAR
         }
     }
+
+    /**
+     * The one re-ask after an unclear answer, naming the tool's own action. Only the prompt
+     * changes per tool: the answer is still matched against the same strict yes words, so "call"
+     * after "Sorry, call or cancel?" is unclear, not a yes.
+     *
+     * Arguments:
+     *     tool: The tool `name` being confirmed.
+     */
+    fun reask(tool: String): String =
+        when (tool) {
+            "send_sms" -> "Sorry, send it or cancel?"
+            "place_call" -> "Sorry, call or cancel?"
+            else -> "Sorry, go ahead or cancel?"
+        }
 
     /**
      * The question the phone speaks before it listens, built on the phone from the tool and its
@@ -123,4 +144,34 @@ object SpokenConfirmation {
 
     private fun List<String>.containsPhrase(phrase: List<String>): Boolean =
         phrase.isNotEmpty() && windowed(phrase.size).any { it == phrase }
+
+    /**
+     * Whether [heard] is made only of yes words and filler, with at least one yes word. Read left
+     * to right, taking the longest phrase that fits at each word ("send it" before "send").
+     */
+    private fun isPlainYes(heard: List<String>): Boolean {
+        var index = 0
+        var sawYes = false
+        while (index < heard.size) {
+            val yes = longestAt(heard, index, yesPhrases)
+            val filler = longestAt(heard, index, fillerPhrases)
+            val step = maxOf(yes, filler)
+            if (step == 0) return false
+            if (yes >= filler) sawYes = true
+            index += step
+        }
+        return sawYes
+    }
+
+    /** The length of the longest of [phrases] that starts at [index] in [heard], or 0. */
+    private fun longestAt(
+        heard: List<String>,
+        index: Int,
+        phrases: List<List<String>>,
+    ): Int =
+        phrases
+            .filter { phrase ->
+                index + phrase.size <= heard.size && heard.subList(index, index + phrase.size) == phrase
+            }
+            .maxOfOrNull { it.size } ?: 0
 }

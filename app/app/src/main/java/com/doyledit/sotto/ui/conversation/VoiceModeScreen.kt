@@ -154,7 +154,7 @@ internal fun rememberVoiceLoop(
     val restPhase = if (handsFree) VoicePhase.Listening else VoicePhase.Idle
     // Push-to-talk reopened the mic once because the reply asked something.
     var followUp by remember { mutableStateOf(false) }
-    val confirmation = rememberSpokenConfirmation(dictation, tts, prefsStore, muted)
+    val confirmation = rememberSpokenConfirmation(dictation, tts, prefsStore, muted, voiceTurnInFlight = ttsTurnActive)
     val confirmState by confirmation.state.collectAsStateWithLifecycle()
     // A spoken tool confirmation owns the voice and the mic right now.
     val confirming = confirmState != ConfirmationVoiceState.IDLE
@@ -175,8 +175,14 @@ internal fun rememberVoiceLoop(
     // to speak. The reply now plays uninterrupted, then the mic reopens for the next turn. Off
     // when muted or in settings.
     LaunchedEffect(handsFree, phase, muted, showSettings, confirming) {
-        // A confirmation question runs the mic itself; cancelling it here would end the answer.
-        if (!handsFree || confirming) return@LaunchedEffect
+        if (confirming) {
+            // A question is starting: close any capture this loop left live, so it cannot hear
+            // the read-back and hand it back as the answer. Only while the question is still
+            // speaking: once it listens, the capture is the question's own.
+            if (confirmation.state.value == ConfirmationVoiceState.SPEAKING) dictation.cancel()
+            return@LaunchedEffect
+        }
+        if (!handsFree) return@LaunchedEffect
         val shouldListen = !muted && !showSettings && phase == VoicePhase.Listening
         if (shouldListen) {
             if (!dictationState.isListening) dictation.start(handsFree = true)
@@ -190,8 +196,10 @@ internal fun rememberVoiceLoop(
     // wake overlay: in-app voice mode was opened by a deliberate tap, so its onset is not in doubt
     // and a chime every hands-free turn would just be noise.
     LaunchedEffect(chimeOnListen, dictationState.capturing) {
-        // A confirmation question plays its own chime as it starts listening.
-        if (chimeOnListen && dictationState.capturing && !confirming) VoiceEarcon.playListening()
+        // A confirmation question plays its own chime as it starts listening. A push-to-talk
+        // follow-up the owner did not open by hand chimes too, so they know the mic is open.
+        val wanted = chimeOnListen || followUp
+        if (wanted && dictationState.capturing && !confirming) VoiceEarcon.playListening()
     }
 
     // The question cut the reply's speech stream to speak; whatever the reply says after the tool
@@ -201,8 +209,10 @@ internal fun rememberVoiceLoop(
     }
 
     // A push-to-talk follow-up nobody answers closes again rather than holding the mic open.
-    LaunchedEffect(followUp, phase, dictationState.partialText.isBlank()) {
-        if (!followUp || phase != VoicePhase.Listening || dictationState.partialText.isNotBlank()) return@LaunchedEffect
+    // Keyed on confirming too, so its cancel can never land on a confirmation question's listen.
+    LaunchedEffect(followUp, phase, dictationState.partialText.isBlank(), confirming) {
+        val waiting = followUp && phase == VoicePhase.Listening && dictationState.partialText.isBlank()
+        if (!waiting || confirming) return@LaunchedEffect
         delay(FOLLOW_UP_SILENCE_MS)
         dictation.cancel()
         followUp = false

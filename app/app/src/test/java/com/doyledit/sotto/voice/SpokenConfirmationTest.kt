@@ -16,12 +16,12 @@ import org.junit.Test
 class SpokenConfirmationTest {
     @Test
     fun classifyTable() {
-        val yes =
+        val yes = listOf("yes", "yeah", "yep", "yup", "sure", "ok", "okay", "send", "send it", "do it", "go ahead")
+        val no =
             listOf(
-                "yes", "yeah", "yep", "send", "send it", "do it", "go ahead", "call", "call them",
-                "sure", "ok", "okay",
+                "no", "nope", "not", "cancel", "stop", "don't", "do not", "never mind", "wait", "hold",
+                "hold on", "later", "instead", "maybe", "unsure", "don't know",
             )
-        val no = listOf("no", "nope", "cancel", "stop", "don't", "do not", "never mind")
         for (word in yes) {
             assertEquals(word, SpokenAnswer.YES, SpokenConfirmation.classify(word))
             assertEquals(word, SpokenAnswer.YES, SpokenConfirmation.classify(word.uppercase() + "."))
@@ -39,13 +39,32 @@ class SpokenConfirmationTest {
                 "Yes, send it." to SpokenAnswer.YES,
                 "Yeah, go ahead!" to SpokenAnswer.YES,
                 "O.K." to SpokenAnswer.YES,
+                // Filler around a yes is still a yes.
+                "Um, yes please." to SpokenAnswer.YES,
+                "Sotto, just send it." to SpokenAnswer.YES,
+                "Okay, send that." to SpokenAnswer.YES,
                 "No, cancel that." to SpokenAnswer.NO,
                 "Never mind." to SpokenAnswer.NO,
                 "Dont" to SpokenAnswer.NO,
                 "Don’t." to SpokenAnswer.NO,
-                "yes no" to SpokenAnswer.UNCLEAR,
-                "Don't send it." to SpokenAnswer.UNCLEAR,
-                "Text her that I'll be late instead." to SpokenAnswer.UNCLEAR,
+                // A negation or hesitation word anywhere is a no, even beside a yes word.
+                "yes no" to SpokenAnswer.NO,
+                "Don't send it." to SpokenAnswer.NO,
+                "Send it to Dad instead" to SpokenAnswer.NO,
+                "Call Dad instead" to SpokenAnswer.NO,
+                "Not yet, send it later" to SpokenAnswer.NO,
+                "Okay, wait" to SpokenAnswer.NO,
+                // Anything beyond a plain yes is never a yes.
+                "Sure, but change it to see you soon" to SpokenAnswer.UNCLEAR,
+                "Text her that I'll be late." to SpokenAnswer.UNCLEAR,
+                "Do." to SpokenAnswer.UNCLEAR,
+                "Please." to SpokenAnswer.UNCLEAR,
+                // "Call" is never a yes: the read-back itself says "Call Mom's mobile?".
+                "call" to SpokenAnswer.UNCLEAR,
+                "call them" to SpokenAnswer.UNCLEAR,
+                // Echoes of the read-back a hot mic could pick up.
+                "Call Mom's mobile" to SpokenAnswer.UNCLEAR,
+                "Text Mom: I'm on my way home. Send it?" to SpokenAnswer.UNCLEAR,
                 "" to SpokenAnswer.UNCLEAR,
                 "   " to SpokenAnswer.UNCLEAR,
                 // Whole words only: a yes word inside another word is not a yes.
@@ -56,6 +75,13 @@ class SpokenConfirmationTest {
         for ((transcript, expected) in table) {
             assertEquals(transcript, expected, SpokenConfirmation.classify(transcript))
         }
+    }
+
+    @Test
+    fun theReAskNamesTheToolsOwnAction() {
+        assertEquals("Sorry, send it or cancel?", SpokenConfirmation.reask("send_sms"))
+        assertEquals("Sorry, call or cancel?", SpokenConfirmation.reask("place_call"))
+        assertEquals("Sorry, go ahead or cancel?", SpokenConfirmation.reask("toggle_setting"))
     }
 
     @Test

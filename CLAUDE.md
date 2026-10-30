@@ -114,23 +114,38 @@ the **phone edge** and in **packaging**:
   lives only in the arguments the phone executes, the confirmation, and the card. High-risk tools
   are now **confirmed out loud when the owner is talking to Sotto** ("hey sotto, text mom that
   I'm on my way home" must not end in a tap): an open voice surface registers a
-  `VoiceConfirmationSession` with `ToolConfirmationController.registerVoice`, and a request that
-  arrives while one is registered is spoken instead of carded. The phone builds the read-back
+  `VoiceConfirmationSession` with `ToolConfirmationController.registerVoice`, and a request is
+  spoken instead of carded only when `VoiceSurfaceGate` allows it: the surface's own spoken turn
+  is still running, the surface is visible (lifecycle at least STARTED, which for the overlay is
+  its session host while shown), unmuted, and the phone is unlocked (`KeyguardManager`). The gate
+  is checked when the request arrives (`VoiceConfirmer.canAsk`), when the question starts, and
+  again after it has played; a typed turn, a backgrounded app, or a locked phone gets the card and
+  its tray alert (which needs an unlock), and muting or leaving the screen mid-question hands the
+  request to the card (`VoiceConfirmer.ask` returns null). The phone builds the read-back
   itself in `SpokenConfirmation.readBack` from the resolved recipient and arguments ("Text Mom's
   mobile: I'm on my way home. Send it?", "Call Mom's mobile?", else "{summary}. Go ahead?"),
   carried on `ConfirmationRequest.readBack` next to the flattened `arguments`; it names the real
-  contact, so it is never sent to the Mac. The session speaks it, plays the listening earcon, and
-  listens up to 8 s; `SpokenConfirmation.classify` matches whole words (an answer naming both
-  sides or neither is unclear and asked once more, "Sorry, send it or cancel?"), and a second
-  unclear answer, silence, a recognizer or voice failure, or the surface closing mid-question
-  denies. With no voice session (or with voice mode muted) the request goes to the
-  `ToolConfirmationCard`, now hosted on the conversation screen (and drawn over in-app voice mode
-  for the muted case) through `ToolConfirmationHost`; it names the recipient with the number and,
+  contact, so it is never sent to the Mac. **The read-back must never be able to answer
+  itself**: the on-device adapters cancel any capture and await its recorder
+  (`DictationEngine.cancel` + `awaitReleased`) before speaking and again before listening, because
+  `OnDeviceDictation.start` adopts a capture that is still running and a hot hands-free mic would
+  hand back the phone's own "... Send it?". The session listens up to 8 s and chimes once the mic is
+  actually capturing. `SpokenConfirmation.classify` approves only a **plain yes** (every word a
+  yes word or filler; "call" is never a yes word, since a call's read-back says "Call ..."), any
+  negation or hesitation word ("not", "wait", "instead", "later") denies, and anything else is
+  asked once more with the tool's own prompt (`SpokenConfirmation.reask`: "Sorry, send it or
+  cancel?", "Sorry, call or cancel?", "Sorry, go ahead or cancel?"), the answer still matched
+  against the same strict words. A second unclear answer, silence, a recognizer or voice failure,
+  or the surface closing mid-question denies. Otherwise the request goes to the
+  `ToolConfirmationCard`, hosted on the conversation screen through `ToolConfirmationHost` (in-app
+  voice mode draws it over itself instead, and the conversation does not compose a second copy
+  underneath, which TalkBack could reach); it names the recipient with the number and,
   for a text, the message, with Approve and Cancel. The controller resolves one pending entry for
   both paths and the first decision wins, so a late tap and a spoken answer cannot both decide
   (tools.md 3.4). The live voice exchange is `test:manual` on device; every piece is unit-tested
   behind seams (`ConfirmationSpeech`, `ConfirmationDictation`, `ConfirmationEarcon`,
-  `ConfirmationClock`).
+  `ConfirmationClock`, and `SpeechEngine` / `DictationEngine` under the real adapters, whose
+  dictation fake models the adopt-a-running-capture behavior).
 - Chat: the orchestrator now owns the full chat-management API. Alongside the existing
   `GET`/`POST /v1/chats`, `PATCH /v1/chats/{id}` renames a chat and `DELETE /v1/chats/{id}`
   removes it, cascading to its messages and its chat-scoped `tool_policy` rows (the cascade is
@@ -458,15 +473,18 @@ the **phone edge** and in **packaging**:
   true from `VoiceOverlay`, false in-app): in-app voice mode is opened by a deliberate tap, so its
   onset is not in doubt and a chime every hands-free turn would just be noise. The loop also
   hosts the **spoken tool confirmation** (see the Tools bullet): `rememberVoiceLoop` registers a
-  `VoiceConfirmationSession` (unregistered while muted, closed on leave, which denies a question
-  still waiting), and while the question owns the engines the loop's listen effect, chime, finalText
-  send, and reply speech all stand down, and the surface shows the question as Speaking then
-  Listening. The question cuts the reply's TTS stream only after the sentences already queued have
+  `VoiceConfirmationSession` (registered only while visible and unmuted; muting or leaving the
+  screen withdraws a live question to the card; closed on leave, which denies a question still
+  waiting), and the loop tells its gate whether its own spoken turn is still running. While the
+  question owns the engines the loop's listen effect (which cancels any capture it left live as
+  the question starts speaking), chime, finalText send, follow-up timer, and reply speech all
+  stand down, and the surface shows the question as Speaking then Listening. The question cuts the reply's TTS stream only after the sentences already queued have
   played (`OnDeviceTts.speakAndAwait` ends the stream, waits up to 15 s for it to drain, then speaks
   and suspends until heard), and the reply after the tool result opens a fresh stream; the phase
   only returns to rest once the reply is complete, not when the question cut the speech. Any reply
   that ends in "?" now reopens the mic (`phaseAfterReply`): hands-free already did, and push-to-talk
-  now listens once, hands-free style, closing again after 8 s with nothing said. The reactive orb is now `VoiceVisualizer`
+  now listens once, hands-free style, chiming as the mic opens and closing again after 8 s with
+  nothing said. The reactive orb is now `VoiceVisualizer`
   (a glowing amber core + expanding ripple rings on a continuous clock, mic-level-reactive) rather
   than a flat circle. An assist gesture lands in the same session, so the
   gesture now opens the same overlay rather than bouncing to the full-screen in-app voice mode

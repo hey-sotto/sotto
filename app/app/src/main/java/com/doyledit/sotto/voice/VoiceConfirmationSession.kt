@@ -22,6 +22,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.CoroutineContext
 
 /** Speaks a confirmation's words and returns once they have played. Throws when it cannot. */
 fun interface ConfirmationSpeech {
@@ -37,14 +38,15 @@ fun interface ConfirmationSpeech {
 /** Opens the microphone for one spoken answer. */
 fun interface ConfirmationDictation {
     /**
-     * Listen until the owner finishes one utterance.
+     * Listen until the owner finishes one utterance, calling [onMicHot] once the microphone is
+     * actually capturing (the moment the earcon belongs to), not when listening was requested.
      *
      * Returns:
      *     The final transcript, or null when the recognizer ended with nothing heard. Throws when
      *     the recognizer fails. A caller that stops waiting cancels the call, which must close the
      *     microphone.
      */
-    suspend fun listen(): String?
+    suspend fun listen(onMicHot: () -> Unit): String?
 }
 
 /** The "you can talk now" chime played as the microphone opens ([VoiceEarcon]). */
@@ -75,6 +77,38 @@ interface ConfirmationClock {
     }
 }
 
+/** Speaks a question on the device's voice and suspends until it has played (the [OnDeviceTts] seam). */
+fun interface SpeechEngine {
+    /**
+     * Speak [text] and suspend until heard; throws when it cannot.
+     *
+     * Arguments:
+     *     text: The words to speak.
+     *     speakerId: The voice.
+     *     speed: The pace.
+     */
+    suspend fun speakAndAwait(
+        text: String,
+        speakerId: Int,
+        speed: Float,
+    )
+}
+
+/** The device recognizer as a confirmation drives it (the [OnDeviceDictation] seam). */
+interface DictationEngine {
+    /** Live dictation state. */
+    val state: StateFlow<DictationState>
+
+    /** Begin a capture; hands-free finalizes on the speaker's pause. */
+    fun start(handsFree: Boolean = false)
+
+    /** Signal the capture to stop and drop its transcript; the recorder closes later. */
+    fun cancel()
+
+    /** Suspend until the recorder of a cancelled capture has actually closed. */
+    suspend fun awaitReleased()
+}
+
 /** Where a spoken confirmation is, so the voice surface can show it and stand its own loop down. */
 enum class ConfirmationVoiceState { IDLE, SPEAKING, LISTENING }
 
@@ -84,11 +118,19 @@ enum class ConfirmationVoiceState { IDLE, SPEAKING, LISTENING }
  * I'll have to tap a pop-up on my phone? that defeats the whole purpose".
  *
  * [ask] speaks the request's read-back ("Text Mom's mobile: I'm on my way home. Send it?"),
- * plays the listening earcon, and listens for up to [LISTEN_TIMEOUT_MS]. A yes approves and a no
- * denies ([SpokenConfirmation.classify]); an unclear answer is asked once more with [REASK], and a
- * second unclear answer denies. Silence, a recognizer error, a voice that cannot speak, and
- * [close] (the overlay or voice mode going away mid-question) all deny, so nothing runs without a
- * clear yes. The whole exchange is at most two listens, well inside the phone's 120 s budget.
+ * listens for up to [LISTEN_TIMEOUT_MS], and plays the listening earcon the moment the mic is hot.
+ * A plain yes approves and anything negative denies ([SpokenConfirmation.classify]); an unclear
+ * answer is asked once more ([SpokenConfirmation.reask]), and a second unclear answer denies.
+ * Silence, a recognizer error, a voice that cannot speak, and [close] (the overlay or voice mode
+ * going away mid-question) all deny, so nothing runs without a clear yes. The whole exchange is at
+ * most two listens, well inside the phone's 120 s budget.
+ *
+ * Whether the surface may ask out loud at all is [mayAsk]: only for a turn the owner spoke on this
+ * surface, while it is on screen, unmuted, and the phone is unlocked ([VoiceSurfaceGate]). It is
+ * checked when the request arrives ([canAsk]), when the question starts, and again after the
+ * question has played, just before the mic opens. When it fails, or [withdraw] is called (the
+ * owner muted mid-question), [ask] returns null and the request goes to the card and its tray
+ * alert, which needs an unlock to act on.
  *
  * The loop stays half-duplex: the mic opens only after the question has played. [state] says
  * which half is live, so the voice surface shows it and keeps its own listening and speaking off
@@ -100,12 +142,14 @@ enum class ConfirmationVoiceState { IDLE, SPEAKING, LISTENING }
  *     dictation: Listens for one answer.
  *     earcon: The chime played as the mic opens.
  *     clock: Bounds each listen; the coroutine clock by default.
+ *     mayAsk: Whether the surface may ask out loud right now.
  */
 class VoiceConfirmationSession(
     private val tts: ConfirmationSpeech,
     private val dictation: ConfirmationDictation,
     private val earcon: ConfirmationEarcon,
     private val clock: ConfirmationClock = ConfirmationClock.Coroutines,
+    private val mayAsk: () -> Boolean = { true },
 ) : VoiceConfirmer {
     private val mutex = Mutex()
     private val _state = MutableStateFlow(ConfirmationVoiceState.IDLE)
@@ -117,30 +161,25 @@ class VoiceConfirmationSession(
 
     @Volatile private var inFlight: Job? = null
 
-    override suspend fun ask(request: ConfirmationRequest): Decision =
+    override fun canAsk(request: ConfirmationRequest): Boolean = !closed && mayAsk()
+
+    override suspend fun ask(request: ConfirmationRequest): Decision? =
         mutex.withLock {
-            if (closed) return@withLock Decision.DENIED
-            try {
-                coroutineScope {
-                    val conversation = async { converse(request) }
-                    inFlight = conversation
-                    // A close that landed between the check above and publishing the job.
-                    if (closed) conversation.cancel()
-                    try {
-                        conversation.await()
-                    } catch (cancelled: CancellationException) {
-                        // Our own caller being cancelled (the 120 s budget, a barge-in) propagates;
-                        // only the session closing under the question turns into a no.
-                        currentCoroutineContext().ensureActive()
-                        Log.i(TAG, "voice surface closed mid-question; denying (${cancelled.message})")
-                        Decision.DENIED
-                    }
-                }
-            } finally {
-                inFlight = null
-                _state.value = ConfirmationVoiceState.IDLE
+            when {
+                closed -> Decision.DENIED
+                !mayAsk() -> null
+                else -> converseInterruptibly(request)
             }
         }
+
+    /**
+     * Stop the question being asked and hand it to the card (the owner muted, or the surface
+     * went out of view). The mic and the voice stop with it; later questions are asked again
+     * once the surface allows it.
+     */
+    fun withdraw() {
+        inFlight?.cancel()
+    }
 
     /**
      * The voice surface is going away: deny the question being asked, stop its speech and mic,
@@ -151,17 +190,51 @@ class VoiceConfirmationSession(
         inFlight?.cancel()
     }
 
-    private suspend fun converse(request: ConfirmationRequest): Decision {
-        var answer = if (speak(request.readBack)) hear() else SpokenAnswer.NO
-        // One re-ask after an unclear answer; a second unclear answer is a no.
-        if (answer == SpokenAnswer.UNCLEAR) {
-            answer = if (speak(REASK)) hear() else SpokenAnswer.NO
+    /** Run the conversation as its own job, so [withdraw] and [close] can stop it. */
+    private suspend fun converseInterruptibly(request: ConfirmationRequest): Decision? =
+        try {
+            coroutineScope {
+                val conversation = async { converse(request) }
+                inFlight = conversation
+                // A close that landed between the check in ask and publishing the job.
+                if (closed) conversation.cancel()
+                try {
+                    conversation.await()
+                } catch (cancelled: CancellationException) {
+                    // Our own caller being cancelled (the 120 s budget, a barge-in) propagates;
+                    // the session stopping the question denies it when closed, else hands it back.
+                    currentCoroutineContext().ensureActive()
+                    Log.i(TAG, "question stopped (closed=$closed): ${cancelled.message}")
+                    if (closed) Decision.DENIED else null
+                }
+            }
+        } finally {
+            inFlight = null
+            _state.value = ConfirmationVoiceState.IDLE
         }
-        return if (answer == SpokenAnswer.YES) Decision.APPROVED else Decision.DENIED
+
+    /** The read-back, then at most one re-ask; null hands the request to the card. */
+    private suspend fun converse(request: ConfirmationRequest): Decision? {
+        val first = askOnce(request.readBack)
+        val answer = if (first == SpokenAnswer.UNCLEAR) askOnce(SpokenConfirmation.reask(request.tool)) else first
+        return when (answer) {
+            null -> null
+            SpokenAnswer.YES -> Decision.APPROVED
+            else -> Decision.DENIED
+        }
     }
 
-    /** One listen, classified; silence and a recognizer failure count as a no. */
-    private suspend fun hear(): SpokenAnswer = listen()?.let(SpokenConfirmation::classify) ?: SpokenAnswer.NO
+    /**
+     * Speak [question] and hear the answer. A question nobody heard is a no; a surface that may
+     * no longer ask once it has played (the phone locked, the surface left the screen) returns
+     * null rather than open the mic.
+     */
+    private suspend fun askOnce(question: String): SpokenAnswer? =
+        when {
+            !speak(question) -> SpokenAnswer.NO
+            !mayAsk() -> null
+            else -> listen()?.let(SpokenConfirmation::classify) ?: SpokenAnswer.NO
+        }
 
     /** Speak [text]; false when the voice could not, since an unheard question must not listen. */
     @Suppress("TooGenericExceptionCaught")
@@ -182,9 +255,8 @@ class VoiceConfirmationSession(
     @Suppress("TooGenericExceptionCaught")
     private suspend fun listen(): String? {
         _state.value = ConfirmationVoiceState.LISTENING
-        earcon.play()
         return try {
-            clock.within(LISTEN_TIMEOUT_MS) { dictation.listen() }?.takeIf(String::isNotBlank)
+            clock.within(LISTEN_TIMEOUT_MS) { dictation.listen(earcon::play) }?.takeIf(String::isNotBlank)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -197,9 +269,6 @@ class VoiceConfirmationSession(
         /** How long one listen waits for an answer before it counts as silence. */
         const val LISTEN_TIMEOUT_MS: Long = 8_000L
 
-        /** The one re-ask after an unclear answer. */
-        const val REASK: String = "Sorry, send it or cancel?"
-
         private const val TAG = "SottoVoiceConfirm"
 
         /**
@@ -208,38 +277,72 @@ class VoiceConfirmationSession(
          * guards its session state against two threads (the controller asks from the tool loop's
          * background scope).
          *
+         * Any capture already running is cancelled and its recorder awaited before the question
+         * is spoken and again before the answer is listened for. A capture left live (hands-free
+         * voice mode sitting in Listening) would otherwise hear the phone's own "... Send it?",
+         * and [OnDeviceDictation.start] does not begin a new capture while one runs, so that echo
+         * would come back as the answer.
+         *
          * Arguments:
          *     tts: The surface's Kokoro voice.
          *     dictation: The surface's recognizer.
          *     speakerId: The owner's chosen voice, read when the question is spoken.
          *     speed: The owner's chosen pace, read when the question is spoken.
+         *     earcon: The chime played once the mic is hot.
+         *     mayAsk: Whether the surface may ask out loud right now ([VoiceSurfaceGate]).
+         *     engineContext: Where the engines are driven; the main thread in the app.
          */
+        @Suppress("LongParameterList") // the engine seams; three of seven are defaulted
         fun onDevice(
-            tts: OnDeviceTts,
-            dictation: OnDeviceDictation,
+            tts: SpeechEngine,
+            dictation: DictationEngine,
             speakerId: () -> Int,
             speed: () -> Float,
+            earcon: ConfirmationEarcon = ConfirmationEarcon { VoiceEarcon.playListening() },
+            mayAsk: () -> Boolean = { true },
+            engineContext: CoroutineContext = Dispatchers.Main.immediate,
         ): VoiceConfirmationSession =
             VoiceConfirmationSession(
                 tts = { text ->
-                    withContext(Dispatchers.Main.immediate) { tts.speakAndAwait(text, speakerId(), speed()) }
+                    withContext(engineContext) {
+                        dictation.release()
+                        tts.speakAndAwait(text, speakerId(), speed())
+                    }
                 },
-                dictation = { withContext(Dispatchers.Main.immediate) { dictation.listenOnce() } },
-                earcon = { VoiceEarcon.playListening() },
+                dictation = { onMicHot -> withContext(engineContext) { dictation.listenOnce(onMicHot) } },
+                earcon = earcon,
+                mayAsk = mayAsk,
             )
     }
 }
 
+/** Stop any capture and wait until its recorder has closed, so nothing it heard can land. */
+private suspend fun DictationEngine.release() {
+    cancel()
+    awaitReleased()
+}
+
 /**
- * Capture one hands-free utterance (finalized on the speaker's pause) and return its text, or
- * null when it ended with nothing heard. A recognizer error throws. The mic is released however
- * this ends, including when the caller stops waiting.
+ * Capture one fresh hands-free utterance (finalized on the speaker's pause) and return its text,
+ * or null when it ended with nothing heard. Any capture already running is released first, since
+ * [DictationEngine.start] would otherwise adopt it. [onMicHot] runs once the mic is capturing. A
+ * recognizer error throws. The mic is released however this ends, including when the caller stops
+ * waiting.
  */
-private suspend fun OnDeviceDictation.listenOnce(): String? {
+private suspend fun DictationEngine.listenOnce(onMicHot: () -> Unit): String? {
+    release()
     start(handsFree = true)
     try {
-        val settled = state.first { !it.isListening || it.finalText != null || it.error != null }
-        settled.error?.let { throw IllegalStateException(it) }
+        var hot = false
+        val settled =
+            state.first { now ->
+                if (now.capturing && !hot) {
+                    hot = true
+                    onMicHot()
+                }
+                !now.isListening || now.finalText != null || now.error != null
+            }
+        settled.error?.let(::error)
         return settled.finalText
     } finally {
         cancel()

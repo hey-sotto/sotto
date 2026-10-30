@@ -346,31 +346,50 @@ treat the silence as a tool timeout.
 **Spoken confirmation (hands-free).** The phone asks the human in one of two ways, and the
 wire is the same for both (this frame, then `tool.confirm_decision`):
 
-- **Out loud, when a voice session is active** (in-app voice mode or the wake overlay, not
-  muted). The voice surface registers a confirmer with the phone's confirmation controller,
-  and a request that arrives while one is registered is spoken instead of carded:
-  1. The phone speaks a **read-back** it builds itself from the tool, the resolved recipient,
+- **Out loud, only for a spoken turn.** A voice surface (in-app voice mode or the wake
+  overlay) registers a confirmer with the phone's confirmation controller while it is on
+  screen, unmuted, and the phone is unlocked. A request is spoken instead of carded only when
+  all of these hold when it arrives: the most recent turn was sent by voice from that surface
+  and is still running, the surface is visible (its lifecycle at least started; the overlay's
+  host is started only while shown), its mic is not muted, and the phone is not locked
+  (`KeyguardManager.isDeviceLocked`). The same check runs again when the question starts and
+  after it has played, before the mic opens. A typed turn, a backgrounded app, a muted mic, or a
+  locked phone gets the card and its tray alert instead, and acting on that alert needs an
+  unlock, so a spoken yes can never approve an action from a locked phone. When spoken:
+  1. Any capture already running is cancelled and its recorder awaited, before the question
+     plays and again before the answer is listened for. A mic left hot (hands-free voice mode
+     sitting in Listening) would otherwise record the phone's own "... Send it?" and return it
+     as the answer.
+  2. The phone speaks a **read-back** it builds itself from the tool, the resolved recipient,
      and the resolved arguments: `send_sms` reads "Text {who}: {body}. Send it?", `place_call`
      reads "Call {who}?", and any other confirming tool reads "{summary}. Go ahead?". `{who}`
      is the contact label read naturally ("Mom's mobile") with the digits dropped, or the
      number spelled digit by digit when there is no label. The read-back carries the real
      name and number, so it is built and spoken on the phone and never sent to the Mac.
-  2. It plays the listening earcon and opens the mic (half-duplex: the mic opens only after
-     the question has played), listening up to 8 s.
-  3. A small pure matcher classifies the answer on whole words: yes, yeah, yep, send, send it,
-     do it, go ahead, call, call them, sure, ok, okay approve; no, nope, cancel, stop, don't,
-     do not, never mind deny. An answer naming both sides, or neither, is unclear and is asked
-     once more ("Sorry, send it or cancel?").
-  4. A second unclear answer, 8 s of silence, a recognizer error, a voice that cannot speak,
-     or the voice surface closing mid-question all **deny**. Nothing runs without a clear yes,
-     and the whole exchange (at most two listens) ends well inside the 120 s budget (3.8).
+  3. It opens the mic (half-duplex: only after the question has played), plays the listening
+     earcon the moment the mic is actually capturing, and listens up to 8 s.
+  4. A small pure matcher approves only a **plain yes**: every word of the answer must be a yes
+     word (yes, yeah, yep, yup, sure, ok, okay, send, send it, do it, go ahead) or filler
+     (please, just, it, that, them, sotto, um, uh), with at least one yes word. A negation or
+     hesitation word anywhere (no, nope, not, cancel, stop, don't, do not, never mind, wait,
+     hold, hold on, later, instead, maybe, unsure, don't know) denies. "Call" is never a yes
+     word, since the read-back for a call says "Call Mom's mobile?". Anything else ("sure, but
+     change it", or an echo of the read-back) is unclear and is asked once more with the tool's own prompt: "Sorry, send it or cancel?",
+     "Sorry, call or cancel?", or "Sorry, go ahead or cancel?". Only the prompt changes; the
+     answer is matched against the same words.
+  5. A second unclear answer, 8 s of silence, a recognizer error, a voice that cannot speak,
+     or the voice surface closing mid-question all **deny**. Muting the mic or the surface
+     leaving the screen mid-question stops the voice and the mic and moves the request to the
+     card. Nothing runs without a clear yes, and the whole exchange (at most two listens) ends
+     well inside the 120 s budget (3.8).
   "Sent." or "Cancelled." is never spoken by the phone: it comes through the model's normal
   reply after the `tool.result`. The voice loop also reopens the mic once after any reply
-  that ends in a question, in push-to-talk as well as hands-free, so a follow-up such as
-  "Mobile or home?" can be answered without a tap.
-- **On a card otherwise.** The conversation screen hosts the card, which names the recipient
-  (with the number, which stays on the phone) and, for a text, the message, with Approve and
-  Cancel. The waiting-confirmation notification opens the app onto it.
+  that ends in a question, in push-to-talk as well as hands-free (chiming when it does), so a
+  follow-up such as "Mobile or home?" can be answered without a tap.
+- **On a card otherwise.** The conversation screen hosts the card (in-app voice mode draws it
+  over itself instead, so only one copy is ever composed), which names the recipient (with the
+  number, which stays on the phone) and, for a text, the message, with Approve and Cancel. The
+  waiting-confirmation notification opens the app onto it.
 
 Both paths resolve the same pending entry in one controller, and the first decision wins: a
 late tap after a spoken answer, or a spoken answer after a tap, is ignored.

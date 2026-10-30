@@ -214,6 +214,64 @@ class ToolConfirmationControllerTest {
             assertEquals(Decision.DENIED, controller.confirm(request("call_1")))
         }
 
+    /** A voice surface that may not ask out loud right now (typed turn, hidden, locked, muted). */
+    private val cannotAsk =
+        object : VoiceConfirmer {
+            override fun canAsk(request: ConfirmationRequest): Boolean = false
+
+            override suspend fun ask(request: ConfirmationRequest): Decision? = error("must not be asked")
+        }
+
+    @Test
+    fun typedTurnGoesToTheCard() =
+        runTest {
+            val controller = ToolConfirmationController()
+            controller.registerVoice(cannotAsk)
+
+            val pending = async { controller.confirm(request("call_1")) }
+            runCurrent()
+
+            assertEquals("call_1", controller.state.value.pending?.invocationId)
+            controller.onIntent(ToolConfirmationIntent.Deny("call_1"))
+            assertEquals(Decision.DENIED, pending.await())
+        }
+
+    @Test
+    fun backgroundedSurfaceRaisesTheAlert() =
+        runTest {
+            // An app in the background gets the tray notification, which needs an unlock to act on.
+            val notifier = RecordingNotifier()
+            val controller = ToolConfirmationController(AlertCenter(notifier))
+            controller.registerVoice(cannotAsk)
+
+            val pending = async { controller.confirm(request("call_1")) }
+            runCurrent()
+
+            assertEquals(SottoAlert.ActionNeeded("send_sms", "Run send_sms?"), notifier.posted.single())
+            controller.onIntent(ToolConfirmationIntent.Approve("call_1"))
+            pending.await()
+            assertEquals(listOf(AlertSlot.ACTION_NEEDED), notifier.cleared)
+        }
+
+    @Test
+    fun aQuestionHandedBackGoesToTheCardAndAlerts() =
+        runTest {
+            // Muted, hidden, or locked mid-question: the session gives the question back.
+            val notifier = RecordingNotifier()
+            val controller = ToolConfirmationController(AlertCenter(notifier))
+            controller.registerVoice(VoiceConfirmer { null })
+
+            val pending = async { controller.confirm(request("call_1")) }
+            runCurrent()
+
+            assertEquals("call_1", controller.state.value.pending?.invocationId)
+            assertEquals(SottoAlert.ActionNeeded("send_sms", "Run send_sms?"), notifier.posted.single())
+            controller.onIntent(ToolConfirmationIntent.Approve("call_1"))
+            assertEquals(Decision.APPROVED, pending.await())
+            assertNull(controller.state.value.pending)
+            assertEquals(listOf(AlertSlot.ACTION_NEEDED), notifier.cleared)
+        }
+
     @Test
     fun firstDecisionWins() =
         runTest {

@@ -68,9 +68,9 @@ data class DictationState(
 @Suppress("TooManyFunctions") // one cohesive engine: capture + decode + punctuate + lifecycle
 class OnDeviceDictation(
     private val appContext: Context,
-) {
+) : DictationEngine {
     private val _state = MutableStateFlow(DictationState())
-    val state: StateFlow<DictationState> = _state.asStateFlow()
+    override val state: StateFlow<DictationState> = _state.asStateFlow()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -124,7 +124,7 @@ class OnDeviceDictation(
      * [handsFree] mode the utterance finalizes on its own when the speaker pauses;
      * otherwise it finalizes on [stop] (the composer's confirm).
      */
-    fun start(handsFree: Boolean = false) {
+    override fun start(handsFree: Boolean) {
         startRequested = true
         discard = false
         autoEndpoint = handsFree
@@ -142,7 +142,7 @@ class OnDeviceDictation(
     /** Abandon the session and drop any pending transcript (a dismissal or after commit).
      * Clears state at once so a stale transcript cannot leak to the next consumer of the
      * shared engine; the capture loop's discard path also settles on a clean state. */
-    fun cancel() {
+    override fun cancel() {
         startRequested = false
         discard = true
         capturing = false
@@ -157,7 +157,7 @@ class OnDeviceDictation(
      * next (the always-on wake listener resuming after the overlay releases it) awaits this so the
      * two recorders never overlap. Returns at once when nothing is capturing.
      */
-    suspend fun awaitReleased() {
+    override suspend fun awaitReleased() {
         captureJob?.join()
     }
 

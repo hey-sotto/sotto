@@ -110,12 +110,21 @@ data class ConfirmationRequest(
  */
 fun interface VoiceConfirmer {
     /**
+     * Whether this surface may ask [request] out loud right now. Checked when the request
+     * arrives; a surface that may not (the turn was typed, the surface is hidden or muted, the
+     * phone is locked) leaves the request to the card and its tray alert.
+     */
+    fun canAsk(request: ConfirmationRequest): Boolean = true
+
+    /**
      * Speak [request]'s read-back, listen for the answer, and return it.
      *
      * Returns:
-     *     [Decision.APPROVED] only for a clear spoken yes.
+     *     [Decision.APPROVED] only for a clear spoken yes, or null when the surface could not ask
+     *     after all (it was muted or hidden, or the phone locked, before an answer), which hands
+     *     the request to the card.
      */
-    suspend fun ask(request: ConfirmationRequest): Decision
+    suspend fun ask(request: ConfirmationRequest): Decision?
 }
 
 /**

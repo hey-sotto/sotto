@@ -61,7 +61,7 @@ import kotlin.coroutines.coroutineContext
 class OnDeviceTts(
     private val appContext: Context,
     private val holdsAssistantRole: () -> Boolean = { AssistantRoleController.forContext(appContext).holdsRole },
-) {
+) : SpeechEngine {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     @Volatile private var tts: OfflineTts? = null
@@ -139,10 +139,10 @@ class OnDeviceTts(
      *     speakerId: The voice to speak them in.
      *     speed: The pace.
      */
-    suspend fun speakAndAwait(
+    override suspend fun speakAndAwait(
         text: String,
-        speakerId: Int = DEFAULT_SPEAKER,
-        speed: Float = DEFAULT_SPEED,
+        speakerId: Int,
+        speed: Float,
     ) {
         if (text.isBlank()) return
         endStreaming()

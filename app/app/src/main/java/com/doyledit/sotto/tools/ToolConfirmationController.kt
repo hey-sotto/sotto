@@ -70,8 +70,10 @@ sealed interface ToolConfirmationEffect {
  *
  * When the owner is talking to Sotto (in-app voice mode or the wake overlay), a card would defeat
  * the point of hands-free, so an open voice surface registers a [VoiceConfirmer] with
- * [registerVoice] and a request arriving while one is registered is asked out loud instead: no
- * card, no tray alert (docs/specs/tools.md section 3.4). Either way the decision lands in the
+ * [registerVoice], and a request arriving while one is registered and [VoiceConfirmer.canAsk]
+ * allows it is asked out loud instead: no card, no tray alert (docs/specs/tools.md section 3.4).
+ * A typed turn, a hidden surface, or a locked phone keeps the card and its alert, and a question
+ * the session hands back mid-way (muted, hidden, locked) moves to the card. Either way the decision lands in the
  * same pending entry, and the first decision wins: a late tap or a late spoken answer is ignored.
  *
  * Arguments:
@@ -119,24 +121,38 @@ class ToolConfirmationController(
 
     override suspend fun confirm(request: ConfirmationRequest): Decision {
         val deferred = CompletableDeferred<Decision>()
-        val (spoken, head) =
+        // Asked outside the lock: the session's check reads the keyguard, a binder call.
+        val spoken = synchronized(lock) { voice }?.takeIf { canAskSafely(it, request) }
+        val head =
             synchronized(lock) {
-                val session = voice
-                queue[request.invocationId] = Pending(request, deferred, spoken = session != null)
-                session to publishHead()
+                queue[request.invocationId] = Pending(request, deferred, spoken = spoken != null)
+                publishHead()
             }
         if (spoken == null) alertHead(head)
         return try {
             if (spoken == null) deferred.await() else askAloud(spoken, request, deferred)
         } finally {
-            val next =
+            val (removed, next) =
                 synchronized(lock) {
-                    queue.remove(request.invocationId)
-                    publishHead()
+                    queue.remove(request.invocationId) to publishHead()
                 }
-            // A spoken request was never the card, so removing it changes nothing on screen.
-            if (spoken == null) alertHead(next)
+            // A request still being spoken was never the card, so removing it changes nothing.
+            if (removed?.spoken != true) alertHead(next)
         }
+    }
+
+    /**
+     * Put a request the voice session handed back (muted, hidden, or locked mid-question) on the
+     * card and in the tray, where it waits for a tap like any other.
+     */
+    private fun handToCard(invocationId: String) {
+        val head =
+            synchronized(lock) {
+                val pending = queue[invocationId] ?: return
+                queue[invocationId] = pending.copy(spoken = false)
+                publishHead()
+            }
+        alertHead(head)
     }
 
     /** Fold a card tap into the pending invocation, resolving its suspended [confirm]. */
@@ -149,7 +165,8 @@ class ToolConfirmationController(
 
     /**
      * Ask [session] while also accepting a tap, returning whichever decides first. The question
-     * is cancelled once a decision exists, so a tap silences it.
+     * is cancelled once a decision exists, so a tap silences it. A session that hands the request
+     * back moves it to the card, and the wait continues there.
      */
     private suspend fun askAloud(
         session: VoiceConfirmer,
@@ -157,27 +174,16 @@ class ToolConfirmationController(
         deferred: CompletableDeferred<Decision>,
     ): Decision =
         coroutineScope {
-            val asking = launch { decide(request.invocationId, askSafely(session, request)) }
+            val asking =
+                launch {
+                    val answer = askSafely(session, request)
+                    if (answer == null) handToCard(request.invocationId) else decide(request.invocationId, answer)
+                }
             try {
                 deferred.await()
             } finally {
                 asking.cancel()
             }
-        }
-
-    /** A voice session that fails denies: nothing runs without a clear yes. */
-    @Suppress("TooGenericExceptionCaught")
-    private suspend fun askSafely(
-        session: VoiceConfirmer,
-        request: ConfirmationRequest,
-    ): Decision =
-        try {
-            session.ask(request)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            Log.w(TAG, "spoken confirmation failed; denying", failure)
-            Decision.DENIED
         }
 
     /** Resolve [invocationId] with [decision] unless it was already decided. */
@@ -216,8 +222,34 @@ class ToolConfirmationController(
         val deferred: CompletableDeferred<Decision>,
         val spoken: Boolean,
     )
-
-    private companion object {
-        const val TAG = "SottoConfirm"
-    }
 }
+
+/** A session whose check fails cannot ask: the request goes to the card. */
+@Suppress("TooGenericExceptionCaught")
+private fun canAskSafely(
+    session: VoiceConfirmer,
+    request: ConfirmationRequest,
+): Boolean =
+    try {
+        session.canAsk(request)
+    } catch (failure: Exception) {
+        Log.w(TAG, "could not check the voice session; using the card", failure)
+        false
+    }
+
+/** A voice session that fails denies: nothing runs without a clear yes. */
+@Suppress("TooGenericExceptionCaught")
+private suspend fun askSafely(
+    session: VoiceConfirmer,
+    request: ConfirmationRequest,
+): Decision? =
+    try {
+        session.ask(request)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        Log.w(TAG, "spoken confirmation failed; denying", failure)
+        Decision.DENIED
+    }
+
+private const val TAG = "SottoConfirm"
