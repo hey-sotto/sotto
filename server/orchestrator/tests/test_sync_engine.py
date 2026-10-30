@@ -2119,8 +2119,13 @@ def _store_with_big_winners(count: int, size: int) -> tuple[InMemorySyncStore, l
     return store, ids
 
 
-async def test_a_push_ack_with_large_winners_is_split_across_frames() -> None:
-    """Stale results carry the Mac's winners, so one ack can outgrow the frame ceiling."""
+async def test_a_push_gets_exactly_one_ack_within_the_frame_ceiling() -> None:
+    """One push gets one ack: winners are kept in push order while the frame has room.
+
+    Stale results carry the Mac's winners, so the results for a large push could
+    outgrow the frame ceiling. The phone accepts exactly one ack per push, so past
+    the room the frame has, a stale result goes without its winner (sync.md 5.6).
+    """
     from orchestrator.sync import MAX_SYNC_FRAME
 
     store, ids = _store_with_big_winners(3, 3 * 1024 * 1024)
@@ -2132,17 +2137,19 @@ async def test_a_push_ack_with_large_winners_is_split_across_frames() -> None:
     await _serve(session, stream)
 
     acks = stream.of_type("push_ack")
-    assert len(acks) >= 2
+    assert len(acks) == 1
     assert all(size <= MAX_SYNC_FRAME for size in stream.sizes)
-    results = [r for ack in acks for r in ack["results"]]
+    results = acks[0]["results"]
     assert [r["id"] for r in results] == ids
-    assert all(r["status"] == "stale" and r["winner"]["id"] == r["id"] for r in results)
+    assert all(r["status"] == "stale" for r in results)
+    # The first two winners fit; the third would overflow, so it is left out.
+    assert [r["winner"]["id"] for r in results[:2]] == ids[:2]
+    assert results[2] == {"id": ids[2], "status": "stale"}
 
 
 async def test_winners_past_the_ack_budget_are_omitted(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A push's winners are capped; past the cap a stale result carries no winner."""
+    """Winners fill the one ack in push order; once one does not fit, none follow."""
     monkeypatch.setattr("orchestrator.sync_engine.BATCH_BYTE_BUDGET", 4096)
-    monkeypatch.setattr("orchestrator.sync_engine.ACK_WINNER_FRAMES", 2)
     store, ids = _store_with_big_winners(6, 1500)
     session = _session(store)
     stream = FakeSyncStream()
@@ -2151,12 +2158,14 @@ async def test_winners_past_the_ack_budget_are_omitted(monkeypatch: pytest.Monke
 
     await _serve(session, stream)
 
-    results = [r for ack in stream.of_type("push_ack") for r in ack["results"]]
+    acks = stream.of_type("push_ack")
+    assert len(acks) == 1
+    results = acks[0]["results"]
     assert [r["id"] for r in results] == ids
     assert all(r["status"] == "stale" for r in results)
     with_winner = [r for r in results if "winner" in r]
     assert 0 < len(with_winner) < len(ids)
-    # The winners kept are the first ones; once the cap is hit none follow.
+    # The winners kept are the first ones; once the room is spent none follow.
     assert results[: len(with_winner)] == with_winner
     assert all(size <= 4096 + 128 for size in stream.sizes[1:])
 
@@ -2211,3 +2220,36 @@ async def test_a_frame_that_is_not_json_is_a_bad_request() -> None:
     await _serve(session, stream)
 
     assert stream.sent[-1]["code"] == "bad_request"
+
+
+async def test_deeply_nested_json_is_a_bad_request() -> None:
+    """A frame nested past the decoder's recursion limit is a protocol violation."""
+    session = _session()
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream._inbound.put_nowait(b"[" * 200_000)
+
+    await _serve(session, stream)
+
+    assert stream.sent[-1]["type"] == "error"
+    assert stream.sent[-1]["code"] == "bad_request"
+
+
+async def test_a_malformed_frame_buffered_behind_a_drop_is_not_an_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Once dropped, a malformed frame still buffered is ignored, not logged as a fault."""
+    store = InMemorySyncStore()
+    stream = _StallingStream()
+    session = SyncSession(store, device_id=MAC, send_timeout=0.05)
+    task = await _attach(session, stream)
+    stream.stalled = True
+    # The pong stalls and drops the session; the malformed frame is already buffered.
+    stream.push({"type": "ping", "t": 1})
+    stream._inbound.put_nowait(b"{not json")
+
+    with caplog.at_level("DEBUG", logger="orchestrator.sync_engine"):
+        await asyncio.wait_for(task, 2)
+
+    assert stream.attempts == 1
+    assert not [r for r in caplog.records if r.levelname in ("ERROR", "WARNING")]

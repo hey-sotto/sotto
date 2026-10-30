@@ -179,9 +179,10 @@ the **phone edge** and in **packaging**:
   (replies included) through a bounded queue and a writer task, and a phone that stalls (64 unsent
   messages, or a 5 s write) is aborted (`SyncStreamLike.abort`, since a graceful close waits on the
   stalled peer's buffer) and left to re-drain, ending quietly with no error frame and serving none of
-  the frames still buffered behind the drop; batches, pull pages, and a push's acks (several
-  `push_ack` frames per push, with winners capped per push) are split by bytes to stay under the
-  8 MiB frame ceiling, only a `ProtocolError` is answered `bad_request` (any other exception is
+  the frames still buffered behind the drop; batches and pull pages are split by bytes to stay under the
+  8 MiB frame ceiling, a push gets exactly one `push_ack` (one result per change; winners ride in
+  push order while the frame has room, and a stale result past that goes without one and is healed
+  by a later push), a malformed or too-deeply-nested frame is a `bad_request`, only a `ProtocolError` is answered `bad_request` (any other exception is
   `internal`, logged with its traceback), a change too large for any batch is
   refused when written (push ack `rejected` / `too_large`, `SyncHub.publish` raises
   `ChangeTooLargeError`), a `SyncSession` serves exactly one stream, and a push, a publish, and a hook run
