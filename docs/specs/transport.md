@@ -188,6 +188,16 @@ Control methods, grouped by surface. Full payload shapes follow in later section
 - `tunnel.open` (dialer) opens a QUIC connection to a trusted peer and upgrades this socket connection to raw passthrough.
 - On the listener, inbound accepted tunnels are surfaced as `event:"tunnel.accepted"` and bridged to the orchestrator automatically; the listener exposes no `tunnel.open`.
 
+**App-level streams** (the tool-control plane, tools.md section 3, and the replication plane, sync.md section 2)
+
+These two planes are not HTTP and never touch the data bridge. Each is a QUIC bidirectional stream relayed as opaque bytes; the endpoints frame their own messages (1 MiB maximum on `sotto/ctrl/1`, 8 MiB on `sotto/sync/1`) and the sidecar never re-frames them.
+
+- `control.open {node_id, node_addr?}` (dialer) dials a trusted peer on `sotto/ctrl/1`, waits for the listener's admission ack, answers `{direct}`, and upgrades this socket connection to raw passthrough. The dialer must write the first frame (QUIC does not reveal a bidirectional stream until its opener writes), which is the phone's `caps.report`. An `alpn` param is ignored: this method always speaks `sotto/ctrl/1`.
+- To open a sync stream the phone uses `tunnel.open` with `"alpn": "sotto/sync/1"` (8.3). The dialer applies its own trust check, waits for the same admission ack, and the phone writes its `hello` after the `ok`.
+- `control.attach {alpn?}` (listener) waits for the next admitted inbound stream on one plane, answers `{node_id, direct, alpn}` (`node_id` is the verified peer NodeId every frame inherits), and upgrades this socket connection to raw passthrough. `alpn` is `"sotto/ctrl/1"` (the default when absent or `null`, so callers from before the sync ALPN are unchanged) or `"sotto/sync/1"`; any other value is `bad_params`. Each plane has its own queue and its own receiver, so an attach for one plane is never handed the other's stream. Successive attaches take successive streams. If the local client hangs up while it waits, the attach ends without taking a stream, so an abandoned attach never swallows the stream the next attach is waiting for. A queued stream whose connection already closed (the peer left, or `trust.revoke` tore it down) is discarded rather than handed out.
+- On the listener, an inbound `sotto/ctrl/1` or `sotto/sync/1` connection passes exactly the data plane's admission (5.2): the allowlist and revoked check under the trust lock, the `last_seen` stamp (5.5), registration for revocation teardown (5.3), and the admission ack on a uni stream. The dialer then has `connect.ctrl_stream_deadline_ms` (default 10000) to open its stream and write, or the connection is closed. No event is emitted for these streams.
+- The listener routes every inbound connection by its ALPN with no fall-through: pairing, app-control, sync, the configured data ALPN, and nothing else. A connection on any other ALPN is closed with code `4` and reason `unknown_alpn` and is never bridged. The configured data ALPN may not equal one of the reserved ALPNs (the sidecar refuses to start).
+
 **Events**
 
 - `event:"peer.connected"` / `event:"peer.disconnected"` with `{node_id, direct, relay_url}` where `direct` is a boolean (true = hole-punched direct path, false = riding the relay).
@@ -346,7 +356,7 @@ Format, versioned, sorted by `node_id` for stable diffs:
 
 ### 5.2 Enforcement point
 
-The listener installs an accept-time check: on every inbound QUIC connection on `sotto/data/1`, read the remote `NodeId`, look it up in the trust store, and drop the connection before any data flows if it is absent or revoked. Emit no `tunnel.accepted` event in that case. This check is the entire authentication system; it must run before the connection is bridged to the orchestrator.
+The listener installs an accept-time check: on every inbound QUIC connection on `sotto/data/1`, `sotto/ctrl/1`, or `sotto/sync/1`, read the remote `NodeId`, look it up in the trust store, and drop the connection before any data flows if it is absent or revoked (close code `1`, reason `peer_not_allowed`, or code `2`, reason `peer_revoked`). Emit no `tunnel.accepted` event in that case, and hand no stream to a `control.attach` consumer. This check is the entire authentication system; it must run before the connection is bridged to the orchestrator.
 
 Once admitted, the listener stamps that same `NodeId` onto the tunneled HTTP request head as `X-Sotto-Peer` before forwarding it to the orchestrator, stripping any client-supplied copy first so a trusted peer cannot assert another peer's identity. The orchestrator requires this header (its loopback surface is otherwise reachable only by a local process), so the stamp is what lets the fail-closed peer check stay armed without the client having to supply its own identity. The stamp is HTTP-conditional: a tunnel whose first bytes are not an HTTP request (a raw byte stream) stays fully opaque and passes through untouched, so the data-plane contract is unchanged for non-HTTP traffic.
 
@@ -528,6 +538,27 @@ S: {"id":"11","ok":true,"result":{"node_id":"a91c...7f","label":"Work phone"}}
 
 `trust.list` returns trusted peers only; revoked entries stay in the file for the audit trail and are not listed (5.3). `last_seen` is absent or null for a peer that has never connected (5.5).
 
+### 8.6 A sync stream (both sides)
+
+Phone, on its own sidecar:
+
+```text
+C: {"id":"12","method":"tunnel.open","params":{"node_id":"d75a...e0","alpn":"sotto/sync/1"}}
+S: {"id":"12","ok":true,"result":{"direct":true,"relay_url":null}}
+   <raw passthrough; the phone writes its length-prefixed hello first>
+```
+
+Mac, on its sidecar (the orchestrator's sync acceptor):
+
+```text
+C: {"id":"7","method":"control.attach","params":{"alpn":"sotto/sync/1"}}
+   <no answer until an admitted phone stream has written its first bytes>
+S: {"id":"7","ok":true,"result":{"node_id":"a91c...7f","direct":true,"alpn":"sotto/sync/1"}}
+   <raw passthrough; the hello arrives verbatim, framed as sync.md 2.1>
+```
+
+An unpaired or revoked phone gets `peer_not_allowed` or `peer_revoked` on its `tunnel.open` and the waiting attach receives nothing. `trust.revoke` on the Mac closes a live sync stream and both local sockets see it end.
+
 ## 9. Connectivity smoke test
 
 The Phase 0 exit criterion ("phone and Mac dialing each other by public key over a direct encrypted link, with relay fallback, reaching a test service from anywhere"). The smoke test is the executable form of that criterion and is the gate for the transport milestone.
@@ -538,12 +569,12 @@ A test harness (`sotto-sidecar smoke` subcommand plus a CI script) that, given t
 
 1. **Identity.** Start both sidecars cold. Assert each generates and persists a NodeId, and that a restart yields the **same** NodeId (persistence works).
 2. **Pairing.** Drive `pair.offer` / `pair.accept`, assert both ends derive **identical** SAS digits, `pair.confirm` on both, and assert each trust store now contains the other's NodeId.
-3. **Allowlist enforcement (negative).** A third, unpaired sidecar attempts `tunnel.open` to the listener. Assert the listener rejects it (`peer_not_allowed`) and emits no `tunnel.accepted`.
+3. **Allowlist enforcement (negative).** A third, unpaired sidecar attempts `tunnel.open` to the listener. Assert the listener rejects it (`peer_not_allowed`) and emits no `tunnel.accepted`. The same sidecar dialing `sotto/sync/1` is rejected the same way, and a `control.attach {"alpn": "sotto/sync/1"}` consumer waiting on the listener receives zero bytes.
 4. **Tunnel + reach a test service.** The listener bridges to a trivial loopback HTTP service exposing `/health`. The dialer opens a tunnel and issues `GET /health`; assert it receives `{"status":"ok",...}` byte-for-byte.
 5. **Streaming passthrough.** The dialer requests an SSE response from the test service; assert at least two `data:` chunks and a terminating `data: [DONE]` arrive in order, proving the raw tunnel does not buffer or reframe SSE.
 6. **Relay fallback.** Run the pair with direct paths blocked (firewall the LAN range, or `relay.mode` forcing relay) and assert the tunnel still completes via the relay, with `peer.connected.direct = false`.
 7. **Direct upgrade.** Run on a shared LAN and assert `peer.connected.direct = true` within a bounded settle time, proving hole punching works when possible.
-8. **Revocation.** With a live tunnel open, call `trust.revoke` on the listener; assert the live connection is torn down (`torn_down >= 1`) and the next `tunnel.open` returns `peer_revoked`.
+8. **Revocation.** With a live tunnel open and a live sync stream attached (one frame crosses each way first), call `trust.revoke` on the listener; assert both are torn down (`torn_down >= 2`), the sync consumer sees the stream end, and the next `tunnel.open` on either ALPN returns `peer_revoked`.
 
 ### 9.2 Pass criteria and CI shape
 
@@ -559,6 +590,9 @@ A test harness (`sotto-sidecar smoke` subcommand plus a CI script) that, given t
 | Data ALPN | `sotto/data/1` | iroh connect/accept |
 | Pairing ALPN | `sotto/pair/1` | iroh connect/accept |
 | App-control ALPN | `sotto/ctrl/1` | iroh connect/accept (tool-dispatch stream, tools.md section 3) |
+| Sync ALPN | `sotto/sync/1` | iroh connect/accept (replication stream, sync.md section 2); handed out by `control.attach {"alpn": "sotto/sync/1"}` |
+| App-stream setup deadline | 10000 ms | `connect.ctrl_stream_deadline_ms` (ctrl and sync) |
+| Unknown-ALPN close | code `4`, reason `unknown_alpn` | listener ALPN router (2.6) |
 | SAS HKDF label | `sotto-pair-sas-v1` | SAS derivation (4.3) |
 | SAS length | 6 decimal digits | SAS derivation |
 | Pairing window | 120 s | `pair.offer` |
@@ -598,6 +632,11 @@ The sidecar crate lives at `sidecar/` (`sotto-sidecar`). The first landing
   test service and reports every step of 9.1; `cargo test` runs it, and the `Sidecar
   (Rust)` CI job runs the script. Steps 1 to 5 and 8 are required green; step 7
   reports `xfail` rather than failing unless `--require-direct` is passed.
+- **Also done:** the listener serves `sotto/sync/1` behind the same admission as
+  `sotto/ctrl/1` (2.6), with per-plane queues and `control.attach {alpn}`; the ALPN
+  router is exhaustive and closes an unrouted ALPN with `unknown_alpn`; and an attach
+  whose local client hangs up stops waiting without taking a stream. Nothing on the
+  orchestrator consumes the sync plane yet (sync.md section 14).
 - **Deferred:** the dialer half of the `peer.connected` / `peer.disconnected` events
   (2.6). Only the listener emits `peer.connected`, once per accepted connection, and
   `peer.disconnected` is emitted by neither role, so a dialer learns nothing about its

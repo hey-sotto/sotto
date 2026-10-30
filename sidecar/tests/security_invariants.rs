@@ -47,7 +47,7 @@ use sotto_sidecar::control;
 use sotto_sidecar::identity::load_or_create_secret_key;
 use sotto_sidecar::node::{Role, Sidecar};
 use sotto_sidecar::trust::TrustStore;
-use sotto_sidecar::DATA_ALPN;
+use sotto_sidecar::{CTRL_ALPN, DATA_ALPN, PAIR_ALPN, SYNC_ALPN};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, UnixStream};
 use tokio::sync::Mutex;
@@ -399,4 +399,349 @@ async fn rejected_peer_reaches_the_backend_with_zero_bytes() {
         !saw_accept,
         "listener must not announce a tunnel for an unpaired peer"
     );
+}
+
+// --- The sync ALPN behind the same trust check (transport spec 2.6, 5.2, 5.3) ---
+
+/// The sync ALPN as the local socket spells it.
+const SYNC: &str = "sotto/sync/1";
+
+/// Write one NDJSON request line.
+async fn send_json(reader: &mut BufReader<UnixStream>, value: Value) {
+    let mut line = value.to_string();
+    line.push('\n');
+    reader.get_mut().write_all(line.as_bytes()).await.unwrap();
+}
+
+/// Read one NDJSON line within `within`, failing the test otherwise.
+async fn read_json(reader: &mut BufReader<UnixStream>, within: Duration) -> Value {
+    let mut line = String::new();
+    tokio::time::timeout(within, reader.read_line(&mut line))
+        .await
+        .expect("a reply line should arrive")
+        .unwrap();
+    serde_json::from_str(line.trim_end()).unwrap_or_else(|e| panic!("bad line {line:?}: {e}"))
+}
+
+/// Start a `control.attach` for `alpn` on the listener's socket.
+async fn attach(socket: &Path, alpn: &str) -> BufReader<UnixStream> {
+    let mut reader = BufReader::new(connect_retry(socket).await);
+    send_json(
+        &mut reader,
+        json!({"id": "attach", "method": "control.attach", "params": {"alpn": alpn}}),
+    )
+    .await;
+    reader
+}
+
+/// Send `tunnel.open` from the dialer with an explicit ALPN and return the
+/// response plus the socket (raw passthrough on success).
+async fn tunnel_open(
+    socket: &Path,
+    listener: &Arc<Sidecar>,
+    alpn: Option<&str>,
+) -> (Value, BufReader<UnixStream>) {
+    let addr = listener.node_info().node_addr;
+    let mut params = json!({
+        "node_id": listener.node_id(),
+        "node_addr": {
+            "node_id": listener.node_id(),
+            "direct_addresses": addr.direct_addresses,
+        }
+    });
+    if let Some(alpn) = alpn {
+        params["alpn"] = json!(alpn);
+    }
+    let mut reader = BufReader::new(connect_retry(socket).await);
+    send_json(
+        &mut reader,
+        json!({"id": "open", "method": "tunnel.open", "params": params}),
+    )
+    .await;
+    let resp = read_json(&mut reader, Duration::from_secs(10)).await;
+    (resp, reader)
+}
+
+/// Bytes that arrive on `reader` within `window` (0 if it stays silent).
+async fn bytes_within(reader: &mut BufReader<UnixStream>, window: Duration) -> usize {
+    let mut total = 0;
+    let mut buf = [0u8; 256];
+    let _ = tokio::time::timeout(window, async {
+        loop {
+            match reader.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => total += n,
+            }
+        }
+    })
+    .await;
+    total
+}
+
+#[tokio::test]
+async fn unpaired_peer_on_sync_alpn_gets_nothing() {
+    let backend = start_counting_backend().await;
+    let listener_dir = tempfile::tempdir().unwrap();
+    let dialer_dir = tempfile::tempdir().unwrap();
+    let (listener, _listener_trust) =
+        build_sidecar(Role::Listen, listener_dir.path(), backend.addr).await;
+    let (dialer, dialer_trust) = build_sidecar(Role::Dial, dialer_dir.path(), backend.addr).await;
+
+    // The dialer trusts the listener, but the listener never paired the dialer.
+    dialer_trust
+        .lock()
+        .await
+        .add(&listener.node_id(), "mac", "listener", "test")
+        .unwrap();
+
+    tokio::spawn(Arc::clone(&listener).run_listener());
+    let listener_socket = listener_dir.path().join("sidecar.sock");
+    let dialer_socket = dialer_dir.path().join("sidecar.sock");
+    tokio::spawn(control::serve(
+        listener_socket.clone(),
+        Arc::clone(&listener),
+    ));
+    tokio::spawn(control::serve(dialer_socket.clone(), Arc::clone(&dialer)));
+
+    // Both kinds of local consumer are waiting, so a stream that slipped past the
+    // allowlist on either queue would be visible.
+    let mut sync_consumer = attach(&listener_socket, SYNC).await;
+    let mut ctrl_consumer = attach(&listener_socket, "sotto/ctrl/1").await;
+
+    let (resp, mut phone) = tunnel_open(&dialer_socket, &listener, Some(SYNC)).await;
+    assert_eq!(
+        resp["ok"], false,
+        "an unpaired sync dial must be refused: {resp}"
+    );
+    assert_eq!(resp["error"]["code"], "peer_not_allowed");
+    // The refused phone writes anyway; nothing it sends may land anywhere.
+    let _ = phone.get_mut().write_all(b"\x00\x00\x00\x05hello").await;
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        bytes_within(&mut sync_consumer, Duration::from_millis(700)).await,
+        0,
+        "zero bytes may reach the sync consumer from an unpaired peer"
+    );
+    assert_eq!(
+        bytes_within(&mut ctrl_consumer, Duration::from_millis(300)).await,
+        0,
+        "zero bytes may reach the ctrl consumer from an unpaired peer"
+    );
+    assert_eq!(backend.conns.load(Ordering::SeqCst), 0);
+    assert_eq!(backend.bytes.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn revoked_peer_sync_stream_is_torn_down() {
+    let backend = start_counting_backend().await;
+    let listener_dir = tempfile::tempdir().unwrap();
+    let dialer_dir = tempfile::tempdir().unwrap();
+    let (listener, listener_trust) =
+        build_sidecar(Role::Listen, listener_dir.path(), backend.addr).await;
+    let (dialer, dialer_trust) = build_sidecar(Role::Dial, dialer_dir.path(), backend.addr).await;
+    listener_trust
+        .lock()
+        .await
+        .add(&dialer.node_id(), "phone", "dialer", "test")
+        .unwrap();
+    dialer_trust
+        .lock()
+        .await
+        .add(&listener.node_id(), "mac", "listener", "test")
+        .unwrap();
+
+    tokio::spawn(Arc::clone(&listener).run_listener());
+    let listener_socket = listener_dir.path().join("sidecar.sock");
+    let dialer_socket = dialer_dir.path().join("sidecar.sock");
+    tokio::spawn(control::serve(
+        listener_socket.clone(),
+        Arc::clone(&listener),
+    ));
+    tokio::spawn(control::serve(dialer_socket.clone(), Arc::clone(&dialer)));
+
+    // A live sync stream, attached on the Mac and carrying bytes.
+    let mut consumer = attach(&listener_socket, SYNC).await;
+    let (resp, mut phone) = tunnel_open(&dialer_socket, &listener, Some(SYNC)).await;
+    assert_eq!(resp["ok"], true, "the paired sync dial must open: {resp}");
+    let hello = b"\x00\x00\x00\x05hello";
+    phone.get_mut().write_all(hello).await.unwrap();
+    let reply = read_json(&mut consumer, Duration::from_secs(10)).await;
+    assert_eq!(reply["ok"], true, "sync attach failed: {reply}");
+    let mut got = vec![0u8; hello.len()];
+    tokio::time::timeout(Duration::from_secs(10), consumer.read_exact(&mut got))
+        .await
+        .expect("the sync bytes should cross")
+        .unwrap();
+    assert_eq!(&got, hello);
+
+    // Revoking the peer tears the sync connection down (transport spec 5.3).
+    let (found, torn_down) = listener.revoke_peer(&dialer.node_id()).await.unwrap();
+    assert!(found, "the peer was in the trust store");
+    assert!(torn_down >= 1, "the live sync stream was torn down");
+
+    // Both local ends see the stream end rather than stay open.
+    let mut rest = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), consumer.read_to_end(&mut rest))
+        .await
+        .expect("the Mac's sync consumer must see the stream end after revoke")
+        .ok();
+    assert!(
+        rest.is_empty(),
+        "no bytes may follow a revoke on the Mac side"
+    );
+    let mut rest = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), phone.read_to_end(&mut rest))
+        .await
+        .expect("the phone's sync stream must end after revoke")
+        .ok();
+
+    // And the next sync dial is refused with the code that says why.
+    let (retry, _socket) = tunnel_open(&dialer_socket, &listener, Some(SYNC)).await;
+    assert_eq!(
+        retry["ok"], false,
+        "a revoked peer's sync dial must fail: {retry}"
+    );
+    assert_eq!(retry["error"]["code"], "peer_revoked");
+    assert_eq!(
+        backend.bytes.load(Ordering::SeqCst),
+        0,
+        "sync never touches the backend"
+    );
+}
+
+#[tokio::test]
+async fn revoked_peer_queued_sync_stream_is_not_handed_out() {
+    let backend = start_counting_backend().await;
+    let listener_dir = tempfile::tempdir().unwrap();
+    let dialer_dir = tempfile::tempdir().unwrap();
+    let (listener, listener_trust) =
+        build_sidecar(Role::Listen, listener_dir.path(), backend.addr).await;
+    let (dialer, dialer_trust) = build_sidecar(Role::Dial, dialer_dir.path(), backend.addr).await;
+    listener_trust
+        .lock()
+        .await
+        .add(&dialer.node_id(), "phone", "dialer", "test")
+        .unwrap();
+    dialer_trust
+        .lock()
+        .await
+        .add(&listener.node_id(), "mac", "listener", "test")
+        .unwrap();
+
+    tokio::spawn(Arc::clone(&listener).run_listener());
+    let listener_socket = listener_dir.path().join("sidecar.sock");
+    let dialer_socket = dialer_dir.path().join("sidecar.sock");
+    tokio::spawn(control::serve(
+        listener_socket.clone(),
+        Arc::clone(&listener),
+    ));
+    tokio::spawn(control::serve(dialer_socket.clone(), Arc::clone(&dialer)));
+
+    // The phone's sync stream is admitted and queued while no consumer is attached
+    // (the orchestrator is down, say).
+    let (resp, mut phone) = tunnel_open(&dialer_socket, &listener, Some(SYNC)).await;
+    assert_eq!(resp["ok"], true, "the paired sync dial must open: {resp}");
+    phone
+        .get_mut()
+        .write_all(b"\x00\x00\x00\x05hello")
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // The peer is revoked while its stream waits in the queue.
+    let (found, torn_down) = listener.revoke_peer(&dialer.node_id()).await.unwrap();
+    assert!(found);
+    assert!(
+        torn_down >= 1,
+        "the queued stream's connection is live and torn down"
+    );
+
+    // A consumer that attaches afterwards is never handed the revoked peer's stream:
+    // no attach answer, no byte.
+    let mut consumer = attach(&listener_socket, SYNC).await;
+    assert_eq!(
+        bytes_within(&mut consumer, Duration::from_millis(800)).await,
+        0,
+        "a revoked peer's queued sync stream must not be handed out"
+    );
+}
+
+#[tokio::test]
+async fn unknown_alpn_is_closed_not_bridged() {
+    let backend = start_counting_backend().await;
+    let listener_dir = tempfile::tempdir().unwrap();
+    let dialer_dir = tempfile::tempdir().unwrap();
+    let (listener, listener_trust) =
+        build_sidecar(Role::Listen, listener_dir.path(), backend.addr).await;
+    let (dialer, dialer_trust) = build_sidecar(Role::Dial, dialer_dir.path(), backend.addr).await;
+    // Paired, so trust is never the reason a dial fails here.
+    listener_trust
+        .lock()
+        .await
+        .add(&dialer.node_id(), "phone", "dialer", "test")
+        .unwrap();
+    dialer_trust
+        .lock()
+        .await
+        .add(&listener.node_id(), "mac", "listener", "test")
+        .unwrap();
+
+    tokio::spawn(Arc::clone(&listener).run_listener());
+    let dialer_socket = dialer_dir.path().join("sidecar.sock");
+    tokio::spawn(control::serve(dialer_socket.clone(), Arc::clone(&dialer)));
+
+    // A non-HTTP byte stream on an ALPN the listener does not serve is refused and
+    // never reaches the orchestrator's port.
+    let (resp, mut phone) = tunnel_open(&dialer_socket, &listener, Some("sotto/bogus/1")).await;
+    assert_eq!(resp["ok"], false, "an unknown ALPN must not open: {resp}");
+    let _ = phone.get_mut().write_all(b"\x00\x01raw bytes").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(backend.conns.load(Ordering::SeqCst), 0);
+    assert_eq!(backend.bytes.load(Ordering::SeqCst), 0);
+
+    // Positive control: the data ALPN itself still goes to the bridge, so the
+    // counters above are live.
+    let (resp, mut data) = tunnel_open(&dialer_socket, &listener, None).await;
+    assert_eq!(resp["ok"], true, "the data ALPN must still bridge: {resp}");
+    data.get_mut()
+        .write_all(b"\x00\x01raw bytes")
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while backend.bytes.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(backend.conns.load(Ordering::SeqCst), 1);
+    assert!(backend.bytes.load(Ordering::SeqCst) > 0);
+}
+
+#[tokio::test]
+async fn data_alpn_cannot_shadow_a_reserved_alpn() {
+    // The data-plane ALPN is configurable; it must never be one of the ALPNs the
+    // sidecar routes elsewhere, or a misconfiguration would silently re-route a
+    // trust-gated plane (or the pairing plane) into the HTTP bridge or away from it.
+    for reserved in [PAIR_ALPN, CTRL_ALPN, SYNC_ALPN] {
+        let dir = tempfile::tempdir().unwrap();
+        let key = load_or_create_secret_key(&dir.path().join("node.key")).unwrap();
+        let trust = Arc::new(Mutex::new(
+            TrustStore::load(&dir.path().join("trust.json")).unwrap(),
+        ));
+        let built = Sidecar::build(
+            Role::Listen,
+            key,
+            offline_config(),
+            trust,
+            "127.0.0.1:9".parse().unwrap(),
+            Some("127.0.0.1:0".parse().unwrap()),
+            reserved.to_vec(),
+            Vec::new(),
+        )
+        .await;
+        assert!(
+            built.is_err(),
+            "a data ALPN of {:?} must be refused",
+            String::from_utf8_lossy(reserved)
+        );
+    }
 }
