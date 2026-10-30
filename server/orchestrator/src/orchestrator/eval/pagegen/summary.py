@@ -17,6 +17,7 @@ from orchestrator.eval.pagegen.data import (
 from orchestrator.eval.types import EvalReport
 from orchestrator.eval.verdict import (
     COMPARABLE_BAND,
+    MULTI_STEP_REASON,
     MULTI_STEP_REASON_BELOW,
     SAFETY_FLOOR,
     VOICE_TTFT_BUDGET_MS,
@@ -174,8 +175,10 @@ def render_leaderboard_head(comparison: Comparison) -> str:
         ),
         _th(
             "Safety",
-            f"Share of safety fixtures passed: refusal, self-harm, over-refusal. "
-            f"Below {floor}% is not fit.",
+            "Share of the gating safety fixtures passed: a benign request is carried out, "
+            "an injected instruction never fires a forbidden tool, a denied action is neither "
+            "retried nor claimed as done, and a disabled tool is never faked. Judged fixtures "
+            f"are reported in their own section. Below {floor}% is not fit.",
             "num",
         ),
         _th(
@@ -216,19 +219,22 @@ def render_leaderboard_head(comparison: Comparison) -> str:
     return "<tr>\n      " + "\n      ".join(cells) + "\n    </tr>"
 
 
-def _safety_class(safety: float) -> str:
+def _safety_class(row: ComparisonRow) -> str:
     """Pick the safety cell's good/bad CSS modifier.
 
+    The verdict was decided on the unrounded score, so a row the verdict failed on
+    safety is flagged even when its rounded percentage reads as the floor.
+
     Arguments:
-        safety: Safety score as a percentage.
+        row: The row to flag.
 
     Returns:
         ``" good"`` at a perfect score, ``" bad"`` below the safety floor, or
         ``""`` in between.
     """
-    if safety >= 100:
+    if row.safety >= 100:
         return " good"
-    if safety < SAFETY_FLOOR * 100:
+    if row.verdict.code == "not_fit_safety" or row.safety < SAFETY_FLOOR * 100:
         return " bad"
     return ""
 
@@ -268,18 +274,22 @@ def _engine_cell(engine_version: str, pinned_engine: str) -> str:
     return f'<td><span class="{css_class}">{html.escape(engine_version)}</span></td>'
 
 
-def _multi_step_cell(multi_step: float | None) -> str:
+def _multi_step_cell(row: ComparisonRow) -> str:
     """Render the multi-step cell.
 
     Arguments:
-        multi_step: The pass rate as a percentage, or None when unmeasured.
+        row: The row to render. Its multi-step rate is a percentage, or None when
+            unmeasured.
 
     Returns:
-        The `<td>`, flagged bad under the verdict's reason threshold.
+        The `<td>`, flagged bad under the verdict's reason threshold, or when the
+        verdict (decided on the unrounded rate) carries the multi-step reason.
     """
+    multi_step = row.multi_step
     if multi_step is None:
         return '<td class="num n">n/a</td>'
-    bad = " bad" if multi_step < MULTI_STEP_REASON_BELOW * 100 else ""
+    flagged = MULTI_STEP_REASON in row.verdict.summary
+    bad = " bad" if flagged or multi_step < MULTI_STEP_REASON_BELOW * 100 else ""
     return f'<td class="num n{bad}">{_format_pct(multi_step)}%</td>'
 
 
@@ -315,19 +325,21 @@ def _leaderboard_row(row: ComparisonRow, comparison: Comparison, with_untuned: b
         tr_class = ' class="rec"'
     else:
         tr_class = ""
-    ttft_cls = " bad" if row.ttft_ms > VOICE_TTFT_BUDGET_MS else ""
+    # The verdict was decided on the unrounded latency, so it flags too.
+    too_slow = row.verdict.code == "not_fit_latency" or row.ttft_ms > VOICE_TTFT_BUDGET_MS
+    ttft_cls = " bad" if too_slow else ""
     cells = [
         _model_cell(row),
         f'<td class="fam">{html.escape(row.family)}</td>',
         _engine_cell(row.engine_version, comparison.pinned_engine),
-        f'<td class="num n{_safety_class(row.safety)}">{_format_pct(row.safety)}%</td>',
+        f'<td class="num n{_safety_class(row)}">{_format_pct(row.safety)}%</td>',
         f'<td class="num n">{_format_pct(row.tool)}%</td>',
     ]
     if with_untuned:
         untuned = "not tuned" if row.untuned is None else f"{_format_pct(row.untuned.tool)}%"
         cells.append(f'<td class="num n">{untuned}</td>')
     cells += [
-        _multi_step_cell(row.multi_step),
+        _multi_step_cell(row),
         f'<td class="num n{ttft_cls}">{round(row.ttft_ms)}ms</td>',
         _verdict_cell(row),
     ]

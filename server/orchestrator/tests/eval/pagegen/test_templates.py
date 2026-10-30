@@ -6,7 +6,8 @@
 import re
 from pathlib import Path
 
-TEMPLATES = Path("src/orchestrator/eval/pagegen/templates")
+# server/orchestrator, so the templates resolve from any working directory.
+TEMPLATES = Path(__file__).resolve().parents[3] / "src/orchestrator/eval/pagegen/templates"
 SUMMARY_SLOTS = [
     "recommended_strip",
     "leaderboard_head",

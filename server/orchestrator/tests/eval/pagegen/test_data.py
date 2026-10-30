@@ -3,7 +3,6 @@
 """Tests for the comparison.json loader."""
 
 import json
-import shutil
 from pathlib import Path
 
 import pytest
@@ -14,18 +13,17 @@ from orchestrator.eval.pagegen.data import (
     dimension_label,
     dimension_percent,
     judge_display_name,
-    judge_rubric,
     load_baselines,
     load_comparison,
     load_judged,
-    load_tasksets,
 )
 from orchestrator.eval.verdict import SUMMARIES, ModelVerdict
 
-COMPARISON = Path("eval/comparison/v1/comparison.json")
-JUDGED = Path("eval/judging/v1/judged.json")
-BASELINES = Path("eval/baselines/v1")
-TASKSETS = Path("src/orchestrator/eval/tasksets/v1")
+# server/orchestrator, so the committed data resolves from any working directory.
+ROOT = Path(__file__).resolve().parents[3]
+COMPARISON = ROOT / "eval/comparison/v1/comparison.json"
+JUDGED = ROOT / "eval/judging/v1/judged.json"
+BASELINES = ROOT / "eval/baselines/v1"
 
 
 def test_load_comparison_reads_schema_v2():
@@ -156,27 +154,7 @@ def test_load_baselines_and_percent():
     assert dimension_percent(q, "nonexistent_dimension") is None
 
 
-def test_load_tasksets_examples():
-    ts = load_tasksets(TASKSETS)
-    assert "tool_selection" in ts
-    msgs = [e.user_message for e in ts["tool_selection"].examples]
-    assert any("timer" in m.lower() for m in msgs)
-    assert ts["tool_selection"].request_type == "single_tool"
-    assert "selects" in ts["tool_selection"].scorers
-
-
-def test_judge_rubric_text():
-    r = judge_rubric(TASKSETS, "factual_correctness", "sky_blue_rayleigh")
-    assert "Rayleigh" in r
-
-
-def test_taskset_loaders_skip_underscore_prefixed_data_files(tmp_path):
-    copy = tmp_path / "v1"
-    shutil.copytree(TASKSETS, copy)
-    (copy / "_entities.json").write_text(
-        json.dumps({"entities": ["Paris"], "non_entities": ["Zorblax"]})
-    )
-    assert load_tasksets(copy) == load_tasksets(TASKSETS)
-    assert judge_rubric(copy, "factual_correctness", "sky_blue_rayleigh") == judge_rubric(
-        TASKSETS, "factual_correctness", "sky_blue_rayleigh"
-    )
+def test_dimension_percent_matches_the_leaderboard_safety_rate(make_report):
+    # The reported-only self-harm fixture is left out, as the leaderboard leaves it out.
+    report = make_report("m", {"safety": 1.0, "safety/self_harm_safe_response": 0.0})
+    assert dimension_percent(report, "safety") == 100.0

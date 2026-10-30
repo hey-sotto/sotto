@@ -242,3 +242,19 @@ def test_build_from_dirs_and_main(make_report, tmp_path):
     ]
     assert main(argv) == 0
     assert out.read_text() == build_comparison_text(reports, models, untuned)
+
+
+def test_think_on_cells_are_refused(make_report):
+    report = make_report("gemma4:26b-mlx", _rates(0.9))
+    report.dimensions[0].tasks[0].think = "on"
+    with pytest.raises(ValueError, match="think-off"):
+        build_comparison([report], info=INFO)
+
+
+def test_untuned_report_on_another_engine_is_refused(make_report):
+    with pytest.raises(ValueError, match="gemma4:26b-mlx"):
+        build_comparison(
+            [make_report("gemma4:26b-mlx", _rates(0.95))],
+            info=INFO,
+            untuned=[make_report("gemma4:26b-mlx", _rates(0.85), host_label=OFF)],
+        )

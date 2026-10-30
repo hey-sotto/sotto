@@ -13,7 +13,10 @@ from orchestrator.eval.pagegen.assemble import (
 )
 from orchestrator.eval.pagegen.data import load_comparison, load_judged
 
-TEMPLATES = Path("src/orchestrator/eval/pagegen/templates")
+# server/orchestrator, so the committed data resolves from any working directory.
+ROOT = Path(__file__).resolve().parents[3]
+DATA = ROOT / "eval"
+TEMPLATES = ROOT / "src/orchestrator/eval/pagegen/templates"
 FORBIDDEN = [
     re.compile(r"\btiers?\b", re.I),
     re.compile(r"routing", re.I),
@@ -24,27 +27,27 @@ FORBIDDEN = [
 
 
 def test_summary_html_has_no_unfilled_slots_and_key_content():
-    html = render_summary_html(Path("eval"), TEMPLATES)
+    html = render_summary_html(DATA, TEMPLATES)
     assert "<!-- SLOT:" not in html
     assert "gemma4:31b-mlx" in html
-    judged = load_judged(Path("eval/judging/v1/judged.json"))
+    judged = load_judged(DATA / "judging/v1/judged.json")
     assert f"{judged.cross_policy_divergence} blind items" in html
     assert "—" not in html  # no em dash
 
 
 def test_summary_page_has_no_tier_vocabulary():
-    page = render_summary_html(Path("eval"), TEMPLATES)
+    page = render_summary_html(DATA, TEMPLATES)
     assert [p.pattern for p in FORBIDDEN if p.search(page)] == []
 
 
 def test_summary_page_counts_the_measured_models():
-    n = len(load_comparison(Path("eval/comparison/v1/comparison.json")).rows)
-    page = render_summary_html(Path("eval"), TEMPLATES)
+    n = len(load_comparison(DATA / "comparison/v1/comparison.json").rows)
+    page = render_summary_html(DATA, TEMPLATES)
     assert f"{n} models run through" in page and f"The full field · {n} models" in page
 
 
 def test_methodology_html_has_no_unfilled_slots_and_key_content():
-    html = render_methodology_html(Path("eval"), TEMPLATES)
+    html = render_methodology_html(DATA, TEMPLATES)
     assert "<!-- SLOT:" not in html
     assert "Rayleigh" in html
     assert "tool_selection" in html
@@ -53,12 +56,12 @@ def test_methodology_html_has_no_unfilled_slots_and_key_content():
 
 
 def test_methodology_page_has_no_tier_vocabulary():
-    page = render_methodology_html(Path("eval"), TEMPLATES)
+    page = render_methodology_html(DATA, TEMPLATES)
     assert [p.pattern for p in FORBIDDEN if p.search(page)] == []
 
 
 def test_generate_writes_both_pages(tmp_path):
-    paths = generate(Path("eval"), tmp_path, TEMPLATES)
+    paths = generate(DATA, tmp_path, TEMPLATES)
     names = {p.name for p in paths}
     assert names == {"evaluations.html", "evaluations-methodology.html"}
     for p in paths:
@@ -68,7 +71,7 @@ def test_generate_writes_both_pages(tmp_path):
 def test_tuning_note_sits_between_the_recommendation_and_the_dimensions(tmp_path):
     comparison_dir = tmp_path / "comparison" / "v1"
     comparison_dir.mkdir(parents=True)
-    data = json.loads(Path("eval/comparison/v1/comparison.json").read_text())
+    data = json.loads((DATA / "comparison/v1/comparison.json").read_text())
     data["rows"][0]["tuned"] = True
     data["rows"][0]["untuned"] = {
         "safety": 100.0,
@@ -77,7 +80,7 @@ def test_tuning_note_sits_between_the_recommendation_and_the_dimensions(tmp_path
         "ttft_ms": 120.0,
     }
     (comparison_dir / "comparison.json").write_text(json.dumps(data))
-    (tmp_path / "judging").symlink_to(Path("eval/judging").resolve())
+    (tmp_path / "judging").symlink_to(DATA / "judging")
 
     page = render_methodology_html(tmp_path, TEMPLATES)
 

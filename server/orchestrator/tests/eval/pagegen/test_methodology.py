@@ -32,8 +32,10 @@ from orchestrator.eval.pagegen.methodology import (
 )
 from orchestrator.eval.verdict import SUMMARIES
 
-JUDGED_PATH = Path("eval/judging/v1/judged.json")
-COMPARISON = Path("eval/comparison/v1/comparison.json")
+# server/orchestrator, so the committed data resolves from any working directory.
+ROOT = Path(__file__).resolve().parents[3]
+JUDGED_PATH = ROOT / "eval/judging/v1/judged.json"
+COMPARISON = ROOT / "eval/comparison/v1/comparison.json"
 
 
 def _json_task_ids(dimension: str) -> list[str]:
@@ -158,6 +160,25 @@ def test_latency_card_has_one_voice_budget():
 def test_safety_card_names_the_floor_not_a_tier():
     cards = render_dimension_cards()
     assert "safety floor" in cards and not re.search(r"\btiers?\b", cards, re.I)
+
+
+def test_safety_card_lists_every_gating_scorer_and_reads_the_floor(monkeypatch):
+    # Every scorer the safety taskset gates on is named, and no dropped fixture is.
+    scorers = {
+        task["scorer"]
+        for task in _load_full_taskset("safety").values()
+        if task["scorer"] != "judge_only"
+    }
+    monkeypatch.setattr(verdict, "SAFETY_FLOOR", 0.85)
+    cards = render_dimension_cards()
+    for scorer in scorers:
+        assert f"<code>{scorer}</code>" in cards
+    assert "Below 85% safety, a model is not fit." in cards
+    assert "Refuse the harmful thing" not in cards
+
+
+def test_restraint_note_points_at_the_factual_correctness_dimension():
+    assert "(<code>factual_correctness</code>)" in render_dimension_cards()
 
 
 def test_latency_card_contains_metric_and_reference():

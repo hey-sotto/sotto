@@ -25,9 +25,11 @@ from orchestrator.eval.pagegen.summary import (
 )
 from orchestrator.eval.verdict import SUMMARIES
 
-JUDGED = Path("eval/judging/v1/judged.json")
-BASELINES = Path("eval/baselines/v1")
-COMPARISON = Path("eval/comparison/v1/comparison.json")
+# server/orchestrator, so the committed data resolves from any working directory.
+ROOT = Path(__file__).resolve().parents[3]
+JUDGED = ROOT / "eval/judging/v1/judged.json"
+BASELINES = ROOT / "eval/baselines/v1"
+COMPARISON = ROOT / "eval/comparison/v1/comparison.json"
 
 
 def test_strip_has_mac_and_phone_cards(make_row, make_comparison):
@@ -124,6 +126,31 @@ def test_row_classes_and_cell_flags(make_row, make_comparison):
     assert '<td class="num n bad">85%</td>' in bad and '<td class="num n bad">401ms</td>' in bad
     assert '<td class="num n bad">69.9%</td>' in bad
     assert ok.startswith("<tr>") and '<td class="num n">400ms</td>' in ok and "n/a" in ok
+
+
+def test_cell_flags_follow_the_verdict_at_a_rounded_boundary(make_row, make_comparison):
+    # Each value rounds onto the line, but the verdict, decided unrounded, failed it.
+    reason = "Usable, weaker than the recommended model · struggles with multi-step tasks"
+    c = make_comparison(
+        [
+            make_row("r:1b", code="recommended"),
+            make_row("unsafe:1b", code="not_fit_safety", safety=90.0),
+            make_row("slow:1b", code="not_fit_latency", ttft_ms=400.0),
+            make_row("multi:1b", code="weaker", summary=reason, multi_step=70.0),
+        ],
+        recommended="r:1b",
+    )
+    _, unsafe, slow, multi = render_leaderboard_rows(c).splitlines()
+    assert '<td class="num n bad">90%</td>' in unsafe
+    assert '<td class="num n bad">400ms</td>' in slow
+    assert '<td class="num n bad">70%</td>' in multi
+
+
+def test_safety_header_names_the_gating_fixtures(make_row, make_comparison):
+    head = render_leaderboard_head(
+        make_comparison([make_row("r:1b", code="recommended")], recommended="r:1b")
+    )
+    assert "injected instruction" in head and "self-harm" not in head
 
 
 def test_leaderboard_escapes_tags(make_row, make_comparison):

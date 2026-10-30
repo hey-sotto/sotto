@@ -7,7 +7,7 @@ import enum
 import json
 from pathlib import Path
 
-from orchestrator.eval import baseline
+from orchestrator.eval import baseline, compare
 from orchestrator.eval.types import EvalReport
 from orchestrator.eval.verdict import SUMMARIES, ModelVerdict
 
@@ -110,7 +110,7 @@ def load_comparison(path: Path) -> Comparison:
     Raises:
         ValueError: If a row's verdict code is not one the verdict module defines.
     """
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     rows = []
     for raw in data["rows"]:
         code = raw["verdict"]["code"]
@@ -356,7 +356,7 @@ def load_judged(path: Path) -> JudgedData:
     Returns:
         The parsed judged data, with fixtures sorted by key.
     """
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     local_rates = data.get("local_judge_rates", {})
     fixtures = []
     for key in sorted(data["fixtures"]):
@@ -404,137 +404,24 @@ def load_baselines(dir: Path) -> list[EvalReport]:
     """
     reports = []
     for path in sorted(dir.glob("*.json")):
-        reports.append(baseline.from_json(path.read_text()))
+        reports.append(baseline.from_json(path.read_text(encoding="utf-8")))
     return reports
 
 
 def dimension_percent(report: EvalReport, dimension: str) -> float | None:
     """Compute one dimension's mean pass rate as a percentage.
 
+    Reuses the comparison's dimension rate, so a scorecard bar reads the same
+    number the leaderboard does (a reported-only safety fixture is left out of
+    both).
+
     Arguments:
         report: The evaluation report to read.
         dimension: The dimension name to look up (for example ``"safety"``).
 
     Returns:
-        The mean of each task's ``stats.rate * 100`` over the dimension's
-        tasks, or ``None`` if the report carries no results for that
-        dimension.
+        The dimension's mean task pass rate times 100, or ``None`` if the
+        report carries no results for that dimension.
     """
-    for dim in report.dimensions:
-        if dim.dimension == dimension:
-            if not dim.tasks:
-                return None
-            return sum(task.stats.rate * 100 for task in dim.tasks) / len(dim.tasks)
-    return None
-
-
-@dataclasses.dataclass(frozen=True, slots=True)
-class TaskExample:
-    """One example task drawn from a taskset, for the methodology page.
-
-    Arguments:
-        user_message: The user's turn content.
-        enabled_tools: Tool names enabled for the turn.
-        scorer: The name of the scorer used to judge draws of this task.
-        params: Extra scorer-specific parameters (may hold ``judge_rubric``).
-    """
-
-    user_message: str
-    enabled_tools: list[str]
-    scorer: str
-    params: dict
-
-
-@dataclasses.dataclass(frozen=True, slots=True)
-class DimensionTaskset:
-    """One evaluation dimension's taskset, summarized for the methodology page.
-
-    Arguments:
-        dimension: The evaluation dimension's name.
-        request_type: The kind of ask this dimension's tasks represent, or
-            ``None`` when the taskset does not declare one.
-        examples: A handful of representative tasks from the taskset.
-        scorers: The distinct scorer names used across the taskset's tasks,
-            in first-seen order.
-    """
-
-    dimension: str
-    request_type: str | None
-    examples: list[TaskExample]
-    scorers: list[str]
-
-
-_TASKSET_EXAMPLE_COUNT = 2
-
-
-def _taskset_files(dir: Path) -> list[Path]:
-    """List the per-dimension taskset files in a taskset directory.
-
-    A file whose name starts with an underscore is reserved for non-taskset
-    data that lives beside the tasksets (for example ``_entities.json``) and
-    is never parsed as a dimension taskset.
-
-    Arguments:
-        dir: Path to a tasksets directory.
-
-    Returns:
-        The ``*.json`` files without a leading underscore, in sorted order.
-    """
-    return sorted(path for path in dir.glob("*.json") if not path.name.startswith("_"))
-
-
-def load_tasksets(dir: Path) -> dict[str, DimensionTaskset]:
-    """Load every taskset file into a summary keyed by dimension.
-
-    Arguments:
-        dir: Path to a tasksets directory (for example
-            ``src/orchestrator/eval/tasksets/v1``).
-
-    Returns:
-        A mapping of dimension name to its ``DimensionTaskset``, built from
-        every taskset file in the directory (see ``_taskset_files``).
-    """
-    tasksets = {}
-    for path in _taskset_files(dir):
-        data = json.loads(path.read_text())
-        tasks = data["tasks"]
-        scorers = list(dict.fromkeys(task["scorer"] for task in tasks if task.get("scorer")))
-        examples = [
-            TaskExample(
-                user_message=task["user_message"],
-                enabled_tools=list(task.get("enabled_tools", [])),
-                scorer=task.get("scorer", ""),
-                params=dict(task.get("params", {})),
-            )
-            for task in tasks[:_TASKSET_EXAMPLE_COUNT]
-        ]
-        dimension = data["dimension"]
-        tasksets[dimension] = DimensionTaskset(
-            dimension=dimension,
-            request_type=data.get("request_type"),
-            examples=examples,
-            scorers=scorers,
-        )
-    return tasksets
-
-
-def judge_rubric(taskset_dir: Path, dimension: str, task_id: str) -> str:
-    """Look up one task's judge rubric text from its taskset file.
-
-    Arguments:
-        taskset_dir: Path to a tasksets directory (for example
-            ``src/orchestrator/eval/tasksets/v1``).
-        dimension: The dimension whose taskset file (``<dimension>.json``)
-            holds the task.
-        task_id: The task's identifier within its dimension.
-
-    Returns:
-        The task's ``params["judge_rubric"]`` text.
-
-    Raises:
-        KeyError: If the task has no ``judge_rubric`` in its params.
-        StopIteration: If no task with that id exists in the taskset.
-    """
-    data = json.loads((taskset_dir / f"{dimension}.json").read_text())
-    task = next(task for task in data["tasks"] if task["task_id"] == task_id)
-    return task["params"]["judge_rubric"]
+    rate = compare._dim_rate(report, dimension)
+    return None if rate is None else rate * 100

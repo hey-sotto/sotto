@@ -81,7 +81,7 @@ def load_model_info(path: Path) -> dict[str, ModelInfo]:
     Returns:
         The facts for each listed tag.
     """
-    raw = json.loads(path.read_text())
+    raw = json.loads(path.read_text(encoding="utf-8"))
     return {
         tag: ModelInfo(
             family=entry["family"],
@@ -102,6 +102,14 @@ def _by_tag(reports: Sequence[EvalReport], kind: str) -> dict[str, EvalReport]:
             )
         if report.model_tag in out:
             raise ValueError(f"{report.model_tag}: more than one {kind} report")
+        # Verdicts rate the production posture, thinking off. The rates are averaged over
+        # every task cell, so a thinking sweep's think-on cells would blend into them.
+        thinking = sorted({t.think for d in report.dimensions for t in d.tasks} - {"off"})
+        if thinking:
+            raise ValueError(
+                f"{report.model_tag}: {kind} report has think {', '.join(thinking)} cells; "
+                "verdicts use think-off runs only"
+            )
         out[report.model_tag] = report
     return out
 
@@ -169,9 +177,10 @@ def build_comparison(
         The payload, ready for ``render_comparison_json``.
 
     Raises:
-        ValueError: When a report is of another suite, duplicated, incomplete, has
-            no model facts or no consistent engine version, when an untuned report
-            has no headline report, or when no model can be recommended.
+        ValueError: When a report is of another suite, duplicated, incomplete,
+            carries think-on cells, has no model facts or no consistent engine
+            version, when an untuned report has no headline report or was measured
+            on another engine, or when no model can be recommended.
     """
     headline = _by_tag(reports, "headline")
     before = _by_tag(untuned, "untuned")
@@ -188,7 +197,15 @@ def build_comparison(
         _complete(scores[tag], "headline")
     untuned_scores: dict[str, verdict.ModelScores] = {}
     for tag, report in before.items():
-        untuned_scores[tag] = verdict.scores_from_report(report)
+        # Tuned and untuned runs are a pair on one engine; a mismatch is not a comparison.
+        headline_engine = scores[tag].engine_version
+        untuned_engine = engine_from_host_label(report.host_label)
+        if untuned_engine is not None and untuned_engine != headline_engine:
+            raise ValueError(
+                f"{tag}: the untuned report is engine {untuned_engine} but the headline "
+                f"report is {headline_engine}"
+            )
+        untuned_scores[tag] = verdict.scores_from_report(report, engine_version=headline_engine)
         _complete(untuned_scores[tag], "untuned")
 
     recommended_tag = verdict.choose_recommended(list(scores.values()), pinned_engine=pinned_engine)
@@ -288,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
     text = build_comparison_text(
         args.reports, args.models, args.untuned, pinned_engine=args.pinned_engine
     )
-    args.out.write_text(text)
+    args.out.write_text(text, encoding="utf-8")
     print(args.out)
     print(json.loads(text)["recommended"])
     return 0

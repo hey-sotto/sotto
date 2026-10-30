@@ -7,11 +7,14 @@ from pathlib import Path
 
 from orchestrator.eval.comparison_build import build_comparison_text
 
+# server/orchestrator, so the committed data resolves from any working directory.
+ROOT = Path(__file__).resolve().parents[2]
+
 
 def test_committed_comparison_matches_build():
     built = build_comparison_text(
-        Path("eval/baselines/v1"),
-        Path("eval/comparison/v1/models.json"),
-        Path("eval/comparison/v1/untuned"),
+        ROOT / "eval/baselines/v1",
+        ROOT / "eval/comparison/v1/models.json",
+        ROOT / "eval/comparison/v1/untuned",
     )
-    assert built == Path("eval/comparison/v1/comparison.json").read_text()
+    assert built == (ROOT / "eval/comparison/v1/comparison.json").read_text(encoding="utf-8")
