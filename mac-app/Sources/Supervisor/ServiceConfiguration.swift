@@ -11,10 +11,11 @@ import Foundation
 /// is why the optional speech services (Parakeet, Kokoro) carry no port here; they are
 /// not in the default fleet and their bind contract is not a published one.
 ///
-/// The empty string means "unset", not "set to empty". An unset model tag or relay URL
-/// leaves the variable out of the spec entirely so the service keeps its own default
-/// (the deployment's real `-mlx` tags, the n0 community relays), rather than being
-/// pinned to whatever the app happened to guess.
+/// The empty string means "unset", not "set to empty". An unset relay URL leaves the
+/// variable out of the spec entirely so the service keeps its own default (the n0
+/// community relays), rather than being pinned to whatever the app happened to guess.
+/// There is no model setting: the orchestrator picks its model from its own prefs, and
+/// the Models pane writes them.
 public struct ServiceConfiguration: Sendable, Equatable, Codable {
     /// Port the orchestrator's FastAPI app binds on loopback (`SOTTO_ORCH_PORT`).
     public var orchestratorPort: Int
@@ -27,12 +28,6 @@ public struct ServiceConfiguration: Sendable, Equatable, Codable {
     /// The relay used when two peers cannot punch a direct path
     /// (`SOTTO_IROH_RELAY_URL`). Empty uses the default community relays.
     public var relayURL: String
-    /// Tag for the everyday low-latency tier (`SOTTO_MODEL_FAST`). Empty leaves the
-    /// orchestrator's own configured tag alone.
-    public var fastModel: String
-    /// Tag for the quality tier (`SOTTO_MODEL_QUALITY`). Empty leaves the
-    /// orchestrator's own configured tag alone.
-    public var qualityModel: String
     /// An explicit `OLLAMA_HOST` the orchestrator sends model requests to
     /// (`OLLAMA_HOST`). Empty means the orchestrator talks to native Ollama directly
     /// at `ollamaAuthority`; a value here routes it through a front such as an
@@ -58,8 +53,6 @@ public struct ServiceConfiguration: Sendable, Equatable, Codable {
     ///   - ollamaPort: Native Ollama's port.
     ///   - irohBindPort: The sidecar's QUIC bind port, 0 for ephemeral.
     ///   - relayURL: The iroh relay URL, empty for the default relays.
-    ///   - fastModel: The fast-tier tag, empty to leave it unset.
-    ///   - qualityModel: The quality-tier tag, empty to leave it unset.
     ///   - ollamaHostOverride: An explicit `OLLAMA_HOST` for the orchestrator, empty
     ///     to talk to native Ollama directly.
     ///   - ollamaApiKey: The API key for the override front, empty when none.
@@ -70,8 +63,6 @@ public struct ServiceConfiguration: Sendable, Equatable, Codable {
         ollamaPort: Int = 11434,
         irohBindPort: Int = 0,
         relayURL: String = "",
-        fastModel: String = "",
-        qualityModel: String = "",
         ollamaHostOverride: String = "",
         ollamaApiKey: String = "",
         manageModelEngine: Bool = false
@@ -80,8 +71,6 @@ public struct ServiceConfiguration: Sendable, Equatable, Codable {
         self.ollamaPort = ollamaPort
         self.irohBindPort = irohBindPort
         self.relayURL = relayURL
-        self.fastModel = fastModel
-        self.qualityModel = qualityModel
         self.ollamaHostOverride = ollamaHostOverride
         self.ollamaApiKey = ollamaApiKey
         self.manageModelEngine = manageModelEngine
@@ -99,8 +88,6 @@ public struct ServiceConfiguration: Sendable, Equatable, Codable {
         ollamaPort = try values.decodeIfPresent(Int.self, forKey: .ollamaPort) ?? fallback.ollamaPort
         irohBindPort = try values.decodeIfPresent(Int.self, forKey: .irohBindPort) ?? fallback.irohBindPort
         relayURL = try values.decodeIfPresent(String.self, forKey: .relayURL) ?? fallback.relayURL
-        fastModel = try values.decodeIfPresent(String.self, forKey: .fastModel) ?? fallback.fastModel
-        qualityModel = try values.decodeIfPresent(String.self, forKey: .qualityModel) ?? fallback.qualityModel
         ollamaHostOverride = try values.decodeIfPresent(String.self, forKey: .ollamaHostOverride)
             ?? fallback.ollamaHostOverride
         ollamaApiKey = try values.decodeIfPresent(String.self, forKey: .ollamaApiKey) ?? fallback.ollamaApiKey

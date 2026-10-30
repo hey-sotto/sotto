@@ -42,8 +42,6 @@ struct SettingsStoreTests {
             ollamaPort: 11500,
             irohBindPort: 41641,
             relayURL: "https://relay.example.com",
-            fastModel: "gemma4:26b",
-            qualityModel: "gemma4:31b-it-qat",
             ollamaHostOverride: "http://localhost:3000/api/proxy",
             ollamaApiKey: "oa-secret",
             manageModelEngine: true

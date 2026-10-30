@@ -106,7 +106,7 @@ public extension ServiceSpec {
 
     /// The spec for a service under an operator-edited configuration.
     ///
-    /// Same posture as `default(for:)`, with the ports, model tags, and relay the
+    /// Same posture as `default(for:)`, with the ports and relay the
     /// mac-app's Settings surface owns folded in. Building with
     /// `ServiceConfiguration.defaults` is identical to the unconfigured spec.
     ///
@@ -173,9 +173,8 @@ public extension ServiceSpec {
 
     /// The orchestrator, ready once it answers the peer-exempt `GET /health`.
     ///
-    /// The model tags are exported only when the operator set them: an empty tag means
-    /// "leave it alone", and exporting a blank `SOTTO_MODEL_FAST` would fail startup on
-    /// a deployment that configures the real tags itself.
+    /// No `SOTTO_MODEL*` variable is exported: the model is chosen in the Models pane and
+    /// the orchestrator reads it from its own prefs.
     private static func orchestrator(_ configuration: ServiceConfiguration) -> ServiceSpec {
         // The orchestrator's model target: an explicit override (an observability proxy
         // that forwards to Ollama) when set, else native Ollama directly.
@@ -191,12 +190,6 @@ public extension ServiceSpec {
             // socket the sidecar listens on (config-and-secrets.md section 4.6).
             "SOTTO_SIDECAR_SOCKET": SidecarConstants.defaultSocketPath,
         ]
-        if !configuration.fastModel.isEmpty {
-            environment["SOTTO_MODEL_FAST"] = configuration.fastModel
-        }
-        if !configuration.qualityModel.isEmpty {
-            environment["SOTTO_MODEL_QUALITY"] = configuration.qualityModel
-        }
         if !configuration.ollamaApiKey.isEmpty {
             environment["SOTTO_OLLAMA_API_KEY"] = configuration.ollamaApiKey
         }
@@ -268,7 +261,7 @@ public extension ServiceSpec {
 
     /// The default fleet under an operator-edited configuration, in menu order.
     ///
-    /// - Parameter configuration: The operator-edited ports, model tags, and relay.
+    /// - Parameter configuration: The operator-edited ports and relay.
     /// - Returns: One spec per required service.
     static func defaults(configuration: ServiceConfiguration) -> [ServiceSpec] {
         ManagedService.requiredServices.map { ServiceSpec.default(for: $0, configuration: configuration) }

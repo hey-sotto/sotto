@@ -224,7 +224,7 @@ struct SottoMenuBarApp: App {
 /// What a settings save does to the running appliance.
 ///
 /// The two effects a settings form cannot express as a stored value: handing the
-/// supervisor the launch specs the new ports, model tags, and relay describe, and
+/// supervisor the launch specs the new ports and relay describe, and
 /// registering the login item. It holds the supervisor actor rather than the main-actor
 /// model that mirrors it, because reconfiguring is the actor's own business.
 struct AppSettingsApplier: SettingsApplier {

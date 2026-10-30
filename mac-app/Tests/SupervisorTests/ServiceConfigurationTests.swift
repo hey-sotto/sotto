@@ -7,12 +7,12 @@ import XCTest
 
 /// Tests for the operator-configurable half of the fleet's launch specs.
 ///
-/// The mac-app's Settings surface writes ports, model tags, and the relay; those reach
+/// The mac-app's Settings surface writes ports and the relay; those reach
 /// the services only as spec environment and readiness URLs, so this is where the
 /// mapping is pinned. Only knobs with a documented contract in
 /// `docs/specs/config-and-secrets.md` section 4 are configurable: an unset (empty)
-/// model tag or relay URL must leave the variable out entirely so the service keeps
-/// its own default rather than being pinned to a guess.
+/// relay URL must leave the variable out entirely so the service keeps its own default
+/// rather than being pinned to a guess. The model is not a setting at all.
 final class ServiceConfigurationTests: XCTestCase {
     func testDefaultConfigurationMatchesTheNativePosture() {
         // The defaults are the native column of config-and-secrets.md section 11.
@@ -21,8 +21,6 @@ final class ServiceConfigurationTests: XCTestCase {
         XCTAssertEqual(configuration.ollamaPort, 11434)
         XCTAssertEqual(configuration.irohBindPort, 0)
         XCTAssertEqual(configuration.relayURL, "")
-        XCTAssertEqual(configuration.fastModel, "")
-        XCTAssertEqual(configuration.qualityModel, "")
     }
 
     func testDefaultConfigurationRebuildsTodaysSpecs() {
@@ -75,21 +73,17 @@ final class ServiceConfigurationTests: XCTestCase {
         XCTAssertFalse(ServiceSpec.default(for: .ollama, configuration: managed).adoptExternal)
     }
 
-    func testModelTagsAreExportedOnlyWhenSet() {
-        var configuration = ServiceConfiguration.defaults
-        configuration.fastModel = "gemma4:26b"
-        configuration.qualityModel = "gemma4:31b-it-qat"
-        let pinned = ServiceSpec.default(for: .orchestrator, configuration: configuration)
+    func testTheOrchestratorGetsNoModelVariable() throws {
+        let spec = try XCTUnwrap(
+            ServiceSpec.defaults(configuration: ServiceConfiguration()).first { $0.service == .orchestrator }
+        )
+        XCTAssertTrue(spec.environment.keys.filter { $0.hasPrefix("SOTTO_MODEL") }.isEmpty)
+    }
 
-        XCTAssertEqual(pinned.environment["SOTTO_MODEL_FAST"], "gemma4:26b")
-        XCTAssertEqual(pinned.environment["SOTTO_MODEL_QUALITY"], "gemma4:31b-it-qat")
-
-        // Empty means "leave it to the orchestrator's own config", not "pin the empty
-        // string": exporting a blank tag would fail startup on a deployment that sets
-        // the real (`-mlx`) tags in its own environment.
-        let unpinned = ServiceSpec.default(for: .orchestrator, configuration: .defaults)
-        XCTAssertNil(unpinned.environment["SOTTO_MODEL_FAST"])
-        XCTAssertNil(unpinned.environment["SOTTO_MODEL_QUALITY"])
+    func testAConfigurationSavedWithModelTagsStillDecodes() throws {
+        let json = #"{"orchestratorPort":8000,"ollamaPort":11434,"irohBindPort":0,"relayURL":"","#
+            + #""fastModel":"gemma4:26b","qualityModel":"x"}"#
+        XCTAssertNoThrow(try JSONDecoder().decode(ServiceConfiguration.self, from: Data(json.utf8)))
     }
 
     func testRelayAndBindPortReachTheSidecarOnlyWhenSet() {

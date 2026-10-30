@@ -42,7 +42,6 @@ public struct SettingsPane: View {
                 VStack(alignment: .leading, spacing: 26) {
                     launchGroup
                     portsGroup
-                    modelsGroup
                     modelEngineGroup
                     toolsGroup
                     relayGroup
@@ -93,23 +92,6 @@ public struct SettingsPane: View {
         ) {
             portRow("Orchestrator", field: .orchestratorPort, value: $model.draft.orchestratorPort)
             portRow("Model engine (Ollama)", field: .ollamaPort, value: $model.draft.ollamaPort)
-        }
-    }
-
-    private var modelsGroup: some View {
-        group("Models", "The tags each tier runs. Leave a field empty to keep the brain's own setting.") {
-            textRow(
-                "Fast tier",
-                field: .fastModel,
-                placeholder: "unset",
-                value: $model.draft.fastModel
-            )
-            textRow(
-                "Quality tier",
-                field: .qualityModel,
-                placeholder: "unset",
-                value: $model.draft.qualityModel
-            )
         }
     }
 

@@ -55,8 +55,6 @@ public struct UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable {
             ollamaPort: int(Keys.ollamaPort, fallback.ollamaPort),
             irohBindPort: int(Keys.irohBindPort, fallback.irohBindPort),
             relayURL: defaults.string(forKey: Keys.relayURL) ?? fallback.relayURL,
-            fastModel: defaults.string(forKey: Keys.fastModel) ?? fallback.fastModel,
-            qualityModel: defaults.string(forKey: Keys.qualityModel) ?? fallback.qualityModel,
             ollamaHostOverride: defaults.string(forKey: Keys.ollamaHostOverride) ?? fallback.ollamaHostOverride,
             ollamaApiKey: defaults.string(forKey: Keys.ollamaApiKey) ?? fallback.ollamaApiKey,
             manageModelEngine: bool(Keys.manageModelEngine, fallback.manageModelEngine)
@@ -70,8 +68,6 @@ public struct UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable {
         defaults.set(settings.ollamaPort, forKey: Keys.ollamaPort)
         defaults.set(settings.irohBindPort, forKey: Keys.irohBindPort)
         defaults.set(settings.relayURL, forKey: Keys.relayURL)
-        defaults.set(settings.fastModel, forKey: Keys.fastModel)
-        defaults.set(settings.qualityModel, forKey: Keys.qualityModel)
         defaults.set(settings.ollamaHostOverride, forKey: Keys.ollamaHostOverride)
         defaults.set(settings.ollamaApiKey, forKey: Keys.ollamaApiKey)
         defaults.set(settings.manageModelEngine, forKey: Keys.manageModelEngine)
@@ -106,8 +102,6 @@ public struct UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable {
         static let ollamaPort = "ollamaPort"
         static let irohBindPort = "irohBindPort"
         static let relayURL = "relayURL"
-        static let fastModel = "fastModel"
-        static let qualityModel = "qualityModel"
         static let ollamaHostOverride = "ollamaHostOverride"
         static let ollamaApiKey = "ollamaApiKey"
         static let manageModelEngine = "manageModelEngine"
