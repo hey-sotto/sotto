@@ -27,9 +27,7 @@ object ChatStreamParser {
      * @return the decoded [StreamEvent], or `null` for any line the client must ignore.
      */
     fun parseLine(line: String): StreamEvent? {
-        val trimmed = line.trimEnd()
-        if (!trimmed.startsWith(DATA_PREFIX)) return null
-        val payload = trimmed.removePrefix(DATA_PREFIX).trim()
+        val payload = dataPayload(line) ?: return null
         return when {
             payload.isEmpty() -> null
             payload == DONE_SENTINEL -> StreamEvent.Done
@@ -44,16 +42,17 @@ object ChatStreamParser {
      * @return the chunk's non-blank `model`, or `null` for any other line.
      */
     fun servedModel(line: String): String? =
-        chunkPayload(line)
+        dataPayload(line)
+            ?.takeUnless { it.isEmpty() || it == DONE_SENTINEL }
             ?.let(::decode)
             ?.model
             ?.takeIf(String::isNotBlank)
 
-    private fun chunkPayload(line: String): String? {
+    /** The trimmed payload of a `data:` line, or `null` when [line] is not a `data:` line. */
+    private fun dataPayload(line: String): String? {
         val trimmed = line.trimEnd()
         if (!trimmed.startsWith(DATA_PREFIX)) return null
-        val payload = trimmed.removePrefix(DATA_PREFIX).trim()
-        return payload.takeUnless { it.isEmpty() || it == DONE_SENTINEL }
+        return trimmed.removePrefix(DATA_PREFIX).trim()
     }
 
     private fun decodeChunk(payload: String): StreamEvent? = decode(payload)?.toEvent()

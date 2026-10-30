@@ -11,7 +11,8 @@ import org.junit.Test
 /**
  * Unit tests for [ChatStreamParser], pinned to the SSE shapes in docs/specs/api.md
  * section 8. Payloads carry only the fields the parser acts on; unknown fields such
- * as `id`, `object`, `created`, `model`, and `index` are ignored by the decoder.
+ * as `id`, `object`, `created`, and `index` are ignored by the decoder. `model` is read
+ * only by [ChatStreamParser.servedModel].
  */
 class ChatStreamParserTest {
     @Test
