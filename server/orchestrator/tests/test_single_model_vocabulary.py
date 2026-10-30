@@ -82,6 +82,9 @@ _SKIPPED_DIRS = {"node_modules", "build", "dist", "__pycache__"}
 # The frozen record of one judging run: model replies and grader verdicts, kept
 # byte for byte as the audit trail of that run.
 _JUDGING_RUNS = re.compile(r"^server/orchestrator/eval/judging/v\d+/run-[^/]+/")
+# The frozen prompt-notes tuning rounds and acceptance runs (#419): decision.json hashes
+# their old-shape reports, so they stay byte for byte as recorded.
+_TUNING_RUNS = re.compile(r"^server/orchestrator/eval/tuning/v\d+/runs/")
 
 
 def _files(roots: list[str]) -> Iterator[Path]:
@@ -91,8 +94,8 @@ def _files(roots: list[str]) -> Iterator[Path]:
         roots: Paths relative to the repository root, each a file or a directory.
 
     Yields:
-        Each text file, skipping hidden directories, build output, binaries and
-        the judging run artifacts.
+        Each text file, skipping hidden directories, build output, binaries, the
+        judging run artifacts and the tuning run artifacts.
     """
     for root in roots:
         path = REPO / root
@@ -103,7 +106,8 @@ def _files(roots: list[str]) -> Iterator[Path]:
             dirs[:] = [d for d in dirs if not d.startswith(".") and d not in _SKIPPED_DIRS]
             for name in names:
                 file = Path(current) / name
-                if _JUDGING_RUNS.match(file.relative_to(REPO).as_posix()):
+                rel = file.relative_to(REPO).as_posix()
+                if _JUDGING_RUNS.match(rel) or _TUNING_RUNS.match(rel):
                     continue
                 with file.open("rb") as handle:
                     if b"\0" in handle.read(8192):

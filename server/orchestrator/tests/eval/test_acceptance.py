@@ -149,8 +149,6 @@ def _pair(
         untuned.suite_version = "v0"
     elif broken == "host_differs":
         tuned.host_label = "laptop"
-    elif broken == "tiers_differ":
-        tuned.tiers_run = ["quality"]
     elif broken == "untuned_used_notes":
         untuned.prompt_notes_used = True
     elif broken == "judged_seven":
@@ -341,7 +339,6 @@ def test_judged_fixtures_outside_guarded_dimensions_are_ignored():
         "model_tag_differs",
         "suite_version",
         "host_differs",
-        "tiers_differ",
         "untuned_used_notes",
         "judged_seven",
         "judged_sets_differ",

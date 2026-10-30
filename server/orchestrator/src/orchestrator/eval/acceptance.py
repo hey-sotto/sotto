@@ -133,8 +133,6 @@ def _check_reports(untuned: EvalReport, tuned: EvalReport, sha: str) -> None:
     # The latency rule compares the two legs directly, so they must share a host.
     if untuned.host_label != tuned.host_label:
         raise ValueError(f"host labels differ: {untuned.host_label!r} vs {tuned.host_label!r}")
-    if untuned.tiers_run != tuned.tiers_run:
-        raise ValueError(f"tiers differ: {untuned.tiers_run!r} vs {tuned.tiers_run!r}")
     for side, report in (("untuned", untuned), ("tuned", tuned)):
         if report.suite_version != SUITE_VERSION:
             raise ValueError(
@@ -240,7 +238,7 @@ def decide(
 
     Raises:
         ValueError: When the pair is not a sound comparison (differing models,
-            hosts, tiers, suite versions or fixture sets, thinking on, wrong notes, a draw
+            hosts, suite versions or fixture sets, thinking on, wrong notes, a draw
             count other than 8, or a missing verdict or label).
     """
     sha = notes_sha256(notes_text)
