@@ -34,7 +34,7 @@ from orchestrator.errors import APIError
 from orchestrator.eval.local_reports import load_local_report
 from orchestrator.eval.packaged import PackagedComparison, model_evaluation, recommended_tag
 from orchestrator.eval.verdict import EVALUATIONS_URL
-from orchestrator.model.backends.ollama import ModelBackendError
+from orchestrator.model.backends.ollama import ModelBackendError, is_resident
 from orchestrator.model.tags import canonical_tag
 from orchestrator.model_prefs import ModelPrefs
 from orchestrator.schemas import (
@@ -162,6 +162,11 @@ def get_eval_reports_dir() -> Path:
     return load_eval_reports_dir()
 
 
+# A cold pin of the largest model Sotto runs (a 31B at Q4 read from disk into unified
+# memory) takes tens of seconds; five minutes leaves wide headroom while still freeing the
+# switch lock if the backend hangs, so one stuck pin cannot block every later switch.
+_SWITCH_TIMEOUT_S = 300.0
+
 # One switch at a time: two overlapping pins could each verify residency and then
 # persist in either order, leaving the saved pick and the resident model apart.
 # asyncio locks belong to the loop that first waits on them, so one is kept per loop.
@@ -271,7 +276,12 @@ async def list_models(
     except ModelBackendError as exc:
         raise _backend_error(exc) from exc
     models = [
-        ModelInfo(**entry, evaluation=_evaluation_for(entry["name"], comparison, reports_dir))
+        ModelInfo(
+            name=entry["name"],
+            size=entry.get("size"),
+            modified_at=entry.get("modified_at"),
+            evaluation=_evaluation_for(entry["name"], comparison, reports_dir),
+        )
         for entry in installed
     ]
     return ModelsList(
@@ -297,8 +307,9 @@ async def set_active_model(
     model fails request validation (``422``) and changes nothing. A bare name is
     stored as ``name:latest``, the spelling Ollama lists. Switches run one at a
     time. Once the new model is resident and saved, the previous one is unloaded so
-    the two are not both held in memory; a failed unload is logged and the switch
-    still succeeds.
+    the two are not both held in memory (unless both tags name the same weights); a
+    failed unload is logged and the switch still succeeds. The whole switch is bounded
+    by ``_SWITCH_TIMEOUT_S``, so a hung backend fails it rather than holding the lock.
 
     Arguments:
         body: The requested model.
@@ -311,22 +322,92 @@ async def set_active_model(
 
     Raises:
         APIError: ``404`` for an unknown tag, ``502`` when the backend is
-            unreachable.
+            unreachable, cannot keep the model resident, or does not answer in time.
     """
     model = canonical_tag(body.model)
     async with _switch_lock():
-        previous = selected()
         try:
-            await client.pin(model)
-        except ModelBackendError as exc:
-            raise _backend_error(exc) from exc
-        prefs.set_active(model)
-        if previous != model:
-            try:
-                await client.unload(previous)
-            except Exception:
-                logger.warning("could not unload the previous model %s", previous, exc_info=True)
+            async with asyncio.timeout(_SWITCH_TIMEOUT_S):
+                await _switch(model, selected(), client, prefs)
+        except TimeoutError as exc:
+            raise APIError(
+                status_code=502,
+                message=(
+                    f"switching to '{model}' did not finish within {_SWITCH_TIMEOUT_S:g} s; "
+                    "the model backend is not responding"
+                ),
+                type_="upstream_error",
+                code="model_backend_unavailable",
+            ) from exc
     return ActiveModelResponse(active=model)
+
+
+async def _switch(
+    model: str, previous: str, client: ModelManagementClient, prefs: ModelPrefs
+) -> None:
+    """Pin ``model``, persist it, and release ``previous``, keeping ``model`` resident.
+
+    Ollama keys a loaded model by its weights, not its name, so unloading an alias of
+    the same weights would unload the model just pinned. The unload is skipped when
+    the two tags share a digest, and if the new model is gone from the resident set
+    afterwards anyway it is pinned again.
+
+    Arguments:
+        model: The canonical tag to switch to.
+        previous: The model in use before this switch.
+        client: The model-management client.
+        prefs: The persisted model preferences.
+
+    Raises:
+        APIError: ``404`` for an unknown tag, ``502`` when the backend is
+            unreachable or the new model cannot be kept resident.
+    """
+    try:
+        await client.pin(model)
+    except ModelBackendError as exc:
+        raise _backend_error(exc) from exc
+    prefs.set_active(model)
+    if previous == model or await _same_weights(previous, model, client):
+        return
+    try:
+        await client.unload(previous)
+    except Exception:
+        logger.warning("could not unload the previous model %s", previous, exc_info=True)
+        return
+    try:
+        still_resident = is_resident(model, await client.loaded_models())
+    except ModelBackendError:
+        logger.warning("could not confirm %s is still resident after a switch", model)
+        return
+    if still_resident:
+        return
+    logger.warning("unloading %s also unloaded %s; pinning it again", previous, model)
+    try:
+        await client.pin(model)
+    except ModelBackendError as exc:
+        raise _backend_error(exc) from exc
+
+
+async def _same_weights(first: str, second: str, client: ModelManagementClient) -> bool:
+    """Whether two tags name the same installed weights (an equal, known digest).
+
+    Arguments:
+        first: One tag.
+        second: The other tag.
+        client: The model-management client.
+
+    Returns:
+        True when both are installed with the same digest. False when either digest
+        is unknown, including when the installed listing cannot be read.
+    """
+    try:
+        installed = await client.list_models()
+    except ModelBackendError:
+        logger.warning("could not read the installed models to compare digests")
+        return False
+    digests = {canonical_tag(str(entry["name"])): entry.get("digest") for entry in installed}
+    first_digest = digests.get(canonical_tag(first))
+    return first_digest is not None and first_digest == digests.get(canonical_tag(second))
 
 
 @router.post("/pull")

@@ -145,7 +145,7 @@ def _usage_from_native(payload: dict[str, Any]) -> Usage:
     )
 
 
-def _is_resident(model: str, loaded: list[dict[str, Any]]) -> bool:
+def is_resident(model: str, loaded: list[dict[str, Any]]) -> bool:
     """Whether ``model`` appears in the resident set from ``/api/ps``.
 
     Compared by exact name, tolerating Ollama's implicit ``:latest`` tag on either
@@ -328,8 +328,9 @@ class OllamaModelClient:
         """List installed models via Ollama's native ``/api/tags`` (issue #226).
 
         Returns:
-            One entry per installed model, each ``{"name", "size", "modified_at"}``
-            (missing fields normalized to None), so the app can render the picker.
+            One entry per installed model, each ``{"name", "size", "modified_at",
+            "digest"}`` (missing fields normalized to None), so the app can render the
+            picker and a switch can tell two tags for the same weights apart.
 
         Raises:
             ModelBackendError: If the backend returns a non-2xx status or is
@@ -342,6 +343,7 @@ class OllamaModelClient:
                 "name": entry.get("name"),
                 "size": entry.get("size"),
                 "modified_at": entry.get("modified_at"),
+                "digest": entry.get("digest"),
             }
             for entry in models
             if entry.get("name")
@@ -409,7 +411,7 @@ class OllamaModelClient:
                 f"backend rejected pin of '{model}' (HTTP {response.status_code})",
                 status_code=response.status_code,
             )
-        if not _is_resident(model, await self.loaded_models()):
+        if not is_resident(model, await self.loaded_models()):
             raise ModelBackendError(
                 f"'{model}' did not become resident after pinning; check the model is "
                 "pulled, and that an '*-mlx' tag is on an MLX-capable Ollama build.",

@@ -19,7 +19,7 @@ import pytest
 from orchestrator.model.backends.ollama import (
     ModelBackendError,
     OllamaModelClient,
-    _is_resident,
+    is_resident,
 )
 from orchestrator.model.types import (
     Completed,
@@ -373,14 +373,14 @@ async def test_pin_raises_when_model_not_resident() -> None:
         await client.pin("gemma4:26b-mlx")
 
 
-def test_is_resident_exact_and_latest_tolerant() -> None:
+def testis_resident_exact_and_latest_tolerant() -> None:
     loaded = [{"name": "gemma4:26b"}, {"name": "bge-m3:latest"}]
-    assert _is_resident("gemma4:26b", loaded)
-    assert _is_resident("bge-m3", loaded)  # implicit :latest
-    assert _is_resident("bge-m3:latest", loaded)
+    assert is_resident("gemma4:26b", loaded)
+    assert is_resident("bge-m3", loaded)  # implicit :latest
+    assert is_resident("bge-m3:latest", loaded)
 
 
-def test_is_resident_is_not_a_prefix_match() -> None:
+def testis_resident_is_not_a_prefix_match() -> None:
     # gemma4:26b-mlx must not read as resident just because gemma4:26b is loaded.
-    assert not _is_resident("gemma4:26b-mlx", [{"name": "gemma4:26b"}])
-    assert not _is_resident("gemma4:26b", [{"name": "gemma4:26b-mlx"}])
+    assert not is_resident("gemma4:26b-mlx", [{"name": "gemma4:26b"}])
+    assert not is_resident("gemma4:26b", [{"name": "gemma4:26b-mlx"}])

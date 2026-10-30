@@ -26,7 +26,7 @@ def _client(handler) -> OllamaModelClient:  # type: ignore[no-untyped-def]
 
 
 async def test_list_models_normalizes_tags() -> None:
-    """list_models returns name/size/modified_at from native /api/tags."""
+    """list_models returns name/size/modified_at/digest from native /api/tags."""
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/tags"
@@ -34,7 +34,12 @@ async def test_list_models_normalizes_tags() -> None:
             200,
             json={
                 "models": [
-                    {"name": "gemma4:26b", "size": 17, "modified_at": "2026-01-01T00:00:00Z"},
+                    {
+                        "name": "gemma4:26b",
+                        "size": 17,
+                        "modified_at": "2026-01-01T00:00:00Z",
+                        "digest": "sha256:aa",
+                    },
                     {"name": "gemma4:31b", "size": 21, "modified_at": "2026-02-02T00:00:00Z"},
                 ]
             },
@@ -43,7 +48,13 @@ async def test_list_models_normalizes_tags() -> None:
     client = _client(handler)
     models = await client.list_models()
     assert [m["name"] for m in models] == ["gemma4:26b", "gemma4:31b"]
-    assert models[0] == {"name": "gemma4:26b", "size": 17, "modified_at": "2026-01-01T00:00:00Z"}
+    assert models[0] == {
+        "name": "gemma4:26b",
+        "size": 17,
+        "modified_at": "2026-01-01T00:00:00Z",
+        "digest": "sha256:aa",
+    }
+    assert models[1]["digest"] is None
 
 
 async def test_list_models_skips_nameless_entries() -> None:

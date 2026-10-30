@@ -65,6 +65,8 @@ class FakeManagementClient:
         self.pin_gate: asyncio.Event | None = None
         self.pins_in_flight = 0
         self.max_pins_in_flight = 0
+        # When True, an unload also drops every resident model (a digest-sharing alias).
+        self.unload_drops_all = False
         self.pull_events: list[dict[str, Any]] = [
             {"status": "pulling manifest"},
             {"status": "downloading", "total": 100, "completed": 100},
@@ -86,6 +88,8 @@ class FakeManagementClient:
             if self.pin_error is not None:
                 raise self.pin_error
             self.pinned.append(model)
+            if not any(entry["name"] == model for entry in self.loaded):
+                self.loaded = [*self.loaded, {"name": model, "size_vram": 1, "expires_at": None}]
         finally:
             self.pins_in_flight -= 1
 
@@ -93,6 +97,8 @@ class FakeManagementClient:
         if self.unload_error is not None:
             raise self.unload_error
         self.unloaded.append(model)
+        if self.unload_drops_all:
+            self.loaded = []
 
     async def pull(self, model: str) -> AsyncIterator[dict[str, Any]]:
         for event in self.pull_events:
@@ -407,6 +413,69 @@ async def test_concurrent_switches_never_pin_at_once(
     assert fake_client.max_pins_in_flight == 1
     assert prefs.get_active() == fake_client.pinned[-1]
     assert fake_client.unloaded == ["gemma4:26b", fake_client.pinned[0]]
+
+
+async def test_a_digest_sharing_alias_is_not_unloaded(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """Switching between two tags for the same weights unloads nothing."""
+    fake_client.installed = [
+        {"name": "gemma4:latest", "size": 17, "modified_at": None, "digest": "sha256:same"},
+        {"name": "gemma4:26b", "size": 17, "modified_at": None, "digest": "sha256:same"},
+    ]
+    prefs.set_active("gemma4:latest")
+    response = await http.post("/v1/models/active", json={"model": "gemma4:26b"})
+    assert response.status_code == 200
+    assert fake_client.unloaded == []
+    assert fake_client.pinned == ["gemma4:26b"]
+
+
+async def test_different_digests_still_unload(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """Two tags with different known digests are different weights, so the old one goes."""
+    fake_client.installed = [
+        {"name": "gemma4:26b", "size": 17, "modified_at": None, "digest": "sha256:a"},
+        {"name": "gemma4:31b", "size": 21, "modified_at": None, "digest": "sha256:b"},
+    ]
+    prefs.set_active("gemma4:26b")
+    await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    assert fake_client.unloaded == ["gemma4:26b"]
+
+
+async def test_a_model_dropped_by_the_unload_is_pinned_again(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """If the unload took the new model with it, the switch pins it again before answering."""
+    prefs.set_active("gemma4:26b")
+    fake_client.unload_drops_all = True
+    response = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    assert response.status_code == 200
+    assert fake_client.unloaded == ["gemma4:26b"]
+    assert fake_client.pinned == ["gemma4:31b", "gemma4:31b"]
+    assert [entry["name"] for entry in fake_client.loaded] == ["gemma4:31b"]
+
+
+async def test_a_hung_switch_times_out_and_frees_the_lock(
+    http: httpx.AsyncClient,
+    fake_client: FakeManagementClient,
+    prefs: ModelPrefs,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pin that never returns fails the switch with the backend error and frees the lock."""
+    monkeypatch.setattr("orchestrator.models_rest._SWITCH_TIMEOUT_S", 0.05)
+    prefs.set_active("gemma4:26b")
+    fake_client.pin_gate = asyncio.Event()  # never set: the pin hangs
+    response = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "model_backend_unavailable"
+    assert prefs.get_active() == "gemma4:26b"
+    assert fake_client.unloaded == []
+
+    fake_client.pin_gate = None
+    second = await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    assert second.status_code == 200
+    assert prefs.get_active() == "gemma4:31b"
 
 
 async def test_list_models_backend_down_is_502(http: httpx.AsyncClient, prefs: ModelPrefs) -> None:
