@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+import time
 from typing import Any
 
 import pytest
@@ -886,3 +888,273 @@ async def test_a_malformed_push_entry_without_an_id_still_gets_a_result() -> Non
     results = stream.of_type("push_ack")[0]["results"]
     assert len(results) == 2
     assert all(r["status"] == "rejected" and r["reason"] for r in results)
+
+
+FOREIGN = "cc" * 32
+
+
+async def test_push_with_foreign_updated_by_is_rejected() -> None:
+    """A trusted peer may not stamp another device's id on a change it pushes.
+
+    The `updated_by` is the LWW tiebreak, so accepting a claimed id would let one
+    peer win every tie as another. The change is refused and the log is untouched.
+    """
+    store = InMemorySyncStore()
+    session = _session(store)
+    stream = FakeSyncStream(peer_device_id=PHONE)
+    forged = dict(_message(), updated_by=FOREIGN)
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push({"type": "push", "changes": [forged, _message(updated_at=1300)]})
+
+    await _serve(session, stream)
+
+    results = stream.of_type("push_ack")[0]["results"]
+    assert results[0] == {"id": MESSAGE_ID, "status": "rejected", "reason": "updated_by_mismatch"}
+    # The honest change in the same push is unaffected, and only it reached the log.
+    assert results[1]["status"] == "applied"
+    assert store.head() == 1
+    assert store.changes_since(0, 10)[0].updated_by == PHONE
+
+
+async def test_a_rejected_forgery_changes_nothing_in_the_log() -> None:
+    """The log is byte-for-byte unchanged by a push that only forges."""
+    store = InMemorySyncStore()
+    session = _session(store)
+    stream = FakeSyncStream(peer_device_id=PHONE)
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push({"type": "push", "changes": [dict(_message(), updated_by=FOREIGN)]})
+
+    await _serve(session, stream)
+
+    assert store.head() == 0
+    assert store.changes_since(0, 10) == []
+
+
+def _project_and_chat(store: InMemorySyncStore) -> None:
+    """Seed a project with one chat hanging off it."""
+    store.apply_change(
+        Change(
+            entity="project",
+            id=PROJECT_ID,
+            op="upsert",
+            updated_at=1000,
+            updated_by=MAC,
+            fields={"name": "Work", "instructions": "", "tool_overrides": {}, "created_at": 1000},
+        )
+    )
+    store.apply_change(_chat_change(project_id=PROJECT_ID))
+
+
+def _project_delete(updated_at: int = 1719500070000) -> dict[str, Any]:
+    """A phone-pushed project delete."""
+    return {
+        "entity": "project",
+        "id": PROJECT_ID,
+        "op": "delete",
+        "updated_at": updated_at,
+        "updated_by": PHONE,
+    }
+
+
+async def test_on_applied_called_for_winners_and_cascades() -> None:
+    """The hook sees the pushed winner (sequenced) and each cascade tombstone."""
+    store = InMemorySyncStore()
+    _project_and_chat(store)
+    seen: list[Change] = []
+
+    async def on_applied(change: Change) -> None:
+        seen.append(change)
+
+    session = SyncSession(store, device_id=MAC, on_applied=on_applied)
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push({"type": "push", "changes": [_project_delete()]})
+
+    await _serve(session, stream)
+
+    assert [(c.entity, c.id, c.op) for c in seen] == [
+        ("project", PROJECT_ID, "delete"),
+        ("chat", CHAT_ID, "delete"),
+    ]
+    assert all(c.seq is not None for c in seen)
+
+
+async def test_on_applied_not_called_for_stale() -> None:
+    """A change that lost LWW, or was rejected, never reaches the hook."""
+    store = InMemorySyncStore()
+    store.apply_change(
+        Change(
+            entity="message",
+            id=MESSAGE_ID,
+            op="upsert",
+            updated_at=2000,
+            updated_by=MAC,
+            fields={"chat_id": CHAT_ID, "role": "assistant", "content": "mac", "created_at": 1},
+        )
+    )
+    seen: list[Change] = []
+
+    async def on_applied(change: Change) -> None:
+        seen.append(change)
+
+    session = SyncSession(store, device_id=MAC, on_applied=on_applied)
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push(
+        {
+            "type": "push",
+            "changes": [
+                _message(updated_at=1500),
+                dict(_message(updated_at=9000), updated_by=FOREIGN),
+            ],
+        }
+    )
+
+    await _serve(session, stream)
+
+    assert [r["status"] for r in stream.of_type("push_ack")[0]["results"]] == [
+        "stale",
+        "rejected",
+    ]
+    assert seen == []
+
+
+async def test_a_failing_on_applied_hook_does_not_end_the_session() -> None:
+    """A hook fault is logged; the ack, the later frames, and the session go on."""
+    store = InMemorySyncStore()
+
+    async def on_applied(change: Change) -> None:
+        raise RuntimeError("the mirror is broken")
+
+    session = SyncSession(store, device_id=MAC, on_applied=on_applied)
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push({"type": "push", "changes": [_message()]})
+    stream.push({"type": "ping", "t": 7})
+
+    await _serve(session, stream)
+
+    assert stream.of_type("push_ack")[0]["results"][0]["status"] == "applied"
+    assert stream.of_type("pong") == [{"type": "pong", "t": 7}]
+    assert stream.of_type("error") == []
+
+
+async def test_hub_publish_fires_on_applied_for_winner_and_cascade() -> None:
+    """SyncHub.publish calls the hook the same way a session push does."""
+    store = InMemorySyncStore()
+    _project_and_chat(store)
+    seen: list[Change] = []
+
+    async def on_applied(change: Change) -> None:
+        seen.append(change)
+
+    hub = SyncHub(store, on_applied=on_applied)
+    delete = Change(entity="project", id=PROJECT_ID, op="delete", updated_at=5000, updated_by=MAC)
+    stale = Change(entity="project", id=PROJECT_ID, op="delete", updated_at=10, updated_by=MAC)
+
+    await hub.publish(delete)
+    await hub.publish(stale)
+
+    assert [(c.entity, c.op) for c in seen] == [("project", "delete"), ("chat", "delete")]
+
+
+class _SlowStore(InMemorySyncStore):
+    """A store whose applies block the calling thread, like a locked database."""
+
+    def apply_change(self, change: Change) -> Any:
+        """Sleep, then apply."""
+        time.sleep(0.2)
+        return super().apply_change(change)
+
+
+async def test_store_calls_do_not_block_the_loop() -> None:
+    """A slow apply runs off the event loop, for a session push and a hub publish."""
+    store = _SlowStore()
+    hub = SyncHub(store)
+    session = SyncSession(store, device_id=MAC, hub=hub)
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    stream.push({"type": "push", "changes": [_message()]})
+
+    worst = 0.0
+
+    async def ticker() -> None:
+        nonlocal worst
+        for _ in range(40):
+            started = time.perf_counter()
+            await asyncio.sleep(0.005)
+            worst = max(worst, time.perf_counter() - started - 0.005)
+
+    # The ticker goes first so its timer is armed before the store call starts.
+    await asyncio.gather(
+        ticker(),
+        _serve(session, stream),
+        hub.publish(_chat_change()),
+    )
+
+    assert worst < 0.05
+    assert stream.of_type("push_ack")[0]["results"][0]["status"] == "applied"
+
+
+class _GatedReadStore(InMemorySyncStore):
+    """A store whose second read of a pull parks after it has computed its answer."""
+
+    def __init__(self) -> None:
+        """Start ungated, with the gate events unset."""
+        super().__init__()
+        self.armed = False
+        self.reads = 0
+        self.parked = threading.Event()
+        self.release = threading.Event()
+
+    def changes_since(self, since: int, limit: int) -> list[Change]:
+        """Answer from the log, then (when armed) hold the answer on the second read."""
+        result = super().changes_since(since, limit)
+        if self.armed:
+            self.reads += 1
+            if self.reads == 2:
+                self.parked.set()
+                self.release.wait(timeout=5)
+        return result
+
+
+async def test_a_change_accepted_while_a_pull_reads_off_the_loop_is_not_lost() -> None:
+    """The pull's read runs on a worker thread, so a publish can land inside it.
+
+    That change is not in the page, and it is dropped as "still draining" by
+    `send_live`. The pull must therefore not tell the phone it is at head, or the
+    change would never be pulled.
+    """
+    store = _GatedReadStore()
+    hub = SyncHub(store)
+    store.apply_change(_chat_change())
+    session = _session(store, hub=hub)
+    stream = FakeSyncStream()
+    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
+    serving = asyncio.create_task(session.serve(stream))
+    await _await_message(stream, "hello_ack")
+
+    store.armed = True
+    stream.push({"type": "pull", "since": 0})
+    await asyncio.wait_for(asyncio.to_thread(store.parked.wait, 5), timeout=5)
+    await hub.publish(
+        Change(
+            entity="message",
+            id=MESSAGE_ID,
+            op="upsert",
+            updated_at=2000,
+            updated_by=MAC,
+            fields={"chat_id": CHAT_ID, "role": "assistant", "content": "x", "created_at": 2000},
+        )
+    )
+    store.release.set()
+
+    first = await _await_message(stream, "batch")
+    assert first["has_more"] is True
+    store.armed = False
+    stream.push({"type": "pull", "since": first["next_cursor"]})
+    second = await _await_message(stream, "batch", 2)
+    assert [c["id"] for c in second["changes"]] == [MESSAGE_ID]
+
+    stream.end()
+    await asyncio.wait_for(serving, timeout=5)

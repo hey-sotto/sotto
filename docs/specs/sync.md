@@ -81,7 +81,7 @@ Fields:
 - `id`: the entity id (Section 3).
 - `op`: `upsert` or `delete`. A `delete` carries no `fields` (the key is omitted or `null`).
 - `updated_at`: the **LWW clock**. Unix time in integer milliseconds, stamped by the writer at the moment of the local write. Wall clock, not a logical counter. Both devices are assumed to run NTP; the tiebreaker below absorbs small skew.
-- `updated_by`: the `device_id` (endpoint id) of the writer.
+- `updated_by`: the `device_id` (endpoint id) of the writer. On a `push` it must equal the peer's own verified endpoint id (the id the sidecar attached the stream with, Section 2): the Mac refuses a pushed change stamped with any other id, because `updated_by` is the LWW tiebreaker and a peer that could claim another device's id could win every tie as that device. The reply is `rejected` with `reason: "updated_by_mismatch"` (Section 5.6), the change never reaches the log, and the rest of the push is unaffected. The Mac's own changes carry the Mac's id, and a cascade tombstone carries the id of the device that requested the parent delete (Section 9.1), so neither is a pushed change. The `hello` `device_id` is informational only and is not used for this check.
 - `seq`: the global sync sequence, an integer assigned by the Mac when it accepts the change (Section 6). It is **absent** on a change the phone pushes and **present** on every change the Mac emits.
 - `fields`: the per-entity payload (Section 7), present only for `upsert`.
 
@@ -203,7 +203,7 @@ Per pushed change, exactly one result:
 
 - `applied`: the change won and was assigned `seq`. The phone clears the dirty flag and records `seq`.
 - `stale`: the change lost LWW. The Mac includes the `winner` change record. The phone overwrites its local record with `winner`, clears the dirty flag, and advances its cursor to `winner.seq` if higher. The phone does **not** resend.
-- `rejected`: the change is malformed or references a missing parent that will never arrive (Section 7.6). Carries a `reason` string. The phone moves it to a local dead-letter and surfaces it; it is not retried automatically.
+- `rejected`: the change is malformed or references a missing parent that will never arrive (Section 7.6). Carries a `reason` string. The phone moves it to a local dead-letter and surfaces it; it is not retried automatically. Two reasons are fixed strings a client may match on: `updated_by_mismatch` (the change's `updated_by` is not the pushing peer's own endpoint id, Section 4) and, for a malformed record, the codec's description of the offending field.
 
 The Mac assigns `seq` to applied pushes from the same monotonic counter it uses for its own changes, so a pushed change reappears in the phone's next `pull` with a consistent `seq`. A phone must tolerate seeing its own just-acked change again in a later `batch` (idempotent apply by LWW).
 
@@ -336,7 +336,7 @@ A child can arrive before its parent (out-of-order push, or a parent that lost L
 
 - The Mac **accepts and stores** a child whose parent is missing, assigning it a `seq`. It does not reject on a missing parent, because the parent may arrive in a later push or already be a tombstone. Foreign keys in the canonical store are therefore deferred or modeled as nullable-with-app-check, not as hard immediate constraints that would reject the change.
 - The phone likewise stores the child and renders it under a placeholder parent until the parent arrives.
-- `rejected` is reserved for malformed changes (bad `entity`, missing required field, id encoding mismatch for `tool_toggle`), never for a merely missing parent.
+- `rejected` is reserved for malformed changes (bad `entity`, missing required field, id encoding mismatch for `tool_toggle`) and for a pushed change whose `updated_by` is not the pusher's own id (`updated_by_mismatch`, Section 4), never for a merely missing parent.
 
 ## 8. Store epoch
 
@@ -461,7 +461,7 @@ The Mac canonical peer landed with issue #284 as three orchestrator modules plus
 
 - `server/orchestrator/src/orchestrator/sync.py`: the wire. Length-prefixed framing (2.1), the change record and its per-entity field schemas (4, 7), the id encodings (3), and the LWW comparison (4.1).
 - `server/orchestrator/src/orchestrator/sync_store.py`: the canonical change log. `apply_change`, `changes_since`, `head`, `epoch`, plus the tombstone GC horizon and its watermark (9.2), over an in-memory backend and a SQLAlchemy backend that serves SQLite and Postgres from one migration (`sync_records`, `sync_meta`). One shared contract suite runs every obligation in section 12 against all three.
-- `server/orchestrator/src/orchestrator/sync_engine.py`: the session. `SyncSession` serves one peer stream (`hello`/`hello_ack` with the `full_resync` decision, `pull`/`batch`, `push`/`push_ack`, `ping`/`pong`, `error`), and `SyncHub` fans a change the Mac accepts out to every open session (6.3).
+- `server/orchestrator/src/orchestrator/sync_engine.py`: the session. `SyncSession` serves one peer stream (`hello`/`hello_ack` with the `full_resync` decision, `pull`/`batch`, `push`/`push_ack`, `ping`/`pong`, `error`), and `SyncHub` fans a change the Mac accepts out to every open session (6.3). The session verifies each pushed change's `updated_by` against the stream's attached peer id (Section 4), runs every store call on a worker thread, and exposes an `on_applied` hook (also on `SyncHub`) called for each change the log accepted as the winner and each cascade tombstone.
 
 Three implementation notes that this contract permits but does not spell out:
 

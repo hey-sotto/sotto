@@ -18,9 +18,15 @@ its author, which the author would only re-apply as a no-op.
 
 Authorization is the peer identity and nothing else: the sidecar hands the session
 an already-verified ``peer_device_id`` for a peer that cleared the NodeId
-allowlist, so there is no per-message auth on this plane (sync.md section 2). A
-session therefore trusts every frame on its stream and never re-checks who sent
-it.
+allowlist, so there is no per-message auth on this plane (sync.md section 2). The
+one thing a session does check is that a pushed change is *stamped* with that
+verified identity: ``updated_by`` is the LWW tiebreak, so a peer that could claim
+another device's id could win every tie as that device. A mismatch is rejected
+(``updated_by_mismatch``) and never reaches the log.
+
+Every store call runs on a worker thread (:func:`asyncio.to_thread`): the SQL
+backend retries a locked database with a blocking sleep, which would otherwise
+stall every other session on the loop.
 
 The session is transport-agnostic by design: it talks to a
 :class:`~orchestrator.sync.SyncStreamLike`, so the same engine serves an attached
@@ -32,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from orchestrator import sync
@@ -53,6 +60,12 @@ from orchestrator.sync_store import DEFAULT_PULL_LIMIT, ApplyResult, SyncStore
 
 _logger = logging.getLogger(__name__)
 
+type AppliedHook = Callable[[Change], Awaitable[None]]
+"""Called once per change the log accepted as the winner (pushed or cascaded)."""
+
+UPDATED_BY_MISMATCH = "updated_by_mismatch"
+"""The ``push_ack`` reject reason for a change not stamped with the peer's id."""
+
 
 class SyncSession:
     """One phone's sync session over an attached ``sotto/sync/1`` stream."""
@@ -63,6 +76,7 @@ class SyncSession:
         *,
         device_id: str,
         hub: SyncHub | None = None,
+        on_applied: AppliedHook | None = None,
     ) -> None:
         """Bind a session to the canonical store.
 
@@ -72,16 +86,26 @@ class SyncSession:
                 ``hello_ack`` and stamped on Mac-side writes.
             hub: The fan-out registry for live updates, or None for a session that
                 serves pulls and pushes but streams no server-initiated batches.
+            on_applied: Awaited once for each pushed change the log accepted as
+                the winner (sequenced) and for each cascade tombstone it
+                triggered. Stale and rejected changes never reach it. A hook that
+                raises is logged and does not end the session.
         """
         self._store = store
         self._device_id = device_id
         self._hub = hub
+        self._on_applied = on_applied
         self._stream: SyncStreamLike | None = None
         self._write_lock = asyncio.Lock()
         # Live streaming starts only after the phone has drained its pulls
         # (section 6.3); until then a live batch would carry a next_cursor above
         # changes it has not pulled, and the phone would skip them.
         self._caught_up = False
+        # Set when a live batch was skipped because the phone was not caught up. A
+        # pull reads the log on a worker thread, so a change can be accepted (and
+        # skipped here) after that read but before the pull arms live streaming;
+        # the pull checks this flag so it never reports "at head" over such a change.
+        self._live_skipped = False
 
     @property
     def device_id(self) -> str:
@@ -145,7 +169,10 @@ class SyncSession:
             changes: The already-applied, already-sequenced changes to stream.
         """
         stream = self._stream
-        if stream is None or not changes or not self._caught_up:
+        if stream is None or not changes:
+            return
+        if not self._caught_up:
+            self._live_skipped = True
             return
         try:
             await self._send(
@@ -182,16 +209,15 @@ class SyncSession:
         # The phone's claimed ``device_id`` is deliberately not read: the peer's
         # real identity is the verified endpoint the sidecar attached, and a
         # claimed one would only be a way to spoof an LWW tiebreak (section 2).
-        head = self._store.head()
+        head, epoch, gc_watermark = await asyncio.to_thread(self._log_position)
         cursor = message.get("cursor") or 0
         cursor = cursor if isinstance(cursor, int) and not isinstance(cursor, bool) else 0
-        epoch = self._store.epoch()
         full_resync = _needs_full_resync(
             peer_epoch=message.get("epoch"),
             epoch=epoch,
             cursor=cursor,
             head=head,
-            gc_watermark=self._store.gc_watermark(),
+            gc_watermark=gc_watermark,
         )
         # A phone that arrives already at head with nothing to resync has no drain
         # to run, so live streaming may start immediately (section 6.2).
@@ -208,6 +234,24 @@ class SyncSession:
             },
         )
         return True
+
+    def _log_position(self) -> tuple[int, str, int]:
+        """Read ``(head, epoch, gc_watermark)`` in one worker-thread hop."""
+        return self._store.head(), self._store.epoch(), self._store.gc_watermark()
+
+    def _page(self, since: int, limit: int) -> tuple[list[Change], int, bool]:
+        """Read one pull page and whether the log holds more past it.
+
+        An empty page holds the client's cursor where it is: the phone stores
+        ``next_cursor`` verbatim, so anything else would move it over changes it
+        has not applied (or, from a live cursor, rewind it to the start of the log).
+        ``has_more`` asks the log, not ``head``: ``head`` is a monotonic counter,
+        and collecting a tombstone that held the newest seq leaves it above every
+        surviving row, which would tell the phone to pull again forever.
+        """
+        changes = self._store.changes_since(since, limit)
+        next_cursor = changes[-1].seq or since if changes else since
+        return changes, next_cursor, bool(self._store.changes_since(next_cursor, 1))
 
     async def _run(self, stream: SyncStreamLike) -> None:
         """Dispatch messages until the peer closes the stream."""
@@ -239,15 +283,14 @@ class SyncSession:
             limit if isinstance(limit, int) and not isinstance(limit, bool) else DEFAULT_PULL_LIMIT
         )
 
-        changes = self._store.changes_since(since, limit)
-        # An empty page holds the client's cursor where it is: the phone stores
-        # next_cursor verbatim, so anything else would move it over changes it has
-        # not applied (or, from a live cursor, rewind it to the start of the log).
-        next_cursor = changes[-1].seq or since if changes else since
-        # `has_more` asks the log, not `head`: `head` is a monotonic counter, and
-        # collecting a tombstone that held the newest seq leaves it above every
-        # surviving row, which would tell the phone to pull again forever.
-        has_more = bool(self._store.changes_since(next_cursor, 1))
+        self._live_skipped = False
+        changes, next_cursor, has_more = await asyncio.to_thread(self._page, since, limit)
+        if not has_more and self._live_skipped:
+            # A change was accepted while the read was off the loop and was skipped
+            # as "still draining"; it may be above this page. Say there is more so
+            # the phone pulls again and finds it, instead of arming live streaming
+            # over a gap.
+            has_more = True
         if not has_more:
             # Armed before the await, not after: a change the Mac accepts while
             # this batch is being written would otherwise be dropped as "still
@@ -273,12 +316,30 @@ class SyncSession:
             except ChangeError as exc:
                 results.append({"id": _raw_id(raw), "status": "rejected", "reason": str(exc)})
                 continue
-            outcome = self._store.apply_change(change)
+            if change.updated_by != stream.peer_device_id:
+                # `updated_by` is the LWW tiebreak, so it must be the verified
+                # peer's own id: a claimed one would let this peer win ties as
+                # another device. Refused before the log sees it.
+                _logger.warning(
+                    "sync push from %s stamped updated_by %s; rejecting %s %s",
+                    stream.peer_device_id,
+                    change.updated_by,
+                    change.entity,
+                    change.id,
+                )
+                results.append(
+                    {"id": change.id, "status": "rejected", "reason": UPDATED_BY_MISMATCH}
+                )
+                continue
+            outcome = await asyncio.to_thread(self._store.apply_change, change)
             results.append(_push_result(change, outcome))
             if outcome.status == "applied":
                 accepted.append(_sequenced(change, outcome.seq))
                 cascaded.extend(outcome.cascade)
 
+        # Mirrored before the ack so a fault writing the ack cannot leave an
+        # applied change unmirrored; a hook fault never blocks the ack itself.
+        await _notify_applied(self._on_applied, accepted + cascaded)
         await self._send(stream, {"type": PUSH_ACK, "results": results})
 
         # The pusher already holds its own changes, but not the cascade the Mac
@@ -315,13 +376,18 @@ class SyncSession:
 class SyncHub:
     """Fan-out of accepted changes to every open session (section 6.3)."""
 
-    def __init__(self, store: SyncStore) -> None:
+    def __init__(self, store: SyncStore, *, on_applied: AppliedHook | None = None) -> None:
         """Bind the hub to the canonical store.
 
         Arguments:
             store: The canonical change log Mac-side writes are applied to.
+            on_applied: Awaited once for each published change the log accepted
+                as the winner and each cascade tombstone it triggered, with the
+                same semantics as :class:`SyncSession`'s hook. A hook that raises
+                is logged and does not fail the publish.
         """
         self._store = store
+        self._on_applied = on_applied
         self._sessions: list[SyncSession] = []
 
     @property
@@ -353,10 +419,12 @@ class SyncHub:
         Returns:
             The store's :class:`ApplyResult`.
         """
-        result = self._store.apply_change(change)
+        result = await asyncio.to_thread(self._store.apply_change, change)
         if result.status != "applied":
             return result
-        await self.broadcast([_sequenced(change, result.seq), *result.cascade])
+        applied = [_sequenced(change, result.seq), *result.cascade]
+        await _notify_applied(self._on_applied, applied)
+        await self.broadcast(applied)
         return result
 
     async def broadcast(self, changes: list[Change], exclude: SyncSession | None = None) -> None:
@@ -372,6 +440,17 @@ class SyncHub:
             if session is exclude:
                 continue
             await session.send_live(changes)
+
+
+async def _notify_applied(hook: AppliedHook | None, changes: list[Change]) -> None:
+    """Run the applied hook for each change, logging a fault instead of raising."""
+    if hook is None:
+        return
+    for change in changes:
+        try:
+            await hook(change)
+        except Exception:
+            _logger.exception("sync on_applied hook failed for %s %s", change.entity, change.id)
 
 
 def _needs_full_resync(

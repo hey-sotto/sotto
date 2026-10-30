@@ -166,7 +166,14 @@ the **phone edge** and in **packaging**:
   `unknown_alpn` (code 4) instead of falling through to the HTTP data bridge, and the configurable
   data ALPN may not equal a reserved one. An attach whose local client hangs up while waiting now
   returns without taking a stream (it used to orphan and swallow the next phone stream), and a
-  queued stream whose connection already closed is skipped. Still open: the orchestrator never
+  queued stream whose connection already closed is skipped. `SyncSession` is hardened for real
+  peers (#285): a pushed change must be stamped with the pusher's own verified endpoint id
+  (`updated_by` is the LWW tiebreak, so a mismatch is a `rejected` / `updated_by_mismatch` ack and
+  never reaches the log), every store call runs off the event loop (`asyncio.to_thread`, since the
+  SQL store retries with a blocking sleep), and `SyncSession` / `SyncHub` take an `on_applied`
+  hook awaited for each change the log accepted as the winner plus each cascade tombstone (a hook
+  fault is logged, never fatal). Because a pull now reads on a worker thread, `send_live` records
+  a skipped batch and the pull reports `has_more` rather than arm live streaming over it. Still open: the orchestrator never
   calls that attach or constructs a `SyncSession` (no acceptor in `main.py`), so an admitted sync
   stream just waits in the sidecar's queue. Also open: the phone mirror is in-memory only, so it
   backfills from `cursor = 0` each launch (the Room mirror the spec calls for is a drop-in behind
