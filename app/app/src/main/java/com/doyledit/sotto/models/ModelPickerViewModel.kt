@@ -13,6 +13,7 @@ import com.doyledit.sotto.transport.LocalSocketConnector
 import com.doyledit.sotto.transport.MacPeerStore
 import com.doyledit.sotto.transport.SidecarHost
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,23 +37,35 @@ import kotlinx.coroutines.launch
  * A failed operation surfaces as [ModelPickerUiState.error] rather than crashing the scope;
  * the picker stays usable and the local view resyncs on the next load.
  *
+ * Each Mac reply names the model that answered it, and those reports ([servedModels]) set
+ * the model in use directly: the model that actually answered wins over the last tap. A
+ * report counts as a confirmed switch, so a load already in flight cannot undo it, and it
+ * leaves a pending [ModelPickerUiState.switchingTo] alone.
+ *
  * @property client the model-management port.
  * @property notifier posts the completion notification when a download finishes.
+ * @param servedModels the tags the Mac reports serving replies with.
  */
 class ModelPickerViewModel(
     private val client: ModelsClient = UnpairedModelsClient,
     private val notifier: ModelDownloadNotifier = ModelDownloadNotifier.NONE,
+    servedModels: Flow<String> = ServedModels.reports,
 ) : ViewModel() {
     private val _state = MutableStateFlow(ModelPickerUiState())
     val state: StateFlow<ModelPickerUiState> = _state.asStateFlow()
 
     /**
-     * Counts the switches the Mac has confirmed. A load records it when it starts, and a
-     * catalog that comes back after a newer confirmation does not touch the model in use:
+     * Counts the switches the Mac has confirmed, plus the served-model reports, which confirm
+     * what the Mac is using just as well. A load records it when it starts, and a catalog
+     * that comes back after a newer confirmation does not touch the model in use:
      * its `active` was read before the switch, and taking it would show the previous model
      * while the Mac runs the new one. Read and written on the main thread only.
      */
     private var confirmedSwitches = 0
+
+    init {
+        viewModelScope.launch { servedModels.collect(::applyServed) }
+    }
 
     fun onIntent(intent: ModelPickerIntent) {
         when (intent) {
@@ -108,6 +121,15 @@ class ModelPickerViewModel(
                     load(retainError = true)
                 }
         }
+    }
+
+    /**
+     * Take [model] as the model in use. It is the newest truth about what answered, so it
+     * counts as a confirmed switch: a catalog read that started before it is stale.
+     */
+    private fun applyServed(model: String) {
+        confirmedSwitches++
+        _state.update { it.copy(activeModel = model) }
     }
 
     private fun download(model: String) {

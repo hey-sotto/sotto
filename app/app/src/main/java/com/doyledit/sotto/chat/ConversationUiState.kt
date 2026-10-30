@@ -86,6 +86,8 @@ fun reduceStreamEvent(
 ): ConversationUiState =
     when (event) {
         StreamEvent.RoleStarted -> state
+        // The served model feeds the model badge, not the transcript.
+        is StreamEvent.ServedBy -> state
         StreamEvent.ServedLocally -> state.markStreamingTurnLocal()
         is StreamEvent.Delta -> state.appendToStreamingTurn(event.content)
         is StreamEvent.Completed -> state.finalizeStreamingTurn()

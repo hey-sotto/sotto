@@ -7,6 +7,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -188,6 +189,76 @@ class ModelPickerViewModelTest {
             assertEquals("gemma4:31b", vm.state.value.activeModel)
             assertEquals("gemma4:31b", vm.state.value.activeLabel)
             assertFalse(vm.state.value.isLoading)
+        }
+
+    @Test
+    fun aRepeatedServedModelStillCorrectsTheBadge() =
+        runTest(dispatcher) {
+            val reports = MutableSharedFlow<String>(extraBufferCapacity = 4)
+            val client = FakeClient().apply { catalog = catalog.copy(active = "a") }
+            val vm = ModelPickerViewModel(client = client, servedModels = reports)
+            runCurrent()
+
+            reports.emit("a")
+            vm.onIntent(ModelPickerIntent.SelectActive("b"))
+            advanceUntilIdle()
+            assertEquals("b", vm.state.value.activeModel)
+
+            // The model that actually answered wins over the last tap.
+            reports.emit("a")
+            advanceUntilIdle()
+
+            assertEquals("a", vm.state.value.activeModel)
+        }
+
+    @Test
+    fun aLoadThatStartedBeforeAServedReportCannotUndoIt() =
+        runTest(dispatcher) {
+            val reports = MutableSharedFlow<String>(extraBufferCapacity = 4)
+            val client = FakeClient().apply { catalog = catalog.copy(active = "a") }
+            val vm = ModelPickerViewModel(client = client, servedModels = reports)
+            runCurrent()
+
+            // A load is in flight, holding the Mac's answer from before the reply.
+            val staleLoad = CompletableDeferred<Unit>()
+            client.catalogGate = staleLoad
+            vm.onIntent(ModelPickerIntent.Load)
+            runCurrent()
+
+            reports.emit("b")
+            advanceUntilIdle()
+            assertEquals("b", vm.state.value.activeModel)
+
+            staleLoad.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals("b", vm.state.value.activeModel)
+            assertFalse(vm.state.value.isLoading)
+        }
+
+    @Test
+    fun aServedReportLeavesAPendingSwitchAlone() =
+        runTest(dispatcher) {
+            val reports = MutableSharedFlow<String>(extraBufferCapacity = 4)
+            val client = FakeClient()
+            val vm = ModelPickerViewModel(client = client, servedModels = reports)
+            vm.onIntent(ModelPickerIntent.Load)
+            advanceUntilIdle()
+            val pending = CompletableDeferred<Unit>()
+            client.setActiveGate = pending
+
+            vm.onIntent(ModelPickerIntent.SelectActive("gemma4:31b"))
+            runCurrent()
+            reports.emit("gemma4:26b-mlx")
+            runCurrent()
+
+            assertEquals("gemma4:26b-mlx", vm.state.value.activeModel)
+            assertEquals("gemma4:31b", vm.state.value.switchingTo)
+
+            pending.complete(Unit)
+            advanceUntilIdle()
+            assertEquals("gemma4:31b", vm.state.value.activeModel)
+            assertNull(vm.state.value.switchingTo)
         }
 
     @Test

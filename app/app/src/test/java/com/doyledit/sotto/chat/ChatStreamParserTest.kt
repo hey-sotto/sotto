@@ -15,6 +15,21 @@ import org.junit.Test
  */
 class ChatStreamParserTest {
     @Test
+    fun servedModelReadsTheChunkModel() {
+        val line = """data: {"model":"gemma4:26b-mlx","choices":[{"delta":{"role":"assistant"}}]}"""
+        assertEquals("gemma4:26b-mlx", ChatStreamParser.servedModel(line))
+        assertNull(ChatStreamParser.servedModel("data: [DONE]"))
+    }
+
+    @Test
+    fun servedModelIgnoresABlankOrMissingModel() {
+        assertNull(ChatStreamParser.servedModel("""data: {"model":"  ","choices":[{"delta":{"content":"x"}}]}"""))
+        assertNull(ChatStreamParser.servedModel("""data: {"choices":[{"delta":{"content":"x"}}]}"""))
+        assertNull(ChatStreamParser.servedModel(": ping"))
+        assertNull(ChatStreamParser.servedModel("data: not-json"))
+    }
+
+    @Test
     fun roleFirstChunkDecodesToRoleStarted() {
         val line = """data: {"choices":[{"delta":{"role":"assistant"}}]}"""
         assertEquals(StreamEvent.RoleStarted, ChatStreamParser.parseLine(line))

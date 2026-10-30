@@ -13,12 +13,12 @@ import java.io.File
  * the download flow in #226. Everything else about the fallback keys off [isInstalled], so
  * a phone without the bundle simply behaves as it did before the fallback existed.
  *
- * The tag is a placeholder that config overrides (`SOTTO_MODEL_EDGE`,
- * docs/specs/config-and-secrets.md), which is why it is a single named default here rather
- * than a literal spread through the code.
+ * The tag is a constant in the app, named once here rather than spread through the code.
+ * This model only ever answers on the phone: the Mac never serves it, and a turn it answers
+ * never reports a served model, so a local answer never changes the Mac model badge.
  */
 object EdgeModel {
-    /** The edge tier's model tag (docs/specs/agent-loop.md section 5). */
+    /** The on-device model's tag. */
     const val DEFAULT_TAG: String = "gemma4:e4b"
 
     /** The subdirectory of the app's files dir that holds installed model bundles. */

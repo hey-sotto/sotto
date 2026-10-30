@@ -11,6 +11,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.doyledit.sotto.llm.MediaPipeOnDeviceLlm
+import com.doyledit.sotto.models.ServedModelSink
+import com.doyledit.sotto.models.ServedModels
 import com.doyledit.sotto.notify.Alerts
 import com.doyledit.sotto.projects.ProjectsClient
 import com.doyledit.sotto.session.InMemorySessionStateRepository
@@ -79,8 +81,10 @@ import kotlinx.coroutines.launch
  * @property linkStatusSource the live status of the iroh link to the Mac.
  * @property sessionStore the device-local store of the last-open project and unsent draft.
  * @property edgeReady whether the phone's own model can answer a turn without the Mac.
+ * @property servedModels receives the model each Mac reply names ([StreamEvent.ServedBy]),
+ *     which keeps the model badge on the model that actually answered.
  */
-@Suppress("LongParameterList") // seam-injection aggregation point; 3 of 7 params are defaulted
+@Suppress("LongParameterList") // seam-injection aggregation point; 4 of 8 params are defaulted
 class ConversationViewModel(
     private val client: ChatCompletionsClient,
     private val projectsClient: ProjectsClient,
@@ -89,6 +93,7 @@ class ConversationViewModel(
     private val chatsClient: ChatsClient = StubChatsClient,
     private val edgeReady: () -> Boolean = { false },
     private val onLinkOnline: suspend () -> Unit = {},
+    private val servedModels: ServedModelSink = ServedModels,
 ) : ViewModel() {
     /**
      * Convenience constructor for callers that do not persist the session: it wires the
@@ -241,6 +246,7 @@ class ConversationViewModel(
                     // The phone only answers a turn the Mac produced nothing for, so this
                     // is itself evidence the link moved since the last check.
                     StreamEvent.ServedLocally -> linkStatusSource.recheck()
+                    is StreamEvent.ServedBy -> servedModels.report(event.model)
                     else -> Unit
                 }
                 _state.update { reduceStreamEvent(it, event) }

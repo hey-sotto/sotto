@@ -10,12 +10,13 @@ import kotlinx.serialization.Serializable
  * Wire shape of a `chat.completion.chunk` SSE payload (docs/specs/api.md section 8.2).
  *
  * Only the fields the client acts on are modelled; unknown fields (`id`, `object`,
- * `created`, `model`, `usage`) are ignored by the decoder. `choices` is empty on the
- * optional usage-only chunk, and `error` is present only on the mid-stream error
- * envelope (section 9.2).
+ * `created`, `usage`) are ignored by the decoder. `model` is the tag the Mac served the
+ * reply with, carried on every chunk. `choices` is empty on the optional usage-only
+ * chunk, and `error` is present only on the mid-stream error envelope (section 9.2).
  */
 @Serializable
 data class ChatCompletionChunk(
+    val model: String? = null,
     val choices: List<ChunkChoice> = emptyList(),
     val error: ChunkError? = null,
 )

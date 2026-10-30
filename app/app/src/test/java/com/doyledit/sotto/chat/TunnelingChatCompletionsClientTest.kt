@@ -90,13 +90,56 @@ class TunnelingChatCompletionsClientTest {
         }
 
     @Test
+    fun aTurnEmitsServedByOnceBeforeTheRoleChunk() =
+        runBlocking {
+            val http =
+                httpResponse(
+                    "200 OK",
+                    """data: {"model":"gemma4:26b-mlx","choices":[{"delta":{"role":"assistant"}}]}""" + "\n\n",
+                    """data: {"model":"gemma4:26b-mlx","choices":[{"delta":{"content":"hi"}}]}""" + "\n\n",
+                    """data: {"model":"gemma4:26b-mlx","choices":[{"delta":{},"finish_reason":"stop"}]}""" +
+                        "\n\n",
+                    "data: [DONE]\n\n",
+                )
+            val connector = FakeConnector(server(HELLO_OK + "\n" + TUNNEL_OK + "\n", http))
+            val client = TunnelingChatCompletionsClient(connector, MacPeer(MAC))
+
+            val events = client.stream(listOf(ChatMessage(Role.User, "hi"))).toList()
+
+            assertEquals(
+                listOf(
+                    StreamEvent.ServedBy("gemma4:26b-mlx"),
+                    StreamEvent.RoleStarted,
+                    StreamEvent.Delta("hi"),
+                    StreamEvent.Completed("stop"),
+                    StreamEvent.Done,
+                ),
+                events,
+            )
+        }
+
+    @Test
+    fun theRequestSendsModelSotto() =
+        runBlocking {
+            val connector =
+                FakeConnector(
+                    server(HELLO_OK + "\n" + TUNNEL_OK + "\n", httpResponse("200 OK", "data: [DONE]\n\n")),
+                )
+            TunnelingChatCompletionsClient(connector, MacPeer(MAC))
+                .stream(listOf(ChatMessage(Role.User, "ping"))).toList()
+
+            val requestBody = connector.sent.toByteArray().decodeToString()
+            assertTrue(requestBody.contains("\"model\":\"sotto\""))
+        }
+
+    @Test
     fun sendsHelloTunnelOpenAndAStreamingChatRequest() =
         runBlocking {
             val connector =
                 FakeConnector(
                     server(HELLO_OK + "\n" + TUNNEL_OK + "\n", httpResponse("200 OK", "data: [DONE]\n\n")),
                 )
-            TunnelingChatCompletionsClient(connector, MacPeer(MAC), model = "sotto-fast")
+            TunnelingChatCompletionsClient(connector, MacPeer(MAC))
                 .stream(listOf(ChatMessage(Role.User, "ping"))).toList()
 
             val sent = connector.sent.toByteArray().decodeToString()

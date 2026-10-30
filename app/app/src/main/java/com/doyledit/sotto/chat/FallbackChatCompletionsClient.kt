@@ -83,6 +83,8 @@ class FallbackChatCompletionsClient(
                         emit(event)
                     }
 
+                    // RoleStarted and ServedBy are metadata: forwarded, but no reply text is
+                    // shown yet, so the turn can still reroute.
                     else -> emit(event)
                 }
             }

@@ -37,13 +37,31 @@ object ChatStreamParser {
         }
     }
 
-    private fun decodeChunk(payload: String): StreamEvent? {
-        val chunk =
-            runCatching {
-                json.decodeFromString(ChatCompletionChunk.serializer(), payload)
-            }.getOrNull()
-        return chunk?.toEvent()
+    /**
+     * Reads the served model off a single SSE line.
+     *
+     * @param line one raw line from the event stream, with or without a trailing newline.
+     * @return the chunk's non-blank `model`, or `null` for any other line.
+     */
+    fun servedModel(line: String): String? =
+        chunkPayload(line)
+            ?.let(::decode)
+            ?.model
+            ?.takeIf(String::isNotBlank)
+
+    private fun chunkPayload(line: String): String? {
+        val trimmed = line.trimEnd()
+        if (!trimmed.startsWith(DATA_PREFIX)) return null
+        val payload = trimmed.removePrefix(DATA_PREFIX).trim()
+        return payload.takeUnless { it.isEmpty() || it == DONE_SENTINEL }
     }
+
+    private fun decodeChunk(payload: String): StreamEvent? = decode(payload)?.toEvent()
+
+    private fun decode(payload: String): ChatCompletionChunk? =
+        runCatching {
+            json.decodeFromString(ChatCompletionChunk.serializer(), payload)
+        }.getOrNull()
 
     private fun ChatCompletionChunk.toEvent(): StreamEvent? {
         val choice = choices.firstOrNull()
