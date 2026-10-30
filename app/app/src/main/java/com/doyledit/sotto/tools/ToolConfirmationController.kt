@@ -3,17 +3,21 @@
 
 package com.doyledit.sotto.tools
 
+import android.util.Log
 import com.doyledit.sotto.notify.AlertSink
 import com.doyledit.sotto.notify.AlertSlot
 import com.doyledit.sotto.notify.SottoAlert
 import com.doyledit.sotto.tools.control.Decision
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
 
 /**
  * The immutable state of the confirmation surface (the MVI shape from CLAUDE.md): the one
@@ -64,6 +68,12 @@ sealed interface ToolConfirmationEffect {
  * the app is on screen and clears the moment the confirmation resolves, is cancelled, or is
  * replaced by the next queued card.
  *
+ * When the owner is talking to Sotto (in-app voice mode or the wake overlay), a card would defeat
+ * the point of hands-free, so an open voice surface registers a [VoiceConfirmer] with
+ * [registerVoice] and a request arriving while one is registered is asked out loud instead: no
+ * card, no tray alert (docs/specs/tools.md section 3.4). Either way the decision lands in the
+ * same pending entry, and the first decision wins: a late tap or a late spoken answer is ignored.
+ *
  * Arguments:
  *     alerts: Where the waiting-confirmation alert goes; defaults to a sink that drops it.
  */
@@ -72,6 +82,7 @@ class ToolConfirmationController(
 ) : ConfirmationPrompter {
     private val lock = Any()
     private val queue = LinkedHashMap<String, Pending>()
+    private var voice: VoiceConfirmer? = null
 
     private val _state = MutableStateFlow(ToolConfirmationUiState())
 
@@ -83,46 +94,110 @@ class ToolConfirmationController(
     /** One-shot effects emitted when a decision is made. */
     val effects: Flow<ToolConfirmationEffect> = effectChannel.receiveAsFlow()
 
+    /**
+     * Route confirmations to [session] while it is registered, instead of the card. The latest
+     * registration wins; a request already being asked keeps its session.
+     *
+     * Arguments:
+     *     session: The open voice surface's confirmer.
+     */
+    fun registerVoice(session: VoiceConfirmer) {
+        synchronized(lock) { voice = session }
+    }
+
+    /**
+     * Stop routing confirmations to a voice session, so the next one goes to the card.
+     *
+     * Arguments:
+     *     session: The session that is going away; when given, only that session is
+     *         unregistered, so a surface closing late cannot unregister a newer one. Null
+     *         unregisters whichever session is registered.
+     */
+    fun unregisterVoice(session: VoiceConfirmer? = null) {
+        synchronized(lock) { if (session == null || voice === session) voice = null }
+    }
+
     override suspend fun confirm(request: ConfirmationRequest): Decision {
         val deferred = CompletableDeferred<Decision>()
-        val head =
+        val (spoken, head) =
             synchronized(lock) {
-                queue[request.invocationId] = Pending(request, deferred)
-                publishHead()
+                val session = voice
+                queue[request.invocationId] = Pending(request, deferred, spoken = session != null)
+                session to publishHead()
             }
-        alertHead(head)
+        if (spoken == null) alertHead(head)
         return try {
-            deferred.await()
+            if (spoken == null) deferred.await() else askAloud(spoken, request, deferred)
         } finally {
             val next =
                 synchronized(lock) {
                     queue.remove(request.invocationId)
                     publishHead()
                 }
-            alertHead(next)
+            // A spoken request was never the card, so removing it changes nothing on screen.
+            if (spoken == null) alertHead(next)
         }
     }
 
     /** Fold a card tap into the pending invocation, resolving its suspended [confirm]. */
     fun onIntent(intent: ToolConfirmationIntent) {
-        val (invocationId, decision) =
-            when (intent) {
-                is ToolConfirmationIntent.Approve -> intent.invocationId to Decision.APPROVED
-                is ToolConfirmationIntent.Deny -> intent.invocationId to Decision.DENIED
+        when (intent) {
+            is ToolConfirmationIntent.Approve -> decide(intent.invocationId, Decision.APPROVED)
+            is ToolConfirmationIntent.Deny -> decide(intent.invocationId, Decision.DENIED)
+        }
+    }
+
+    /**
+     * Ask [session] while also accepting a tap, returning whichever decides first. The question
+     * is cancelled once a decision exists, so a tap silences it.
+     */
+    private suspend fun askAloud(
+        session: VoiceConfirmer,
+        request: ConfirmationRequest,
+        deferred: CompletableDeferred<Decision>,
+    ): Decision =
+        coroutineScope {
+            val asking = launch { decide(request.invocationId, askSafely(session, request)) }
+            try {
+                deferred.await()
+            } finally {
+                asking.cancel()
             }
-        val pending = synchronized(lock) { queue[invocationId] }
-        if (pending != null) {
-            pending.deferred.complete(decision)
+        }
+
+    /** A voice session that fails denies: nothing runs without a clear yes. */
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun askSafely(
+        session: VoiceConfirmer,
+        request: ConfirmationRequest,
+    ): Decision =
+        try {
+            session.ask(request)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Log.w(TAG, "spoken confirmation failed; denying", failure)
+            Decision.DENIED
+        }
+
+    /** Resolve [invocationId] with [decision] unless it was already decided. */
+    private fun decide(
+        invocationId: String,
+        decision: Decision,
+    ) {
+        val pending = synchronized(lock) { queue[invocationId] } ?: return
+        if (pending.deferred.complete(decision)) {
             effectChannel.trySend(ToolConfirmationEffect.Decided(invocationId, decision))
         }
     }
 
     /**
-     * Publish the oldest queued request as the visible card and return it, so the caller can
-     * mirror it to the tray outside the lock rather than calling out while holding it.
+     * Publish the oldest queued request that is not being asked out loud as the visible card and
+     * return it, so the caller can mirror it to the tray outside the lock rather than calling out
+     * while holding it.
      */
     private fun publishHead(): ConfirmationRequest? {
-        val head = queue.values.firstOrNull()?.request
+        val head = queue.values.firstOrNull { !it.spoken }?.request
         _state.value = ToolConfirmationUiState(pending = head)
         return head
     }
@@ -139,5 +214,10 @@ class ToolConfirmationController(
     private data class Pending(
         val request: ConfirmationRequest,
         val deferred: CompletableDeferred<Decision>,
+        val spoken: Boolean,
     )
+
+    private companion object {
+        const val TAG = "SottoConfirm"
+    }
 }

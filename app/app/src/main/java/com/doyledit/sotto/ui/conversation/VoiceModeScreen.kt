@@ -54,12 +54,15 @@ import com.doyledit.sotto.chat.Role
 import com.doyledit.sotto.ui.a11y.SpokenText
 import com.doyledit.sotto.ui.a11y.announces
 import com.doyledit.sotto.ui.a11y.decorative
+import com.doyledit.sotto.ui.tools.ToolConfirmationHost
+import com.doyledit.sotto.voice.ConfirmationVoiceState
 import com.doyledit.sotto.voice.OnDeviceDictation
 import com.doyledit.sotto.voice.OnDeviceTts
 import com.doyledit.sotto.voice.StreamingSpeechSegmenter
 import com.doyledit.sotto.voice.VoiceEarcon
 import com.doyledit.sotto.voice.VoiceInputMode
 import com.doyledit.sotto.voice.VoicePreferencesStore
+import kotlinx.coroutines.delay
 
 /** The stages of a voice turn. Idle is the resting state in push-to-talk (awaiting a hold). */
 internal enum class VoicePhase { Idle, Listening, Thinking, Speaking }
@@ -94,10 +97,19 @@ internal data class VoiceModeActions(
  * still generating rather than after the whole reply lands.
  *
  * Two modes (from the settings gear): hands-free finalizes on a pause and loops; push-to-
- * talk listens only while a button is held. The loop is half-duplex: the mic is closed while a
- * reply plays so the recognizer never transcribes Sotto's own voice (which tripped a false
- * barge-in), then reopens for the next turn. In push-to-talk, holding the button during a reply
- * still interrupts it.
+ * talk listens only while a button is held, except that a reply ending in a question ("Mobile or
+ * home?") reopens the mic once so it can be answered without a tap. The loop is half-duplex: the
+ * mic is closed while a reply plays so the recognizer never transcribes Sotto's own voice (which
+ * tripped a false barge-in), then reopens for the next turn. In push-to-talk, holding the button
+ * during a reply still interrupts it.
+ *
+ * While the loop is open (and not muted) it registers a [VoiceConfirmationSession] with the tool
+ * loop's [com.doyledit.sotto.tools.ToolConfirmationController], so a high-risk tool the owner
+ * asked for out loud ("text Mom that I'm on my way home") is confirmed out loud rather than with
+ * a card nobody is looking at (docs/specs/tools.md section 3.4). While that question owns the
+ * voice and the mic, the loop's own listening, chime, and reply speech stand down, and the
+ * surface shows the question's speaking and listening as its own phases. Leaving the loop closes
+ * the session, which denies a question still waiting for its answer.
  *
  * This composable owns all the loop state and effects and renders the settings sheet (which is
  * bound to that state), then returns the current [VoiceModeUi] and [VoiceModeActions] for the
@@ -140,6 +152,12 @@ internal fun rememberVoiceLoop(
     val segmenter = remember { StreamingSpeechSegmenter() }
     val handsFree = preferences.mode == VoiceInputMode.HANDS_FREE
     val restPhase = if (handsFree) VoicePhase.Listening else VoicePhase.Idle
+    // Push-to-talk reopened the mic once because the reply asked something.
+    var followUp by remember { mutableStateOf(false) }
+    val confirmation = rememberSpokenConfirmation(dictation, tts, prefsStore, muted)
+    val confirmState by confirmation.state.collectAsStateWithLifecycle()
+    // A spoken tool confirmation owns the voice and the mic right now.
+    val confirming = confirmState != ConfirmationVoiceState.IDLE
 
     // Switching mode resets to that mode's resting state.
     LaunchedEffect(preferences.mode) {
@@ -156,8 +174,9 @@ internal fun rememberVoiceLoop(
     // the assistant's own loud voice), which tripped barge-in and cut the reply off as it started
     // to speak. The reply now plays uninterrupted, then the mic reopens for the next turn. Off
     // when muted or in settings.
-    LaunchedEffect(handsFree, phase, muted, showSettings) {
-        if (!handsFree) return@LaunchedEffect
+    LaunchedEffect(handsFree, phase, muted, showSettings, confirming) {
+        // A confirmation question runs the mic itself; cancelling it here would end the answer.
+        if (!handsFree || confirming) return@LaunchedEffect
         val shouldListen = !muted && !showSettings && phase == VoicePhase.Listening
         if (shouldListen) {
             if (!dictationState.isListening) dictation.start(handsFree = true)
@@ -171,14 +190,32 @@ internal fun rememberVoiceLoop(
     // wake overlay: in-app voice mode was opened by a deliberate tap, so its onset is not in doubt
     // and a chime every hands-free turn would just be noise.
     LaunchedEffect(chimeOnListen, dictationState.capturing) {
-        if (chimeOnListen && dictationState.capturing) VoiceEarcon.playListening()
+        // A confirmation question plays its own chime as it starts listening.
+        if (chimeOnListen && dictationState.capturing && !confirming) VoiceEarcon.playListening()
+    }
+
+    // The question cut the reply's speech stream to speak; whatever the reply says after the tool
+    // result ("Sent.") opens a fresh one.
+    LaunchedEffect(confirming) {
+        if (confirming) streamingTts = false
+    }
+
+    // A push-to-talk follow-up nobody answers closes again rather than holding the mic open.
+    LaunchedEffect(followUp, phase, dictationState.partialText.isBlank()) {
+        if (!followUp || phase != VoicePhase.Listening || dictationState.partialText.isNotBlank()) return@LaunchedEffect
+        delay(FOLLOW_UP_SILENCE_MS)
+        dictation.cancel()
+        followUp = false
+        phase = VoicePhase.Idle
     }
 
     // A finished utterance becomes a chat turn.
     LaunchedEffect(dictationState.finalText) {
         val text = dictationState.finalText
-        if (phase == VoicePhase.Listening && !text.isNullOrBlank()) {
+        // An answer to a confirmation question is the question's, never a new chat turn.
+        if (phase == VoicePhase.Listening && !confirming && !text.isNullOrBlank()) {
             Log.i(VOICE_TAG, "utterance -> send (${text.length} chars)")
+            followUp = false
             phase = VoicePhase.Thinking
             segmenter.reset()
             turnBaselineMessages = chatState.messages.size
@@ -191,8 +228,17 @@ internal fun rememberVoiceLoop(
     // Speak the reply sentence by sentence as it streams in, so the first words are audible
     // while the model is still generating (the design's core latency trick).
     val assistantReply = chatState.messages.lastOrNull { it.role == Role.Assistant }?.content
-    LaunchedEffect(ttsTurnActive, chatState.messages.size, assistantReply, chatState.isStreaming, chatState.error) {
-        if (!ttsTurnActive) return@LaunchedEffect
+    LaunchedEffect(
+        ttsTurnActive,
+        chatState.messages.size,
+        assistantReply,
+        chatState.isStreaming,
+        chatState.error,
+        confirming,
+    ) {
+        // Hold the reply while a confirmation question is speaking or listening; it resumes, in a
+        // fresh stream, once the question is answered.
+        if (!ttsTurnActive || confirming) return@LaunchedEffect
         // Wait until the new turn's messages are visible: the collected state lags the send,
         // so on the first frame it still shows the previous, already-spoken reply.
         if (chatState.messages.size <= turnBaselineMessages) return@LaunchedEffect
@@ -223,11 +269,23 @@ internal fun rememberVoiceLoop(
     }
 
     // Speech finished: back to rest, which reopens the mic for the next turn in hands-free via
-    // the listen effect above.
-    LaunchedEffect(speaking, phase) {
-        if (phase == VoicePhase.Speaking && !speaking) {
+    // the listen effect above. Only once the reply is complete: a confirmation question cuts the
+    // reply's speech mid-turn, which is not the end of the reply. A reply that asked something
+    // reopens the mic in push-to-talk too, for one answer.
+    LaunchedEffect(speaking, phase, ttsTurnActive, confirming) {
+        val replyHeard = !speaking && !ttsTurnActive && !confirming
+        if (phase == VoicePhase.Speaking && replyHeard) {
             streamingTts = false
-            phase = restPhase
+            // Push-to-talk has no mute, so only the open settings sheet holds the follow-up off.
+            val next = phaseAfterReply(assistantReply.orEmpty(), handsFree)
+            val askedSomething = !handsFree && next == VoicePhase.Listening
+            if (askedSomething && !showSettings) {
+                followUp = true
+                dictation.start(handsFree = true)
+                phase = VoicePhase.Listening
+            } else {
+                phase = restPhase
+            }
         }
     }
 
@@ -241,15 +299,24 @@ internal fun rememberVoiceLoop(
         }
     }
 
-    val ui = VoiceModeUi(phase, preferences.mode, dictationState.level, dictationState.partialText, muted)
+    // A confirmation question shows as Sotto speaking, then as listening for the answer.
+    val shownPhase =
+        when (confirmState) {
+            ConfirmationVoiceState.SPEAKING -> VoicePhase.Speaking
+            ConfirmationVoiceState.LISTENING -> VoicePhase.Listening
+            ConfirmationVoiceState.IDLE -> phase
+        }
+    val ui = VoiceModeUi(shownPhase, preferences.mode, dictationState.level, dictationState.partialText, muted)
     val actions =
         VoiceModeActions(
             onToggleMute = { muted = !muted },
             onOpenSettings = { showSettings = true },
             onExit = onExit,
             onHoldStart = {
-                // Holding to talk also barges in on a playing reply.
-                if (!handsFree && (phase == VoicePhase.Idle || phase == VoicePhase.Speaking)) {
+                // Holding to talk also barges in on a playing reply, but not on a confirmation
+                // question, which is waiting for a spoken answer of its own.
+                val canHold = !handsFree && !confirming
+                if (canHold && (phase == VoicePhase.Idle || phase == VoicePhase.Speaking)) {
                     if (phase == VoicePhase.Speaking) {
                         tts.stop()
                         streamingTts = false
@@ -260,7 +327,7 @@ internal fun rememberVoiceLoop(
                 }
             },
             onHoldEnd = {
-                if (!handsFree && phase == VoicePhase.Listening) dictation.stop()
+                if (!handsFree && !confirming && phase == VoicePhase.Listening) dictation.stop()
             },
         )
 
@@ -296,6 +363,10 @@ internal data class VoiceLoopState(
  * Full-screen voice conversation (the design's "Hey SOTTO" loop). Runs the shared
  * [rememberVoiceLoop] and draws it edge to edge. Voice and text share the same
  * [ConversationViewModel].
+ *
+ * A high-risk confirmation is normally asked out loud here; while the mic is muted it falls back
+ * to the card, which this screen draws over itself, since it covers the conversation screen that
+ * would otherwise host it.
  */
 @Composable
 fun VoiceModeScreen(
@@ -305,7 +376,10 @@ fun VoiceModeScreen(
     onExit: () -> Unit,
 ) {
     val loop = rememberVoiceLoop(viewModel, dictation, tts, onExit)
-    VoiceModeContent(ui = loop.ui, actions = loop.actions)
+    Box(modifier = Modifier.fillMaxSize()) {
+        VoiceModeContent(ui = loop.ui, actions = loop.actions)
+        ToolConfirmationHost(modifier = Modifier.align(Alignment.TopCenter).systemBarsPadding())
+    }
 }
 
 @Composable
@@ -517,6 +591,9 @@ private fun spokenCaption(ui: VoiceModeUi): String =
     }
 
 private const val VOICE_TAG = "SottoVoice"
+
+/** How long a push-to-talk follow-up waits for the owner to start answering. */
+private const val FOLLOW_UP_SILENCE_MS = 8_000L
 
 /** Short phrases played at random when previewing a voice in settings. */
 private val VOICE_SAMPLES =

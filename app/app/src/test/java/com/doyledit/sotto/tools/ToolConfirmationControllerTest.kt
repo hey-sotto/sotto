@@ -9,13 +9,16 @@ import com.doyledit.sotto.notify.RecordingNotifier
 import com.doyledit.sotto.notify.SottoAlert
 import com.doyledit.sotto.tools.control.Decision
 import com.doyledit.sotto.tools.control.Risk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -161,4 +164,115 @@ class ToolConfirmationControllerTest {
             second.await()
             assertNull(controller.state.value.pending)
         }
+
+    @Test
+    fun cardUsedWhenNoVoiceSession() =
+        runTest {
+            val notifier = RecordingNotifier()
+            val controller = ToolConfirmationController(AlertCenter(notifier))
+            val voice = VoiceConfirmer { error("an unregistered voice session must not be asked") }
+            controller.registerVoice(voice)
+            controller.unregisterVoice(voice)
+
+            val pending = async { controller.confirm(request("call_1")) }
+            runCurrent()
+
+            assertEquals("call_1", controller.state.value.pending?.invocationId)
+            assertEquals(SottoAlert.ActionNeeded("send_sms", "Run send_sms?"), notifier.posted.single())
+            controller.onIntent(ToolConfirmationIntent.Approve("call_1"))
+            assertEquals(Decision.APPROVED, pending.await())
+        }
+
+    @Test
+    fun anActiveVoiceSessionAnswersInsteadOfTheCard() =
+        runTest {
+            val notifier = RecordingNotifier()
+            val controller = ToolConfirmationController(AlertCenter(notifier))
+            val asked = mutableListOf<String>()
+            controller.registerVoice(
+                VoiceConfirmer { request ->
+                    asked += request.invocationId
+                    Decision.APPROVED
+                },
+            )
+
+            assertEquals(Decision.APPROVED, controller.confirm(request("call_1")))
+            assertEquals(listOf("call_1"), asked)
+            // Spoken, so no card and no tray alert asking for a tap.
+            assertNull(controller.state.value.pending)
+            assertTrue(notifier.posted.isEmpty())
+        }
+
+    @Test
+    fun unregisteringAnotherSessionKeepsTheActiveOne() =
+        runTest {
+            val controller = ToolConfirmationController()
+            val active = VoiceConfirmer { Decision.DENIED }
+            controller.registerVoice(active)
+            controller.unregisterVoice(VoiceConfirmer { Decision.APPROVED })
+
+            assertEquals(Decision.DENIED, controller.confirm(request("call_1")))
+        }
+
+    @Test
+    fun firstDecisionWins() =
+        runTest {
+            val controller = ToolConfirmationController()
+            val effects = mutableListOf<ToolConfirmationEffect>()
+            val collector = launch { controller.effects.collect { effects.add(it) } }
+            val spoken = CompletableDeferred<Decision>()
+            controller.registerVoice(VoiceConfirmer { spoken.await() })
+
+            val pending = async { controller.confirm(request("call_1")) }
+            runCurrent()
+            // A tap (from the notification, say) lands before the spoken answer, then a second
+            // tap and the spoken yes arrive late: only the first decision counts.
+            controller.onIntent(ToolConfirmationIntent.Deny("call_1"))
+            controller.onIntent(ToolConfirmationIntent.Approve("call_1"))
+            spoken.complete(Decision.APPROVED)
+
+            assertEquals(Decision.DENIED, pending.await())
+            runCurrent()
+            assertEquals(listOf(ToolConfirmationEffect.Decided("call_1", Decision.DENIED)), effects)
+            collector.cancel()
+        }
+
+    @Test
+    fun aVoiceSessionThatFailsDenies() =
+        runTest {
+            val controller = ToolConfirmationController()
+            controller.registerVoice(VoiceConfirmer { error("recognizer crashed") })
+
+            assertEquals(Decision.DENIED, controller.confirm(request("call_1")))
+        }
+
+    @Test
+    fun cancellingASpokenConfirmationStopsTheQuestion() =
+        runTest {
+            val controller = ToolConfirmationController()
+            var stopped = false
+            controller.registerVoice(
+                VoiceConfirmer {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        stopped = true
+                    }
+                },
+            )
+            val pending = launch { controller.confirm(request("call_1")) }
+            runCurrent()
+
+            pending.cancel()
+            runCurrent()
+
+            assertTrue("the 120 s budget or a barge-in must silence the question", stopped)
+        }
+
+    @Test
+    fun theRequestCarriesTheReadBackAndArguments() {
+        val withDefaults = request("call_1")
+        assertEquals("a request with no read-back speaks its prompt", "Run send_sms?", withDefaults.readBack)
+        assertEquals(emptyMap<String, String>(), withDefaults.arguments)
+    }
 }

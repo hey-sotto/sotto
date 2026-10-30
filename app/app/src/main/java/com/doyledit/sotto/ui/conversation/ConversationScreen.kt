@@ -69,6 +69,7 @@ import com.doyledit.sotto.ui.a11y.SpokenText
 import com.doyledit.sotto.ui.a11y.readsAs
 import com.doyledit.sotto.ui.a11y.traversalGroup
 import com.doyledit.sotto.ui.models.ModelPickerBadge
+import com.doyledit.sotto.ui.tools.ToolConfirmationHost
 import com.doyledit.sotto.voice.OnDeviceDictation
 import com.doyledit.sotto.voice.OnDeviceTts
 import com.doyledit.sotto.voice.VoiceEngines
@@ -271,6 +272,10 @@ fun ConversationContent(
                 )
             }
         }
+        // A high-risk tool asked for in a typed turn waits on its card, just above the composer.
+        // The card reads the process-wide tool loop, not this screen's state: the background
+        // tool loop is what suspends on the tap.
+        ToolConfirmationHost()
         TranscriptPreview(voice)
         Composer(
             input = state.input,

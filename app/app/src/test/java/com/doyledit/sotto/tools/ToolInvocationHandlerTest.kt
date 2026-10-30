@@ -19,6 +19,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -280,6 +281,53 @@ class ToolInvocationHandlerTest {
             val result = stream.sent().results().single()
             assertEquals(ResultStatus.DENIED, result.status)
             assertEquals("user_denied", result.error?.code)
+        }
+
+    @Test
+    fun theConfirmationReadsBackTheResolvedRecipientAndBody() =
+        runTest {
+            val stream = FakeControlStream()
+            val asked = mutableListOf<ConfirmationRequest>()
+            val resolving =
+                object : DeviceToolExecutor {
+                    override suspend fun execute(
+                        tool: String,
+                        arguments: JsonElement,
+                    ): ToolOutcome = ToolOutcome.Ok(buildJsonObject { })
+
+                    override suspend fun prepare(
+                        tool: String,
+                        arguments: JsonElement,
+                    ): ToolPreparation =
+                        ToolPreparation.Ready(
+                            buildJsonObject {
+                                put("to", "+14155550123")
+                                put("body", "I'm on my way home")
+                            },
+                            recipient = "Mom (mobile) +14155550123",
+                        )
+                }
+            val handler =
+                handler(
+                    stream,
+                    snapshot = CapabilitySnapshot(setOf(Capability.SMS), false),
+                    prompter = { request ->
+                        asked += request
+                        Decision.APPROVED
+                    },
+                    executor = resolving,
+                )
+            val job = launch { handler.run() }
+            stream.deliver(invoke("send_sms", Risk.HIGH, requiresConfirmation = true))
+            stream.endInbound()
+            job.join()
+
+            val request = asked.single()
+            assertEquals("Text Mom's mobile: I'm on my way home. Send it?", request.readBack)
+            assertEquals(mapOf("to" to "+14155550123", "body" to "I'm on my way home"), request.arguments)
+            assertEquals("Mom (mobile) +14155550123", request.recipient)
+            // The Mac's own wording stays the prompt (and the tray alert's text).
+            assertEquals("Do send_sms?", request.prompt)
         }
 
     @Test

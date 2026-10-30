@@ -70,18 +70,25 @@ interface ToolAvailability {
 }
 
 /**
- * One high-risk tool call awaiting a human's decision on a confirmation card (docs/specs/
- * tools.md section 3.4). The handler hands this to a [ConfirmationPrompter] and suspends on
- * the answer; the barge-in and the 120 s budget cancel that suspension.
+ * One high-risk tool call awaiting a human's decision, asked out loud when a voice session is
+ * active and on a confirmation card otherwise (docs/specs/tools.md section 3.4). The handler
+ * hands this to a [ConfirmationPrompter] and suspends on the answer; the barge-in and the 120 s
+ * budget cancel that suspension.
+ *
+ * Everything here stays on the phone: [recipient], [arguments], and [readBack] carry the real
+ * name and number, which never go to the Mac.
  *
  * Arguments:
  *     invocationId: The `tool_calls[].id` this decision correlates to.
  *     turnId: The agent turn the invocation belongs to.
  *     tool: The tool `name` about to run.
  *     risk: The canonical risk tier, so the card can style the warning.
- *     prompt: The plain-text one-liner shown to the human.
- *     recipient: Who the action reaches once the phone has resolved it (`Mom (mobile)`, or the
- *         number), or null for a tool with no recipient.
+ *     prompt: The Mac's plain-text one-liner (also the tray alert's text).
+ *     recipient: Who the action reaches once the phone has resolved it (`Mom (mobile)
+ *         +14155550123`, or the number), or null for a tool with no recipient.
+ *     arguments: The resolved arguments, flattened to strings, so the card can show the message.
+ *     readBack: The question a voice session speaks ("Text Mom's mobile: I'm on my way home.
+ *         Send it?"), built on the phone from the tool, the recipient, and the arguments.
  */
 data class ConfirmationRequest(
     val invocationId: String,
@@ -90,7 +97,26 @@ data class ConfirmationRequest(
     val risk: Risk,
     val prompt: String,
     val recipient: String? = null,
+    val arguments: Map<String, String> = emptyMap(),
+    val readBack: String = prompt,
 )
+
+/**
+ * Asks a confirmation out loud and returns the owner's spoken decision (docs/specs/tools.md
+ * section 3.4, spoken confirmation). A voice surface (in-app voice mode or the wake overlay)
+ * registers one with [ToolConfirmationController.registerVoice] while it is open, so a text the
+ * owner asked for hands-free is confirmed hands-free. Implementations answer DENIED for anything
+ * short of a clear yes, and stop speaking and listening when the call is cancelled.
+ */
+fun interface VoiceConfirmer {
+    /**
+     * Speak [request]'s read-back, listen for the answer, and return it.
+     *
+     * Returns:
+     *     [Decision.APPROVED] only for a clear spoken yes.
+     */
+    suspend fun ask(request: ConfirmationRequest): Decision
+}
 
 /**
  * Presents a confirmation card and suspends until the human decides (docs/specs/tools.md

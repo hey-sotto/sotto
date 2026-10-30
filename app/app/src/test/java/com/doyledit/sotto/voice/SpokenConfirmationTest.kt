@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.voice
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+/**
+ * Unit tests for [SpokenConfirmation], the pure half of confirming a high-risk tool out loud:
+ * the matcher that turns what the owner said into yes, no, or unclear, and the read-back the
+ * phone speaks before it listens. An unclear answer is never guessed into a yes, so anything
+ * that names both sides, or neither, is UNCLEAR.
+ */
+class SpokenConfirmationTest {
+    @Test
+    fun classifyTable() {
+        val yes =
+            listOf(
+                "yes", "yeah", "yep", "send", "send it", "do it", "go ahead", "call", "call them",
+                "sure", "ok", "okay",
+            )
+        val no = listOf("no", "nope", "cancel", "stop", "don't", "do not", "never mind")
+        for (word in yes) {
+            assertEquals(word, SpokenAnswer.YES, SpokenConfirmation.classify(word))
+            assertEquals(word, SpokenAnswer.YES, SpokenConfirmation.classify(word.uppercase() + "."))
+            val padded = " ${word.replaceFirstChar(Char::uppercase)}! "
+            assertEquals(word, SpokenAnswer.YES, SpokenConfirmation.classify(padded))
+        }
+        for (word in no) {
+            assertEquals(word, SpokenAnswer.NO, SpokenConfirmation.classify(word))
+            assertEquals(word, SpokenAnswer.NO, SpokenConfirmation.classify(word.uppercase() + "."))
+            val padded = " ${word.replaceFirstChar(Char::uppercase)}? "
+            assertEquals(word, SpokenAnswer.NO, SpokenConfirmation.classify(padded))
+        }
+        val table =
+            mapOf(
+                "Yes, send it." to SpokenAnswer.YES,
+                "Yeah, go ahead!" to SpokenAnswer.YES,
+                "O.K." to SpokenAnswer.YES,
+                "No, cancel that." to SpokenAnswer.NO,
+                "Never mind." to SpokenAnswer.NO,
+                "Dont" to SpokenAnswer.NO,
+                "Don’t." to SpokenAnswer.NO,
+                "yes no" to SpokenAnswer.UNCLEAR,
+                "Don't send it." to SpokenAnswer.UNCLEAR,
+                "Text her that I'll be late instead." to SpokenAnswer.UNCLEAR,
+                "" to SpokenAnswer.UNCLEAR,
+                "   " to SpokenAnswer.UNCLEAR,
+                // Whole words only: a yes word inside another word is not a yes.
+                "Yesterday." to SpokenAnswer.UNCLEAR,
+                "Nobody." to SpokenAnswer.UNCLEAR,
+                "Calling." to SpokenAnswer.UNCLEAR,
+            )
+        for ((transcript, expected) in table) {
+            assertEquals(transcript, expected, SpokenConfirmation.classify(transcript))
+        }
+    }
+
+    @Test
+    fun readBackForSmsNamesContactAndBody() {
+        val args = mapOf("to" to "+14155550123", "body" to "I'm on my way home")
+
+        assertEquals(
+            "Text Mom's mobile: I'm on my way home. Send it?",
+            SpokenConfirmation.readBack("send_sms", args, "Mom's mobile"),
+        )
+        // A body that already ends a sentence keeps its own punctuation.
+        assertEquals(
+            "Text Mom's mobile: On my way! Send it?",
+            SpokenConfirmation.readBack("send_sms", args + ("body" to "On my way!"), "Mom's mobile"),
+        )
+    }
+
+    @Test
+    fun readBackForSmsWithNoContactSpellsTheNumber() {
+        val args = mapOf("to" to "+14155550123", "body" to "Running late")
+
+        assertEquals(
+            "Text 1 4 1 5 5 5 5 0 1 2 3: Running late. Send it?",
+            SpokenConfirmation.readBack("send_sms", args, null),
+        )
+    }
+
+    @Test
+    fun readBackForACallNamesTheContact() {
+        assertEquals(
+            "Call Mom's mobile?",
+            SpokenConfirmation.readBack("place_call", mapOf("to" to "+14155550123"), "Mom's mobile"),
+        )
+    }
+
+    @Test
+    fun readBackForAnotherHighRiskToolUsesTheSummary() {
+        assertEquals(
+            "Turn on airplane mode. Go ahead?",
+            SpokenConfirmation.readBack("toggle_setting", emptyMap(), null, summary = "Turn on airplane mode?"),
+        )
+        assertEquals(
+            "Run toggle_setting. Go ahead?",
+            SpokenConfirmation.readBack("toggle_setting", emptyMap(), null),
+        )
+    }
+
+    @Test
+    fun spokenRecipientDropsTheDigitsWhenALabelIsPresent() {
+        assertEquals("Mom's mobile", SpokenConfirmation.spokenRecipient("Mom (mobile) +14155550123"))
+        assertEquals("Mom's mobile, number 2", SpokenConfirmation.spokenRecipient("Mom (mobile, #2) +14155550123"))
+        assertEquals("Dr Lee", SpokenConfirmation.spokenRecipient("Dr Lee +14155550123"))
+        assertEquals("1 4 1 5 5 5 5 0 1 2 3", SpokenConfirmation.spokenRecipient("+14155550123"))
+        assertNull(SpokenConfirmation.spokenRecipient(null))
+        assertNull(SpokenConfirmation.spokenRecipient("  "))
+    }
+}

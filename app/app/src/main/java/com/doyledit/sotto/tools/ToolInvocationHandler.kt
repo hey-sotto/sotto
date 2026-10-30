@@ -10,6 +10,7 @@ import com.doyledit.sotto.tools.control.Decision
 import com.doyledit.sotto.tools.control.ResultStatus
 import com.doyledit.sotto.tools.control.Risk
 import com.doyledit.sotto.tools.control.ToolError
+import com.doyledit.sotto.voice.SpokenConfirmation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.isActive
@@ -18,6 +19,7 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * The phone-side tool handler (docs/specs/tools.md section 3). It reads [ControlMessage]s
@@ -320,13 +322,27 @@ private suspend fun DeviceToolExecutor.prepareGuarded(invoke: ControlMessage.Too
             )
         }
 
-/** Derive the confirmation card's request from an invocation (prompt is the summary). */
-internal fun ControlMessage.ToolInvoke.toConfirmationRequest(recipient: String? = null): ConfirmationRequest =
-    ConfirmationRequest(
+/**
+ * Derive the confirmation request from a prepared invocation: the prompt is the Mac's summary,
+ * and the arguments and the spoken read-back come from the resolved arguments and [recipient].
+ */
+internal fun ControlMessage.ToolInvoke.toConfirmationRequest(recipient: String? = null): ConfirmationRequest {
+    val flat = flatArguments(arguments)
+    return ConfirmationRequest(
         invocationId = invocationId,
         turnId = turnId,
         tool = tool,
         risk = risk,
         prompt = summary,
         recipient = recipient,
+        arguments = flat,
+        readBack = SpokenConfirmation.readBack(tool, flat, SpokenConfirmation.spokenRecipient(recipient), summary),
     )
+}
+
+/** Each top-level argument as a string: a JSON string's content, anything else as JSON text. */
+private fun flatArguments(arguments: JsonElement): Map<String, String> =
+    ToolArguments.asObject(arguments)
+        ?.filterValues { it !is JsonNull }
+        ?.mapValues { (_, value) -> (value as? JsonPrimitive)?.takeIf { it.isString }?.content ?: value.toString() }
+        .orEmpty()

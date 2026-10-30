@@ -81,8 +81,9 @@ data class TunnelRequest(
 }
 
 /**
- * The `tunnel.open` result (docs/specs/transport.md section 8.3). `direct` is true when
- * the connection rides a hole-punched direct path and false when it rides the relay;
+ * The `tunnel.open` result (docs/specs/transport.md section 8.3). `direct` is true when the
+ * connection is proven to carry its data over a direct path and false when a direct path could
+ * not be proven, which includes riding the relay but is not limited to it (section 2.6);
  * `relayUrl` names the relay in use, or is `null` on a direct path.
  */
 @Serializable

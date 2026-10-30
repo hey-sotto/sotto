@@ -3,6 +3,11 @@
 
 package com.doyledit.sotto.settings
 
+import com.doyledit.sotto.storekey.AndroidStoreKeyVault
+import com.doyledit.sotto.tools.ToolPolicyStore
+import com.doyledit.sotto.ui.onboarding.OnboardingCompletionStore
+import com.doyledit.sotto.ui.tools.BlockedGrantStore
+import com.doyledit.sotto.voice.VoicePreferencesStore
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -146,4 +151,30 @@ class LocalDataEraserTest {
 
             assertFalse(exists("mac-peer.json"))
         }
+
+    @Test
+    fun theRealEraserClearsEveryPreferenceFileTheAppWrites() {
+        // forContext needs a Context, so the lists it is built from are pinned here instead: a
+        // preference file missing from this list survives an erase (the blocked-grant memory
+        // would keep a tool's "open settings to allow" state after a reset, for one).
+        assertEquals(
+            listOf(
+                AppPreferencesStore.FILE,
+                AppPreferencesStore.CHAT_FILE,
+                VoicePreferencesStore.FILE,
+                OnboardingCompletionStore.FILE,
+                BlockedGrantStore.FILE,
+            ),
+            LocalDataEraser.PREFERENCE_FILES,
+        )
+    }
+
+    @Test
+    fun theRealEraserDropsTheStoreKeyAndKeepsTheToolPolicy() {
+        assertEquals(listOf(AndroidStoreKeyVault.BLOB_FILE), LocalDataEraser.ERASABLE_FILES)
+        assertFalse(
+            "the erase's tool offs must outlive a process death until they sync",
+            ToolPolicyStore.FILE_NAME in LocalDataEraser.ERASABLE_FILES,
+        )
+    }
 }

@@ -28,9 +28,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -121,6 +124,49 @@ class OnDeviceTts(
     }
 
     /**
+     * Speak [text] after whatever reply is already playing, and suspend until it has been heard.
+     * Used for a spoken tool confirmation (docs/specs/tools.md section 3.4), which arrives in the
+     * middle of a turn: an open streaming reply is ended, so the sentences it already queued
+     * ("Okay, texting Mom.") finish first (bounded by [DRAIN_LIMIT_MS]), then the question plays.
+     * The voice loop opens a fresh stream for any reply text that follows.
+     *
+     * Throws when the voice is not loaded, synthesis fails, or the speech is cut off by another
+     * [speak] or [stop], since the caller must not listen for an answer to a question nobody
+     * heard. Cancelling the call stops the speech.
+     *
+     * Arguments:
+     *     text: The words to speak.
+     *     speakerId: The voice to speak them in.
+     *     speed: The pace.
+     */
+    suspend fun speakAndAwait(
+        text: String,
+        speakerId: Int = DEFAULT_SPEAKER,
+        speed: Float = DEFAULT_SPEED,
+    ) {
+        if (text.isBlank()) return
+        endStreaming()
+        withTimeoutOrNull(DRAIN_LIMIT_MS) { isSpeaking.first { !it } }
+        val engine = checkNotNull(tts) { "The voice is not loaded yet." }
+        cancelSpeech()
+        _isSpeaking.value = true
+        val sentences = Channel<String>(Channel.UNLIMITED)
+        for (chunk in SpeechChunking.splitChunks(SpeechChunking.normalize(text))) sentences.trySend(chunk)
+        sentences.close()
+        val failure = AtomicReference<Exception?>(null)
+        val job = launchPlayback(engine, sentences, speakerId, speed) { failure.set(it) }
+        speakJob = job
+        try {
+            job.join()
+        } catch (cancelled: CancellationException) {
+            if (speakJob === job) stop()
+            throw cancelled
+        }
+        failure.get()?.let { throw it }
+        check(!job.isCancelled) { "The question was cut off." }
+    }
+
+    /**
      * Open a streaming reply: speak [submit]ted chunks as they arrive, so the first sentence
      * plays while the model is still writing the rest. Cancels any reply in progress.
      */
@@ -171,6 +217,7 @@ class OnDeviceTts(
         sentences: ReceiveChannel<String>,
         speakerId: Int,
         speed: Float,
+        onFailure: (Exception) -> Unit = {},
     ): Job {
         val startNs = System.nanoTime()
         return scope.launch {
@@ -180,6 +227,7 @@ class OnDeviceTts(
                 throw error
             } catch (error: Exception) {
                 Log.e(TAG, "synthesis failed", error)
+                onFailure(error)
             } finally {
                 _isSpeaking.value = false
             }
@@ -240,6 +288,9 @@ class OnDeviceTts(
     private companion object {
         const val DEFAULT_SPEAKER = 0
         const val DEFAULT_SPEED = 1.0f
+
+        // How long a confirmation waits for the reply already playing before it speaks anyway.
+        const val DRAIN_LIMIT_MS = 15_000L
     }
 }
 

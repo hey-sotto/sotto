@@ -100,7 +100,17 @@ class LocalDataEraser(
         // The tool-policy file is not here: its store records every tool as an explicit
         // "off" on erase, and those records must outlive a process death until they sync,
         // or the Mac's older "on" rows would switch the tools back on (sync.md 7.4).
-        private val ERASABLE_FILES = listOf(AndroidStoreKeyVault.BLOB_FILE)
+        internal val ERASABLE_FILES = listOf(AndroidStoreKeyVault.BLOB_FILE)
+
+        /** Every preference file the app writes; [forContext] clears each one on erase. */
+        internal val PREFERENCE_FILES =
+            listOf(
+                AppPreferencesStore.FILE,
+                AppPreferencesStore.CHAT_FILE,
+                VoicePreferencesStore.FILE,
+                OnboardingCompletionStore.FILE,
+                BlockedGrantStore.FILE,
+            )
 
         /** The eraser over this app's real stores. */
         fun forContext(context: Context): LocalDataEraser {
@@ -109,14 +119,7 @@ class LocalDataEraser(
             val syncGraph = SyncGraph.getInstance(app)
             return LocalDataEraser(
                 filesDir = app.filesDir,
-                preferences =
-                    listOf(
-                        AppPreferencesStore.FILE,
-                        AppPreferencesStore.CHAT_FILE,
-                        VoicePreferencesStore.FILE,
-                        OnboardingCompletionStore.FILE,
-                        BlockedGrantStore.FILE,
-                    ).map { PreferenceBackend.forFile(app, it) },
+                preferences = PREFERENCE_FILES.map { PreferenceBackend.forFile(app, it) },
                 revoker = { nodeId -> trust.revoke(nodeId) },
                 liveStores =
                     listOf(
