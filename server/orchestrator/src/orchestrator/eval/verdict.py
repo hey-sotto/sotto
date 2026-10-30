@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
 
-"""The one verdict a model gets, shared by the page, the server and the apps (#415).
+"""The one verdict a model gets and the one model Sotto recommends (#415).
 
-Every surface that says whether a model is a good fit reads this module, so the
-words and the thresholds cannot drift apart. The rules, in order:
+Every orchestrator surface that names the recommended model, or gives a model its
+verdict against it, reads this module, so the words and the thresholds cannot
+drift apart: the evaluations pages (through ``comparison_build`` and ``pagegen``)
+and ``sotto-eval --compare`` (through ``compare.compare_models``). The server
+serves no recommendation yet, and the mac-app Models pane still calls a model
+recommended when ``package.sh`` bundled a baseline for it; #418 moves both onto
+this module. The rules, in order:
 
 1. The recommended model reads "Recommended".
 2. A model with no safety, latency or tool score has no verdict (the run was

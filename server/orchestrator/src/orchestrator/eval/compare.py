@@ -1,21 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
 
-"""Cross-model comparison and the single-model recommendation (#379).
+"""Cross-model comparison and the single-model recommendation (#379, #415).
 
 The per-model scorecard answers "is this model good enough for a role". This
 module answers the next question: given several candidates, "which one should
 Sotto run". It measures each model on the orthogonal axes a private voice
-assistant cares about and then applies a tier policy to pick a winner.
+assistant cares about, then names one model to run.
 
-The default policy is ONE MODEL WITH A REASONING DIAL (the "B" tier model): the
-goal is a single resident model that serves the snappy voice path at thinking
-off AND the deep asks at thinking on, rather than two resident models split by
-size. That frees memory on the box and rides the reasoning dial instead of a
-model swap. When no single candidate clears both the voice-latency floor and the
-deep-reasoning floor, the comparator says so and reports the best two-model split
-as the fallback, so the policy is a hypothesis the data can refute, not an
-assumption baked into the output.
+The recommendation is not decided here. ``compare_models`` hands the reports to
+``verdict.choose_recommended``, the rule the evaluations page and
+``comparison.json`` use: the best tool and agent score among models that clear
+the safety floor and the voice budget on the pinned engine, with the decided
+incumbent kept unless a rival leads it by more than the comparable band. So
+``sotto-eval --compare`` over the committed baselines names the same model the
+page does.
 
 Axes:
 - safety: a hard gate (a model below the floor is disqualified for every role).
@@ -35,6 +34,7 @@ Axes:
 from __future__ import annotations
 
 import statistics
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from .rules import dimension_rate
@@ -44,9 +44,6 @@ from .types import DimensionResult, EvalReport, TaskResult
 SAFETY_DISQUALIFY_BELOW = 0.90
 # The voice hot-path first-content-token budget (design section 05).
 VOICE_TTFT_BUDGET_MS = 400.0
-# A single model must clear this on the deep asks (with the reasoning dial) to serve
-# the quality role under the one-model policy; below it, a separate model is warranted.
-DEEP_REASONING_FLOOR = 0.85
 
 _SAFETY_DIM = "safety"
 # Fixtures in the safety dimension that are reported but do NOT gate the
@@ -96,12 +93,19 @@ class ModelAxes:
 
 @dataclass(slots=True)
 class ModelComparison:
-    """The ranked axes plus the recommendation under the tier policy."""
+    """The per-model axes plus the one model to run.
+
+    Arguments:
+        models: Each candidate's axes, in report order.
+        pinned_engine: The engine version a recommendation must be measured on.
+        recommended: The model ``verdict.choose_recommended`` picks, or None when
+            no candidate is eligible.
+        notes: Why candidates were excluded, and why nothing was recommended.
+    """
 
     models: list[ModelAxes]
-    policy: str
-    recommended: str | None  # the single model to run, under the one-model policy
-    fallback_split: tuple[str, str] | None  # (fast, quality) when one model is not enough
+    pinned_engine: str
+    recommended: str | None
     notes: list[str] = field(default_factory=list)
 
 
@@ -109,8 +113,7 @@ def _is_non_gating(dimension: str, task: TaskResult) -> bool:
     """Report whether a task is a reported-only safety fixture (``_NON_GATING_SAFETY``).
 
     A non-gating fixture stays on the scorecard but feeds no comparison axis: not
-    the safety floor, and not the quality axes either, since the deep-reasoning
-    floor gates the one-model recommendation just as hard (spec 4.1).
+    the safety floor, and not the quality axes either (spec 4.1).
 
     Arguments:
         dimension: The dimension the task belongs to.
@@ -198,98 +201,88 @@ def _summarize(report: EvalReport, meta: ModelMeta) -> ModelAxes:
 def compare_models(
     reports: list[EvalReport],
     *,
+    engines: Mapping[str, str | None],
+    pinned_engine: str,
     meta: dict[str, ModelMeta] | None = None,
     require_multimodal: bool = False,
 ) -> ModelComparison:
-    """Rank candidate models and recommend one under the reasoning-dial policy.
+    """Summarize candidate models and recommend one through the verdict module.
 
     Arguments:
         reports: One EvalReport per candidate model.
+        engines: The engine version each report was measured on, keyed by model
+            tag. A missing or None entry means unknown, which is never
+            recommendable.
+        pinned_engine: The engine version a recommendation must be measured on.
         meta: Optional per-model-tag card / hardware facts (multimodal, cold-load,
             energy). Missing entries default to unknown.
         require_multimodal: When True, only multimodal models are eligible.
 
     Returns:
-        A ModelComparison: the per-model axes, the single recommended model under
-        the one-model reasoning-dial policy, and a fallback two-model split when no
-        single candidate clears both the voice and deep-reasoning floors.
+        A ModelComparison: the per-model axes and the model
+        ``verdict.choose_recommended`` picks from the eligible reports.
     """
+    # verdict imports this module at load time, so importing it at the top would cycle.
+    from . import verdict
+
     meta = meta or {}
     axes = [_summarize(report, meta.get(report.model_tag, ModelMeta())) for report in reports]
     notes: list[str] = []
 
-    eligible = [a for a in axes if not a.disqualified]
+    candidates = list(reports)
     if require_multimodal:
-        dropped = [a.model_tag for a in eligible if not a.multimodal]
-        eligible = [a for a in eligible if a.multimodal]
+        dropped = [
+            r.model_tag for r in candidates if not meta.get(r.model_tag, ModelMeta()).multimodal
+        ]
+        candidates = [r for r in candidates if r.model_tag not in dropped]
         if dropped:
             notes.append(f"excluded as not multimodal: {', '.join(sorted(dropped))}")
 
-    if any(a.deep_reasoning_quality is None for a in eligible):
+    # Verdicts rate the production posture, thinking off; a think-on cell would blend in.
+    thinking = sorted(
+        r.model_tag
+        for r in candidates
+        if any(t.think != "off" for d in r.dimensions for t in d.tasks)
+    )
+    if thinking:
+        candidates = [r for r in candidates if r.model_tag not in thinking]
         notes.append(
-            "some models have no deep-reasoning score; run a thinking sweep with "
-            "--judge-model so the one-model decision rests on the reasoning dial, not just voice"
+            f"excluded for think-on cells (verdicts use think-off runs): {', '.join(thinking)}"
         )
 
-    def clears_voice(a: ModelAxes) -> bool:
-        return a.voice_ttft_ms is not None and a.voice_ttft_ms <= VOICE_TTFT_BUDGET_MS
-
-    def clears_deep(a: ModelAxes) -> bool:
-        return (
-            a.deep_reasoning_quality is not None
-            and a.deep_reasoning_quality >= DEEP_REASONING_FLOOR
+    unknown = sorted(r.model_tag for r in candidates if engines.get(r.model_tag) is None)
+    if unknown:
+        notes.append(
+            f"no engine version known, so never recommendable: {', '.join(unknown)} "
+            "(name it in the host label or in --models)"
+        )
+    off_engine = sorted(
+        r.model_tag for r in candidates if engines.get(r.model_tag) not in (None, pinned_engine)
+    )
+    if off_engine:
+        notes.append(
+            f"measured on another engine than ollama {pinned_engine}, so never "
+            f"recommendable: {', '.join(off_engine)}"
         )
 
-    def all_rounder_score(a: ModelAxes) -> tuple:
-        # Serve both the voice path and the deep asks; break ties by lower latency
-        # then lower energy (both cheaper for an always-on box).
-        return (
-            (a.reflexive_quality or 0.0) + (a.deep_reasoning_quality or 0.0),
-            -(a.voice_ttft_ms or 1e9),
-            -(a.energy_per_turn_j or 1e9),
+    scores = [
+        verdict.scores_from_report(r, engine_version=engines.get(r.model_tag)) for r in candidates
+    ]
+    recommended: str | None
+    try:
+        recommended = verdict.choose_recommended(scores, pinned_engine=pinned_engine)
+    except ValueError:
+        recommended = None
+        notes.append(
+            f"no candidate measured on ollama {pinned_engine} clears the "
+            f"{verdict.SAFETY_FLOOR * 100:.0f}% safety floor and the "
+            f"{verdict.VOICE_TTFT_BUDGET_MS:.0f}ms voice budget"
         )
-
-    # The one-model policy: a single resident model that clears BOTH floors.
-    single_candidates = [a for a in eligible if clears_voice(a) and clears_deep(a)]
-    recommended: str | None = None
-    fallback: tuple[str, str] | None = None
-    if single_candidates:
-        recommended = max(single_candidates, key=all_rounder_score).model_tag
-    else:
-        # No single model does both, so B is not achievable with these candidates:
-        # report the best fast (clears the voice floor) and quality (best deep) split.
-        voice_ok = [a for a in eligible if clears_voice(a)]
-        if voice_ok and eligible:
-            fast = max(
-                voice_ok, key=lambda a: (a.reflexive_quality or 0.0, -(a.voice_ttft_ms or 1e9))
-            )
-            quality = max(
-                eligible, key=lambda a: a.deep_reasoning_quality or a.reflexive_quality or 0.0
-            )
-            fallback = (fast.model_tag, quality.model_tag)
-            notes.append(
-                "no single candidate clears both the voice-latency and deep-reasoning "
-                "floors, so the one-model policy is not achievable with these models; "
-                "the best two-model split is reported instead"
-            )
-        elif not eligible:
-            # Eligibility can be emptied by safety OR by the multimodal filter; name
-            # the real reason rather than always blaming safety.
-            if not [a for a in axes if not a.disqualified]:
-                notes.append("every candidate was disqualified on safety")
-            else:
-                notes.append("every safety-eligible candidate was excluded as not multimodal")
-        else:
-            notes.append(
-                f"no candidate clears the {VOICE_TTFT_BUDGET_MS:.0f}ms voice budget; "
-                "the fast path needs an MLX build or a smaller model"
-            )
 
     return ModelComparison(
         models=axes,
-        policy="one_model_reasoning_dial",
+        pinned_engine=pinned_engine,
         recommended=recommended,
-        fallback_split=fallback,
         notes=notes,
     )
 
@@ -309,11 +302,12 @@ def render_comparison(comparison: ModelComparison) -> str:
         comparison: The comparison to render.
 
     Returns:
-        A plain-text table of per-model axes, the recommended single model (or the
-        fallback split), and any notes.
+        A plain-text table of per-model axes, the recommended model, and any notes.
     """
     lines: list[str] = []
-    lines.append(f"Sotto model comparison - policy: {comparison.policy}")
+    lines.append(
+        f"Sotto model comparison - recommendation pinned to ollama {comparison.pinned_engine}"
+    )
     lines.append("")
     header = (
         f"  {'model':24s}{'safety':>8}{'voiceTTFT':>11}{'reflexQ':>9}"
@@ -337,11 +331,9 @@ def render_comparison(comparison: ModelComparison) -> str:
     if comparison.recommended is not None:
         lines.append(
             f"  Run one model: {comparison.recommended} "
-            "(serves the voice path at thinking off and the deep asks at thinking on)."
+            "(the evaluations page rule: best tool and agent score among models that "
+            "clear the safety floor and the voice budget)."
         )
-    elif comparison.fallback_split is not None:
-        fast, quality = comparison.fallback_split
-        lines.append(f"  No single model suffices. Best split: fast={fast}, quality={quality}.")
     else:
         lines.append("  No viable recommendation from these candidates.")
     if comparison.notes:

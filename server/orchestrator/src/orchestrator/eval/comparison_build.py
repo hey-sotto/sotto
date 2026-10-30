@@ -38,6 +38,8 @@ from .types import EvalReport
 
 PINNED_ENGINE: str = "0.32.5"
 HOST_LABEL: str = "reference:mini"
+# Relative to server/orchestrator, where both this script and sotto-eval run.
+DEFAULT_MODELS_PATH: Path = Path("eval/comparison/v1/models.json")
 
 _ENGINE_SUFFIX = re.compile(r"-ollama-(\d+(?:\.\d+)+)$")
 
@@ -114,18 +116,33 @@ def _by_tag(reports: Sequence[EvalReport], kind: str) -> dict[str, EvalReport]:
     return out
 
 
-def _engine(report: EvalReport, info: ModelInfo) -> str:
+def resolve_engine(report: EvalReport, info: ModelInfo | None) -> str | None:
+    """Find the engine version a report was measured on.
+
+    The host label wins; ``models.json`` fills in when the label names none.
+
+    Arguments:
+        report: The model's report.
+        info: The model's ``models.json`` entry, or None when it has none.
+
+    Returns:
+        The engine version, or None when neither source names one.
+
+    Raises:
+        ValueError: When the host label and ``models.json`` name different engines.
+    """
     from_label = engine_from_host_label(report.host_label)
-    if (
-        from_label is not None
-        and info.engine_version is not None
-        and from_label != info.engine_version
-    ):
+    from_info = info.engine_version if info is not None else None
+    if from_label is not None and from_info is not None and from_label != from_info:
         raise ValueError(
             f"{report.model_tag}: host label says engine {from_label} "
-            f"but models.json says {info.engine_version}"
+            f"but models.json says {from_info}"
         )
-    engine = from_label or info.engine_version
+    return from_label or from_info
+
+
+def _engine(report: EvalReport, info: ModelInfo) -> str:
+    engine = resolve_engine(report, info)
     if engine is None:
         raise ValueError(f"{report.model_tag}: no engine version in the host label or models.json")
     return engine
@@ -297,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
     """
     parser = argparse.ArgumentParser(prog="comparison_build", description=__doc__)
     parser.add_argument("--reports", type=Path, default=Path("eval/baselines/v1"))
-    parser.add_argument("--models", type=Path, default=Path("eval/comparison/v1/models.json"))
+    parser.add_argument("--models", type=Path, default=DEFAULT_MODELS_PATH)
     parser.add_argument("--untuned", type=Path, default=Path("eval/comparison/v1/untuned"))
     parser.add_argument("--pinned-engine", default=PINNED_ENGINE)
     parser.add_argument("--out", type=Path, default=Path("eval/comparison/v1/comparison.json"))
