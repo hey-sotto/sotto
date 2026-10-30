@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.32.0] - 2026-10-30
+
+### Changed
+
+- feat: turns use the tool settings, and every deployment turns tools on (#428) (@doyled-it)
+
 ## [0.31.0] - 2026-10-30
 
 ### Changed
