@@ -141,8 +141,11 @@ the **phone edge** and in **packaging**:
   served backend tag, in the body and in every SSE chunk. The `OllamaModelClient` has native
   `/api/*` methods (`list_models`, `loaded_models`, `pin` via `keep_alive: -1`, streaming `pull`),
   and `models_rest.py` exposes `GET /v1/models` (`{models, active, recommended, evaluations_url,
-  loaded}`, each model carrying its `evaluation` verdict or null), `POST /v1/models/active` (a tag
-  only, `null` is a `422`; pin-then-persist, serialized by a lock, then unload the previous model
+  loaded}`, each model carrying its `evaluation` verdict or null, and only models that can chat:
+  a tag `/api/tags` reports without the `completion` capability, such as the `bge-m3` memory
+  embedder on the mini, is left out, so neither app offers it), `POST /v1/models/active` (a tag
+  only, `null` is a `422`, a model that cannot chat is a `400 model_not_chat_capable` before
+  anything loads; pin-then-persist, serialized by a lock, then unload the previous model
    with `keep_alive: 0` so two models are never both resident, a failed unload only logged; the
    unload is **deferred until the previous model is idle**: every turn holds the tag it read for its
    whole run (each tool-loop step, the voice reply, and the memory capture after a streamed reply)
@@ -184,7 +187,9 @@ the **phone edge** and in **packaging**:
   opens and on resume, and each reply's `model` updates it. Tapping it opens a `ModalBottomSheet`
   that matches the Mac pane: the recommended model first even when it is not installed, then the
   active model when it is not installed, then the installed models, each with its verdict line,
-  residency, `In use` or `Download`, and a "Compare all evaluated models" link. A switch is not
+  residency, `In use` or `Download`, and a "Compare all evaluated models" link. The sheet opens
+  fully expanded and pads its content above the navigation bar, since Material 3 draws the sheet
+  edge to edge and the download field otherwise sat under the system buttons. A switch is not
   optimistic: the badge moves when the Mac confirms the pin. A
   tag can be pulled from the sheet with a progress row and a completion notification (the
   `sotto_model_downloads` channel). `TunnelingModelsClient` drives the three endpoints over the

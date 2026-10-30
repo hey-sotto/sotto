@@ -382,6 +382,25 @@ def _evaluation_for(
     return ModelEvaluation(verdict=verdict.code, summary=verdict.summary)
 
 
+def can_chat(entry: dict[str, Any]) -> bool:
+    """Return whether an installed model can hold a conversation.
+
+    Ollama lists each tag's capabilities. A tag without ``completion`` (an embedding
+    model such as the memory embedder) cannot answer a turn, so it is neither listed
+    as a model to talk to nor accepted as the model in use. A tag whose capabilities
+    are unknown (an engine too old to report them) is given the benefit of the doubt.
+
+    Arguments:
+        entry: One installed model as the management client lists it.
+
+    Returns:
+        False only when the backend reported capabilities and ``completion`` is not
+        among them.
+    """
+    capabilities = entry.get("capabilities")
+    return capabilities is None or "completion" in capabilities
+
+
 def _model_infos(
     installed: list[dict[str, Any]], comparison: PackagedComparison | None, reports_dir: Path
 ) -> list[ModelInfo]:
@@ -393,7 +412,8 @@ def _model_infos(
         reports_dir: The directory of evaluation reports run on this Mac.
 
     Returns:
-        One entry per installed model, in the backend's order.
+        One entry per installed model that can chat (see :func:`can_chat`), in the
+        backend's order.
     """
     return [
         ModelInfo(
@@ -403,6 +423,7 @@ def _model_infos(
             evaluation=_evaluation_for(entry["name"], comparison, reports_dir),
         )
         for entry in installed
+        if can_chat(entry)
     ]
 
 
@@ -415,7 +436,8 @@ async def list_models(
 ) -> ModelsList:
     """List installed models with their verdicts, the model in use, and the resident set.
 
-    Each installed model carries the verdict from its newest complete local run, else
+    Only models that can chat are listed (an embedding model is not one). Each
+    installed model carries the verdict from its newest complete local run, else
     the packaged comparison's, else null (not evaluated).
 
     Arguments:
@@ -486,12 +508,14 @@ async def set_active_model(
         The model now in use.
 
     Raises:
-        APIError: ``404`` for an unknown tag, ``502`` when the backend is
-            unreachable, cannot keep the model resident, or does not answer in time,
-            and ``500 model_prefs_unwritable`` when the pick cannot be saved (the new
+        APIError: ``400 model_not_chat_capable`` for an installed model that cannot
+            chat (an embedding model), ``404`` for an unknown tag, ``502`` when the
+            backend is unreachable, cannot keep the model resident, or does not answer
+            in time, and ``500 model_prefs_unwritable`` when the pick cannot be saved (the new
             model is then released again and the model in use does not change).
     """
     model = canonical_tag(body.model)
+    await _refuse_if_cannot_chat(model, client)
     async with _switch_lock():
         previous = selected()
         await _pin_or_discard(model, previous, client)
@@ -513,6 +537,36 @@ async def set_active_model(
         # background rather than here.
         _schedule_release(previous, model, client, selected)
     return ActiveModelResponse(active=model)
+
+
+async def _refuse_if_cannot_chat(model: str, client: ModelManagementClient) -> None:
+    """Refuse a switch to an installed model that cannot answer a turn.
+
+    Checked before the pin, so an embedding model is never loaded as the model in
+    use. A tag that is not installed passes through to the pin, which reports it
+    unknown.
+
+    Arguments:
+        model: The canonical tag requested.
+        client: The model-management client.
+
+    Raises:
+        APIError: ``400 model_not_chat_capable`` when the backend lists the tag
+            without the ``completion`` capability, ``502`` when the backend is
+            unreachable.
+    """
+    try:
+        installed = await client.list_models()
+    except ModelBackendError as exc:
+        raise _backend_error(exc) from exc
+    for entry in installed:
+        if canonical_tag(entry["name"]) == model and not can_chat(entry):
+            raise APIError(
+                status_code=400,
+                message=f"'{model}' cannot hold a conversation (it is not a chat model)",
+                type_="invalid_request_error",
+                code="model_not_chat_capable",
+            )
 
 
 def _schedule_release(
