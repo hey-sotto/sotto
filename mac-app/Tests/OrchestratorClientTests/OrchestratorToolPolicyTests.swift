@@ -94,4 +94,62 @@ final class OrchestratorToolPolicyTests: XCTestCase {
             XCTAssertEqual(code, "unknown_tool")
         }
     }
+
+    // MARK: - Reading effective policy
+
+    func testReadToolPolicyAtGlobalScope() async throws {
+        let transport = FakeHTTPTransport(responses: [
+            .json(#"""
+            {"tools":[
+              {"name":"send_sms","executor":"phone","row":{"enabled":true,"confirm":"always"},"effective":true},
+              {"name":"web_search","executor":"mac","row":null,"effective":false}
+            ]}
+            """#),
+        ])
+
+        let entries = try await makeClient(transport).toolPolicy()
+
+        XCTAssertEqual(entries.map(\.name), ["send_sms", "web_search"])
+        XCTAssertEqual(entries[0].executor, "phone")
+        XCTAssertEqual(entries[0].row, ToolPolicyEntry.Row(enabled: true, confirm: "always"))
+        XCTAssertTrue(entries[0].effective)
+        XCTAssertNil(entries[1].row)
+        XCTAssertFalse(entries[1].effective)
+
+        let recorded = await transport.requests()
+        let request = try XCTUnwrap(recorded.first)
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(request.url?.path, "/v1/tools/policy")
+        XCTAssertEqual(request.url?.query, "scope=global")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Sotto-Peer"), "d75ae0")
+    }
+
+    func testReadToolPolicyAtProjectScopeSendsTheProjectID() async throws {
+        let transport = FakeHTTPTransport(responses: [.json(#"{"tools":[]}"#)])
+
+        _ = try await makeClient(transport).toolPolicy(scope: .project("p1"))
+
+        let recorded = await transport.requests()
+        let request = try XCTUnwrap(recorded.first)
+        let items = try URLComponents(url: XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(items?.first { $0.name == "scope" }?.value, "project")
+        XCTAssertEqual(items?.first { $0.name == "scope_id" }?.value, "p1")
+    }
+
+    func testReadToolPolicyForAnUnknownProjectSurfacesTheEnvelope() async throws {
+        let transport = FakeHTTPTransport(responses: [
+            .json(#"""
+            {"error":{"message":"unknown project: nope","type":"not_found",
+            "param":"scope_id","code":"not_found"}}
+            """#, status: 404),
+        ])
+
+        do {
+            _ = try await makeClient(transport).toolPolicy(scope: .project("nope"))
+            XCTFail("expected the 404 to throw")
+        } catch let OrchestratorError.api(status, _, _, _, code) {
+            XCTAssertEqual(status, 404)
+            XCTAssertEqual(code, "not_found")
+        }
+    }
 }

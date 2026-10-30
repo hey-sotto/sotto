@@ -37,6 +37,15 @@
 		<string>@SOTTO_ORCH_PORT@</string>
 		<key>SOTTO_SIDECAR_SOCKET</key>
 		<string>@SOTTO_HOME@/run/iroh.sock</string>
+		<!-- Tool dispatch. The orchestrator defaults it off, so a deployment must opt in
+		     or no tool ever reaches a turn (tools.md 4.2). Set SOTTO_TOOLS_ENABLED=0 in
+		     sotto-mini.env to withhold every tool. -->
+		<key>SOTTO_TOOLS_ENABLED</key>
+		<string>@SOTTO_TOOLS_ENABLED@</string>
+		<!-- The SearXNG instance behind web_search. Empty means unset: web_search is
+		     withheld from the model. Set SOTTO_SEARXNG_URL in sotto-mini.env. -->
+		<key>SOTTO_SEARXNG_URL</key>
+		<string>@SOTTO_SEARXNG_URL@</string>
 		<!-- The model picked in an app, kept under SOTTO_HOME. Evaluation reports run
 		     on this Mac are saved in config/evaluations/ beside it. -->
 		<key>SOTTO_MODEL_PREFS_FILE</key>

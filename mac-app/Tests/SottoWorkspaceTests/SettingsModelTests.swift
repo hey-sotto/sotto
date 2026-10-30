@@ -145,27 +145,48 @@ struct SettingsModelTests {
 
     // MARK: - Tools
 
-    @Test("the tools group lists the registry with the defaults the Mac last wrote")
-    func loadToolsMergesThePersistedDefaults() async {
-        let store = FakeSettingsStore(toolDefaults: ["send_sms": true])
+    @Test("the tools group lists the registry and reads each toggle from the server policy")
+    func settingsTogglesReadServerPolicy() async {
         let tools = FakeToolPolicyService()
         tools.catalog = [makeToolEntry("send_sms"), makeToolEntry("get_battery", risk: .low)]
-        let model = SettingsModel(store: store, applier: FakeSettingsApplier(), tools: tools)
+        tools.policy = [
+            makePolicyEntry("send_sms", row: true, effective: true),
+            makePolicyEntry("get_battery", row: nil, effective: false),
+        ]
+        let model = SettingsModel(store: FakeSettingsStore(), applier: FakeSettingsApplier(), tools: tools)
 
         await model.loadTools()
 
         #expect(model.tools.map(\.name) == ["send_sms", "get_battery"])
         #expect(model.isToolEnabled("send_sms"))
-        // Tools are off by default (tools.md section 4.1), so an unwritten tool is off.
+        // Tools are off by default (tools.md section 4.1), so a tool with no row and no
+        // inherited verdict is off.
         #expect(!model.isToolEnabled("get_battery"))
         #expect(model.errorMessage == nil)
     }
 
-    @Test("a toggle is written through before it is shown as on")
-    func toolToggleWritesThrough() async {
-        let store = FakeSettingsStore()
+    @Test("a toggle the phone flipped shows up on the next read, with no local echo to disagree")
+    func toggleReflectsAnEditMadeElsewhere() async {
         let tools = FakeToolPolicyService()
-        let model = SettingsModel(store: store, applier: FakeSettingsApplier(), tools: tools)
+        tools.catalog = [makeToolEntry("send_sms")]
+        tools.policy = [makePolicyEntry("send_sms", row: false, effective: false)]
+        let model = SettingsModel(store: FakeSettingsStore(), applier: FakeSettingsApplier(), tools: tools)
+        await model.loadTools()
+        #expect(!model.isToolEnabled("send_sms"))
+
+        tools.policy = [makePolicyEntry("send_sms", row: true, effective: true)]
+        await model.loadTools()
+
+        #expect(model.isToolEnabled("send_sms"))
+    }
+
+    @Test("a toggle is written through, then shown from a re-read of the policy")
+    func toolToggleWritesThroughThenRereads() async {
+        let tools = FakeToolPolicyService()
+        tools.catalog = [makeToolEntry("send_sms")]
+        tools.policy = [makePolicyEntry("send_sms", row: nil, effective: false)]
+        let model = SettingsModel(store: FakeSettingsStore(), applier: FakeSettingsApplier(), tools: tools)
+        await model.loadTools()
 
         await model.setTool("send_sms", enabled: true)
 
@@ -173,22 +194,36 @@ struct SettingsModelTests {
         #expect(tools.writes.first?.tool == "send_sms")
         #expect(tools.writes.first?.enabled == true)
         #expect(model.isToolEnabled("send_sms"))
-        #expect(store.savedToolDefaults?["send_sms"] == true)
     }
 
     @Test("a write-through that fails leaves the toggle where it was")
     func toolToggleRollsBackOnFailure() async {
-        let store = FakeSettingsStore()
         let tools = FakeToolPolicyService()
+        tools.catalog = [makeToolEntry("send_sms")]
+        tools.policy = [makePolicyEntry("send_sms", row: false, effective: false)]
         tools.writeFailure = OrchestratorError.transport("no route to the brain")
-        let model = SettingsModel(store: store, applier: FakeSettingsApplier(), tools: tools)
+        let model = SettingsModel(store: FakeSettingsStore(), applier: FakeSettingsApplier(), tools: tools)
+        await model.loadTools()
 
         await model.setTool("send_sms", enabled: true)
 
         // The Mac is the source of truth for enablement; showing a tool as enabled that
         // the store never accepted would promise the phone a capability it does not have.
         #expect(!model.isToolEnabled("send_sms"))
-        #expect(store.savedToolDefaults == nil)
+        #expect(model.errorMessage == "Could not reach the brain: no route to the brain")
+    }
+
+    @Test("a policy read that fails is reported and shows every tool off rather than a stale echo")
+    func policyReadFailureIsReported() async {
+        let tools = FakeToolPolicyService()
+        tools.catalog = [makeToolEntry("send_sms")]
+        tools.policyFailure = OrchestratorError.transport("no route to the brain")
+        let model = SettingsModel(store: FakeSettingsStore(), applier: FakeSettingsApplier(), tools: tools)
+
+        await model.loadTools()
+
+        #expect(model.tools.map(\.name) == ["send_sms"])
+        #expect(!model.isToolEnabled("send_sms"))
         #expect(model.errorMessage == "Could not reach the brain: no route to the brain")
     }
 

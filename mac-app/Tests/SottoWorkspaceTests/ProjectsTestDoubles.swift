@@ -19,6 +19,10 @@ final class FakeProjectsService: ProjectsService, @unchecked Sendable {
     var chats: [String: [Chat]] = [:]
     /// What `tools()` answers.
     var tools: [ToolCatalogEntry] = []
+    /// What `globalToolPolicy()` answers.
+    var globalPolicy: [ToolPolicyEntry] = []
+    /// Fails the next `globalToolPolicy()` call.
+    var globalPolicyFailure: Error?
     /// Fails the next `projects()` call.
     var projectsFailure: Error?
     /// Fails the next `chats(projectID:)` call.
@@ -59,6 +63,13 @@ final class FakeProjectsService: ProjectsService, @unchecked Sendable {
             throw toolsFailure
         }
         return tools
+    }
+
+    func globalToolPolicy() async throws -> [ToolPolicyEntry] {
+        if let globalPolicyFailure {
+            throw globalPolicyFailure
+        }
+        return globalPolicy
     }
 
     func chats(projectID: String) async throws -> [Chat] {

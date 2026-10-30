@@ -205,6 +205,13 @@ The per-tier and router variables were removed in #418 (`SOTTO_MODEL_FAST`, `SOT
 
 The owner drives the trail over the peer-authenticated data plane: `GET /v1/audit/status` (posture), `GET /v1/audit/export` (a local dump of both record kinds before clearing), and `POST /v1/audit/clear` (an all-or-nothing clear). There is no per-record delete: the trail is append-only and only these whole-trail lifetime controls exist (tools.md section 7.4).
 
+### 4.9 Tool dispatch and web search
+
+| Variable | Owner | Consumers | Contract |
+| --- | --- | --- | --- |
+| `SOTTO_TOOLS_ENABLED` | orchestrator | orchestrator, mac-app | Whether a turn passes tools to the model at all. Truthy (`1`/`true`/`yes`/`on`) turns dispatch on; the orchestrator's own default is **off**, so every deployment that wants tools must set it. Both shipped deployments do: the `deploy/mac-mini` launchd template exports `1` (override with `SOTTO_TOOLS_ENABLED` in `sotto-mini.env`), and the mac-app exports `1` unless the Settings "Let the brain call tools" switch is off (`ServiceConfiguration.toolsEnabled`, default on, absent from an older saved configuration). Which tools a turn actually gets is still the `tool_policy` resolution of tools.md 4.2, off by default per tool. |
+| `SOTTO_SEARXNG_URL` | orchestrator | orchestrator, mac-app | The SearXNG instance behind `web_search` (tools.md). Unset or empty means no search backend, and `web_search` is withheld from the model in both tiers. The mac-app exports it only when the Settings "SearXNG URL" field is non-empty; `deploy/mac-mini` renders it from `SOTTO_SEARXNG_URL` in `sotto-mini.env`. |
+
 ## 5. Where secrets live, and what counts as one
 
 The guiding rule: nothing secret is ever committed, ever printed in logs, or ever placed in `docs/` (the Pages site is world-readable even though the repo is private).
@@ -406,6 +413,7 @@ A native macOS run with no `.env` present must boot in this posture:
 - Datastore: SQLite at `./data/sotto.db`, plaintext (`SOTTO_STORE_ENCRYPTION` off), create-if-missing (`SOTTO_STORE_REQUIRE_EXISTING` off).
 - Memory recall: off (`SOTTO_MEMORY_ENABLED` off), which is also the only posture compatible with at-rest encryption (Section 8.2).
 - Orchestrator bind: `127.0.0.1:8000`, no public surface.
+- Tool dispatch: off in a bare orchestrator (`SOTTO_TOOLS_ENABLED` unset), on in the mac-app and `deploy/mac-mini` deployments; no search backend (`SOTTO_SEARXNG_URL` unset), so `web_search` is withheld (Section 4.9).
 - Speech: TTS at `http://127.0.0.1:8880`, STT at the native Parakeet endpoint.
 - Sidecar: Unix socket at the runtime path, ephemeral QUIC port, default n0 relays, identity key created `0600` on first run.
 - Trust store: empty (no peer admitted until the operator pairs a phone). An empty trust store is a valid, secure default, not an error.

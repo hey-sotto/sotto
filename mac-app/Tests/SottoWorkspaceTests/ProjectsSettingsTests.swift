@@ -157,7 +157,7 @@ struct ProjectsSettingsTests {
     func overrideStateDefaultsToInherit() async {
         let service = FakeProjectsService()
         service.projects = [makeProject("a", toolOverrides: ["send_sms": true])]
-        service.tools = [makeTool("send_sms"), makeTool("place_call")]
+        service.tools = [makeTool("send_sms", executor: "mac"), makeTool("place_call")]
         let model = ProjectsModel(service: service)
         await model.load()
 
@@ -165,11 +165,64 @@ struct ProjectsSettingsTests {
         #expect(model.overrideState(for: "place_call") == .inherit)
     }
 
+    @Test("the Default segment reads the account-wide verdict from the server")
+    func defaultStateShowsEffectiveValue() async {
+        let service = FakeProjectsService()
+        service.projects = [makeProject("a")]
+        service.tools = [makeTool("web_search", executor: "mac"), makeTool("send_sms")]
+        service.globalPolicy = [
+            makePolicyEntry("web_search", executor: "mac", row: true, effective: true),
+            makePolicyEntry("send_sms", row: nil, effective: false),
+        ]
+        let model = ProjectsModel(service: service)
+        await model.load()
+
+        #expect(model.label(for: .inherit, tool: "web_search") == "Default (on)")
+        #expect(model.label(for: .inherit, tool: "send_sms") == "Default (off)")
+        #expect(model.label(for: .disabled, tool: "web_search") == "Off")
+    }
+
+    @Test("with no policy read the Default segment says Default and nothing it cannot back")
+    func defaultStateWithoutPolicyIsPlain() async {
+        let service = FakeProjectsService()
+        service.projects = [makeProject("a")]
+        service.tools = [makeTool("web_search", executor: "mac")]
+        service.globalPolicyFailure = OrchestratorError.transport("no route")
+        let model = ProjectsModel(service: service)
+        await model.load()
+
+        #expect(model.label(for: .inherit, tool: "web_search") == "Default")
+    }
+
+    @Test("a phone tool's stored project true is ignored by the loop, so it reads as Default")
+    func phoneToolStoredOnReadsAsDefault() async {
+        let service = FakeProjectsService()
+        service.projects = [makeProject("a", toolOverrides: ["send_sms": true, "web_search": true])]
+        service.tools = [makeTool("send_sms"), makeTool("web_search", executor: "mac")]
+        let model = ProjectsModel(service: service)
+        await model.load()
+
+        #expect(model.overrideState(for: "send_sms") == .inherit)
+        #expect(model.overrideState(for: "web_search") == .enabled)
+    }
+
+    @Test("each tool's segments follow its executor")
+    func optionsFollowTheExecutor() async {
+        let service = FakeProjectsService()
+        service.projects = [makeProject("a")]
+        service.tools = [makeTool("send_sms"), makeTool("web_search", executor: "mac")]
+        let model = ProjectsModel(service: service)
+        await model.load()
+
+        #expect(model.options(for: service.tools[0]) == [.inherit, .disabled])
+        #expect(model.options(for: service.tools[1]) == [.inherit, .enabled, .disabled])
+    }
+
     @Test("setting an override sends the whole map, not just the changed key")
     func setOverrideSendsTheWholeMap() async {
         let service = FakeProjectsService()
         service.projects = [makeProject("a", toolOverrides: ["send_sms": true])]
-        service.tools = [makeTool("send_sms"), makeTool("place_call")]
+        service.tools = [makeTool("send_sms", executor: "mac"), makeTool("place_call")]
         let model = ProjectsModel(service: service)
         await model.load()
 
@@ -184,7 +237,7 @@ struct ProjectsSettingsTests {
     func inheritRemovesTheKey() async {
         let service = FakeProjectsService()
         service.projects = [makeProject("a", toolOverrides: ["send_sms": true, "place_call": false])]
-        service.tools = [makeTool("send_sms"), makeTool("place_call")]
+        service.tools = [makeTool("send_sms", executor: "mac"), makeTool("place_call")]
         let model = ProjectsModel(service: service)
         await model.load()
 
@@ -197,7 +250,7 @@ struct ProjectsSettingsTests {
     @Test("setting an override with nothing open does not reach the server")
     func setOverrideNeedsAnOpenProject() async {
         let service = FakeProjectsService()
-        service.tools = [makeTool("send_sms")]
+        service.tools = [makeTool("send_sms", executor: "mac")]
         let model = ProjectsModel(service: service)
         await model.load()
 
@@ -210,7 +263,7 @@ struct ProjectsSettingsTests {
     func setOverrideFailureIsReported() async {
         let service = FakeProjectsService()
         service.projects = [makeProject("a", toolOverrides: ["send_sms": true])]
-        service.tools = [makeTool("send_sms")]
+        service.tools = [makeTool("send_sms", executor: "mac")]
         service.updateFailure = OrchestratorError.api(
             status: 404,
             message: "unknown project: a",

@@ -586,10 +586,11 @@ pull a rejected write's winning value back), so full two-way convergence against
 the same table and `updated_at` reconciliation arrives only with the bidirectional
 `SyncEngine` path, which then subsumes and retires this route.
 
-A project-scope write that turns a **phone** tool on is refused `422`
-`invalid_tool_policy` and writes nothing: `tool.invoke` carries no project, so the
-phone vetoes against its global toggle and the resolver ignores a project-scope
-`true` for it (section 4.2). A phone tool can only be turned off per project. This
+A project- or chat-scope write that turns a **phone** tool on is refused `422`
+`invalid_tool_policy` and writes nothing: `tool.invoke` carries no project or chat,
+so the phone vetoes against its global toggle and the resolver ignores a narrower
+`true` for it (section 4.2). A phone tool turns on only at global scope and can be
+turned off at any scope. This
 is the same rule `POST`/`PATCH /v1/projects` apply to `tool_overrides`
 (data-and-rest.md 4.11), and those keys are checked against the registry too: an
 unregistered name is `422` `unknown_tool`, the code this route uses.

@@ -22,6 +22,10 @@ public protocol ProjectsService: Sendable {
     /// Every registered tool, for the override editor (`docs/specs/tools.md` 4.5).
     func tools() async throws -> [ToolCatalogEntry]
 
+    /// Every tool's stored row and effective enablement at the global scope
+    /// (`docs/specs/tools.md` 4.4), which is what an unset project override inherits.
+    func globalToolPolicy() async throws -> [ToolPolicyEntry]
+
     /// Creates a project (data-and-rest.md section 4.1).
     func createProject(name: String) async throws -> Project
 
@@ -70,6 +74,10 @@ public struct OrchestratorProjectsService: ProjectsService {
 
     public func tools() async throws -> [ToolCatalogEntry] {
         try await client.listTools()
+    }
+
+    public func globalToolPolicy() async throws -> [ToolPolicyEntry] {
+        try await client.toolPolicy(scope: .global)
     }
 
     public func createProject(name: String) async throws -> Project {

@@ -200,6 +200,45 @@ async def test_write_through_rejects_a_phone_tool_on_at_project_scope(
     assert isolated_store.get_tool_policy("send_sms", "project", project.id) is None
 
 
+async def test_write_through_rejects_a_phone_tool_on_at_chat_scope(
+    client: httpx.AsyncClient, isolated_store: ChatStore
+) -> None:
+    """Phone tools turn on only globally, so a chat-scope "on" is refused too."""
+    chat = isolated_store.create_chat(title="c")
+
+    resp = await client.put(
+        "/v1/tools/policy",
+        json={
+            "tool_name": "send_sms",
+            "enabled": True,
+            "scope": "chat",
+            "scope_id": chat.id,
+        },
+    )
+
+    assert resp.status_code == 422
+    assert _error(resp.json())["code"] == "invalid_tool_policy"
+    assert isolated_store.get_tool_policy("send_sms", "chat", chat.id) is None
+
+
+async def test_write_through_accepts_a_phone_tool_off_at_chat_scope(
+    client: httpx.AsyncClient, isolated_store: ChatStore
+) -> None:
+    chat = isolated_store.create_chat(title="c")
+
+    resp = await client.put(
+        "/v1/tools/policy",
+        json={
+            "tool_name": "send_sms",
+            "enabled": False,
+            "scope": "chat",
+            "scope_id": chat.id,
+        },
+    )
+
+    assert resp.status_code == 200, resp.text
+
+
 async def test_write_through_accepts_a_phone_tool_off_at_project_scope(
     client: httpx.AsyncClient, isolated_store: ChatStore
 ) -> None:
@@ -327,6 +366,17 @@ async def test_policy_read_rejects_chat_scope(client: httpx.AsyncClient) -> None
 
     assert resp.status_code == 422
     assert _error(resp.json())["code"] == "invalid_tool_policy"
+
+
+async def test_policy_read_rejects_bare_chat_scope_with_the_chat_message(
+    client: httpx.AsyncClient,
+) -> None:
+    resp = await client.get("/v1/tools/policy", params={"scope": "chat"})
+
+    assert resp.status_code == 422
+    error = _error(resp.json())
+    assert error["code"] == "invalid_tool_policy"
+    assert "chat scope is not readable here" in error["message"]
 
 
 async def test_policy_read_rejects_scope_id_mismatch(client: httpx.AsyncClient) -> None:

@@ -226,6 +226,10 @@ private struct PreviewProjectsService: ProjectsService {
         [Chat(id: "c1", projectID: projectID, title: "Launch checklist", createdAt: 1_751_049_605)]
     }
 
+    func globalToolPolicy() async throws -> [ToolPolicyEntry] {
+        [ToolPolicyEntry(name: "send_sms", executor: "phone", row: .init(enabled: true), effective: true)]
+    }
+
     func tools() async throws -> [ToolCatalogEntry] {
         [
             ToolCatalogEntry(

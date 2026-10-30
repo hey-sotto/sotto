@@ -175,12 +175,12 @@ def _unknown_tool(tool_name: str, *, param: str) -> APIError:
 
 
 def _phone_tool_on(tool_name: str, *, param: str) -> APIError:
-    """Build the 422 ``invalid_tool_policy`` error for a phone tool set on per project."""
+    """Build the 422 ``invalid_tool_policy`` error for a phone tool set on below global."""
     return APIError(
         status_code=422,
         message=(
             f"{tool_name} is a phone tool; phone tools can only be turned off "
-            "per project, and turned on only globally"
+            "per project or chat, and turned on only globally"
         ),
         type_="invalid_request_error",
         param=param,
@@ -666,7 +666,9 @@ def put_tool_policy(body: ToolPolicySet) -> ToolPolicyOut:
         ) from exc
     # The same rule POST and PATCH /v1/projects enforce: a project-scope "on" for a
     # phone tool would be a row the resolver ignores (tools.md 4.2).
-    if body.scope == "project" and body.enabled and is_phone_tool(body.tool_name):
+    # A chat-scope "on" is no different: the phone never receives a chat id either, so
+    # phone tools turn on only at global scope.
+    if body.scope in ("project", "chat") and body.enabled and is_phone_tool(body.tool_name):
         raise _phone_tool_on(body.tool_name, param="enabled")
 
     store = get_store()
@@ -724,6 +726,14 @@ def get_tool_policy(
         APIError: 422 ``invalid_tool_policy`` for a chat or unknown scope or a
             scope_id that does not match the scope, 404 for an unknown project.
     """
+    if scope == "chat":
+        raise APIError(
+            status_code=422,
+            message="chat scope is not readable here; read global or project scope",
+            type_="invalid_request_error",
+            param="scope",
+            code="invalid_tool_policy",
+        )
     try:
         validate_tool_policy(scope, scope_id, None)
     except ValueError as exc:
@@ -734,14 +744,6 @@ def get_tool_policy(
             param="scope",
             code="invalid_tool_policy",
         ) from exc
-    if scope == "chat":
-        raise APIError(
-            status_code=422,
-            message="chat scope is not readable here; read global or project scope",
-            type_="invalid_request_error",
-            param="scope",
-            code="invalid_tool_policy",
-        )
 
     store = get_store()
     if scope == "project":

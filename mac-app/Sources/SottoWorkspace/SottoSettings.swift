@@ -36,6 +36,12 @@ public struct SottoSettings: Sendable, Equatable {
     /// Whether Sotto runs Ollama itself rather than adopting an external instance. Off by
     /// default; on requires no other Ollama on the port (see `ServiceConfiguration`).
     public var manageModelEngine: Bool
+    /// Whether the orchestrator dispatches tools (`SOTTO_TOOLS_ENABLED`). On by default;
+    /// without it every tool is withheld from every turn whatever the policy says.
+    public var toolsEnabled: Bool
+    /// The SearXNG instance behind `web_search` (`SOTTO_SEARXNG_URL`), empty for none.
+    /// Without one the orchestrator withholds `web_search` from the model.
+    public var searxngURL: String
 
     /// Creates a settings value. Every parameter defaults to the shipped posture.
     public init(
@@ -47,7 +53,9 @@ public struct SottoSettings: Sendable, Equatable {
         relayURL: String = "",
         ollamaHostOverride: String = "",
         ollamaApiKey: String = "",
-        manageModelEngine: Bool = false
+        manageModelEngine: Bool = false,
+        toolsEnabled: Bool = true,
+        searxngURL: String = ""
     ) {
         self.startAtLogin = startAtLogin
         self.openWindowAtLaunch = openWindowAtLaunch
@@ -58,6 +66,8 @@ public struct SottoSettings: Sendable, Equatable {
         self.ollamaHostOverride = ollamaHostOverride
         self.ollamaApiKey = ollamaApiKey
         self.manageModelEngine = manageModelEngine
+        self.toolsEnabled = toolsEnabled
+        self.searxngURL = searxngURL
     }
 
     /// The half of these settings the supervisor launches services with.
@@ -69,7 +79,9 @@ public struct SottoSettings: Sendable, Equatable {
             relayURL: relayURL,
             ollamaHostOverride: ollamaHostOverride,
             ollamaApiKey: ollamaApiKey,
-            manageModelEngine: manageModelEngine
+            manageModelEngine: manageModelEngine,
+            toolsEnabled: toolsEnabled,
+            searxngURL: searxngURL
         )
     }
 
@@ -103,6 +115,7 @@ public struct SottoSettings: Sendable, Equatable {
         clean.relayURL = relayURL.trimmingCharacters(in: .whitespacesAndNewlines)
         clean.ollamaHostOverride = ollamaHostOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         clean.ollamaApiKey = ollamaApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        clean.searxngURL = searxngURL.trimmingCharacters(in: .whitespacesAndNewlines)
         return clean
     }
 
@@ -116,6 +129,9 @@ public struct SottoSettings: Sendable, Equatable {
         var issues: [SettingsIssue] = []
         issues.append(contentsOf: Self.portIssues(clean))
         if let issue = Self.relayIssue(clean.relayURL) {
+            issues.append(issue)
+        }
+        if let issue = Self.searxngIssue(clean.searxngURL) {
             issues.append(issue)
         }
         return issues
@@ -174,6 +190,23 @@ public struct SottoSettings: Sendable, Equatable {
         return issues
     }
 
+    private static func searxngIssue(_ url: String) -> SettingsIssue? {
+        guard !url.isEmpty else {
+            return nil
+        }
+        guard let parsed = URL(string: url),
+              let scheme = parsed.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = parsed.host, !host.isEmpty
+        else {
+            return SettingsIssue(
+                field: .searxngURL,
+                message: "Enter a full SearXNG URL, for example http://127.0.0.1:8888."
+            )
+        }
+        return nil
+    }
+
     private static func relayIssue(_ relay: String) -> SettingsIssue? {
         guard !relay.isEmpty else {
             return nil
@@ -200,6 +233,7 @@ public enum SettingsField: String, Sendable, CaseIterable, Identifiable {
     case relayURL
     case ollamaHostOverride
     case ollamaApiKey
+    case searxngURL
 
     public var id: String {
         rawValue

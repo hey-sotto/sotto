@@ -227,6 +227,14 @@ public extension ServiceSpec {
         if !configuration.ollamaApiKey.isEmpty {
             environment["SOTTO_OLLAMA_API_KEY"] = configuration.ollamaApiKey
         }
+        // The orchestrator withholds every tool unless the deployment opts in, and
+        // web_search additionally needs a SearXNG instance to call.
+        if configuration.toolsEnabled {
+            environment["SOTTO_TOOLS_ENABLED"] = "1"
+        }
+        if !configuration.searxngURL.isEmpty {
+            environment["SOTTO_SEARXNG_URL"] = configuration.searxngURL
+        }
         if let evalData = bundledEvalDataDirectory(in: bundle) {
             environment["SOTTO_EVAL_DATA_DIR"] = evalData.path
         }

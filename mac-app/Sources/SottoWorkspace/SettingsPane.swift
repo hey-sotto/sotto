@@ -126,6 +126,19 @@ public struct SettingsPane: View {
 
     private var toolsGroup: some View {
         group("Tools", "What the phone may do on your behalf. Every tool is off until you turn it on.") {
+            toggleRow(
+                "Let the brain call tools",
+                help: "Off withholds every tool from every turn, whatever the switches below say. "
+                    + "Applies the next time the orchestrator starts.",
+                isOn: model.draft.toolsEnabled,
+                set: model.setToolsEnabled
+            )
+            textRow(
+                "SearXNG URL",
+                field: .searxngURL,
+                placeholder: "no web search",
+                value: $model.draft.searxngURL
+            )
             if model.tools.isEmpty {
                 Text("The tool list comes from the brain. Start the orchestrator to see it.")
                     .font(SottoFont.body(size: 12))

@@ -30,9 +30,11 @@ promotion. Most work is produced by the autonomous engine (see "How this repo bu
 itself"). The version lives in `VERSION`, do not read a number off this file.
 
 The Mac brain (orchestrator + sidecar) is substantially complete and wired end to end:
-the tool dispatcher and audit log run on the live `/v1/chat/completions` endpoint, memory
-recall is injected into both text and voice turns with the capture (propose) path riding
-the SSE stream, a durable `SqlMemoryStore` (sqlite-vec / pgvector) is the default, and the
+the tool dispatcher and audit log run on the live `/v1/chat/completions` endpoint (turns read
+the layered `tool_policy` rows; dispatch is on in both deployments via `SOTTO_TOOLS_ENABLED`,
+and `web_search` needs `SOTTO_SEARXNG_URL`, a mac-app Settings field and a `sotto-mini.env`
+value), memory recall is injected into both text and voice turns with the capture (propose)
+path riding the SSE stream, a durable `SqlMemoryStore` (sqlite-vec / pgvector) is the default, and the
 Android dialer/pairing screens sit behind a real `SottoNavHost`. (Earlier drafts of this
 file listed those five as gaps; they are closed. Memory is spec-correct off by default.)
 
@@ -609,12 +611,19 @@ the **phone edge** and in **packaging**:
     never overwriting a pair that already had a row. Because the resolver ignores a
     project-scope `True` for a phone tool (`tool.invoke` carries no project), a request that
     sets one to `true` is a `422` `invalid_tool_policy`; a phone tool can only be turned off
-    per project, and a Mac tool such as `web_search` layers fully. The mac-app Projects pane
-    does not yet know the phone-tool rule (it should offer only Default and Off for phone
-    tools); that wording is a later task. Tool calls are still discarded unless
-    `SOTTO_TOOLS_ENABLED` builds a dispatcher; no deployment sets it yet. Override keys
+    per project, and a Mac tool such as `web_search` layers fully. `PUT /v1/tools/policy`
+    applies the same rule at chat scope, so a phone tool turns on only at global scope. The
+    mac-app Projects pane follows it: a phone tool's picker offers only Default and Off
+    (with the note "Phone tools follow the phone's setting; a project can only turn them
+    off."), a stored project `true` for a phone tool reads as Default because the loop
+    ignores it, and the Default segment names what it resolves to ("Default (on)" or
+    "Default (off)") from the global `GET /v1/tools/policy` read's `effective` value. Tool
+    dispatch needs `SOTTO_TOOLS_ENABLED`, which the orchestrator defaults off; both
+    deployments now set it (the `deploy/mac-mini` plist, and the mac-app via
+    `ServiceConfiguration.toolsEnabled`, default on and `decodeIfPresent` so an older saved
+    configuration loads with tools on). Override keys
     are checked against the registry (an unknown name is `422` `unknown_tool`, as on
-    `PUT /v1/tools/policy`, which now also refuses a project-scope phone tool `true`),
+    `PUT /v1/tools/policy`, which also refuses a project-scope phone tool `true`),
     `GET /v1/tools/policy?scope=global|project&scope_id=` reports each tool's stored row and
     effective enablement at that scope (tools.md 4.4), and `GET /v1/projects` reads a page's
     overrides in one query (`project_tool_overrides_many`).
@@ -703,9 +712,15 @@ the **phone edge** and in **packaging**:
     own `OrchestratorClient`s have to be built from the configured port rather than the
     hardcoded loopback constant. Tool toggles are the odd one out: they write through to
     `PUT /v1/tools/policy` immediately (the canonical store is what the dispatcher reads) and
-    what the Mac shows is a **local echo of what it last wrote**, because that route has no
-    read side yet; a toggle the phone flipped is not reflected here until the sync `tool_toggle`
-    path (sync.md 7.4) retires the interim route. First run is a sheet over the workspace
+    the pane then re-reads `GET /v1/tools/policy` (tools.md 4.4), so what the Mac shows is the
+    store's global row (or its effective verdict where there is no row) rather than an echo of
+    its own last write; a toggle the phone flipped appears at the next read (the pane's
+    appearance or its own next write), with no local copy to disagree. The old `toolDefaults`
+    preference key is no longer written or read. The Tools group also carries the "Let the
+    brain call tools" switch (`SOTTO_TOOLS_ENABLED`) and the **SearXNG URL** field
+    (`SOTTO_SEARXNG_URL`, empty means no web search, so `web_search` is withheld from the
+    model), both saved with the other launch settings and reaching the orchestrator at its
+    next start. First run is a sheet over the workspace
     (`OnboardingModel` + `OnboardingView`, five steps) whose dependency check resolves helpers
     with `ExecutableLocator`, the same trusted-directory rule the runner launches by, so a green
     check means the runner can actually launch that file. An unreachable model engine is

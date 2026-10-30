@@ -44,14 +44,27 @@ struct ProjectPresentationTests {
         #expect(ToolOverrideRow.riskLabel(.unknown) == "Unrecognized")
     }
 
-    @Test("the no-override segment reads as off, which is what the loop actually does")
-    func defaultStateIsLabelledHonestly() {
-        // resolve_tools reads project.tool_overrides with .get(name, False), so an
-        // absent override is off. Calling the segment "Inherit" would promise the
-        // tools.md 4.2 scope layering, which is not on the live path yet.
+    @Test("the no-override segment is Default, and says what Default currently resolves to")
+    func inheritLabelNamesTheDefault() {
+        // The loop layers tool_policy narrowest-first (tools.md 4.2), so an absent project
+        // override inherits the account-wide verdict. The segment reads that verdict off
+        // GET /v1/tools/policy instead of guessing.
         #expect(ToolOverrideState.inherit.label == "Default")
-        #expect(ToolOverrideState.enabled.label == "On")
-        #expect(ToolOverrideState.disabled.label == "Off")
+        #expect(ToolOverrideState.inherit.label(defaultEffective: true) == "Default (on)")
+        #expect(ToolOverrideState.inherit.label(defaultEffective: false) == "Default (off)")
+        #expect(ToolOverrideState.inherit.label(defaultEffective: nil) == "Default")
+        #expect(ToolOverrideState.enabled.label(defaultEffective: false) == "On")
+        #expect(ToolOverrideState.disabled.label(defaultEffective: true) == "Off")
+    }
+
+    @Test("a phone tool offers only Default and Off, because a project cannot turn one on")
+    func phoneToolOffersOnlyDefaultAndOff() {
+        #expect(ToolOverrideState.options(forExecutor: "phone") == [.inherit, .disabled])
+        #expect(ToolOverrideState.options(forExecutor: "mac") == [.inherit, .enabled, .disabled])
+        #expect(
+            ToolOverrideRow.phoneToolNote
+                == "Phone tools follow the phone's setting; a project can only turn them off."
+        )
     }
 
     @Test("an override state round-trips through its stored map value")

@@ -38,6 +38,8 @@ render() {
         -e "s|@OLLAMA_KEEP_ALIVE@|${OLLAMA_KEEP_ALIVE:--1}|g" \
         -e "s|@SOTTO_ORCH_HOST@|${SOTTO_ORCH_HOST:-127.0.0.1}|g" \
         -e "s|@SOTTO_ORCH_PORT@|${SOTTO_ORCH_PORT:-8000}|g" \
+        -e "s|@SOTTO_TOOLS_ENABLED@|${SOTTO_TOOLS_ENABLED:-1}|g" \
+        -e "s|@SOTTO_SEARXNG_URL@|${SOTTO_SEARXNG_URL:-}|g" \
         -e "s|@DATABASE_URL@|${DATABASE_URL}|g" \
         -e "s|@SOTTO_IROH_BIND_PORT@|${SOTTO_IROH_BIND_PORT:-0}|g" \
         "$1"
