@@ -642,13 +642,21 @@ the **phone edge** and in **packaging**:
     `turn_tools.apply_turn_tools`, which resolves tools from the layered `tool_policy` rows
     (`resolve_turn_tools`, chat then project then global, else off; a phone tool is enabled
     only by a global row, a narrower `True` is treated as inherit) and also fills the
-    per-scope confirm overrides and the `X-Sotto-Peer` id the dispatcher and audit trail
-    read. `ProjectOut.tool_overrides` is a derived read from the project's `scope='project'`
+    per-scope confirm overrides and the `X-Sotto-Peer` id (normalized by one shared
+    `turn_tools.normalize_peer`) the dispatcher and audit trail read. With no dispatcher
+    (`SOTTO_TOOLS_ENABLED` off) `dispatch_enabled` is false and every exposed tool goes into
+    the catalog-only tier, so the model is never handed a callable schema whose calls the loop
+    would drop; the `web_search` withholding rule is the one `tools.is_withheld` predicate,
+    shared by the turn resolver and the effective-policy route. The orchestrator reuses the
+    oldest `default` project across restarts (a cold start scans every project page for it
+    before creating one) and leaves any duplicates earlier restarts minted in place, neither
+    merged nor deleted. `ProjectOut.tool_overrides` is a derived read from the project's `scope='project'`
     rows (`ChatStore.project_tool_overrides`), and `POST`/`PATCH /v1/projects` write those
     rows (a replacement: a tool missing from the map has its row deleted, which means
     inherit, and a row's `confirm` override is kept while its tool stays in the map). The
     `b8c9d0e1f2a3` migration copied existing JSON overrides into rows on both backends,
-    never overwriting a pair that already had a row. Because the resolver ignores a
+    never overwriting a pair that already had a row and skipping (with a logged warning) any
+    key that names no registered tool, since a row for it could never be edited. Because the resolver ignores a
     project-scope `True` for a phone tool (`tool.invoke` carries no project), a request that
     sets one to `true` is a `422` `invalid_tool_policy`; a phone tool can only be turned off
     per project, and a Mac tool such as `web_search` layers fully. `PUT /v1/tools/policy`
@@ -663,9 +671,10 @@ the **phone edge** and in **packaging**:
     via `ServiceConfiguration.toolsEnabled`, default on and `decodeIfPresent` so an older
     saved configuration loads with tools on). `SOTTO_SEARXNG_URL` is passed through the same
     way and left out when empty (the mini's renderer, `deploy/mac-mini/render.sh`, escapes
-    it for sed and XML and omits the plist key). `setOverride` drops a stale phone-tool
-    `true` from the map it sends, since the picker shows it as Default and the server would
-    refuse the whole map. Override keys
+    it for sed and XML and omits the plist key; every other substituted value is sed-escaped
+    too). `setOverride` drops a stale phone-tool `true`, and any key the tool catalog does
+    not list, from the map it sends, since the picker shows the first as Default and the
+    server would refuse the whole map either way. Override keys
     are checked against the registry (an unknown name is `422` `unknown_tool`, as on
     `PUT /v1/tools/policy`, which also refuses a project-scope phone tool `true`),
     `GET /v1/tools/policy?scope=global|project&scope_id=` reports each tool's stored row and
@@ -759,11 +768,13 @@ the **phone edge** and in **packaging**:
     the pane then re-reads `GET /v1/tools/policy` (tools.md 4.4), so what the Mac shows is the
     store's global row (or its effective verdict where there is no row) rather than an echo of
     its own last write; a toggle the phone flipped appears at the next read (the pane's
-    appearance or its own next write), with no local copy to disagree. The old `toolDefaults`
+    appearance or its own next write), with no local copy to disagree. Against an
+    orchestrator that predates the route (a `404`), Settings shows "the brain is older than
+    this app" in place of all-off toggles, and the Projects pane reports the same. The old `toolDefaults`
     preference key is no longer written or read. The Tools group also carries the "Let the
     brain call tools" switch (`SOTTO_TOOLS_ENABLED`) and the **SearXNG URL** field
     (`SOTTO_SEARXNG_URL`, empty means no web search, so `web_search` is withheld from the
-    model), both saved with the other launch settings and reaching the orchestrator at its
+    model; a `web_search` switch that is on while withheld says "needs a SearXNG URL"), both saved with the other launch settings and reaching the orchestrator at its
     next start. First run is a sheet over the workspace
     (`OnboardingModel` + `OnboardingView`, five steps) whose dependency check resolves helpers
     with `ExecutableLocator`, the same trusted-directory rule the runner launches by, so a green
