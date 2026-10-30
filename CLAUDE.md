@@ -646,7 +646,9 @@ the **phone edge** and in **packaging**:
     `turn_tools.normalize_peer`) the dispatcher and audit trail read. With no dispatcher
     (`SOTTO_TOOLS_ENABLED` off) `dispatch_enabled` is false and every exposed tool goes into
     the catalog-only tier, so the model is never handed a callable schema whose calls the loop
-    would drop; the `web_search` withholding rule is the one `tools.is_withheld` predicate,
+    would drop (the prompt then says "tool calling is off on this Mac" instead of sending the
+    user to the app, and `GET /v1/tools/policy` reports `effective: false` for every tool);
+    the `web_search` withholding rule is the one `tools.is_withheld` predicate,
     shared by the turn resolver and the effective-policy route. The orchestrator reuses the
     oldest `default` project across restarts (a cold start scans every project page for it
     before creating one) and leaves any duplicates earlier restarts minted in place, neither
@@ -672,7 +674,7 @@ the **phone edge** and in **packaging**:
     saved configuration loads with tools on). `SOTTO_SEARXNG_URL` is passed through the same
     way and left out when empty (the mini's renderer, `deploy/mac-mini/render.sh`, escapes
     it for sed and XML and omits the plist key; every other substituted value is sed-escaped
-    too). `setOverride` drops a stale phone-tool `true`, and any key the tool catalog does
+    too, after XML escaping). `setOverride` drops a stale phone-tool `true`, and any key the tool catalog does
     not list, from the map it sends, since the picker shows the first as Default and the
     server would refuse the whole map either way. Override keys
     are checked against the registry (an unknown name is `422` `unknown_tool`, as on
@@ -770,7 +772,8 @@ the **phone edge** and in **packaging**:
     its own last write; a toggle the phone flipped appears at the next read (the pane's
     appearance or its own next write), with no local copy to disagree. Against an
     orchestrator that predates the route (a `404`), Settings shows "the brain is older than
-    this app" in place of all-off toggles, and the Projects pane reports the same. The old `toolDefaults`
+    this app" in place of all-off toggles, and the Projects pane keeps the same notice beside its Default segments. `setOverride` is
+    refused when the tool catalog could not be read, since the endpoint replaces the whole map. The old `toolDefaults`
     preference key is no longer written or read. The Tools group also carries the "Let the
     brain call tools" switch (`SOTTO_TOOLS_ENABLED`) and the **SearXNG URL** field
     (`SOTTO_SEARXNG_URL`, empty means no web search, so `web_search` is withheld from the
