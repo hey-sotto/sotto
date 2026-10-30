@@ -16,8 +16,11 @@ struct OrchestratorModelsServiceTests {
     @Test("the catalog is one unpaginated read of the management shape")
     func catalogRead() async throws {
         let transport = ScriptedTransport(json: ["""
-        {"models": [{"name": "gemma4:26b", "size": 17200000000, "modified_at": null}],
+        {"models": [{"name": "gemma4:26b", "size": 17200000000, "modified_at": null,
+                     "evaluation": {"verdict": "weaker", "summary": "Weaker than the recommended model"}}],
          "active": "gemma4:26b",
+         "recommended": "gemma4:26b-mlx",
+         "evaluations_url": "https://sotto.doyled-it.com/evaluations.html",
          "loaded": [{"name": "gemma4:26b", "size_vram": null, "expires_at": null}]}
         """])
         let service = OrchestratorModelsService(client: makeClient(transport))
@@ -26,6 +29,8 @@ struct OrchestratorModelsServiceTests {
 
         #expect(catalog.models.map(\.name) == ["gemma4:26b"])
         #expect(catalog.active == "gemma4:26b")
+        #expect(catalog.recommended == "gemma4:26b-mlx")
+        #expect(catalog.models.first?.evaluation?.verdict == "weaker")
         #expect(catalog.loaded.map(\.name) == ["gemma4:26b"])
         #expect(transport.urls.count == 1)
         #expect(transport.urls[0].path == "/v1/models")
@@ -48,16 +53,15 @@ struct OrchestratorModelsServiceTests {
         let transport = ScriptedTransport(bodies: [])
         transport.streamLines = [
             #"{"type":"progress","cell":{"dimension":"single_step","task_id":"capital_text","#
-                + #""tier":"fast","think":"off"},"rate":1.0,"done":1,"total":1}"#,
+                + #""think":"off"},"rate":1.0,"done":1,"total":1}"#,
             #"{"type":"report","report":{"suite_version":"v1","model_tag":"gemma4:26b-mlx","#
-                + #""role_under_test":"fast","tiers_run":["fast"],"think_modes":["off"],"#
-                + #""host_label":"local","generated_at":"2026-08-13T00:00:00Z","dimensions":[],"#
-                + #""verdicts":[],"latency_authoritative":true,"notes":[]}}"#,
+                + #""think_modes":["off"],"host_label":"local","#
+                + #""generated_at":"2026-08-13T00:00:00Z","dimensions":[],"#
+                + #""latency_authoritative":true,"verdict":null,"notes":[]}}"#,
         ]
         let service = OrchestratorModelsService(client: makeClient(transport))
         let request = EvalRunRequest(
             model: "gemma4:26b-mlx",
-            tiers: ["fast"],
             think: ["off"],
             samples: 8,
             dimensions: ["single_step"]

@@ -224,7 +224,7 @@ final class OrchestratorClientTests: XCTestCase {
     func testCompleteReturnsTheAggregatedReplyAndTheEchoedIds() async throws {
         let transport = FakeHTTPTransport(responses: [
             .json(#"""
-            {"id":"cmpl-1","object":"chat.completion","created":1,"model":"quality",
+            {"id":"cmpl-1","object":"chat.completion","created":1,"model":"gemma4:26b-mlx",
              "choices":[{"index":0,"message":{"role":"assistant","content":"Three items."},"finish_reason":"stop"}],
              "usage":{"prompt_tokens":9,"completion_tokens":3,"total_tokens":12},
              "project_id":"p1","chat_id":"c1"}
@@ -232,9 +232,11 @@ final class OrchestratorClientTests: XCTestCase {
         ])
 
         let completion = try await makeClient(transport)
-            .complete(ChatCompletionRequest(model: "quality", messages: [.user("what is left?")]))
+            .complete(ChatCompletionRequest(model: "sotto", messages: [.user("what is left?")]))
 
         XCTAssertEqual(completion.choices.first?.message.content, "Three items.")
+        // The request names "sotto"; the response names the backend tag that served it.
+        XCTAssertEqual(completion.model, "gemma4:26b-mlx")
         XCTAssertEqual(completion.usage?.totalTokens, 12)
         // The echoed ids are the binding a caller must persist (api.md 7.4): without
         // them a turn sent with no chat_id strands a fresh chat on every request.
@@ -245,6 +247,7 @@ final class OrchestratorClientTests: XCTestCase {
         XCTAssertEqual(request.url?.path, "/v1/chat/completions")
         let body = try XCTUnwrap(request.httpBody.flatMap { String(data: $0, encoding: .utf8) })
         XCTAssertTrue(body.contains(#""stream":false"#), "unexpected body: \(body)")
+        XCTAssertTrue(body.contains(#""model":"sotto""#), "unexpected body: \(body)")
     }
 
     func testHealthDoesNotDependOnTheSidecar() async throws {
@@ -285,12 +288,12 @@ final class OrchestratorClientTests: XCTestCase {
 
     func testRoutingExtensionsRideTheCompletionBody() async throws {
         let transport = FakeHTTPTransport(responses: [
-            .json(#"{"id":"x","object":"chat.completion","created":1,"model":"fast","choices":[]}"#),
+            .json(#"{"id":"x","object":"chat.completion","created":1,"model":"gemma4:26b-mlx","choices":[]}"#),
         ])
 
         _ = try await makeClient(transport).complete(
             ChatCompletionRequest(
-                model: "fast",
+                model: "sotto",
                 messages: [.user("hi")],
                 projectID: "p1",
                 chatID: "c1"

@@ -31,8 +31,7 @@ public extension OrchestratorClient {
     /// and this throws that as an `OrchestratorError.api`, so a run that cannot
     /// complete surfaces the same way any other orchestrator failure does.
     ///
-    /// - Parameter request: The model, tiers, think modes, sample count, and
-    ///   dimensions to run.
+    /// - Parameter request: The model, think modes, sample count, and dimensions to run.
     /// - Returns: The run's progress and terminal report.
     nonisolated func evaluate(_ request: EvalRunRequest) -> AsyncThrowingStream<EvalEvent, Error> {
         AsyncThrowingStream { continuation in

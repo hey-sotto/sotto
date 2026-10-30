@@ -109,8 +109,8 @@ public struct SottoSettings: Sendable, Equatable {
     /// Everything wrong with these settings, in field order. Empty means saveable.
     ///
     /// Validation happens before the save rather than after the launch: a port the app
-    /// cannot bind or a tag the backend cannot pull would otherwise surface as a service
-    /// that fails to start minutes later, with the reason buried in a log.
+    /// cannot bind or a relay URL the sidecar cannot parse would otherwise surface as a
+    /// service that fails to start minutes later, with the reason buried in a log.
     public var issues: [SettingsIssue] {
         let clean = sanitized()
         var issues: [SettingsIssue] = []

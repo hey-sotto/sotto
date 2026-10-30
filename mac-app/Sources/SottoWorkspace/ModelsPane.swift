@@ -64,7 +64,7 @@ public struct ModelsPane: View {
             // Disabled rather than hidden while one runs, so the reason is visible.
             .disabled(model.download?.isRunning == true)
 
-            routingBanner
+            inUseBanner
                 .padding(.horizontal, 16)
                 .padding(.bottom, 10)
 
@@ -94,17 +94,13 @@ public struct ModelsPane: View {
         }
     }
 
-    /// Says which way the brain is currently choosing a model, in one line.
-    ///
-    /// Worth its own line because the two modes behave differently under load: with a
-    /// pin every turn runs on one warm model, without one the router still moves
-    /// between the fast and quality tiers.
-    private var routingBanner: some View {
+    /// Names the model every turn runs on, in one line.
+    private var inUseBanner: some View {
         HStack(spacing: 6) {
             Circle()
-                .fill(model.isRouting ? SottoColor.teal : SottoColor.amber)
+                .fill(SottoColor.amber)
                 .frame(width: 6, height: 6)
-            Text(model.isRouting ? "Routing between tiers" : "Running \(model.active ?? "")")
+            Text(model.headerText ?? "")
                 .font(SottoFont.body(size: 11))
                 .foregroundStyle(SottoColor.slate)
                 .lineLimit(1)
@@ -206,11 +202,13 @@ private struct PreviewModelsService: ModelsService {
                 InstalledModel(name: "embeddinggemma:300m", size: 620_000_000, modifiedAt: nil),
             ],
             active: "gemma4:26b",
+            recommended: "gemma4:26b-mlx",
+            evaluationsURL: URL(string: "https://sotto.doyled-it.com/evaluations.html")!,
             loaded: [ResidentModel(name: "gemma4:26b", sizeVRAM: 16_100_000_000)]
         )
     }
 
-    func setActive(_ model: String?) async throws -> String? {
+    func setActive(_ model: String) async throws -> String {
         model
     }
 

@@ -18,10 +18,11 @@ struct PackagedBaselinesTests {
             .appendingPathComponent("PackagedBaselinesTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let json = """
-        {"suite_version":"v1","model_tag":"gemma4:26b-mlx","role_under_test":"fast",\
-        "tiers_run":["fast"],"think_modes":["off"],"host_label":"reference-host",\
-        "generated_at":"2026-08-13T00:00:00Z","dimensions":[],"verdicts":[],\
-        "latency_authoritative":false,"notes":[]}
+        {"suite_version":"v1","model_tag":"gemma4:26b-mlx","think_modes":["off"],\
+        "host_label":"reference-host","generated_at":"2026-08-13T00:00:00Z","dimensions":[],\
+        "latency_authoritative":false,"judge_model":null,\
+        "verdict":{"code":"recommended","summary":"Recommended"},"notes":[],\
+        "prompt_notes_used":true,"prompt_notes_sha256":"0f3a"}
         """
         try json.write(
             to: directory.appendingPathComponent("gemma4_26b-mlx.json"),
@@ -42,6 +43,7 @@ struct PackagedBaselinesTests {
         #expect(report.modelTag == "gemma4:26b-mlx")
         #expect(report.hostLabel == "reference-host")
         #expect(report.latencyAuthoritative == false)
+        #expect(report.verdict?.code == "recommended")
         #expect(baselines.isRecommended(tag: "gemma4:26b-mlx"))
     }
 

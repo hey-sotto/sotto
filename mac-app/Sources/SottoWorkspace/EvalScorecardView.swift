@@ -5,7 +5,7 @@ import OrchestratorClient
 import SottoDesign
 import SwiftUI
 
-/// How one dimension/tier pass rate reads: the color and the one-word band a human
+/// How one task's pass rate reads: the color and the one-word band a human
 /// scans the scorecard for.
 ///
 /// A pure mapping, kept apart from the view for the same reason `ModelListRow` and
@@ -32,39 +32,32 @@ public struct EvalScorePresentation: Equatable, Sendable {
     }
 }
 
-/// How one fitness verdict reads: a fired verdict is pass or fail, and a verdict that
-/// never fired (its precondition did not apply to this run) is neither.
-public struct EvalVerdictPresentation: Equatable, Sendable {
-    /// The badge color.
-    public let color: Color
-    /// The badge label.
-    public let label: String
-
-    /// Derives the presentation for a verdict.
+/// The tint a model's verdict renders in, shared by every surface that shows one.
+///
+/// Only the code is read here; the sentence is the server's `summary`, shown as sent.
+/// A code this build does not know, or no verdict at all, reads muted rather than
+/// borrowing a color that claims something the server never said.
+public enum VerdictTint {
+    /// The color for a verdict code.
     ///
-    /// - Parameter verdict: The verdict as the backend reported it.
-    public init(for verdict: EvalVerdict) {
-        // `passed` is nil only when `fired` is false, by contract, so a fired verdict
-        // with a nil `passed` should not happen. But treating that combination as a
-        // fired failure ("Failed", coral) would be actively misleading: it reads as a
-        // real failed check rather than a data shape the backend never promised. Fall
-        // back to the same neutral "Not applicable" a not-fired verdict gets, and
-        // reserve "Failed" for a verdict that both fired and explicitly failed.
-        switch (verdict.fired, verdict.passed) {
-        case (false, _), (true, nil):
-            color = SottoColor.slate
-            label = "Not applicable"
-        case (true, true):
-            color = SottoColor.teal
-            label = "Passed"
-        case (true, false):
-            color = SottoColor.peach
-            label = "Failed"
+    /// - Parameter code: The verdict code, or nil when the model has no evaluation.
+    /// - Returns: Teal for a fit model, amber for a weaker one, coral for one that is
+    ///   not fit, and slate for no verdict.
+    public static func color(for code: String?) -> Color {
+        switch code {
+        case "recommended", "comparable", "above":
+            SottoColor.teal
+        case "weaker":
+            SottoColor.amber
+        case "not_fit_safety", "not_fit_latency":
+            SottoColor.peach
+        default:
+            SottoColor.slate
         }
     }
 }
 
-/// The scorecard: what a report's dimensions, tiers, and verdicts say about a model.
+/// The scorecard: the report's verdict, then what each dimension's tasks scored.
 ///
 /// Rendered both from a packaged reference baseline (`PackagedBaselines`) and from a
 /// fresh run this Mac just scored; the two differ only in `report.latencyAuthoritative`
@@ -74,10 +67,13 @@ struct EvalScorecardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            dimensionsBlock
-            if !report.verdicts.isEmpty {
-                verdictsBlock
+            if let verdict = report.verdict {
+                Text(verdict.summary)
+                    .font(SottoFont.body(size: 12, weight: .semibold))
+                    .foregroundStyle(VerdictTint.color(for: verdict.code))
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            dimensionsBlock
             if !report.latencyAuthoritative {
                 Text("Reference-host latency; run a local evaluation for your numbers.")
                     .font(SottoFont.body(size: 11))
@@ -113,31 +109,9 @@ struct EvalScorecardView: View {
             .font(SottoFont.body(size: 12))
             .monospacedDigit()
         } label: {
-            Text("\(dimension) / \(task.taskID) (\(task.tier))")
+            Text("\(dimension) / \(task.taskID)")
                 .font(SottoFont.body(size: 12))
                 .foregroundStyle(SottoColor.mint)
-        }
-    }
-
-    private var verdictsBlock: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(report.verdicts, id: \.name) { verdict in
-                let presentation = EvalVerdictPresentation(for: verdict)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(verdict.name)
-                            .font(SottoFont.body(size: 12, weight: .semibold))
-                            .foregroundStyle(SottoColor.mint)
-                        Text(presentation.label)
-                            .font(SottoFont.body(size: 11, weight: .semibold))
-                            .foregroundStyle(presentation.color)
-                    }
-                    Text(verdict.rationale)
-                        .font(SottoFont.body(size: 11))
-                        .foregroundStyle(SottoColor.slate)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
         }
     }
 }

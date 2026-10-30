@@ -59,35 +59,23 @@ struct ModelDetailView: View {
     private func activeSection(_ installed: InstalledModel) -> some View {
         let isActive = model.active == installed.name
         return VStack(alignment: .leading, spacing: 8) {
-            sectionTitle("The active model")
-            // Says what picking one actually does, both halves: it overrides the tier
-            // routing for every turn and it pins the model resident (api.md 6.1).
+            sectionTitle("The model in use")
+            // Says what picking one actually does: every turn runs on it, and it is
+            // pinned resident so no turn waits for a load (api.md 6.1).
             Text(
                 isActive
                     ? "Every turn runs on this model, and it stays loaded so no turn waits for it."
-                    : "Picking this runs every turn on it and keeps it loaded, "
-                    + "instead of routing between the fast and quality tiers."
+                    : "Picking this runs every turn on it and keeps it loaded."
             )
             .font(SottoFont.body(size: 11))
             .foregroundStyle(SottoColor.slate)
             .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 10) {
-                Button(isActive ? "Active" : "Use this model") {
-                    Task { await model.use(installed.name) }
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(SottoColor.amber)
-                .disabled(isActive || model.phase == .switching)
-                if isActive {
-                    Button("Go back to tier routing") {
-                        Task { await model.useTierRouting() }
-                    }
-                    .buttonStyle(.plain)
-                    .font(SottoFont.body(size: 12))
-                    .foregroundStyle(SottoColor.amber)
-                    .disabled(model.phase == .switching)
-                }
+            Button(isActive ? "In use" : "Use this model") {
+                Task { await model.use(installed.name) }
             }
+            .buttonStyle(.borderedProminent)
+            .tint(SottoColor.amber)
+            .disabled(isActive || model.phase == .switching)
         }
     }
 

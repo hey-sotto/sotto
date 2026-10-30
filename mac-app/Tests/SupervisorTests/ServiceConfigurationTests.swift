@@ -83,7 +83,8 @@ final class ServiceConfigurationTests: XCTestCase {
     func testAConfigurationSavedWithModelTagsStillDecodes() throws {
         let json = #"{"orchestratorPort":8000,"ollamaPort":11434,"irohBindPort":0,"relayURL":"","#
             + #""fastModel":"gemma4:26b","qualityModel":"x"}"#
-        XCTAssertNoThrow(try JSONDecoder().decode(ServiceConfiguration.self, from: Data(json.utf8)))
+        let decoded = try JSONDecoder().decode(ServiceConfiguration.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.orchestratorPort, 8000)
     }
 
     func testRelayAndBindPortReachTheSidecarOnlyWhenSet() {

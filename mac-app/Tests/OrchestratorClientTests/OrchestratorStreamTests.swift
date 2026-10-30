@@ -24,14 +24,14 @@ final class OrchestratorStreamTests: XCTestCase {
 
     /// One `chat.completion.chunk` carrying a single choice.
     private func chunk(delta: String, finish: String = "null") -> [String] {
-        let head = #"{"id":"c","object":"chat.completion.chunk","created":1,"model":"fast","#
+        let head = #"{"id":"c","object":"chat.completion.chunk","created":1,"model":"gemma4:26b-mlx","#
         let choices = #""choices":[{"index":0,"delta":\#(delta),"finish_reason":\#(finish)}]}"#
         return event(head + choices)
     }
 
     /// Collects every event a turn emits.
     private func drain(_ transport: FakeHTTPTransport) async throws -> [ChatStreamEvent] {
-        let request = ChatCompletionRequest(model: "fast", messages: [.user("hi")])
+        let request = ChatCompletionRequest(model: "sotto", messages: [.user("hi")])
         var events: [ChatStreamEvent] = []
         for try await event in makeClient(transport).stream(request) {
             events.append(event)
@@ -76,7 +76,7 @@ final class OrchestratorStreamTests: XCTestCase {
         let transport = FakeHTTPTransport(streams: [
             event(
                 #"{"id":"c","object":"chat.completion.chunk","created":1,"#
-                    + #""model":"fast","choices":[],"usage":\#(usage)}"#
+                    + #""model":"gemma4:26b-mlx","choices":[],"usage":\#(usage)}"#
             )
                 + event(#"{"object":"sotto.memory.proposals","proposals":[]}"#)
                 + event(OrchestratorConstants.doneSentinel),
@@ -158,7 +158,7 @@ final class OrchestratorStreamTests: XCTestCase {
         )
 
         var seen: [ChatStreamEvent] = []
-        let request = ChatCompletionRequest(model: "fast", messages: [.user("hi")])
+        let request = ChatCompletionRequest(model: "sotto", messages: [.user("hi")])
         for try await event in makeClient(transport).stream(request) {
             seen.append(event)
             break // the caller walked away after the first fragment.

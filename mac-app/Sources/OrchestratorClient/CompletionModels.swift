@@ -37,7 +37,8 @@ public struct ChatCompletionMessage: Sendable, Codable, Equatable {
 /// `stream` is not set here: the client sets it per call, so one request value can
 /// be sent either way and the two paths cannot disagree with the endpoint they use.
 public struct ChatCompletionRequest: Sendable, Equatable {
-    /// The model-tier alias or backend tag (api.md section 6).
+    /// The model to run, always `"sotto"` (api.md section 6). The server answers
+    /// `404 model_not_found` for anything else and picks the backend tag itself.
     public var model: String
     /// The conversation to complete.
     public var messages: [ChatCompletionMessage]
@@ -194,7 +195,7 @@ public struct ChatCompletionChoice: Sendable, Decodable, Equatable {
 public struct ChatCompletion: Sendable, Decodable, Equatable {
     /// Unique id for this completion.
     public let id: String
-    /// The resolved model alias that produced it.
+    /// The backend tag that served it, for example `gemma4:26b-mlx`.
     public let model: String
     /// Unix timestamp (seconds) when it was created.
     public let created: Int

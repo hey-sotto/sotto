@@ -4,32 +4,33 @@
 import Foundation
 
 /// The model-management surface (`docs/specs/api.md` section 6.1): which models are
-/// installed on the mini, which single one is pinned active, which are resident, and
-/// the download that adds another.
+/// installed on the mini, which single one every turn runs on, which is recommended,
+/// which are resident, and the download that adds another.
 ///
 /// Split from the completion extension because it is a different contract with a
-/// different shape: Sotto's own `{models, active, loaded}` listing rather than
-/// OpenAI's model list, and a newline-delimited progress stream rather than SSE.
+/// different shape: Sotto's own `{models, active, recommended, evaluations_url, loaded}`
+/// listing rather than OpenAI's model list, and a newline-delimited progress stream
+/// rather than SSE.
 public extension OrchestratorClient {
     /// The media type the pull stream is delivered in (api.md section 6.1).
     private static var ndjsonMediaType: String {
         "application/x-ndjson"
     }
 
-    /// Lists the installed models, the active pin, and the resident set.
+    /// Lists the installed models with their verdicts, the model in use, the
+    /// recommended one, and the resident set.
     func models() async throws -> ModelCatalog {
         try await get(path: apiPath("/models"))
     }
 
-    /// Pins one active model for every turn, or restores the fast/quality routing.
+    /// Picks the one model every turn runs on, pinning it resident.
     ///
     /// The server pins the tag resident before it persists the choice, so a tag the
-    /// backend rejects fails here and never becomes a broken active model. Passing
-    /// nil clears the override without touching the backend.
+    /// backend rejects fails here and never becomes a broken active model.
     ///
-    /// - Parameter model: The backend tag to pin, or nil to restore tier routing.
-    /// - Returns: The active tag now in effect, or nil when routing is on.
-    func setActiveModel(_ model: String?) async throws -> String? {
+    /// - Parameter model: The backend tag to use.
+    /// - Returns: The tag now in use.
+    func setActiveModel(_ model: String) async throws -> String {
         let response: ActiveModelResponse = try await send(
             method: "POST",
             path: apiPath("/models/active"),

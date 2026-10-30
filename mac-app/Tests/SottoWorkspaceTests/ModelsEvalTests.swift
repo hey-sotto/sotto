@@ -30,6 +30,7 @@ struct ModelsEvalTests {
         // server only substitutes its full default dimension set when the key is
         // absent, and a present `[]` scores nothing.
         #expect(service.evaluated.first?.dimensions == nil)
+        #expect(service.evaluated.first?.think == ["off"])
         #expect(model.eval?.tag == "gemma4:26b-mlx")
         #expect(model.eval?.state == .finished(report))
         #expect(model.eval?.fraction == 1)
@@ -149,7 +150,7 @@ struct ModelsEvalTests {
 private func makeSampleProgress(done: Int, total: Int) throws -> EvalProgress {
     let json = """
     {"type":"progress","cell":{"dimension":"single_step","task_id":"capital_text",\
-    "tier":"fast","think":"off"},"rate":1.0,"done":\(done),"total":\(total)}
+    "think":"off"},"rate":1.0,"done":\(done),"total":\(total)}
     """
     return try JSONDecoder().decode(EvalProgress.self, from: Data(json.utf8))
 }
@@ -157,10 +158,9 @@ private func makeSampleProgress(done: Int, total: Int) throws -> EvalProgress {
 /// Decodes a minimal `EvalReport`, for the same reason.
 private func makeSampleReport() throws -> EvalReport {
     let json = """
-    {"suite_version":"v1","model_tag":"gemma4:26b-mlx","role_under_test":"fast",\
-    "tiers_run":["fast"],"think_modes":["off"],"host_label":"local",\
-    "generated_at":"2026-08-13T00:00:00Z","dimensions":[],"verdicts":[],\
-    "latency_authoritative":true,"notes":[]}
+    {"suite_version":"v1","model_tag":"gemma4:26b-mlx","think_modes":["off"],\
+    "host_label":"local","generated_at":"2026-08-13T00:00:00Z","dimensions":[],\
+    "latency_authoritative":true,"verdict":null,"notes":[]}
     """
     return try JSONDecoder().decode(EvalReport.self, from: Data(json.utf8))
 }

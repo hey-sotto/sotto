@@ -20,7 +20,7 @@ struct ModelsDownloadTests {
         ]
         let model = ModelsModel(service: service)
         await model.load()
-        service.catalog = ModelCatalog(models: [makeInstalledModel("gemma4:26b")])
+        service.catalog = makeCatalog([makeInstalledModel("gemma4:26b")])
 
         model.startDownload("gemma4:26b")
         await model.downloadTask?.value
@@ -182,9 +182,16 @@ struct ModelsDownloadTests {
     func aFinishedDownloadOpensTheNewModel() async {
         let service = FakeModelsService()
         service.pullScript = [ModelPullProgress(status: "success")]
+        // A fresh mini: the recommended model is the one in use, and it is not on disk.
+        service.catalog = makeCatalog(active: "gemma4:26b", recommended: "gemma4:26b")
         let model = ModelsModel(service: service)
         await model.load()
-        service.catalog = ModelCatalog(models: [makeInstalledModel("gemma4:26b")])
+        #expect(model.selectedModel == nil)
+        service.catalog = makeCatalog(
+            [makeInstalledModel("gemma4:26b")],
+            active: "gemma4:26b",
+            recommended: "gemma4:26b"
+        )
 
         model.startDownload("gemma4:26b")
         await model.downloadTask?.value
@@ -192,6 +199,7 @@ struct ModelsDownloadTests {
         // The first model on a fresh mini arrives this way, and leaving the detail on
         // "No model open" would hide the Use button the whole surface exists for.
         #expect(model.selection == "gemma4:26b")
+        #expect(model.selectedModel?.name == "gemma4:26b")
     }
 
     @Test("byte counts belong to the layer that reported them, not to the download")

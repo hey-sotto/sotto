@@ -5,8 +5,9 @@ import Combine
 import Foundation
 import OrchestratorClient
 
-/// The view model behind the Models pane: which models the mini has, which single one
-/// every turn runs on, which are warm in memory, and the download that adds another.
+/// The view model behind the Models pane: which models the mini has and how each one
+/// compares with the recommended model, which single one every turn runs on, which are
+/// warm in memory, and the download that adds another.
 ///
 /// It owns exactly the state the pane renders and talks to the orchestrator only
 /// through `ModelsService`, so the whole surface (including a complete download) is
@@ -24,8 +25,12 @@ import OrchestratorClient
 public final class ModelsModel: ObservableObject {
     /// Installed models, sorted by tag.
     @Published public private(set) var installed: [InstalledModel] = []
-    /// The pinned active tag, or nil when the fast/quality tier routing is on.
+    /// The model every turn runs on, or nil before the first catalog read lands.
     @Published public private(set) var active: String?
+    /// The recommended model's tag, or nil before the first catalog read lands.
+    @Published public private(set) var recommended: String?
+    /// Where the full model comparison is published, or nil before the first read.
+    @Published public private(set) var evaluationsURL: URL?
     /// The models currently resident on the mini.
     @Published public private(set) var loaded: [ResidentModel] = []
     /// The open model, or nil when none is open.
@@ -52,9 +57,29 @@ public final class ModelsModel: ObservableObject {
         self.service = service
     }
 
-    /// Whether the brain is routing per tier rather than running one pinned model.
-    public var isRouting: Bool {
-        active == nil
+    /// One row per model: the recommended model first, whether or not it is on this
+    /// Mac (on a fresh mini it is the one to download), then the others by tag.
+    public var rows: [ModelRow] {
+        var tags: [String] = []
+        if let recommended {
+            tags.append(recommended)
+        }
+        tags += installed.map(\.name).filter { $0 != recommended }
+        return tags.map { tag in
+            let model = installed.first { $0.name == tag }
+            return ModelRow(
+                tag: tag,
+                installed: model,
+                isRecommended: tag == recommended,
+                isInUse: tag == active,
+                evaluation: model?.evaluation
+            )
+        }
+    }
+
+    /// The line naming the model in use, or nil before the first catalog read lands.
+    public var headerText: String? {
+        active.map { "Sotto is using \($0)" }
     }
 
     /// The open model, or nil.
@@ -77,8 +102,8 @@ public final class ModelsModel: ObservableObject {
     /// Reads the catalog.
     ///
     /// Safe to call again (the pane's `task` runs it on appear): it keeps the open
-    /// model rather than jumping back to the first, and only closes it when the mini
-    /// no longer has it (removed elsewhere, or never finished downloading).
+    /// model rather than jumping back, and only moves it when the mini no longer lists
+    /// it (removed elsewhere, or never finished downloading).
     public func load() async {
         let owned = phase == .idle
         if owned {
@@ -90,17 +115,23 @@ public final class ModelsModel: ObservableObject {
         }
     }
 
+    /// Re-reads the catalog without entering the loading phase, for a refresh while the
+    /// pane is showing (the model in use or a verdict may have changed elsewhere).
+    public func reload() async {
+        await refreshCatalog()
+    }
+
     /// Opens a model, or closes the open one with nil.
     public func select(_ name: String?) {
         errorMessage = nil
         selection = name
     }
 
-    // MARK: - Picking the active model
+    // MARK: - Picking the model in use
 
-    /// Pins one model as the single model every turn runs on.
+    /// Makes one model the single model every turn runs on, pinning it resident.
     ///
-    /// - Parameter name: The backend tag to pin.
+    /// - Parameter name: The backend tag to use.
     public func use(_ name: String) async {
         guard name != active else {
             return
@@ -108,16 +139,8 @@ public final class ModelsModel: ObservableObject {
         await setActive(name)
     }
 
-    /// Hands the choice back to the fast/quality tier routing (api.md section 6.1).
-    public func useTierRouting() async {
-        guard active != nil else {
-            return
-        }
-        await setActive(nil)
-    }
-
     /// Sends one active-model change and re-reads what it did.
-    private func setActive(_ name: String?) async {
+    private func setActive(_ name: String) async {
         errorMessage = nil
         phase = .switching
         defer { phase = .idle }
@@ -220,11 +243,6 @@ public final class ModelsModel: ObservableObject {
 
     // MARK: - Evaluating
 
-    /// The default tiers a run scores against when nothing more specific is known.
-    ///
-    /// The catalog carries no per-model role, so a run defaults to scoring the tag
-    /// against both tiers rather than guessing one.
-    static let defaultEvalTiers = ["fast", "quality"]
     /// The default think modes a run scores. Voice reasoning runs `think: false`
     /// unconditionally (see `CLAUDE.md`), so `off` is what the mac-app exercises.
     static let defaultEvalThink = ["off"]
@@ -247,7 +265,6 @@ public final class ModelsModel: ObservableObject {
         eval = ModelEval(tag: resolved)
         let request = EvalRunRequest(
             model: resolved,
-            tiers: ModelsModel.defaultEvalTiers,
             think: ModelsModel.defaultEvalThink,
             samples: ModelsModel.defaultEvalSamples,
             dimensions: nil
@@ -286,6 +303,9 @@ public final class ModelsModel: ObservableObject {
                     eval?.apply(progress)
                 case let .report(report):
                     finishEval(.finished(report))
+                    // The run saved this Mac's own verdict, so the row has to show it
+                    // without the human going looking for a refresh.
+                    await refreshCatalog()
                     return
                 }
             }
@@ -340,6 +360,8 @@ public final class ModelsModel: ObservableObject {
             }
             installed = catalog.models.sorted { $0.name < $1.name }
             active = catalog.active
+            recommended = catalog.recommended
+            evaluationsURL = catalog.evaluationsURL
             loaded = catalog.loaded
             reconcileSelection()
             return true
@@ -354,18 +376,18 @@ public final class ModelsModel: ObservableObject {
 
     /// Points the surface at something sensible after the catalog changed under it.
     ///
-    /// A selection the new catalog no longer carries falls back to the active model,
-    /// then to the first row. Landing on the active one is the useful default: it is
-    /// the model every turn is actually running on.
+    /// A selection the new rows no longer carry falls back to the model in use, then
+    /// to the recommended one, then to the first row. Landing on the one in use is the
+    /// useful default: it is the model every turn is actually running on.
     private func reconcileSelection() {
-        if let selection, installed.contains(where: { $0.name == selection }) {
-            return
+        let tags = rows.map(\.tag)
+        for candidate in [selection, active, recommended] {
+            if let candidate, tags.contains(candidate) {
+                selection = candidate
+                return
+            }
         }
-        if let active, installed.contains(where: { $0.name == active }) {
-            selection = active
-            return
-        }
-        selection = installed.first?.name
+        selection = tags.first
     }
 
     /// Records a failure in words the pane can show.

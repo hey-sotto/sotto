@@ -77,7 +77,7 @@ struct ChatsTurnTests {
             .assistant("two"),
             .user("three"),
         ])
-        #expect(service.streamed.first?.model == ChatsModel.defaultModelAlias)
+        #expect(service.streamed.first?.model == "sotto")
     }
 
     @Test("an empty draft sends nothing")

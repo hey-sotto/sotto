@@ -25,10 +25,10 @@ import OrchestratorClient
 /// turn as finished.
 @MainActor
 public final class ChatsModel: ObservableObject {
-    /// The tier alias every turn from this surface requests (`docs/specs/api.md`
-    /// section 6). `sotto-auto` lets the orchestrator route by complexity and echoes
-    /// the tier it actually used, which is the honest default for a desktop chat.
-    public nonisolated static let defaultModelAlias = "sotto-auto"
+    /// The model every turn from this surface requests (`docs/specs/api.md` section 6).
+    /// Sotto runs one model, so a turn always names `sotto`; the server picks the
+    /// backend tag and reports it in the response.
+    public nonisolated static let requestModel = "sotto"
 
     /// The chat list, most recent first.
     @Published public private(set) var chats: [Chat] = []
@@ -51,9 +51,6 @@ public final class ChatsModel: ObservableObject {
     /// The compose box's text.
     @Published public var draft = ""
 
-    /// The model alias sent with each turn.
-    public let modelAlias: String
-
     private let service: ChatsService
     private var turnToken = 0
     private var loadToken = 0
@@ -66,12 +63,9 @@ public final class ChatsModel: ObservableObject {
 
     /// Creates the model.
     ///
-    /// - Parameters:
-    ///   - service: The data-plane seam.
-    ///   - modelAlias: The tier alias each turn requests.
-    public init(service: ChatsService, modelAlias: String = ChatsModel.defaultModelAlias) {
+    /// - Parameter service: The data-plane seam.
+    public init(service: ChatsService) {
         self.service = service
-        self.modelAlias = modelAlias
     }
 
     /// Whether a turn can be sent right now.
@@ -189,7 +183,7 @@ public final class ChatsModel: ObservableObject {
         transcript.append(TranscriptEntry(id: replyID, author: .assistant, text: "", isStreaming: true))
 
         let request = ChatCompletionRequest(
-            model: modelAlias,
+            model: ChatsModel.requestModel,
             messages: messages,
             projectID: selectedProjectID,
             chatID: selection
