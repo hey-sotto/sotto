@@ -35,7 +35,11 @@ from orchestrator.errors import APIError
 from orchestrator.eval.local_reports import load_local_report
 from orchestrator.eval.packaged import PackagedComparison, model_evaluation, recommended_tag
 from orchestrator.eval.verdict import EVALUATIONS_URL
-from orchestrator.model.backends.ollama import ModelBackendError, is_resident
+from orchestrator.model.backends.ollama import (
+    ModelBackendError,
+    ModelNotResidentError,
+    is_resident,
+)
 from orchestrator.model.tags import canonical_tag
 from orchestrator.model_prefs import ModelPrefs
 from orchestrator.model_usage import model_usage
@@ -186,22 +190,52 @@ _pending_releases: dict[str, asyncio.Task[None]] = {}
 
 
 type PinState = Literal["loading", "loaded", "failed"]
+type PinFailureCode = Literal["timeout", "not_pulled", "not_resident", "unreachable", "error"]
 
 
 @dataclass(frozen=True, slots=True)
 class PinStatus:
     """Whether the model in use has been loaded resident, as ``/health/ready`` reports it.
 
+    ``/health/ready`` is peer-exempt, so the status carries only fixed values: never
+    an exception's text, which can name the backend URL or other internals. The full
+    reason is logged where the pin fails.
+
     Arguments:
         model: The tag the status describes.
         state: ``loading`` while a pin of it is running, ``loaded`` once a pin of it
             succeeded, ``failed`` when one did not.
-        reason: Why the pin failed, for ``failed``; otherwise None.
+        code: Why the pin failed, for ``failed`` (see :func:`pin_failure_code`);
+            otherwise None.
     """
 
     model: str
     state: PinState
-    reason: str | None = None
+    code: PinFailureCode | None = None
+
+
+def pin_failure_code(error: BaseException) -> PinFailureCode:
+    """Reduce a failed pin to the fixed code ``/health/ready`` may report.
+
+    Arguments:
+        error: What the pin raised.
+
+    Returns:
+        ``timeout`` for a pin past its bound, ``not_pulled`` for a tag the backend
+        does not have, ``not_resident`` for a pin the backend accepted without
+        keeping the model loaded, ``unreachable`` when the backend could not be
+        reached, and ``error`` for anything else.
+    """
+    if isinstance(error, TimeoutError):
+        return "timeout"
+    if isinstance(error, ModelNotResidentError):
+        return "not_resident"
+    if isinstance(error, ModelBackendError):
+        if error.status_code == 404:
+            return "not_pulled"
+        if error.status_code is None:
+            return "unreachable"
+    return "error"
 
 
 # The latest pin of the model in use: the startup pin, then each saved switch. None
@@ -218,19 +252,19 @@ def pin_status() -> PinStatus | None:
     return _pin_status
 
 
-def record_pin(model: str, state: PinState, reason: str | None = None) -> None:
+def record_pin(model: str, state: PinState, code: PinFailureCode | None = None) -> None:
     """Record a pin of ``model`` as the one ``/health/ready`` reports.
 
     Arguments:
         model: The tag being pinned.
         state: How the pin stands.
-        reason: Why it failed, for ``failed``.
+        code: Why it failed, for ``failed``.
     """
     global _pin_status
-    _pin_status = PinStatus(model=model, state=state, reason=reason)
+    _pin_status = PinStatus(model=model, state=state, code=code)
 
 
-def finish_pin(model: str, state: PinState, reason: str | None = None) -> None:
+def finish_pin(model: str, state: PinState, code: PinFailureCode | None = None) -> None:
     """Record how a pin of ``model`` ended, unless a later pin has replaced it.
 
     A switch that saved another model while this pin ran owns the status now, so a
@@ -239,10 +273,10 @@ def finish_pin(model: str, state: PinState, reason: str | None = None) -> None:
     Arguments:
         model: The tag the pin loaded.
         state: ``loaded`` or ``failed``.
-        reason: Why it failed, for ``failed``.
+        code: Why it failed, for ``failed``.
     """
     if _pin_status is not None and _pin_status.model == model:
-        record_pin(model, state, reason)
+        record_pin(model, state, code)
 
 
 def _switch_lock() -> asyncio.Lock:

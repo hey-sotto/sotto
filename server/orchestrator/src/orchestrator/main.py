@@ -101,6 +101,7 @@ from orchestrator.models_rest import (
     ModelManagementClient,
     cancel_pending_releases,
     finish_pin,
+    pin_failure_code,
     pin_status,
     record_pin,
 )
@@ -278,11 +279,17 @@ async def _pin_within_bound(client: ModelManagementClient, tag: str) -> None:
     try:
         async with asyncio.timeout(models_rest._PIN_TIMEOUT_S):
             await client.pin(tag)
-    except TimeoutError:
-        reason = f"did not finish loading within {models_rest._PIN_TIMEOUT_S:g} s"
-        logger.warning("could not load the selected model '%s' at startup: %s", tag, reason)
-        finish_pin(tag, "failed", reason)
+    except TimeoutError as error:
+        logger.warning(
+            "could not load the selected model '%s' at startup: it did not finish "
+            "loading within %g s",
+            tag,
+            models_rest._PIN_TIMEOUT_S,
+        )
+        finish_pin(tag, "failed", pin_failure_code(error))
     except Exception as error:
+        # The full reason stays in the server log; /health/ready is peer-exempt, so it
+        # reports only the fixed failure code.
         logger.warning(
             "could not load the selected model '%s' at startup: %s; "
             "turns will fail until it is pulled (ollama pull %s)",
@@ -290,7 +297,7 @@ async def _pin_within_bound(client: ModelManagementClient, tag: str) -> None:
             error,
             tag,
         )
-        finish_pin(tag, "failed", str(error))
+        finish_pin(tag, "failed", pin_failure_code(error))
     else:
         finish_pin(tag, "loaded")
 
@@ -997,9 +1004,11 @@ async def health_ready(
 
     Once a pin of the model in use has started (at startup, or by a switch), a 200
     also carries ``model``: its tag, its ``state`` (``loading`` while the pin runs,
-    ``loaded``, or ``failed`` with a ``reason``) and ``ready``, true only once it is
-    loaded. A model still loading or that failed to load does not turn the answer
-    into a 503: the backend can serve, and Ollama loads the model on demand.
+    ``loaded``, or ``failed`` with a fixed ``code``) and ``ready``, true only once it
+    is loaded. This route is peer-exempt, so it never carries an exception's text
+    (which can name the backend URL); the full reason is in the server log. A model
+    still loading or that failed to load does not turn the answer into a 503: the
+    backend can serve, and Ollama loads the model on demand.
 
     Peer authentication is enforced upstream at the iroh sidecar against the trust
     store (``SOTTO_TRUST_STORE``) before any HTTP byte reaches this app, so it is
@@ -1030,8 +1039,8 @@ async def health_ready(
                 "state": status.state,
                 "ready": status.state == "loaded",
             }
-            if status.reason is not None:
-                model["reason"] = status.reason
+            if status.code is not None:
+                model["code"] = status.code
             content["model"] = model
         return JSONResponse(status_code=200, content=content)
     return JSONResponse(

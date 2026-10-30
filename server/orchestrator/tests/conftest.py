@@ -19,8 +19,6 @@ from pathlib import Path
 
 import pytest
 
-from orchestrator.model.backends.ollama import ModelBackendError
-
 _TMP_DIR = Path(tempfile.mkdtemp(prefix="sotto-tests-"))
 os.environ.setdefault("DATABASE_URL", f"sqlite+pysqlite:///{_TMP_DIR / 'app.db'}")
 
@@ -49,7 +47,7 @@ class RecordingPinClient:
 
     def __init__(self) -> None:
         self.pinned: list[str] = []
-        self.fail_with: ModelBackendError | None = None
+        self.fail_with: Exception | None = None
         self.gate: asyncio.Event | None = None
 
     async def pin(self, model: str) -> None:

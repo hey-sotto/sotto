@@ -74,6 +74,15 @@ class ModelBackendError(RuntimeError):
         self.status_code = status_code
 
 
+class ModelNotResidentError(ModelBackendError):
+    """The backend accepted a pin but did not keep the model resident.
+
+    Usually a tag that is not pulled, or an ``*-mlx`` tag on an Ollama build too old
+    to run the MLX engine. A ``ModelBackendError`` so every existing handler still
+    catches it; its own type lets a caller tell this case from a rejected request.
+    """
+
+
 def _serialize_message(message: ModelMessage) -> dict[str, Any]:
     """Map a ModelMessage to Ollama's native ``/api/chat`` message shape.
 
@@ -429,7 +438,7 @@ class OllamaModelClient:
         if not is_resident(model, loaded) and not is_resident(
             model, loaded, await self.digest_of(model)
         ):
-            raise ModelBackendError(
+            raise ModelNotResidentError(
                 f"'{model}' did not become resident after pinning; check the model is "
                 "pulled, and that an '*-mlx' tag is on an MLX-capable Ollama build.",
                 status_code=502,

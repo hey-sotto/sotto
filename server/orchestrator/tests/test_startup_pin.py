@@ -16,7 +16,7 @@ import pytest
 
 from orchestrator import main
 from orchestrator.eval.packaged import PackagedComparison, recommended_tag
-from orchestrator.model.backends.ollama import ModelBackendError
+from orchestrator.model.backends.ollama import ModelBackendError, ModelNotResidentError
 from orchestrator.model.testing import EchoModelClient, FakeModelClient
 from orchestrator.model_prefs import ModelPrefs
 from orchestrator.model_usage import model_usage
@@ -169,33 +169,68 @@ async def test_startup_does_not_wait_for_a_slow_pin(
         assert loaded == {"name": "sotto-test-model:latest", "state": "loaded", "ready": True}
 
 
-async def test_a_failed_startup_pin_is_reported_by_readiness_with_its_reason(
-    startup_pin_client: Any, client: httpx.AsyncClient
+_SECRET_URL = "http://10.9.8.7:11434/api/generate"
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (
+            ModelBackendError(f"backend rejected pin at {_SECRET_URL}", status_code=404),
+            "not_pulled",
+        ),
+        (ModelNotResidentError(f"not resident at {_SECRET_URL}", status_code=502), "not_resident"),
+        (ModelBackendError(f"cannot reach the model backend: {_SECRET_URL}"), "unreachable"),
+        (ModelBackendError(f"backend rejected pin at {_SECRET_URL}", status_code=500), "error"),
+        (RuntimeError(f"unexpected failure at {_SECRET_URL}"), "error"),
+    ],
+)
+async def test_a_failed_startup_pin_reports_only_a_fixed_code(
+    error: Exception,
+    code: str,
+    startup_pin_client: Any,
+    client: httpx.AsyncClient,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A pin that failed leaves the server ready and names the failure for the model."""
-    startup_pin_client.fail_with = ModelBackendError("model 'sotto-test-model:latest' not found")
-    async with main.lifespan(main.app):
-        await _pin_finished()
-        ready = await client.get("/health/ready")
+    """A failed pin leaves the server ready and names the failure by code, never by text.
+
+    The route is peer-exempt, so the exception text (which can carry the backend URL)
+    stays in the server log.
+    """
+    startup_pin_client.fail_with = error
+    with caplog.at_level(logging.WARNING):
+        async with main.lifespan(main.app):
+            await _pin_finished()
+            ready = await client.get("/health/ready")
     assert ready.status_code == 200
     body = ready.json()
     assert body["status"] == "ready"
-    assert body["model"]["state"] == "failed"
-    assert body["model"]["ready"] is False
-    assert "not found" in body["model"]["reason"]
+    assert body["model"] == {
+        "name": "sotto-test-model:latest",
+        "state": "failed",
+        "ready": False,
+        "code": code,
+    }
+    assert "10.9.8.7" not in ready.text
+    assert _SECRET_URL in caplog.text, "the full reason belongs in the server log"
 
 
 async def test_a_startup_pin_past_its_bound_fails_with_a_timeout(
-    startup_pin_client: Any, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+    startup_pin_client: Any,
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The startup pin shares the switch's bound; a load past it is reported as failed."""
+    """The startup pin shares the switch's bound; a load past it is the `timeout` code."""
     monkeypatch.setattr("orchestrator.models_rest._PIN_TIMEOUT_S", 0.05)
     startup_pin_client.gate = asyncio.Event()  # never set: the load hangs
-    async with main.lifespan(main.app):
-        await _pin_finished()
-        model = (await client.get("/health/ready")).json()["model"]
+    with caplog.at_level(logging.WARNING):
+        async with main.lifespan(main.app):
+            await _pin_finished()
+            model = (await client.get("/health/ready")).json()["model"]
     assert model["state"] == "failed"
-    assert "within 0.05 s" in model["reason"]
+    assert model["code"] == "timeout"
+    assert "within 0.05 s" in caplog.text
 
 
 async def test_shutdown_cancels_a_startup_pin_still_running(startup_pin_client: Any) -> None:

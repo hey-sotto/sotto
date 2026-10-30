@@ -36,7 +36,7 @@ from orchestrator.eval.types import (
 )
 from orchestrator.eval.verdict import DEFAULT_RECOMMENDED, EVALUATIONS_URL, SUMMARIES
 from orchestrator.main import app
-from orchestrator.model.backends.ollama import ModelBackendError
+from orchestrator.model.backends.ollama import ModelBackendError, ModelNotResidentError
 from orchestrator.model_prefs import ModelPrefs
 from orchestrator.model_usage import model_usage
 from orchestrator.models_rest import (
@@ -47,6 +47,7 @@ from orchestrator.models_rest import (
     get_eval_reports_dir,
     get_model_management_client,
     get_packaged_comparison,
+    pin_failure_code,
     pin_status,
     record_pin,
     wait_for_pending_releases,
@@ -870,7 +871,7 @@ async def test_a_saved_switch_reports_the_new_model_loaded(
     await wait_for_pending_releases()
     assert pin_status() == PinStatus(model="gemma4:31b", state="loaded")
     # The startup pin of the old model finishing late does not overwrite it.
-    finish_pin("gemma4:26b", "failed", "not found")
+    finish_pin("gemma4:26b", "failed", "not_pulled")
     assert pin_status() == PinStatus(model="gemma4:31b", state="loaded")
 
 
@@ -883,3 +884,19 @@ async def test_a_failed_switch_leaves_the_reported_pin_alone(
     fake_client.pin_error = ModelBackendError("model 'nope' not found", status_code=404)
     await http.post("/v1/models/active", json={"model": "nope:1b"})
     assert pin_status() == PinStatus(model="gemma4:26b", state="loaded")
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (TimeoutError(), "timeout"),
+        (ModelBackendError("x", status_code=404), "not_pulled"),
+        (ModelNotResidentError("x", status_code=502), "not_resident"),
+        (ModelBackendError("x"), "unreachable"),
+        (ModelBackendError("x", status_code=503), "error"),
+        (ValueError("x"), "error"),
+    ],
+)
+def test_pin_failure_code_maps_each_failure(error: BaseException, code: str) -> None:
+    """Each way a pin fails reduces to one fixed code."""
+    assert pin_failure_code(error) == code

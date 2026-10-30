@@ -656,7 +656,9 @@ the **phone edge** and in **packaging**:
     runs in the background, bounded by `_PIN_TIMEOUT_S`, because a cold load of the 31B after a
     reboot could outlast this window and have the supervisor kill the orchestrator mid-load in a
     loop. `/health` answers at once and `/health/ready` reports the model as `loading`, `loaded`,
-    or `failed` with a reason. The 120 s window stays anyway: importing the app (store
+    or `failed` with a fixed `code` (`timeout`, `not_pulled`, `not_resident`, `unreachable`,
+    `error`), never the exception text, since the route is peer-exempt and that text can name
+    the engine's URL; the full reason is logged at warning. The 120 s window stays anyway: importing the app (store
     migrations, the memory stack) still takes real time on a cold boot, and a five-second window
     would have the supervisor kill a healthy service mid-start.
     Note also that `ServiceTelemetry.restarts` (what the dashboard shows, reset only by an
