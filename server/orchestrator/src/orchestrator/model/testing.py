@@ -7,6 +7,7 @@ ScriptedModelClient is the shared fixture both sides of the agent-loop contract
 build against. EchoModelClient is the literal replacement for the old echo
 behavior, used in smoke tests. Neither touches the network or a model, so the
 default suite runs with no GPU. See docs/specs/agent-loop.md section 9.
+:func:`live_test_model` picks the model the live ``gpu`` suite runs on.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from __future__ import annotations
 import re
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 from orchestrator.model.types import (
     Completed,
@@ -145,3 +146,46 @@ class EchoModelClient:
     async def health(self) -> bool:
         """Always healthy."""
         return True
+
+
+# tests/conftest.py fills an unset SOTTO_MODEL with this stand-in, which no real
+# backend has, so the live suite treats it as unset.
+HERMETIC_MODEL = "sotto-test-model:latest"
+
+
+def live_test_model(
+    configured: str,
+    resident: list[dict[str, Any]],
+    installed: list[dict[str, Any]],
+    recommended: str,
+) -> str:
+    """Pick the model the live ``gpu`` suite runs on.
+
+    The suite runs against the production engine on the mini, where every loaded
+    model stays resident (``OLLAMA_KEEP_ALIVE=-1``). Loading a model that is not
+    already resident would leave a second large model in memory beside the one
+    Sotto serves, so a chat model that is already loaded is reused, the recommended
+    one first. Only with none loaded does the recommended model get loaded.
+
+    Arguments:
+        configured: ``SOTTO_MODEL`` as set, or empty; the hermetic stand-in counts
+            as empty.
+        resident: The engine's ``/api/ps`` entries.
+        installed: The engine's ``/api/tags`` entries, carrying ``capabilities``.
+        recommended: The recommended model named in the packaged comparison.
+
+    Returns:
+        The tag to run the live tests on.
+    """
+    if configured and configured != HERMETIC_MODEL:
+        return configured
+    capabilities = {entry.get("name"): entry.get("capabilities") for entry in installed}
+    chat_resident = [
+        entry["name"]
+        for entry in resident
+        if entry.get("name")
+        and (capabilities.get(entry["name"]) is None or "completion" in capabilities[entry["name"]])
+    ]
+    if recommended in chat_resident:
+        return recommended
+    return chat_resident[0] if chat_resident else recommended

@@ -27,10 +27,12 @@ jobs:
       run:
         working-directory: server/orchestrator
     env:
-      # The runner is the inference host, so the live backend is loopback. The
-      # model tag is read from the environment, never hardcoded in a module.
+      # The runner is the inference host, so the live backend is loopback. No
+      # SOTTO_MODEL: the suite reuses the chat model the engine already holds (the
+      # one Sotto serves), else the recommended model in comparison.json. A fixed tag
+      # here loaded a second large model beside the served one on every run, and the
+      # engine keeps every loaded model resident (OLLAMA_KEEP_ALIVE=-1).
       OLLAMA_HOST: http://127.0.0.1:11434
-      SOTTO_MODEL: gemma4:26b-mlx
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -46,9 +48,4 @@ jobs:
         run: uv sync --all-extras --dev
 
       - name: GPU tests (pytest -m gpu)
-        # The model the mini serves. The MLX build is what voice needs (see the
-        # CLAUDE.md MLX gotcha), and the mini does not keep a GGUF tag pulled, so
-        # without this every live turn ends in an error.
-        env:
-          SOTTO_MODEL: gemma4:26b-mlx
         run: uv run pytest -m gpu
