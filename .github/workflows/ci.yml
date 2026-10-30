@@ -96,8 +96,11 @@ jobs:
           POSTGRES_USER: sotto
           POSTGRES_PASSWORD: sotto
           POSTGRES_DB: sotto
+        # Container port only: the runner picks a free host port, so two runs on
+        # one shared Docker daemon (two Linux runners) never fight over 5432. The
+        # test step reads the mapped port back from job.services.
         ports:
-          - 5432:5432
+          - 5432
         options: >-
           --health-cmd "pg_isready -U sotto"
           --health-interval 10s
@@ -125,7 +128,7 @@ jobs:
 
       - name: Unit tests (pytest)
         env:
-          SOTTO_TEST_PG_URL: postgresql+psycopg://sotto:sotto@localhost:5432/sotto
+          SOTTO_TEST_PG_URL: postgresql+psycopg://sotto:sotto@localhost:${{ job.services.postgres.ports['5432'] }}/sotto
         run: uv run pytest -q
 
   sidecar:
@@ -219,9 +222,14 @@ jobs:
     # (plain HTTP on 3340) so this needs no TLS and no GPU. POSTGRES_PASSWORD is
     # set only to satisfy the compose file's interpolation for the other,
     # unstarted services; the relay itself does not use it.
+    #
+    # Two Linux runners share one Docker daemon, so the stack must be safe to
+    # bring up twice at once: the project name is unique per run and the CI
+    # override publishes no host port (the base file maps 3340:3340).
     env:
       POSTGRES_PASSWORD: ci-not-used
-      COMPOSE_FILE: deploy/compose.linux-nvidia.yml
+      COMPOSE_PROJECT_NAME: sotto-relay-${{ github.run_id }}-${{ github.run_attempt }}
+      COMPOSE: docker compose -f deploy/compose.linux-nvidia.yml -f deploy/compose.relay-ci.yml
     steps:
       - uses: actions/checkout@v4
 
@@ -237,16 +245,16 @@ jobs:
       # global timeout. Dump logs on failure for diagnosis.
       - name: Start the relay and wait for it to become healthy
         run: |
-          docker compose -f "$COMPOSE_FILE" up -d --wait --wait-timeout 120 relay || {
+          $COMPOSE up -d --wait --wait-timeout 120 relay || {
             echo "relay did not become healthy within the healthcheck window"
-            docker compose -f "$COMPOSE_FILE" logs relay
+            $COMPOSE logs relay
             exit 1
           }
           echo "relay reported healthy"
 
       - name: Tear down
         if: always()
-        run: docker compose -f "$COMPOSE_FILE" down -v
+        run: $COMPOSE down -v --remove-orphans
 
   app:
     name: App (Android)
