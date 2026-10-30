@@ -33,9 +33,9 @@ Runs to an objective pass/fail, but only on real Sotto hardware: a Mac mini (App
 
 Belongs here:
 
-- Real model load and inference: Gemma 4 tiers via Ollama/MLX, Parakeet V3 on the Neural Engine, whisper.cpp on Metal, Kokoro via Kokoro-FastAPI.
+- Real model load and inference: the selected Gemma 4 model via Ollama/MLX, Parakeet V3 on the Neural Engine, whisper.cpp on Metal, Kokoro via Kokoro-FastAPI.
 - Latency-budget assertions against the numbers in the design (for example STT in the ~100–200ms class, LLM time-to-first-token ~400ms, Kokoro first-chunk ~150ms). These are objective thresholds, but they only mean anything on real silicon.
-- Memory-footprint checks (the 31B Dense tier fitting in 48GB unified memory alongside the speech pipeline).
+- Memory-footprint checks (the selected model fitting in 48GB unified memory alongside the speech pipeline).
 - The container GPU path on Linux + NVIDIA (`deploy/compose.linux-nvidia.yml`).
 
 These never gate a PR automatically because the default CI runner cannot execute them. They are tracked as part of milestone acceptance and run on a self-hosted runner or by hand.
@@ -67,7 +67,7 @@ This is the load-bearing rule of the contract.
 
 A human runs the checklist, checks the boxes, and only then is the issue closed. The runner never self-certifies hardware or manual behavior, never marks a `test:manual` item passed, and never weakens a test's tier to make an issue closable. Re-tiering a test from `test:hardware`/`test:manual` to `test:ci` is itself a human decision and must be justified in the PR description.
 
-Model-tag acquisition is explicitly a human task. The Gemma 4 tiers and Parakeet V3 tags named in the design are **not yet verified as real, pullable tags**. No agent may assume a given `ollama pull` string resolves. Any issue that depends on a concrete model tag is `status:needs-human` until a person verifies and records the exact working tag (and its quantization) in the Decision Log. CI must never require a real model pull; it uses fakes.
+Model-tag acquisition is explicitly a human task. The Gemma 4 and Parakeet V3 tags named in the design are **not yet verified as real, pullable tags**. No agent may assume a given `ollama pull` string resolves. Any issue that depends on a concrete model tag is `status:needs-human` until a person verifies and records the exact working tag (and its quantization) in the Decision Log. CI must never require a real model pull; it uses fakes.
 
 ## 3. Acceptance-checklist template
 
@@ -193,7 +193,7 @@ Request:
 
 ```json
 {
-  "model": "sotto-gemma4-26b",
+  "model": "sotto",
   "messages": [
     {"role": "system", "content": "Plain speech only. No markdown."},
     {"role": "user", "content": "What's the capital of France?"}
@@ -209,7 +209,7 @@ Response (`200`, `application/json`):
   "id": "chatcmpl-2f1c9a7e8b3d4f0e9a1c2b3d4e5f6071",
   "object": "chat.completion",
   "created": 1782950400,
-  "model": "sotto-gemma4-26b",
+  "model": "gemma4:26b-mlx",
   "choices": [
     {"index": 0, "message": {"role": "assistant", "content": "Paris."}, "finish_reason": "stop"}
   ],
@@ -224,13 +224,13 @@ Response (`200`, `application/json`):
 The response is `Content-Type: text/event-stream`. Each event is a `data:` line carrying one `chat.completion.chunk` JSON object. The first chunk carries the role, subsequent chunks carry `content` deltas, the final data chunk carries an empty delta with `finish_reason: "stop"`, and the stream terminates with a literal `data: [DONE]` sentinel. This is the OpenAI SSE convention, and it is what lets TTS start speaking on the first sentence rather than waiting for the whole reply.
 
 ```
-data: {"id":"chatcmpl-2f1c9a7e","object":"chat.completion.chunk","created":1782950400,"model":"sotto-gemma4-26b","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+data: {"id":"chatcmpl-2f1c9a7e","object":"chat.completion.chunk","created":1782950400,"model":"gemma4:26b-mlx","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
 
-data: {"id":"chatcmpl-2f1c9a7e","object":"chat.completion.chunk","created":1782950400,"model":"sotto-gemma4-26b","choices":[{"index":0,"delta":{"content":"Paris"},"finish_reason":null}]}
+data: {"id":"chatcmpl-2f1c9a7e","object":"chat.completion.chunk","created":1782950400,"model":"gemma4:26b-mlx","choices":[{"index":0,"delta":{"content":"Paris"},"finish_reason":null}]}
 
-data: {"id":"chatcmpl-2f1c9a7e","object":"chat.completion.chunk","created":1782950400,"model":"sotto-gemma4-26b","choices":[{"index":0,"delta":{"content":"."},"finish_reason":null}]}
+data: {"id":"chatcmpl-2f1c9a7e","object":"chat.completion.chunk","created":1782950400,"model":"gemma4:26b-mlx","choices":[{"index":0,"delta":{"content":"."},"finish_reason":null}]}
 
-data: {"id":"chatcmpl-2f1c9a7e","object":"chat.completion.chunk","created":1782950400,"model":"sotto-gemma4-26b","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+data: {"id":"chatcmpl-2f1c9a7e","object":"chat.completion.chunk","created":1782950400,"model":"gemma4:26b-mlx","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
 
 data: [DONE]
 
@@ -332,7 +332,7 @@ Realized as `test:ci` across two files in `server/orchestrator/tests/`:
 - `test_golden_path_phase1.py` is the single cohesive golden path: it creates a project and a chat through the REST surface (`POST /v1/projects`, `POST /v1/chats`), runs a user turn through `POST /v1/chat/completions` both non-streamed and streamed against the fake model, and reads both turns back through the messages REST endpoint (`GET /v1/chats/{id}/messages`) to confirm the user messages and assistant replies persisted in order. This is the test the issue queue points at as the phase-1 acceptance narrative.
 - `test_api_conformance.py` pins the supporting slices: the exact SSE framing rules (section 6) and the store-restart persistence (step 4, invariant 6 of the `ChatStore` contract) run through the HTTP layer.
 
-`test:hardware` (milestone acceptance): the same path with a **real** Gemma 4 tier served by Ollama/MLX on the Mac, hit by the design's one-line script over the iroh link, with the TTFT budget observed. Requires a verified model tag (human task per section 2).
+`test:hardware` (milestone acceptance): the same path with the **real** selected Gemma 4 model served by Ollama/MLX on the Mac, hit by the design's one-line script over the iroh link, with the TTFT budget observed. Requires a verified model tag (human task per section 2).
 
 ### Phase 2: chatbot app: select project, send, render streamed reply
 
@@ -386,7 +386,7 @@ The phase-5 golden path proves the packaging itself works: from a clean checkout
 
 1. `docker compose ... up -d --build --wait` builds the images from the clean checkout and blocks until `db`, `orchestrator`, `fake-model`, `tts`, and `stt` are all healthy.
 2. Health and readiness answer for every service: the orchestrator's `/health` (liveness) and `/health/ready` (which calls the stand-in model engine's `/v1/models`), the `tts` and `stt` `/health` endpoints, and `pg_isready` for the store.
-3. One completion turn against `POST /v1/chat/completions` with the `sotto-fast` alias returns an OpenAI-shaped `chat.completion` whose content the stand-in streamed, proving the real orchestrator drives a turn through the model client and aggregates the SSE reply. This mirrors the verify step in the operator quickstart (`docs/quickstart.md` section 5).
+3. One completion turn against `POST /v1/chat/completions` with `"model": "sotto"` returns an OpenAI-shaped `chat.completion` whose content the stand-in streamed, proving the real orchestrator drives a turn through the model client and aggregates the SSE reply. This mirrors the verify step in the operator quickstart (`docs/quickstart.md` section 5).
 4. `docker compose ... down -v --remove-orphans` runs in an `always()` step and the workflow asserts no container or volume survives, so even a failed run never orphans state on the runner.
 
 The stand-in is a test fixture only. The real service images are built and validated by `.github/workflows/docker-images.yml`; the real Kokoro/whisper/Gemma backends and the real install on each deploy path are the `test:hardware` acceptance below.

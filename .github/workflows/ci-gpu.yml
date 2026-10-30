@@ -1,7 +1,7 @@
 name: CI (GPU, self-hosted)
 
-# Live model-serving tests for the fast tier (issue #25). These need a real
-# Ollama with the fast-tier model pulled, so they run on the self-hosted Mac
+# Live model-serving tests for the selected model (issue #25). These need a real
+# Ollama with that model pulled, so they run on the self-hosted Mac
 # mini runner (labels: self-hosted, macOS, ARM64, gpu) and run the `gpu`-marked
 # suite that the default cloud CI deselects (`-m 'not gpu'`). The cloud `ci.yml`
 # gate is untouched and remains the required check; this is a supplementary,

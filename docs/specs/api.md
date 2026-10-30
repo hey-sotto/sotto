@@ -6,7 +6,7 @@
 
 This spec defines the HTTP contract that every Sotto client (the Kotlin phone app, the Swift mac-app, scripts, and stock OpenAI SDK clients) uses to talk to the Python orchestrator. It is written to be concrete enough that two independent agents, one implementing the server and one implementing a client, produce byte-compatible code without further coordination.
 
-The contract is deliberately a strict subset of the OpenAI Chat Completions API plus a small, optional, backward-compatible set of Sotto extensions. A client built against the stock OpenAI SDK, pointed at a Sotto base URL, MUST work for both non-streamed and streamed chat completions without modification. Sotto-specific behavior (project and chat routing, model-tier selection) MUST be reachable through mechanisms the stock SDK already exposes (`extra_headers`, `extra_body`, and the `model` field).
+The contract is deliberately a strict subset of the OpenAI Chat Completions API plus a small, optional, backward-compatible set of Sotto extensions. A client built against the stock OpenAI SDK, pointed at a Sotto base URL, MUST work for both non-streamed and streamed chat completions without modification. Sotto-specific behavior (project and chat routing) MUST be reachable through mechanisms the stock SDK already exposes (`extra_headers`, `extra_body`, and the `model` field).
 
 This document covers only the HTTP surface. The iroh transport, the sidecar daemon, the `ChatStore` persistence contract, and the agent loop are referenced where they touch the wire but are specified in their own documents.
 
@@ -51,8 +51,8 @@ Consequences for the HTTP contract:
 | --- | --- | --- |
 | `GET` | `/health` | Liveness and version probe. Returns `{"status": "ok", "version": "<semver>"}`. |
 | `POST` | `/v1/chat/completions` | Chat completion. Non-streamed (`stream` omitted or `false`) or streamed (`stream: true`). |
-| `GET` | `/v1/models` | Model management: installed models, the active pin, and the resident set (section 6.1). |
-| `POST` | `/v1/models/active` | Pick and pin a single active model, or restore tier routing (section 6.1). |
+| `GET` | `/v1/models` | Model management: installed models with their verdicts, the model in use, the recommended model, and the resident set (section 6.1). |
+| `POST` | `/v1/models/active` | Pick and pin the model every turn runs on (section 6.1). |
 | `POST` | `/v1/models/pull` | Download a model, streaming newline-delimited progress (section 6.1). |
 
 All request and response bodies are UTF-8 JSON unless the response is an SSE stream (section 8). The base path is `/v1` to mirror OpenAI.
@@ -63,7 +63,7 @@ All request and response bodies are UTF-8 JSON unless the response is an SSE str
 
 | Field | Type | Required | Default | Notes |
 | --- | --- | --- | --- | --- |
-| `model` | string | yes | none | Model-tier alias or backend tag. See section 6. |
+| `model` | string | yes | none | Always `"sotto"`. See section 6. |
 | `messages` | array of message objects | yes | none | Non-empty. See 5.2. |
 | `stream` | boolean | no | `false` | `true` selects the SSE response (section 8). |
 | `stream_options` | object | no | null | `{"include_usage": boolean}`. See 8.5. |
@@ -85,37 +85,65 @@ The server MUST accept and silently ignore unknown body fields it does not imple
 
 `content` is a plain string in this version. (The OpenAI array-of-parts content form is not yet supported; if sent, the server MAY reject with `invalid_request_error` or concatenate text parts. The chosen behavior is recorded here once implemented; until then, send string content.) `role` is one of `system`, `user`, `assistant`. The conversation is provided in chronological order, oldest first.
 
-## 6. Model-tier selection (26B / 31B / E4B)
+## 6. Model selection
 
-The model tier is requested through the standard OpenAI `model` field. This is the canonical mechanism because it is the one stock SDK clients already use and it round-trips into the response `model` field for free.
+Sotto runs one server model (#418). A client does not choose it per request: the request `model` field names the service, and the server runs the turn on the model selected in section 6.1.
 
-Sotto exposes stable tier aliases that decouple clients from backend tags. Clients SHOULD use aliases; backend tags MAY be sent but are not guaranteed stable.
-
-| Alias | Tier | Backing model (design intent) | Role |
-| --- | --- | --- | --- |
-| `sotto-fast` | 26B | Gemma 4 26B MoE (3.8B active) | Conversational default. Fast tokens for real-time dialogue and voice turns. |
-| `sotto-quality` | 31B | Gemma 4 31B Dense | Harder reasoning and tool planning, at a bit more latency. |
-| `sotto-local` | E4B | Gemma 4 E4B on-device | Offline safety net. Phone-served only; native audio in. |
-| `sotto-auto` | routed | server chooses 26B or 31B | Orchestrator routes by request complexity. |
-
-Resolution rules:
-
-- The server maintains the alias-to-backend-tag mapping. The response `model` field MUST echo the resolved alias the client requested (for example `sotto-fast`), not the raw backend tag, so clients see a stable identifier. The raw backend tag MAY additionally be surfaced in `system_fingerprint`.
-- `sotto-auto` lets the orchestrator pick between `sotto-fast` and `sotto-quality`. When `sotto-auto` is used, the response `model` MUST report the tier actually used (`sotto-fast` or `sotto-quality`), so the choice is observable.
-- `sotto-local` is normally served by the phone's on-device runtime when the iroh link is down. If a `sotto-local` request reaches the Mac orchestrator, the server MAY satisfy it from any available tier and MUST report the tier actually used.
-- An unknown `model` value that matches no alias and no known backend tag MUST return `404` with an `error.code` of `model_not_found` (section 9).
-
-> Acquisition note: the concrete Gemma 4 tier tags and the Parakeet tag are not yet verified as real, pullable artifacts. Treat the backend-tag side of the alias map as a human-owned task. Implementations MUST read the map from configuration (not hardcode tags) so that verification and substitution happen without code changes.
+- The request `model` MUST be the string `"sotto"`. Any other value (an old tier alias, a backend tag, an empty string) MUST return `404` with an `error.code` of `model_not_found` (section 9). The check runs before any chat is created, so a rejected request leaves no orphan chat.
+- The response `model` field reports the backend tag that served the turn (for example `gemma4:26b-mlx`), in the non-streamed body and in every SSE chunk, so a client can show which model answered. The server reads the selection once per turn, so every chunk of one reply names the same tag even if the selection changes mid-turn.
+- The response carries no `system_fingerprint`.
+- The phone's on-device model (`gemma4:e4b`) is not served by the orchestrator. The app runs it locally when the link is down and labels a reply it answered itself.
 
 ### 6.1 Model management (pick, pin, download)
 
-Beyond per-request tier selection, the app manages models directly (#226): pick one **active model** that every turn uses (overriding the fast/quality routing), keep it **pinned resident** on the mini (so a turn never pays a cold model load), and **download** new models. This is Sotto's own management surface, distinct from OpenAI's model-list shape.
+The apps manage the one server model directly (#226, #418): pick the model every turn uses, keep it **pinned resident** on the Mac (so a turn never pays a cold model load), and **download** new models. This is Sotto's own management surface, distinct from OpenAI's model-list shape.
 
-- `GET /v1/models` returns `{ "models": [ {"name", "size", "modified_at"} ], "active": "<tag>" | null, "loaded": [ {"name", "size_vram", "expires_at"} ] }`. `active` is the pinned tag or null when tier routing is on; `loaded` is the resident set (an active model's `expires_at` is far-future). Deliberately NOT OpenAI's `{"object": "list", "data": [...]}` shape, since it carries the active pin and residency the picker needs.
-- `POST /v1/models/active` with `{ "model": "<tag>" | null }` sets the active model. A non-null tag is **pinned first** (loaded resident) and only then persisted, so a bad tag fails before the switch takes effect; `null` restores tier routing without touching the backend. Returns `{ "active": "<tag>" | null }`. An unknown tag returns `404` `model_not_found`; an unreachable backend returns `502` `model_backend_unavailable`. When an active model is set, `sotto-auto` still routes (so the echoed alias stays honest) but every tier resolves to the active tag. The active model wins even over a high-risk-tool escalation to `quality`: a single active model means a single served model (documented decision, #226).
-- `POST /v1/models/pull` with `{ "model": "<tag>" }` streams `application/x-ndjson`, one backend progress object per line (`{"status", "total", "completed"}` while transferring), so the app renders a progress row and notifies on completion. A backend failure is delivered as a terminal `{"status": "error", ...}` line, not an HTTP error, so a client draining the stream always sees a clean end.
+The model in use resolves in this order, on every turn:
 
-The active pin is persisted (`SOTTO_MODEL_PREFS_FILE`, config-and-secrets.md) so it survives a restart, and is re-pinned on startup. Pinning uses Ollama's native `/api/*` endpoints (with `keep_alive: -1`); the OpenAI-compatible endpoint ignores `keep_alive` and cannot keep a model warm, so a gateway `base_url` that forwards only `/v1` cannot serve this surface.
+1. the model picked in an app, persisted in the preferences file (`SOTTO_MODEL_PREFS_FILE`, config-and-secrets.md);
+2. else `SOTTO_MODEL`;
+3. else the recommended model named in the packaged evaluation data (`eval/comparison/v1/comparison.json`).
+
+`GET /v1/models` returns:
+
+```json
+{
+  "models": [
+    {
+      "name": "gemma4:26b-mlx",
+      "size": 17000000000,
+      "modified_at": "2026-10-01T00:00:00Z",
+      "evaluation": { "verdict": "recommended", "summary": "Recommended" }
+    },
+    {
+      "name": "qwen3:8b",
+      "size": 5200000000,
+      "modified_at": "2026-10-02T00:00:00Z",
+      "evaluation": null
+    }
+  ],
+  "active": "gemma4:26b-mlx",
+  "recommended": "gemma4:26b-mlx",
+  "evaluations_url": "https://sotto.doyled-it.com/evaluations.html",
+  "loaded": [
+    { "name": "gemma4:26b-mlx", "size_vram": 18000000000, "expires_at": "2318-01-01T00:00:00Z" }
+  ]
+}
+```
+
+- `models` is every installed model. `size` and `modified_at` are null when the backend omits them.
+- `evaluation` is the model's verdict against the recommended model, or null when it has not been evaluated. `verdict` is one of `recommended`, `comparable`, `above`, `weaker`, `not_fit_safety`, `not_fit_latency`, and `summary` is the sentence to show for it, built on the server. A client renders `summary` as sent and never rebuilds it. The verdict comes from the model's newest complete evaluation run on this Mac when there is one (a local run wins), else from its row in the packaged comparison. Local reports are kept in an `evaluations/` directory beside the preferences file.
+- `active` is the model every turn runs on, resolved as above. It is never null, and it need not be installed.
+- `recommended` is the recommended model's tag, and `evaluations_url` is where the full model comparison is published.
+- `loaded` is the resident set (a pinned model's `expires_at` is far-future).
+
+The shape is deliberately NOT OpenAI's `{"object": "list", "data": [...]}`, since it carries the selection, the verdicts and the residency the picker needs.
+
+`POST /v1/models/active` with `{ "model": "<tag>" }` sets the model in use. The tag is **pinned first** (loaded resident, residency verified) and only then persisted, so a bad tag fails before the switch takes effect. Returns `{ "active": "<tag>" }`. A missing, `null` or blank `model` fails request validation with `422` and changes nothing; there is no way to clear the pick through this route. An unknown tag returns `404` `model_not_found`; an unreachable backend returns `502` `model_backend_unavailable`.
+
+`POST /v1/models/pull` with `{ "model": "<tag>" }` streams `application/x-ndjson`, one backend progress object per line (`{"status", "total", "completed"}` while transferring), so the app renders a progress row and notifies on completion. A backend failure is delivered as a terminal `{"status": "error", ...}` line, not an HTTP error, so a client draining the stream always sees a clean end.
+
+The selected model is pinned on startup too, whatever its source. A model that will not load is a startup warning naming the pull command, not a failure; turns then fail with the backend error until it is pulled. Pinning uses Ollama's native `/api/*` endpoints (with `keep_alive: -1`); the OpenAI-compatible endpoint ignores `keep_alive` and cannot keep a model warm, so a gateway `base_url` that forwards only `/v1` cannot serve this surface.
 
 ## 7. Carrying `project_id` and `chat_id`
 
@@ -134,7 +162,7 @@ Headers are canonical because they keep the OpenAI request body pristine (any sc
 
 ```python
 client.chat.completions.create(
-    model="sotto-fast",
+    model="sotto",
     messages=[...],
     extra_headers={"X-Sotto-Project-Id": "proj_123", "X-Sotto-Chat-Id": "chat_456"},
 )
@@ -146,7 +174,7 @@ For clients or environments where custom headers are inconvenient, the same valu
 
 ```python
 client.chat.completions.create(
-    model="sotto-fast",
+    model="sotto",
     messages=[...],
     extra_body={"project_id": "proj_123", "chat_id": "chat_456"},
 )
@@ -210,10 +238,9 @@ The single field `stream` selects the response form. Everything else about the r
 | `id` | string | `chatcmpl-<hex>`. Stable for this completion. |
 | `object` | string | Always `"chat.completion"`. |
 | `created` | integer | Unix seconds at creation. |
-| `model` | string | Resolved alias actually used (section 6). |
+| `model` | string | The backend tag that served the turn (section 6). |
 | `choices` | array | Exactly one element. See below. |
 | `usage` | object | Always present. `{prompt_tokens, completion_tokens, total_tokens}`. |
-| `system_fingerprint` | string or null | Optional. MAY carry the raw backend tag. |
 | `project_id` | string | Sotto extension. Resolved project id. |
 | `chat_id` | string or null | Sotto extension. Resolved chat id, or null for a `store: false` turn that resolved no chat (7.5). |
 
@@ -253,10 +280,9 @@ The chunk object:
 | `id` | string | Same `chatcmpl-<hex>` for every chunk in this response. |
 | `object` | string | Always `"chat.completion.chunk"`. |
 | `created` | integer | Same value for every chunk in this response. |
-| `model` | string | Resolved alias. Same for every chunk. |
+| `model` | string | The backend tag that served the turn. Same for every chunk. |
 | `choices` | array | One element while generating; empty array on the optional usage-only final chunk. |
 | `usage` | object or null | `null` (or absent) on all chunks except the optional usage-only chunk (8.5). |
-| `system_fingerprint` | string or null | Optional; if present, identical on every chunk. |
 
 Each `choices[0]` element is a delta:
 
@@ -320,7 +346,7 @@ All errors (streamed or not) use the OpenAI error envelope. This replaces FastAP
 | 400 | `invalid_request_error` | `messages_empty` | `messages` missing or empty. |
 | 400 | `invalid_request_error` | `id_conflict` | Header and body id disagree (7.3). |
 | 400 | `invalid_request_error` | `invalid_stream_options` | Malformed `stream_options`. |
-| 404 | `not_found` | `model_not_found` | `model` matches no alias or tag (section 6). |
+| 404 | `not_found` | `model_not_found` | A completion's `model` is not `"sotto"`, or a model-management tag is unknown to the backend (section 6). |
 | 404 | `not_found` | `project_not_found` | Unknown `project_id`. |
 | 404 | `not_found` | `chat_not_found` | Unknown `chat_id` under the project. |
 | 422 | `invalid_request_error` | `schema_validation` | Body fails schema validation. |
@@ -345,7 +371,7 @@ Clients MUST treat a stream that ends without `[DONE]` as failed, and MUST treat
 
 - Additive only within a version: new optional request fields and new optional response fields may appear at any time. Clients MUST ignore unknown response fields. The server MUST ignore unknown request fields.
 - The five-step stream sequence (section 8.3), the `[DONE]` sentinel, the `chat.completion` / `chat.completion.chunk` object discriminators, and the error envelope (section 9) are stable guarantees. A breaking change to any of them requires a new base path (`/v2`).
-- The model alias set (section 6) may gain aliases. Removing or repointing an alias is a backward-incompatible change for clients pinned to it and must be announced.
+- The request `model` value `"sotto"` (section 6) is stable. Which backend tag serves it is a deployment choice, reported in the response `model`, and changing it is not a contract change.
 
 ## 11. Worked transcripts
 
@@ -360,7 +386,7 @@ X-Sotto-Project-Id: proj_home
 X-Sotto-Chat-Id: chat_456
 
 {
-  "model": "sotto-fast",
+  "model": "sotto",
   "messages": [
     {"role": "system", "content": "You are Sotto. Reply in plain speech."},
     {"role": "user", "content": "What time is sunset today?"}
@@ -380,8 +406,7 @@ X-Sotto-Chat-Id: chat_456
   "id": "chatcmpl-9f1c0b2a7d6e4f0a",
   "object": "chat.completion",
   "created": 1751049600,
-  "model": "sotto-fast",
-  "system_fingerprint": "gemma4-26b-moe-q4",
+  "model": "gemma4:26b-mlx",
   "project_id": "proj_home",
   "chat_id": "chat_456",
   "choices": [
@@ -405,7 +430,7 @@ Authorization: Bearer sotto-local
 X-Sotto-Project-Id: proj_home
 
 {
-  "model": "sotto-fast",
+  "model": "sotto",
   "messages": [{"role": "user", "content": "Say hello in three words."}],
   "stream": true,
   "stream_options": {"include_usage": true}
@@ -430,17 +455,17 @@ X-Sotto-Chat-Id: chat_789
 Event stream (blank line after each event omitted here only for readability; on the wire every event ends with `\n\n`):
 
 ```
-data: {"id":"chatcmpl-aa01","object":"chat.completion.chunk","created":1751049601,"model":"sotto-fast","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}],"usage":null}
+data: {"id":"chatcmpl-aa01","object":"chat.completion.chunk","created":1751049601,"model":"gemma4:26b-mlx","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}],"usage":null}
 
-data: {"id":"chatcmpl-aa01","object":"chat.completion.chunk","created":1751049601,"model":"sotto-fast","choices":[{"index":0,"delta":{"content":"Hello"},"finish_reason":null}],"usage":null}
+data: {"id":"chatcmpl-aa01","object":"chat.completion.chunk","created":1751049601,"model":"gemma4:26b-mlx","choices":[{"index":0,"delta":{"content":"Hello"},"finish_reason":null}],"usage":null}
 
-data: {"id":"chatcmpl-aa01","object":"chat.completion.chunk","created":1751049601,"model":"sotto-fast","choices":[{"index":0,"delta":{"content":" there"},"finish_reason":null}],"usage":null}
+data: {"id":"chatcmpl-aa01","object":"chat.completion.chunk","created":1751049601,"model":"gemma4:26b-mlx","choices":[{"index":0,"delta":{"content":" there"},"finish_reason":null}],"usage":null}
 
-data: {"id":"chatcmpl-aa01","object":"chat.completion.chunk","created":1751049601,"model":"sotto-fast","choices":[{"index":0,"delta":{"content":" friend"},"finish_reason":null}],"usage":null}
+data: {"id":"chatcmpl-aa01","object":"chat.completion.chunk","created":1751049601,"model":"gemma4:26b-mlx","choices":[{"index":0,"delta":{"content":" friend"},"finish_reason":null}],"usage":null}
 
-data: {"id":"chatcmpl-aa01","object":"chat.completion.chunk","created":1751049601,"model":"sotto-fast","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}
+data: {"id":"chatcmpl-aa01","object":"chat.completion.chunk","created":1751049601,"model":"gemma4:26b-mlx","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}
 
-data: {"id":"chatcmpl-aa01","object":"chat.completion.chunk","created":1751049601,"model":"sotto-fast","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}}
+data: {"id":"chatcmpl-aa01","object":"chat.completion.chunk","created":1751049601,"model":"gemma4:26b-mlx","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}}
 
 data: [DONE]
 
@@ -467,9 +492,9 @@ Content-Type: application/json
 ### 11.6 Error mid-stream
 
 ```
-data: {"id":"chatcmpl-bb02","object":"chat.completion.chunk","created":1751049602,"model":"sotto-quality","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}],"usage":null}
+data: {"id":"chatcmpl-bb02","object":"chat.completion.chunk","created":1751049602,"model":"gemma4:26b-mlx","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}],"usage":null}
 
-data: {"id":"chatcmpl-bb02","object":"chat.completion.chunk","created":1751049602,"model":"sotto-quality","choices":[{"index":0,"delta":{"content":"Let me check"},"finish_reason":null}],"usage":null}
+data: {"id":"chatcmpl-bb02","object":"chat.completion.chunk","created":1751049602,"model":"gemma4:26b-mlx","choices":[{"index":0,"delta":{"content":"Let me check"},"finish_reason":null}],"usage":null}
 
 data: {"error":{"message":"model backend disconnected","type":"upstream_error","param":null,"code":"model_backend_unavailable"}}
 
@@ -486,7 +511,7 @@ A server implementation conforms when:
 - [ ] Streamed responses follow the exact five-step sequence in 8.3 with `object` `chat.completion.chunk`, terminating in `data: [DONE]`.
 - [ ] The role-first chunk carries `delta.role` and no content; content chunks carry only `delta.content`; the terminal chunk carries `delta: {}` and the only non-null `finish_reason`.
 - [ ] `stream_options.include_usage` is honored exactly per 8.5 (usage-only chunk present iff true).
-- [ ] `model` aliases resolve per section 6 and the response echoes the resolved alias.
+- [ ] A completion with `model` `"sotto"` runs on the selected model and reports its backend tag in the body and every chunk; any other `model` returns `404 model_not_found` (section 6).
 - [ ] `X-Sotto-Project-Id` / `X-Sotto-Chat-Id` headers are canonical, body fields are accepted as fallback, conflicts return `id_conflict`, and resolved ids are echoed in response headers (and body for non-streamed).
 - [ ] A missing `chat_id` creates a chat via `ChatStore` and returns its id.
 - [ ] `store: false` creates no chat and persists no message, still 404s an unknown `chat_id`, and omits the `X-Sotto-Chat-Id` header (body `chat_id` null) when no chat was supplied.

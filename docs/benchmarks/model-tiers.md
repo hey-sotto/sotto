@@ -1,3 +1,5 @@
+> Historical record. Sotto runs one model since #418; the tier routing measured here was removed, and the scripts that produced these numbers were deleted with it.
+
 # Model tier and backend benchmarks (issue #29)
 
 Measured latency, throughput, memory, and tool-calling behavior for the served

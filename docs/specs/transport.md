@@ -569,7 +569,7 @@ A test harness (`sotto-sidecar smoke` subcommand plus a CI script) that, given t
 
 ## 11. Out of scope here (pointers)
 
-- The orchestrator HTTP/SSE surface, model tags, and the ChatStore SQLite/Postgres contract live in their own specs. Note that **model tags (Gemma 4 tiers, Parakeet) are not yet verified as real pullable tags**; acquiring and verifying them is a human task and must not be assumed by transport code.
+- The orchestrator HTTP/SSE surface, model tags, and the ChatStore SQLite/Postgres contract live in their own specs. Note that **model tags (Gemma 4, Parakeet) are not yet verified as real pullable tags**; acquiring and verifying them is a human task and must not be assumed by transport code.
 - Audio framing for the voice loop is defined by the voice spec; for the transport it is just bytes on `sotto/data/1`.
 - The choice of any anonymizing VPN for general browsing is a user decision and explicitly not a transport dependency (section 7).
 

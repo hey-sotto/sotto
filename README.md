@@ -36,7 +36,7 @@ so the assistant degrades instead of dying.
 | Layer | Choice |
 | --- | --- |
 | Compute | Mac mini M4 Pro, 48GB unified memory |
-| Brain | Gemma 4 (26B MoE primary, 31B Dense quality tier, E4B on-device fallback) |
+| Brain | Gemma 4, one model on the Mac (the recommended one is chosen by evaluation), E4B on-device fallback |
 | Serving | Ollama, graduating to MLX on the hot path (native Metal) |
 | Speech to text | Parakeet V3 on the Neural Engine, whisper.cpp fallback |
 | Text to speech | Kokoro, streamed faster than real time |

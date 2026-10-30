@@ -249,7 +249,7 @@
     <p class="lead muted">This is the settled design. Everything here is open weights or open source, runs on hardware you own, and degrades to an on-device-only fallback when the network is gone.</p>
     <div class="specgrid">
       <div class="spec amber"><div class="lbl">Compute</div><div class="val">Mac mini M4 Pro</div><div class="note">48GB unified memory, 512GB SSD. ~$1,999, about $29/year to run.</div></div>
-      <div class="spec amber"><div class="lbl">Brain</div><div class="val">Gemma 4 · 26B MoE</div><div class="note">3.8B active params for fast turns. 31B Dense is the quality tier.</div></div>
+      <div class="spec amber"><div class="lbl">Brain</div><div class="val">Gemma 4 · one model</div><div class="note">One model on the Mac for every turn, the one <a href="evaluations.html">evaluation</a> recommends. Switch it in either app.</div></div>
       <div class="spec teal"><div class="lbl">Serving</div><div class="val">Ollama → MLX</div><div class="note">Native on Apple Silicon for Metal acceleration. OpenAI-compatible.</div></div>
       <div class="spec violet"><div class="lbl">Speech → Text</div><div class="val">Parakeet V3</div><div class="note">~80ms on the Neural Engine. Whisper on Metal is the fallback.</div></div>
       <div class="spec violet"><div class="lbl">Text → Speech</div><div class="val">Kokoro 82M</div><div class="note">High quality, streams faster than real-time.</div></div>
@@ -481,16 +481,16 @@
   <div class="wrap">
     <p class="seclabel">07 · The brain</p>
     <h2>Gemma 4, and which variant</h2>
-    <p class="lead muted"><a href="https://ollama.com/library/gemma4" target="_blank" rel="noopener">Gemma 4</a> (April 2026, Apache 2.0) is the standout bang-for-size open family. The choice between sizes is a latency-versus-quality dial, and Sotto uses three points on it.</p>
+    <p class="lead muted"><a href="https://ollama.com/library/gemma4" target="_blank" rel="noopener">Gemma 4</a> (April 2026, Apache 2.0) is the standout bang-for-size open family. The choice between sizes is a latency-versus-quality dial. Sotto runs one model on the Mac and a small one on the phone.</p>
     <div class="tablewrap"><table>
       <thead><tr><th>Variant</th><th>Profile</th><th>Role</th></tr></thead>
       <tbody>
         <tr><td><b>E2B / E4B</b></td><td>2B / 4B edge · <span class="mono-sm">native audio in</span></td><td><b>On-device fallback.</b> Lives on the phone for no-network use; audio input can skip a separate STT step.</td></tr>
-        <tr><td><b>26B MoE</b> <span class="pick">◂ primary</span></td><td>3.8B active params</td><td><b>Conversational default.</b> Low active-parameter count means fast tokens for real-time dialogue.</td></tr>
-        <tr><td><b>31B Dense</b></td><td>frontier-for-size</td><td><b>Quality tier.</b> For harder reasoning or tool planning, at a bit more latency.</td></tr>
+        <tr><td><b>26B MoE</b></td><td>3.8B active params</td><td><b>Mac candidate.</b> Low active-parameter count means fast tokens for real-time dialogue.</td></tr>
+        <tr><td><b>31B Dense</b></td><td>frontier-for-size</td><td><b>Mac candidate.</b> Stronger on harder reasoning and tool planning, at a bit more latency.</td></tr>
       </tbody>
     </table></div>
-    <p>The <b>26B MoE</b> is the everyday model. The orchestrator routes to <b>31B Dense</b> for complex requests, and <b>E4B</b> runs on the phone as the offline safety net.</p>
+    <p>Every turn on the Mac runs on <b>one model</b>, the recommended one. It is chosen by measuring each candidate on Sotto's own work: tool use, multi-step tasks, the safety floor, and how fast it starts talking. The <a href="evaluations.html">model evaluations</a> page names the current pick and shows how every candidate compared. Either app can switch to another model. <b>E4B</b> runs on the phone as the offline safety net.</p>
     <div class="callout teal">
       <span class="ct">Serving</span>
       Serving runs on <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> (<code>ollama run gemma4</code>, OpenAI-compatible) and graduates to <a href="https://github.com/ml-explore/mlx-lm" target="_blank" rel="noopener">MLX / mlx-lm</a> on the hot path for higher tokens-per-second on Apple Silicon. Both run <b>natively</b> on the Mac for Metal acceleration, a constraint the deployment section turns on.

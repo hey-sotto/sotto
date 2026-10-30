@@ -245,7 +245,7 @@ Why this model:
 3. Quality. It is best-in-class among open on-device embedders at its size (MTEB English v2 ~69.7, multilingual v2 ~61.2 at full precision), which matters because the whole point of the scope work is precise recall.
 4. Matryoshka headroom. If the off-network on-device E4B fallback ever needs a tiny embedder, the same model truncates to 128/256 dimensions without a second model family.
 
-Acquisition is a human task. As with the Gemma 4 tiers and Parakeet, the exact pullable tag and revision are NOT yet verified here. An implementer MUST treat "is `embeddinggemma` pullable and does it emit 768-dim vectors on this Ollama build" as a human verification step before wiring retrieval, and MUST record the verified tag in `embedding_model` rather than assuming it.
+Acquisition is a human task. As with the Gemma 4 models and Parakeet, the exact pullable tag and revision are NOT yet verified here. An implementer MUST treat "is `embeddinggemma` pullable and does it emit 768-dim vectors on this Ollama build" as a human verification step before wiring retrieval, and MUST record the verified tag in `embedding_model` rather than assuming it.
 
 Re-embedding: when `embedding_model` of a stored row differs from the currently configured model id, that row's vector is stale. A background backfill re-embeds stale rows; retrieval still works in the meantime because the threshold tolerates mixed-quality vectors, but a model change SHOULD trigger a full re-embed sweep before relying on cross-model results.
 

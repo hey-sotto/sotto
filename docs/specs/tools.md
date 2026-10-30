@@ -46,7 +46,7 @@ These are locked decisions from the design. Implementations honor them:
   Postgres is the container variant. Migrations use Alembic. The tool policy
   tables defined here live behind the same store contract and must pass the same
   shared contract test for both the SQLite and Postgres implementations.
-- **Model tags** (Gemma 4 tiers, Parakeet) are not yet verified as real
+- **Model tags** (Gemma 4, Parakeet) are not yet verified as real
   pullable tags. Treat model acquisition and verification as a human task. This
   contract does not depend on a specific tag.
 

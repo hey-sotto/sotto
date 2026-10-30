@@ -339,5 +339,5 @@ async def test_fixture_drives_the_loop_via_build_scripted():
 @pytest.mark.gpu
 async def test_multi_step_live_smoke():
     # Live path: a real OllamaModelClient over the fixture's user_message, scored the same way.
-    # Skipped by default (-m 'not gpu'); runs on the self-hosted Mac with the fast tier pulled.
+    # Skipped by default (-m 'not gpu'); runs on the self-hosted Mac with the selected model pulled.
     pytest.skip("gpu smoke: wire a real OllamaModelClient + ScriptedDispatcher over the fixture")

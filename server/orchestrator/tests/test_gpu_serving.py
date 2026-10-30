@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
 
-"""Live GPU serving tests for the fast tier (issue #25).
+"""Live GPU serving tests for the selected model (issue #25).
 
 These talk to a real Ollama on the Mac mini over its OpenAI-compatible endpoint,
 so they are marked ``gpu`` and deselected from the default cloud suite
 (``-m 'not gpu'``); they run only on the self-hosted Mac runner. They are the
-real-hardware backing for the fast tier and assert the same ModelClient
+real-hardware backing for the selected model and assert the same ModelClient
 invariants the mocked suite asserts (docs/specs/agent-loop.md sections 3.3, 5,
 11): ``health()`` is true against the live backend, a no-tool turn yields zero or
 more ``TextDelta`` then exactly one ``Completed`` with ``finish_reason == "stop"``,

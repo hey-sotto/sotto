@@ -68,14 +68,13 @@ DATABASE_URL=sqlite+aiosqlite:///./data/sotto.db
 # empty store on the boot disk.
 # SOTTO_STORE_REQUIRE_EXISTING=1
 
-# --- Model tags per tier ---------------------------------------------------
-# Verified pullable Ollama tags (issue #91; see Decision Log #98).
-SOTTO_MODEL_FAST=gemma4:26b            # primary 26B MoE (3.8B active), low-latency
-SOTTO_MODEL_QUALITY=gemma4:31b-it-qat  # 31B dense quality tier (Q4 QAT)
+# --- Model ---------------------------------------------------------------
+# Sotto runs one model. Pick it in either app (the choice is saved in
+# SOTTO_MODEL_PREFS_FILE). Unset, the server uses SOTTO_MODEL, else the
+# recommended model from the packaged evaluation data (eval/comparison).
+# On Linux + NVIDIA set a GGUF tag, for example gemma4:26b.
+# SOTTO_MODEL=
 SOTTO_EMBED_MODEL=nomic-embed-text     # embeddings for RAG over files/memories
-# The on-device edge model (Gemma 4 E4B) runs on the PHONE, not the server.
-# It is configured in the app, recorded here only for cross-reference:
-# SOTTO_MODEL_EDGE=gemma4:e4b
 
 # --- Speech services -------------------------------------------------------
 SOTTO_STT_HOST=http://127.0.0.1:8001  # whisper.cpp server (Linux/container)
@@ -144,19 +143,17 @@ Every variable, its owner, its consumers, and its contract. "Owner" is the proce
 | `SOTTO_STORE_ENCRYPTION` | orchestrator | orchestrator | At-rest store encryption switch. Off by default (a plaintext store, zero-config). When truthy (`1`/`true`/`yes`/`on`), the sensitive store columns (message content, tool-call arguments, project instructions, permission grants, memory content, and the sync change-log payload `sync_records.fields`) are sealed with AES-256-GCM before they touch disk. Encryption on with no key held is a valid, fail-closed **locked** state: the orchestrator serves nothing until the session key arrives. It is a startup error to run with encryption on and memory recall enabled (`SOTTO_MEMORY_ENABLED`), because the vector index is plaintext-derived. See Section 8.2. |
 | `SOTTO_STORE_KEY` | orchestrator | orchestrator | Optional base64 of the 32 raw bytes of the AES-256 session key, the **local/dev bring-up path** so a developer can unlock the encrypted store without the phone in the loop. SECRET (Section 5): `.env` only, never committed, never logged. The canonical key source is the paired phone supplying it per session over the transport (`POST /v1/unlock`); leave this empty in any real deployment so the key never rests on the Mac's disk. See Section 8.2. |
 
-### 4.3 Model tags per tier
+### 4.3 Model
 
 | Variable | Owner | Consumers | Contract |
 | --- | --- | --- | --- |
-| `SOTTO_MODEL_FAST` | orchestrator | orchestrator | Tag for the everyday low-latency turn (Gemma 4 26B MoE tier). VERIFIED (#91): `gemma4:26b` (GGUF, served by llama.cpp). |
-| `SOTTO_MODEL_QUALITY` | orchestrator | orchestrator | Tag for the quality tier the router escalates hard requests to (Gemma 4 31B Dense). VERIFIED (#91): `gemma4:31b-it-qat` (GGUF, Q4 QAT). |
-| `SOTTO_MODEL_FAST_MLX` | benchmark | `scripts/benchmark_tiers.py` | Optional MLX build of the fast tier, addressable so the backend (llama.cpp vs MLX) can be benchmarked as an axis (#29). An Ollama tag created via `ollama create --experimental` from an `mlx-community` safetensors build. Empty unless set; not served in production until the benchmark verdict selects it. |
-| `SOTTO_MODEL_QUALITY_MLX` | benchmark | `scripts/benchmark_tiers.py` | Optional MLX build of the quality tier, same role as `SOTTO_MODEL_FAST_MLX`. Empty unless set. |
+| `SOTTO_MODEL` | orchestrator | orchestrator | Optional. The backend tag every turn runs on when no model has been picked in an app. Unset, the server uses the recommended model named in the packaged evaluation data (`eval/comparison/v1/comparison.json`). A pick saved in `SOTTO_MODEL_PREFS_FILE` wins over it. Set a GGUF tag (for example `gemma4:26b`) on Linux + NVIDIA, where the `*-mlx` tags do not run. |
+| `SOTTO_MODEL_PREFS_FILE` | orchestrator | orchestrator | Path to the JSON file persisting the model picked in an app (#226, #418), so the choice survives a restart. Defaults to `./data/model_prefs.json`, alongside the SQLite database. Not a secret; a missing file means nothing has been picked. Evaluation reports run on this Mac are saved in an `evaluations/` directory beside it, one file per model, and their verdicts win over the packaged ones in `GET /v1/models`. |
 | `SOTTO_EMBED_MODEL` | orchestrator | orchestrator | Embedding model tag used to vectorize files and memories for RAG. UNVERIFIED tag (out of #91 scope; the design recommends EmbeddingGemma 300M, see memory.md). |
-| `SOTTO_MODEL_EDGE` | app | app | The on-device fallback model (Gemma 4 E4B) that runs on the phone with zero network. Lives in the app, not the server. Listed in `.env.example` as a commented cross-reference only. VERIFIED pullable (#91): `gemma4:e4b`. |
-| `SOTTO_MODEL_PREFS_FILE` | orchestrator | orchestrator | Path to the JSON file persisting the single active-model pick (#226), so the choice survives a restart. Defaults to `./data/model_prefs.json`, alongside the SQLite database. Not a secret; a missing file means no model is pinned (tier routing is on). |
 
-The orchestrator must treat an unset or unpullable tag as a startup error with a clear message ("model tag X is not available; pull it or set SOTTO_MODEL_FAST"), never a silent fallback to a different model. Backend (llama.cpp/GGUF vs MLX) is not a tier property: Ollama picks it from the tag's format, so which backend each tier ships is a measured choice (see `docs/benchmarks/model-tiers.md`), expressed by which tag the `SOTTO_MODEL_*` variable points at.
+The model in use resolves in this order on every turn: the app pick in `SOTTO_MODEL_PREFS_FILE`, then `SOTTO_MODEL`, then the packaged recommended model (api.md section 6.1). The server pins it at startup; a model that will not load is a warning naming the `ollama pull` command, and turns fail with the backend error until it is pulled. Backend (llama.cpp/GGUF vs MLX) is not a separate setting: Ollama picks it from the tag's format.
+
+The per-tier and router variables were removed in #418 (`SOTTO_MODEL_FAST`, `SOTTO_MODEL_QUALITY`, `SOTTO_MODEL_EDGE`, `SOTTO_MODEL_TAG`, and the three `SOTTO_ROUTER_*` knobs); a deployment that still sets one gets a startup warning naming it, and the value is ignored. The phone's offline model is not a server setting: it is a constant in the app (`EdgeModel.DEFAULT_TAG`, `gemma4:e4b`).
 
 ### 4.4 Speech services
 
@@ -372,9 +369,9 @@ The Kotlin app is configured at first-run setup and on its settings screen. For 
 | App peer public key (shown to operator) | an entry in `SOTTO_TRUST_STORE` | The operator adds it to the Mac's trust store. |
 | ALPN | `SOTTO_IROH_ALPN` | Must match exactly or no connection forms. Default `sotto/data/1`. |
 | Relay URL (settings, optional) | `SOTTO_IROH_RELAY_URL` | App and Mac should agree on the relay (or both use defaults). The app applies it as a dial hint on the Mac's `NodeAddr`, replacing the relay the pairing ticket advertised; it does not reconfigure the phone's own endpoint relays. |
-| Default model tier | `SOTTO_MODEL_FAST` / `SOTTO_MODEL_QUALITY` | The app picks a tier per chat; the server resolves the tier name to a tag. |
+| Model picker | `SOTTO_MODEL_PREFS_FILE` (via `POST /v1/models/active`) | The app picks the one server model for every chat; the server persists the pick and it wins over `SOTTO_MODEL`. |
 | Voice | `SOTTO_TTS_VOICE` | App may override the server default per request. |
-| On-device fallback model | `SOTTO_MODEL_EDGE` | Lives entirely on the phone; not a server concern. UNVERIFIED tag. |
+| On-device fallback model | none | A constant in the app (`EdgeModel.DEFAULT_TAG`, `gemma4:e4b`); not a server concern. |
 
 The app never reads `.env` and never holds the Mac's secret key. It holds only public keys and its own iroh identity.
 
@@ -423,13 +420,13 @@ This spec is implemented across issues that each PR into a milestone/phase-N int
 
 ## 13. Model serving runbook (Mac mini)
 
-The fast tier is served by native Ollama (Metal) on the Mac mini, reached over its OpenAI-compatible endpoint at the `OLLAMA_HOST` base URL. This is the real-hardware backing referenced by the `gpu`-marked tests and issue #25. Tags are the verified ones from Decision Log #98 (fast `gemma4:26b`, quality `gemma4:31b-it-qat`); they are read from `SOTTO_MODEL_FAST` / `SOTTO_MODEL_QUALITY`, never hardcoded.
+The model is served by native Ollama (Metal) on the Mac mini, reached at the `OLLAMA_HOST` base URL. This is the real-hardware backing referenced by the `gpu`-marked tests and issue #25. The tag is the selected model (Section 4.3: the app pick, else `SOTTO_MODEL`, else the packaged recommended model), never hardcoded.
 
 How serving is started and kept alive:
 
 - Native Ollama runs as a launchd service (`brew services start ollama`), so it restarts on login and survives reboots. The mac-app supervisor owns this in the packaged build; on the mini today it is the brew service.
 - Host value: `http://127.0.0.1:11434` in the native posture (loopback, no public surface). Containers reach host-native Ollama via `http://host.docker.internal:11434`; see Section 4.1 and Section 10.
-- Pull the served tags once with `ollama pull gemma4:26b` and `ollama pull gemma4:31b-it-qat`; confirm with `ollama list` and `ollama ps` (the latter shows resident size and that the model is on the GPU).
+- Pull the model once. On a fresh install that is the recommended tag (the `recommended` field of `GET /v1/models`, from the packaged `comparison.json`): `ollama pull <tag>`. Confirm with `ollama list` and `ollama ps` (the latter shows resident size and that the model is on the GPU).
 - Verify serving end to end: `curl -sS $OLLAMA_HOST/v1/chat/completions -d '{"model":"gemma4:26b","messages":[{"role":"user","content":"ping"}],"stream":false}'` returns HTTP 200 with an OpenAI-shaped `choices[0].message.content`; the streaming variant emits `data:` chunks ending in `data: [DONE]`.
 
 Measured on the Mac mini M4 Pro (48GB), `gemma4:26b`, default 32K context (rough numbers for #29 benchmarking and #92 host sizing, not a pinned SLO):
@@ -446,5 +443,5 @@ Notes:
 
 - Gemma 4 emits reasoning tokens (a separate `reasoning` field on the OpenAI delta) before visible `content`. The agent loop must not speak the `reasoning` field (the design requires plain speech) and must budget for the extra tokens, or disable thinking for fast voice turns. See Decision Log #98.
 - The `OllamaModelClient` that owns its transport uses a generous read timeout (not httpx's 5s default), since a real generation or a cold load routinely exceeds 5s; otherwise the stream aborts as `Completed("error")`.
-- The quality tier (`gemma4:31b-it-qat`, ~18 GB resident) coexists with the fast tier, Parakeet STT, Kokoro TTS, and macOS inside 48 GB. A larger quant for the quality tier (q8_0 ~32 GB, bf16 ~63 GB) would break that budget; the design fixes the quality tier at Q4.
+- The model runs at Q4 (a 31B dense model is ~18 GB resident, the 26B MoE ~17 GB), so it fits beside Parakeet STT, Kokoro TTS, and macOS inside 48 GB. A larger quant of the 31B (q8_0 ~32 GB, bf16 ~63 GB) would break that budget.
 

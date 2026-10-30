@@ -452,7 +452,7 @@ Migrations for the new tables and the `seq`/`epoch`/tombstone columns are manage
 - The wire is versioned by the ALPN integer (`sotto/sync/1`) and the `protocol_version` field. A breaking change bumps both. A consumer that receives a higher `protocol_version` than it supports replies `error` with code `protocol_version` and closes.
 - Additive fields (new optional keys in `fields`, new message types a peer can ignore) do not bump the version; relays must pass unknown keys through unchanged.
 - Per the checkpoint workflow, each issue implementing a slice of this contract PRs into the milestone/phase integration branch and auto-merges on a green gate, with one final PR per milestone to `main`.
-- Model tags referenced elsewhere in the design (the Gemma 4 tiers, Parakeet) are not yet verified as real pullable tags. They are irrelevant to this contract, and acquiring or verifying them is a human task, not an assumption this protocol depends on.
+- Model tags referenced elsewhere in the design (Gemma 4, Parakeet) are not yet verified as real pullable tags. They are irrelevant to this contract, and acquiring or verifying them is a human task, not an assumption this protocol depends on.
 
 
 ## 14. Implementation status

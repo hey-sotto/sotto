@@ -6,7 +6,7 @@
 `to_json`/`from_json` round-trip a full `EvalReport`, including every nested
 dataclass and its verdict, so a packaged baseline file can be read back exactly
 as it was written. `from_json` reads only the current one-model shape: a report
-written before #418 (with `tiers_run` and no `verdict`) is refused, and
+written before #418 (with the old per-tier fields and no `verdict`) is refused, and
 `scripts/eval_convert_reports.py` converts one.
 
 `SUITE_VERSION` is defined here and re-exported from `orchestrator.eval` so
