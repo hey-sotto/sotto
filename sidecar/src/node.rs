@@ -1577,19 +1577,44 @@ fn persist_last_seen(trust: &Arc<Mutex<TrustStore>>) {
     });
 }
 
-/// Whether the connection's currently selected path is direct (an IP path)
-/// rather than relayed.
+/// Whether the connection carries its data over a direct (IP) path rather than
+/// the relay.
 ///
-/// Derived from the live iroh path selection, not the static relay config, so a
-/// genuinely hole-punched connection reports `direct = true` even when a relay is
-/// configured (transport spec 2.6, 6.3). Defaults to `false` (the conservative,
-/// higher-exposure reading) when no path is selected yet.
+/// Derived from the live iroh paths, not the static relay config, so a genuinely
+/// hole-punched connection reports `direct = true` even when a relay is
+/// configured (transport spec 2.6, 6.3). See [`paths_are_direct`] for the rule.
 fn conn_is_direct(conn: &Connection) -> bool {
-    conn.paths()
-        .iter()
-        .find(|p| p.is_selected())
-        .map(|p| p.remote_addr().is_ip())
-        .unwrap_or(false)
+    paths_are_direct(
+        conn.paths()
+            .iter()
+            .map(|p| (p.is_selected(), p.remote_addr().is_ip())),
+    )
+}
+
+/// The `direct` rule over one connection's open paths, each given as
+/// `(is_selected, is_ip)`.
+///
+/// When one of the connection's own paths is selected, its kind is the answer.
+/// iroh selects a single path per remote peer, shared across every connection to
+/// that peer, so the selected path can sit on another, older connection (the
+/// long-lived control link, or a tunnel still closing) with a different address
+/// tuple. None of this connection's paths is selected then, and its data rides
+/// whichever of its own open paths noq picks, so it is direct exactly when none
+/// of them can be a relay path. A connection with no open path, or with a relay
+/// path and no selection, reads `false` (the conservative, higher-exposure
+/// reading). Reading only the selected flag reported a relay-free connection as
+/// relayed whenever the selection lived on another connection.
+fn paths_are_direct(paths: impl IntoIterator<Item = (bool, bool)>) -> bool {
+    let mut any_open = false;
+    let mut all_ip = true;
+    for (selected, ip) in paths {
+        if selected {
+            return ip;
+        }
+        any_open = true;
+        all_ip &= ip;
+    }
+    any_open && all_ip
 }
 
 /// The connection close inside a failed `Endpoint::connect`, if it carries one.
@@ -2001,6 +2026,32 @@ mod tests {
     use super::*;
     use crate::trust::TrustStore;
     use crate::DATA_ALPN;
+
+    #[test]
+    fn direct_follows_this_connections_selected_path() {
+        // A selected IP path is direct, a selected relay path is not, whatever
+        // else is open on the connection.
+        assert!(paths_are_direct([(false, false), (true, true)]));
+        assert!(!paths_are_direct([(true, false), (false, true)]));
+    }
+
+    #[test]
+    fn direct_without_a_local_selection_reads_the_open_paths() {
+        // iroh's selection is per peer, so it can live on another connection. A
+        // connection with only IP paths then still carries its data directly
+        // (the relay-disabled case the data-plane integration test exercises).
+        assert!(paths_are_direct([(false, true)]));
+        assert!(paths_are_direct([(false, true), (false, true)]));
+        // With a relay path open and nothing selected here, the data may ride the
+        // relay, so report the conservative reading.
+        assert!(!paths_are_direct([(false, true), (false, false)]));
+        assert!(!paths_are_direct([(false, false)]));
+    }
+
+    #[test]
+    fn direct_with_no_open_path_is_false() {
+        assert!(!paths_are_direct(std::iter::empty()));
+    }
 
     /// Build a listener bound to ephemeral loopback, advertising `public_addrs`.
     async fn listener_with_public_addrs(public_addrs: Vec<SocketAddr>) -> Arc<Sidecar> {
