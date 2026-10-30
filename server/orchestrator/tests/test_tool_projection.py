@@ -159,7 +159,7 @@ async def test_a_phone_tool_switched_on_below_global_is_skipped(
     """A phone tool can only be on at global scope, so a project "on" is not stored."""
     project = stores.chat.create_project("Home")
 
-    with caplog.at_level(logging.WARNING, logger="orchestrator.tool_projection"):
+    with caplog.at_level(logging.DEBUG, logger="orchestrator.tool_projection"):
         await project_change(
             _toggle(project.id, "send_sms", enabled=True), stores.chat, mac_device_id=MAC
         )
@@ -197,7 +197,7 @@ async def test_a_phone_record_cannot_lower_a_confirm_escalation(
     """A phone-authored toggle keeps an "always" confirm; the rest of it still applies."""
     stores.chat.set_tool_policy("web_search", "global", None, True, "always", updated_at=10.0)
 
-    with caplog.at_level(logging.WARNING, logger="orchestrator.tool_projection"):
+    with caplog.at_level(logging.INFO, logger="orchestrator.tool_projection"):
         await project_change(
             _toggle("global", "web_search", enabled=False, confirm=lower),
             stores.chat,
@@ -285,6 +285,63 @@ async def test_a_record_older_than_the_row_is_skipped(
     assert row is not None
     assert (row.enabled, row.updated_at) == (True, 1_795_000_000.0)
     assert any("older" in record.getMessage() for record in caplog.records)
+
+
+def test_a_repeated_reconcile_logs_nothing(
+    stores: Stores, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Routine phone toggles of guarded rows are logged once, when something changed."""
+    project = stores.chat.create_project("Home")
+    stores.chat.set_tool_policy("web_search", "global", None, True, "always", updated_at=10.0)
+    stores.chat.set_tool_policy("get_battery", "global", None, True, "always", updated_at=10.0)
+    stores.chat.set_tool_policy("send_sms", "project", project.id, False, updated_at=10.0)
+    stores.log.apply_change(_toggle("global", "web_search", enabled=False))
+    stores.log.apply_change(_toggle("global", "get_battery"))
+    stores.log.apply_change(_tombstone("global", "get_battery"))
+    stores.log.apply_change(_toggle(project.id, "send_sms", enabled=True))
+
+    with caplog.at_level(logging.INFO, logger="orchestrator.tool_projection"):
+        assert reconcile_tool_policy(stores.log, stores.chat, mac_device_id=MAC) == 3
+    first = [r.getMessage() for r in caplog.records]
+    assert any("web_search" in m for m in first)
+    assert any("get_battery" in m for m in first)
+    assert all(r.levelname == "INFO" for r in caplog.records)
+    caplog.clear()
+
+    with caplog.at_level(logging.INFO, logger="orchestrator.tool_projection"):
+        assert reconcile_tool_policy(stores.log, stores.chat, mac_device_id=MAC) == 0
+
+    assert caplog.records == []
+    web = stores.chat.get_tool_policy("web_search", "global", None)
+    battery = stores.chat.get_tool_policy("get_battery", "global", None)
+    assert web is not None and (web.enabled, web.confirm) == (False, "always")
+    assert battery is not None and battery.confirm == "always"
+    assert stores.chat.get_tool_policy("send_sms", "project", project.id) is None
+
+
+@pytest.mark.parametrize("pass_name", ["backfill", "reconcile"])
+async def test_startup_removes_project_rows_that_switch_a_phone_tool_on(
+    stores: Stores, caplog: pytest.LogCaptureFixture, pass_name: str
+) -> None:
+    """A phone tool on below global is no longer a valid row, so startup removes it."""
+    project = stores.chat.create_project("Home")
+    stores.chat.set_tool_policy("send_sms", "project", project.id, True, updated_at=10.0)
+    stores.chat.set_tool_policy("get_battery", "project", project.id, False, updated_at=10.0)
+    stores.chat.set_tool_policy("web_search", "project", project.id, True, updated_at=10.0)
+
+    with caplog.at_level(logging.INFO, logger="orchestrator.tool_projection"):
+        if pass_name == "backfill":
+            await backfill_tool_policy(SyncHub(stores.log), stores.chat, mac_device_id=MAC)
+        else:
+            reconcile_tool_policy(stores.log, stores.chat, mac_device_id=MAC)
+
+    assert stores.chat.get_tool_policy("send_sms", "project", project.id) is None
+    assert stores.chat.get_tool_policy("get_battery", "project", project.id) is not None
+    assert stores.chat.get_tool_policy("web_search", "project", project.id) is not None
+    infos = [r for r in caplog.records if r.levelname == "INFO"]
+    assert len(infos) == 1
+    assert "send_sms" in infos[0].getMessage()
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
 
 
 class _EntitySpyLog(InMemorySyncStore):

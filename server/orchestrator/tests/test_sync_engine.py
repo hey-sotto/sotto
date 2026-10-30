@@ -2283,40 +2283,24 @@ async def test_a_push_of_huge_junk_ids_still_gets_one_ack_within_the_frame() -> 
     assert results[-1] == {"id": MESSAGE_ID, "status": "applied", "seq": 1}
 
 
-async def test_an_ack_over_budget_without_winners_clips_its_ids(
+def test_an_ack_over_budget_without_winners_clips_its_ids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Even results with no winner are clipped when they alone would overflow the ack."""
-    monkeypatch.setattr("orchestrator.sync_engine.BATCH_BYTE_BUDGET", 4096)
-    session = _session()
-    stream = FakeSyncStream()
-    toggles = [
-        {
-            "entity": "tool_toggle",
-            "id": f"tool:global:{n}{'t' * 1500}",
-            "op": "upsert",
-            "updated_at": 1000,
-            "updated_by": PHONE,
-            "fields": {
-                "tool_id": f"{n}{'t' * 1500}",
-                "scope": "global",
-                "enabled": True,
-                "confirm": "default",
-            },
-        }
-        for n in range(3)
-    ]
-    stream.push({"type": "hello", "protocol_version": 1, "device_id": PHONE, "cursor": 0})
-    stream.push({"type": "push", "changes": toggles})
+    """The final guard: results that alone would overflow the ack are clipped.
 
-    await _serve(session, stream)
+    The codec keeps every accepted id short, so only a result built some other way
+    reaches this; the guard still bounds the frame rather than trusting that.
+    """
+    from orchestrator import sync_engine
 
-    acks = stream.of_type("push_ack")
-    assert len(acks) == 1
-    results = acks[0]["results"]
-    assert [r["status"] for r in results] == ["applied"] * 3
-    assert all(len(r["id"]) <= 128 for r in results)
-    assert all(size <= 4096 + 128 for size in stream.sizes[1:])
+    monkeypatch.setattr(sync_engine, "BATCH_BYTE_BUDGET", 4096)
+    results = [{"id": f"{n}" + "i" * 1500, "status": "applied", "seq": n + 1} for n in range(3)]
+
+    fitted = sync_engine._ack_results(results)
+
+    assert [r["seq"] for r in fitted] == [1, 2, 3]
+    assert all(len(r["id"]) <= 128 for r in fitted)
+    assert len(json.dumps(fitted)) <= 4096
 
 
 async def test_omitted_winners_are_logged_once(

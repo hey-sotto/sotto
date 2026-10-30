@@ -24,15 +24,25 @@ Four rules guard the rows:
   lowers a row's confirmation (``always`` over the tier default over ``never``):
   an ``always`` row keeps ``always`` against a phone ``default`` or ``never``, a
   phone ``never`` over the tier default (or over no row) is stored as the tier
-  default, and a phone tombstone does not remove an ``always`` row. The rest of
-  the record (``enabled``) still applies. Only a Mac-authored change may lower
-  the confirmation; raising it is always allowed.
+  default, and a phone tombstone does not remove an ``always`` row (the row only
+  takes the tombstone's time, so the refusal is recorded once). The rest of the
+  record (``enabled``) still applies. Only a Mac-authored change may lower the
+  confirmation; raising it is always allowed. Authorship is the record's
+  ``updated_by`` against the Mac's current endpoint id, so if that id ever
+  changes, the Mac's older records read as phone-authored and can no longer lower
+  a confirmation: the safe direction.
 - A record naming a tool the registry does not know, or a project the Mac does
   not have, stays in the log and is not projected (logged).
 - A phone tool switched on below global scope (``tool.invoke`` carries no
   project, so a phone tool can only be on globally) is not stored. Any existing
   row for that project and tool is removed instead, so the scope inherits global
-  and the Mac's row cannot disagree with the phone's mirror about that key.
+  and the Mac's row cannot disagree with the phone's mirror about that key. Both
+  startup passes also remove any such row already in the store (it can survive
+  from the interim REST route or a migration), with one log line.
+
+A guard that changes what is stored is logged at info when it writes; a record
+whose guarded outcome the row already holds is silent, so a repeated reconcile
+logs nothing.
 """
 
 from __future__ import annotations
@@ -103,7 +113,8 @@ def reconcile_tool_policy(sync_store: SyncStore, store: ChatStore, *, mac_device
     rules as :func:`project_change`: an upsert sets its row and a tombstone
     removes it. A row already equal to its record is left alone, so a second pass
     writes nothing. Rows the log does not name are left alone too (the backfill
-    gives each a record first), and chat rows are never touched. Only toggle
+    gives each a record first), and chat rows are never touched. It first removes
+    any project row that switches a phone tool on. Only toggle
     records are read, so no other record's payload is decrypted. Blocking: run it
     on a worker thread, and only while the store is unlocked.
 
@@ -115,7 +126,7 @@ def reconcile_tool_policy(sync_store: SyncStore, store: ChatStore, *, mac_device
     Returns:
         How many rows were written or removed.
     """
-    written = 0
+    written = _drop_phone_tools_on_below_global(store)
     since = 0
     while page := sync_store.changes_since(since, RECONCILE_PAGE, entity=TOOL_TOGGLE):
         for change in page:
@@ -134,7 +145,8 @@ async def backfill_tool_policy(hub: SyncHub, store: ChatStore, *, mac_device_id:
     published when the log has no record for it, or only one older than the row,
     as a ``tool_toggle`` upsert stamped with the row's own time in milliseconds
     and the Mac's device id. A row whose record is as new or newer is skipped, so
-    a second run publishes nothing.
+    a second run publishes nothing. It first removes any project row that
+    switches a phone tool on, so such a row is never published.
 
     Arguments:
         hub: The sync hub; each record goes through :meth:`SyncHub.publish`, so it
@@ -145,6 +157,7 @@ async def backfill_tool_policy(hub: SyncHub, store: ChatStore, *, mac_device_id:
     Returns:
         How many records the log accepted.
     """
+    await asyncio.to_thread(_drop_phone_tools_on_below_global, store)
     rows = await asyncio.to_thread(store.list_tool_policies)
     published = 0
     for row in rows:
@@ -198,7 +211,12 @@ def _backfill_change(row: ToolPolicy, mac_device_id: str) -> Change | None:
 
 
 def _project(change: Change, store: ChatStore, mac_device_id: str) -> bool:
-    """Make the row one toggle record names match it; return whether it was written."""
+    """Make the row one toggle record names match it; return whether it was written.
+
+    A guard that changes the outcome is logged at info only when the store is
+    written; a record whose guarded outcome the row already holds is a no-op
+    logged at debug, so a repeated reconcile is silent.
+    """
     target = _target(change, store)
     if target is None:
         return False
@@ -211,29 +229,31 @@ def _project(change: Change, store: ChatStore, mac_device_id: str) -> bool:
         )
         return False
     from_phone = change.updated_by != mac_device_id
-    row = _desired(change, target)
+    phone_on_below_global = _phone_on_below_global(change, target)
+    row = None if phone_on_below_global else _desired(change)
     if row is None:
         if current is None:
+            if phone_on_below_global:
+                _logger.debug(
+                    "tool projection: %s switches a phone tool on below global", change.id
+                )
             return False
         if from_phone and _CONFIRM_RANK[current.confirm] > _CONFIRM_RANK[None]:
-            _logger.warning(
-                "tool projection: a phone may not remove %s, whose confirm is %s; keeping it",
+            return _refuse_removal(change, store, current)
+        removed = store.delete_tool_policy(*key)
+        if removed and phone_on_below_global:
+            _logger.info(
+                "tool projection: %s switches a phone tool on below global; "
+                "cleared that project row so it inherits global",
                 change.id,
-                current.confirm,
             )
-            return False
-        return store.delete_tool_policy(*key)
+        return removed
     # With no row the tool runs at its tier default, so that is what a phone
     # record is measured against.
     held = current.confirm if current is not None else None
-    if from_phone and _CONFIRM_RANK[row.confirm] < _CONFIRM_RANK[held]:
-        _logger.warning(
-            "tool projection: a phone may not lower %s's confirm from %s to %s; keeping %s",
-            change.id,
-            held or "default",
-            row.confirm or "default",
-            held or "default",
-        )
+    clamped = from_phone and _CONFIRM_RANK[row.confirm] < _CONFIRM_RANK[held]
+    if clamped:
+        asked = row.confirm or "default"
         row = _Row(enabled=row.enabled, confirm=held, updated_at=row.updated_at)
     if (
         current is not None
@@ -241,9 +261,69 @@ def _project(change: Change, store: ChatStore, mac_device_id: str) -> bool:
         and current.confirm == row.confirm
         and current.updated_at == row.updated_at
     ):
+        if clamped:
+            _logger.debug("tool projection: %s already holds its kept confirm", change.id)
         return False
     store.set_tool_policy(*key, row.enabled, row.confirm, updated_at=row.updated_at)
+    if clamped:
+        _logger.info(
+            "tool projection: a phone may not lower %s's confirm from %s to %s; kept %s",
+            change.id,
+            held or "default",
+            asked,
+            held or "default",
+        )
     return True
+
+
+def _refuse_removal(change: Change, store: ChatStore, current: ToolPolicy) -> bool:
+    """Keep a row a phone record would remove, since that would lower its confirm.
+
+    The row keeps its state but takes the record's time, so the refusal is
+    recorded once: a later pass over the same record finds the row already at
+    that time and has nothing to do. Returns whether the row was written.
+    """
+    if _ms(current.updated_at) == change.updated_at:
+        _logger.debug("tool projection: %s was already refused", change.id)
+        return False
+    store.set_tool_policy(
+        current.tool_name,
+        current.scope,
+        current.scope_id,
+        current.enabled,
+        current.confirm,
+        updated_at=change.updated_at / 1000,
+    )
+    _logger.info(
+        "tool projection: a phone may not remove %s, whose confirm is %s; kept it",
+        change.id,
+        current.confirm,
+    )
+    return True
+
+
+def _drop_phone_tools_on_below_global(store: ChatStore) -> int:
+    """Remove every project row that switches a phone tool on; return how many.
+
+    A phone tool can only be on globally, and the Mac refuses to write such a row
+    now, but one can survive from before that rule (the interim REST route, or a
+    migration). Each startup pass removes them so the scope inherits global, with
+    one log line naming them.
+    """
+    stale = [
+        row
+        for row in store.list_tool_policies()
+        if row.scope == "project" and row.enabled and is_phone_tool(row.tool_name)
+    ]
+    for row in stale:
+        store.delete_tool_policy(row.tool_name, row.scope, row.scope_id)
+    if stale:
+        _logger.info(
+            "tool policy: removed %d project rows that switched a phone tool on: %s",
+            len(stale),
+            ", ".join(f"{row.tool_name} for project {row.scope_id}" for row in stale),
+        )
+    return len(stale)
 
 
 def _target(change: Change, store: ChatStore) -> _Target | None:
@@ -275,23 +355,24 @@ def _target(change: Change, store: ChatStore) -> _Target | None:
     return _Target(tool_name=tool_name, scope="project", scope_id=scope)
 
 
-def _desired(change: Change, target: _Target) -> _Row | None:
+def _phone_on_below_global(change: Change, target: _Target) -> bool:
+    """Whether an upsert switches a phone tool on at project scope (not allowed)."""
+    return (
+        not change.is_delete
+        and target.scope == "project"
+        and bool((change.fields or {}).get("enabled"))
+        and is_phone_tool(target.tool_name)
+    )
+
+
+def _desired(change: Change) -> _Row | None:
     """Return the row a record says should exist, or None for no row (inherit)."""
     if change.is_delete:
         return None
     fields = change.fields or {}
-    enabled = bool(fields.get("enabled"))
-    if target.scope == "project" and enabled and is_phone_tool(target.tool_name):
-        _logger.warning(
-            "tool projection: phone tool %s cannot be on for project %s; "
-            "clearing that project's row so it inherits global",
-            target.tool_name,
-            target.scope_id,
-        )
-        return None
     confirm = fields.get("confirm", "default")
     return _Row(
-        enabled=enabled,
+        enabled=bool(fields.get("enabled")),
         confirm=None if confirm == "default" else confirm,
         updated_at=change.updated_at / 1000,
     )

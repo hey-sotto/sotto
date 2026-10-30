@@ -92,6 +92,13 @@ _UUID_RE: Final[re.Pattern[str]] = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 )
 
+TOOL_ID_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+"""A plausible registry tool name: lower-case snake case, at most 64 characters.
+
+A toggle for anything else is refused at the codec, so junk never enters the log
+and replicates to every phone (section 7.4).
+"""
+
 
 class FrameTooLargeError(ValueError):
     """A frame body exceeds :data:`MAX_SYNC_FRAME` (section 2.1)."""
@@ -445,6 +452,7 @@ def _validate_id(entity: str, entity_id: str, *, fields: dict[str, Any] | None) 
     parts = entity_id.split(":", 2)
     if len(parts) != 3 or parts[0] != "tool" or not parts[1] or not parts[2]:
         raise ChangeError(f"tool_toggle id must be tool:{{scope}}:{{tool_id}}, got {entity_id!r}")
+    _validate_toggle_key(parts[1], parts[2])
     if fields is None:
         return
     expected = tool_toggle_id(str(fields["scope"]), str(fields["tool_id"]))
@@ -491,11 +499,22 @@ def _validate_tool_toggle(fields: dict[str, Any]) -> None:
     """Validate a ``tool_toggle`` payload (section 7.4)."""
     _string(fields, "tool_id", allow_empty=False)
     _string(fields, "scope", allow_empty=False)
+    _validate_toggle_key(fields["scope"], fields["tool_id"])
     if not isinstance(fields.get("enabled"), bool):
         raise ChangeError("enabled must be a boolean")
     confirm = fields.get("confirm", "default")
     if confirm not in CONFIRM_VALUES:
         raise ChangeError(f"confirm must be one of {sorted(CONFIRM_VALUES)}, got {confirm!r}")
+
+
+def _validate_toggle_key(scope: str, tool_id: str) -> None:
+    """Validate a toggle's scope and tool id (sections 3, 7.4)."""
+    if not TOOL_ID_RE.match(tool_id):
+        raise ChangeError(
+            f"tool_id must be lower-case snake case of at most 64 characters, got {tool_id[:64]!r}"
+        )
+    if scope != GLOBAL_SCOPE and not _UUID_RE.match(scope):
+        raise ChangeError(f"scope must be 'global' or a project id, got {scope[:64]!r}")
 
 
 def _validate_memory(fields: dict[str, Any]) -> None:

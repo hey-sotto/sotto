@@ -200,9 +200,13 @@ the **phone edge** and in **packaging**:
   `project_change` mirrors each winning toggle onto the global or project `tool_policy` row, with
   `default` confirm stored as null and ms as seconds, a delete removing the row; a record older
   than its row is skipped; a phone-authored record never lowers a confirmation, which only a
-  Mac-authored change may do; an unregistered tool and a project the Mac lacks stay in the log
-  and are skipped with a log line; a phone tool switched on below global is not stored and clears
-  that project row instead; `backfill_tool_policy` publishes each global/project row the log does
+  Mac-authored change may do (authorship is `updated_by` against the Mac's current endpoint id,
+  so a changed id makes its older records phone-authored, the safe direction), and a guard logs at
+  info only when it changes what is stored, so a repeated reconcile is silent; an unregistered tool
+  and a project the Mac lacks stay in the log and are skipped with a log line; a phone tool
+  switched on below global is not stored and clears that project row instead, and both startup
+  passes remove any such row left in the store; the codec rejects a `tool_toggle` whose `tool_id`
+  is not `^[a-z][a-z0-9_]{0,63}$` or whose scope is not `global` or a project id; `backfill_tool_policy` publishes each global/project row the log does
   not name or names with an older record, stamped `row.updated_at * 1000`, so the first sync is
   the union of both sides; and `reconcile_tool_policy` rewrites those rows from the log's toggle
   records alone, via the new `changes_since(..., entity=)` filter, never touching chat rows) but
