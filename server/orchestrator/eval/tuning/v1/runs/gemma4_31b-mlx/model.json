@@ -1,0 +1,8 @@
+{
+  "canonical_tag": "gemma4:31b-mlx",
+  "digest": "637cc0ff15709212de4aa694be67e3af5e80533ca538c86ad69c53c511e40840",
+  "engine": "0.32.5",
+  "host": "http://localhost:11434",
+  "started_at": "2026-10-30T02:26:11.290085+00:00",
+  "tag": "gemma4:31b-mlx"
+}
