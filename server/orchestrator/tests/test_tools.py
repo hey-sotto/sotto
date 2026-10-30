@@ -20,6 +20,7 @@ import re
 
 import pytest
 
+from orchestrator.model.types import ToolSpec
 from orchestrator.store import ResolvedToolPolicy
 from orchestrator.tools import (
     DECLARED_TOOLS,
@@ -458,7 +459,7 @@ def _policy(
     )
 
 
-def _names(specs: list) -> set[str]:
+def _names(specs: list[ToolSpec]) -> set[str]:
     return {s.name for s in specs}
 
 
@@ -494,6 +495,25 @@ def test_chat_on_cannot_enable_phone_tool_but_inherits_global() -> None:
     )
     assert "send_sms" in _names(enabled)
     enabled, _ = resolve_turn_tools(_policy(chat={"send_sms": True}), web_search_configured=True)
+    assert "send_sms" not in _names(enabled)
+
+
+def test_phone_tool_on_at_chat_and_project_together_still_inherits_global() -> None:
+    both = {"send_sms": True}
+    enabled, disabled = resolve_turn_tools(
+        _policy(chat=both, project=both, global_={"send_sms": True}),
+        web_search_configured=True,
+    )
+    assert "send_sms" in _names(enabled)
+    enabled, disabled = resolve_turn_tools(
+        _policy(chat=both, project=both), web_search_configured=True
+    )
+    assert "send_sms" not in _names(enabled)
+    assert "send_sms" in _names(disabled)
+    enabled, _ = resolve_turn_tools(
+        _policy(chat=both, project=both, global_={"send_sms": False}),
+        web_search_configured=True,
+    )
     assert "send_sms" not in _names(enabled)
 
 

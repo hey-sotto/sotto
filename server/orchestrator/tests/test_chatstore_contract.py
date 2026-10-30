@@ -847,6 +847,25 @@ def test_resolve_tool_policy_splits_scopes(store: ChatStore) -> None:
     assert resolved.confirm_chat == {}
 
 
+def test_resolve_tool_policy_with_only_a_chat_resolves_its_owning_project(
+    store: ChatStore,
+) -> None:
+    """A chat id alone reads the chat's own project rows, and no other project's."""
+    owner = store.create_project("owner")
+    other = store.create_project("other")
+    chat = store.create_chat(owner.id)
+    store.set_tool_policy("send_sms", "global", None, True)
+    store.set_tool_policy("send_sms", "project", owner.id, False)
+    store.set_tool_policy("send_sms", "project", other.id, True)
+    store.set_tool_policy("get_battery", "chat", chat.id, True)
+
+    resolved = store.resolve_tool_policy(chat_id=chat.id)
+
+    assert resolved.enabled_global == {"send_sms": True}
+    assert resolved.enabled_project == {"send_sms": False}
+    assert resolved.enabled_chat == {"get_battery": True}
+
+
 def test_resolve_tool_policy_without_scopes_reads_only_global(store: ChatStore) -> None:
     """With no project or chat given, only the global rows apply."""
     store.set_tool_policy("send_sms", "global", None, True)
