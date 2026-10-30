@@ -423,4 +423,104 @@ class ConversationChatManagementViewModelTest {
             assertNull(vm.state.value.error)
             assertEquals(kept, vm.state.value.chats)
         }
+
+    /**
+     * A [ChatsClient] whose [list] reads the listing when it is called but can be held
+     * before it answers, so a test can land a delete or rename while a re-read is in
+     * flight and then let that now stale read finish (#396).
+     */
+    private class StaleListChatsClient(var listing: List<Chat>) : ChatsClient {
+        private val held = ArrayDeque<CompletableDeferred<Unit>>()
+
+        /** Hold the next [list] call until the returned gate completes. */
+        fun holdNextList(): CompletableDeferred<Unit> = CompletableDeferred<Unit>().also { held.addLast(it) }
+
+        override suspend fun list(): List<Chat> {
+            val snapshot = listing
+            held.removeFirstOrNull()?.await()
+            return snapshot
+        }
+
+        override suspend fun create(title: String?): Chat = error("unused in this test")
+
+        override suspend fun rename(
+            id: String,
+            title: String?,
+        ): Chat {
+            listing = listing.map { if (it.id == id) it.copy(title = title) else it }
+            return Chat(id, title)
+        }
+
+        override suspend fun delete(id: String) {
+            listing = listing.filterNot { it.id == id }
+        }
+
+        override suspend fun messages(id: String): List<ChatMessage> = emptyList()
+    }
+
+    @Test
+    fun aReReadThatStartedBeforeADeleteDoesNotBringTheChatBack() =
+        runTest(dispatcher) {
+            val chats = StaleListChatsClient(listOf(Chat("c1", "Old"), Chat("c2", "Keep")))
+            val vm = viewModel(chats, turnClient(*completedTurn))
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+            val gate = chats.holdNextList()
+
+            // The turn's re-read reads the listing with c1 still in it, then waits.
+            vm.onIntent(ConversationIntent.InputChanged("Hi"))
+            vm.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+            vm.onIntent(ConversationIntent.DeleteChat("c1"))
+            advanceUntilIdle()
+            gate.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(listOf(Chat("c2", "Keep")), vm.state.value.chats)
+        }
+
+    @Test
+    fun aReReadThatStartedBeforeARenameDoesNotRevertIt() =
+        runTest(dispatcher) {
+            val chats = StaleListChatsClient(listOf(Chat("c1", "Old")))
+            val vm = viewModel(chats, turnClient(*completedTurn))
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+            val gate = chats.holdNextList()
+
+            vm.onIntent(ConversationIntent.InputChanged("Hi"))
+            vm.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+            vm.onIntent(ConversationIntent.RenameChat("c1", "Mine"))
+            advanceUntilIdle()
+            gate.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(listOf(Chat("c1", "Mine")), vm.state.value.chats)
+        }
+
+    @Test
+    fun anOlderReReadThatAnswersLastDoesNotOverwriteANewerOne() =
+        runTest(dispatcher) {
+            val chats = StaleListChatsClient(emptyList())
+            val vm = viewModel(chats, turnClient(*completedTurn))
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+
+            // The first turn's re-read sees only its chat and is held; the second turn's
+            // re-read sees both and answers first.
+            chats.listing = listOf(Chat("c1", "First"))
+            val gate = chats.holdNextList()
+            vm.onIntent(ConversationIntent.InputChanged("One"))
+            vm.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+            chats.listing = listOf(Chat("c2", "Second"), Chat("c1", "First"))
+            vm.onIntent(ConversationIntent.InputChanged("Two"))
+            vm.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+            gate.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(listOf(Chat("c2", "Second"), Chat("c1", "First")), vm.state.value.chats)
+        }
 }

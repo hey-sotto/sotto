@@ -32,11 +32,18 @@ internal class ChatManager(
     private val cancelStream: () -> Unit,
     private val onFailure: (Throwable) -> Unit,
 ) {
+    // Ordering for list reads. A read answers with the list as it was when the Mac
+    // served it, so it must not land over a newer read, or over a create, rename, or
+    // delete that this manager applied after the read began (that would bring a deleted
+    // chat back or revert a rename). Every access runs on the scope's main dispatcher.
+    private var readsStarted = 0
+    private var newestReadApplied = 0
+    private var changesApplied = 0
+
     /** Load the canonical chat list from the Mac so the drawer's recents are real. */
     fun load() {
         scope.launch {
-            runCatching { chatsClient.list() }
-                .onSuccess { chats -> state.update { reduceChatsLoaded(it, chats) } }
+            runCatching { readChats() }
                 .onFailure { onFailure(it) }
         }
     }
@@ -50,14 +57,38 @@ internal class ChatManager(
     fun refresh() {
         scope.launch {
             try {
-                val chats = chatsClient.list()
-                state.update { reduceChatsLoaded(it, chats) }
+                readChats()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (ignored: Exception) {
                 // Best-effort: the next load or turn reads the list again.
             }
         }
+    }
+
+    /**
+     * Read the list and apply it unless something newer already landed. A read that a
+     * newer read overtook is dropped; one that a local change overtook is read again, up
+     * to [MAX_LIST_READS] times, since the change is already on the Mac.
+     */
+    private suspend fun readChats() {
+        repeat(MAX_LIST_READS) {
+            val read = ++readsStarted
+            val changesBefore = changesApplied
+            val chats = chatsClient.list()
+            if (read < newestReadApplied) return
+            if (changesApplied == changesBefore) {
+                newestReadApplied = read
+                state.update { reduceChatsLoaded(it, chats) }
+                return
+            }
+        }
+    }
+
+    /** Apply a create, rename, or delete the Mac confirmed, invalidating reads in flight. */
+    private fun applyChange(reduce: (ConversationUiState) -> ConversationUiState) {
+        changesApplied++
+        state.update(reduce)
     }
 
     /** Create a real, empty chat on the Mac and open it, clearing the transcript at once. */
@@ -72,7 +103,7 @@ internal class ChatManager(
                 // selection or transcript away from where they navigated. Only open it when
                 // the selection is still where create() left it.
                 .onSuccess { chat ->
-                    state.update {
+                    applyChange {
                         if (it.selectedChatId == priorSelection) {
                             reduceChatCreated(it, chat)
                         } else {
@@ -90,7 +121,7 @@ internal class ChatManager(
             runCatching { chatsClient.delete(id) }
                 .onSuccess {
                     if (state.value.selectedChatId == id) cancelStream()
-                    state.update { reduceChatDeleted(it, id) }
+                    applyChange { reduceChatDeleted(it, id) }
                 }
                 .onFailure { onFailure(it) }
         }
@@ -103,7 +134,7 @@ internal class ChatManager(
     ) {
         scope.launch {
             runCatching { chatsClient.rename(id, title) }
-                .onSuccess { chat -> state.update { reduceChatRenamed(it, chat) } }
+                .onSuccess { chat -> applyChange { reduceChatRenamed(it, chat) } }
                 .onFailure { onFailure(it) }
         }
     }
@@ -124,5 +155,10 @@ internal class ChatManager(
                 }
                 .onFailure { onFailure(it) }
         }
+    }
+
+    private companion object {
+        /** How many times a read overtaken by a local change is retried before giving up. */
+        const val MAX_LIST_READS = 3
     }
 }

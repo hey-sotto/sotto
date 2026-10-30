@@ -110,11 +110,13 @@ the **phone edge** and in **packaging**:
   serializes requests, and so a client that re-reads the list when the turn ends sees the model
   title: the mac-app `ChatsModel` already did, and the phone's `ConversationViewModel` now calls
   `ChatManager.refresh()` once per turn the Mac finished (not a locally answered or failed one; a
-  failed refresh is silent). Only the first turn titles a chat. A test that counts a fake model's
-  calls must expect the extra title call on a turn that titles its chat
-  (`chat_titles.is_title_request` filters it). The fused `/v1/voice/turn` fallback does not title
-  its chats. Note that until #227 threads the `chat_id`, every phone send still creates (and now
-  titles) a fresh single-turn chat.
+  failed refresh is silent). `ChatManager` orders its list reads: a read that a newer read
+  overtook is dropped, and one that a create, rename, or delete overtook is read again, so a
+  stale re-read cannot bring a deleted chat back or revert a rename. Only the first turn titles a
+  chat. A test that counts a fake model's calls must expect the extra title call on a turn that
+  titles its chat (`chat_titles.is_title_request` filters it). The fused `/v1/voice/turn`
+  fallback does not title its chats. Note that until #227 threads the `chat_id`, every phone send
+  still creates (and now titles) a fresh single-turn chat.
 - Link status: the chat plane's offline banner and send-gating are real (#291), and the
   navigation drawer's footer now reflects the real link too: `DrawerFooter` took a hardcoded
   `"Connected"` string with an always-lit amber dot, which lied whenever the phone was
