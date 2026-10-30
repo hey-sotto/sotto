@@ -43,12 +43,14 @@ from orchestrator.store import (
     Page,
     Project,
     ProjectId,
+    ResolvedToolPolicy,
     ToolPolicy,
     ToolScope,
     _Unset,
     decode_cursor,
     encode_cursor,
     resolve_enablement,
+    split_policies,
     validate_tool_policy,
 )
 
@@ -350,6 +352,15 @@ class SqlChatStore(ChatStore):
             row = _tool_policy_by_key(session, tool_name, scope, scope_id)
             return _to_tool_policy(row) if row is not None else None
 
+    def delete_tool_policy(self, tool_name: str, scope: ToolScope, scope_id: str | None) -> bool:
+        """Remove a tool policy row. See ChatStore.delete_tool_policy."""
+        with self._session_factory.begin() as session:
+            row = _tool_policy_by_key(session, tool_name, scope, scope_id)
+            if row is None:
+                return False
+            session.delete(row)
+            return True
+
     def list_tool_policies(self) -> list[ToolPolicy]:
         """List every tool policy. See ChatStore.list_tool_policies."""
         # Coalesce the nullable scope_id so the global row (null id) sorts before
@@ -371,6 +382,32 @@ class SqlChatStore(ChatStore):
         chat_id: ChatId | None = None,
     ) -> dict[str, bool]:
         """Resolve effective enablement. See ChatStore.resolve_tool_enablement."""
+        project_id, policies = self._applicable_policies(project_id, chat_id)
+        return resolve_enablement(policies, project_id=project_id, chat_id=chat_id)
+
+    def resolve_tool_policy(
+        self,
+        *,
+        project_id: ProjectId | None = None,
+        chat_id: ChatId | None = None,
+    ) -> ResolvedToolPolicy:
+        """Read per-scope policy rows. See ChatStore.resolve_tool_policy."""
+        project_id, policies = self._applicable_policies(project_id, chat_id)
+        return split_policies(policies, project_id=project_id, chat_id=chat_id)
+
+    def _applicable_policies(
+        self, project_id: ProjectId | None, chat_id: ChatId | None
+    ) -> tuple[ProjectId | None, list[ToolPolicy]]:
+        """Load the policy rows that can apply to a project and chat in one query.
+
+        Arguments:
+            project_id: The owning project's id, or None.
+            chat_id: The chat's id, or None. When given without a project, the
+                chat's owning project is resolved.
+
+        Returns:
+            The effective project id and the candidate rows.
+        """
         with self._session_factory() as session:
             if project_id is None and chat_id is not None:
                 chat = session.get(ChatRow, chat_id)
@@ -388,8 +425,7 @@ class SqlChatStore(ChatStore):
                 )
             stmt = select(ToolPolicyRow).where(or_(*clauses))
             rows = session.execute(stmt).scalars().all()
-        policies = [_to_tool_policy(r) for r in rows]
-        return resolve_enablement(policies, project_id=project_id, chat_id=chat_id)
+        return project_id, [_to_tool_policy(r) for r in rows]
 
 
 def _tool_policy_by_key(

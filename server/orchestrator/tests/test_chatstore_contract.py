@@ -723,3 +723,45 @@ def test_tool_overrides_round_trip_postgres() -> None:
     assert got is not None
     assert got.tool_overrides == overrides
     assert got == project
+
+
+def test_resolve_tool_policy_splits_scopes(store: ChatStore) -> None:
+    """Each scope's rows come back in their own map; other scopes' rows are excluded."""
+    store.set_tool_policy("send_sms", "global", None, True, confirm="never")
+    store.set_tool_policy("send_sms", "project", "P", False)
+    store.set_tool_policy("get_battery", "chat", "C", True)
+    store.set_tool_policy("set_timer", "project", "Q", True)
+    store.set_tool_policy("set_timer", "chat", "D", True, confirm="always")
+
+    resolved = store.resolve_tool_policy(project_id="P", chat_id="C")
+
+    assert resolved.enabled_global == {"send_sms": True}
+    assert resolved.enabled_project == {"send_sms": False}
+    assert resolved.enabled_chat == {"get_battery": True}
+    assert resolved.confirm_global == {"send_sms": "never"}
+    assert resolved.confirm_project == {}
+    assert resolved.confirm_chat == {}
+
+
+def test_resolve_tool_policy_without_scopes_reads_only_global(store: ChatStore) -> None:
+    """With no project or chat given, only the global rows apply."""
+    store.set_tool_policy("send_sms", "global", None, True)
+    store.set_tool_policy("send_sms", "project", "P", False)
+
+    resolved = store.resolve_tool_policy()
+
+    assert resolved.enabled_global == {"send_sms": True}
+    assert resolved.enabled_project == {}
+    assert resolved.enabled_chat == {}
+
+
+def test_delete_tool_policy_removes_only_that_row(store: ChatStore) -> None:
+    """Deleting one row returns True and leaves the others; a second delete is False."""
+    store.set_tool_policy("send_sms", "global", None, True)
+    store.set_tool_policy("send_sms", "project", "P", False)
+
+    assert store.delete_tool_policy("send_sms", "project", "P") is True
+
+    assert store.get_tool_policy("send_sms", "project", "P") is None
+    assert store.get_tool_policy("send_sms", "global", None) is not None
+    assert store.delete_tool_policy("send_sms", "project", "P") is False
