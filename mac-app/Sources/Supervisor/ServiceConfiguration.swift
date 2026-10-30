@@ -45,6 +45,14 @@ public struct ServiceConfiguration: Sendable, Equatable, Codable {
     /// competing external Ollama on the port. Consumed by `ServiceSpec.ollama` as the
     /// negation of `adoptExternal`.
     public var manageModelEngine: Bool
+    /// Whether the orchestrator dispatches tools (`SOTTO_TOOLS_ENABLED`). On by default:
+    /// the orchestrator itself defaults it off, so a deployment that never sets it
+    /// makes no tool callable (each is listed to the model as unavailable). Off leaves the
+    /// variable out entirely.
+    public var toolsEnabled: Bool
+    /// The SearXNG instance behind `web_search` (`SOTTO_SEARXNG_URL`). Empty means
+    /// unset, which leaves the variable out and `web_search` withheld from the model.
+    public var searxngURL: String
 
     /// Creates a configuration. Every parameter defaults to the native posture.
     ///
@@ -58,6 +66,8 @@ public struct ServiceConfiguration: Sendable, Equatable, Codable {
     ///   - ollamaApiKey: The API key for the override front, empty when none.
     ///   - manageModelEngine: Whether Sotto owns the Ollama agent rather than adopting
     ///     an external one. Off by default.
+    ///   - toolsEnabled: Whether the orchestrator dispatches tools. On by default.
+    ///   - searxngURL: The SearXNG URL for `web_search`, empty for none.
     public init(
         orchestratorPort: Int = 8000,
         ollamaPort: Int = 11434,
@@ -65,7 +75,9 @@ public struct ServiceConfiguration: Sendable, Equatable, Codable {
         relayURL: String = "",
         ollamaHostOverride: String = "",
         ollamaApiKey: String = "",
-        manageModelEngine: Bool = false
+        manageModelEngine: Bool = false,
+        toolsEnabled: Bool = true,
+        searxngURL: String = ""
     ) {
         self.orchestratorPort = orchestratorPort
         self.ollamaPort = ollamaPort
@@ -74,6 +86,8 @@ public struct ServiceConfiguration: Sendable, Equatable, Codable {
         self.ollamaHostOverride = ollamaHostOverride
         self.ollamaApiKey = ollamaApiKey
         self.manageModelEngine = manageModelEngine
+        self.toolsEnabled = toolsEnabled
+        self.searxngURL = searxngURL
     }
 
     /// Decodes a configuration, tolerating older persisted forms that predate a field.
@@ -93,6 +107,8 @@ public struct ServiceConfiguration: Sendable, Equatable, Codable {
         ollamaApiKey = try values.decodeIfPresent(String.self, forKey: .ollamaApiKey) ?? fallback.ollamaApiKey
         manageModelEngine = try values.decodeIfPresent(Bool.self, forKey: .manageModelEngine)
             ?? fallback.manageModelEngine
+        toolsEnabled = try values.decodeIfPresent(Bool.self, forKey: .toolsEnabled) ?? fallback.toolsEnabled
+        searxngURL = try values.decodeIfPresent(String.self, forKey: .searxngURL) ?? fallback.searxngURL
     }
 
     /// The native macOS posture: the config-and-secrets.md section 11 defaults.

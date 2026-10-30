@@ -22,7 +22,7 @@ import json
 import time
 import uuid
 from abc import ABC, abstractmethod
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -92,11 +92,13 @@ class Chat:
 class Project:
     """A project that groups related chats and carries per-project overrides.
 
+    A project's tool overrides are not a field here: they are its ``scope='project'``
+    ``tool_policy`` rows, read through :meth:`ChatStore.project_tool_overrides`.
+
     Arguments:
         id: Unique project identifier.
         name: Human-readable project name.
         instructions: Project-level system instructions, or None.
-        tool_overrides: Per-project tool enable/disable overrides, by tool id.
         memory_overrides: Per-project memory sharing controls (memory.md section
             5). The empty default inherits every deployment memory knob.
         created_at: Unix timestamp (seconds) when the project was created.
@@ -105,7 +107,6 @@ class Project:
     id: ProjectId
     name: str
     instructions: str | None = None
-    tool_overrides: dict[str, bool] = field(default_factory=dict)
     memory_overrides: MemoryOverrides = field(default_factory=MemoryOverrides)
     created_at: float = field(default_factory=time.time)
 
@@ -135,6 +136,69 @@ class ToolPolicy:
     enabled: bool = False
     confirm: ConfirmPolicy | None = None
     updated_at: float = field(default_factory=time.time)
+
+
+@dataclass(frozen=True)
+class ResolvedToolPolicy:
+    """Tool policy rows applicable to one turn, kept apart by scope.
+
+    Unlike :func:`resolve_enablement`, which collapses the layers into one
+    verdict per tool, this keeps each scope's stated override so a caller can
+    layer them itself. A confirm map holds only the rows whose ``confirm`` is
+    not None.
+
+    Arguments:
+        enabled_chat: Tool name to enablement, from the chat's own rows.
+        enabled_project: Tool name to enablement, from the project's rows.
+        enabled_global: Tool name to enablement, from the global rows.
+        confirm_chat: Tool name to confirmation override, from the chat's rows.
+        confirm_project: Tool name to confirmation override, from the project's rows.
+        confirm_global: Tool name to confirmation override, from the global rows.
+    """
+
+    enabled_chat: dict[str, bool]
+    enabled_project: dict[str, bool]
+    enabled_global: dict[str, bool]
+    confirm_chat: dict[str, ConfirmPolicy]
+    confirm_project: dict[str, ConfirmPolicy]
+    confirm_global: dict[str, ConfirmPolicy]
+
+
+def split_policies(
+    policies: Iterable[ToolPolicy],
+    *,
+    project_id: ProjectId | None,
+    chat_id: ChatId | None,
+) -> ResolvedToolPolicy:
+    """Split the applicable tool policy rows into per-scope maps.
+
+    Rows for other projects or chats are dropped, using the same applicability
+    rule as :func:`resolve_enablement`.
+
+    Arguments:
+        policies: Candidate policy rows across all scopes.
+        project_id: The owning project's id, or None.
+        chat_id: The chat's id, or None.
+
+    Returns:
+        The applicable rows, grouped by scope.
+    """
+    enabled: dict[str, dict[str, bool]] = {"chat": {}, "project": {}, "global": {}}
+    confirm: dict[str, dict[str, ConfirmPolicy]] = {"chat": {}, "project": {}, "global": {}}
+    for policy in policies:
+        if not _policy_applies(policy, project_id, chat_id):
+            continue
+        enabled[policy.scope][policy.tool_name] = policy.enabled
+        if policy.confirm is not None:
+            confirm[policy.scope][policy.tool_name] = policy.confirm
+    return ResolvedToolPolicy(
+        enabled_chat=enabled["chat"],
+        enabled_project=enabled["project"],
+        enabled_global=enabled["global"],
+        confirm_chat=confirm["chat"],
+        confirm_project=confirm["project"],
+        confirm_global=confirm["global"],
+    )
 
 
 def validate_tool_policy(scope: str, scope_id: str | None, confirm: str | None) -> None:
@@ -297,7 +361,8 @@ class ChatStore(ABC):
         Arguments:
             name: Human-readable project name.
             instructions: Optional project-level system instructions.
-            tool_overrides: Optional per-project tool overrides; defaults to {}.
+            tool_overrides: Optional per-project tool overrides, stored as
+                project-scope policy rows; defaults to none.
             memory_overrides: Optional per-project memory controls; defaults to the
                 inherit-everything override.
 
@@ -349,6 +414,7 @@ class ChatStore(ABC):
             instructions: New instructions, None to clear them, or UNSET to leave
                 them unchanged.
             tool_overrides: The replacement override map (not a merge), or UNSET.
+                Keys missing from it have their project-scope policy row deleted.
             memory_overrides: The replacement memory controls, or UNSET.
 
         Returns:
@@ -356,6 +422,39 @@ class ChatStore(ABC):
 
         Raises:
             KeyError: If the project does not exist.
+        """
+
+    @abstractmethod
+    def project_tool_overrides(self, project_id: ProjectId) -> dict[str, bool]:
+        """Derive a project's tool override map from its project-scope policy rows.
+
+        The map is a read-only view for API compatibility (``ProjectOut`` and the
+        sync ``project`` record). The rows are the single source of truth; the
+        legacy ``projects.tool_overrides`` column is neither read nor written.
+
+        Arguments:
+            project_id: Identifier of the project.
+
+        Returns:
+            Tool name to enabled, one entry per ``scope='project'`` row for the
+            project. Empty when the project has no overrides or does not exist.
+        """
+
+    @abstractmethod
+    def project_tool_overrides_many(
+        self, project_ids: Sequence[ProjectId]
+    ) -> dict[ProjectId, dict[str, bool]]:
+        """Derive several projects' override maps in one read.
+
+        The batched form of :meth:`project_tool_overrides`, so a listing renders a
+        page of projects without one query per project.
+
+        Arguments:
+            project_ids: Identifiers of the projects.
+
+        Returns:
+            One entry per requested id, mapping tool name to enabled; an empty map
+            for a project with no overrides or that does not exist.
         """
 
     @abstractmethod
@@ -559,6 +658,19 @@ class ChatStore(ABC):
         """
 
     @abstractmethod
+    def delete_tool_policy(self, tool_name: str, scope: ToolScope, scope_id: str | None) -> bool:
+        """Remove one tool policy row by its scope key.
+
+        Arguments:
+            tool_name: The tool's stable registry ``name``.
+            scope: One of ``global``, ``project``, or ``chat``.
+            scope_id: The project or chat id, or None for ``global``.
+
+        Returns:
+            True when a row was removed, False when that triple had no override.
+        """
+
+    @abstractmethod
     def list_tool_policies(self) -> list[ToolPolicy]:
         """List every stored tool policy across all scopes.
 
@@ -587,6 +699,28 @@ class ChatStore(ABC):
 
         Returns:
             A mapping of tool name to effective enablement.
+        """
+
+    @abstractmethod
+    def resolve_tool_policy(
+        self,
+        *,
+        project_id: ProjectId | None = None,
+        chat_id: ChatId | None = None,
+    ) -> ResolvedToolPolicy:
+        """Read the applicable tool policy rows, kept apart by scope.
+
+        One read of the rows that can apply to this turn: every global row, the
+        given project's rows, and the given chat's rows. Rows for other projects
+        or chats are excluded. As in :meth:`resolve_tool_enablement`, a ``chat_id``
+        without a ``project_id`` resolves the chat's owning project.
+
+        Arguments:
+            project_id: The owning project's id, or None.
+            chat_id: The chat's id, or None.
+
+        Returns:
+            The enablement and confirmation maps for each scope.
         """
 
 
@@ -653,10 +787,10 @@ class InMemoryChatStore(ChatStore):
             id=str(uuid.uuid4()),
             name=name,
             instructions=instructions,
-            tool_overrides=dict(tool_overrides or {}),
             memory_overrides=memory_overrides or MemoryOverrides(),
         )
         self._projects[project.id] = project
+        self._replace_project_overrides(project.id, tool_overrides or {})
         return project
 
     def get_project(self, project_id: ProjectId) -> Project | None:
@@ -689,10 +823,53 @@ class InMemoryChatStore(ChatStore):
         if not isinstance(instructions, _Unset):
             project.instructions = instructions
         if not isinstance(tool_overrides, _Unset):
-            project.tool_overrides = dict(tool_overrides)
+            self._replace_project_overrides(project_id, tool_overrides)
         if not isinstance(memory_overrides, _Unset):
             project.memory_overrides = memory_overrides
         return project
+
+    def project_tool_overrides(self, project_id: ProjectId) -> dict[str, bool]:
+        """Derive the override map from project-scope rows. See ChatStore."""
+        return {
+            policy.tool_name: policy.enabled
+            for policy in self._tool_policies.values()
+            if policy.scope == "project" and policy.scope_id == project_id
+        }
+
+    def project_tool_overrides_many(
+        self, project_ids: Sequence[ProjectId]
+    ) -> dict[ProjectId, dict[str, bool]]:
+        """Derive several override maps in one pass. See ChatStore."""
+        wanted = set(project_ids)
+        out: dict[ProjectId, dict[str, bool]] = {project_id: {} for project_id in project_ids}
+        for policy in self._tool_policies.values():
+            if policy.scope == "project" and policy.scope_id in wanted:
+                out[policy.scope_id][policy.tool_name] = policy.enabled
+        return out
+
+    def _replace_project_overrides(self, project_id: ProjectId, overrides: dict[str, bool]) -> None:
+        """Make the project's policy rows exactly ``overrides`` (a replacement).
+
+        A kept tool keeps its row's ``confirm`` override; a tool missing from the
+        map has its row deleted, which means inherit.
+        """
+        for key in [
+            k
+            for k in self._tool_policies
+            if k[1] == "project" and k[2] == project_id and k[0] not in overrides
+        ]:
+            del self._tool_policies[key]
+        for tool_name, enabled in overrides.items():
+            existing = self._tool_policies.get((tool_name, "project", project_id))
+            if existing is not None and existing.enabled == enabled:
+                continue
+            self.set_tool_policy(
+                tool_name,
+                "project",
+                project_id,
+                enabled,
+                confirm=existing.confirm if existing else None,
+            )
 
     def delete_project(self, project_id: ProjectId) -> None:
         """Delete a project and everything scoped to it. See ChatStore.delete_project."""
@@ -809,6 +986,10 @@ class InMemoryChatStore(ChatStore):
         """Fetch a tool policy by scope key. See ChatStore.get_tool_policy."""
         return self._tool_policies.get((tool_name, scope, scope_id))
 
+    def delete_tool_policy(self, tool_name: str, scope: ToolScope, scope_id: str | None) -> bool:
+        """Remove a tool policy row. See ChatStore.delete_tool_policy."""
+        return self._tool_policies.pop((tool_name, scope, scope_id), None) is not None
+
     def list_tool_policies(self) -> list[ToolPolicy]:
         """List every tool policy. See ChatStore.list_tool_policies."""
         return sorted(
@@ -829,3 +1010,15 @@ class InMemoryChatStore(ChatStore):
         return resolve_enablement(
             self._tool_policies.values(), project_id=project_id, chat_id=chat_id
         )
+
+    def resolve_tool_policy(
+        self,
+        *,
+        project_id: ProjectId | None = None,
+        chat_id: ChatId | None = None,
+    ) -> ResolvedToolPolicy:
+        """Read per-scope policy rows. See ChatStore.resolve_tool_policy."""
+        if project_id is None and chat_id is not None:
+            chat = self._chats.get(chat_id)
+            project_id = chat.project_id if chat is not None else None
+        return split_policies(self._tool_policies.values(), project_id=project_id, chat_id=chat_id)

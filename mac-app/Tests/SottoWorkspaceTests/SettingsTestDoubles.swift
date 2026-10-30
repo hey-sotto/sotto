@@ -16,14 +16,11 @@ enum FakeSettingsError: Error {
 /// An in-memory `SettingsStore`, so the whole surface runs with no user defaults.
 final class FakeSettingsStore: SettingsStore, @unchecked Sendable {
     private var settings: SottoSettings
-    private var toolDefaults: [String: Bool]
 
     private(set) var saved: SottoSettings?
-    private(set) var savedToolDefaults: [String: Bool]?
 
-    init(settings: SottoSettings = SottoSettings(), toolDefaults: [String: Bool] = [:]) {
+    init(settings: SottoSettings = SottoSettings()) {
         self.settings = settings
-        self.toolDefaults = toolDefaults
     }
 
     func load() -> SottoSettings {
@@ -33,15 +30,6 @@ final class FakeSettingsStore: SettingsStore, @unchecked Sendable {
     func save(_ settings: SottoSettings) {
         self.settings = settings
         saved = settings
-    }
-
-    func loadToolDefaults() -> [String: Bool] {
-        toolDefaults
-    }
-
-    func saveToolDefaults(_ defaults: [String: Bool]) {
-        toolDefaults = defaults
-        savedToolDefaults = defaults
     }
 }
 
@@ -63,11 +51,14 @@ final class FakeSettingsApplier: SettingsApplier, @unchecked Sendable {
     }
 }
 
-/// A scripted `ToolPolicyService`: the catalog read and the write-through with no
-/// orchestrator.
+/// A scripted `ToolPolicyService`: the catalog read, the policy read, and the
+/// write-through with no orchestrator. A successful write updates `policy`, the way the
+/// canonical store would, so a re-read after a write sees it.
 final class FakeToolPolicyService: ToolPolicyService, @unchecked Sendable {
     var catalog: [ToolCatalogEntry] = []
+    var policy: [ToolPolicyEntry] = []
     var catalogFailure: Error?
+    var policyFailure: Error?
     var writeFailure: Error?
 
     private(set) var writes: [(tool: String, enabled: Bool)] = []
@@ -79,11 +70,27 @@ final class FakeToolPolicyService: ToolPolicyService, @unchecked Sendable {
         return catalog
     }
 
+    func policy() async throws -> [ToolPolicyEntry] {
+        if let policyFailure {
+            throw policyFailure
+        }
+        return policy
+    }
+
     func setEnabled(_ enabled: Bool, tool: String) async throws {
         if let writeFailure {
             throw writeFailure
         }
         writes.append((tool: tool, enabled: enabled))
+        if let index = policy.firstIndex(where: { $0.name == tool }) {
+            let current = policy[index]
+            policy[index] = ToolPolicyEntry(
+                name: current.name,
+                executor: current.executor,
+                row: .init(enabled: enabled, confirm: current.row?.confirm),
+                effective: enabled
+            )
+        }
     }
 }
 
@@ -130,5 +137,20 @@ func makeToolEntry(_ name: String, risk: ToolRisk = .high) -> ToolCatalogEntry {
         executor: "phone",
         backedBy: "android.permission.SEND_SMS",
         capability: name
+    )
+}
+
+/// Builds a policy entry without a round trip. `row` nil means the scope states nothing.
+func makePolicyEntry(
+    _ name: String,
+    executor: String = "phone",
+    row: Bool? = nil,
+    effective: Bool
+) -> ToolPolicyEntry {
+    ToolPolicyEntry(
+        name: name,
+        executor: executor,
+        row: row.map { .init(enabled: $0) },
+        effective: effective
     )
 }

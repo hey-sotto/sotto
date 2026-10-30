@@ -27,9 +27,10 @@ injected into the prompt as a visible-only OFF catalog of display name and
 one-line description. Everything is off by default (design section 12): a fresh
 install can talk and answer, nothing more.
 
-:func:`resolve_tools` is the policy-only split the agent loop uses today (the
-capability handshake that feeds granted capabilities lands with a later issue, so
-until then the runtime treats a policy-enabled tool as callable).
+:func:`resolve_turn_tools` is the per-turn split the agent loop uses: enablement
+comes from the layered policy rows (the capability handshake that feeds granted
+capabilities lands with a later issue, so until then the runtime treats a
+policy-enabled tool as callable).
 :func:`resolve_exposure` is the full section 2 model, capability gate included.
 
 :func:`requires_confirmation` is the per-use consent decision (section 5): a
@@ -43,19 +44,22 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from orchestrator.model.types import ConfirmPolicy, RiskTier, ToolExecutor, ToolSpec
+
+if TYPE_CHECKING:
+    from orchestrator.store import ResolvedToolPolicy
 
 type DescriptorExecutor = Literal["mac", "phone"]
 type DescriptorRisk = Literal["low", "medium", "high"]
 
-# ``resolve_tools`` is the live per-turn split the agent loop uses today. The
+# ``resolve_turn_tools`` is the live per-turn split the agent loop uses. The
 # capability-gated exposure API below (``resolve_exposure``, ``ToolExposure`` and
 # its methods, ``to_openai_function``, ``_capability_available``) is the intended
 # replacement that lands with the capability handshake (docs/specs/tools.md
-# section 2); until that slice wires it in, production code calls ``resolve_tools``
-# and these symbols are exercised only by tests. They are transitional
+# section 2); until that slice wires it in, production code calls
+# ``resolve_turn_tools`` and these symbols are exercised only by tests. They are transitional
 # scaffolding, not a parallel API to maintain indefinitely.
 
 # Stable machine-id shape for a tool name (tools.md section 1.1).
@@ -589,6 +593,22 @@ def is_registered_tool(tool_name: str) -> bool:
     return tool_name in _REGISTRY_BY_NAME
 
 
+def is_phone_tool(tool_name: str) -> bool:
+    """Return whether ``tool_name`` is a registered tool that runs on the phone.
+
+    A phone tool can only be switched on at global scope, because ``tool.invoke``
+    carries no project for the phone to check (see :func:`effective_enabled`).
+
+    Arguments:
+        tool_name: The candidate tool name.
+
+    Returns:
+        True when the name is in :data:`TOOL_REGISTRY` with ``executor == "phone"``.
+    """
+    descriptor = _REGISTRY_BY_NAME.get(tool_name)
+    return descriptor is not None and descriptor.executor == "phone"
+
+
 def capability_available(tool_name: str, *, granted: set[str], shizuku: bool) -> bool:
     """Return whether the phone can currently run a tool by name (tools.md 2.1).
 
@@ -709,31 +729,72 @@ def resolve_exposure(
     )
 
 
-def resolve_tools(
-    overrides: dict[str, bool],
-    *,
-    registry: list[ToolDescriptor] | None = None,
-) -> tuple[list[ToolSpec], list[ToolSpec]]:
-    """Split the registry into callable and catalog-only runtime specs.
+def effective_enabled(descriptor: ToolDescriptor, policy: ResolvedToolPolicy) -> bool:
+    """Decide whether one tool is callable on a turn, from layered policy.
 
-    The policy-only slice the agent loop uses today: enablement is resolved per
-    tool as ``project_override else off`` (everything off by default). The
-    capability gate from :func:`resolve_exposure` is not applied here because the
-    capability handshake that reports granted capabilities lands with a later
-    issue; until then a policy-enabled tool is treated as callable. Unknown
-    override keys are ignored (data-and-rest.md 3.1). Both tiers are returned as
-    runtime ``ToolSpec``s sorted by name so prompt composition is deterministic.
+    The narrowest scope that states a verdict wins (chat, then project, then
+    global, else off). A phone tool is the exception: it only runs where the
+    owner granted it on the phone, so a chat or project ``True`` is treated as
+    absent (inherit) and cannot widen access; a ``False`` at any scope still
+    narrows it.
 
     Arguments:
-        overrides: The owning project's ``tool_overrides`` (tool name to bool),
-            or an empty mapping for a project-less or non-overriding turn.
+        descriptor: The tool being resolved.
+        policy: The per-scope enablement rows applicable to the turn.
+
+    Returns:
+        True when the tool is enabled for the turn.
+    """
+    name = descriptor.name
+    phone = descriptor.executor == "phone"
+    for scope in (policy.enabled_chat, policy.enabled_project):
+        verdict = scope.get(name)
+        if verdict is None or (phone and verdict):
+            continue
+        return verdict
+    return policy.enabled_global.get(name, False)
+
+
+def is_withheld(descriptor: ToolDescriptor, *, web_search_configured: bool) -> bool:
+    """Whether a tool is withheld from the model and from effective policy.
+
+    ``web_search`` is withheld when no search backend is configured, so the model
+    is never told about a tool that could only fail. This is the one copy of that
+    rule: the turn resolver and the effective-policy route both call it.
+
+    Arguments:
+        descriptor: The registry descriptor to test.
+        web_search_configured: Whether a web search backend is configured.
+
+    Returns:
+        True when the tool must not be offered or reported as callable.
+    """
+    return descriptor.name == "web_search" and not web_search_configured
+
+
+def resolve_turn_tools(
+    policy: ResolvedToolPolicy,
+    *,
+    web_search_configured: bool,
+    registry: list[ToolDescriptor] | None = None,
+) -> tuple[list[ToolSpec], list[ToolSpec]]:
+    """Split the registry into callable and catalog-only specs for one turn.
+
+    Enablement comes from :func:`effective_enabled`. ``web_search`` is withheld
+    from both tiers when no search backend is configured, so the model is never
+    told about a tool that could only fail. Both tiers are sorted by name so
+    prompt composition is deterministic.
+
+    Arguments:
+        policy: The per-scope enablement rows applicable to the turn.
+        web_search_configured: Whether a web search backend is configured.
         registry: The candidate descriptors; defaults to ``TOOL_REGISTRY``. A
             descriptor with ``available=False`` is skipped whatever list is passed
             (section 6.3).
 
     Returns:
         A pair ``(enabled, disabled)`` of runtime ``ToolSpec``s that partition
-        the available registry, each sorted by name.
+        the exposed registry, each sorted by name.
     """
     tools = TOOL_REGISTRY if registry is None else registry
     enabled: list[ToolSpec] = []
@@ -741,7 +802,9 @@ def resolve_tools(
     for descriptor in tools:
         if not descriptor.available:
             continue
-        is_on = overrides.get(descriptor.name, False)
+        if is_withheld(descriptor, web_search_configured=web_search_configured):
+            continue
+        is_on = effective_enabled(descriptor, policy)
         target = enabled if is_on else disabled
         target.append(to_spec(descriptor, enabled=is_on))
     enabled.sort(key=lambda t: t.name)

@@ -229,6 +229,11 @@ Both tiers are sorted by `name` ascending so prompt composition is
 deterministic and cache-friendly. The two-tier split partitions the full
 registry: every registered tool appears in exactly one tier on every turn.
 
+When tool dispatch is off (`SOTTO_TOOLS_ENABLED` unset, so the orchestrator has no
+dispatcher to run a call), nothing can execute, so every exposed tool is placed in
+tier two whatever the policy says. The model is never handed a callable schema whose
+call the loop would drop.
+
 ---
 
 ## 3. Per-use confirmation wire protocol (Mac to phone)
@@ -470,7 +475,7 @@ Justification:
    composing the prompt, adding latency to the hot path the design budgets
    tightly (section 05). With the Mac as authority, composition is local.
 2. **Policy is per project and per chat**, and projects, chats, and their
-   `tool_overrides` already live canonically on the Mac (FIG 7). Splitting the
+   project-scope policy rows (the `tool_overrides` a project reports) already live canonically on the Mac (FIG 7). Splitting the
    authority would mean two systems own overlapping rows, which is exactly the
    last-write-wins reconciliation pain the design already accepts for
    conversations. Keeping policy with the rows it scopes avoids a second sync
@@ -585,6 +590,51 @@ stored (winning) row. This interim binding is a one-way push (the phone does not
 pull a rejected write's winning value back), so full two-way convergence against
 the same table and `updated_at` reconciliation arrives only with the bidirectional
 `SyncEngine` path, which then subsumes and retires this route.
+
+A project- or chat-scope write that turns a **phone** tool on is refused `422`
+`invalid_tool_policy` and writes nothing: `tool.invoke` carries no project or chat,
+so the phone vetoes against its global toggle and the resolver ignores a narrower
+`true` for it (section 4.2). A phone tool turns on only at global scope and can be
+turned off at any scope. This
+is the same rule `POST`/`PATCH /v1/projects` apply to `tool_overrides`
+(data-and-rest.md 4.11), and those keys are checked against the registry too: an
+unregistered name is `422` `unknown_tool`, the code this route uses.
+
+#### Reading effective policy
+
+```
+GET /v1/tools/policy?scope=global
+GET /v1/tools/policy?scope=project&scope_id=<project id>
+```
+
+The read side of the write-through, so a settings surface renders its toggles from
+the canonical store instead of echoing what it last wrote. `scope` defaults to
+`global`. It answers one entry per live registry tool (section 4.5), in registry
+order:
+
+```json
+{
+  "tools": [
+    { "name": "send_sms", "executor": "phone",
+      "row": { "enabled": true, "confirm": "always" }, "effective": true },
+    { "name": "web_search", "executor": "mac", "row": null, "effective": false }
+  ]
+}
+```
+
+`row` is the policy row stored at **exactly** the requested scope, or `null` when
+that scope states nothing for the tool (it inherits). `effective` is what a turn at
+that scope would decide: the same `effective_enabled` layering the turn uses
+(section 4.2, narrowest scope first, a phone tool's project `true` ignored), and
+`false` for `web_search` while no search backend is configured, since the turn
+withholds it from both tiers. `effective` is also `false` for every tool while tool
+dispatch is off (section 2.3): nothing can run, so no turn would call it, whatever the
+rows say. So a project view with no row for a globally enabled
+tool reads `row: null, effective: true`.
+
+`chat` is not readable here and, like a `scope_id` that does not match the scope
+(absent for `project`, present for `global`), is `422` `invalid_tool_policy`. An
+unknown project is `404`.
 
 ### 4.5 Catalog read
 

@@ -16,7 +16,7 @@ from orchestrator.chat_titles import is_title_request
 from orchestrator.eval.verdict import DEFAULT_RECOMMENDED
 from orchestrator.main import app, get_model_client
 from orchestrator.model.testing import EchoModelClient, ScriptedModelClient, ScriptedStep
-from orchestrator.model.types import ModelRequest, TurnContext
+from orchestrator.model.types import ModelRequest, ToolCall, ToolResult, ToolSpec, TurnContext
 from orchestrator.model_prefs import ModelPrefs
 from orchestrator.store import InMemoryChatStore
 
@@ -479,31 +479,93 @@ async def test_per_project_instructions_select_independently(
     assert "Be terse." not in (calls[1].messages[0].content or "")
 
 
-async def test_project_tool_overrides_thread_into_enabled_tools(
+class _NullDispatcher:
+    """A dispatcher stand-in: its presence turns tool exposure on, no call is made."""
+
+    async def dispatch(
+        self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool
+    ) -> ToolResult:
+        return ToolResult(status="ok", output={})
+
+
+@pytest.fixture
+def tools_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Install a dispatcher so a turn exposes enabled tools as callable schemas."""
+    monkeypatch.setattr("orchestrator.main._tool_dispatcher", _NullDispatcher())
+
+
+@pytest.mark.usefixtures("tools_on")
+async def test_tool_policy_rows_thread_into_enabled_tools(
     client: httpx.AsyncClient, isolated_store: InMemoryChatStore
 ) -> None:
-    """A project enabling an off-by-default tool makes it a callable function."""
-    enabling = isolated_store.create_project("work", tool_overrides={"send_sms": True})
-    plain = isolated_store.create_project("home")
+    """A global policy row makes an off-by-default tool a callable function.
+
+    A project override for a phone tool cannot widen access, so it does not make
+    the tool callable: only the global row does (tools.md 4.2).
+    """
+    legacy = isolated_store.create_project("work", tool_overrides={"send_sms": True})
+    isolated_store.set_tool_policy("set_timer", "global", None, True)
     scripted = _capture_each()
 
     await client.post(
         "/v1/chat/completions",
         json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
-        headers={"X-Sotto-Project-Id": enabling.id},
-    )
-    await client.post(
-        "/v1/chat/completions",
-        json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
-        headers={"X-Sotto-Project-Id": plain.id},
+        headers={"X-Sotto-Project-Id": legacy.id},
     )
 
-    # The enabling project attaches send_sms as a callable function...
     calls = _reply_calls(scripted)
-    assert "send_sms" in {t.name for t in calls[0].tools}
-    # ...while a project with no override leaves it off, catalog-only.
-    assert "send_sms" not in {t.name for t in calls[1].tools}
-    assert "## Tools that exist but are OFF" in (calls[1].messages[0].content or "")
+    names = {t.name for t in calls[0].tools}
+    assert "set_timer" in names
+    assert "send_sms" not in names
+    assert "## Tools that exist but are OFF" in (calls[0].messages[0].content or "")
+
+
+@pytest.mark.usefixtures("tools_on")
+async def test_project_scoped_rows_do_not_leak_between_projects(
+    client: httpx.AsyncClient, isolated_store: InMemoryChatStore
+) -> None:
+    """A row scoped to project A narrows only A's turns, never a turn on project B."""
+    project_a = isolated_store.create_project("a")
+    project_b = isolated_store.create_project("b")
+    isolated_store.set_tool_policy("set_timer", "global", None, True)
+    isolated_store.set_tool_policy("set_timer", "project", project_a.id, False)
+    scripted = _capture_each()
+    body = {"model": "sotto", "messages": [{"role": "user", "content": "hi"}]}
+
+    await client.post(
+        "/v1/chat/completions", json=body, headers={"X-Sotto-Project-Id": project_a.id}
+    )
+    await client.post(
+        "/v1/chat/completions", json=body, headers={"X-Sotto-Project-Id": project_b.id}
+    )
+
+    calls = _reply_calls(scripted)
+    assert "set_timer" not in {t.name for t in calls[0].tools}
+    assert "set_timer" in {t.name for t in calls[1].tools}
+
+
+@pytest.mark.usefixtures("tools_on")
+async def test_streamed_completion_exposes_enabled_tools(
+    client: httpx.AsyncClient, isolated_store: InMemoryChatStore
+) -> None:
+    """Tool exposure works on the streamed path as well as the buffered one."""
+    isolated_store.set_tool_policy("set_timer", "global", None, True)
+    scripted = _capture_each()
+
+    async with client.stream(
+        "POST",
+        "/v1/chat/completions",
+        json={
+            "model": "sotto",
+            "stream": True,
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    ) as response:
+        assert response.status_code == 200
+        await response.aread()
+
+    calls = _reply_calls(scripted)
+    assert "set_timer" in {t.name for t in calls[0].tools}
 
 
 async def test_header_project_id_wins_over_body_and_is_echoed(

@@ -49,6 +49,7 @@ from fastapi.responses import Response, StreamingResponse
 from orchestrator import audio_contract
 from orchestrator.agent import current_turn_now, run_agent_turn
 from orchestrator.audio import get_stt_client, get_tts_client
+from orchestrator.config import load_tools_config
 from orchestrator.errors import APIError
 from orchestrator.memory_policy import MemoryOverrides
 from orchestrator.model.types import (
@@ -67,13 +68,13 @@ from orchestrator.stt.types import (
     SttUnavailableError,
     TranscribeRequest,
 )
-from orchestrator.tools import ToolSpec, resolve_tools
 from orchestrator.tts.types import (
     SpeakRequest,
     TtsBadRequestError,
     TtsClient,
     TtsUnavailableError,
 )
+from orchestrator.turn_tools import apply_turn_tools, normalize_peer
 
 logger = logging.getLogger(__name__)
 
@@ -488,8 +489,7 @@ async def _drive_turn(
     stt_model: str,
     voice: str,
     speed: float,
-    enabled_tools: list[ToolSpec],
-    disabled_tools: list[ToolSpec],
+    peer_id: str | None,
     project_id: str | None,
     project_instructions: str | None,
     memory_overrides: MemoryOverrides,
@@ -520,8 +520,7 @@ async def _drive_turn(
         stt_model: The STT model tag to transcribe with.
         voice: The voice id to synthesize the reply with.
         speed: The playback rate multiplier.
-        enabled_tools: The tools passed to the model as callable schemas.
-        disabled_tools: The catalog-only tools named to the model but not callable.
+        peer_id: The verified iroh peer that drove the turn, for audit attribution.
         project_id: The owning project's id, or None for the default project.
         project_instructions: The project's system instructions, or None.
 
@@ -618,11 +617,22 @@ async def _drive_turn(
             chat_id=chat_id,
             project_id=project_id,
             history=[ModelMessage(role="user", content=transcript.text)],
-            enabled_tools=enabled_tools,
-            disabled_tools=disabled_tools,
+            enabled_tools=[],
+            disabled_tools=[],
             project_instructions=project_instructions,
             voice=True,
             now=current_turn_now(),
+        )
+        # Tools, confirm overrides, and the peer come from the same layered policy a
+        # text turn reads (tools.md 4.2), so the two paths cannot drift.
+        apply_turn_tools(
+            ctx,
+            main.store,
+            project_id=project_id,
+            chat_id=chat_id,
+            peer_id=peer_id,
+            web_search_configured=load_tools_config().searxng_url is not None,
+            dispatch_enabled=main._tool_dispatcher is not None,
         )
         # Inject the turn's relevant global memories, symmetric with the text path
         # (main._recall_memories): best-effort, scope-filtered, and off by default,
@@ -825,8 +835,6 @@ async def voice_turn(
         project, chat_id = main.resolve_project_chat(
             _query_id(query.get("project_id")), _query_id(query.get("chat_id"))
         )
-        enabled_tools, disabled_tools = resolve_tools(project.tool_overrides)
-
         stt_config = load_stt_config()
         tts_config = load_tts_config()
         voice = query.get("voice") or tts_config.voice
@@ -846,8 +854,7 @@ async def voice_turn(
         stt_model=query.get("stt_model") or stt_config.model,
         voice=voice,
         speed=1.0,
-        enabled_tools=enabled_tools,
-        disabled_tools=disabled_tools,
+        peer_id=normalize_peer(request.headers.get(audio_contract.PEER_HEADER)),
         project_id=project.id,
         project_instructions=project.instructions,
         memory_overrides=project.memory_overrides,

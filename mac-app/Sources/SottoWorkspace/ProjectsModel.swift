@@ -31,10 +31,16 @@ public final class ProjectsModel: ObservableObject {
     @Published public private(set) var chats: [Chat] = []
     /// The tool catalog the override editor renders rows from.
     @Published public private(set) var tools: [ToolCatalogEntry] = []
+    /// The account-wide verdict per tool, by name: what an unset project override
+    /// inherits. Empty when the policy read has not succeeded.
+    @Published public private(set) var globalEffective: [String: Bool] = [:]
     /// What the surface is doing.
     @Published public private(set) var phase: ProjectsPhase = .idle
     /// The last failure, in words safe to show, or nil.
     @Published public private(set) var errorMessage: String?
+    /// Set (and kept on screen) when the brain has no policy route, so the override
+    /// editor can explain its plain "Default" segments. Cleared by a policy read that works.
+    @Published public private(set) var toolsNotice: String?
     /// The instructions editor's text for the open project.
     @Published public var instructionsDraft = ""
 
@@ -70,8 +76,31 @@ public final class ProjectsModel: ObservableObject {
     }
 
     /// What the open project says about one tool.
+    ///
+    /// A phone tool stored as on reads as Default: the loop ignores a project-scope
+    /// "on" for it (tools.md 4.2), so showing "On" would promise what does not happen.
     public func overrideState(for tool: String) -> ToolOverrideState {
-        ToolOverrideState.from(selectedProject?.toolOverrides[tool])
+        let stored = selectedProject?.toolOverrides[tool]
+        if stored == true, isPhoneTool(tool) {
+            return .inherit
+        }
+        return ToolOverrideState.from(stored)
+    }
+
+    /// The segments the editor offers for one tool: a phone tool can only be left at
+    /// Default or turned off for a project.
+    public func options(for tool: ToolCatalogEntry) -> [ToolOverrideState] {
+        ToolOverrideState.options(forExecutor: tool.executor)
+    }
+
+    /// The label for one segment of one tool's picker. Default carries the account-wide
+    /// verdict it resolves to, when the server has said what that is.
+    public func label(for state: ToolOverrideState, tool: String) -> String {
+        state.label(defaultEffective: globalEffective[tool])
+    }
+
+    private func isPhoneTool(_ name: String) -> Bool {
+        tools.first { $0.name == name }?.executor == "phone"
     }
 
     // MARK: - Loading
@@ -226,7 +255,25 @@ public final class ProjectsModel: ObservableObject {
         guard let project = selectedProject else {
             return
         }
-        var overrides = project.toolOverrides
+        // A phone tool stored as on is dropped from the map: the loop ignores it, the
+        // picker shows it as Default so the user cannot clear it, and the server refuses
+        // a map that still carries it (`invalid_tool_policy`). Re-sending it would make
+        // every edit to such a project fail.
+        //
+        // A name the catalog does not list (a tool since removed, or a stale key from an
+        // older install) is dropped for the same reason: the server answers it
+        // `unknown_tool`, so resending it would lock the project out of every edit.
+        //
+        // Without the catalog there is nothing to check names against, and the endpoint
+        // replaces the whole map, so a partial one would silently erase overrides.
+        guard !tools.isEmpty else {
+            errorMessage = "The tool list could not be read, so overrides cannot be edited yet."
+            return
+        }
+        let catalogNames = Set(tools.map(\.name))
+        var overrides = project.toolOverrides.filter { name, enabled in
+            catalogNames.contains(name) && !(enabled && isPhoneTool(name))
+        }
         if let value = state.storedValue {
             overrides[tool] = value
         } else {
@@ -295,16 +342,34 @@ public final class ProjectsModel: ObservableObject {
         }
     }
 
-    /// Re-reads the tool catalog.
+    /// Re-reads the tool catalog and the account-wide policy.
     ///
     /// A catalog failure is reported but not fatal: the project list, its chats, and its
     /// instructions are all still usable, and only the override editor has nothing to
-    /// draw. Treating it as fatal would make a tools-endpoint hiccup blank the pane.
+    /// draw. Treating it as fatal would make a tools-endpoint hiccup blank the pane. The
+    /// policy read is reported too, but its fallback is only a plainer label: without it a
+    /// Default segment just says "Default".
     private func refreshTools() async {
         do {
             tools = try await service.tools()
         } catch {
             report(error)
+        }
+        do {
+            let entries = try await service.globalToolPolicy()
+            globalEffective = Dictionary(
+                entries.map { ($0.name, $0.effective) },
+                uniquingKeysWith: { _, latest in latest }
+            )
+            toolsNotice = nil
+        } catch {
+            globalEffective = [:]
+            if isOlderBrain(error) {
+                toolsNotice = olderBrainMessage
+            } else {
+                toolsNotice = nil
+                errorMessage = describePolicyReadError(error)
+            }
         }
     }
 

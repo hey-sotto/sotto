@@ -27,14 +27,18 @@ public protocol SettingsApplier: Sendable {
 
 /// Everything the Tools group of Settings needs from the orchestrator.
 ///
-/// Read and write are asymmetric on purpose. The catalog is a real read
-/// (`GET /v1/tools`), but enablement has no read route yet: the canonical
-/// `tool_policy` store is written through `PUT /v1/tools/policy` and read back only by
-/// the dispatcher (`docs/specs/tools.md` sections 4.1, 4.2, 4.5). So the surface writes
-/// through and remembers what it wrote.
+/// The catalog (`GET /v1/tools`) says what a tool is, the policy read
+/// (`GET /v1/tools/policy`) says whether it is on at the global scope, and the
+/// write-through (`PUT /v1/tools/policy`) changes that
+/// (`docs/specs/tools.md` sections 4.1, 4.4, 4.5). Nothing is remembered locally: the
+/// surface shows what the canonical store says, including a toggle the phone flipped.
 public protocol ToolPolicyService: Sendable {
     /// The whole tool registry, in declaration order (tools.md section 4.5).
     func catalog() async throws -> [ToolCatalogEntry]
+
+    /// Every tool's stored row and effective enablement at the global scope
+    /// (tools.md section 4.4).
+    func policy() async throws -> [ToolPolicyEntry]
 
     /// Writes one tool's global enablement through to the canonical store.
     ///
@@ -55,6 +59,10 @@ public struct OrchestratorToolPolicyService: ToolPolicyService {
 
     public func catalog() async throws -> [ToolCatalogEntry] {
         try await client.listTools()
+    }
+
+    public func policy() async throws -> [ToolPolicyEntry] {
+        try await client.toolPolicy(scope: .global)
     }
 
     public func setEnabled(_ enabled: Bool, tool: String) async throws {

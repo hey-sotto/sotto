@@ -39,6 +39,8 @@ struct SottoSettingsTests {
         settings.relayURL = "https://relay.example.com"
         settings.ollamaHostOverride = "http://localhost:3000/api/proxy"
         settings.ollamaApiKey = "oa-secret"
+        settings.toolsEnabled = false
+        settings.searxngURL = "http://127.0.0.1:8888"
 
         let configuration = settings.serviceConfiguration
 
@@ -48,6 +50,28 @@ struct SottoSettingsTests {
         #expect(configuration.relayURL == "https://relay.example.com")
         #expect(configuration.ollamaHostOverride == "http://localhost:3000/api/proxy")
         #expect(configuration.ollamaApiKey == "oa-secret")
+        #expect(!configuration.toolsEnabled)
+        #expect(configuration.searxngURL == "http://127.0.0.1:8888")
+    }
+
+    @Test("tools ship on with no search backend, and an empty search URL is fine")
+    func toolDefaults() {
+        let settings = SottoSettings()
+
+        #expect(settings.toolsEnabled)
+        #expect(settings.searxngURL.isEmpty)
+        #expect(settings.issue(for: .searxngURL) == nil)
+    }
+
+    @Test("a search URL that is not a full http URL is rejected, and surrounding spaces are not")
+    func searxngURLValidation() {
+        var settings = SottoSettings()
+        settings.searxngURL = "searx.local"
+        #expect(settings.issue(for: .searxngURL) != nil)
+
+        settings.searxngURL = "  http://127.0.0.1:8888  "
+        #expect(settings.issue(for: .searxngURL) == nil)
+        #expect(settings.sanitized().searxngURL == "http://127.0.0.1:8888")
     }
 
     // MARK: - Validation

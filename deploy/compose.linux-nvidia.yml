@@ -55,6 +55,11 @@ services:
       # The .env.example loopback defaults do not resolve across the network.
       SOTTO_TTS_HOST: http://tts:8880
       SOTTO_STT_HOST: http://stt:8001
+      # Tool dispatch is off in the orchestrator unless a deployment opts in
+      # (config-and-secrets.md section 4.9). SOTTO_SEARXNG_URL points web_search at a
+      # SearXNG instance; empty or unset withholds web_search from the model.
+      SOTTO_TOOLS_ENABLED: "1"
+      SOTTO_SEARXNG_URL: ${SOTTO_SEARXNG_URL:-}
       # The sidecar service exposes its socket on the shared sidecar-run volume.
       SOTTO_SIDECAR_SOCKET: /run/sotto/iroh.sock
       # Canonical store is the Postgres db service. The documented asyncpg URL is
