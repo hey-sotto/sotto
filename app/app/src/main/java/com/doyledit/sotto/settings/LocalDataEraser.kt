@@ -6,8 +6,6 @@ package com.doyledit.sotto.settings
 import android.content.Context
 import com.doyledit.sotto.storekey.AndroidStoreKeyVault
 import com.doyledit.sotto.sync.SyncGraph
-import com.doyledit.sotto.tools.ToolLoop
-import com.doyledit.sotto.tools.ToolPolicyStore
 import com.doyledit.sotto.transport.LocalSocketConnector
 import com.doyledit.sotto.transport.MacPeerStore
 import com.doyledit.sotto.transport.SidecarHost
@@ -47,9 +45,11 @@ fun interface ClearableStore {
  * delete behind its back would silently restore the old peer. Nothing else goes, so a user who
  * just wants to re-pair keeps their tool toggles and preferences.
  *
- * [eraseEverything] additionally empties the live tool-policy and sync stores, drops their
- * files (including the wrapped store-encryption key blob), and clears every preference file,
- * returning the app to its fresh-install state (including first-run onboarding). Dropping the
+ * [eraseEverything] additionally empties the live tool-policy and sync stores, drops the
+ * wrapped store-encryption key blob, and clears every preference file, returning the app to
+ * its fresh-install state (including first-run onboarding). The one file kept is the tool
+ * policy: erasing records every tool as an explicit "off" there, which has to survive until
+ * it syncs so the Mac's older "on" rows cannot switch the tools back on (sync.md 7.4). Dropping the
  * store-key blob is safe as a plain file delete because the vault caches no key in memory and
  * regenerates on its next use; it is also the recovery path if the Keystore state changed and
  * the old blob can no longer be unwrapped (issue #363).
@@ -96,7 +96,10 @@ class LocalDataEraser(
     }
 
     companion object {
-        private val ERASABLE_FILES = listOf(ToolPolicyStore.FILE_NAME, AndroidStoreKeyVault.BLOB_FILE)
+        // The tool-policy file is not here: its store records every tool as an explicit
+        // "off" on erase, and those records must outlive a process death until they sync,
+        // or the Mac's older "on" rows would switch the tools back on (sync.md 7.4).
+        private val ERASABLE_FILES = listOf(AndroidStoreKeyVault.BLOB_FILE)
 
         /** The eraser over this app's real stores. */
         fun forContext(context: Context): LocalDataEraser {
@@ -115,7 +118,9 @@ class LocalDataEraser(
                 revoker = { nodeId -> trust.revoke(nodeId) },
                 liveStores =
                     listOf(
-                        ClearableStore { ToolLoop.getInstance(app).policyStore.clearAll() },
+                        // Records every tool off and writes the offs through the outbox (it
+                        // reads the mirror, so it runs before the mirror is emptied below).
+                        ClearableStore { SyncGraph.getInstance(app).toolToggles.erase() },
                         // The mirrored chats and projects the Mac sent this session live only in
                         // memory (docs/specs/sync.md section 1), so an erase has to empty them or
                         // the conversation would repaint them after the user was sent to onboarding.

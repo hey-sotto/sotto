@@ -47,11 +47,31 @@ class ToolToggleSync(
 ) : SyncSessionListener {
     override suspend fun onRemote(change: SyncChange) {
         val remote = RemoteToggle.from(change) ?: return
+        // Read the stored toggle before the winner check, so the apply below can refuse if a
+        // tap lands in between (compare-and-set): the tap's own write-through then lets the
+        // mirror decide, and the next reconcile settles the store on that.
+        val stored = store.current()[remote.toggle.tool]
         // Only the mirror's winner speaks for the Mac: a record that lost there to a newer
         // local edit (still dirty, or nudged past it) must not reach the store.
         val winner = mirror.snapshot.value.records[change.id]?.change
         if (winner?.updatedAt != change.updatedAt || winner.updatedBy != change.updatedBy) return
-        apply(remote, deviceId())
+        apply(remote, deviceId(), expected = stored)
+    }
+
+    /**
+     * Erase the Tools-screen toggles (Settings "erase everything") without letting the Mac
+     * switch them back on. Every tool with a global record on the phone or in the mirror is
+     * recorded off, stamped now, and written through the outbox, so the off beats the Mac's
+     * older rows on both sides on the next sync instead of the next drain reading an empty
+     * store as "never touched" and re-applying them (default deny).
+     */
+    suspend fun erase() {
+        val mirrored =
+            mirror.snapshot.value
+                .live(SyncEntity.ToolToggle)
+                .mapNotNull(RemoteToggle::from)
+                .mapTo(mutableSetOf()) { it.toggle.tool }
+        store.clearAll(alsoTools = mirrored)
     }
 
     override suspend fun afterDrain() {
@@ -66,22 +86,47 @@ class ToolToggleSync(
             val mine = local[tool]
             val theirs = remote[tool]
             when {
-                mine == null -> theirs?.let { apply(it, me) }
-                theirs == null -> outbox.seed(globalToggleChange(mine))
+                mine == null -> theirs?.let { apply(it, me, expected = null) }
+                theirs == null -> seed(mine)
                 sameEdit(mine, theirs.toggle) -> Unit
-                theirs.beats(mine, me) -> apply(theirs, me)
-                else -> outbox.seed(globalToggleChange(mine))
+                theirs.beats(mine, me) -> apply(theirs, me, expected = mine)
+                else -> seed(mine)
             }
         }
     }
 
-    /** Store [remote] unless the stored toggle, read inside the same edit, beats it. */
+    /**
+     * Seed [mine] into the outbox, unless the Mac already dead-lettered this exact edit: a
+     * rejected push is never retried automatically (sync.md 5.6), and re-seeding it on every
+     * reconnect would only add one more dead letter each time. A later edit is a new value
+     * and is seeded as usual.
+     */
+    private suspend fun seed(mine: ToolToggle) {
+        val change = globalToggleChange(mine)
+        val rejected =
+            mirror.snapshot.value.deadLetters.any { letter ->
+                letter.change.id == change.id &&
+                    letter.change.updatedAt == change.updatedAt &&
+                    letter.change.fields == change.fields
+            }
+        if (!rejected) outbox.seed(change)
+    }
+
+    /**
+     * Store [remote] only if the stored toggle, read inside the same edit, is still
+     * [expected] (what the caller compared against) and does not beat [remote]. The
+     * compare-and-set is what keeps a tap that lands between the caller's read and this
+     * write from being overwritten: the tap stamps against the store, not the mirror, so it
+     * can sit below [remote] here while the mirror has nudged the same edit above it.
+     */
     private suspend fun apply(
         remote: RemoteToggle,
         me: String,
+        expected: ToolToggle?,
     ) {
         store.applyRemote(remote.toggle) { stored ->
-            stored == null || (!sameEdit(stored, remote.toggle) && remote.beats(stored, me))
+            stored == expected &&
+                (stored == null || (!sameEdit(stored, remote.toggle) && remote.beats(stored, me)))
         }
     }
 

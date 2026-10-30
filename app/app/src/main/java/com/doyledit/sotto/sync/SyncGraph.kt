@@ -46,10 +46,13 @@ class SyncGraph private constructor(context: Context) {
     /** Replicates a Tools-screen toggle as a `tool_toggle` row (sync.md section 7.4). */
     val toolPolicyWriteThrough: ToolPolicyWriteThrough = SyncToolPolicyWriteThrough(outbox)
 
-    // Reconciles the Tools-screen toggles with the mirror after each drain and on each Mac
-    // record. Lazy because the store lives in ToolLoop, which itself reads this graph's
-    // write-through while it is built; by the first session both graphs exist.
-    private val toolToggles: ToolToggleSync by lazy {
+    /**
+     * Reconciles the Tools-screen toggles with the mirror after each drain and on each Mac
+     * record, and erases them for the settings reset. Lazy because the store lives in
+     * ToolLoop, which itself reads this graph's write-through while it is built; by the
+     * first session both graphs exist.
+     */
+    val toolToggles: ToolToggleSync by lazy {
         ToolToggleSync(ToolLoop.getInstance(appContext).policyStore, mirror, outbox) { deviceId }
     }
 

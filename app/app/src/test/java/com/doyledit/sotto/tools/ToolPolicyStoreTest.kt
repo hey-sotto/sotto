@@ -7,17 +7,24 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,6 +36,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The DataStore-backed tool policy mirror (docs/specs/tools.md section 4.1): its edits
@@ -37,6 +45,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  * temp file (no Android runtime needed) on real dispatchers, mirroring the app's other
  * `runBlocking` transport tests.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class ToolPolicyStoreTest {
     @get:Rule
     val tmp = TemporaryFolder()
@@ -344,13 +353,13 @@ class ToolPolicyStoreTest {
             val real = dataStore(policyFile(), scope)
             real.edit { it[stringPreferencesKey("tool_toggles")] = """{"a":{"enabled":true,"updated_at":1}}""" }
             val failures = CopyOnWriteArrayList<Throwable>()
-            var failed = false
+            // Read on the store's collector thread and set by the same flow, so it is atomic.
+            val failed = AtomicBoolean(false)
             val flaky =
                 object : DataStore<Preferences> {
                     override val data: Flow<Preferences> =
                         flow {
-                            if (!failed) {
-                                failed = true
+                            if (failed.compareAndSet(false, true)) {
                                 throw IOException("transient read error")
                             }
                             emitAll(real.data)
@@ -370,6 +379,81 @@ class ToolPolicyStoreTest {
             withTimeout(30_000) { store.enabledTools.first { "b" in it } }
             assertTrue(store.isEnabled("b"))
             assertEquals(1, failures.size)
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun aReadFailureAfterASuccessWaitsTheBasePauseAgain() =
+        runTest {
+            val state = MutableStateFlow(emptyPreferences())
+            var subscriptions = 0
+            var failFirst = true
+            val laterFailure = Channel<Unit>(Channel.UNLIMITED)
+            val flaky =
+                object : DataStore<Preferences> {
+                    override val data: Flow<Preferences> =
+                        flow {
+                            subscriptions += 1
+                            if (failFirst) {
+                                failFirst = false
+                                throw IOException("first read")
+                            }
+                            emit(state.value)
+                            laterFailure.receive()
+                            throw IOException("a later read")
+                        }
+
+                    override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+                        transform(state.value).also { state.value = it }
+                }
+            ToolPolicyStore(flaky, backgroundScope, onReadFailure = {})
+            runCurrent()
+            assertEquals(1, subscriptions)
+            advanceTimeBy(1_001)
+            runCurrent()
+            assertEquals("the first failure retries after 1 s", 2, subscriptions)
+
+            // A success in between: the next failure is a first consecutive failure again.
+            laterFailure.trySend(Unit)
+            runCurrent()
+            advanceTimeBy(1_001)
+            runCurrent()
+
+            assertEquals(3, subscriptions)
+        }
+
+    @Test
+    fun clearAllRecordsOffForEveryKnownTool() =
+        runBlocking {
+            var clock = 50L
+            val writes = CopyOnWriteArrayList<ToolToggle>()
+            val job = SupervisorJob()
+            val scope = CoroutineScope(job + Dispatchers.IO)
+            val store =
+                ToolPolicyStore(
+                    dataStore(policyFile(), scope),
+                    scope,
+                    writeThrough = { writes.add(it) },
+                    now = { clock },
+                )
+            store.setEnabled("send_sms", true)
+            store.applyRemote(ToolToggle("place_call", true, 2_000L, "always"))
+            writes.clear()
+
+            clock = 1_000L
+            store.clearAll(alsoTools = setOf("web_search"))
+
+            val expected =
+                mapOf(
+                    "send_sms" to ToolToggle("send_sms", false, 1_000L),
+                    // Never stamped at or behind the edit it replaces, so off still wins.
+                    "place_call" to ToolToggle("place_call", false, 2_001L),
+                    "web_search" to ToolToggle("web_search", false, 1_000L),
+                )
+            assertEquals(expected, store.current())
+            assertEquals(expected.values.toSet(), writes.toSet())
+            withTimeout(30_000) { store.enabledTools.first { it.isEmpty() } }
+            assertFalse(store.isEnabled("send_sms"))
             job.cancelAndJoin()
         }
 

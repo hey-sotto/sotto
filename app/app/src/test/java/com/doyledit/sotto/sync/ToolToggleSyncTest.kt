@@ -3,7 +3,9 @@
 
 package com.doyledit.sotto.sync
 
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
 import com.doyledit.sotto.tools.ToolPolicyStore
 import com.doyledit.sotto.tools.ToolPolicyWriteThrough
 import com.doyledit.sotto.tools.ToolToggle
@@ -13,6 +15,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -62,9 +65,10 @@ class ToolToggleSyncTest {
         clock: () -> Long = { 0L },
         writeThrough: ToolPolicyWriteThrough = ToolPolicyWriteThrough.NONE,
         file: File = File(tmp.newFolder(), ToolPolicyStore.FILE_NAME),
+        wrap: (DataStore<Preferences>) -> DataStore<Preferences> = { it },
     ): ToolPolicyStore =
         ToolPolicyStore(
-            PreferenceDataStoreFactory.create(scope = scope) { file },
+            wrap(PreferenceDataStoreFactory.create(scope = scope) { file }),
             scope,
             writeThrough = writeThrough,
             now = clock,
@@ -245,6 +249,128 @@ class ToolToggleSyncTest {
             assertTrue(store.current().isEmpty())
         }
 
+    @Test
+    fun aTapDuringARemoteApplyIsNotReverted() =
+        runBlocking {
+            val race = RaceSetup()
+
+            // The tap lands between onRemote reading the stored toggle and its apply.
+            race.hooked.beforeEdit(2) { race.store.setEnabled("send_sms", true) }
+            race.sync.onRemote(race.macOff)
+
+            race.assertTapKept()
+        }
+
+    @Test
+    fun aTapDuringADrainApplyIsNotReverted() =
+        runBlocking {
+            val race = RaceSetup()
+
+            // The tap lands between afterDrain reading the stored toggles and its apply.
+            race.hooked.beforeEdit(2) { race.store.setEnabled("send_sms", true) }
+            race.sync.afterDrain()
+
+            race.assertTapKept()
+        }
+
+    /**
+     * The store holds on@100 (synced), the mirror already holds the Mac's off@500 that the
+     * store has not applied, and the phone's clock reads 200. A tap stamps on@200 in the
+     * store and the mirror nudges the same edit to on@501, which is what the Mac will keep.
+     */
+    private inner class RaceSetup {
+        val mirror = InMemorySyncMirror()
+        val outbox = SyncOutbox(mirror) { PHONE }
+        lateinit var hooked: EditHookDataStore
+        val store =
+            store(clock = { 200L }, writeThrough = SyncToolPolicyWriteThrough(outbox)) {
+                EditHookDataStore(it).also { wrapped -> hooked = wrapped }
+            }
+        val sync = sync(store, mirror, outbox)
+        val macOff = macToggle("send_sms", false, 500L, seq = 2)
+
+        init {
+            runBlocking {
+                store.applyRemote(ToolToggle("send_sms", true, 100L))
+                mirror.applyBatch(listOf(macToggle("send_sms", true, 100L, seq = 1), macOff), nextCursor = 2)
+            }
+        }
+
+        suspend fun assertTapKept() {
+            // The apply was refused, so the store keeps the tap rather than the Mac's off.
+            assertEquals(ToolToggle("send_sms", true, 200L), store.current()["send_sms"])
+            val pushed = mirror.pending().single()
+            assertEquals(501L, pushed.updatedAt)
+            assertEquals(true, pushed.fields?.get("enabled")?.jsonPrimitive?.booleanOrNull)
+
+            // The next reconcile adopts the mirror's nudged copy of the same tap.
+            sync.afterDrain()
+            assertEquals(ToolToggle("send_sms", true, 501L), store.current()["send_sms"])
+            assertTrue(store.isEnabledEventually("send_sms"))
+        }
+    }
+
+    @Test
+    fun eraseKeepsToolsOffAgainstAnOlderMacOn() =
+        runBlocking {
+            var clock = 50L
+            val mirror = InMemorySyncMirror()
+            val outbox = SyncOutbox(mirror) { PHONE }
+            val store = store(clock = { clock }, writeThrough = SyncToolPolicyWriteThrough(outbox))
+            val sync = sync(store, mirror, outbox)
+            mirror.applyBatch(listOf(macToggle("web_search", true, 100L, seq = 1)), nextCursor = 1)
+            store.setEnabled("send_sms", true)
+
+            // Settings "erase everything": the toggles, then the mirror, as LocalDataEraser does.
+            clock = 1_000L
+            sync.erase()
+            mirror.replaceAll(emptyList(), 0, null)
+
+            // Re-paired later; the drain carries the Mac's older "on" rows.
+            val pushed =
+                reconnect(
+                    store,
+                    mirror,
+                    outbox,
+                    listOf(macToggle("web_search", true, 100L, seq = 1), macToggle("send_sms", true, 60L, seq = 2)),
+                    cursorBefore = 0,
+                )
+
+            assertEquals(false, store.current()["web_search"]?.enabled)
+            assertEquals(false, store.current()["send_sms"]?.enabled)
+            assertFalse(store.isEnabled("web_search"))
+            val offs = pushed.filter { it["fields"]?.jsonObject?.get("enabled")?.jsonPrimitive?.booleanOrNull == false }
+            assertEquals(
+                setOf("tool:global:web_search", "tool:global:send_sms"),
+                offs.map { it["id"]?.jsonPrimitive?.content }.toSet(),
+            )
+        }
+
+    @Test
+    fun aDeadLetteredSeedIsNotReseeded() =
+        runBlocking {
+            var clock = 500L
+            val store = store(clock = { clock })
+            store.setEnabled("send_sms", true)
+            val mirror = InMemorySyncMirror()
+            val sync = sync(store, mirror)
+            sync.afterDrain()
+            // The Mac rejected the seeded row.
+            mirror.deadLetter("tool:global:send_sms", "rejected by the Mac")
+
+            sync.afterDrain()
+            sync.afterDrain()
+
+            assertTrue(mirror.pending().isEmpty())
+            assertEquals(1, mirror.snapshot.value.deadLetters.size)
+
+            // A new edit is a new value, so it is seeded again.
+            clock = 600L
+            store.setEnabled("send_sms", false)
+            sync.afterDrain()
+            assertEquals(600L, mirror.pending().single().updatedAt)
+        }
+
     /**
      * Review focus 1: a toggle flipped while the Mac is unreachable wins after the link
      * returns, and an older Mac edit never overwrites it. Runs the whole session over a fake
@@ -271,7 +397,7 @@ class ToolToggleSyncTest {
             val olderMacEdit = macToggle("send_sms", true, 200L, seq = 2)
 
             // Reconnect with the dirty edit still in the mirror.
-            val pushed = reconnect(store, mirror, outbox, olderMacEdit, cursorBefore = 1)
+            val pushed = reconnect(store, mirror, outbox, listOf(olderMacEdit), cursorBefore = 1).sendSms()
             assertEquals(false, pushed["fields"]?.jsonObject?.get("enabled")?.jsonPrimitive?.booleanOrNull)
             assertEquals(300L, pushed["updated_at"]?.jsonPrimitive?.longOrNull)
             assertEquals(ToolToggle("send_sms", false, 300L), store.current()["send_sms"])
@@ -280,7 +406,7 @@ class ToolToggleSyncTest {
             // drain backfills the older Mac edit from cursor 0. The seed still sends the off.
             val freshMirror = InMemorySyncMirror()
             val freshOutbox = SyncOutbox(freshMirror) { PHONE }
-            val repushed = reconnect(store, freshMirror, freshOutbox, olderMacEdit, cursorBefore = 0)
+            val repushed = reconnect(store, freshMirror, freshOutbox, listOf(olderMacEdit), cursorBefore = 0).sendSms()
             assertEquals(false, repushed["fields"]?.jsonObject?.get("enabled")?.jsonPrimitive?.booleanOrNull)
             assertEquals(300L, repushed["updated_at"]?.jsonPrimitive?.longOrNull)
             assertEquals(ToolToggle("send_sms", false, 300L), store.current()["send_sms"])
@@ -288,7 +414,7 @@ class ToolToggleSyncTest {
         }
 
     /**
-     * Run one session that drains [macEdit] and return the tool_toggle the phone pushed. The
+     * Run one session that drains [macEdits] and return every record the phone pushed. The
      * session runs on the calling (runBlocking) thread, so [FakeSyncStream.sent] is never read
      * while another thread appends to it.
      */
@@ -296,9 +422,9 @@ class ToolToggleSyncTest {
         store: ToolPolicyStore,
         mirror: SyncMirror,
         outbox: SyncOutbox,
-        macEdit: SyncChange,
+        macEdits: List<SyncChange>,
         cursorBefore: Long,
-    ): JsonObject {
+    ): List<JsonObject> {
         val stream = FakeSyncStream(deviceId = PHONE)
         val session =
             SyncSession(stream, mirror, outbox, pingIntervalMillis = FOREVER, listener = sync(store, mirror, outbox))
@@ -307,16 +433,20 @@ class ToolToggleSyncTest {
             awaitSent(stream, "hello")
             assertEquals(cursorBefore, stream.onlySentOfType("hello")["cursor"]?.jsonPrimitive?.longOrNull)
             stream.reply(helloAck())
-            stream.reply(batch(listOf(macEdit), nextCursor = macEdit.seq ?: 0L))
+            stream.reply(batch(macEdits, nextCursor = macEdits.maxOf { it.seq ?: 0L }))
             awaitSent(stream, "push")
             return stream
                 .sentOfType("push")
                 .flatMap { it["changes"]?.jsonArray.orEmpty() }
                 .map { it.jsonObject }
-                .last { it["id"]?.jsonPrimitive?.content == "tool:global:send_sms" }
         } finally {
             running.cancelAndJoin()
         }
+    }
+
+    private fun List<JsonObject>.sendSms(): JsonObject {
+        val id = "tool:global:send_sms"
+        return last { it["id"]?.jsonPrimitive?.content == id }
     }
 
     private suspend fun awaitSent(
@@ -377,5 +507,40 @@ class ToolToggleSyncTest {
         const val WAIT = 30_000L
         const val POLL = 5L
         const val FOREVER = 1_000_000_000L
+    }
+}
+
+/**
+ * A DataStore that runs one injected action just before a chosen edit, which is how a test
+ * lands a tap between a reconciliation's read and its apply without any timing.
+ */
+class EditHookDataStore(
+    private val real: DataStore<Preferences>,
+) : DataStore<Preferences> {
+    private var skip = 0
+    private var action: (suspend () -> Unit)? = null
+
+    override val data: Flow<Preferences> = real.data
+
+    /** Run [block] before the [number]th edit from now (1 is the next edit). */
+    fun beforeEdit(
+        number: Int,
+        block: suspend () -> Unit,
+    ) {
+        skip = number - 1
+        action = block
+    }
+
+    override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
+        val pending = action
+        if (pending != null) {
+            if (skip == 0) {
+                action = null
+                pending()
+            } else {
+                skip -= 1
+            }
+        }
+        return real.updateData(transform)
     }
 }

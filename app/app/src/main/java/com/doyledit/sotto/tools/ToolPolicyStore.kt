@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -139,6 +140,7 @@ class ToolPolicyStore(
 
     init {
         scope.launch {
+            var consecutiveReadFailures = 0
             try {
                 dataStore.edit { prefs -> migrate(prefs) }
             } catch (failure: IOException) {
@@ -147,14 +149,18 @@ class ToolPolicyStore(
             }
             dataStore.data
                 .map { prefs -> decode(prefs[TOGGLES]) }
+                // A successful read ends a run of failures, so the backoff below restarts.
+                .onEach { consecutiveReadFailures = 0 }
                 // A read error must not end the collector, or the veto would stay frozen on
                 // whatever it last saw until the process died. Keep the last toggles, say so,
-                // and read again after a pause that doubles up to about a minute, so a file
-                // that stays unreadable does not log every second for the life of the process.
-                .retryWhen { cause, attempt ->
+                // and read again after a pause that doubles (per consecutive failure) up to
+                // about a minute, so a file that stays unreadable does not log every second.
+                .retryWhen { cause, _ ->
                     if (cause !is IOException) return@retryWhen false
                     onReadFailure(cause)
-                    delay(READ_RETRY_DELAY_MILLIS shl attempt.coerceAtMost(MAX_READ_RETRY_DOUBLINGS).toInt())
+                    val doublings = consecutiveReadFailures.coerceAtMost(MAX_READ_RETRY_DOUBLINGS)
+                    consecutiveReadFailures += 1
+                    delay(READ_RETRY_DELAY_MILLIS shl doublings)
                     true
                 }.collect { map ->
                     val enabled = map.values.filter { it.enabled }.mapTo(mutableSetOf()) { it.tool }
@@ -200,9 +206,15 @@ class ToolPolicyStore(
             written = toggle
         }
         val toggle = written ?: return
-        // Best effort: a dropped link must not lose the optimistic local edit, but a
-        // cancellation is not a write-through failure and must propagate to tear down
-        // the scope cleanly (structured concurrency).
+        writeThroughBestEffort(toggle)
+    }
+
+    /**
+     * Best effort: a dropped link must not lose the optimistic local edit, but a cancellation
+     * is not a write-through failure and must propagate to tear down the scope cleanly
+     * (structured concurrency).
+     */
+    private suspend fun writeThroughBestEffort(toggle: ToolToggle) {
         runCatching { writeThrough.write(toggle) }
             .exceptionOrNull()
             ?.let { failure -> if (failure is CancellationException) throw failure }
@@ -247,6 +259,10 @@ class ToolPolicyStore(
      * not-yet-loaded map would read every tool as never touched. An unchanged edit does not
      * rewrite the file.
      *
+     * It reads through a DataStore edit, so it can fail the way a write can: it throws the
+     * [IOException] of a failed read, or of a failed write when the legacy set still needs
+     * migrating. Callers must treat it like any other edit.
+     *
      * Returns:
      *     The stored toggles by tool id.
      */
@@ -255,17 +271,35 @@ class ToolPolicyStore(
     /**
      * Disable every tool, the settings data reset's half of the erase.
      *
+     * Every tool the store has a toggle for, plus [alsoTools], is recorded as an explicit
+     * off (confirm `default`) stamped now, never at or behind the edit it replaces, and each
+     * is written through. An empty store would read as "never touched", and the next sync
+     * would then re-apply the Mac's older "on" rows; a recorded off beats them on both sides
+     * instead (default deny).
+     *
      * It goes through the DataStore rather than deleting the file, because this store is a
      * process singleton whose [cached] veto is fed from a flow: a file deleted underneath it
      * would leave every previously enabled tool callable until the process died, which is the
-     * opposite of what erasing asks for. The edit is not written through to the Mac: erasing is
-     * a local action on this phone, and the Mac's own policy is the operator's to change.
+     * opposite of what erasing asks for.
+     *
+     * Arguments:
+     *     alsoTools: Tools with a record elsewhere (the sync mirror) to record off as well.
      */
-    suspend fun clearAll() {
+    suspend fun clearAll(alsoTools: Set<String> = emptySet()) {
+        var written: Collection<ToolToggle> = emptyList()
         dataStore.edit { prefs ->
-            prefs.remove(LEGACY_ENABLED_TOOLS)
-            prefs[TOGGLES] = encode(emptyMap())
+            migrate(prefs)
+            val stored = decode(prefs[TOGGLES])
+            val stamp = now()
+            val offs =
+                (stored.keys + alsoTools).associateWith { tool ->
+                    val after = stored[tool]?.let { maxOf(stamp, it.updatedAt + 1) } ?: stamp
+                    ToolToggle(tool, false, after)
+                }
+            prefs[TOGGLES] = encode(offs)
+            written = offs.values
         }
+        written.forEach { toggle -> writeThroughBestEffort(toggle) }
     }
 
     /**
@@ -323,7 +357,7 @@ class ToolPolicyStore(
         private const val READ_RETRY_DELAY_MILLIS: Long = 1_000L
 
         /** How many times the read retry pause doubles: 1 s up to 64 s. */
-        private const val MAX_READ_RETRY_DOUBLINGS: Long = 6L
+        private const val MAX_READ_RETRY_DOUBLINGS: Int = 6
 
         private fun logReadFailure(failure: Throwable) {
             // android.util.Log is absent on a plain JVM; never let logging fail the store.

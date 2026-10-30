@@ -115,7 +115,10 @@ class LocalDataEraserTest {
 
             assertEquals(listOf(nodeId), revoked)
             assertFalse(exists("mac-peer.json"))
-            assertFalse(exists("tool_policy.preferences_pb"))
+            // The tool store was emptied through its own API into explicit "off" records, which
+            // must outlive a process death until they sync, or the Mac's older "on" rows would
+            // switch the tools back on (sync.md 7.4). Deleting the file would lose them.
+            assertTrue("the recorded tool offs survive the erase", exists("tool_policy.preferences_pb"))
             assertFalse("the store key blob goes with a full erase", exists("store-key.enc"))
             assertEquals(listOf("tools", "sync"), cleared)
             assertEquals(preferences.size, preferences.sumOf { it.clears })
