@@ -93,6 +93,21 @@ def test_job_brings_up_the_full_stack_from_both_compose_files(workflow: dict[str
     assert "--wait" in script
 
 
+def test_job_compose_project_is_unique_per_run(workflow: dict[str, Any]) -> None:
+    # Two Linux runners share one Docker daemon, so a fixed project name would make
+    # the second run adopt (and then tear down) the first run's containers and
+    # volumes. The name carries the run id and attempt, and the teardown's volume
+    # check is scoped to it.
+    job = _job(workflow)
+    env = job["env"]
+    project = env["COMPOSE_PROJECT_NAME"]
+    assert "github.run_id" in project and "github.run_attempt" in project
+    assert " -p " not in env["COMPOSE"], "the project name comes from COMPOSE_PROJECT_NAME"
+    script = _run_script(job)
+    assert "name=sotto-golden-path " not in script
+    assert "COMPOSE_PROJECT_NAME" in script, "the leftover-volume check is per run"
+
+
 def test_job_asserts_every_service_health(workflow: dict[str, Any]) -> None:
     job = _job(workflow)
     script = _run_script(job)

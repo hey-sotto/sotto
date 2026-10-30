@@ -192,3 +192,39 @@ def test_ci_workflow_builds_all_three_and_smokes_health() -> None:
     for context in ("server/orchestrator", "server/tts", "server/stt", "sidecar"):
         assert context in text, f"workflow must build the {context} image"
     assert "/health" in text, "workflow must smoke-test the orchestrator /health endpoint"
+
+
+def test_ci_workflow_is_safe_to_run_twice_on_one_docker_daemon() -> None:
+    """Image tags, the smoke container, and its port are per run, never fixed.
+
+    Two Linux runners share one Docker daemon, so a fixed ``:ci`` tag would let a
+    concurrent run smoke-test or delete the other run's image, a fixed container
+    name would collide, and a fixed ``8000:8000`` would fail the second bring-up.
+    """
+    spec = yaml.safe_load(IMAGES_WORKFLOW.read_text())
+    job = spec["jobs"]["build"]
+    assert "github.run_id" in job["env"]["RUN_TAG"]
+    assert "github.run_attempt" in job["env"]["RUN_TAG"]
+
+    tags = [
+        step["with"]["tags"]
+        for step in job["steps"]
+        if step.get("uses", "").startswith("docker/build-push-action")
+    ]
+    assert len(tags) == 4
+    for tag in tags:
+        assert "github.run_id" in tag and "github.run_attempt" in tag, tag
+        assert not tag.endswith(":ci"), f"fixed image tag {tag!r}"
+
+    script = "\n".join(step.get("run", "") for step in job["steps"])
+    assert ":ci " not in script and ":ci\n" not in script, "a fixed :ci tag survives"
+    assert "--name orch-smoke " not in script, "the smoke container name must be per run"
+    assert "orch-smoke-$RUN_TAG" in script
+    assert "8000:8000" not in script, "publish an ephemeral host port"
+    assert "docker port" in script, "read the ephemeral port back"
+    assert "127.0.0.1:8000" not in script
+
+    teardown = [s for s in job["steps"] if "rmi" in s.get("run", "")]
+    assert teardown, "the run's images must be removed so the shared daemon's disk stays bounded"
+    assert teardown[-1].get("if") == "always()"
+    assert "docker rm -f" in teardown[-1]["run"]

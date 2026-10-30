@@ -127,6 +127,21 @@ def test_relay_service_publishes_a_port_and_persists_state() -> None:
     assert mounted_named, "the relay's state mount must be a declared named volume"
 
 
+def test_relay_ci_override_publishes_no_host_port() -> None:
+    """The CI override unpublishes the relay so two runs can share one daemon.
+
+    The base file maps ``3340:3340``; Compose appends list fields across files, so
+    the override needs ``ports: !reset []`` (the same trick as
+    ``server/docker-compose.ci.yml``). The text is checked rather than parsed
+    because PyYAML refuses the ``!reset`` tag.
+    """
+    override = REPO_ROOT / "deploy" / "compose.relay-ci.yml"
+    assert override.is_file(), "the relay CI override must exist"
+    text = override.read_text(encoding="utf-8")
+    assert re.search(r"^  relay:\n    ports: !reset \[\]$", text, re.MULTILINE)
+    assert "3340:" not in re.sub(r"^\s*#.*$", "", text, flags=re.MULTILINE)
+
+
 def test_relay_service_healthchecks_over_container_loopback() -> None:
     """The relay self-probes ``/healthz`` from inside the container over loopback.
 
