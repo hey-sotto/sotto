@@ -2,6 +2,7 @@
 # Copyright (C) 2026 SOTTO contributors
 """Tests for assembling the full evaluations summary page."""
 
+import json
 import re
 from pathlib import Path
 
@@ -62,3 +63,26 @@ def test_generate_writes_both_pages(tmp_path):
     assert names == {"evaluations.html", "evaluations-methodology.html"}
     for p in paths:
         assert "<!-- SLOT:" not in p.read_text()
+
+
+def test_tuning_note_sits_between_the_recommendation_and_the_dimensions(tmp_path):
+    comparison_dir = tmp_path / "comparison" / "v1"
+    comparison_dir.mkdir(parents=True)
+    data = json.loads(Path("eval/comparison/v1/comparison.json").read_text())
+    data["rows"][0]["tuned"] = True
+    data["rows"][0]["untuned"] = {
+        "safety": 100.0,
+        "tool": 80.0,
+        "multi_step": 60.0,
+        "ttft_ms": 120.0,
+    }
+    (comparison_dir / "comparison.json").write_text(json.dumps(data))
+    (tmp_path / "judging").symlink_to(Path("eval/judging").resolve())
+
+    page = render_methodology_html(tmp_path, TEMPLATES)
+
+    assert (
+        page.index("How the recommended model")
+        < page.index("Tuned and untuned scores")
+        < page.index("What each metric tests")
+    )

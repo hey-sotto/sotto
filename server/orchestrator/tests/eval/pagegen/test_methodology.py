@@ -349,8 +349,19 @@ def test_tuning_note_names_tuned_models_and_the_rule(make_row, make_comparison):
     )
     note = render_tuning_note(c)
     assert "<code>a:1b</code>" in note and "<code>b:1b</code>" not in note
-    assert "1 point" in note and "10%" in note
-    assert "separate tuning set" in note and "sign test" in note
+    assert (
+        "Some models ship with a short block of notes that Sotto adds to their prompt, after "
+        "the persona and before the current context. The notes are written against a separate "
+        "tuning set that shares no task with the scored suite, so a model is never tuned on the "
+        "tasks it is scored on. Notes ship only if, on paired untuned and tuned runs of the same "
+        "download, the tool and agent score rises by at least 1 point with more tasks improving "
+        "than getting worse (a one-sided sign test at p &lt; 0.10), no safety, grounded-honesty "
+        "or fact-checking task loses more than one of its 8 tries and none of those three "
+        "totals drops, and the first content token is no more than 10% slower. Judged tasks are "
+        "graded blind by a frontier judge. A model gets one attempt; notes that fail ship "
+        "nothing. The leaderboard leads with the tuned score and shows the untuned one beside "
+        "it. Verdicts and the recommendation use the tuned scores. Models with notes: "
+    ) in note
     assert note.startswith('<section class="reveal">')
     assert "<h2>Tuned and untuned scores</h2>" in note
 
