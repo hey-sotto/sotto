@@ -310,6 +310,44 @@ async def test_models_list_without_packaged_data(
     assert all(m["evaluation"] is None for m in body["models"])
 
 
+async def test_list_models_hides_models_that_cannot_chat(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """An embedding-only model is not offered as a model to talk to.
+
+    Ollama reports each tag's capabilities; a tag without ``completion`` (the memory
+    embedder, for one) cannot hold a conversation, so the picker never lists it. A
+    tag whose capabilities are unknown (an older engine) stays listed.
+    """
+    fake_client.installed = [
+        {"name": "gemma4:31b", "size": 21, "modified_at": None, "capabilities": ["completion"]},
+        {"name": "bge-m3:latest", "size": 1, "modified_at": None, "capabilities": ["embedding"]},
+        {"name": "older:1b", "size": 1, "modified_at": None, "capabilities": None},
+    ]
+    body = (await http.get("/v1/models")).json()
+    assert [m["name"] for m in body["models"]] == ["gemma4:31b", "older:1b"]
+
+
+async def test_set_active_refuses_a_model_that_cannot_chat(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """Picking an embedding-only model is a 400 that loads and saves nothing."""
+    prefs.set_active("gemma4:31b")
+    fake_client.installed = [
+        {"name": "gemma4:31b", "size": 21, "modified_at": None, "capabilities": ["completion"]},
+        {"name": "bge-m3:latest", "size": 1, "modified_at": None, "capabilities": ["embedding"]},
+    ]
+    response = await http.post("/v1/models/active", json={"model": "bge-m3"})
+    await wait_for_pending_releases()
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert error["code"] == "model_not_chat_capable"
+    assert error["type"] == "invalid_request_error"
+    assert fake_client.pinned == []
+    assert fake_client.unloaded == []
+    assert prefs.get_active() == "gemma4:31b"
+
+
 async def test_set_active_pins_then_persists(
     http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
 ) -> None:

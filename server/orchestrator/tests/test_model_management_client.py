@@ -39,6 +39,7 @@ async def test_list_models_normalizes_tags() -> None:
                         "size": 17,
                         "modified_at": "2026-01-01T00:00:00Z",
                         "digest": "sha256:aa",
+                        "capabilities": ["completion", "tools"],
                     },
                     {"name": "gemma4:31b", "size": 21, "modified_at": "2026-02-02T00:00:00Z"},
                 ]
@@ -53,8 +54,11 @@ async def test_list_models_normalizes_tags() -> None:
         "size": 17,
         "modified_at": "2026-01-01T00:00:00Z",
         "digest": "sha256:aa",
+        "capabilities": ["completion", "tools"],
     }
     assert models[1]["digest"] is None
+    # An engine too old to report capabilities leaves them unknown, not empty.
+    assert models[1]["capabilities"] is None
 
 
 async def test_list_models_skips_nameless_entries() -> None:

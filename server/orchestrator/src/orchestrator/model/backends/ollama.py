@@ -350,8 +350,10 @@ class OllamaModelClient:
 
         Returns:
             One entry per installed model, each ``{"name", "size", "modified_at",
-            "digest"}`` (missing fields normalized to None), so the app can render the
-            picker and a switch can tell two tags for the same weights apart.
+            "digest", "capabilities"}`` (missing fields normalized to None), so the app
+            can render the picker, a switch can tell two tags for the same weights
+            apart, and a model that cannot chat (``capabilities`` without
+            ``completion``, such as an embedding model) can be kept out of the picker.
 
         Raises:
             ModelBackendError: If the backend returns a non-2xx status or is
@@ -365,6 +367,7 @@ class OllamaModelClient:
                 "size": entry.get("size"),
                 "modified_at": entry.get("modified_at"),
                 "digest": entry.get("digest"),
+                "capabilities": entry.get("capabilities"),
             }
             for entry in models
             if entry.get("name")

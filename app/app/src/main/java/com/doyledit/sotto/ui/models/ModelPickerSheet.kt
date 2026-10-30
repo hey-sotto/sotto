@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -60,6 +61,9 @@ fun ModelPickerSheet(
             modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
+                // The sheet draws under the navigation bar, so the last row (the
+                // download field) needs the bar's height below it to stay tappable.
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp),
     ) {
         Text("Model", style = MaterialTheme.typography.titleLarge)

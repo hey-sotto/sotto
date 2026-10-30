@@ -82,7 +82,8 @@ fun ModelPickerBadge(
     if (open) {
         ModalBottomSheet(
             onDismissRequest = { open = false },
-            sheetState = rememberModalBottomSheetState(),
+            // A short list: open it whole rather than half-hidden behind the bottom edge.
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
             ModelPickerSheet(state = state, onIntent = viewModel::onIntent)
         }
