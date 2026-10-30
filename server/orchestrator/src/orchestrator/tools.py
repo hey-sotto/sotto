@@ -755,6 +755,23 @@ def effective_enabled(descriptor: ToolDescriptor, policy: ResolvedToolPolicy) ->
     return policy.enabled_global.get(name, False)
 
 
+def is_withheld(descriptor: ToolDescriptor, *, web_search_configured: bool) -> bool:
+    """Whether a tool is withheld from the model and from effective policy.
+
+    ``web_search`` is withheld when no search backend is configured, so the model
+    is never told about a tool that could only fail. This is the one copy of that
+    rule: the turn resolver and the effective-policy route both call it.
+
+    Arguments:
+        descriptor: The registry descriptor to test.
+        web_search_configured: Whether a web search backend is configured.
+
+    Returns:
+        True when the tool must not be offered or reported as callable.
+    """
+    return descriptor.name == "web_search" and not web_search_configured
+
+
 def resolve_turn_tools(
     policy: ResolvedToolPolicy,
     *,
@@ -785,7 +802,7 @@ def resolve_turn_tools(
     for descriptor in tools:
         if not descriptor.available:
             continue
-        if descriptor.name == "web_search" and not web_search_configured:
+        if is_withheld(descriptor, web_search_configured=web_search_configured):
             continue
         is_on = effective_enabled(descriptor, policy)
         target = enabled if is_on else disabled

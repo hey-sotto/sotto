@@ -53,7 +53,13 @@ from orchestrator.store import (
 from orchestrator.store import (
     Page as StorePage,
 )
-from orchestrator.tools import TOOL_REGISTRY, effective_enabled, is_phone_tool, is_registered_tool
+from orchestrator.tools import (
+    TOOL_REGISTRY,
+    effective_enabled,
+    is_phone_tool,
+    is_registered_tool,
+    is_withheld,
+)
 
 router = APIRouter(prefix="/v1", tags=["projects", "chats", "messages"])
 
@@ -778,9 +784,8 @@ def get_tool_policy(
         )
         # resolve_turn_tools withholds web_search entirely without a backend, so it
         # is not callable here either whatever the rows say.
-        effective = effective_enabled(descriptor, policy) and (
-            name != "web_search" or web_search_configured
-        )
+        withheld = is_withheld(descriptor, web_search_configured=web_search_configured)
+        effective = effective_enabled(descriptor, policy) and not withheld
         entries.append(
             EffectiveToolPolicyEntry(
                 name=name, executor=descriptor.executor, row=row, effective=effective

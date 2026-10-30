@@ -132,7 +132,7 @@ from orchestrator.store import Message, Project
 from orchestrator.sync_store import SyncStore, build_sync_store
 from orchestrator.tool_dispatch import ServerToolFn, SidecarToolDispatcher
 from orchestrator.tools_channel import SidecarControlChannel
-from orchestrator.turn_tools import apply_turn_tools
+from orchestrator.turn_tools import apply_turn_tools, normalize_peer
 from orchestrator.vector_index import build_vector_index
 from orchestrator.voice import router as voice_router
 
@@ -1703,7 +1703,7 @@ async def _complete_on_model(
             client=client,
             model=model,
             lease=lease,
-            peer_id=(x_sotto_peer or "").strip() or None,
+            peer_id=normalize_peer(x_sotto_peer),
         )
     except BaseException:
         # The response never formed (or the buffered turn failed), so no title is
@@ -1766,6 +1766,7 @@ async def _run_routed_turn(
         chat_id=chat_id,
         peer_id=peer_id,
         web_search_configured=load_tools_config().searxng_url is not None,
+        dispatch_enabled=_tool_dispatcher is not None,
     )
 
     # Inject the turn's relevant global memories so a Work fact never surfaces in a

@@ -20,7 +20,6 @@ contract specifies.
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
@@ -41,6 +40,7 @@ from orchestrator.stt.testing import ScriptedSttClient
 from orchestrator.stt.types import Transcript
 from orchestrator.tts.testing import ScriptedTtsClient
 from orchestrator.vector_index import InMemoryVectorIndex
+from voice_helpers import run_turn
 
 
 @pytest.fixture
@@ -76,78 +76,11 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
         yield ac
 
 
-def _parse_sse(text: str) -> list[tuple[str, object]]:
-    """Parse an SSE body into a list of (event, data) pairs.
-
-    ``data: [DONE]`` is surfaced as the pair ``("", "[DONE]")`` so a test can
-    assert the terminal sentinel is present and last.
-    """
-    events: list[tuple[str, object]] = []
-    event_name = ""
-    for block in text.strip().split("\n\n"):
-        if not block.strip():
-            continue
-        event_name = ""
-        data = ""
-        for line in block.splitlines():
-            if line.startswith("event:"):
-                event_name = line[len("event:") :].strip()
-            elif line.startswith("data:"):
-                data = line[len("data:") :].strip()
-        if data == "[DONE]":
-            events.append(("", "[DONE]"))
-        else:
-            events.append((event_name, json.loads(data)))
-    return events
-
-
-async def _run_turn(
-    client: httpx.AsyncClient,
-    turn_id: str,
-    *,
-    query: str = "",
-    uplink: bytes = b"ogg-opus-uplink",
-) -> tuple[httpx.Response, bytes, list[tuple[str, object]]]:
-    """Drive one full voice turn: the audio GET and the drive POST concurrently.
-
-    Returns the POST response, the concatenated downlink audio bytes, and the
-    parsed SSE events. The two requests run as concurrent tasks, mirroring the two
-    real connections the phone opens (audio.md section 7): the GET registers the
-    downlink and blocks on the turn's channel while the POST drives STT, the LLM,
-    and TTS, pushing synthesized audio into that channel.
-
-    They must be concurrent rather than sequential because httpx's ASGITransport
-    buffers each response in full before returning it, so awaiting the GET first
-    would block before the POST could ever drive the channel. The client-minted
-    turn id correlates them regardless of which task the loop runs first.
-    """
-    audio_url = f"/v1/voice/turn/{turn_id}/audio"
-    sse_url = f"/v1/voice/turn?turn_id={turn_id}{query}"
-    headers = {"X-Sotto-Contract": "1"}
-
-    async def get_audio() -> httpx.Response:
-        return await client.get(audio_url, headers={**headers, "Accept": "audio/ogg"})
-
-    async def drive() -> httpx.Response:
-        return await client.post(
-            sse_url,
-            content=uplink,
-            headers={**headers, "Content-Type": "audio/ogg; codecs=opus"},
-        )
-
-    audio_task = asyncio.create_task(get_audio())
-    post_resp = await drive()
-    audio_resp = await audio_task
-
-    assert audio_resp.status_code == 200
-    return post_resp, audio_resp.content, _parse_sse(post_resp.text)
-
-
 async def test_spoken_turn_returns_spoken_audio(
     client: httpx.AsyncClient, scripted: dict[str, object]
 ) -> None:
     """A spoken question returns spoken audio and the fixed SSE event sequence."""
-    post_resp, audio_bytes, events = await _run_turn(client, "turn-happy")
+    post_resp, audio_bytes, events = await run_turn(client, "turn-happy")
 
     assert post_resp.status_code == 200
     assert post_resp.headers["content-type"].startswith("text/event-stream")
@@ -181,7 +114,7 @@ async def test_turn_persists_user_and_assistant_to_store(
     client: httpx.AsyncClient, scripted: dict[str, object]
 ) -> None:
     """The turn writes the user transcript and the assistant reply to ChatStore."""
-    _, _, events = await _run_turn(client, "turn-persist")
+    _, _, events = await run_turn(client, "turn-persist")
     done_data = events[-2][1]
     assert isinstance(done_data, dict)
     chat_id = done_data["chat_id"]
@@ -202,7 +135,7 @@ async def test_multiple_sentences_emit_ordered_marks(
     client: httpx.AsyncClient, scripted: dict[str, object]
 ) -> None:
     """A multi-sentence reply is synthesized per sentence with ordered marks."""
-    _, _, events = await _run_turn(client, "turn-multi")
+    _, _, events = await run_turn(client, "turn-multi")
     marks = [data for name, data in events if name == "audio.mark"]
     assert len(marks) == 2
     assert [m["sentence_index"] for m in marks] == [0, 1]  # type: ignore[index]
@@ -284,7 +217,7 @@ async def test_stt_failure_emits_error_event(client: httpx.AsyncClient) -> None:
     app.dependency_overrides[get_tts_client] = lambda: tts
     app.dependency_overrides[voice.get_model_client] = lambda: model
     try:
-        _, _, events = await _run_turn(client, "turn-stt-fail")
+        _, _, events = await run_turn(client, "turn-stt-fail")
     finally:
         app.dependency_overrides.pop(get_stt_client, None)
         app.dependency_overrides.pop(get_tts_client, None)
@@ -400,7 +333,7 @@ async def test_voice_turn_recalls_global_memory_into_the_prompt(
     monkeypatch.setattr("orchestrator.main.store", build_store("memory"))
     monkeypatch.setattr("orchestrator.main._default_project_id", None)
 
-    _post, _audio, events = await _run_turn(client, "recall-turn")
+    _post, _audio, events = await run_turn(client, "recall-turn")
 
     assert any(name == "transcript" for name, _ in events)
     model = scripted["model"]
@@ -424,7 +357,7 @@ async def test_voice_turn_without_recall_still_answers(
     """
     monkeypatch.setattr("orchestrator.main._memory_retriever", None)
 
-    post, _audio, events = await _run_turn(client, "no-recall-turn")
+    post, _audio, events = await run_turn(client, "no-recall-turn")
 
     assert post.status_code == 200
     assert ("", "[DONE]") in events
@@ -452,7 +385,7 @@ async def test_voice_turn_dispatches_the_selected_model_with_its_notes(
         lambda tag: "Answer in one breath." if tag == "voice:tag" else None,
     )
 
-    _post, _audio, events = await _run_turn(client, "notes-turn")
+    _post, _audio, events = await run_turn(client, "notes-turn")
 
     assert events[-2][0] == "done"
     model = scripted["model"]

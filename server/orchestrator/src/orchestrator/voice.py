@@ -74,7 +74,7 @@ from orchestrator.tts.types import (
     TtsClient,
     TtsUnavailableError,
 )
-from orchestrator.turn_tools import apply_turn_tools
+from orchestrator.turn_tools import apply_turn_tools, normalize_peer
 
 logger = logging.getLogger(__name__)
 
@@ -632,6 +632,7 @@ async def _drive_turn(
             chat_id=chat_id,
             peer_id=peer_id,
             web_search_configured=load_tools_config().searxng_url is not None,
+            dispatch_enabled=main._tool_dispatcher is not None,
         )
         # Inject the turn's relevant global memories, symmetric with the text path
         # (main._recall_memories): best-effort, scope-filtered, and off by default,
@@ -853,7 +854,7 @@ async def voice_turn(
         stt_model=query.get("stt_model") or stt_config.model,
         voice=voice,
         speed=1.0,
-        peer_id=request.headers.get(audio_contract.PEER_HEADER, "").strip() or None,
+        peer_id=normalize_peer(request.headers.get(audio_contract.PEER_HEADER)),
         project_id=project.id,
         project_instructions=project.instructions,
         memory_overrides=project.memory_overrides,
