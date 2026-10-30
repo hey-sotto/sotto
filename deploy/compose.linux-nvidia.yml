@@ -15,7 +15,7 @@ services:
   ollama:
     # Pinned to a concrete release, not the mutable `latest` tag, so a `docker
     # compose pull` cannot silently swap the model engine (a runner/GGUF change
-    # could break the Gemma 4 tag contract the ModelRouter depends on). Bump this
+    # could break the Gemma 4 tag the orchestrator is configured to serve). Bump this
     # intentionally after verifying against the deployed Gemma 4 tags. Every other
     # image in this file is likewise version-pinned.
     image: ollama/ollama:0.31.1

@@ -10,13 +10,13 @@ import com.doyledit.sotto.chat.Role
  * Renders a conversation into the Gemma turn template for the on-device edge model.
  *
  * Off-network there is no orchestrator to assemble the prompt (docs/specs/agent-loop.md
- * section 5: the `edge` tier "runs on the phone, not the Mac", and the orchestrator MUST
- * NOT serve it), so the phone does that job itself. Gemma has no `system` role, so the
+ * section 5: the phone's model runs on the phone, and the orchestrator does not serve it),
+ * so the phone does that job itself. Gemma has no `system` role, so the
  * persona rides the first user turn, which is the template's documented shape.
  *
  * The rendered prompt ends with an open `<start_of_turn>model` so the runtime generates
  * the reply. Older turns are dropped oldest-first to fit [DEFAULT_MAX_CHARS], because E4B
- * carries a far smaller context than the Mac tiers and a blown context fails the turn
+ * carries a far smaller context than the Mac's model and a blown context fails the turn
  * outright. The newest user turn is never trimmed: half a question is a different question.
  */
 object GemmaPrompt {

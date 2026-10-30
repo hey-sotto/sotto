@@ -7,16 +7,10 @@ model tiers on the real Sotto host, across both serving backends. Backend is a
 benchmark axis, not a tier property: on Apple Silicon Ollama serves GGUF tags
 with llama.cpp and MLX-format tags (`*-mlx`) with the MLX engine.
 
-Reproduce with the committed harnesses (they read tags from config, never
-hardcoded):
-
-```bash
-cd server/orchestrator
-SOTTO_MODEL_FAST_MLX=gemma4:26b-mlx SOTTO_MODEL_QUALITY_MLX=gemma4:31b-mlx \
-  uv run python scripts/benchmark_tiers.py     # latency / throughput / memory
-SOTTO_MODEL_FAST_MLX=gemma4:26b-mlx SOTTO_MODEL_QUALITY_MLX=gemma4:31b-mlx \
-  uv run python scripts/eval_tool_calling.py   # tool-calling behavior
-```
+Historical: these numbers came from two harnesses, `scripts/benchmark_tiers.py`
+(latency, throughput, memory) and `scripts/eval_tool_calling.py` (tool-calling
+behavior). Both were deleted in #418 and cannot be rerun. `sotto-eval` measures
+models today.
 
 ## Setup
 

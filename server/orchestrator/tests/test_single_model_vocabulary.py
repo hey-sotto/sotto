@@ -64,11 +64,16 @@ BANNED = [
     r"(?i)\bfast tier\b",
     r"(?i)\bquality tier\b",
     r"(?i)tier routing",
+    r"(?i)fast/quality",
 ]
 
-# A line that records the removal may name what was removed. Keep it to the one
-# sentence a reader needs to clean up an old deployment.
+# A sentence that records the removal may name what was removed. Keep it to the one
+# sentence a reader needs to clean up an old deployment. The exemption covers that
+# sentence only: a paragraph is often one long line, and the rest of it is scanned.
 _REMOVAL_NOTE = "removed in #418"
+
+# A sentence ends at a full stop, question or exclamation mark followed by space.
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 
 # Build output, caches and virtualenvs are not sources.
 _SKIPPED_DIRS = {"node_modules", "build", "dist", "__pycache__"}
@@ -105,6 +110,33 @@ def _files(roots: list[str]) -> Iterator[Path]:
                 yield file
 
 
+def _hits(text: str) -> list[tuple[int, str]]:
+    """Find the banned terms in a text, outside any sentence that records the removal.
+
+    Arguments:
+        text: The file's text.
+
+    Returns:
+        One (line number, pattern) pair per banned pattern found in a sentence.
+    """
+    hits = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        for sentence in _SENTENCE_END.split(line):
+            if _REMOVAL_NOTE in sentence:
+                continue
+            hits += [(number, p) for p in BANNED if re.search(p, sentence)]
+    return hits
+
+
+def test_the_removal_sentence_may_name_what_was_removed() -> None:
+    assert _hits("These were removed in #418 (`SOTTO_MODEL_FAST`).") == []
+
+
+def test_another_sentence_on_the_same_line_is_still_scanned() -> None:
+    line = "These were removed in #418 (`SOTTO_MODEL_FAST`). Set SOTTO_MODEL_QUALITY here."
+    assert _hits(line) == [(1, r"SOTTO_MODEL_QUALITY")]
+
+
 def test_the_scan_covers_the_named_roots() -> None:
     # A renamed root would make the scan pass by finding nothing.
     for root in SCANNED:
@@ -117,9 +149,5 @@ def test_no_tier_vocabulary_is_left() -> None:
         rel = path.relative_to(REPO).as_posix()
         if rel in ALLOWED:
             continue
-        lines = path.read_text(errors="ignore").splitlines()
-        for number, line in enumerate(lines, start=1):
-            if _REMOVAL_NOTE in line:
-                continue
-            hits += [f"{rel}:{number}: {p}" for p in BANNED if re.search(p, line)]
+        hits += [f"{rel}:{n}: {p}" for n, p in _hits(path.read_text(errors="ignore"))]
     assert hits == []
