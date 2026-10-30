@@ -359,10 +359,14 @@ def _sync_node_addr(socket_path: Path, *, timeout: float = 10.0) -> list[str]:
 def _loopback_hint(node_id: str, direct_addresses: list[str]) -> dict[str, object]:
     """Build a dial hint that reaches a listener bound on all interfaces.
 
-    The CLI binds the endpoint on ``0.0.0.0``, so ``node.info`` advertises
-    ``0.0.0.0:<port>`` (and an IPv6 form). Rewrite the wildcard IPv4 address to
-    loopback and drop IPv6 so an offline, relay-disabled dial reaches the listener
-    at ``127.0.0.1``.
+    The CLI binds the endpoint on ``0.0.0.0``, and ``node.info`` advertises the
+    addresses the endpoint discovered (its interface IPs, for example
+    ``192.168.1.20:<port>``, plus IPv6 forms), never the wildcard (#374). Rewrite
+    every IPv4 address to loopback on the same port and drop IPv6, so an offline,
+    relay-disabled dial reaches the listener at ``127.0.0.1``. Dialing the
+    interface IPs instead would make the test depend on the host's firewall: a
+    host that drops inbound UDP on its LAN address (the Mac mini's pf rules)
+    times every dial out.
 
     Arguments:
         node_id: The listener's NodeId.
@@ -379,9 +383,9 @@ def _loopback_hint(node_id: str, direct_addresses: list[str]) -> dict[str, objec
         host = host.strip("[]")
         if ":" in host:  # an IPv6 literal; loopback IPv4 is enough offline
             continue
-        if host == "0.0.0.0":
-            host = "127.0.0.1"
-        fixed.append(f"{host}:{port}")
+        loopback = f"127.0.0.1:{port}"
+        if loopback not in fixed:
+            fixed.append(loopback)
     return {"node_id": node_id, "direct_addresses": fixed, "relay_url": None}
 
 

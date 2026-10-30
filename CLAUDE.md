@@ -116,28 +116,29 @@ the **phone edge** and in **packaging**:
   the banner around every message. `docs/specs/transport.md` section 2.6 now records both the gap
   and the peer-liveness semantics the dialer half should land with.
 - Sync (`sotto/sync/1`, epic #280): both halves now exist as libraries, and the sidecar now
-  carries the wire, but nothing on the Mac consumes it yet. The Mac has the canonical peer (change log with LWW on `updated_at`, tombstones
-  and cascade deletes, the 90-day GC horizon, `full_resync`, `SyncSession`/`SyncHub`, #284) and
-  the phone now has the mirror half (#285): a `sync/` package with the section 2.1 framing, the
-  change-record codec, a `SyncMirror` (LWW apply, atomic batch-plus-cursor, dirty tracking,
-  dead letters, buffered full-resync swap), a `SyncSession` that runs hello -> drain -> push ->
-  live, and a `SyncEngine` reconnect loop the `ToolLoopService` runs alongside the tool link.
-  `SyncProjectsClient` (which replaced `StubProjectsClient` in the production wiring) and
-  `SyncToolPolicyWriteThrough` read and write that mirror. The sidecar **serves the ALPN**: a
-  phone dial on `sotto/sync/1` passes exactly the `sotto/ctrl/1` admission (allowlist and revoked
-  check under the trust lock, `last_seen`, revocation teardown, the uni ack, the stream-setup
-  deadline) in one `handle_app_stream_incoming(conn, AppStreamKind)`, and lands in its own queue,
-  handed to a local consumer by `control.attach {"alpn": "sotto/sync/1"}` (absent `alpn` stays
-  ctrl; anything else is `bad_params`). Each plane has its own queue and receiver, so a sync stream
-  can never reach the tool channel. The ALPN router is an exhaustive match: an ALPN with no route
-  is closed with `unknown_alpn` (code 4) instead of falling through to the HTTP data bridge, and
-  the configurable data ALPN may not equal a reserved one. An attach whose local client hangs up
-  while waiting now returns without taking a stream (it used to orphan and swallow the next phone
-  stream), and a queued stream whose connection already closed is skipped. Still open: the
-  orchestrator never calls that attach or constructs a `SyncSession` (no acceptor in `main.py`), so
-  an admitted sync stream just waits in the sidecar's queue. Also open: the phone mirror is in-memory only, so
-  it backfills from `cursor = 0` each launch (the Room mirror the spec calls for is a drop-in
-  behind the `SyncMirror` seam); an applied `tool_toggle` is not yet projected onto the Mac's
+  carries the wire, but nothing on the Mac consumes it yet. The Mac has the canonical peer (change
+  log with LWW on `updated_at`, tombstones and cascade deletes, the 90-day GC horizon,
+  `full_resync`, `SyncSession`/`SyncHub`, #284) and the phone now has the mirror half (#285): a
+  `sync/` package with the section 2.1 framing, the change-record codec, a `SyncMirror` (LWW
+  apply, atomic batch-plus-cursor, dirty tracking, dead letters, buffered full-resync swap), a
+  `SyncSession` that runs hello -> drain -> push -> live, and a `SyncEngine` reconnect loop the
+  `ToolLoopService` runs alongside the tool link. `SyncProjectsClient` (which replaced
+  `StubProjectsClient` in the production wiring) and `SyncToolPolicyWriteThrough` read and write
+  that mirror. The sidecar **serves the ALPN**: a phone dial on `sotto/sync/1` passes exactly the
+  `sotto/ctrl/1` admission (allowlist and revoked check under the trust lock, `last_seen`,
+  revocation teardown, the uni ack, the stream-setup deadline) in one
+  `handle_app_stream_incoming(conn, AppStreamKind)`, and lands in its own queue, handed to a local
+  consumer by `control.attach {"alpn": "sotto/sync/1"}` (absent `alpn` stays ctrl; anything else
+  is `bad_params`). Each plane has its own queue and receiver, so a sync stream can never reach
+  the tool channel. The ALPN router is an exhaustive match: an ALPN with no route is closed with
+  `unknown_alpn` (code 4) instead of falling through to the HTTP data bridge, and the configurable
+  data ALPN may not equal a reserved one. An attach whose local client hangs up while waiting now
+  returns without taking a stream (it used to orphan and swallow the next phone stream), and a
+  queued stream whose connection already closed is skipped. Still open: the orchestrator never
+  calls that attach or constructs a `SyncSession` (no acceptor in `main.py`), so an admitted sync
+  stream just waits in the sidecar's queue. Also open: the phone mirror is in-memory only, so it
+  backfills from `cursor = 0` each launch (the Room mirror the spec calls for is a drop-in behind
+  the `SyncMirror` seam); an applied `tool_toggle` is not yet projected onto the Mac's
   `tool_policy` row, which is why the interim REST route cannot be deleted; and `ProjectsClient`
   is still a one-shot suspend read, so the workspace samples the mirror at launch instead of
   observing `SyncMirror.snapshot`, and a backfill that lands afterwards does not repaint.
@@ -791,6 +792,17 @@ the **phone edge** and in **packaging**:
   head suffices; a keep-alive reuse of one tunnel for a second request would need per-request
   stamping. (The first cut stamped unconditionally and stalled non-HTTP round trips, which the
   integration tests caught: run `cargo test`, not just `cargo test --lib`, for the sidecar.)
+  **A refusal is reported the same however fast the dialer is.** The listener refuses an
+  unpaired peer by closing the connection right after the handshake, so a dialer that was slow
+  to reach `open_bi` found the connection already closed and reported `dial_failed` instead of
+  `peer_not_allowed` (the recurring `test_unpaired_dialer_is_rejected_with_no_acceptance`
+  flake). Every dial step (`connect`, `open_bi`, the ack wait) now reads the verdict out of the
+  close through one mapping, and the pairing dial does the same for a no-offer close
+  (`pairing_expired`). Any new dialer-side step must map a connection error through
+  `map_conn_error` (or `map_pair_conn_error`), never straight to `dial_failed`. That
+  integration test's dial hint is also loopback-only now: since #374 `node.info` advertises
+  interface IPs rather than `0.0.0.0`, so the old hint dialed the LAN address and timed out on a
+  host whose firewall drops inbound UDP (the mini).
 - Data at rest (epic #309): the orchestrator half of the client-side-encrypted store landed
   (#311). `crypto.py` holds a 32-byte AES-256-GCM session key in RAM only (never written to
   disk, dropped on `lock()`) and seals values into a versioned `sotto:enc:v1:` envelope with a

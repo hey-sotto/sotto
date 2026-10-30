@@ -588,3 +588,48 @@ async fn abandoned_attach_does_not_consume_next_stream() {
         expect_bytes(&mut fresh, &opening, "the stream after an abandoned attach").await;
     }
 }
+
+/// Read the dialer's `status.active_tunnels` over a fresh control connection.
+async fn dialer_active_tunnels(topo: &Topology) -> u64 {
+    let mut reader = BufReader::new(connect_retry(&topo.dialer_socket).await);
+    send_json(
+        &mut reader,
+        serde_json::json!({"id": "s", "method": "status", "params": {}}),
+    )
+    .await;
+    let resp = read_json(&mut reader, Duration::from_secs(5)).await;
+    assert_eq!(resp["ok"], true, "status failed: {resp}");
+    resp["result"]["active_tunnels"].as_u64().unwrap()
+}
+
+#[tokio::test]
+async fn a_sync_stream_is_not_counted_as_a_data_tunnel() {
+    let topo = Topology::paired().await;
+    assert_eq!(dialer_active_tunnels(&topo).await, 0);
+
+    // A live sync stream opened through tunnel.open is not a data tunnel, so the
+    // gauge the status surface reports stays at zero.
+    let _sync = topo.open_sync(&frame(b"hello")).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        dialer_active_tunnels(&topo).await,
+        0,
+        "a sync stream must not count as an active data tunnel"
+    );
+
+    // Positive control: a data tunnel on the default ALPN does count.
+    let mut data = BufReader::new(connect_retry(&topo.dialer_socket).await);
+    send_json(
+        &mut data,
+        serde_json::json!({
+            "id": "data",
+            "method": "tunnel.open",
+            "params": {"node_id": topo.listener.node_id(), "node_addr": topo.hint()}
+        }),
+    )
+    .await;
+    let resp = read_json(&mut data, Duration::from_secs(10)).await;
+    assert_eq!(resp["ok"], true, "data tunnel.open failed: {resp}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(dialer_active_tunnels(&topo).await, 1);
+}

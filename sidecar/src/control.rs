@@ -23,8 +23,9 @@ use tokio::sync::{Mutex, Notify};
 use tracing::{debug, warn};
 
 use crate::error::{Code, ControlError};
-use crate::node::{AppStreamKind, ControlStream, Role, Sidecar, GRACEFUL_CLOSE};
+use crate::node::{ControlStream, Role, Sidecar, GRACEFUL_CLOSE};
 use crate::protocol::{err_line, ok_line, HelloResult, NodeAddrWire, Request, PROTOCOL_VERSION};
+use crate::routing::AppStreamKind;
 use crate::SIDECAR_VERSION;
 
 /// The 1 MiB control-frame ceiling (transport spec 2.2 and the section 10
@@ -621,12 +622,20 @@ async fn upgrade_control_attach(
         &req.id,
         json!({"node_id": node_id, "direct": stream.direct, "alpn": kind.as_str()}),
     );
+    // Remaining window: a client that leaves after the stream is taken but before
+    // this line is written fails the write, the stream is dropped, and the phone
+    // redials.
     write_owned(&mut write_half, &response).await?;
 
     passthrough_control(stream, reader, write_half).await
 }
 
 /// Resolve once the local client has hung up (end of stream or a read error).
+///
+/// End of stream is what a half-close of the client's write side looks like too,
+/// so a client that shuts down its write half while it waits is treated as gone:
+/// a `control.attach` consumer must keep its write side open until the answer
+/// arrives (transport spec 2.6).
 ///
 /// Uses `fill_buf`, which consumes nothing, so any bytes the client sent early stay
 /// buffered for the passthrough. A client that does send early has evidently not
@@ -696,6 +705,7 @@ async fn upgrade_tunnel(
         }
     };
 
+    let is_data = sidecar.is_data_alpn(params.alpn.as_deref());
     let tunnel = match sidecar
         .open_tunnel(&params.node_id, params.node_addr, params.alpn.as_deref())
         .await
@@ -717,7 +727,9 @@ async fn upgrade_tunnel(
     // iroh bytes back. The sidecar imposes no framing; the carried HTTP frames
     // itself. `copy_bidirectional` propagates a half-close on either side, which a
     // backend that frames by EOF and SSE responses both depend on.
-    let _guard = sidecar.tunnel_guard();
+    // Only a data tunnel counts toward `status.active_tunnels`; a stream on another
+    // ALPN (the phone's sync stream) is not a data tunnel (transport spec 2.6).
+    let _guard = is_data.then(|| sidecar.tunnel_guard());
     let (conn, send, recv) = tunnel.into_stream();
     let mut client = tokio::io::join(reader, write_half);
     let mut peer = tokio::io::join(recv, send);

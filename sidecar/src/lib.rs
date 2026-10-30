@@ -16,6 +16,7 @@ pub mod launch;
 pub mod node;
 pub mod pair;
 pub mod protocol;
+pub mod routing;
 pub mod smoke;
 pub mod trust;
 

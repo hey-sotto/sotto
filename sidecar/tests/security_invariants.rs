@@ -462,20 +462,18 @@ async fn tunnel_open(
     (resp, reader)
 }
 
-/// Bytes that arrive on `reader` within `window` (0 if it stays silent).
-async fn bytes_within(reader: &mut BufReader<UnixStream>, window: Duration) -> usize {
-    let mut total = 0;
-    let mut buf = [0u8; 256];
-    let _ = tokio::time::timeout(window, async {
-        loop {
-            match reader.read(&mut buf).await {
-                Ok(0) | Err(_) => break,
-                Ok(n) => total += n,
-            }
-        }
-    })
-    .await;
-    total
+/// Assert a waiting `control.attach` consumer stays exactly as it was for
+/// `window`: no reply line, no passthrough byte, and still open. A socket the
+/// listener closed would also deliver zero bytes, so end of stream fails the
+/// assertion rather than passing as silence.
+async fn assert_consumer_silent(reader: &mut BufReader<UnixStream>, window: Duration, what: &str) {
+    let mut byte = [0u8; 1];
+    match tokio::time::timeout(window, reader.read(&mut byte)).await {
+        Err(_) => {}
+        Ok(Ok(0)) => panic!("{what}: the consumer's socket was closed instead of left waiting"),
+        Ok(Ok(_)) => panic!("{what}: a byte reached the consumer"),
+        Ok(Err(e)) => panic!("{what}: the consumer's read failed: {e}"),
+    }
 }
 
 #[tokio::test]
@@ -518,16 +516,18 @@ async fn unpaired_peer_on_sync_alpn_gets_nothing() {
     let _ = phone.get_mut().write_all(b"\x00\x00\x00\x05hello").await;
 
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(
-        bytes_within(&mut sync_consumer, Duration::from_millis(700)).await,
-        0,
-        "zero bytes may reach the sync consumer from an unpaired peer"
-    );
-    assert_eq!(
-        bytes_within(&mut ctrl_consumer, Duration::from_millis(300)).await,
-        0,
-        "zero bytes may reach the ctrl consumer from an unpaired peer"
-    );
+    assert_consumer_silent(
+        &mut sync_consumer,
+        Duration::from_millis(700),
+        "the sync consumer, after an unpaired sync dial",
+    )
+    .await;
+    assert_consumer_silent(
+        &mut ctrl_consumer,
+        Duration::from_millis(300),
+        "the ctrl consumer, after an unpaired sync dial",
+    )
+    .await;
     assert_eq!(backend.conns.load(Ordering::SeqCst), 0);
     assert_eq!(backend.bytes.load(Ordering::SeqCst), 0);
 }
@@ -660,11 +660,12 @@ async fn revoked_peer_queued_sync_stream_is_not_handed_out() {
     // A consumer that attaches afterwards is never handed the revoked peer's stream:
     // no attach answer, no byte.
     let mut consumer = attach(&listener_socket, SYNC).await;
-    assert_eq!(
-        bytes_within(&mut consumer, Duration::from_millis(800)).await,
-        0,
-        "a revoked peer's queued sync stream must not be handed out"
-    );
+    assert_consumer_silent(
+        &mut consumer,
+        Duration::from_millis(800),
+        "a consumer attaching after the revoke of a queued sync stream",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -695,6 +696,9 @@ async fn unknown_alpn_is_closed_not_bridged() {
     // never reaches the orchestrator's port.
     let (resp, mut phone) = tunnel_open(&dialer_socket, &listener, Some("sotto/bogus/1")).await;
     assert_eq!(resp["ok"], false, "an unknown ALPN must not open: {resp}");
+    // The refusal is the handshake's (no shared ALPN), not the trust check's: the
+    // peer is paired, so a trust verdict here would mean the connection formed.
+    assert_eq!(resp["error"]["code"], "dial_failed", "{resp}");
     let _ = phone.get_mut().write_all(b"\x00\x01raw bytes").await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(backend.conns.load(Ordering::SeqCst), 0);
