@@ -184,7 +184,7 @@ The phone applies each change to Room under the LWW rule, then advances its curs
 
 Changes carry no `seq`. The phone sends every locally dirty record. Order within a batch should be parent-before-child (project, then chat, then message) but the Mac must not rely on order for correctness (see Section 7.6 on dangling references).
 
-The phone puts at most 500 changes in one `push` and sends the next chunk only after the previous `push_ack`, when the acknowledged records are no longer dirty. A phone with more dirty records than that (a long offline stretch, a first sync) therefore drains them over several pushes rather than sending one the Mac would refuse for its size.
+The phone puts at most 500 changes in one `push` and sends the next chunk only after the previous `push_ack`, when the acknowledged records are no longer dirty. A phone with more dirty records than that (a long offline stretch, a first sync) therefore drains them over several pushes rather than sending one the Mac would refuse for its size. The wire carries no request id, so the phone keeps exactly one push in flight and takes the first `push_ack` after it as its answer; a `push_ack` that arrives with no push in flight (a duplicate or an unsolicited one) is ignored. A record an answered push leaves dirty and unchanged (a `stale` without a `winner`, an `applied` without a `seq`, an unknown status, or no result for it) is not resent on its own: it rides along with the next push a local write causes, and the next session tries it again, so a malformed answer can never make the phone push in a loop.
 
 ### 5.6 `push_ack` (Mac to phone)
 
@@ -208,6 +208,8 @@ Per pushed change, exactly one result:
 - `rejected`: the change is malformed or references a missing parent that will never arrive (Section 7.6). Carries a `reason` string. The phone moves it to a local dead-letter and surfaces it; it is not retried automatically.
 
 The Mac assigns `seq` to applied pushes from the same monotonic counter it uses for its own changes, so a pushed change reappears in the phone's next `pull` with a consistent `seq`. A phone must tolerate seeing its own just-acked change again in a later `batch` (idempotent apply by LWW).
+
+A record identical to a dirty local one (same `updated_at`, `updated_by`, op, and `fields`) is the phone's own push coming back, even though it only ties under LWW: a `push_ack` lost to a dropped link leaves the record dirty, and the next drain (or the `stale` answer to a re-push) returns that same record with its `seq`. The phone then clears the dirty flag and adopts the `seq`, in the drain and in the `stale` overwrite alike. Without this the record would tie, stay dirty, and be pushed again on every round.
 
 ### 5.7 `ping` / `pong`
 

@@ -458,6 +458,25 @@ class ToolPolicyStoreTest {
         }
 
     @Test
+    fun clearAllLockedRefusesToRunWithoutThePolicyLock() =
+        runBlocking {
+            val job = SupervisorJob()
+            val scope = CoroutineScope(job + Dispatchers.IO)
+            val store = ToolPolicyStore(dataStore(policyFile(), scope), scope)
+            store.setEnabled("send_sms", true)
+
+            val unlocked = runCatching { store.clearAllLocked(emptySet()) }.exceptionOrNull()
+            assertTrue("expected an IllegalStateException, got $unlocked", unlocked is IllegalStateException)
+            // The refused call wrote nothing.
+            assertTrue(store.current().getValue("send_sms").enabled)
+
+            val offs = store.withPolicyLock { store.clearAllLocked(emptySet()) }
+            assertEquals(listOf("send_sms"), offs.map { it.tool })
+            assertFalse(store.current().getValue("send_sms").enabled)
+            job.cancelAndJoin()
+        }
+
+    @Test
     fun isDisabledBeforePolicyLoads() =
         runBlocking {
             val job = SupervisorJob()

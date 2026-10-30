@@ -21,7 +21,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 /** A sync session that ended on a protocol fault; the engine reconnects from it. */
 class SyncProtocolException(message: String) : Exception(message)
@@ -92,12 +92,16 @@ class SyncSession(
 ) {
     private val drained = CompletableDeferred<Unit>()
 
-    // One signal per push_ack, so the pusher sends the next chunk only after the last one
-    // was answered.
+    // One signal per answered push, so the pusher sends the next chunk only after the last
+    // one was answered.
     private val acks = Channel<Unit>(Channel.UNLIMITED)
 
-    // Written by the pusher and read by the reader, so it is shared across two coroutines.
-    private val inFlight = ConcurrentHashMap<String, SyncChange>()
+    // The push awaiting its push_ack, by record id, or null when none is. Set by the pusher
+    // and taken by the reader, so it is shared across two coroutines. The wire carries no
+    // request id and the pusher keeps one push in flight, so the first push_ack after a push
+    // answers it; one that arrives with nothing in flight is a duplicate or unsolicited, and
+    // is ignored rather than releasing a second push or resolving records it never named.
+    private val inFlight = AtomicReference<Map<String, SyncChange>?>(null)
     private val resyncBuffer = mutableListOf<SyncChange>()
     private var resyncing = false
     private var epoch: String? = null
@@ -197,9 +201,10 @@ class SyncSession(
 
     /** Resolve one `push_ack`: clear, overwrite, or dead-letter per result (section 5.6). */
     private suspend fun onPushAck(message: JsonObject) {
+        val answered = inFlight.getAndSet(null) ?: return
         message["results"]?.jsonArray.orEmpty().map { it.jsonObject }.forEach { result ->
             val id = result["id"]?.jsonPrimitive?.content ?: return@forEach
-            val pushed = inFlight.remove(id) ?: return@forEach
+            val pushed = answered[id] ?: return@forEach
             when (result["status"]?.jsonPrimitive?.content) {
                 "applied" -> result["seq"]?.jsonPrimitive?.longOrNull?.let { mirror.markApplied(pushed, it) }
                 "stale" ->
@@ -220,29 +225,43 @@ class SyncSession(
      * carries at most [MAX_PUSH_CHANGES] records, because the Mac refuses a larger one
      * (sync.md section 5.5); the next chunk goes out only after the previous `push_ack`, when
      * the acknowledged records are no longer dirty.
+     *
+     * A record an answered push left dirty and unchanged (a `stale` with no winner, an
+     * `applied` with no seq, a status this build does not know, or no result at all) is not
+     * pushed again on its own: re-reading the mirror after every ack would otherwise resend
+     * it at link speed for as long as the session lives. It rides along with the next push a
+     * local write causes, and every new session tries it afresh.
      */
     private suspend fun pushLoop() {
         drained.await()
+        // What the answered pushes left unresolved, by id, as it was pushed.
+        val unresolved = mutableMapOf<String, SyncChange>()
         while (true) {
             outbox.drainSignals()
-            val chunk = mirror.pending().take(MAX_PUSH_CHANGES)
-            if (chunk.isEmpty()) {
+            // Stamp this phone's endpoint id: a local write is authored before the sidecar
+            // is asked who we are, and the Mac requires a non-empty writer.
+            val pending = mirror.pending().map { it.copy(updatedBy = it.updatedBy.ifBlank { stream.deviceId }) }
+            val byId = pending.associateBy { it.id }
+            // A record that was resolved, or edited since it was pushed, is no longer a repeat.
+            unresolved.entries.retainAll { (id, pushed) -> byId[id]?.isSameEditAs(pushed) == true }
+            val (repeats, fresh) = pending.partition { it.id in unresolved }
+            if (fresh.isEmpty()) {
                 outbox.awaitWrite()
                 continue
             }
-            // Stamp this phone's endpoint id: a local write is authored before the sidecar
-            // is asked who we are, and the Mac requires a non-empty writer.
-            val stamped = chunk.map { it.copy(updatedBy = it.updatedBy.ifBlank { stream.deviceId }) }
-            stamped.forEach { inFlight[it.id] = it }
+            // New records first, so a full set of repeats can never crowd them out.
+            val chunk = (fresh + repeats).take(MAX_PUSH_CHANGES)
+            inFlight.set(chunk.associateBy { it.id })
             stream.send(
                 buildJsonObject {
                     put("type", PUSH)
-                    putJsonArray("changes") { stamped.forEach { add(it.toWire()) } }
+                    putJsonArray("changes") { chunk.forEach { add(it.toWire()) } }
                 },
             )
             // Read the mirror again only once this push is answered: by then its records
             // are clean, so the next read holds the next chunk and any write made meanwhile.
             acks.receive()
+            chunk.forEach { unresolved[it.id] = it }
         }
     }
 

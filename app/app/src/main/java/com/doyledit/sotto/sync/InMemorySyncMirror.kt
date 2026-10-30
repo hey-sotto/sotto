@@ -136,7 +136,9 @@ class InMemorySyncMirror : SyncMirror {
         mutex.withLock {
             state.update { current ->
                 val records = current.records.toMutableMap()
-                if (winner.wins(records[winner.id]?.change)) applyOne(records, winner)
+                // applyOne keeps a newer local edit and clears a dirty record the winner is
+                // identical to, which is the Mac reporting the push already held.
+                applyOne(records, winner)
                 // The winner already carries a seq, so adopting it keeps the cursor from
                 // re-pulling a change the phone has just been handed (section 5.6).
                 val cursor = maxOf(current.cursor, winner.seq ?: 0L)
@@ -160,12 +162,21 @@ class InMemorySyncMirror : SyncMirror {
     }
 }
 
-/** Apply one record under LWW: a winning delete drops the row, a winning upsert stores it. */
+/**
+ * Apply one record under LWW: a winning delete drops the row, a winning upsert stores it.
+ *
+ * A record identical to a dirty local one is applied too, although it only ties: that is the
+ * phone's own push coming back (a drain after a lost `push_ack`, or a `stale` answer to a
+ * re-push), so the push already landed and the record is clean. Skipping it on the tie would
+ * leave it dirty forever, to be pushed, tied and answered `stale` again on every round.
+ */
 private fun applyOne(
     records: MutableMap<String, MirroredRecord>,
     change: SyncChange,
 ) {
-    if (!change.wins(records[change.id]?.change)) return
+    val stored = records[change.id]
+    val ownPushReturned = stored != null && stored.dirty && change.isSameEditAs(stored.change)
+    if (!ownPushReturned && !change.wins(stored?.change)) return
     if (change.isDelete) {
         // The Mac is the authority on deletion, so the phone keeps no tombstone of its own
         // (section 9): the row simply goes, and the delete has already won LWW here.

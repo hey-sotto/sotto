@@ -128,6 +128,50 @@ class InMemorySyncMirrorTest {
         }
 
     @Test
+    fun `a drained record identical to a dirty local one clears it and adopts its seq`() =
+        runTest {
+            // A push the Mac applied whose ack was lost: the phone still holds it dirty, and
+            // the next drain carries the very same record back with its seq. It ties under
+            // LWW, so only an identity check can tell the phone the push already landed.
+            val mirror = InMemorySyncMirror()
+            val pushed = chat("c1", title = "Local", updatedAt = 5).copy(updatedBy = "phone")
+            assertTrue(mirror.seed(pushed))
+
+            mirror.applyBatch(listOf(pushed.copy(seq = 12)), nextCursor = 12)
+
+            assertTrue(mirror.pending().isEmpty())
+            assertEquals(12L, mirror.snapshot.value.records.getValue("c1").change.seq)
+        }
+
+    @Test
+    fun `a stale winner identical to the dirty record clears it`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val pushed = chat("c1", title = "Local", updatedAt = 5).copy(updatedBy = "phone")
+            assertTrue(mirror.seed(pushed))
+
+            mirror.overwrite(pushed.copy(seq = 12))
+
+            assertTrue(mirror.pending().isEmpty())
+            assertEquals(12L, mirror.snapshot.value.records.getValue("c1").change.seq)
+            assertEquals(12L, mirror.cursor())
+        }
+
+    @Test
+    fun `a tied record that differs from the dirty one leaves it dirty`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val local = chat("c1", title = "Local", updatedAt = 5).copy(updatedBy = "phone")
+            assertTrue(mirror.seed(local))
+
+            // Same clock and writer, other content: not the push coming back, so not adopted.
+            mirror.applyBatch(listOf(local.copy(seq = 12, fields = chat("c1", title = "Other").fields)), 12)
+            mirror.overwrite(local.copy(seq = 13, updatedBy = "mac"))
+
+            assertEquals(listOf(local), mirror.pending())
+        }
+
+    @Test
     fun `a rejected push is dead-lettered and not retried`() =
         runTest {
             val mirror = InMemorySyncMirror()

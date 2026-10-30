@@ -326,6 +326,9 @@ class ToolPolicyStore(
      *     The off toggles it recorded.
      */
     internal suspend fun clearAllLocked(alsoTools: Set<String>): List<ToolToggle> {
+        // A Mutex has no owner check, so this cannot prove the caller is the holder, only
+        // that someone is; it still catches the plain mistake of calling it unlocked.
+        check(policyLock.isLocked) { "clearAllLocked needs the caller to hold withPolicyLock" }
         var written: List<ToolToggle> = emptyList()
         dataStore.edit { prefs ->
             migrate(prefs)
