@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from collections.abc import Sequence
 
 from sqlalchemy import Select, delete, func, or_, select, tuple_
 from sqlalchemy.orm import Session, sessionmaker
@@ -156,6 +157,22 @@ class SqlChatStore(ChatStore):
         with self._session_factory() as session:
             rows = session.execute(stmt).scalars().all()
         return {row.tool_name: bool(row.enabled) for row in rows}
+
+    def project_tool_overrides_many(
+        self, project_ids: Sequence[ProjectId]
+    ) -> dict[ProjectId, dict[str, bool]]:
+        """Derive several override maps in one query. See ChatStore."""
+        out: dict[ProjectId, dict[str, bool]] = {project_id: {} for project_id in project_ids}
+        if not out:
+            return out
+        stmt = select(ToolPolicyRow).where(
+            ToolPolicyRow.scope == "project", ToolPolicyRow.scope_id.in_(list(out))
+        )
+        with self._session_factory() as session:
+            rows = session.execute(stmt).scalars().all()
+        for row in rows:
+            out[row.scope_id][row.tool_name] = bool(row.enabled)
+        return out
 
     def delete_project(self, project_id: ProjectId) -> None:
         """Delete a project and everything scoped to it. See ChatStore.delete_project.

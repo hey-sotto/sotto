@@ -20,12 +20,15 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Query, Response, status
 
+from orchestrator.config import load_tools_config
 from orchestrator.errors import APIError
 from orchestrator.memory_policy import MemoryOverrideError, MemoryOverrides
 from orchestrator.schemas import (
     ChatCreate,
     ChatOut,
     ChatUpdate,
+    EffectiveToolPolicy,
+    EffectiveToolPolicyEntry,
     MessageOut,
     Page,
     ProjectCreate,
@@ -34,6 +37,7 @@ from orchestrator.schemas import (
     ToolCatalog,
     ToolCatalogEntry,
     ToolPolicyOut,
+    ToolPolicyRowOut,
     ToolPolicySet,
 )
 from orchestrator.store import (
@@ -48,7 +52,7 @@ from orchestrator.store import (
 from orchestrator.store import (
     Page as StorePage,
 )
-from orchestrator.tools import TOOL_REGISTRY, is_phone_tool, is_registered_tool
+from orchestrator.tools import TOOL_REGISTRY, effective_enabled, is_phone_tool, is_registered_tool
 
 router = APIRouter(prefix="/v1", tags=["projects", "chats", "messages"])
 
@@ -159,9 +163,36 @@ def _memory_overrides(raw: dict[str, object] | None) -> MemoryOverrides:
         ) from exc
 
 
+def _unknown_tool(tool_name: str, *, param: str) -> APIError:
+    """Build the 422 ``unknown_tool`` error for a name outside the live registry."""
+    return APIError(
+        status_code=422,
+        message=f"unknown tool: {tool_name}",
+        type_="invalid_request_error",
+        param=param,
+        code="unknown_tool",
+    )
+
+
+def _phone_tool_on(tool_name: str, *, param: str) -> APIError:
+    """Build the 422 ``invalid_tool_policy`` error for a phone tool set on per project."""
+    return APIError(
+        status_code=422,
+        message=(
+            f"{tool_name} is a phone tool; phone tools can only be turned off "
+            "per project, and turned on only globally"
+        ),
+        type_="invalid_request_error",
+        param=param,
+        code="invalid_tool_policy",
+    )
+
+
 def _tool_overrides(raw: dict[str, bool] | None) -> dict[str, bool]:
     """Validate a request's ``tool_overrides`` before it is written as policy rows.
 
+    Every key must be a registered tool, the same rule ``PUT /v1/tools/policy``
+    applies, so a typo is refused instead of stored as a row that never matches.
     A phone tool can only be turned off per project: ``tool.invoke`` carries no
     project, so the phone vetoes against its global toggle and the resolver ignores
     a project-scope "on" for it (tools.md 4.2). Rejecting it here, rather than
@@ -174,35 +205,36 @@ def _tool_overrides(raw: dict[str, bool] | None) -> dict[str, bool]:
         The validated map, empty when absent.
 
     Raises:
-        APIError: 422 ``invalid_tool_policy`` when a phone tool is set to true.
+        APIError: 422 ``unknown_tool`` when a key is not a registered tool, or 422
+            ``invalid_tool_policy`` when a phone tool is set to true.
     """
     overrides = raw or {}
     for tool_name, enabled in overrides.items():
+        if not is_registered_tool(tool_name):
+            raise _unknown_tool(tool_name, param="tool_overrides")
         if enabled and is_phone_tool(tool_name):
-            raise APIError(
-                status_code=422,
-                message=(
-                    f"{tool_name} is a phone tool; phone tools can only be turned off "
-                    "per project, and turned on only globally"
-                ),
-                type_="invalid_request_error",
-                param="tool_overrides",
-                code="invalid_tool_policy",
-            )
+            raise _phone_tool_on(tool_name, param="tool_overrides")
     return overrides
 
 
-def _project_out(project: Project) -> ProjectOut:
+def _project_out(project: Project, tool_overrides: dict[str, bool] | None = None) -> ProjectOut:
     """Render a stored project as its response model.
 
     The tool overrides are derived from the project's policy rows, not stored on
     the project.
+
+    Arguments:
+        project: The stored project.
+        tool_overrides: The project's override map when the caller already read it
+            (a listing reads a whole page at once), else read here.
     """
+    if tool_overrides is None:
+        tool_overrides = get_store().project_tool_overrides(project.id)
     return ProjectOut(
         id=project.id,
         name=project.name,
         instructions=project.instructions,
-        tool_overrides=get_store().project_tool_overrides(project.id),
+        tool_overrides=tool_overrides,
         memory_overrides=project.memory_overrides.to_dict(),
         created_at=project.created_at,
     )
@@ -269,8 +301,9 @@ def create_project(body: ProjectCreate) -> ProjectOut:
 
     Raises:
         APIError: 422 when ``memory_overrides`` carries an unknown-typed or
-            out-of-range knob (memory.md section 5), or ``invalid_tool_policy`` when
-            ``tool_overrides`` turns a phone tool on.
+            out-of-range knob (memory.md section 5), ``unknown_tool`` when
+            ``tool_overrides`` names an unregistered tool, or ``invalid_tool_policy``
+            when it turns a phone tool on.
     """
     memory_overrides = _memory_overrides(body.memory_overrides)
     tool_overrides = _tool_overrides(body.tool_overrides)
@@ -305,7 +338,9 @@ def list_projects(
         page = get_store().list_projects(limit=limit, cursor=cursor)
     except ValueError as exc:
         raise _bad_cursor(exc) from exc
-    return _page(page, _project_out)
+    # One read for the whole page, not one query per project.
+    overrides = get_store().project_tool_overrides_many([p.id for p in page.items])
+    return _page(page, lambda project: _project_out(project, overrides[project.id]))
 
 
 @router.get("/projects/{project_id}")
@@ -350,8 +385,9 @@ def update_project(project_id: str, body: ProjectUpdate) -> ProjectOut:
 
     Raises:
         APIError: 404 when no such project exists, 422 when ``memory_overrides``
-            carries an unknown-typed or out-of-range knob (memory.md section 5), or
-            ``invalid_tool_policy`` when ``tool_overrides`` turns a phone tool on.
+            carries an unknown-typed or out-of-range knob (memory.md section 5),
+            ``unknown_tool`` when ``tool_overrides`` names an unregistered tool, or
+            ``invalid_tool_policy`` when it turns a phone tool on.
     """
     present = body.model_fields_set
     changes: dict[str, object] = {}
@@ -613,16 +649,11 @@ def put_tool_policy(body: ToolPolicySet) -> ToolPolicyOut:
 
     Raises:
         APIError: 422 when the tool name is not registered, or the scope, scope_id,
-            or confirm value is invalid (tools.md sections 4.2, 5).
+            or confirm value is invalid (tools.md sections 4.2, 5), or
+            ``invalid_tool_policy`` when a phone tool is turned on at project scope.
     """
     if not is_registered_tool(body.tool_name):
-        raise APIError(
-            status_code=422,
-            message=f"unknown tool: {body.tool_name}",
-            type_="invalid_request_error",
-            param="tool_name",
-            code="unknown_tool",
-        )
+        raise _unknown_tool(body.tool_name, param="tool_name")
     try:
         validate_tool_policy(body.scope, body.scope_id, body.confirm)
     except ValueError as exc:
@@ -633,6 +664,10 @@ def put_tool_policy(body: ToolPolicySet) -> ToolPolicyOut:
             param="scope",
             code="invalid_tool_policy",
         ) from exc
+    # The same rule POST and PATCH /v1/projects enforce: a project-scope "on" for a
+    # phone tool would be a row the resolver ignores (tools.md 4.2).
+    if body.scope == "project" and body.enabled and is_phone_tool(body.tool_name):
+        raise _phone_tool_on(body.tool_name, param="enabled")
 
     store = get_store()
     existing = store.get_tool_policy(body.tool_name, body.scope, body.scope_id)
@@ -660,6 +695,90 @@ def put_tool_policy(body: ToolPolicySet) -> ToolPolicyOut:
         updated_at=body.updated_at,
     )
     return _tool_policy_out(policy)
+
+
+@router.get("/tools/policy")
+def get_tool_policy(
+    scope: str = Query(default="global"),
+    scope_id: str | None = Query(default=None),
+) -> EffectiveToolPolicy:
+    """Read every tool's stored row and effective enablement at one scope.
+
+    The read side of ``PUT /v1/tools/policy`` (tools.md section 4.4): a settings
+    surface renders its toggles from here instead of echoing what it last wrote.
+    ``row`` is the policy row stored at exactly this scope (null when none), and
+    ``effective`` is what a turn at this scope would decide, by the same
+    :func:`effective_enabled` rule and the same ``web_search`` withholding
+    :func:`resolve_turn_tools` applies, so a project view shows an inherited global
+    verdict where it has no row of its own. A chat scope is not readable here: a
+    chat's rows are per-turn state, not a setting.
+
+    Arguments:
+        scope: ``global`` (default) or ``project``.
+        scope_id: The project id for ``project``; must be absent for ``global``.
+
+    Returns:
+        One entry per live registry tool, in registry order.
+
+    Raises:
+        APIError: 422 ``invalid_tool_policy`` for a chat or unknown scope or a
+            scope_id that does not match the scope, 404 for an unknown project.
+    """
+    try:
+        validate_tool_policy(scope, scope_id, None)
+    except ValueError as exc:
+        raise APIError(
+            status_code=422,
+            message=str(exc),
+            type_="invalid_request_error",
+            param="scope",
+            code="invalid_tool_policy",
+        ) from exc
+    if scope == "chat":
+        raise APIError(
+            status_code=422,
+            message="chat scope is not readable here; read global or project scope",
+            type_="invalid_request_error",
+            param="scope",
+            code="invalid_tool_policy",
+        )
+
+    store = get_store()
+    if scope == "project":
+        if scope_id is None or store.get_project(scope_id) is None:
+            raise APIError(
+                status_code=404,
+                message=f"unknown project: {scope_id}",
+                type_="not_found",
+                param="scope_id",
+                code="not_found",
+            )
+        policy = store.resolve_tool_policy(project_id=scope_id)
+        rows, confirms = policy.enabled_project, policy.confirm_project
+    else:
+        policy = store.resolve_tool_policy()
+        rows, confirms = policy.enabled_global, policy.confirm_global
+
+    web_search_configured = load_tools_config().searxng_url is not None
+    entries = []
+    for descriptor in TOOL_REGISTRY:
+        name = descriptor.name
+        row = (
+            ToolPolicyRowOut(enabled=rows[name], confirm=confirms.get(name))
+            if name in rows
+            else None
+        )
+        # resolve_turn_tools withholds web_search entirely without a backend, so it
+        # is not callable here either whatever the rows say.
+        effective = effective_enabled(descriptor, policy) and (
+            name != "web_search" or web_search_configured
+        )
+        entries.append(
+            EffectiveToolPolicyEntry(
+                name=name, executor=descriptor.executor, row=row, effective=effective
+            )
+        )
+    return EffectiveToolPolicy(tools=entries)
 
 
 # --- Tool catalog ----------------------------------------------------------

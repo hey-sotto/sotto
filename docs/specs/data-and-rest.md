@@ -79,7 +79,7 @@ These are the canonical JSON objects returned by the API. The Pydantic response 
 | `id` | string (uuid) | Server-generated. |
 | `name` | string, 1..200 chars | Required on create. |
 | `instructions` | string or null | Project-level system instructions (design doc scope 2). Defaults to `null`. |
-| `tool_overrides` | object (string to bool) | Per-project tool enable/disable overrides. Defaults to `{}`. Keys are tool ids; values are booleans. A derived read: it is the project's `scope='project'` rows in `tool_policy` (tools.md 4.2), not a stored field. The orchestrator does not validate the keys against the tool registry at this layer. A phone tool can only be set to `false` here (see 4.11). |
+| `tool_overrides` | object (string to bool) | Per-project tool enable/disable overrides. Defaults to `{}`. Keys are tool ids; values are booleans. A derived read: it is the project's `scope='project'` rows in `tool_policy` (tools.md 4.2), not a stored field. Every key must be a registered tool (an unknown name is a `422` `unknown_tool`, the code `PUT /v1/tools/policy` uses). A phone tool can only be set to `false` here (see 4.11). |
 | `memory_overrides` | object | Per-project memory sharing controls (memory.md section 5). Defaults to `{}`, which inherits every deployment memory default. Holds only the knobs the project has set, from `enabled`, `top_k`, `min_similarity`, `token_budget`, and `auto_capture`; an out-of-range value is rejected at the store boundary. |
 | `created_at` | number | Unix seconds. |
 
@@ -179,7 +179,7 @@ Request:
 
 - `name` is required, 1..200 chars after trim.
 - `instructions` optional, defaults to `null`.
-- `tool_overrides` optional, defaults to `{}`. Each entry is written as a project-scope `tool_policy` row. A phone tool set to `true` is a `422` `invalid_tool_policy` (see 4.11).
+- `tool_overrides` optional, defaults to `{}`. Each entry is written as a project-scope `tool_policy` row. An unregistered tool name is a `422` `unknown_tool`, and a phone tool set to `true` is a `422` `invalid_tool_policy` (see 4.11).
 
 Response `201 Created`, body is the Project object (Section 3.1).
 
@@ -341,7 +341,7 @@ Updates a project's mutable fields. `id` and `created_at` are immutable. Body (e
 
 `tool_overrides` and `memory_overrides` are **replacements, not merges**: a client that wants to drop one override sends the whole remaining map. Merge semantics would leave no way to remove a key.
 
-`tool_overrides` is stored as project-scope rows in `tool_policy` (tools.md 4.2), not in the `projects.tool_overrides` column, which is kept in the schema but neither read nor written. A replacement writes a row (`enabled` = the value) for every key sent and deletes the project's row for every tool not sent, so an absent tool inherits the global toggle. `GET` derives the map from the rows, so a row written elsewhere (the sync `tool_toggle` projection) shows up here. A phone tool (`executor: phone`) can only be turned off per project, because `tool.invoke` carries no project for the phone to check and the resolver ignores a project-scope `true` for it; a request that sets one to `true` is a `422` with `error.code: "invalid_tool_policy"` and nothing is changed. Mac tools layer fully.
+`tool_overrides` is stored as project-scope rows in `tool_policy` (tools.md 4.2), not in the `projects.tool_overrides` column, which is kept in the schema but neither read nor written. A replacement writes a row (`enabled` = the value) for every key sent and deletes the project's row for every tool not sent, so an absent tool inherits the global toggle. `GET` derives the map from the rows, so a row written elsewhere (the sync `tool_toggle` projection) shows up here. A phone tool (`executor: phone`) can only be turned off per project, because `tool.invoke` carries no project for the phone to check and the resolver ignores a project-scope `true` for it; a request that sets one to `true` is a `422` with `error.code: "invalid_tool_policy"` and nothing is changed, and a key that is not a registered tool is a `422` `unknown_tool` with nothing changed either. Mac tools layer fully.
 
 - `name`, when present, is 1..200 chars after trim, as on create.
 - Unknown body fields are rejected with `422` (`extra="forbid"`).
@@ -411,6 +411,11 @@ class ChatStore(ABC):
     # Raises KeyError if the project does not exist.
 
     def project_tool_overrides(self, project_id: ProjectId) -> dict[str, bool]: ...
+    def project_tool_overrides_many(
+        self, project_ids: Sequence[ProjectId]
+    ) -> dict[ProjectId, dict[str, bool]]: ...
+    # The batched form, one entry per requested id (an empty map for none), so
+    # `GET /v1/projects` reads a page of overrides in one query.
     # The project's override map, derived from its scope='project' tool_policy
     # rows. `create_project` and `update_project` write those rows (a replacement
     # deletes the rows for tools not in the map); `Project` carries no such field.

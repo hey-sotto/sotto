@@ -106,7 +106,7 @@ async def test_create_project_full(client: httpx.AsyncClient) -> None:
         json={
             "name": "Home",
             "instructions": "Be concise.",
-            "tool_overrides": {"web_search": True, "calendar": False},
+            "tool_overrides": {"web_search": True, "send_sms": False},
             "memory_overrides": {"enabled": True, "top_k": 3},
         },
     )
@@ -114,7 +114,7 @@ async def test_create_project_full(client: httpx.AsyncClient) -> None:
     assert response.status_code == 201
     body = response.json()
     assert body["instructions"] == "Be concise."
-    assert body["tool_overrides"] == {"web_search": True, "calendar": False}
+    assert body["tool_overrides"] == {"web_search": True, "send_sms": False}
     assert body["memory_overrides"] == {"enabled": True, "top_k": 3}
 
 

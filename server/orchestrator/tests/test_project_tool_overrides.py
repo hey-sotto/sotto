@@ -182,3 +182,73 @@ def test_project_delete_removes_override_rows(isolated_store: ChatStore) -> None
     isolated_store.delete_project(project.id)
 
     assert isolated_store.get_tool_policy("web_search", "project", project.id) is None
+
+
+async def test_create_unknown_tool_override_is_rejected(
+    client: httpx.AsyncClient, isolated_store: ChatStore
+) -> None:
+    response = await client.post(
+        "/v1/projects", json={"name": "P", "tool_overrides": {"not_a_real_tool": False}}
+    )
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "unknown_tool"
+    assert "not_a_real_tool" in error["message"]
+    assert error["param"] == "tool_overrides"
+    assert isolated_store.list_projects().items == []
+
+
+async def test_patch_unknown_tool_override_is_rejected(
+    client: httpx.AsyncClient, isolated_store: ChatStore
+) -> None:
+    project = await _create(client, tool_overrides={"web_search": True})
+
+    response = await client.patch(
+        f"/v1/projects/{project['id']}", json={"tool_overrides": {"calendar": False}}
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "unknown_tool"
+    # A rejected PATCH changes nothing.
+    assert isolated_store.project_tool_overrides(project["id"]) == {"web_search": True}
+
+
+async def test_unbuilt_tool_override_is_rejected(client: httpx.AsyncClient) -> None:
+    """knowledge_search is declared but unbuilt, so it is not a registered tool (6.3)."""
+    response = await client.post(
+        "/v1/projects", json={"name": "P", "tool_overrides": {"knowledge_search": True}}
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "unknown_tool"
+
+
+async def test_list_projects_reads_overrides_in_one_batch(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for index in range(3):
+        await _create(client, name=f"P{index}", tool_overrides={"web_search": True})
+    calls = {"single": 0, "many": 0}
+    single = isolated_store.project_tool_overrides
+    many = isolated_store.project_tool_overrides_many
+
+    def counting_single(project_id: str) -> dict[str, bool]:
+        calls["single"] += 1
+        return single(project_id)
+
+    def counting_many(project_ids: list[str]) -> dict[str, dict[str, bool]]:
+        calls["many"] += 1
+        return many(project_ids)
+
+    monkeypatch.setattr(isolated_store, "project_tool_overrides", counting_single)
+    monkeypatch.setattr(isolated_store, "project_tool_overrides_many", counting_many)
+
+    response = await client.get("/v1/projects")
+
+    items = response.json()["items"]
+    assert len(items) == 3
+    assert all(item["tool_overrides"] == {"web_search": True} for item in items)
+    assert calls == {"single": 0, "many": 1}

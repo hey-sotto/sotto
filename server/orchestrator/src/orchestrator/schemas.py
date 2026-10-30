@@ -337,6 +337,47 @@ class ToolPolicyOut(BaseModel):
     updated_at: float
 
 
+class ToolPolicyRowOut(BaseModel):
+    """The policy row stored at one scope, as the policy read reports it.
+
+    Arguments:
+        enabled: Whether this scope enables the tool.
+        confirm: The per-scope confirmation override, or None.
+    """
+
+    enabled: bool
+    confirm: str | None
+
+
+class EffectiveToolPolicyEntry(BaseModel):
+    """One tool's stored row and effective enablement at a scope (tools.md 4.4).
+
+    Arguments:
+        name: The tool's registry ``name``.
+        executor: ``phone`` or ``mac``.
+        row: The row stored at exactly the requested scope, or null when the scope
+            states nothing for the tool.
+        effective: Whether a turn at this scope would be able to call the tool,
+            after inheritance, the phone-tool rule, and ``web_search`` being
+            withheld when no search backend is configured.
+    """
+
+    name: str
+    executor: str
+    row: ToolPolicyRowOut | None
+    effective: bool
+
+
+class EffectiveToolPolicy(BaseModel):
+    """Response body for GET /v1/tools/policy (tools.md section 4.4).
+
+    Arguments:
+        tools: One entry per live registry tool, in registry order.
+    """
+
+    tools: list[EffectiveToolPolicyEntry]
+
+
 class ToolCatalogEntry(BaseModel):
     """One registry tool as the catalog read exposes it (tools.md section 4.5).
 

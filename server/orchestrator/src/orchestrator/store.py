@@ -22,7 +22,7 @@ import json
 import time
 import uuid
 from abc import ABC, abstractmethod
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -441,6 +441,23 @@ class ChatStore(ABC):
         """
 
     @abstractmethod
+    def project_tool_overrides_many(
+        self, project_ids: Sequence[ProjectId]
+    ) -> dict[ProjectId, dict[str, bool]]:
+        """Derive several projects' override maps in one read.
+
+        The batched form of :meth:`project_tool_overrides`, so a listing renders a
+        page of projects without one query per project.
+
+        Arguments:
+            project_ids: Identifiers of the projects.
+
+        Returns:
+            One entry per requested id, mapping tool name to enabled; an empty map
+            for a project with no overrides or that does not exist.
+        """
+
+    @abstractmethod
     def delete_project(self, project_id: ProjectId) -> None:
         """Delete a project, cascading to everything scoped to it.
 
@@ -801,6 +818,17 @@ class InMemoryChatStore(ChatStore):
             for policy in self._tool_policies.values()
             if policy.scope == "project" and policy.scope_id == project_id
         }
+
+    def project_tool_overrides_many(
+        self, project_ids: Sequence[ProjectId]
+    ) -> dict[ProjectId, dict[str, bool]]:
+        """Derive several override maps in one pass. See ChatStore."""
+        wanted = set(project_ids)
+        out: dict[ProjectId, dict[str, bool]] = {project_id: {} for project_id in project_ids}
+        for policy in self._tool_policies.values():
+            if policy.scope == "project" and policy.scope_id in wanted:
+                out[policy.scope_id][policy.tool_name] = policy.enabled
+        return out
 
     def _replace_project_overrides(self, project_id: ProjectId, overrides: dict[str, bool]) -> None:
         """Make the project's policy rows exactly ``overrides`` (a replacement).

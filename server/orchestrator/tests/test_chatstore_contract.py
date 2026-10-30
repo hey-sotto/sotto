@@ -267,6 +267,25 @@ def test_update_project_replaces_tool_overrides_wholesale(store: ChatStore) -> N
     assert store.get_tool_policy("send_sms", "project", project.id) is None
 
 
+def test_project_tool_overrides_many_batches_by_project(store: ChatStore) -> None:
+    """The batched read equals the per-project read, with an empty map for no overrides."""
+    first = store.create_project("A", tool_overrides={"web_search": True, "send_sms": False})
+    second = store.create_project("B", tool_overrides={"place_call": False})
+    bare = store.create_project("C")
+    store.set_tool_policy("web_search", "global", None, True)
+    store.set_tool_policy("web_search", "project", "unrequested-project", False)
+
+    got = store.project_tool_overrides_many([first.id, second.id, bare.id])
+
+    assert got == {
+        first.id: {"web_search": True, "send_sms": False},
+        second.id: {"place_call": False},
+        bare.id: {},
+    }
+    assert got[first.id] == store.project_tool_overrides(first.id)
+    assert store.project_tool_overrides_many([]) == {}
+
+
 def test_update_project_can_clear_instructions(store: ChatStore) -> None:
     """Behavior 13: an explicit None clears the instructions (it is not "unchanged")."""
     project = store.create_project("P", instructions="Be concise.")

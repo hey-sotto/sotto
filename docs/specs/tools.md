@@ -586,6 +586,48 @@ pull a rejected write's winning value back), so full two-way convergence against
 the same table and `updated_at` reconciliation arrives only with the bidirectional
 `SyncEngine` path, which then subsumes and retires this route.
 
+A project-scope write that turns a **phone** tool on is refused `422`
+`invalid_tool_policy` and writes nothing: `tool.invoke` carries no project, so the
+phone vetoes against its global toggle and the resolver ignores a project-scope
+`true` for it (section 4.2). A phone tool can only be turned off per project. This
+is the same rule `POST`/`PATCH /v1/projects` apply to `tool_overrides`
+(data-and-rest.md 4.11), and those keys are checked against the registry too: an
+unregistered name is `422` `unknown_tool`, the code this route uses.
+
+#### Reading effective policy
+
+```
+GET /v1/tools/policy?scope=global
+GET /v1/tools/policy?scope=project&scope_id=<project id>
+```
+
+The read side of the write-through, so a settings surface renders its toggles from
+the canonical store instead of echoing what it last wrote. `scope` defaults to
+`global`. It answers one entry per live registry tool (section 4.5), in registry
+order:
+
+```json
+{
+  "tools": [
+    { "name": "send_sms", "executor": "phone",
+      "row": { "enabled": true, "confirm": "always" }, "effective": true },
+    { "name": "web_search", "executor": "mac", "row": null, "effective": false }
+  ]
+}
+```
+
+`row` is the policy row stored at **exactly** the requested scope, or `null` when
+that scope states nothing for the tool (it inherits). `effective` is what a turn at
+that scope would decide: the same `effective_enabled` layering the turn uses
+(section 4.2, narrowest scope first, a phone tool's project `true` ignored), and
+`false` for `web_search` while no search backend is configured, since the turn
+withholds it from both tiers. So a project view with no row for a globally enabled
+tool reads `row: null, effective: true`.
+
+`chat` is not readable here and, like a `scope_id` that does not match the scope
+(absent for `project`, present for `global`), is `422` `invalid_tool_policy`. An
+unknown project is `404`.
+
 ### 4.5 Catalog read
 
 ```

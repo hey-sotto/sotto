@@ -611,8 +611,13 @@ the **phone edge** and in **packaging**:
     sets one to `true` is a `422` `invalid_tool_policy`; a phone tool can only be turned off
     per project, and a Mac tool such as `web_search` layers fully. The mac-app Projects pane
     does not yet know the phone-tool rule (it should offer only Default and Off for phone
-    tools); that wording is a later task. Tool calls are still discarded unless `SOTTO_TOOLS_ENABLED` builds a dispatcher;
-    no deployment sets it yet.
+    tools); that wording is a later task. Tool calls are still discarded unless
+    `SOTTO_TOOLS_ENABLED` builds a dispatcher; no deployment sets it yet. Override keys
+    are checked against the registry (an unknown name is `422` `unknown_tool`, as on
+    `PUT /v1/tools/policy`, which now also refuses a project-scope phone tool `true`),
+    `GET /v1/tools/policy?scope=global|project&scope_id=` reports each tool's stored row and
+    effective enablement at that scope (tools.md 4.4), and `GET /v1/projects` reads a page's
+    overrides in one query (`project_tool_overrides_many`).
   - **Memory is live (#293).** The Memory pane runs on `/v1/memories` (memory.md section 7):
     a scope-filtered listing, an editor that re-embeds server-side on save, a pin toggle, an
     add sheet, and a confirmed hard forget. Two shapes there are deliberate. Scope moves as a
