@@ -3,6 +3,8 @@
 
 package com.doyledit.sotto.sync
 
+import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -22,6 +24,36 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** A sync session that ended on a protocol fault; the engine reconnects from it. */
 class SyncProtocolException(message: String) : Exception(message)
+
+/**
+ * Told what a [SyncSession] takes in from the Mac, so a store that lives outside the mirror
+ * (the Tools-screen toggles) can follow it. Both hooks run on the session's reader, after the
+ * mirror has applied the change, and a hook that throws is logged and ignored: the
+ * replication already succeeded, and a listener's own failure must not cost the link.
+ */
+interface SyncSessionListener {
+    /**
+     * One record the mirror just applied from the Mac: a pulled or live `batch` change, a
+     * full-resync record, or the winner of a `stale` push. Whether it won LWW in the mirror
+     * is for the listener to check; a record that lost to a local edit is still reported.
+     *
+     * Arguments:
+     *     change: The record as the Mac sent it.
+     */
+    suspend fun onRemote(change: SyncChange) {}
+
+    /**
+     * The session's initial drain has finished (sync.md section 10 step 4). Runs once per
+     * session, before the first push is read from the mirror, so a record the listener
+     * writes into the outbox here rides that push.
+     */
+    suspend fun afterDrain() {}
+
+    companion object {
+        /** A listener that ignores everything. */
+        val NONE: SyncSessionListener = object : SyncSessionListener {}
+    }
+}
 
 /**
  * One `sotto/sync/1` session with the Mac, from `hello` to the end of the stream
@@ -45,7 +77,9 @@ class SyncProtocolException(message: String) : Exception(message)
  *     pullLimit: The advisory page size asked for on each `pull` (section 5.3).
  *     pingIntervalMillis: How often an idle stream is pinged (section 5.7 recommends 20 s).
  *     now: The millisecond clock stamped into `ping`.
+ *     listener: Told each record applied from the Mac and the end of the initial drain.
  */
+@Suppress("LongParameterList") // seam-injection point; 4 of 7 params are defaulted
 class SyncSession(
     private val stream: SyncStream,
     private val mirror: SyncMirror,
@@ -53,6 +87,7 @@ class SyncSession(
     private val pullLimit: Int = DEFAULT_PULL_LIMIT,
     private val pingIntervalMillis: Long = DEFAULT_PING_INTERVAL_MILLIS,
     private val now: () -> Long = System::currentTimeMillis,
+    private val listener: SyncSessionListener = SyncSessionListener.NONE,
 ) {
     private val drained = CompletableDeferred<Unit>()
 
@@ -138,14 +173,20 @@ class SyncSession(
         if (resyncing) {
             resyncBuffer += changes
             if (hasMore) return stream.send(pull(since = nextCursor))
-            mirror.replaceAll(resyncBuffer.toList(), nextCursor, epoch)
+            val replacement = resyncBuffer.toList()
+            mirror.replaceAll(replacement, nextCursor, epoch)
             resyncBuffer.clear()
             resyncing = false
+            replacement.forEach { change -> tell { listener.onRemote(change) } }
         } else {
             mirror.applyBatch(changes, nextCursor)
+            changes.forEach { change -> tell { listener.onRemote(change) } }
             if (hasMore) return stream.send(pull(since = nextCursor))
         }
-        // The drain is done, which releases the pusher; later live batches just re-complete.
+        // The first time through, the drain is done: let the listener seed the outbox before
+        // the pusher is released, so its writes go out in the first push. Later live batches
+        // just re-complete.
+        if (!drained.isCompleted) tell { listener.afterDrain() }
         drained.complete(Unit)
     }
 
@@ -157,7 +198,10 @@ class SyncSession(
             when (result["status"]?.jsonPrimitive?.content) {
                 "applied" -> result["seq"]?.jsonPrimitive?.longOrNull?.let { mirror.markApplied(pushed, it) }
                 "stale" ->
-                    result["winner"]?.jsonObject?.let(SyncChange::fromWire)?.let { mirror.overwrite(it) }
+                    result["winner"]?.jsonObject?.let(SyncChange::fromWire)?.let { winner ->
+                        mirror.overwrite(winner)
+                        tell { listener.onRemote(winner) }
+                    }
                 "rejected" ->
                     mirror.deadLetter(id, result["reason"]?.jsonPrimitive?.content ?: "rejected by the Mac")
                 else -> Unit
@@ -259,5 +303,16 @@ class SyncSession(
         private const val PING = "ping"
         private const val PONG = "pong"
         private const val ERROR = "error"
+    }
+}
+
+private const val TAG = "SyncSession"
+
+/** Run one listener hook; its failure is logged and never ends the session. */
+private suspend fun tell(hook: suspend () -> Unit) {
+    runCatching { hook() }.exceptionOrNull()?.let { failure ->
+        if (failure is CancellationException || failure !is Exception) throw failure
+        // android.util.Log is absent on a plain JVM; never let logging fail the session.
+        runCatching { Log.w(TAG, "a sync listener failed; the session continues", failure) }
     }
 }

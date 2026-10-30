@@ -12,10 +12,12 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -95,10 +97,13 @@ fun interface ToolPolicyWriteThrough {
  *    read lands, so a tool is never callable before policy has loaded.
  *  - [toggles] is the observable per-tool snapshot; [enabledTools] is its enabled ids,
  *    which the Tools screen renders.
- *  - [setEnabled] persists an edit locally (optimistic), stamps it with the clock, and
- *    writes it through to the Mac authority via [writeThrough]; a write-through failure
- *    leaves the local edit intact, matching the design's optimistic-local model.
- *  - [applyRemote] persists a toggle that arrived from the Mac, with no write-through.
+ *  - [setEnabled] persists an edit locally (optimistic), stamps it with the clock (never at
+ *    or behind the edit it replaces, so it always wins last-write-wins), and writes it
+ *    through to the Mac authority via [writeThrough]; a write-through failure leaves the
+ *    local edit intact, matching the design's optimistic-local model.
+ *  - [applyRemote] persists a toggle that arrived from the Mac, with no write-through, and
+ *    [current] reads the stored toggles directly; both serve
+ *    [com.doyledit.sotto.sync.ToolToggleSync], which owns the last-write-wins decision.
  *
  * Arguments:
  *     dataStore: The Preferences DataStore holding the toggles.
@@ -107,6 +112,10 @@ fun interface ToolPolicyWriteThrough {
  *     now: The wall clock stamped on an edit and on the migration, in milliseconds.
  *     onMigrationFailure: Told when the first-run migration edit throws; the store still
  *         starts reading, since a failed migration must not leave the veto stuck empty.
+ *     onReadFailure: Told when reading the DataStore throws an [IOException]. The store
+ *         keeps serving the last toggles it read and reads again after a pause (1 s,
+ *         doubling to about a minute), so a transient read error never freezes the veto for
+ *         the rest of the process.
  */
 class ToolPolicyStore(
     private val dataStore: DataStore<Preferences>,
@@ -114,6 +123,7 @@ class ToolPolicyStore(
     private val writeThrough: ToolPolicyWriteThrough = ToolPolicyWriteThrough.NONE,
     private val now: () -> Long = System::currentTimeMillis,
     private val onMigrationFailure: (Throwable) -> Unit = ::logMigrationFailure,
+    private val onReadFailure: (Throwable) -> Unit = ::logReadFailure,
 ) : ToolPolicy {
     private val mutableToggles = MutableStateFlow<Map<String, ToolToggle>>(emptyMap())
     private val mutableEnabledTools = MutableStateFlow<Set<String>>(emptySet())
@@ -135,12 +145,23 @@ class ToolPolicyStore(
                 // Keep going: the collector below must still run, and the next edit retries.
                 onMigrationFailure(failure)
             }
-            dataStore.data.map { prefs -> decode(prefs[TOGGLES]) }.collect { map ->
-                val enabled = map.values.filter { it.enabled }.mapTo(mutableSetOf()) { it.tool }
-                cached = enabled
-                mutableToggles.value = map
-                mutableEnabledTools.value = enabled
-            }
+            dataStore.data
+                .map { prefs -> decode(prefs[TOGGLES]) }
+                // A read error must not end the collector, or the veto would stay frozen on
+                // whatever it last saw until the process died. Keep the last toggles, say so,
+                // and read again after a pause that doubles up to about a minute, so a file
+                // that stays unreadable does not log every second for the life of the process.
+                .retryWhen { cause, attempt ->
+                    if (cause !is IOException) return@retryWhen false
+                    onReadFailure(cause)
+                    delay(READ_RETRY_DELAY_MILLIS shl attempt.coerceAtMost(MAX_READ_RETRY_DOUBLINGS).toInt())
+                    true
+                }.collect { map ->
+                    val enabled = map.values.filter { it.enabled }.mapTo(mutableSetOf()) { it.tool }
+                    cached = enabled
+                    mutableToggles.value = map
+                    mutableEnabledTools.value = enabled
+                }
         }
     }
 
@@ -167,8 +188,13 @@ class ToolPolicyStore(
         dataStore.edit { prefs ->
             migrate(prefs)
             val map = decode(prefs[TOGGLES]).toMutableMap()
-            val confirm = map[tool]?.confirm ?: ToolToggle.CONFIRM_DEFAULT
-            val toggle = ToolToggle(tool, enabled, now(), confirm)
+            val stored = map[tool]
+            val confirm = stored?.confirm ?: ToolToggle.CONFIRM_DEFAULT
+            // Never stamp at or behind the edit being replaced: a remote edit from a clock
+            // running ahead, or two taps in one millisecond, would otherwise tie or lose LWW
+            // against what the user was looking at.
+            val stamp = stored?.let { maxOf(now(), it.updatedAt + 1) } ?: now()
+            val toggle = ToolToggle(tool, enabled, stamp, confirm)
             map[tool] = toggle
             prefs[TOGGLES] = encode(map)
             written = toggle
@@ -186,17 +212,45 @@ class ToolPolicyStore(
      * Persist a toggle that arrived from the Mac, exactly as given and without writing it
      * back (it is already the Mac's record, so echoing it would only loop).
      *
+     * The [replaces] guard runs inside the same DataStore edit that writes, so the decision
+     * to overwrite is made against the stored toggle at that instant: a local edit that
+     * lands between a caller's read and this write cannot be overwritten by an older remote.
+     *
      * Arguments:
      *     toggle: The remote toggle, with the remote's edit time and confirm setting.
+     *     replaces: Whether [toggle] should replace the stored toggle (null when the tool
+     *         has none). Defaults to always.
+     *
+     * Returns:
+     *     True when the toggle was stored, false when the guard refused it.
      */
-    suspend fun applyRemote(toggle: ToolToggle) {
+    suspend fun applyRemote(
+        toggle: ToolToggle,
+        replaces: (stored: ToolToggle?) -> Boolean = { true },
+    ): Boolean {
+        var applied = false
         dataStore.edit { prefs ->
             migrate(prefs)
             val map = decode(prefs[TOGGLES]).toMutableMap()
+            if (!replaces(map[toggle.tool])) return@edit
             map[toggle.tool] = toggle
             prefs[TOGGLES] = encode(map)
+            applied = true
         }
+        return applied
     }
+
+    /**
+     * Read every stored toggle straight from the DataStore, migrating first if the legacy
+     * set is still there. Unlike [toggles], this never answers from a snapshot that has not
+     * loaded yet, which is what the sync reconciliation needs: comparing against an empty
+     * not-yet-loaded map would read every tool as never touched. An unchanged edit does not
+     * rewrite the file.
+     *
+     * Returns:
+     *     The stored toggles by tool id.
+     */
+    suspend fun current(): Map<String, ToolToggle> = decode(dataStore.edit { prefs -> migrate(prefs) }[TOGGLES])
 
     /**
      * Disable every tool, the settings data reset's half of the erase.
@@ -264,6 +318,17 @@ class ToolPolicyStore(
 
         private val CONFIRM_VALUES = setOf("always", "never", ToolToggle.CONFIRM_DEFAULT)
         private const val TAG = "ToolPolicyStore"
+
+        /** The first pause before re-reading after a failed DataStore read: 1 s. */
+        private const val READ_RETRY_DELAY_MILLIS: Long = 1_000L
+
+        /** How many times the read retry pause doubles: 1 s up to 64 s. */
+        private const val MAX_READ_RETRY_DOUBLINGS: Long = 6L
+
+        private fun logReadFailure(failure: Throwable) {
+            // android.util.Log is absent on a plain JVM; never let logging fail the store.
+            runCatching { Log.w(TAG, "tool policy read failed; keeping the last toggles", failure) }
+        }
 
         private fun logMigrationFailure(failure: Throwable) {
             // android.util.Log is absent on a plain JVM; never let logging fail the store.

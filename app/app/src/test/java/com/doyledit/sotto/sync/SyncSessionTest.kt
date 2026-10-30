@@ -321,6 +321,67 @@ class SyncSessionTest {
             assertEquals(listOf("after"), mirror.snapshot.value.live(SyncEntity.Chat).map { it.id })
         }
 
+    @Test
+    fun `the listener hears each applied change and the end of the drain before the first push`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val outbox = SyncOutbox(mirror)
+            val heard = mutableListOf<String>()
+            val stream = FakeSyncStream()
+            val listener =
+                object : SyncSessionListener {
+                    override suspend fun onRemote(change: SyncChange) {
+                        heard += "remote:${change.id}"
+                    }
+
+                    override suspend fun afterDrain() {
+                        heard += "drained:push=${stream.sentOfType("push").size}"
+                        // A write the listener makes here must ride the session's first push.
+                        outbox.write(localChat("seeded", updatedAt = 50))
+                    }
+                }
+            backgroundScope.launch {
+                SyncSession(stream, mirror, outbox, pingIntervalMillis = FOREVER, listener = listener).run()
+            }
+            runCurrent()
+            stream.reply(helloAck(head = 2))
+            runCurrent()
+            stream.reply(batch(listOf(macChat("c1", seq = 1)), nextCursor = 1, hasMore = true))
+            runCurrent()
+            stream.reply(batch(listOf(macChat("c2", seq = 2)), nextCursor = 2, hasMore = false))
+            runCurrent()
+            // A live batch after the drain is heard too, but the drain hook does not run again.
+            stream.reply(batch(listOf(macChat("c3", seq = 3)), nextCursor = 3, hasMore = false))
+            runCurrent()
+
+            assertEquals(listOf("remote:c1", "remote:c2", "drained:push=0", "remote:c3"), heard)
+            val pushed =
+                stream.onlySentOfType("push")["changes"]?.jsonArray?.map { it.jsonObject["id"]?.jsonPrimitive?.content }
+            assertEquals(listOf("seeded"), pushed)
+        }
+
+    @Test
+    fun `a failing listener does not end the session`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val listener =
+                object : SyncSessionListener {
+                    override suspend fun onRemote(change: SyncChange): Unit = throw java.io.IOException("disk")
+
+                    override suspend fun afterDrain(): Unit = throw java.io.IOException("disk")
+                }
+            val stream = FakeSyncStream()
+            backgroundScope.launch {
+                SyncSession(stream, mirror, SyncOutbox(mirror), pingIntervalMillis = FOREVER, listener = listener).run()
+            }
+            drain(stream)
+
+            stream.reply(batch(listOf(macChat("live", seq = 9)), nextCursor = 9, hasMore = false))
+            runCurrent()
+
+            assertEquals(listOf("live"), mirror.snapshot.value.live(SyncEntity.Chat).map { it.id })
+        }
+
     /** Walk a fresh session through its handshake and empty drain. */
     private fun kotlinx.coroutines.test.TestScope.drain(stream: FakeSyncStream) {
         runCurrent()

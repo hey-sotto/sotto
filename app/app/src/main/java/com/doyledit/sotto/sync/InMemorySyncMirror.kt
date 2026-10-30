@@ -22,6 +22,7 @@ import kotlinx.coroutines.sync.withLock
  * is why the Room-backed mirror the spec calls for is the follow-up to this seam: swapping
  * it in changes only which [SyncMirror] the graph builds, not the engine or the clients.
  */
+@Suppress("TooManyFunctions") // implements SyncMirror, one method per sync step
 class InMemorySyncMirror : SyncMirror {
     private val mutex = Mutex()
     private val state = MutableStateFlow(MirrorSnapshot())
@@ -85,6 +86,17 @@ class InMemorySyncMirror : SyncMirror {
                 records[change.id] = MirroredRecord(stamped, dirty = true)
                 current.copy(records = records)
             }
+        }
+
+    override suspend fun seed(change: SyncChange): Boolean =
+        mutex.withLock {
+            var stored = false
+            state.update { current ->
+                if (!change.wins(current.records[change.id]?.change)) return@update current
+                stored = true
+                current.copy(records = current.records + (change.id to MirroredRecord(change, dirty = true)))
+            }
+            stored
         }
 
     override suspend fun pending(): List<SyncChange> =

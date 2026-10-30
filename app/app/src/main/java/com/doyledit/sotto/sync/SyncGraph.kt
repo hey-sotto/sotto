@@ -5,6 +5,7 @@ package com.doyledit.sotto.sync
 
 import android.content.Context
 import com.doyledit.sotto.projects.ProjectsClient
+import com.doyledit.sotto.tools.ToolLoop
 import com.doyledit.sotto.tools.ToolPolicyWriteThrough
 import com.doyledit.sotto.transport.LocalSocketConnector
 import com.doyledit.sotto.transport.MacPeerStore
@@ -13,7 +14,9 @@ import com.doyledit.sotto.transport.SidecarHost
 /**
  * The process-scoped sync graph (docs/specs/sync.md sections 1 and 10). One mirror, one
  * outbox, and one [SyncEngine] per process, so the conversation workspace, the Tools screen,
- * and the foreground service all read and write the same replicated state.
+ * and the foreground service all read and write the same replicated state. Each session
+ * reports to a [ToolToggleSync], which keeps the Tools-screen toggles and the replicated
+ * `tool_toggle` rows in step both ways.
  *
  * A process singleton for the same reason [com.doyledit.sotto.tools.ToolLoop] is: two
  * mirrors would mean two cursors and two views of the same chat. The engine itself is not
@@ -43,6 +46,13 @@ class SyncGraph private constructor(context: Context) {
     /** Replicates a Tools-screen toggle as a `tool_toggle` row (sync.md section 7.4). */
     val toolPolicyWriteThrough: ToolPolicyWriteThrough = SyncToolPolicyWriteThrough(outbox)
 
+    // Reconciles the Tools-screen toggles with the mirror after each drain and on each Mac
+    // record. Lazy because the store lives in ToolLoop, which itself reads this graph's
+    // write-through while it is built; by the first session both graphs exist.
+    private val toolToggles: ToolToggleSync by lazy {
+        ToolToggleSync(ToolLoop.getInstance(appContext).policyStore, mirror, outbox) { deviceId }
+    }
+
     /**
      * Drives the session to the Mac; run in the foreground service's scope. The peer is
      * resolved per dial rather than captured, so pairing mid-session takes effect on the
@@ -56,7 +66,7 @@ class SyncGraph private constructor(context: Context) {
                     macPeer = { MacPeerStore.forContext(appContext).load() },
                     onDeviceId = { deviceId = it },
                 ),
-            sessionFactory = { stream -> SyncSession(stream, mirror, outbox) },
+            sessionFactory = { stream -> SyncSession(stream, mirror, outbox, listener = toolToggles) },
         )
 
     companion object {

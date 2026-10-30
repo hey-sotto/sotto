@@ -40,6 +40,23 @@ class SyncOutbox(
         signals.trySend(Unit)
     }
 
+    /**
+     * Record a local value read from a store outside the mirror, only if it wins
+     * last-write-wins against what the mirror holds (see [SyncMirror.seed]), and nudge the
+     * live session to push it. The writer id is stamped as in [write].
+     *
+     * Arguments:
+     *     change: The locally authored record, with its own `updated_at`.
+     *
+     * Returns:
+     *     True when the record was stored, false when it lost and was dropped.
+     */
+    suspend fun seed(change: SyncChange): Boolean {
+        val stored = mirror.seed(change.copy(updatedBy = change.updatedBy.ifBlank { deviceId() }))
+        if (stored) signals.trySend(Unit)
+        return stored
+    }
+
     /** Wake the pusher without a new write (used when a session first drains). */
     fun poke() {
         signals.trySend(Unit)

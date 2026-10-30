@@ -156,6 +156,23 @@ class InMemorySyncMirrorTest {
         }
 
     @Test
+    fun `a seed is recorded dirty only when it wins, and is never nudged past a newer record`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            mirror.record(chat("c1", title = "Tapped", updatedAt = 400).copy(updatedBy = "phone"))
+
+            // An older value read before the tap must not be stamped over it.
+            val stale = mirror.seed(chat("c1", title = "Read earlier", updatedAt = 300).copy(updatedBy = "phone"))
+            val fresh = mirror.seed(chat("c2", title = "New", updatedAt = 5).copy(updatedBy = "phone"))
+
+            assertEquals(false, stale)
+            assertEquals(true, fresh)
+            assertEquals("Tapped", title(mirror, "c1"))
+            assertEquals(400L, mirror.snapshot.value.records.getValue("c1").change.updatedAt)
+            assertEquals(listOf("c1", "c2"), mirror.pending().map { it.id }.sorted())
+        }
+
+    @Test
     fun `pending orders parents before children`() =
         runTest {
             val mirror = InMemorySyncMirror()

@@ -51,6 +51,7 @@ data class MirrorSnapshot(
  *  - A full resync clears the mirror **only after** the replacement pull has fully drained,
  *    so an interrupted resync leaves the old mirror intact rather than an empty one.
  */
+@Suppress("TooManyFunctions") // one method per step of the sync.md section 10 flow
 interface SyncMirror {
     /** The observable read view the projects and tool-policy clients render. */
     val snapshot: StateFlow<MirrorSnapshot>
@@ -98,6 +99,20 @@ interface SyncMirror {
      *     change: The locally authored record.
      */
     suspend fun record(change: SyncChange)
+
+    /**
+     * Record a local value that was read from a store outside the mirror, as a dirty write,
+     * but only when it beats the stored record under last-write-wins. Unlike [record] it is
+     * never nudged forward: a seed carries the time the value was last edited, so a newer
+     * record (a tap that landed after the value was read, or a Mac edit) must keep winning.
+     *
+     * Arguments:
+     *     change: The locally authored record, with its own `updated_at`.
+     *
+     * Returns:
+     *     True when the record was stored, false when it lost and was dropped.
+     */
+    suspend fun seed(change: SyncChange): Boolean
 
     /** Every dirty record awaiting a push, parents before children (sync.md section 5.5). */
     suspend fun pending(): List<SyncChange>

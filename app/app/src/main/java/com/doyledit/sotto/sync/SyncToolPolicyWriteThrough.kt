@@ -32,23 +32,34 @@ class SyncToolPolicyWriteThrough(
     private val outbox: SyncOutbox,
 ) : ToolPolicyWriteThrough {
     override suspend fun write(toggle: ToolToggle) {
-        outbox.write(
-            SyncChange(
-                entity = SyncEntity.ToolToggle,
-                id = toolToggleId(SyncScope.GLOBAL, toggle.tool),
-                op = SyncOp.Upsert,
-                updatedAt = toggle.updatedAt,
-                // Blank: only the sidecar knows this phone's endpoint id, so the session
-                // stamps it on the way out (sync.md section 4).
-                updatedBy = "",
-                fields =
-                    buildJsonObject {
-                        put("tool_id", toggle.tool)
-                        put("scope", SyncScope.GLOBAL)
-                        put("enabled", toggle.enabled)
-                        put("confirm", toggle.confirm)
-                    },
-            ),
-        )
+        outbox.write(globalToggleChange(toggle))
     }
 }
+
+/**
+ * The global-scope `tool_toggle` change record for a stored toggle (sync.md section 7.4),
+ * carrying the toggle's own edit time and confirm setting.
+ *
+ * Arguments:
+ *     toggle: The stored toggle.
+ *
+ * Returns:
+ *     The upsert record, with a blank writer for the outbox or session to stamp.
+ */
+internal fun globalToggleChange(toggle: ToolToggle): SyncChange =
+    SyncChange(
+        entity = SyncEntity.ToolToggle,
+        id = toolToggleId(SyncScope.GLOBAL, toggle.tool),
+        op = SyncOp.Upsert,
+        updatedAt = toggle.updatedAt,
+        // Blank: only the sidecar knows this phone's endpoint id, so the outbox or the
+        // session stamps it on the way out (sync.md section 4).
+        updatedBy = "",
+        fields =
+            buildJsonObject {
+                put("tool_id", toggle.tool)
+                put("scope", SyncScope.GLOBAL)
+                put("enabled", toggle.enabled)
+                put("confirm", toggle.confirm)
+            },
+    )

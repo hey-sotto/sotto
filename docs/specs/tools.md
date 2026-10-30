@@ -482,7 +482,9 @@ Justification:
    ungranted), so this is defense in depth, not blind trust.
 
 The phone DataStore keeps a mirror so the Tools screen renders offline and edits
-feel instant. Edits are optimistic locally and written through to the Mac.
+feel instant. Edits are optimistic locally and written through to the Mac, and a
+global toggle edited on the Mac flows back into the mirror over the sync session,
+each side settling on the newest edit (sync.md section 7.4).
 
 ### 4.2 Precedence within the canonical store
 

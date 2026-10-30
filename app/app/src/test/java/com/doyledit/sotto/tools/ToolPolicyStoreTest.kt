@@ -14,7 +14,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -279,6 +281,94 @@ class ToolPolicyStoreTest {
             withTimeout(30_000) { store.toggles.first { it.isNotEmpty() } }
 
             assertTrue(store.isEnabled("a"))
+            assertEquals(1, failures.size)
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun setEnabledNeverStampsBehindTheStoredEdit() =
+        runBlocking {
+            val job = SupervisorJob()
+            val scope = CoroutineScope(job + Dispatchers.IO)
+            val store = ToolPolicyStore(dataStore(policyFile(), scope), scope, now = { 500L })
+            // A Mac edit stamped by a clock running ahead of this phone's.
+            store.applyRemote(ToolToggle("send_sms", true, 1_000L, "always"))
+
+            store.setEnabled("send_sms", false)
+            val toggle = withTimeout(30_000) { store.toggles.first { it["send_sms"]?.enabled == false } }["send_sms"]
+
+            // The local edit replaces what the user was looking at, so it must win LWW.
+            assertEquals(ToolToggle("send_sms", false, 1_001L, "always"), toggle)
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun twoEditsInOneMillisecondDoNotTie() =
+        runBlocking {
+            val writes = CopyOnWriteArrayList<ToolToggle>()
+            val job = SupervisorJob()
+            val scope = CoroutineScope(job + Dispatchers.IO)
+            val store =
+                ToolPolicyStore(dataStore(policyFile(), scope), scope, writeThrough = { writes.add(it) }, now = { 10L })
+
+            store.setEnabled("set_timer", true)
+            store.setEnabled("set_timer", false)
+
+            assertEquals(listOf(10L, 11L), writes.map { it.updatedAt })
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun applyRemoteSkipsAToggleTheGuardRefuses() =
+        runBlocking {
+            val job = SupervisorJob()
+            val scope = CoroutineScope(job + Dispatchers.IO)
+            val store = ToolPolicyStore(dataStore(policyFile(), scope), scope, now = { 50L })
+            store.setEnabled("send_sms", true)
+
+            val applied =
+                store.applyRemote(ToolToggle("send_sms", false, 40L)) { stored ->
+                    stored == null || stored.updatedAt < 40L
+                }
+
+            assertFalse(applied)
+            assertEquals(ToolToggle("send_sms", true, 50L), store.current()["send_sms"])
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun aFailedReadRetriesAndKeepsTheVetoAlive() =
+        runBlocking {
+            val job = SupervisorJob()
+            val scope = CoroutineScope(job + Dispatchers.IO)
+            val real = dataStore(policyFile(), scope)
+            real.edit { it[stringPreferencesKey("tool_toggles")] = """{"a":{"enabled":true,"updated_at":1}}""" }
+            val failures = CopyOnWriteArrayList<Throwable>()
+            var failed = false
+            val flaky =
+                object : DataStore<Preferences> {
+                    override val data: Flow<Preferences> =
+                        flow {
+                            if (!failed) {
+                                failed = true
+                                throw IOException("transient read error")
+                            }
+                            emitAll(real.data)
+                        }
+
+                    override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+                        real.updateData(transform)
+                }
+
+            val store =
+                ToolPolicyStore(flaky, scope, onReadFailure = { failures.add(it) })
+            withTimeout(30_000) { store.toggles.first { it.isNotEmpty() } }
+            assertTrue(store.isEnabled("a"))
+
+            // The collector is still live after the failure, so a later edit still reaches the veto.
+            store.setEnabled("b", true)
+            withTimeout(30_000) { store.enabledTools.first { "b" in it } }
+            assertTrue(store.isEnabled("b"))
             assertEquals(1, failures.size)
             job.cancelAndJoin()
         }

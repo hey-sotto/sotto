@@ -314,6 +314,12 @@ Messages are normally append-only, but an edit (for example finalizing a streame
 
 Toggles sync because the orchestrator builds the callable-function set from the effective enabled set (global toggle, then project override). The phone's DataStore remains the local UI source, but each toggle is also written through `SyncEngine` as a `tool_toggle` change so the Mac's system-prompt assembly sees the same switches.
 
+The phone keeps each global toggle with its own `updated_at` and `confirm`, and reconciles that store with the mirror both ways under the rule of 4.1 (`ToolToggleSync`, a listener on each session):
+
+- **Inbound.** A global `tool_toggle` the Mac sends (a pulled or live `batch` record, a full-resync record, or a `stale` winner) is applied to the phone's store when it is the mirror's winner for that id and it beats the stored toggle. A stored toggle carries no writer id, so on an equal clock it is compared as this phone's. Only `always`, `never`, and `default` are stored for `confirm`; any other value is stored as `default`. Project-scope rows and deletes are not applied: the phone's veto checks the global toggle only.
+- **Seed.** Once each session's initial drain finishes, and before its first push, every global tool is reconciled: a stored toggle that beats the mirror's record (or has none there) is recorded as a dirty write with its own `updated_at`, and a mirror record that beats the stored toggle (or has no toggle on the phone) is applied to the store. The seed is conditional: unlike an ordinary local write it is never nudged past a newer record, so a value read before a later tap cannot overwrite that tap. The first sync is therefore the union of both sides ("on if on anywhere"), and a toggle flipped while the Mac was unreachable reaches it even after a relaunch emptied the in-memory mirror.
+- **Local edits** are stamped `max(now, stored updated_at + 1)`, so an edit made after a Mac edit from a clock running ahead, or two edits in one millisecond, still wins.
+
 ### 7.5 `memory`
 
 ```json

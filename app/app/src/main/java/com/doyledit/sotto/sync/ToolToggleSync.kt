@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.sync
+
+import com.doyledit.sotto.tools.ToolPolicyStore
+import com.doyledit.sotto.tools.ToolToggle
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+
+/**
+ * Keeps the Tools-screen toggles ([ToolPolicyStore]) and the replicated `tool_toggle` rows
+ * (docs/specs/sync.md section 7.4) in step, both ways, under the last-write-wins rule of
+ * section 4.1: the higher `updated_at` wins, an equal clock breaks on the higher writer id.
+ *
+ *  - [onRemote]: a global `tool_toggle` record the Mac sent, and that won in the mirror, is
+ *    applied to the store when it beats the stored toggle, so an edit made on the Mac reaches
+ *    the Tools screen and the phone's veto.
+ *  - [afterDrain]: once a session has drained, every global tool is reconciled. A stored
+ *    toggle that beats the mirror's record (or has none there) is seeded into the outbox with
+ *    its own `updated_at`; a mirror record that beats the stored toggle (or has no toggle
+ *    here) is applied to the store. The first sync is therefore the union of both sides ("on
+ *    if on anywhere"), and a toggle flipped while the Mac was unreachable reaches it even if
+ *    a relaunch emptied the in-memory mirror and lost the dirty record.
+ *
+ * Only global scope applies here: the phone's veto checks the global toggle alone, so a
+ * project-scope row is the Mac's business. A `delete` is ignored too: the phone keeps no
+ * tombstone for a global toggle, and only a project delete tombstones toggles (section 9.1).
+ *
+ * A stored toggle carries no writer id. One this phone edited was written by this phone, and
+ * one applied from the Mac carries the Mac's exact clock, so an equal-clock comparison treats
+ * the stored toggle as this phone's ([deviceId]); the only case that can misjudge is two
+ * different Mac writers at the same millisecond, which LWW then settles on the next record.
+ *
+ * Arguments:
+ *     store: The Tools-screen toggles.
+ *     mirror: The sync mirror holding the Mac's records.
+ *     outbox: The local write path the seed goes through.
+ *     deviceId: This phone's endpoint id, the tiebreaker for a stored toggle.
+ */
+class ToolToggleSync(
+    private val store: ToolPolicyStore,
+    private val mirror: SyncMirror,
+    private val outbox: SyncOutbox,
+    private val deviceId: suspend () -> String,
+) : SyncSessionListener {
+    override suspend fun onRemote(change: SyncChange) {
+        val remote = RemoteToggle.from(change) ?: return
+        // Only the mirror's winner speaks for the Mac: a record that lost there to a newer
+        // local edit (still dirty, or nudged past it) must not reach the store.
+        val winner = mirror.snapshot.value.records[change.id]?.change
+        if (winner?.updatedAt != change.updatedAt || winner.updatedBy != change.updatedBy) return
+        apply(remote, deviceId())
+    }
+
+    override suspend fun afterDrain() {
+        val me = deviceId()
+        val local = store.current()
+        val remote =
+            mirror.snapshot.value
+                .live(SyncEntity.ToolToggle)
+                .mapNotNull(RemoteToggle::from)
+                .associateBy { it.toggle.tool }
+        for (tool in local.keys + remote.keys) {
+            val mine = local[tool]
+            val theirs = remote[tool]
+            when {
+                mine == null -> theirs?.let { apply(it, me) }
+                theirs == null -> outbox.seed(globalToggleChange(mine))
+                sameEdit(mine, theirs.toggle) -> Unit
+                theirs.beats(mine, me) -> apply(theirs, me)
+                else -> outbox.seed(globalToggleChange(mine))
+            }
+        }
+    }
+
+    /** Store [remote] unless the stored toggle, read inside the same edit, beats it. */
+    private suspend fun apply(
+        remote: RemoteToggle,
+        me: String,
+    ) {
+        store.applyRemote(remote.toggle) { stored ->
+            stored == null || (!sameEdit(stored, remote.toggle) && remote.beats(stored, me))
+        }
+    }
+
+    private fun sameEdit(
+        a: ToolToggle,
+        b: ToolToggle,
+    ): Boolean = a.updatedAt == b.updatedAt && a.enabled == b.enabled && a.confirm == b.confirm
+
+    /** A global `tool_toggle` record from the Mac, read into the store's shape. */
+    private class RemoteToggle(
+        val toggle: ToolToggle,
+        val updatedBy: String,
+    ) {
+        /** Whether this record beats [stored], taken as written by [me] (sync.md 4.1). */
+        fun beats(
+            stored: ToolToggle,
+            me: String,
+        ): Boolean =
+            when {
+                toggle.updatedAt != stored.updatedAt -> toggle.updatedAt > stored.updatedAt
+                else -> updatedBy > me
+            }
+
+        companion object {
+            private val CONFIRM_VALUES = setOf("always", "never", ToolToggle.CONFIRM_DEFAULT)
+
+            /**
+             * Read a usable global toggle out of [change], or null for anything else: another
+             * entity, a delete, a project scope, an id that does not match its fields, or a
+             * missing `enabled`. An unknown `confirm` is stored as `default` rather than
+             * trusted, since the store only understands the three values of section 7.4.
+             */
+            fun from(change: SyncChange): RemoteToggle? {
+                val fields = change.fields.takeIf { change.entity == SyncEntity.ToolToggle && !change.isDelete }
+                val tool = fields?.let { string(it["tool_id"]) }
+                val enabled = (fields?.get("enabled") as? JsonPrimitive)?.booleanOrNull
+                val global =
+                    tool != null &&
+                        fields?.let { string(it["scope"]) } == SyncScope.GLOBAL &&
+                        change.id == toolToggleId(SyncScope.GLOBAL, tool)
+                if (!global || tool == null || enabled == null) return null
+                val confirm = fields?.let { string(it["confirm"]) }?.takeIf { it in CONFIRM_VALUES }
+                return RemoteToggle(
+                    ToolToggle(tool, enabled, change.updatedAt, confirm ?: ToolToggle.CONFIRM_DEFAULT),
+                    change.updatedBy,
+                )
+            }
+
+            /** A JSON string's content, or null for anything else (a malformed field). */
+            private fun string(element: JsonElement?): String? {
+                val primitive = element as? JsonPrimitive
+                return primitive?.takeIf { it.isString }?.content
+            }
+        }
+    }
+}
