@@ -24,8 +24,9 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
@@ -182,6 +183,66 @@ _switch_locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
 # The deferred release of each replaced model still waiting for its turns to finish,
 # by tag: at most one per tag, referenced until it ends so shutdown can cancel it.
 _pending_releases: dict[str, asyncio.Task[None]] = {}
+
+
+type PinState = Literal["loading", "loaded", "failed"]
+
+
+@dataclass(frozen=True, slots=True)
+class PinStatus:
+    """Whether the model in use has been loaded resident, as ``/health/ready`` reports it.
+
+    Arguments:
+        model: The tag the status describes.
+        state: ``loading`` while a pin of it is running, ``loaded`` once a pin of it
+            succeeded, ``failed`` when one did not.
+        reason: Why the pin failed, for ``failed``; otherwise None.
+    """
+
+    model: str
+    state: PinState
+    reason: str | None = None
+
+
+# The latest pin of the model in use: the startup pin, then each saved switch. None
+# until something has pinned (a client that cannot pin never does).
+_pin_status: PinStatus | None = None
+
+
+def pin_status() -> PinStatus | None:
+    """Return the latest pin of the model in use.
+
+    Returns:
+        The status, or None when nothing has pinned a model yet.
+    """
+    return _pin_status
+
+
+def record_pin(model: str, state: PinState, reason: str | None = None) -> None:
+    """Record a pin of ``model`` as the one ``/health/ready`` reports.
+
+    Arguments:
+        model: The tag being pinned.
+        state: How the pin stands.
+        reason: Why it failed, for ``failed``.
+    """
+    global _pin_status
+    _pin_status = PinStatus(model=model, state=state, reason=reason)
+
+
+def finish_pin(model: str, state: PinState, reason: str | None = None) -> None:
+    """Record how a pin of ``model`` ended, unless a later pin has replaced it.
+
+    A switch that saved another model while this pin ran owns the status now, so a
+    late result for the old model must not overwrite it.
+
+    Arguments:
+        model: The tag the pin loaded.
+        state: ``loaded`` or ``failed``.
+        reason: Why it failed, for ``failed``.
+    """
+    if _pin_status is not None and _pin_status.model == model:
+        record_pin(model, state, reason)
 
 
 def _switch_lock() -> asyncio.Lock:
@@ -412,6 +473,7 @@ async def set_active_model(
                 type_="server_error",
                 code="model_prefs_unwritable",
             ) from exc
+        record_pin(model, "loaded")
         # The switch is done once the pick is saved. Turns that read `previous` before
         # the save may still be running on it, so its unload waits for them in the
         # background rather than here.

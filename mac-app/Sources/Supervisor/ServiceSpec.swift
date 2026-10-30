@@ -87,10 +87,11 @@ public extension ServiceSpec {
     ///   call (transport.md section 2.6), which reports whether the iroh endpoint bound.
     ///
     /// The readiness windows differ per service because their cold starts do. The
-    /// orchestrator pins and loads the active model inside its FastAPI lifespan, so it
-    /// answers nothing for tens of seconds on a cold start, and the speech services load
-    /// their own models; giving them a real check on a five-second window would have the
-    /// supervisor kill a perfectly healthy service mid-load. The container stack allows
+    /// orchestrator loads the active model in the background, so `/health` does not wait
+    /// for a cold model load, but importing it (store migrations, the memory stack) still
+    /// takes real time on a cold boot, and the speech services load their own models;
+    /// giving them a real check on a five-second window would have the supervisor kill a
+    /// perfectly healthy service mid-start. The container stack allows
     /// the same orchestrator probe 20 s of grace plus 5 retries at 10 s
     /// (`server/docker-compose.yml`), so these are the same order of patience.
     ///

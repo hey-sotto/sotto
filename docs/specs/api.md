@@ -50,6 +50,7 @@ Consequences for the HTTP contract:
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/health` | Liveness and version probe. Returns `{"status": "ok", "version": "<semver>"}`. |
+| `GET` | `/health/ready` | Readiness probe: can a turn be served. `200` `{"status": "ready"}` when the model backend answers. Once a pin of the model in use has started (the startup pin, or a switch), the body also carries `"model": {"name": "<tag>", "state": "loading" \| "loaded" \| "failed", "ready": <bool>, "reason": "<why>"}`, where `ready` is true only for `loaded` and `reason` is present only for `failed`. A model that is loading or failed to load does not make this a `503`: the backend can serve, and loads the model on demand. `503` `orchestrator_locked` while locked, and `503` `model_backend_unavailable` when the backend does not answer (section 9). |
 | `POST` | `/v1/chat/completions` | Chat completion. Non-streamed (`stream` omitted or `false`) or streamed (`stream: true`). |
 | `GET` | `/v1/models` | Model management: installed models with their verdicts, the model in use, the recommended model, and the resident set (section 6.1). |
 | `POST` | `/v1/models/active` | Pick and pin the model every turn runs on (section 6.1). |
@@ -145,7 +146,7 @@ The shape is deliberately NOT OpenAI's `{"object": "list", "data": [...]}`, sinc
 
 `POST /v1/models/pull` with `{ "model": "<tag>" }` streams `application/x-ndjson`, one backend progress object per line (`{"status", "total", "completed"}` while transferring), so the app renders a progress row and notifies on completion. A backend failure is delivered as a terminal `{"status": "error", ...}` line, not an HTTP error, so a client draining the stream always sees a clean end.
 
-The selected model is pinned on startup too, whatever its source. A model that will not load is a startup warning naming the pull command, not a failure; turns then fail with the backend error until it is pulled. Pinning uses Ollama's native `/api/*` endpoints (with `keep_alive: -1`); the OpenAI-compatible endpoint ignores `keep_alive` and cannot keep a model warm, so a gateway `base_url` that forwards only `/v1` cannot serve this surface.
+The selected model is pinned on startup too, whatever its source. The startup pin runs in the background, bounded by the same five minutes as a switch, so the server answers `/health` at once rather than after a cold load, and a turn that arrives first is still served (the engine loads the model on demand). While it runs, `GET /health/ready` reports the model as `loading`. A model that will not load, or is still loading when the bound runs out, is a startup warning naming the pull command and a `failed` model state with its reason, not a failure of the server; turns then fail with the backend error until it is pulled. Shutdown cancels a startup pin still running. Pinning uses Ollama's native `/api/*` endpoints (with `keep_alive: -1`); the OpenAI-compatible endpoint ignores `keep_alive` and cannot keep a model warm, so a gateway `base_url` that forwards only `/v1` cannot serve this surface.
 
 ## 7. Carrying `project_id` and `chat_id`
 

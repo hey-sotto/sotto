@@ -40,11 +40,15 @@ from orchestrator.model.backends.ollama import ModelBackendError
 from orchestrator.model_prefs import ModelPrefs
 from orchestrator.model_usage import model_usage
 from orchestrator.models_rest import (
+    PinStatus,
     _switch_lock,
     cancel_pending_releases,
+    finish_pin,
     get_eval_reports_dir,
     get_model_management_client,
     get_packaged_comparison,
+    pin_status,
+    record_pin,
     wait_for_pending_releases,
 )
 
@@ -855,3 +859,27 @@ async def test_a_hold_taken_before_the_unload_resumes_the_wait(
     late.release()
     await wait_for_pending_releases()
     assert fake_client.unloaded == ["gemma4:26b"]
+
+
+async def test_a_saved_switch_reports_the_new_model_loaded(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """Readiness follows the switch: the newly pinned model is the one reported loaded."""
+    record_pin("gemma4:26b", "loading")
+    await http.post("/v1/models/active", json={"model": "gemma4:31b"})
+    await wait_for_pending_releases()
+    assert pin_status() == PinStatus(model="gemma4:31b", state="loaded")
+    # The startup pin of the old model finishing late does not overwrite it.
+    finish_pin("gemma4:26b", "failed", "not found")
+    assert pin_status() == PinStatus(model="gemma4:31b", state="loaded")
+
+
+async def test_a_failed_switch_leaves_the_reported_pin_alone(
+    http: httpx.AsyncClient, fake_client: FakeManagementClient, prefs: ModelPrefs
+) -> None:
+    """A switch that never saved does not change what readiness reports."""
+    record_pin("gemma4:26b", "loaded")
+    prefs.set_active("gemma4:26b")
+    fake_client.pin_error = ModelBackendError("model 'nope' not found", status_code=404)
+    await http.post("/v1/models/active", json={"model": "nope:1b"})
+    assert pin_status() == PinStatus(model="gemma4:26b", state="loaded")

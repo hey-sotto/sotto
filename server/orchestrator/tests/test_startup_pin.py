@@ -5,8 +5,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,24 @@ import pytest
 from orchestrator import main
 from orchestrator.eval.packaged import PackagedComparison, recommended_tag
 from orchestrator.model.backends.ollama import ModelBackendError
+from orchestrator.model.testing import EchoModelClient, FakeModelClient
 from orchestrator.model_prefs import ModelPrefs
+from orchestrator.model_usage import model_usage
+
+
+async def _pin_finished() -> None:
+    """Wait for the background startup pin the running lifespan started."""
+    task = main._startup_pin_task
+    assert task is not None, "the lifespan started no startup pin"
+    await task
+
+
+@pytest.fixture(autouse=True)
+def healthy_backend() -> Iterator[None]:
+    """Answer `/health/ready`'s backend check as healthy, with no real engine."""
+    main.app.dependency_overrides[main.get_model_client] = lambda: FakeModelClient(healthy=True)
+    yield
+    main.app.dependency_overrides.pop(main.get_model_client, None)
 
 
 @pytest.fixture
@@ -36,7 +54,7 @@ async def test_startup_pins_the_persisted_pick(
     monkeypatch.setattr(main, "model_prefs", prefs)
     monkeypatch.setenv("SOTTO_MODEL", "env:tag")
     async with main.lifespan(main.app):
-        pass
+        await _pin_finished()
     assert startup_pin_client.pinned == ["pick:tag"]
 
 
@@ -47,7 +65,7 @@ async def test_startup_pins_sotto_model_when_nothing_is_picked(
     monkeypatch.setattr(main, "model_prefs", ModelPrefs(tmp_path / "p.json"))
     monkeypatch.setenv("SOTTO_MODEL", "env:tag")
     async with main.lifespan(main.app):
-        pass
+        await _pin_finished()
     assert startup_pin_client.pinned == ["env:tag"]
 
 
@@ -58,7 +76,7 @@ async def test_startup_pins_the_packaged_recommendation_by_default(
     monkeypatch.setattr(main, "model_prefs", ModelPrefs(tmp_path / "p.json"))
     monkeypatch.delenv("SOTTO_MODEL", raising=False)
     async with main.lifespan(main.app):
-        pass
+        await _pin_finished()
     assert startup_pin_client.pinned == [recommended_tag(main.packaged_comparison)]
 
 
@@ -71,6 +89,7 @@ async def test_a_failed_startup_pin_warns_and_the_server_still_starts(
     startup_pin_client.fail_with = ModelBackendError("model 'sotto-test-model:latest' not found")
     with caplog.at_level(logging.WARNING):
         async with main.lifespan(main.app):
+            await _pin_finished()
             assert (await client.get("/health")).status_code == 200
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert any(
@@ -128,3 +147,81 @@ async def test_startup_warns_when_no_comparison_was_found(
         f"no model comparison found in {tmp_path}" in w and "SOTTO_EVAL_DATA_DIR" in w
         for w in warnings
     )
+
+
+async def test_startup_does_not_wait_for_a_slow_pin(
+    startup_pin_client: Any, client: httpx.AsyncClient
+) -> None:
+    """The server answers while a cold load is still running, and readiness says so."""
+    startup_pin_client.gate = asyncio.Event()  # the load never finishes on its own
+    async with main.lifespan(main.app):
+        assert (await client.get("/health")).status_code == 200
+        ready = await client.get("/health/ready")
+        assert ready.status_code == 200
+        assert ready.json()["model"] == {
+            "name": "sotto-test-model:latest",
+            "state": "loading",
+            "ready": False,
+        }
+        startup_pin_client.gate.set()
+        await _pin_finished()
+        loaded = (await client.get("/health/ready")).json()["model"]
+        assert loaded == {"name": "sotto-test-model:latest", "state": "loaded", "ready": True}
+
+
+async def test_a_failed_startup_pin_is_reported_by_readiness_with_its_reason(
+    startup_pin_client: Any, client: httpx.AsyncClient
+) -> None:
+    """A pin that failed leaves the server ready and names the failure for the model."""
+    startup_pin_client.fail_with = ModelBackendError("model 'sotto-test-model:latest' not found")
+    async with main.lifespan(main.app):
+        await _pin_finished()
+        ready = await client.get("/health/ready")
+    assert ready.status_code == 200
+    body = ready.json()
+    assert body["status"] == "ready"
+    assert body["model"]["state"] == "failed"
+    assert body["model"]["ready"] is False
+    assert "not found" in body["model"]["reason"]
+
+
+async def test_a_startup_pin_past_its_bound_fails_with_a_timeout(
+    startup_pin_client: Any, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The startup pin shares the switch's bound; a load past it is reported as failed."""
+    monkeypatch.setattr("orchestrator.models_rest._PIN_TIMEOUT_S", 0.05)
+    startup_pin_client.gate = asyncio.Event()  # never set: the load hangs
+    async with main.lifespan(main.app):
+        await _pin_finished()
+        model = (await client.get("/health/ready")).json()["model"]
+    assert model["state"] == "failed"
+    assert "within 0.05 s" in model["reason"]
+
+
+async def test_shutdown_cancels_a_startup_pin_still_running(startup_pin_client: Any) -> None:
+    """Leaving the lifespan cancels a pin still loading and lets go of its model."""
+    startup_pin_client.gate = asyncio.Event()
+    async with main.lifespan(main.app):
+        task = main._startup_pin_task
+        assert task is not None
+        await asyncio.sleep(0)
+        assert model_usage.in_use("sotto-test-model:latest") == 1
+    assert task.cancelled()
+    assert startup_pin_client.pinned == []
+    assert model_usage.in_use("sotto-test-model:latest") == 0
+
+
+async def test_a_turn_during_the_startup_pin_is_served(
+    startup_pin_client: Any, client: httpx.AsyncClient
+) -> None:
+    """A turn that arrives while the model loads is not held back by the pin."""
+    startup_pin_client.gate = asyncio.Event()
+    main.app.dependency_overrides[main.get_model_client] = EchoModelClient
+    async with main.lifespan(main.app):
+        response = await client.post(
+            "/v1/chat/completions",
+            json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert response.status_code == 200
+        assert response.json()["choices"][0]["message"]["content"] == "hi"
+        assert not main._startup_pin_task.done()

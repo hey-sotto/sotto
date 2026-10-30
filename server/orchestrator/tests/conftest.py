@@ -12,6 +12,7 @@ own database still override ``DATABASE_URL`` per-test via ``monkeypatch``.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import tempfile
 from pathlib import Path
@@ -43,14 +44,18 @@ class RecordingPinClient:
     Attributes:
         pinned: The tags passed to ``pin``, in order.
         fail_with: When set, ``pin`` raises it instead of recording.
+        gate: When set, ``pin`` waits on it first, so a test can hold a pin open.
     """
 
     def __init__(self) -> None:
         self.pinned: list[str] = []
         self.fail_with: ModelBackendError | None = None
+        self.gate: asyncio.Event | None = None
 
     async def pin(self, model: str) -> None:
         """Record the pin, or raise ``fail_with`` when it is set."""
+        if self.gate is not None:
+            await self.gate.wait()
         if self.fail_with is not None:
             raise self.fail_with
         self.pinned.append(model)
@@ -70,3 +75,11 @@ def startup_pin_client(monkeypatch: pytest.MonkeyPatch) -> RecordingPinClient:
     fake = RecordingPinClient()
     monkeypatch.setattr(main, "_startup_pin_client", lambda: fake)
     return fake
+
+
+@pytest.fixture(autouse=True)
+def fresh_pin_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start every test with no recorded model pin, so readiness bodies stay independent."""
+    from orchestrator import models_rest
+
+    monkeypatch.setattr(models_rest, "_pin_status", None)

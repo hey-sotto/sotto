@@ -162,8 +162,11 @@ the **phone edge** and in **packaging**:
    `model_prefs_unwritable` that releases the new model again, and `ModelPrefs` writes the file
    before it updates its cache, so an unsaved pick is never served), and `POST /v1/models/pull`
    (ndjson progress). The
-  selected model is pinned on startup whatever its source; one that will not load is a warning
-  naming the pull command, not a startup failure. The prefs file defaults to `model_prefs.json` in the
+  selected model is pinned on startup whatever its source, in the background (the server serves
+  at once, a turn meanwhile is served by Ollama's on-demand load, `/health/ready` carries the pin's
+  `model` state, the pin holds its tag in `model_usage` so a switch meanwhile defers the unload,
+  and shutdown cancels it); one that will not load, or is still loading after `_PIN_TIMEOUT_S`,
+  is a warning naming the pull command and a `failed` state, not a startup failure. The prefs file defaults to `model_prefs.json` in the
   orchestrator's data directory (`db.default_data_dir`, Application Support on macOS), never the
   working directory, and a configured `SOTTO_MODEL_PREFS_FILE` must be an absolute path: launchd
   starts the agent in `/`, so the old relative `data/model_prefs.json` default made
@@ -649,8 +652,13 @@ the **phone edge** and in **packaging**:
     engine renders as a few percent), and `LibprocSamplerTests` measures a known burn to keep
     that from coming back. And the readiness window is per-spec (`ServiceSpec.readinessTimeout`:
     orchestrator 120 s, speech 180 s, Ollama and sidecar 30 s) rather than one number for the
-    fleet, because the orchestrator loads the active model inside its lifespan before it serves
-    a byte; a five-second window would have the supervisor kill a healthy service mid-load.
+    fleet. The orchestrator no longer loads the model before it serves (#418): the startup pin
+    runs in the background, bounded by `_PIN_TIMEOUT_S`, because a cold load of the 31B after a
+    reboot could outlast this window and have the supervisor kill the orchestrator mid-load in a
+    loop. `/health` answers at once and `/health/ready` reports the model as `loading`, `loaded`,
+    or `failed` with a reason. The 120 s window stays anyway: importing the app (store
+    migrations, the memory stack) still takes real time on a cold boot, and a five-second window
+    would have the supervisor kill a healthy service mid-start.
     Note also that `ServiceTelemetry.restarts` (what the dashboard shows, reset only by an
     operator action) is deliberately not `Supervisor.restartCount` (the consecutive-failure
     budget, reset by every healthy tick): a service crashing hourly would show `none` forever

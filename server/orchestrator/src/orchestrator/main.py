@@ -53,7 +53,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
-from orchestrator import crypto, panic
+from orchestrator import crypto, models_rest, panic
 from orchestrator.__about__ import __version__
 from orchestrator.agent import current_turn_now, run_agent_turn, run_agent_turn_buffered
 from orchestrator.audio import router as audio_router
@@ -93,11 +93,17 @@ from orchestrator.memory_capture import (
 from orchestrator.memory_policy import MemoryOverrides, resolve_memory_retrieval_config
 from orchestrator.memory_rest import router as memory_router
 from orchestrator.memory_retrieval import MemoryRetriever
-from orchestrator.model.backends.ollama import ModelBackendError, OllamaModelClient
+from orchestrator.model.backends.ollama import OllamaModelClient
 from orchestrator.model.types import ModelClient, ModelMessage, TurnContext
 from orchestrator.model_prefs import ModelPrefs, resolve_selected_model
 from orchestrator.model_usage import ModelLease, model_usage
-from orchestrator.models_rest import ModelManagementClient, cancel_pending_releases
+from orchestrator.models_rest import (
+    ModelManagementClient,
+    cancel_pending_releases,
+    finish_pin,
+    pin_status,
+    record_pin,
+)
 from orchestrator.models_rest import router as models_router
 from orchestrator.rest import router as rest_router
 from orchestrator.schemas import (
@@ -209,24 +215,74 @@ def _startup_pin_client() -> ModelManagementClient | None:
     return _model_client if hasattr(_model_client, "pin") else None  # type: ignore[return-value]
 
 
-async def _pin_selected_model_on_startup() -> None:
-    """Load the selected model and keep it resident from the moment the server starts.
+# The running (or finished) startup pin, kept so a test can wait for it.
+_startup_pin_task: asyncio.Task[None] | None = None
+
+
+def _start_startup_pin() -> asyncio.Task[None] | None:
+    """Start loading the selected model resident in the background (#226, #418).
 
     A model that is already loaded answers the first turn at once, where a model
-    loaded on demand makes that turn wait. The pin (Ollama ``keep_alive: -1``,
-    residency verified) is applied to the resolved model whatever its source: an
-    app pick, ``SOTTO_MODEL``, or the packaged recommendation. A model that will not
-    load (not pulled, not resident afterwards, engine unreachable) is a warning
-    naming the pull command, and startup continues; turns then fail with the
-    backend error until the model is pulled.
+    loaded on demand makes that turn wait. But a cold load of a large model can take
+    longer than the supervisor waits for ``/health``, so the pin runs beside the
+    server rather than before it: the server answers at once, ``/health/ready``
+    reports the model as loading, and a turn that arrives meanwhile is still served
+    (Ollama loads the model on demand). The pin holds the model like a turn does, so
+    a switch made while it runs does not unload the model until it ends.
+
+    Returns:
+        The pin task, or None when the model client cannot pin.
     """
     client = _startup_pin_client()
     if client is None:
-        return
+        return None
     tag = selected_model()
+    lease = model_usage.acquire(tag)
+    record_pin(tag, "loading")
+    task = asyncio.create_task(_pin_selected_model_on_startup(client, tag, lease))
+    # The pin releases the lease itself when it ends; this covers a task cancelled
+    # before it ever ran, whose body (and so its finally) never executes.
+    task.add_done_callback(lambda _task: lease.release())
+    return task
+
+
+async def _pin_selected_model_on_startup(
+    client: ModelManagementClient, tag: str, lease: ModelLease
+) -> None:
+    """Load ``tag`` and keep it resident, bounded by ``_PIN_TIMEOUT_S``.
+
+    The pin (Ollama ``keep_alive: -1``, residency verified) is applied to the resolved
+    model whatever its source: an app pick, ``SOTTO_MODEL``, or the packaged
+    recommendation. A model that will not load (not pulled, not resident afterwards,
+    engine unreachable, or still loading when the bound runs out) is a warning naming
+    the pull command and a failed state on ``/health/ready``, never a server failure.
+
+    Arguments:
+        client: The model-management client.
+        tag: The model to pin.
+        lease: The pin's hold on ``tag``, released when the pin ends however it ends.
+    """
     try:
-        await client.pin(tag)
-    except ModelBackendError as error:
+        await _pin_within_bound(client, tag)
+    finally:
+        lease.release()
+
+
+async def _pin_within_bound(client: ModelManagementClient, tag: str) -> None:
+    """Pin ``tag`` within ``_PIN_TIMEOUT_S`` and record how it went.
+
+    Arguments:
+        client: The model-management client.
+        tag: The model to pin.
+    """
+    try:
+        async with asyncio.timeout(models_rest._PIN_TIMEOUT_S):
+            await client.pin(tag)
+    except TimeoutError:
+        reason = f"did not finish loading within {models_rest._PIN_TIMEOUT_S:g} s"
+        logger.warning("could not load the selected model '%s' at startup: %s", tag, reason)
+        finish_pin(tag, "failed", reason)
+    except Exception as error:
         logger.warning(
             "could not load the selected model '%s' at startup: %s; "
             "turns will fail until it is pulled (ollama pull %s)",
@@ -234,6 +290,9 @@ async def _pin_selected_model_on_startup() -> None:
             error,
             tag,
         )
+        finish_pin(tag, "failed", str(error))
+    else:
+        finish_pin(tag, "loaded")
 
 
 def _audit_sweep_interval(window_seconds: float) -> float:
@@ -292,10 +351,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Pin the selected model and run the background sweepers (memory.md 3, tools.md 7.4).
 
     On startup a removed model setting that is still in the environment is named in
-    a warning, and the selected model is pinned resident (#226, #418).
-    Without this hook the memory retention model never runs in the service either:
-    the store grows without bound, tombstones never hard-purge, and the per-scope
-    cap is never enforced. When a finite audit retention window is configured, a
+    a warning, the evaluation data read is named, and the selected model starts
+    loading resident in the background (#226, #418), so the server answers before a
+    cold load finishes; shutdown cancels a pin still running. Without this hook the
+    memory retention model never runs in the service either: the store grows
+    without bound, tombstones never hard-purge, and the per-scope cap is never
+    enforced. When a finite audit retention window is configured, a
     second sweeper enforces it so expired audit rows do not accumulate. Both
     sweepers are started for the process lifetime and cancelled cleanly on shutdown.
 
@@ -308,7 +369,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """
     warn_removed_model_env_vars()
     _log_eval_data()
-    await _pin_selected_model_on_startup()
+    global _startup_pin_task
+    pin = _startup_pin_task = _start_startup_pin()
     if _recording_argument_content():
         logger.warning(
             "audit debug mode is ON: the audit trail is recording tool argument "
@@ -324,11 +386,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        for sweeper in sweepers:
-            sweeper.cancel()
-        for sweeper in sweepers:
+        background = [*sweepers, pin] if pin is not None else sweepers
+        for task in background:
+            task.cancel()
+        for task in background:
             with contextlib.suppress(asyncio.CancelledError):
-                await sweeper
+                await task
         await cancel_pending_releases()
 
 
@@ -932,6 +995,12 @@ async def health_ready(
     ``{"status": "ready"}``; an unreachable one yields 503 with the OpenAI error
     envelope (api.md section 9, ``upstream_error`` / ``model_backend_unavailable``).
 
+    Once a pin of the model in use has started (at startup, or by a switch), a 200
+    also carries ``model``: its tag, its ``state`` (``loading`` while the pin runs,
+    ``loaded``, or ``failed`` with a ``reason``) and ``ready``, true only once it is
+    loaded. A model still loading or that failed to load does not turn the answer
+    into a 503: the backend can serve, and Ollama loads the model on demand.
+
     Peer authentication is enforced upstream at the iroh sidecar against the trust
     store (``SOTTO_TRUST_STORE``) before any HTTP byte reaches this app, so it is
     out of scope here: the readiness path introduces no bearer-token scheme and
@@ -941,9 +1010,10 @@ async def health_ready(
         client: The model client, injected via dependency for testability.
 
     Returns:
-        A 200 JSON ``{"status": "ready"}`` when the backend is reachable, a 503
-        ``orchestrator_locked`` envelope when the orchestrator is locked, or a 503
-        ``model_backend_unavailable`` envelope when the backend is unreachable.
+        A 200 JSON ``{"status": "ready"}`` (plus ``model`` once a pin has started)
+        when the backend is reachable, a 503 ``orchestrator_locked`` envelope when
+        the orchestrator is locked, or a 503 ``model_backend_unavailable`` envelope
+        when the backend is unreachable.
     """
     # A locked orchestrator cannot serve a turn no matter how healthy the backend
     # is, so readiness reports the lock before touching the model (issue #312). The
@@ -952,7 +1022,18 @@ async def health_ready(
     if panic.is_locked():
         return _locked_response()
     if await client.health():
-        return JSONResponse(status_code=200, content={"status": "ready"})
+        content: dict[str, object] = {"status": "ready"}
+        status = pin_status()
+        if status is not None:
+            model: dict[str, object] = {
+                "name": status.model,
+                "state": status.state,
+                "ready": status.state == "loaded",
+            }
+            if status.reason is not None:
+                model["reason"] = status.reason
+            content["model"] = model
+        return JSONResponse(status_code=200, content=content)
     return JSONResponse(
         status_code=503,
         content={
