@@ -227,7 +227,7 @@ public extension ServiceSpec {
         if !configuration.ollamaApiKey.isEmpty {
             environment["SOTTO_OLLAMA_API_KEY"] = configuration.ollamaApiKey
         }
-        // The orchestrator withholds every tool unless the deployment opts in, and
+        // The orchestrator makes no tool callable unless the deployment opts in, and
         // web_search additionally needs a SearXNG instance to call.
         if configuration.toolsEnabled {
             environment["SOTTO_TOOLS_ENABLED"] = "1"

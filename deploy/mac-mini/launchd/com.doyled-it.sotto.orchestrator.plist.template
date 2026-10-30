@@ -38,8 +38,8 @@
 		<key>SOTTO_SIDECAR_SOCKET</key>
 		<string>@SOTTO_HOME@/run/iroh.sock</string>
 		<!-- Tool dispatch. The orchestrator defaults it off, so a deployment must opt in
-		     or no tool ever reaches a turn (tools.md 4.2). Set SOTTO_TOOLS_ENABLED=0 in
-		     sotto-mini.env to withhold every tool. -->
+		     or no tool is ever callable in a turn (tools.md 4.2). Set SOTTO_TOOLS_ENABLED=0 in
+		     sotto-mini.env to make every tool catalog-only (listed as unavailable). -->
 		<key>SOTTO_TOOLS_ENABLED</key>
 		<string>@SOTTO_TOOLS_ENABLED@</string>
 		<!-- The SearXNG instance behind web_search. Rendered from SOTTO_SEARXNG_URL in

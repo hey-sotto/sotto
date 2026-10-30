@@ -37,7 +37,8 @@ public struct SottoSettings: Sendable, Equatable {
     /// default; on requires no other Ollama on the port (see `ServiceConfiguration`).
     public var manageModelEngine: Bool
     /// Whether the orchestrator dispatches tools (`SOTTO_TOOLS_ENABLED`). On by default;
-    /// without it every tool is withheld from every turn whatever the policy says.
+    /// without it no tool is ever callable (each is listed to the model as unavailable)
+    /// whatever the policy says.
     public var toolsEnabled: Bool
     /// The SearXNG instance behind `web_search` (`SOTTO_SEARXNG_URL`), empty for none.
     /// Without one the orchestrator withholds `web_search` from the model.

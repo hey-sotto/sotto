@@ -128,7 +128,7 @@ public struct SettingsPane: View {
         group("Tools", "What the phone may do on your behalf. Every tool is off until you turn it on.") {
             toggleRow(
                 "Let the brain call tools",
-                help: "Off withholds every tool from every turn, whatever the switches below say. "
+                help: "Off means the brain can name tools but never call one, whatever the switches below say. "
                     + "Applies the next time the orchestrator starts.",
                 isOn: model.draft.toolsEnabled,
                 set: model.setToolsEnabled

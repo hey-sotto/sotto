@@ -229,6 +229,11 @@ Both tiers are sorted by `name` ascending so prompt composition is
 deterministic and cache-friendly. The two-tier split partitions the full
 registry: every registered tool appears in exactly one tier on every turn.
 
+When tool dispatch is off (`SOTTO_TOOLS_ENABLED` unset, so the orchestrator has no
+dispatcher to run a call), nothing can execute, so every exposed tool is placed in
+tier two whatever the policy says. The model is never handed a callable schema whose
+call the loop would drop.
+
 ---
 
 ## 3. Per-use confirmation wire protocol (Mac to phone)

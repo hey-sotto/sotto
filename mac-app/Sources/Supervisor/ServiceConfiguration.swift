@@ -47,7 +47,8 @@ public struct ServiceConfiguration: Sendable, Equatable, Codable {
     public var manageModelEngine: Bool
     /// Whether the orchestrator dispatches tools (`SOTTO_TOOLS_ENABLED`). On by default:
     /// the orchestrator itself defaults it off, so a deployment that never sets it
-    /// withholds every tool from every turn. Off leaves the variable out entirely.
+    /// makes no tool callable (each is listed to the model as unavailable). Off leaves the
+    /// variable out entirely.
     public var toolsEnabled: Bool
     /// The SearXNG instance behind `web_search` (`SOTTO_SEARXNG_URL`). Empty means
     /// unset, which leaves the variable out and `web_search` withheld from the model.
