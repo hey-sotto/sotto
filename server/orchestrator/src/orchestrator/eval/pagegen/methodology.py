@@ -357,7 +357,7 @@ def render_recommendation_rule(comparison: Comparison) -> str:
         eligibility and tie-break rule, the incumbent rule, and a note that the
         choice is computed once when the comparison data is built.
     """
-    dims = join_words([f"<code>{html.escape(name)}</code>" for name in compare._TOOL_DIMS])
+    dims = join_words([f"<code>{html.escape(name)}</code>" for name in compare.TOOL_AGENTIC_DIMS])
     band = _band_points()
     pinned = html.escape(comparison.pinned_engine)
     incumbent = html.escape(verdict.DEFAULT_RECOMMENDED)

@@ -119,7 +119,7 @@ def scores_from_report(report: EvalReport, *, engine_version: str | None = None)
     Returns:
         The model's scores.
     """
-    axes = compare._summarize(report, compare.ModelMeta())
+    axes = compare.summarize(report)
     return ModelScores(
         tag=report.model_tag,
         engine_version=engine_version,

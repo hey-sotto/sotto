@@ -147,7 +147,7 @@ def test_recommendation_rule(make_row, make_comparison):
         "unrounded",
     ):
         assert needle in text
-    for dim in compare._TOOL_DIMS:
+    for dim in compare.TOOL_AGENTIC_DIMS:
         assert f"<code>{dim}</code>" in text
 
 

@@ -32,7 +32,7 @@ from math import comb
 
 from ..prompt_notes import notes_sha256
 from .baseline import SUITE_VERSION
-from .compare import GUARDED_DIMENSIONS, TOOL_AGENTIC_DIMS, ModelAxes, compare_models
+from .compare import GUARDED_DIMENSIONS, TOOL_AGENTIC_DIMS, ModelAxes, summarize
 from .fixture_counts import FixtureCount, judged_fixture_counts, report_fixture_counts
 from .types import EvalReport
 
@@ -198,7 +198,7 @@ def _collect(
 
 
 def _axes(report: EvalReport) -> ModelAxes:
-    return compare_models([report]).models[0]
+    return summarize(report)
 
 
 def _tool_agentic(axes: ModelAxes, side: str) -> float:

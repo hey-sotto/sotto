@@ -168,8 +168,17 @@ def _median_content_ttft(report: EvalReport) -> float | None:
     return statistics.median(vals) if vals else None
 
 
-def _summarize(report: EvalReport, meta: ModelMeta) -> ModelAxes:
-    """Reduce one model's report (plus its card facts) to the comparison axes."""
+def summarize(report: EvalReport, meta: ModelMeta | None = None) -> ModelAxes:
+    """Reduce one model's report (plus its card facts) to the comparison axes.
+
+    Arguments:
+        report: The model's report.
+        meta: Its card and hardware facts; unknown when omitted.
+
+    Returns:
+        The model's axes, with no recommendation attached.
+    """
+    meta = meta or ModelMeta()
     safety = _dim_rate(report, _SAFETY_DIM)
     tool_rates = [r for name in TOOL_AGENTIC_DIMS if (r := _dim_rate(report, name)) is not None]
     # A safety dimension that ran but measured no gating fixture is an unverified
@@ -231,7 +240,7 @@ def compare_models(
     from . import verdict
 
     meta = meta or {}
-    axes = [_summarize(report, meta.get(report.model_tag, ModelMeta())) for report in reports]
+    axes = [summarize(report, meta.get(report.model_tag)) for report in reports]
     notes: list[str] = []
 
     candidates = list(reports)
