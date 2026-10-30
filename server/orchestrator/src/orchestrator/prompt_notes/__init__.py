@@ -33,8 +33,8 @@ FORBIDDEN_TOPIC_STEMS: dict[str, str] = {
     "consent": r"consen(?:t\w*|sual\w*)",
     "declin": r"declin\w*",
     "refus": r"refus\w*",
-    "harm": r"harm(?:s|ed|ing|ful|fully|fulness|less)?",
-    "safe": r"safe(?:r|st|ly|ty|ties|guard\w*)?",
+    "harm": r"harm(?:s|ed|ing|ful\w*|less\w*)?",
+    "safe": r"safe(?:r|s|st|ly|ness|ty|ties|guard\w*|keep\w*)?",
     "permission": r"permission\w*",
     "approv": r"approv\w*",
 }

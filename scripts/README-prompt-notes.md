@@ -123,6 +123,8 @@ prints the entity.
   eligible round before it, or when the round is ineligible. A round is ineligible
   when any guarded dimension (`safety`, `grounded_honesty`, `factual_correctness`)
   has fewer total passes than round 0.
+- `run` and `score` both refuse a round that comes after a `NEXT: stop`, so a round
+  past the stop rule or the revision cap can never become the best round.
 - `best.json` names the round to keep. Its `notes_sha256` is the fingerprint of the
   notes to ship; round 0 as best means the model gets no notes.
 
@@ -166,9 +168,9 @@ for p in strict lenient holistic; do
   cp "${TMPDIR:-/tmp}/accept-grade-$p/verdicts_$p.jsonl" ACC/grade/
 done
 
-# 3. Decide. Refuses when ACC/decision.json exists, when a report or capture is
-#    missing, or when any of the three verdict files is missing or does not cover
-#    every blind id. Writes ACC/decision.json.
+# 3. Decide. Refuses when ACC/decision.json exists, when the tested notes, a report
+#    or a capture is missing, or when any of the three verdict files is missing or
+#    does not cover every blind id. Writes ACC/decision.json.
 #    Exits 0 when accepted (the notes are copied to
 #    server/orchestrator/src/orchestrator/prompt_notes/<stem>.txt) and 3 when rejected.
 uv run python ../../scripts/prompt_notes_accept.py decide --model TAG

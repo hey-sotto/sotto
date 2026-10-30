@@ -256,7 +256,7 @@ type AgentEvent = AssistantTextDelta | ClientToolCallRequested | TurnCompleted
 `PromptAssembler.build(ctx: TurnContext, *, model: str | None = None) -> tuple[list[ModelMessage], list[ToolSpec]]` returns the message list and the enabled tool specs to attach. It composes from the inside out, exactly the order in the design's "How a turn is assembled":
 
 1. System prompt (base persona and rules).
-1a. The model's notes, if its tag has a notes file: a `## Notes for this model` block of at most 120 words, placed directly after the persona (text or voice) and before the current-context block. `run_agent_turn` resolves the tier to a tag first and passes it as `model`; with `model=None`, or a tag with no notes file, the block is absent and the prompt is exactly what it was without this feature.
+   - The model's notes, if its tag has a notes file: a `## Notes for this model` block of at most 120 words, placed directly after the persona (text or voice) and before the current-context block. `run_agent_turn` resolves the tier to a tag first and passes it as `model`; with `model=None`, or a tag with no notes file, the block is absent and the prompt is exactly what it was without this feature.
 2. The current-context block: a plain statement that the model has no live access to the
    internet or external services except through this turn's tools, and a lookup-preference
    policy telling the model to answer common knowledge directly but use a lookup tool

@@ -493,6 +493,20 @@ def test_emit_baseline_refused_with_a_prompt_notes_file(tmp_path):
     assert not out.exists()
 
 
+def test_emit_baseline_refused_without_the_shipped_notes(tmp_path):
+    out = tmp_path / "baselines"
+    args = build_parser().parse_args(
+        [*_BASE, "--no-prompt-notes", "--emit-baseline", "--baseline-dir", str(out)]
+    )
+
+    def no_model(_tier, _think):
+        raise AssertionError("model was called")
+
+    with pytest.raises(SystemExit, match="--no-prompt-notes"):
+        run(args, surface_for=no_model)
+    assert not out.exists()
+
+
 def test_keep_draws_keeps_draws():
     args = build_parser().parse_args([*_BASE, "--keep-draws", "--samples", "2"])
     report = run(args, surface_for=_scripted_surface)

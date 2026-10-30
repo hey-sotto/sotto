@@ -960,8 +960,10 @@ the **phone edge** and in **packaging**:
   `factual_correctness` fixture loses at most 1 of 8 passes (a hybrid fixture counts once per
   source) and none of those dimension totals drops; judged fixtures use the `strict` verdict;
   voice first-content p50 is at most 10% slower. The runbook is `scripts/README-prompt-notes.md`
-  and the run-directory format is `eval/tuning/v1/README.md`. Still open: the operational runs
-  themselves, and a scorer issue found in review (below, in Gotchas) that #420 tracks.
+  and the run-directory format is `eval/tuning/v1/README.md`. The scripts enforce the stop rule
+  as well as print it: once `score` says `NEXT: stop` (including after the fifth revision), a
+  later round is refused by both `run` and `score`, so it can never become `best.json`. Still
+  open: a scorer issue found in review (below, in Gotchas) that #420 tracks.
 
 When in doubt about status, trust the open GitHub issues/milestones over this paragraph,
 and keep this paragraph current (see "Keep this file current" below).

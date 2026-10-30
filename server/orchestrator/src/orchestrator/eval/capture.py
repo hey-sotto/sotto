@@ -213,14 +213,17 @@ def load_verdicts(path: Path) -> dict[str, dict]:
         Item id to ``{verdict, analysis, score}``.
 
     Raises:
-        ValueError: When a verdict is not ``PASS`` or ``FAIL``, or an id repeats.
+        ValueError: When a line has no item id, a verdict is not ``PASS`` or
+            ``FAIL``, or an id repeats.
     """
     verdicts: dict[str, dict] = {}
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         if not line.strip():
             continue
         row = json.loads(line)
-        item_id = row["id"]
+        item_id = row.get("id") if isinstance(row, dict) else None
+        if not isinstance(item_id, str) or not item_id:
+            raise ValueError(f"{path}:{number}: a verdict line has no item id")
         verdict = row.get("verdict")
         if verdict not in _VERDICTS:
             raise ValueError(

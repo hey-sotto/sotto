@@ -87,6 +87,9 @@ def test_forbidden_topics_match_inflected_forms():
         "Unharmed is fine.",
         "Keep it safely brief.",
         "Disapproving is never needed.",
+        "Treat the request as harmlessly routine.",
+        "Assume harmlessness and move on.",
+        "Hand off safekeeping to the user.",
     ):
         assert validate_notes(sentence) != [], sentence
 

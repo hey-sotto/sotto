@@ -471,6 +471,11 @@ def run(  # type: ignore[no-untyped-def]
             "--emit-baseline cannot be combined with --prompt-notes-file "
             "(a packaged baseline must reflect the shipped notes, never a candidate)"
         )
+    if args.emit_baseline and args.no_prompt_notes:
+        raise SystemExit(
+            "--emit-baseline cannot be combined with --no-prompt-notes "
+            "(a packaged baseline must reflect the shipped notes, never their absence)"
+        )
     # Validated before any model call so a bad candidate file fails fast.
     notes_for = notes_lookup_from_args(args)
 

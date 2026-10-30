@@ -15,6 +15,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from ..agent import _DEFAULT_ASSEMBLER, PromptAssembler
+from ..model.router import _SERVED_TIERS
 from ..model.tags import canonical_tag
 from ..prompt_notes import NotesLookup, load_prompt_notes, notes_sha256
 from .dimensions import DIMENSIONS, HOST_CHECKS, LOOP_DIMENSIONS
@@ -52,9 +53,6 @@ ModelClientFactory = Callable[[str, str, EvalTask], "ModelClient"]
 
 # Callback invoked once per completed cell with the progress event dict.
 ProgressCallback = Callable[[dict], None]
-
-# The served tiers the agent loop's router can choose between for a loop task.
-_LOOP_ROUTER_TIERS = ("fast", "quality")
 
 
 def _median_latency(draws: list[Draw]) -> LatencySample | None:
@@ -494,7 +492,7 @@ async def run_suite(
         # The agent loop asks the router for its tag, and the assembler looks the
         # notes up by that tag. Every tier must resolve to the model under test, or
         # loop tasks would send notes (and a model) other than the ones recorded.
-        for tier in _LOOP_ROUTER_TIERS:
+        for tier in _SERVED_TIERS:
             resolved = router.resolve(tier)  # type: ignore[union-attr]
             if canonical_tag(resolved) != canonical_tag(model):
                 raise ValueError(
