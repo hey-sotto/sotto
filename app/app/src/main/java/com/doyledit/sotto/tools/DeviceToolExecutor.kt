@@ -46,6 +46,16 @@ sealed interface ToolPreparation {
      *     failure: The result to give the model.
      */
     data class Rejected(val failure: ToolOutcome.Failed) : ToolPreparation
+
+    /**
+     * The tool's own OS permission is missing now, though the capability snapshot the handler
+     * checked said otherwise (a grant revoked since the last report). Refused before the owner
+     * is asked to confirm something that cannot run.
+     *
+     * Arguments:
+     *     code: The `unavailable` error code, such as `permission_missing`.
+     */
+    data class Unavailable(val code: String) : ToolPreparation
 }
 
 /**

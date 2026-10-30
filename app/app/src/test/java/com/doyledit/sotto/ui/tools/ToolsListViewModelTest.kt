@@ -165,6 +165,35 @@ class ToolsListViewModelTest {
         }
 
     @Test
+    fun anEnabledToolMissingContactsAccessOffersToAllowItFromItsRow() =
+        runTest {
+            // The owner's real state: send_sms was enabled (by sync) before this build asked for
+            // contacts, so the enable-time dialog never fires. The row has to offer it.
+            granted = setOf("sms")
+            val vm = viewModel(FakeClient(everything))
+
+            assertEquals("Contacts access off, tap to allow", vm.state.value.accessNoteOf(sms))
+            assertEquals(listOf(RecipientResolver.READ_CONTACTS_PERMISSION), vm.missingPermissionsFor(sms))
+
+            granted = setOf("sms", "contacts")
+            vm.onPermissionResult()
+
+            assertNull(vm.state.value.accessNoteOf(sms))
+            assertEquals(emptyList<String>(), vm.missingPermissionsFor(sms))
+        }
+
+    @Test
+    fun aToolWithNoCompanionAccessHasNoRowPrompt() =
+        runTest {
+            granted = setOf("device_status")
+            val vm = viewModel(FakeClient(everything))
+
+            assertNull(vm.state.value.accessNoteOf(battery))
+            assertNull(vm.state.value.accessNoteOf(webSearch))
+            assertEquals(emptyList<String>(), vm.missingPermissionsFor(battery))
+        }
+
+    @Test
     fun aPermissionResultReReadsGrantsAndTellsTheToolLoop() =
         runTest {
             val vm = viewModel(FakeClient(everything))

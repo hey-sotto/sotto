@@ -8,6 +8,7 @@ import com.doyledit.sotto.notify.RecordingNotifier
 import com.doyledit.sotto.notify.SottoAlert
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -81,5 +82,43 @@ class AlertingToolExecutorTest {
 
             assertTrue(thrown is CancellationException)
             assertTrue(notifier.posted.isEmpty())
+        }
+
+    private class Preparing(private val preparation: ToolPreparation) : DeviceToolExecutor {
+        override suspend fun execute(
+            tool: String,
+            arguments: JsonElement,
+        ): ToolOutcome = ToolOutcome.Ok(JsonNull)
+
+        override suspend fun prepare(
+            tool: String,
+            arguments: JsonElement,
+        ): ToolPreparation = preparation
+    }
+
+    @Test
+    fun aRejectedPreparationComesBackUnchangedAndAlertsNothing() =
+        runTest {
+            // An ambiguous contact is the model's cue to ask a question, not an action that failed.
+            val ambiguous = ToolOutcome.Failed("ambiguous", "\"Mom\" fits more than one number.")
+            val rejected = ToolPreparation.Rejected(ambiguous)
+
+            val preparation = alerting(Preparing(rejected)).prepare("send_sms", JsonNull)
+
+            assertEquals(rejected, preparation)
+            assertTrue(notifier.posted.isEmpty())
+        }
+
+    @Test
+    fun aReadyPreparationKeepsTheDelegatesResolvedArguments() =
+        runTest {
+            // Without the forward the default would hand back the unresolved arguments, and a
+            // contact name would reach the SMS manager.
+            val resolved = buildJsonObject { put("to", "4155550123") }
+            val ready = ToolPreparation.Ready(resolved, "Mom (mobile) 4155550123")
+
+            val preparation = alerting(Preparing(ready)).prepare("send_sms", buildJsonObject { put("to", "Mom") })
+
+            assertEquals(ready, preparation)
         }
 }

@@ -170,6 +170,7 @@ class ToolInvocationHandler(
         // the card that does appear names who the message or call will really reach.
         return when (val preparation = executor.prepareGuarded(invoke)) {
             is ToolPreparation.Rejected -> preparation.failure.toEvaluated()
+            is ToolPreparation.Unavailable -> ToolOutcome.Unavailable(preparation.code).toEvaluated()
             is ToolPreparation.Ready -> {
                 val ready = invoke.copy(arguments = preparation.arguments)
                 if (needsConfirmation) {

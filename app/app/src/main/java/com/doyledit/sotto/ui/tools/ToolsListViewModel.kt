@@ -53,6 +53,9 @@ data class ToolsListState(
 
     /** The permission line for [tool] under the current grants. */
     fun statusOf(tool: CatalogTool): String = toolStatusLabel(tool, granted)
+
+    /** The row prompt for a grant [tool] is missing, or null (see [companionAccessNote]). */
+    fun accessNoteOf(tool: CatalogTool): String? = companionAccessNote(tool, granted)
 }
 
 /**
@@ -125,9 +128,16 @@ class ToolsListViewModel(
      * annotated `(permission needed)` (section 2.2). The catalog's own `capability` key names
      * the grant, so this covers every tool the Mac lists, not a fixed set.
      */
-    fun permissionsFor(tool: CatalogTool): List<String> {
-        return CapabilityProbe.runtimePermissionsForCapability(tool.capability)
-    }
+    fun permissionsFor(tool: CatalogTool): List<String> = runtimePermissions(tool.capability)
+
+    /**
+     * The runtime permissions [tool] is missing among its companions, for the row's "tap to
+     * allow". Empty once they are granted.
+     */
+    fun missingPermissionsFor(tool: CatalogTool): List<String> =
+        CapabilityProbe.companionCapabilities(tool.capability)
+            .filter { it !in mutableState.value.granted }
+            .flatMap(::runtimePermissions)
 
     /**
      * Re-read the grants and re-report them after a permission dialog resolves. Android hands
@@ -147,6 +157,8 @@ class ToolsListViewModel(
     fun onResume() {
         mutableState.update { it.copy(granted = grantedCapabilities()) }
     }
+
+    private fun runtimePermissions(capability: String?) = CapabilityProbe.runtimePermissionsForCapability(capability)
 
     companion object {
         private const val LOAD_FAILED = "Could not load the tool list from your Mac."

@@ -85,15 +85,18 @@ class CapabilityProbe(
             )
 
         /**
-         * Extra runtime permissions requested alongside a capability's own, because the tool is
-         * better with them: enabling `send_sms` or `place_call` also asks for contacts, so "text
-         * Mom" can resolve a name. Declining leaves the tool working for numbers.
+         * Capabilities requested alongside a capability's own, because the tool is better with
+         * them: enabling `send_sms` or `place_call` also asks for contacts, so "text Mom" can
+         * resolve a name. Declining leaves the tool working for numbers.
          */
-        private val ALSO_REQUESTED: Map<String, List<String>> =
+        private val COMPANION_CAPABILITIES: Map<String, List<String>> =
             mapOf(
-                Capability.SMS to listOf(RecipientResolver.READ_CONTACTS_PERMISSION),
-                Capability.PHONE_CALL to listOf(RecipientResolver.READ_CONTACTS_PERMISSION),
+                Capability.SMS to listOf(Capability.CONTACTS),
+                Capability.PHONE_CALL to listOf(Capability.CONTACTS),
             )
+
+        /** The companion capability keys [capability] is better with, or empty. */
+        fun companionCapabilities(capability: String?): List<String> = COMPANION_CAPABILITIES[capability].orEmpty()
 
         /**
          * The capability keys behind no OS grant (section 6): their tools use APIs any app may
@@ -118,7 +121,7 @@ class CapabilityProbe(
          */
         fun runtimePermissionsForCapability(capability: String?): List<String> =
             capability
-                ?.let { key -> listOfNotNull(CAPABILITY_PERMISSIONS[key]) + ALSO_REQUESTED[key].orEmpty() }
+                ?.let { key -> (listOf(key) + companionCapabilities(key)).mapNotNull(CAPABILITY_PERMISSIONS::get) }
                 .orEmpty()
 
         /**

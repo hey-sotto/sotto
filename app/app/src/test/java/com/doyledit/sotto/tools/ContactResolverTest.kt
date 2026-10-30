@@ -17,7 +17,7 @@ class ContactResolverTest {
         name: String,
         vararg numbers: Pair<String, String>,
         nickname: String? = null,
-    ) = ContactEntry(name, nickname, numbers.map { (label, number) -> ContactNumber(number, label) })
+    ) = ContactEntry(name, listOfNotNull(nickname), numbers.map { (label, number) -> ContactNumber(number, label) })
 
     private fun resolver(vararg contacts: ContactEntry) = ContactResolver { contacts.toList() }
 
@@ -109,15 +109,35 @@ class ContactResolverTest {
     }
 
     @Test
-    fun aUniquePrefixResolvesAndAnAmbiguousOneDoesNot() {
+    fun aNameMatchesOnWholeLeadingWordsNeverPartOfAWord() {
         val resolver =
             resolver(
                 contact("Margaret Hale", "mobile" to "415-555-0123"),
                 contact("Marcus Webb", "mobile" to "415-555-0124"),
+                contact("Daniela Cruz", "mobile" to "415-555-0125"),
+                contact("Alice Wong", "mobile" to "415-555-0126"),
+                contact("José García", "mobile" to "415-555-0127"),
             )
 
-        assertEquals(number("4155550123", "Margaret Hale (mobile)"), resolver.resolve("marg"))
-        assertTrue(resolver.resolve("mar") is ContactResolution.Ambiguous)
+        assertEquals(number("4155550123", "Margaret Hale (mobile)"), resolver.resolve("margaret"))
+        assertEquals(number("4155550127", "José García (mobile)"), resolver.resolve("jose"))
+        assertEquals(number("4155550127", "José García (mobile)"), resolver.resolve("Jose Garcia"))
+        // A fragment of a word is not a name: "text Dan" must not text Daniela.
+        for (fragment in listOf("dan", "marg", "mar", "al", "m", "d", "garc")) {
+            assertEquals("\"$fragment\"", ContactResolution.NotFound, resolver.resolve(fragment))
+        }
+    }
+
+    @Test
+    fun aSharedFirstWordIsAmbiguousNotGuessed() {
+        val resolver =
+            resolver(
+                contact("Alex Rivera", "mobile" to "415-555-0123"),
+                contact("Alex Chen", "mobile" to "415-555-0124"),
+            )
+
+        assertTrue(resolver.resolve("alex") is ContactResolution.Ambiguous)
+        assertEquals(number("4155550124", "Alex Chen (mobile)"), resolver.resolve("alex chen"))
     }
 
     @Test
@@ -128,9 +148,16 @@ class ContactResolverTest {
 
     @Test
     fun aNameOfOnlyEmojiIsNeverAMatch() {
-        val resolver = resolver(contact("❤️", "mobile" to "415-555-0123"))
+        // A normally named contact is in the book, so an empty folded name that slipped through the
+        // guard would match something (every name starts with the empty string).
+        val resolver =
+            resolver(
+                contact("❤️", "mobile" to "415-555-0123"),
+                contact("Mom", "mobile" to "415-555-0124"),
+            )
 
         assertEquals(ContactResolution.NotFound, resolver.resolve("👍"))
+        assertEquals(ContactResolution.NotFound, resolver.resolve("   "))
     }
 
     @Test
@@ -156,15 +183,29 @@ class ContactResolverTest {
     }
 
     @Test
-    fun choicesThatWouldReadTheSameCarryTheirNumber() {
+    fun choicesThatWouldReadTheSameAreNumberedNeverShownAsDigits() {
         val resolver =
             resolver(
-                contact("Mom", "mobile" to "415-555-0123"),
                 contact("Mom", "mobile" to "415-555-0124"),
+                contact("Mom", "mobile" to "415-555-0123"),
             )
 
         val ambiguous = resolver.resolve("mom") as ContactResolution.Ambiguous
-        assertEquals(listOf("Mom (mobile, 4155550123)", "Mom (mobile, 4155550124)"), ambiguous.choices)
-        assertEquals(number("4155550124", "Mom (mobile)"), resolver.resolve("Mom (mobile, 4155550124)"))
+        // Numbered by a stable sort on the number, so the same book always gives the same ordinals.
+        assertEquals(listOf("Mom (mobile 2)", "Mom (mobile 1)"), ambiguous.choices)
+        assertTrue(ambiguous.choices.none { choice -> "555" in choice })
+        assertEquals(number("4155550124", "Mom (mobile 2)"), resolver.resolve("Mom (mobile 2)"))
+        assertEquals(number("4155550123", "Mom (mobile 1)"), resolver.resolve("mom mobile 1"))
+        // The un-numbered label is still ambiguous, never a guess.
+        assertTrue(resolver.resolve("Mom (mobile)") is ContactResolution.Ambiguous)
+    }
+
+    @Test
+    fun aContactWithSeveralNicknamesAnswersToEach() {
+        val robert = ContactEntry("Robert Boyle", listOf("Bob", "Bobby"), listOf(ContactNumber("415-555-0142", "work")))
+        val resolver = resolver(robert)
+
+        assertEquals(number("4155550142", "Robert Boyle (work)"), resolver.resolve("bob"))
+        assertEquals(number("4155550142", "Robert Boyle (work)"), resolver.resolve("bobby"))
     }
 }

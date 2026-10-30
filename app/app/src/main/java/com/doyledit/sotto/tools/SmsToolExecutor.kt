@@ -80,11 +80,11 @@ class SmsToolExecutor(
         tool: String,
         arguments: JsonElement,
     ): ToolPreparation =
-        // Without SEND_SMS the call is unavailable whatever the recipient is, and execute says so.
+        // A grant revoked since the last caps.report is refused here, before any card is shown.
         if (permissions.isGranted(SEND_SMS_PERMISSION)) {
             recipients.prepare(arguments)
         } else {
-            ToolPreparation.Ready(arguments)
+            ToolPreparation.Unavailable("permission_missing")
         }
 
     override suspend fun execute(

@@ -60,11 +60,11 @@ class PlaceCallToolExecutor(
         tool: String,
         arguments: JsonElement,
     ): ToolPreparation =
-        // Without CALL_PHONE the call is unavailable whatever the recipient is, and execute says so.
+        // A grant revoked since the last caps.report is refused here, before any card is shown.
         if (permissions.isGranted(CALL_PHONE_PERMISSION)) {
             recipients.prepare(arguments)
         } else {
-            ToolPreparation.Ready(arguments)
+            ToolPreparation.Unavailable("permission_missing")
         }
 
     override suspend fun execute(

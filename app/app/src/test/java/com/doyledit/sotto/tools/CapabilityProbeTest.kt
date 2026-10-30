@@ -111,10 +111,19 @@ class CapabilityProbeTest {
     @Test
     fun contactsIsReportedOnceReadContactsIsGranted() {
         assertFalse(Capability.CONTACTS in probe().snapshot().granted)
-        val granted = probe(permissions = setOf(RecipientResolver.READ_CONTACTS_PERMISSION)).snapshot()
-        assertTrue(Capability.CONTACTS in granted.granted)
-        // Contacts gates no tool: a number still texts and calls without it.
-        assertFalse(granted.available("send_sms"))
+        val onlyContacts = probe(permissions = setOf(RecipientResolver.READ_CONTACTS_PERMISSION)).snapshot()
+        assertTrue(Capability.CONTACTS in onlyContacts.granted)
+        // Contacts gates no tool: holding it alone does not make texting or calling available...
+        assertFalse(onlyContacts.available("send_sms"))
+        assertFalse(onlyContacts.available("place_call"))
+        // ...and lacking it does not stop them, since a number still texts and calls.
+        val withoutContacts =
+            probe(
+                permissions = setOf(SmsToolExecutor.SEND_SMS_PERMISSION, PlaceCallToolExecutor.CALL_PHONE_PERMISSION),
+            ).snapshot()
+        assertFalse(Capability.CONTACTS in withoutContacts.granted)
+        assertTrue(withoutContacts.available("send_sms"))
+        assertTrue(withoutContacts.available("place_call"))
     }
 
     @Test

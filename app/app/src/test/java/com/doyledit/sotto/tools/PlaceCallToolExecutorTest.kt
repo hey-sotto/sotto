@@ -28,11 +28,11 @@ class PlaceCallToolExecutorTest {
         }
     }
 
-    private val mom = ContactEntry("Mom", null, listOf(ContactNumber("(415) 555-0123", "mobile")))
+    private val mom = ContactEntry("Mom", emptyList(), listOf(ContactNumber("(415) 555-0123", "mobile")))
     private val momTwoNumbers =
         ContactEntry(
             "Mom",
-            null,
+            emptyList(),
             listOf(ContactNumber("415-555-0123", "mobile"), ContactNumber("415-555-0124", "home")),
         )
 
@@ -134,6 +134,16 @@ class PlaceCallToolExecutorTest {
 
             assertEquals(buildJsonObject { put("to", "4155550123") }, ready.arguments)
             assertEquals("Mom (mobile) 4155550123", ready.recipient)
+        }
+
+    @Test
+    fun prepareRefusesWithoutCallPhonePermissionSoNoCardIsShown() =
+        runBlocking {
+            assertEquals(
+                ToolPreparation.Unavailable("permission_missing"),
+                executor(granted = false, contacts = listOf(mom))
+                    .prepare("place_call", buildJsonObject { put("to", "mom") }),
+            )
         }
 
     @Test

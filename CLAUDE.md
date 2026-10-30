@@ -87,9 +87,14 @@ the **phone edge** and in **packaging**:
   `ContactsContract` behind a `ContactSource` seam, so the address book never leaves the phone. A
   number-shaped input is normalized and used as is (and never needs contacts access); a name matches
   exactly, then a number label the owner was just offered (`Mom (mobile)`), then a unique prefix,
-  ignoring case, accents, punctuation, and emoji. No match is `bad_arguments`; more than one number
-  (two on one contact, or two contacts) is the new `ambiguous` error whose message lists the choices
-  so the model asks the owner which, and is never guessed. The resolution runs in a new
+  ignoring case, accents, punctuation, and emoji. The last tier is whole leading words, never a
+  fragment of a word ("dan" does not find "Daniela"), so a short prefix cannot text the wrong person
+  or enumerate the address book. No match is `bad_arguments`; more than one number (two on one
+  contact, or two contacts) is the new `ambiguous` error whose message lists the choices by label
+  only, never a phone number (labels that would read the same are numbered, "Mom (mobile 2)"; more
+  than 5 matches is "too many", naming nobody), so the model asks the owner which, and is never
+  guessed. A tool enabled before the app asked for contacts shows "Contacts access off, tap to
+  allow" on its Tools row and requests it from that tap. The resolution runs in a new
   `DeviceToolExecutor.prepare` hook that `ToolInvocationHandler` calls before the confirmation card,
   so an ambiguous or unknown name is refused with no card, and the card's `ConfirmationRequest.recipient`
   names the real number. The Tools screen asks for `READ_CONTACTS` together with `SEND_SMS` or

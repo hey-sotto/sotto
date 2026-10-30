@@ -28,6 +28,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -81,6 +82,12 @@ fun ToolsScreen(
         val permissions = if (on) listViewModel.permissionsFor(tool) else emptyList()
         if (permissions.isNotEmpty()) permissionLauncher.launch(permissions.toTypedArray())
     }
+    // A tool enabled before the app asked for its companion grant (contacts, for texting and
+    // calling) never sees the enable-time dialog, so its row offers the grant itself.
+    val onAllow: (CatalogTool) -> Unit = { tool ->
+        listViewModel.missingPermissionsFor(tool).takeIf { it.isNotEmpty() }
+            ?.let { permissionLauncher.launch(it.toTypedArray()) }
+    }
     Scaffold(
         modifier = modifier,
         topBar = {
@@ -111,10 +118,10 @@ fun ToolsScreen(
             CatalogNotice(list, onRetry = listViewModel::refresh)
             for (group in list.groups) {
                 ToolGroup(
-                    title = riskTitle(group.risk),
-                    tools = group.tools,
+                    group = group,
                     isEnabled = { it in enabled },
-                    statusOf = list::statusOf,
+                    list = list,
+                    onAllow = onAllow,
                     onToggle = onToggle,
                 )
             }
@@ -203,12 +210,13 @@ private fun CatalogNotice(
 
 @Composable
 private fun ToolGroup(
-    title: String,
-    tools: List<CatalogTool>,
+    group: ToolRiskGroup,
     isEnabled: (String) -> Boolean,
-    statusOf: (CatalogTool) -> String,
+    list: ToolsListState,
+    onAllow: (CatalogTool) -> Unit,
     onToggle: (CatalogTool, Boolean) -> Unit,
 ) {
+    val title = riskTitle(group.risk)
     Text(
         title,
         style = MaterialTheme.typography.labelMedium,
@@ -217,7 +225,16 @@ private fun ToolGroup(
     )
     Card(modifier = Modifier.fillMaxWidth()) {
         Column {
-            tools.forEach { tool -> ToolRow(tool, isEnabled(tool.name), statusOf(tool)) { onToggle(tool, it) } }
+            group.tools.forEach { tool ->
+                val enabled = isEnabled(tool.name)
+                ToolRow(tool, enabled, list.statusOf(tool)) { onToggle(tool, it) }
+                list.accessNoteOf(tool)?.takeIf { enabled }?.let { note ->
+                    TextButton(
+                        onClick = { onAllow(tool) },
+                        modifier = Modifier.padding(start = 28.dp),
+                    ) { Text(note) }
+                }
+            }
         }
     }
 }

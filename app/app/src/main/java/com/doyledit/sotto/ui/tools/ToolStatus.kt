@@ -31,6 +31,24 @@ fun toolStatusLabel(
 }
 
 /**
+ * The line offering a companion grant an enabled tool is missing, or null when it has none to
+ * offer: "Contacts access off, tap to allow" under `send_sms` and `place_call`. A tool enabled
+ * before the app asked for contacts never sees the enable-time dialog, so the row has to.
+ *
+ * Arguments:
+ *     tool: The catalog tool.
+ *     granted: The capability keys the phone holds right now.
+ */
+fun companionAccessNote(
+    tool: CatalogTool,
+    granted: Set<String>,
+): String? =
+    CapabilityProbe.companionCapabilities(tool.capability.takeIf { tool.runsOnPhone })
+        .filter { it !in granted }
+        .takeIf { it.isNotEmpty() }
+        ?.let { "Contacts access off, tap to allow" }
+
+/**
  * What the notice above the Tools list says, or null when there is nothing to say: loading,
  * the reason there is nothing to list, a refresh that failed while older tools are still shown,
  * or that the list is the Mac's last copy.

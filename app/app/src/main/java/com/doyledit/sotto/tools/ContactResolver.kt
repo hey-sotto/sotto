@@ -28,12 +28,12 @@ data class ContactNumber(val number: String, val label: String)
  *
  * Arguments:
  *     displayName: The name the address book shows.
- *     nickname: The contact's nickname, when it has one.
+ *     nicknames: Every nickname the contact has.
  *     numbers: Every phone number on the contact.
  */
 data class ContactEntry(
     val displayName: String,
-    val nickname: String? = null,
+    val nicknames: List<String> = emptyList(),
     val numbers: List<ContactNumber> = emptyList(),
 )
 
@@ -98,56 +98,77 @@ class ContactResolver(private val source: ContactSource) {
         return if (wanted.isEmpty()) ContactResolution.NotFound else resolveName(wanted)
     }
 
-    /** Exact name, then an offered choice repeated back, then a prefix: the first tier with a hit wins. */
+    /** Exact name, then an offered choice repeated back, then leading whole words: the first tier with a hit wins. */
     private fun resolveName(wanted: String): ContactResolution {
         val candidates = source.all().filter { it.numbers.isNotEmpty() }
-        val byName = candidates.filter { wanted in names(it) }
-        val byLabel = labelled(candidates).filter { wanted == foldName(it.label) || wanted == foldName(it.qualified) }
-        val byPrefix = candidates.filter { contact -> names(contact).any { it.startsWith(wanted) } }
+        val numbers = labelled(candidates)
+        val words = wanted.split(' ')
+        val byName = candidates.indices.filter { wanted in names(candidates[it]) }
+        val byLabel = numbers.filter { wanted == foldName(it.label) || wanted == foldName(it.plainLabel) }
+        val byWords = candidates.indices.filter { index -> names(candidates[index]).any { startsWithWords(it, words) } }
         return when {
-            byName.isNotEmpty() -> fromContacts(byName)
+            byName.isNotEmpty() -> fromNumbers(numbers.filter { it.owner in byName })
             byLabel.isNotEmpty() -> fromNumbers(byLabel)
-            byPrefix.isNotEmpty() -> fromContacts(byPrefix)
+            byWords.isNotEmpty() -> fromNumbers(numbers.filter { it.owner in byWords })
             else -> ContactResolution.NotFound
         }
     }
 
-    private fun names(contact: ContactEntry): List<String> =
-        listOfNotNull(contact.displayName, contact.nickname).map(::foldName).filter(String::isNotEmpty)
+    /**
+     * Whether [name] begins with exactly [words], each a whole word: "jose" opens "jose garcia",
+     * but "dan" does not open "daniela". A fragment of a word never counts, or "text Dan" would
+     * text Daniela and one letter would list the address book.
+     */
+    private fun startsWithWords(
+        name: String,
+        words: List<String>,
+    ): Boolean = name.split(' ').take(words.size) == words
 
-    private fun fromContacts(contacts: List<ContactEntry>): ContactResolution = fromNumbers(labelled(contacts))
+    private fun names(contact: ContactEntry): List<String> =
+        (listOf(contact.displayName) + contact.nicknames).map(::foldName).filter(String::isNotEmpty)
 
     private fun fromNumbers(numbers: List<Labelled>): ContactResolution {
         val unique = numbers.distinctBy { it.dedupeKey }
         return when (unique.size) {
+            0 -> ContactResolution.NotFound
             1 -> unique.single().let { ContactResolution.Number(it.e164, it.label) }
-            else -> ContactResolution.Ambiguous(disambiguated(unique))
+            else -> ContactResolution.Ambiguous(unique.map { it.label })
         }
     }
-
-    /** Every number of [contacts], each labelled like `Mom (mobile)`. */
-    private fun labelled(contacts: List<ContactEntry>): List<Labelled> =
-        contacts.flatMap { contact ->
-            contact.numbers.map { number ->
-                val kind = number.label.trim().ifEmpty { "other" }
-                Labelled(contact.displayName.trim(), kind, normalizeNumber(number.number))
-            }
-        }
 
     /**
-     * The choice labels for [numbers], with the number added to any label that would otherwise
-     * be shared by two choices, so the owner (and the model) can still tell them apart.
+     * Every number of [contacts], each labelled like `Mom (mobile)`. Two numbers whose labels
+     * would read the same get an ordinal instead (`Mom (mobile 1)`, `Mom (mobile 2)`), assigned
+     * by sorting on the number so it is stable. The number itself never appears in a label: the
+     * labels are what the model sees, and it is relayed off the phone.
      */
-    private fun disambiguated(numbers: List<Labelled>): List<String> {
-        val clashing = numbers.groupBy { it.label }.filterValues { it.size > 1 }.keys
-        return numbers.map { if (it.label in clashing) it.qualified else it.label }
+    private fun labelled(contacts: List<ContactEntry>): List<Labelled> {
+        val all =
+            contacts.flatMapIndexed { index, contact ->
+                contact.numbers.map { number ->
+                    val kind = number.label.trim().ifEmpty { "other" }
+                    Labelled(contact.displayName.trim(), kind, normalizeNumber(number.number), index)
+                }
+            }.distinctBy { it.plainLabel to it.dedupeKey }
+        val clashing = all.groupBy { it.plainLabel }.filterValues { it.size > 1 }
+        return all.map { entry ->
+            val group = clashing[entry.plainLabel] ?: return@map entry
+            entry.copy(ordinal = group.sortedBy { it.e164 }.indexOf(entry) + 1)
+        }
     }
 
-    private data class Labelled(val name: String, val kind: String, val e164: String) {
-        val label: String get() = "$name ($kind)"
+    private data class Labelled(
+        val name: String,
+        val kind: String,
+        val e164: String,
+        val owner: Int,
+        val ordinal: Int? = null,
+    ) {
+        /** The label before any ordinal, such as `Mom (mobile)`. */
+        val plainLabel: String get() = "$name ($kind)"
 
-        /** The label with the number added, for choices that would otherwise read the same. */
-        val qualified: String get() = "$name ($kind, $e164)"
+        /** The label the model sees: `Mom (mobile)`, or `Mom (mobile 2)` when two would match. */
+        val label: String get() = if (ordinal == null) plainLabel else "$name ($kind $ordinal)"
 
         /** Two stored copies of one number (different formatting, a synced duplicate) are one. */
         val dedupeKey: String get() = e164.filter(Char::isDigit).takeLast(SIGNIFICANT_DIGITS)
@@ -224,11 +245,11 @@ class ContentResolverContactSource(context: Context) : ContactSource {
                 numbers.getOrPut(id) { mutableListOf() }.add(ContactNumber(number, kind))
             }
         }
-        return numbers.map { (id, list) -> ContactEntry(names[id].orEmpty(), nicknames[id], list) }
+        return numbers.map { (id, list) -> ContactEntry(names[id].orEmpty(), nicknames[id].orEmpty(), list) }
     }
 
-    private fun nicknames(): Map<Long, String> {
-        val found = mutableMapOf<Long, String>()
+    private fun nicknames(): Map<Long, List<String>> {
+        val found = mutableMapOf<Long, MutableList<String>>()
         resolver.query(
             ContactsContract.Data.CONTENT_URI,
             arrayOf(ContactsContract.Data.CONTACT_ID, ContactsContract.CommonDataKinds.Nickname.NAME),
@@ -238,7 +259,7 @@ class ContentResolverContactSource(context: Context) : ContactSource {
         )?.use { cursor ->
             while (cursor.moveToNext()) {
                 val nickname = cursor.getString(1).orEmpty()
-                if (nickname.isNotBlank()) found[cursor.getLong(0)] = nickname
+                if (nickname.isNotBlank()) found.getOrPut(cursor.getLong(0)) { mutableListOf() }.add(nickname)
             }
         }
         return found
@@ -285,7 +306,7 @@ internal class RecipientResolver(
             return reject(
                 "permission_missing",
                 "I can't look up \"$to\" because contacts access is off. Ask for the phone number, " +
-                    "or turn on contacts access for Sotto.",
+                    "or ask the owner to allow contacts access on the Tools screen.",
             )
         }
         return when (val resolution = withContext(Dispatchers.IO) { contacts.resolve(to) }) {
@@ -326,19 +347,21 @@ internal class RecipientResolver(
     private fun ambiguousMessage(
         to: String,
         choices: List<String>,
-    ): String {
-        val shown = choices.take(MAX_CHOICES).joinToString(", ") { "\"$it\"" }
-        val more = choices.size - MAX_CHOICES
-        val rest = if (more > 0) ", and $more more" else ""
-        return "\"$to\" fits more than one number: $shown$rest. Ask which one, then call again with " +
-            "that choice as written."
-    }
+    ): String =
+        if (choices.size > MAX_CHOICES) {
+            // Naming a dozen contacts to the model would hand it a slice of the address book to
+            // answer one question. Ask for a fuller name instead.
+            "\"$to\" matches too many contacts to list. Ask the owner for a more specific name."
+        } else {
+            "\"$to\" fits more than one number: ${choices.joinToString(", ") { "\"$it\"" }}. " +
+                "Ask which one, then call again with that choice as written."
+        }
 
     companion object {
         /** The runtime permission contact names are resolved under. */
         const val READ_CONTACTS_PERMISSION: String = Manifest.permission.READ_CONTACTS
 
-        /** The most choices listed in one message; the rest are counted. */
-        private const val MAX_CHOICES = 6
+        /** The most choices named in one message; more than this is "too many", with no names. */
+        private const val MAX_CHOICES = 5
     }
 }

@@ -43,11 +43,11 @@ class SmsToolExecutorTest {
         }
     }
 
-    private val mom = ContactEntry("Mom", null, listOf(ContactNumber("(415) 555-0123", "mobile")))
+    private val mom = ContactEntry("Mom", emptyList(), listOf(ContactNumber("(415) 555-0123", "mobile")))
     private val momTwoNumbers =
         ContactEntry(
             "Mom",
-            null,
+            emptyList(),
             listOf(ContactNumber("415-555-0123", "mobile"), ContactNumber("415-555-0124", "home")),
         )
 
@@ -244,11 +244,30 @@ class SmsToolExecutorTest {
         }
 
     @Test
-    fun prepareLeavesAMissingRecipientForExecuteToReport() =
+    fun prepareLeavesAMissingRecipientForExecuteToReportWithoutReadingContacts() =
         runBlocking {
             val args = buildJsonObject { put("body", "hi") }
+            val neverRead = SmsToolExecutor({ true }, RecordingSender(), ContactResolver { error("book read") })
 
-            assertEquals(ToolPreparation.Ready(args), executor().prepare("send_sms", args))
+            assertEquals(ToolPreparation.Ready(args), neverRead.prepare("send_sms", args))
+        }
+
+    @Test
+    fun prepareNormalizesANumberSoTheCardAndTheSendAgree() =
+        runBlocking {
+            val ready = executor().prepare("send_sms", textTo("+1 (415) 555-0123")) as ToolPreparation.Ready
+
+            assertEquals(textTo("+14155550123"), ready.arguments)
+            assertEquals("+14155550123", ready.recipient)
+        }
+
+    @Test
+    fun prepareRefusesWithoutSendSmsPermissionSoNoCardIsShown() =
+        runBlocking {
+            assertEquals(
+                ToolPreparation.Unavailable("permission_missing"),
+                executor(granted = false, contacts = listOf(mom)).prepare("send_sms", textTo("mom")),
+            )
         }
 
     // A minimal in-memory control stream so the confirmation-gate test can drive the executor
@@ -366,6 +385,40 @@ class SmsToolExecutorTest {
             assertEquals(ResultStatus.ERROR, result.status)
             assertEquals("ambiguous", result.error?.code)
             assertEquals("a question for the model, not a card for the owner", 0, cardsShown)
+            assertTrue(sender.sent.isEmpty())
+        }
+
+    @Test
+    fun aStaleGrantIsRefusedWithoutShowingACard() =
+        runTest {
+            // The handler's snapshot says SMS is granted but the OS has since revoked it.
+            val stream = FakeControlStream()
+            val sender = RecordingSender()
+            var cardsShown = 0
+            val prompter =
+                ConfirmationPrompter {
+                    cardsShown++
+                    Decision.APPROVED
+                }
+            val registry = DeviceToolExecutorRegistry(mapOf("send_sms" to executor(granted = false, sender = sender)))
+            val snapshot = CapabilitySnapshot(setOf(Capability.SMS), shizuku = false)
+            val job =
+                launch {
+                    ToolInvocationHandler(
+                        stream = stream,
+                        availability = ToolAvailability.of({ true }, { snapshot }),
+                        executor = registry,
+                        prompter = prompter,
+                        elevated = { _, _ -> ElevatedActionDecision.Allow },
+                        config = HandlerConfig(ids = { "id" }, now = { 0.0 }),
+                    ).run()
+                }
+            stream.deliver(sendSmsInvoke())
+            stream.endInbound()
+            job.join()
+
+            assertEquals(ResultStatus.UNAVAILABLE, stream.sent().results().single().status)
+            assertEquals(0, cardsShown)
             assertTrue(sender.sent.isEmpty())
         }
 
