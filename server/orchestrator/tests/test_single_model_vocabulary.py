@@ -72,8 +72,9 @@ BANNED = [
 # sentence only: a paragraph is often one long line, and the rest of it is scanned.
 _REMOVAL_NOTE = "removed in #418"
 
-# A sentence ends at a full stop, question or exclamation mark followed by space.
-_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+# A sentence ends at a full stop, question or exclamation mark (or a semicolon), with an
+# optional closing bracket or quote, followed by space.
+_SENTENCE_END = re.compile(r"(?:(?<=[.!?;])|(?<=[.!?;][)\"'`]))\s+")
 
 # Build output, caches and virtualenvs are not sources.
 _SKIPPED_DIRS = {"node_modules", "build", "dist", "__pycache__"}
@@ -135,6 +136,13 @@ def test_the_removal_sentence_may_name_what_was_removed() -> None:
 def test_another_sentence_on_the_same_line_is_still_scanned() -> None:
     line = "These were removed in #418 (`SOTTO_MODEL_FAST`). Set SOTTO_MODEL_QUALITY here."
     assert _hits(line) == [(1, r"SOTTO_MODEL_QUALITY")]
+
+
+def test_a_closing_bracket_or_semicolon_still_ends_the_removal_sentence() -> None:
+    assert _hits("Gone, removed in #418 (see the notes.) Set SOTTO_MODEL_FAST.") == [
+        (1, r"SOTTO_MODEL_FAST")
+    ]
+    assert _hits("Gone, removed in #418; set SOTTO_MODEL_FAST.") == [(1, r"SOTTO_MODEL_FAST")]
 
 
 def test_the_scan_covers_the_named_roots() -> None:
