@@ -1,0 +1,39 @@
+# SearXNG settings for Sotto's web_search tool.
+#
+# Layered over SearXNG's defaults. Only five engines run: three private web
+# engines, Wikipedia for infobox summaries, and the Open-Meteo weather engine.
+# No Google or Bing. This instance is for the orchestrator only (loopback bind in
+# compose.yml), so it is not a public instance and has no bot limiter.
+use_default_settings:
+  engines:
+    keep_only:
+      - duckduckgo
+      - brave
+      - mojeek
+      - wikipedia
+      - openmeteo
+
+search:
+  # The orchestrator reads ?format=json. html stays for a human checking by hand.
+  formats:
+    - html
+    - json
+
+server:
+  # SearXNG reads SEARXNG_SECRET from the environment and it wins over this value.
+  # The secret lives in deploy/searxng/searxng.env (git-ignored), never here.
+  secret_key: "${SEARXNG_SECRET}"
+  limiter: false
+  public_instance: false
+
+outgoing:
+  request_timeout: 3.0
+
+engines:
+  # Ships disabled upstream. Its category is "weather", so a general query never
+  # reaches it; the orchestrator asks for it by name (engines=openmeteo).
+  - name: openmeteo
+    disabled: false
+  # Ships inactive upstream because its bot check needs a proof of work.
+  - name: mojeek
+    inactive: false

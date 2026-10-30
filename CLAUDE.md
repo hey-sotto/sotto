@@ -674,7 +674,14 @@ the **phone edge** and in **packaging**:
     saved configuration loads with tools on). `SOTTO_SEARXNG_URL` is passed through the same
     way and left out when empty (the mini's renderer, `deploy/mac-mini/render.sh`, escapes
     it for sed and XML and omits the plist key; every other substituted value is sed-escaped
-    too, after XML escaping). `setOverride` drops a stale phone-tool `true`, and any key the tool catalog does
+    too, after XML escaping). The SearXNG it points at is
+    [`deploy/searxng/`](deploy/searxng/) (pinned image, `127.0.0.1:8888` only, secret from the
+    git-ignored `searxng.env`, five engines: DuckDuckGo, Brave, Mojeek, Wikipedia, and the
+    Open-Meteo weather engine). `SearxngBackend` puts SearXNG's `answers` and `infoboxes`
+    ahead of the ordinary results, and a weather question also queries `engines=openmeteo`
+    with just the place, because that engine geocodes the whole query and only a bare place
+    name resolves (`weather in Lisbon` finds nothing, `Lisbon` does); the stack is started by
+    hand on the mini, nothing launches it yet. `setOverride` drops a stale phone-tool `true`, and any key the tool catalog does
     not list, from the map it sends, since the picker shows the first as Default and the
     server would refuse the whole map either way. Override keys
     are checked against the registry (an unknown name is `422` `unknown_tool`, as on

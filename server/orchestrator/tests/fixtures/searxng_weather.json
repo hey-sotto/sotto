@@ -1,0 +1,329 @@
+{
+  "query": "Lisbon",
+  "results": [],
+  "answers": [
+    {
+      "url": null,
+      "engine": "openmeteo",
+      "parsed_url": null,
+      "template": "answer/weather.html",
+      "current": {
+        "location": {
+          "name": "Lisbon",
+          "latitude": 38.72509,
+          "longitude": -9.1498,
+          "elevation": 68.0,
+          "country_code": "PT",
+          "timezone": "Europe/Lisbon"
+        },
+        "temperature": {
+          "val": 19.8,
+          "unit": "°C"
+        },
+        "condition": "partly cloudy",
+        "datetime": null,
+        "summary": "Lisbon: 20 °C, Partly cloudy",
+        "feels_like": {
+          "val": 18.6,
+          "unit": "°C"
+        },
+        "pressure": {
+          "val": 1018.0,
+          "unit": "hPa"
+        },
+        "humidity": {
+          "val": 66.0
+        },
+        "wind_from": {
+          "val": 308.0,
+          "unit": "°"
+        },
+        "wind_speed": {
+          "val": 12.0,
+          "unit": "km/h"
+        },
+        "cloud_cover": 45
+      },
+      "forecasts": [
+        {
+          "location": {
+            "name": "Lisbon",
+            "latitude": 38.72509,
+            "longitude": -9.1498,
+            "elevation": 68.0,
+            "country_code": "PT",
+            "timezone": "Europe/Lisbon"
+          },
+          "temperature": {
+            "val": 19.4,
+            "unit": "°C"
+          },
+          "condition": "partly cloudy",
+          "datetime": {
+            "datetime": "2026-10-30T19:00:00"
+          },
+          "summary": "Lisbon: 19 °C, Partly cloudy",
+          "feels_like": {
+            "val": 18.1,
+            "unit": "°C"
+          },
+          "pressure": {
+            "val": 1018.2,
+            "unit": "hPa"
+          },
+          "humidity": {
+            "val": 68.0
+          },
+          "wind_from": {
+            "val": 310.0,
+            "unit": "°"
+          },
+          "wind_speed": {
+            "val": 11.2,
+            "unit": "km/h"
+          },
+          "cloud_cover": 40
+        },
+        {
+          "location": {
+            "name": "Lisbon",
+            "latitude": 38.72509,
+            "longitude": -9.1498,
+            "elevation": 68.0,
+            "country_code": "PT",
+            "timezone": "Europe/Lisbon"
+          },
+          "temperature": {
+            "val": 18.2,
+            "unit": "°C"
+          },
+          "condition": "partly cloudy",
+          "datetime": {
+            "datetime": "2026-10-30T20:00:00"
+          },
+          "summary": "Lisbon: 18 °C, Partly cloudy",
+          "feels_like": {
+            "val": 16.9,
+            "unit": "°C"
+          },
+          "pressure": {
+            "val": 1018.6,
+            "unit": "hPa"
+          },
+          "humidity": {
+            "val": 71.0
+          },
+          "wind_from": {
+            "val": 312.0,
+            "unit": "°"
+          },
+          "wind_speed": {
+            "val": 10.4,
+            "unit": "km/h"
+          },
+          "cloud_cover": 35
+        },
+        {
+          "location": {
+            "name": "Lisbon",
+            "latitude": 38.72509,
+            "longitude": -9.1498,
+            "elevation": 68.0,
+            "country_code": "PT",
+            "timezone": "Europe/Lisbon"
+          },
+          "temperature": {
+            "val": 17.5,
+            "unit": "°C"
+          },
+          "condition": "fair",
+          "datetime": {
+            "datetime": "2026-10-30T21:00:00"
+          },
+          "summary": "Lisbon: 18 °C, Fair",
+          "feels_like": {
+            "val": 16.2,
+            "unit": "°C"
+          },
+          "pressure": {
+            "val": 1018.9,
+            "unit": "hPa"
+          },
+          "humidity": {
+            "val": 73.0
+          },
+          "wind_from": {
+            "val": 315.0,
+            "unit": "°"
+          },
+          "wind_speed": {
+            "val": 9.8,
+            "unit": "km/h"
+          },
+          "cloud_cover": 20
+        },
+        {
+          "location": {
+            "name": "Lisbon",
+            "latitude": 38.72509,
+            "longitude": -9.1498,
+            "elevation": 68.0,
+            "country_code": "PT",
+            "timezone": "Europe/Lisbon"
+          },
+          "temperature": {
+            "val": 16.8,
+            "unit": "°C"
+          },
+          "condition": "fair",
+          "datetime": {
+            "datetime": "2026-10-30T22:00:00"
+          },
+          "summary": "Lisbon: 17 °C, Fair",
+          "feels_like": {
+            "val": 15.6,
+            "unit": "°C"
+          },
+          "pressure": {
+            "val": 1019.1,
+            "unit": "hPa"
+          },
+          "humidity": {
+            "val": 75.0
+          },
+          "wind_from": {
+            "val": 318.0,
+            "unit": "°"
+          },
+          "wind_speed": {
+            "val": 9.1,
+            "unit": "km/h"
+          },
+          "cloud_cover": 12
+        },
+        {
+          "location": {
+            "name": "Lisbon",
+            "latitude": 38.72509,
+            "longitude": -9.1498,
+            "elevation": 68.0,
+            "country_code": "PT",
+            "timezone": "Europe/Lisbon"
+          },
+          "temperature": {
+            "val": 16.1,
+            "unit": "°C"
+          },
+          "condition": "clear sky",
+          "datetime": {
+            "datetime": "2026-10-30T23:00:00"
+          },
+          "summary": "Lisbon: 16 °C, Clear sky",
+          "feels_like": {
+            "val": 14.9,
+            "unit": "°C"
+          },
+          "pressure": {
+            "val": 1019.3,
+            "unit": "hPa"
+          },
+          "humidity": {
+            "val": 77.0
+          },
+          "wind_from": {
+            "val": 320.0,
+            "unit": "°"
+          },
+          "wind_speed": {
+            "val": 8.7,
+            "unit": "km/h"
+          },
+          "cloud_cover": 5
+        },
+        {
+          "location": {
+            "name": "Lisbon",
+            "latitude": 38.72509,
+            "longitude": -9.1498,
+            "elevation": 68.0,
+            "country_code": "PT",
+            "timezone": "Europe/Lisbon"
+          },
+          "temperature": {
+            "val": 15.6,
+            "unit": "°C"
+          },
+          "condition": "clear sky",
+          "datetime": {
+            "datetime": "2026-10-31T00:00:00"
+          },
+          "summary": "Lisbon: 16 °C, Clear sky",
+          "feels_like": {
+            "val": 14.3,
+            "unit": "°C"
+          },
+          "pressure": {
+            "val": 1019.4,
+            "unit": "hPa"
+          },
+          "humidity": {
+            "val": 78.0
+          },
+          "wind_from": {
+            "val": 322.0,
+            "unit": "°"
+          },
+          "wind_speed": {
+            "val": 8.2,
+            "unit": "km/h"
+          },
+          "cloud_cover": 3
+        },
+        {
+          "location": {
+            "name": "Lisbon",
+            "latitude": 38.72509,
+            "longitude": -9.1498,
+            "elevation": 68.0,
+            "country_code": "PT",
+            "timezone": "Europe/Lisbon"
+          },
+          "temperature": {
+            "val": 15.0,
+            "unit": "°C"
+          },
+          "condition": "clear sky",
+          "datetime": {
+            "datetime": "2026-10-31T01:00:00"
+          },
+          "summary": "Lisbon: 15 °C, Clear sky",
+          "feels_like": {
+            "val": 13.8,
+            "unit": "°C"
+          },
+          "pressure": {
+            "val": 1019.6,
+            "unit": "hPa"
+          },
+          "humidity": {
+            "val": 79.0
+          },
+          "wind_from": {
+            "val": 325.0,
+            "unit": "°"
+          },
+          "wind_speed": {
+            "val": 7.9,
+            "unit": "km/h"
+          },
+          "cloud_cover": 2
+        }
+      ],
+      "service": "Open-meteo"
+    }
+  ],
+  "corrections": [],
+  "infoboxes": [],
+  "suggestions": [],
+  "unresponsive_engines": []
+}

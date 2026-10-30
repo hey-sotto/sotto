@@ -1,0 +1,35 @@
+# SearXNG for Sotto's web_search tool. Loopback only: the orchestrator on the same
+# Mac reaches it at http://127.0.0.1:8888 (SOTTO_SEARXNG_URL). Nothing here is
+# reachable from the network. See README.md for the first-run steps.
+#
+# Not part of the default stack: run it on the Mac mini (or wherever the
+# orchestrator runs) with `docker compose -f deploy/searxng/compose.yml up -d`.
+name: sotto-searxng
+
+services:
+  searxng:
+    # Pinned by exact tag. Bump it deliberately, never to `latest`.
+    image: searxng/searxng:2026.10.13-22c64b8d3
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8888:8080"
+    # Holds SEARXNG_SECRET. Create it from the README; it is git-ignored.
+    env_file:
+      - searxng.env
+    environment:
+      # The single settings file is mounted read-only, so the entrypoint must not
+      # try to chown it.
+      FORCE_OWNERSHIP: "false"
+    volumes:
+      - ./settings.yml:/etc/searxng/settings.yml:ro
+      - searxng-cache:/var/cache/searxng
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  searxng-cache:
