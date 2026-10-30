@@ -23,7 +23,7 @@ from __future__ import annotations
 import time
 import uuid
 
-from sqlalchemy import Select, delete, func, or_, select, tuple_
+from sqlalchemy import Select, delete, func, or_, select, tuple_, update
 from sqlalchemy.orm import sessionmaker
 
 from orchestrator.db import make_engine, resolve_database_url, run_migrations, to_sync_url
@@ -256,6 +256,19 @@ class SqlChatStore(ChatStore):
                 raise KeyError(f"unknown chat: {chat_id}")
             row.title = title
             return _to_chat(row)
+
+    def replace_chat_title(self, chat_id: ChatId, expected: str | None, title: str) -> bool:
+        """Swap a chat's title if unchanged. See ChatStore.replace_chat_title.
+
+        One conditional ``UPDATE``, so the compare and the write cannot be split by a
+        rename committed from another connection.
+        """
+        current = ChatRow.title.is_(None) if expected is None else ChatRow.title == expected
+        with self._session_factory.begin() as session:
+            result = session.execute(
+                update(ChatRow).where(ChatRow.id == chat_id, current).values(title=title)
+            )
+            return result.rowcount == 1
 
     # --- Messages ----------------------------------------------------------
 

@@ -240,6 +240,34 @@ def test_rename_unknown_chat_raises(store: ChatStore) -> None:
         store.rename_chat("ghost", "x")
 
 
+def test_replace_chat_title_swaps_an_unchanged_title(store: ChatStore) -> None:
+    """Behavior 15: the auto-title swap writes when the title is still the expected one (#396)."""
+    chat = store.create_chat(title="plan a trip to")
+
+    assert store.replace_chat_title(chat.id, "plan a trip to", "Lisbon trip plans") is True
+
+    reread = store.get_chat(chat.id)
+    assert reread is not None
+    assert reread.title == "Lisbon trip plans"
+
+
+def test_replace_chat_title_keeps_a_rename_made_meanwhile(store: ChatStore) -> None:
+    """Behavior 15: a rename between the stand-in and the model title wins (#396)."""
+    chat = store.create_chat(title="plan a trip to")
+    store.rename_chat(chat.id, "Mine")
+
+    assert store.replace_chat_title(chat.id, "plan a trip to", "Lisbon trip plans") is False
+
+    reread = store.get_chat(chat.id)
+    assert reread is not None
+    assert reread.title == "Mine"
+
+
+def test_replace_chat_title_on_a_missing_chat_is_a_no_op(store: ChatStore) -> None:
+    """Behavior 15: a chat deleted before its title landed is a no-op, not an error."""
+    assert store.replace_chat_title("ghost", "old", "new") is False
+
+
 def test_update_project_changes_only_named_fields(store: ChatStore) -> None:
     """Behavior 13: a partial update writes the named fields and leaves the rest."""
     project = store.create_project(
