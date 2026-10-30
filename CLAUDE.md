@@ -95,6 +95,35 @@ the **phone edge** and in **packaging**:
   `"chat_id": null`. Sotto's own clients never send it. Still open: threading a `chat_id` through
   the completion turn so a sent message appends to the open chat rather than spawning a fresh
   single-turn chat per send (#227).
+  Chats are **auto-titled on the server** (#396, api.md 7.6), so neither app titles anything: the
+  completion turn that stores a chat's first message (text or voice, `store` not false) titles
+  it, whether it created the chat (no `chat_id`) or named an existing chat with no title and no
+  messages (the phone's New chat makes one through `POST /v1/chats`, so it is titled once #227
+  threads the `chat_id`). It gives the chat a stand-in title (the first six words of the user
+  message, one line, 60 characters at most, `chat_titles.fallback_title`), and after the reply
+  the same model writes a title of at most five words (`chat_titles.generate_title`: tool-free,
+  temperature 0.2, 24 tokens, cleaned of quotes, markup, lead-in lines, and `<think>` blocks,
+  refused when empty, a refusal or apology, or over five words). It is swapped in through
+  `ChatStore.replace_chat_title`, a compare-and-set on the stand-in, so a `PATCH` rename (or
+  clear) made meanwhile always wins. The compare-and-set alone cannot see a rename to exactly the
+  stand-in's words, so the process also keeps `chat_titles.pending_titles`, an in-memory record
+  of chats with a title pending (set with the stand-in, ended when the turn ends, however it
+  ends); the `PATCH` route marks a pending chat renamed under the same lock the title write
+  checks it under, and the write then skips it. The SQL conditional write stays the guard against
+  another process. The title call runs in the post-reply phase **before `[DONE]`** (the SSE
+  adapter's `after_reply` hook, after the capture artifact) or before a buffered response
+  returns, under the turn's `model_usage` lease, and is bounded by `_TITLE_TIMEOUT_SECONDS` (5
+  s); any failure only logs and keeps the stand-in. Before `[DONE]` rather than concurrent
+  because Ollama serializes requests, and so a client that re-reads the list when the turn ends
+  sees the model title: the mac-app `ChatsModel` already did, and the phone's
+  `ConversationViewModel` now calls `ChatManager.refresh()` once per turn the Mac finished (not a
+  locally answered or failed one; a failed refresh is silent). `ChatManager` orders its list
+  reads: a read that a newer read overtook is dropped, and one that a create, rename, or delete
+  overtook is read again, so a stale re-read cannot bring a deleted chat back or revert a rename.
+  Only the first turn titles a chat. A test that counts a fake model's calls must expect the
+  extra title call on a turn that titles its chat (`chat_titles.is_title_request` filters it).
+  The fused `/v1/voice/turn` fallback does not title its chats. Note that until #227 threads the
+  `chat_id`, every phone send still creates (and now titles) a fresh single-turn chat.
 - Link status: the chat plane's offline banner and send-gating are real (#291), and the
   navigation drawer's footer now reflects the real link too: `DrawerFooter` took a hardcoded
   `"Connected"` string with an always-lit amber dot, which lied whenever the phone was
@@ -118,20 +147,30 @@ the **phone edge** and in **packaging**:
   per-connection while the chat data plane opens a tunnel per request, so subscribing would flap
   the banner around every message. `docs/specs/transport.md` section 2.6 now records both the gap
   and the peer-liveness semantics the dialer half should land with.
-- Sync (`sotto/sync/1`, epic #280): both halves now exist as libraries, but the wire between
-  them does not. The Mac has the canonical peer (change log with LWW on `updated_at`, tombstones
-  and cascade deletes, the 90-day GC horizon, `full_resync`, `SyncSession`/`SyncHub`, #284) and
-  the phone now has the mirror half (#285): a `sync/` package with the section 2.1 framing, the
-  change-record codec, a `SyncMirror` (LWW apply, atomic batch-plus-cursor, dirty tracking,
-  dead letters, buffered full-resync swap), a `SyncSession` that runs hello -> drain -> push ->
-  live, and a `SyncEngine` reconnect loop the `ToolLoopService` runs alongside the tool link.
-  `SyncProjectsClient` (which replaced `StubProjectsClient` in the production wiring) and
-  `SyncToolPolicyWriteThrough` read and write that mirror. Still open: **nothing serves the
-  ALPN yet.** The Rust sidecar accepts only `[data, pair, ctrl]` (`node.rs`), so a phone dial on
-  `sotto/sync/1` is refused and the engine just backs off, and the orchestrator never constructs
-  a `SyncSession` (no acceptor in `main.py`). Also open: the phone mirror is in-memory only, so
-  it backfills from `cursor = 0` each launch (the Room mirror the spec calls for is a drop-in
-  behind the `SyncMirror` seam); an applied `tool_toggle` is not yet projected onto the Mac's
+- Sync (`sotto/sync/1`, epic #280): both halves now exist as libraries, and the sidecar now
+  carries the wire, but nothing on the Mac consumes it yet. The Mac has the canonical peer (change
+  log with LWW on `updated_at`, tombstones and cascade deletes, the 90-day GC horizon,
+  `full_resync`, `SyncSession`/`SyncHub`, #284) and the phone now has the mirror half (#285): a
+  `sync/` package with the section 2.1 framing, the change-record codec, a `SyncMirror` (LWW
+  apply, atomic batch-plus-cursor, dirty tracking, dead letters, buffered full-resync swap), a
+  `SyncSession` that runs hello -> drain -> push -> live, and a `SyncEngine` reconnect loop the
+  `ToolLoopService` runs alongside the tool link. `SyncProjectsClient` (which replaced
+  `StubProjectsClient` in the production wiring) and `SyncToolPolicyWriteThrough` read and write
+  that mirror. The sidecar **serves the ALPN**: a phone dial on `sotto/sync/1` passes exactly the
+  `sotto/ctrl/1` admission (allowlist and revoked check under the trust lock, `last_seen`,
+  revocation teardown, the uni ack, the stream-setup deadline) in one
+  `handle_app_stream_incoming(conn, AppStreamKind)`, and lands in its own queue, handed to a local
+  consumer by `control.attach {"alpn": "sotto/sync/1"}` (absent `alpn` stays ctrl; anything else
+  is `bad_params`). Each plane has its own queue and receiver, so a sync stream can never reach
+  the tool channel. The ALPN router is an exhaustive match: an ALPN with no route is closed with
+  `unknown_alpn` (code 4) instead of falling through to the HTTP data bridge, and the configurable
+  data ALPN may not equal a reserved one. An attach whose local client hangs up while waiting now
+  returns without taking a stream (it used to orphan and swallow the next phone stream), and a
+  queued stream whose connection already closed is skipped. Still open: the orchestrator never
+  calls that attach or constructs a `SyncSession` (no acceptor in `main.py`), so an admitted sync
+  stream just waits in the sidecar's queue. Also open: the phone mirror is in-memory only, so it
+  backfills from `cursor = 0` each launch (the Room mirror the spec calls for is a drop-in behind
+  the `SyncMirror` seam); an applied `tool_toggle` is not yet projected onto the Mac's
   `tool_policy` row, which is why the interim REST route cannot be deleted; and `ProjectsClient`
   is still a one-shot suspend read, so the workspace samples the mirror at launch instead of
   observing `SyncMirror.snapshot`, and a backfill that lands afterwards does not repaint.
@@ -776,9 +815,10 @@ the **phone edge** and in **packaging**:
   and `sync_engine.py` (`SyncSession`, one peer stream: hello/hello_ack with the `full_resync`
   decision, pull/batch, push/push_ack, ping/pong, error; `SyncHub`, the live fan-out of 6.3).
   The log is compacted (one row per entity id at its newest `seq`), which a mirror cannot tell
-  from a full log because LWW is whole-record. Still open, all in #285: the sidecar has no
-  `sotto/sync/1` ALPN yet, so nothing feeds `SyncSession` a real stream (it takes a
-  `SyncStreamLike` port, the same shape the tool-control plane uses); the phone's Room mirror
+  from a full log because LWW is whole-record. Still open, all in #285: the sidecar now
+  serves `sotto/sync/1` (see the Sync bullet above), but no orchestrator acceptor feeds
+  `SyncSession` a real stream (it takes a `SyncStreamLike` port, the same shape the tool-control
+  plane uses); the phone's Room mirror
   and cursor; retiring the interim `PUT /v1/tools/policy` route; and write-through from the
   existing REST and agent-loop writes into the change log.
 - Transport (sidecar): the packaged `sotto-sidecar smoke` gate now exists and runs in CI
@@ -817,12 +857,23 @@ the **phone edge** and in **packaging**:
   head suffices; a keep-alive reuse of one tunnel for a second request would need per-request
   stamping. (The first cut stamped unconditionally and stalled non-HTTP round trips, which the
   integration tests caught: run `cargo test`, not just `cargo test --lib`, for the sidecar.)
+  **A refusal is reported the same however fast the dialer is.** The listener refuses an
+  unpaired peer by closing the connection right after the handshake, so a dialer that was slow
+  to reach `open_bi` found the connection already closed and reported `dial_failed` instead of
+  `peer_not_allowed` (the recurring `test_unpaired_dialer_is_rejected_with_no_acceptance`
+  flake). Every dial step (`connect`, `open_bi`, the ack wait) now reads the verdict out of the
+  close through one mapping, and the pairing dial does the same for a no-offer close
+  (`pairing_expired`). Any new dialer-side step must map a connection error through
+  `map_conn_error` (or `map_pair_conn_error`), never straight to `dial_failed`. That
+  integration test's dial hint is also loopback-only now: since #374 `node.info` advertises
+  interface IPs rather than `0.0.0.0`, so the old hint dialed the LAN address and timed out on a
+  host whose firewall drops inbound UDP (the mini).
 - Data at rest (epic #309): the orchestrator half of the client-side-encrypted store landed
   (#311). `crypto.py` holds a 32-byte AES-256-GCM session key in RAM only (never written to
   disk, dropped on `lock()`) and seals values into a versioned `sotto:enc:v1:` envelope with a
   fresh random nonce per call; `encrypted_types.py` adds `EncryptedText`/`EncryptedJSON`
   SQLAlchemy column types applied to the sensitive columns (`messages.content`,
-  `tool_invocations.arguments`, `projects.instructions`, `permission_grants.granted`, and
+  `chats.title` (since #396 titles a chat from its first message), `tool_invocations.arguments`, `projects.instructions`, `permission_grants.granted`, and
   `memory.content`), so the store holds only ciphertext at rest when encryption is on. Off by
   default (`SOTTO_STORE_ENCRYPTION`), backward compatible (plaintext, native JSON, identical
   DDL so Alembic autogenerate stays diff-free), and the encrypted types decrypt only
@@ -1179,7 +1230,7 @@ uv run ruff check .
 uv run pytest                 # defaults to -m 'not gpu': no model, GPU, or network needed
 
 # live model-serving tests (the selected model), self-hosted Mac only (ci-gpu.yml)
-uv run pytest -m gpu          # needs a real Ollama with the selected model pulled
+uv run pytest -m gpu          # needs a real Ollama; reuses the loaded chat model, else the recommended one
 
 # iroh sidecar (Rust):   cd sidecar && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 # app (Kotlin):          cd app && ./gradlew ktlintCheck detekt test
@@ -1192,6 +1243,10 @@ the path-filtered Rust, Android, Swift, relay, integration, and docs gates) and 
 each one either succeeded or was skipped as not-applicable, so a single required status enforces
 exactly the gates a change actually triggered. Auto-merge on a `main` PR waits on it. `ci-gpu.yml`
 is a supplementary, hardware-backed signal that runs on the self-hosted mini when it is online.
+It runs against the mini's production engine, where every loaded model stays resident, so it sets
+no `SOTTO_MODEL`: `live_test_model` reuses the chat model already loaded (the one Sotto serves),
+else the recommended model in `comparison.json`. It used to pin `gemma4:26b-mlx`, which left 26b
+resident beside the served 31b after every orchestrator PR. Do not put a fixed tag back.
 The `relay` gate brings up the iroh-relay container and blocks on its readiness with
 `docker compose up --wait`, which waits on the container's own `/healthz` healthcheck (a busybox
 `wget` loopback probe inside the container). Do not revert it to a host-side `curl localhost:3340`
@@ -1226,7 +1281,7 @@ the aggregate's `needs` (in #272); #274 fixed the probe and re-added it.
 ## Gotchas
 
 - **Docker on macOS cannot access the Apple GPU.** This is a Hypervisor.framework limitation, not an Ollama bug, and it shapes the whole deployment. The model engine runs natively (Metal); only the non-GPU services are containerized. On a Mac, containers reach host-native Ollama via `OLLAMA_HOST=http://host.docker.internal:11434`. On Linux + NVIDIA, everything runs in-container with GPU. That is why there are two deploy paths.
-- **CI compose stacks must publish no host ports.** The self-hosted Linux runner drives the host Docker daemon over a mounted socket and shares the host network namespace, so a published port is a host-wide lock: two jobs (or one leftover container from a cancelled run) both wanting 8000/8880/8001 fail the bring-up with `port is already allocated`, which reads like a flake but is not. `server/docker-compose.ci.yml` therefore clears the base file's `ports` with `ports: !reset []` and the golden path probes every service from inside the compose network (`$COMPOSE exec -T orchestrator python -`, dialing siblings by service name). Do not reintroduce a `ports:` mapping or a `curl 127.0.0.1:<port>` probe on the runner in any CI compose path.
+- **CI compose stacks must publish no host ports.** The self-hosted Linux runner drives the host Docker daemon over a mounted socket and shares the host network namespace, so a published port is a host-wide lock: two jobs (or one leftover container from a cancelled run) both wanting 8000/8880/8001 fail the bring-up with `port is already allocated`, which reads like a flake but is not. `server/docker-compose.ci.yml` therefore clears the base file's `ports` with `ports: !reset []` and the golden path probes every service from inside the compose network (`$COMPOSE exec -T orchestrator python -`, dialing siblings by service name). Do not reintroduce a `ports:` mapping or a `curl 127.0.0.1:<port>` probe on the runner in any CI compose path. The same rule now covers every Linux job, because there are two Linux runners (`sotto-ci-mini` and `sotto-ci-mini-2`, containers on one Docker daemon with `--network host`, see `deploy/ci-runners/README.md`) and they share that daemon's containers, networks, volumes, image tags, compose projects, and host ports: any job on `CI_RUNNER_LINUX` must be safe to run twice at once. No fixed host ports (the Orchestrator job's Postgres publishes only `5432` and the test URL reads `${{ job.services.postgres.ports['5432'] }}`; the docker-images smoke container publishes `8000` and reads it back with `docker port`; the relay job layers `deploy/compose.relay-ci.yml` to clear `3340:3340`), no fixed container names, image tags, or compose projects (suffix with `${{ github.run_id }}-${{ github.run_attempt }}`: the golden path and relay jobs set `COMPOSE_PROJECT_NAME`, docker-images tags `sotto-*:ci-<run>-<attempt>` and removes its own images in an `always()` teardown). `tests/test_ci_concurrency.py` scans every workflow for these and fails the gate on a regression. Do not add a fixed port, name, tag, or project to a Linux workflow.
 - **CI runs on self-hosted runners, and two of them are special.** `ci.yml` selects runners by the `CI_RUNNER_LINUX` / `CI_RUNNER_MACOS` label vars; if none are online a PR's jobs queue and look like a hang. Only two checks gate `main`: the aggregate `CI gate` (passes only when every triggered component gate passed or was skipped) and `CLAUDE.md updated`. The `Mac app (Swift)` gate needs a **native macOS** runner (a Linux container has no Xcode/Swift), so it cannot share the Linux runner. And the containerized Linux runner **must** run with `network_mode: host`: the Orchestrator Python gate's `[postgres]` tests hit `localhost:5432` against a `services:` Postgres sibling container, which on the default bridge network is refused (reads like a flake, is not). The runner is built from [`deploy/ci-runners/Dockerfile`](deploy/ci-runners/), a pinned `myoung34/github-runner:ubuntu-noble` (24.04) base plus `lsof` (some CI steps probe ports with it, issue #275). It is pinned to noble, not `:latest`: `:latest` is a focal (20.04) base where `actions/setup-python` cannot provision Python 3.13 on arm64, so a focal runner fails any `setup-python` job (for example the Docs gate) it is routed to. Bring the runner up with `--build` so the Dockerfile's extra tools are present. As of
   2026-10-27 the Linux runner is `sotto-ci-mini`, a container on the Mac mini (the laptop one was gone and CI
   had not run since August). It was registered with a one-hour registration token instead of a stored PAT, its

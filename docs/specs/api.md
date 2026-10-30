@@ -231,6 +231,18 @@ Two scope notes:
 
 Sotto's own clients (the Android app and the mac-app) do not send `store: false`; they want the durable record and the echoed id.
 
+### 7.6 Titling a chat on its first turn
+
+The turn that stores a chat's first message titles it: a turn that creates its chat (rule 3 of 7.3: no `chat_id`, and `store` not `false`), or a turn that names an existing chat with no title and no messages yet (a chat made through `POST /v1/chats` without a title, which is how the phone's New chat starts). It titles it so both apps get a readable title from the chat listing with no titling logic of their own (#396). A voice turn is a completion like any other (the phone's voice mode sends `X-Sotto-Voice`), so it is titled the same way.
+
+1. **Stand-in first.** Before the reply starts the chat carries a title (set at creation, or on an existing empty chat by the same conditional write as step 3, expecting no title): the first six words of the newest user message in the request (the one the turn records), with newlines and runs of whitespace collapsed to single spaces, trimmed, and capped at 60 characters. A request with no user text leaves the chat untitled and skips step 2.
+2. **Model title after the reply.** Once the reply has been generated and persisted, the server asks the same model the turn ran on for a title of at most five words: a separate, tool-free, low-temperature request with a small output cap and thinking off, given the first message and the start of the reply. The answer is reduced to its first line that is neither blank nor a lead-in ending in a colon ("Here is a title:"), after dropping any `<think>` reasoning block, with any `Title:` label, wrapping quotes, markdown emphasis, list or heading marks, and trailing punctuation removed. An empty answer, reasoning that never closed, an (English) refusal or apology, or an answer over five words or 60 characters is refused.
+3. **A rename always wins.** A `PATCH /v1/chats/{id}` (a clear included) that lands while the title is pending is never overwritten. Two guards make that hold. The orchestrator process that set the stand-in keeps an in-memory record of the chats whose model title is pending, from the stand-in write until the turn ends; a successful rename through its `PATCH` route marks the chat, and the title write then skips it, even when the rename set exactly the stand-in's words. The write itself is one conditional write that happens only if the chat's title is still the stand-in (`ChatStore.replace_chat_title`, `data-and-rest.md` section 5), which guards against a writer in another process.
+4. **Timing.** The title request runs in the post-reply phase, after the terminal chunk, the optional usage chunk, and any memory-capture artifact, and **before** `[DONE]`; on a non-streamed turn it runs before the response returns. It holds the turn's model lease like the capture does, so a model switch meanwhile defers unloading the model. Running it inside the turn rather than concurrently matters: the model backend serializes requests, so a concurrent title call would slow the reply, and running it before `[DONE]` means a client that re-reads the chat list when the turn ends already sees the model's title.
+5. **Best effort, bounded.** The title request is bounded by a timeout of five seconds. A timeout, a backend error, or a refused answer is logged and the stand-in stays; the turn never fails over a title and is never held up past that bound.
+
+Only the first turn titles a chat: a chat that has a title (given at creation or by a rename) or earlier messages is never retitled, and `store: false` titles nothing. Of two first turns racing on one empty chat, only the one whose stand-in write lands titles it.
+
 ## 8. Streaming versus non-streaming
 
 The single field `stream` selects the response form. Everything else about the request is identical.
@@ -305,6 +317,8 @@ A conforming stream MUST emit chunks in exactly this order:
 3. Terminal chunk. Exactly one chunk with an empty delta `"delta": {}` and a non-null `finish_reason` (`stop`, `length`, or `tool_calls`). This chunk carries no content.
 4. Optional usage-only chunk. Present only if requested (8.5). `"choices": []` and a populated `usage` object.
 5. Sentinel. `data: [DONE]\n\n`.
+
+Between step 4 and step 5 the server MAY emit Sotto's out-of-band memory-capture artifact (`memory.md` section 7; a stock client ignores it per 8.4), and it finishes the post-reply work of 7.6 (the new chat's title), which emits nothing. A client MAY therefore read `[DONE]` as "the chat record, title included, is settled".
 
 The server SHOULD send chunks as they are produced and MUST NOT buffer the whole completion before emitting the first chunk; first-token latency is a product requirement (voice turns start speaking on the first sentence).
 

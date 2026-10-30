@@ -44,9 +44,12 @@ jobs:
       # is discarded when the stack is torn down. The compose files themselves never
       # bake a literal in; only this ephemeral CI run supplies one.
       POSTGRES_PASSWORD: sotto-golden-path-ci
-      # A fixed project name so the teardown can deterministically assert that no
-      # container or named volume for this run survives.
-      COMPOSE: docker compose -p sotto-golden-path -f server/docker-compose.yml -f server/docker-compose.ci.yml
+      # A project name unique to this run, so two runs on one shared Docker daemon
+      # (two Linux runners) never share containers, networks, or volumes, and so
+      # the teardown can deterministically assert that nothing for this run
+      # survives.
+      COMPOSE_PROJECT_NAME: sotto-golden-path-${{ github.run_id }}-${{ github.run_attempt }}
+      COMPOSE: docker compose -f server/docker-compose.yml -f server/docker-compose.ci.yml
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -132,9 +135,9 @@ jobs:
             echo "$containers" >&2
             exit 1
           fi
-          # The named pgdata volume is prefixed with the fixed project name, so a
+          # The named pgdata volume is prefixed with this run's project name, so a
           # surviving volume is detectable rather than assumed gone.
-          volumes=$(docker volume ls -q -f name=sotto-golden-path)
+          volumes=$(docker volume ls -q -f "name=${COMPOSE_PROJECT_NAME}_")
           if [ -n "$volumes" ]; then
             echo "teardown left volumes behind:" >&2
             echo "$volumes" >&2

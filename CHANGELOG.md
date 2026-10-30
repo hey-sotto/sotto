@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.30.0] - 2026-10-30
+
+### Changed
+
+- feat: title new chats from the first message (#396) (#426) (@doyled-it)
+
 ## [0.29.1] - 2026-10-30
 
 ### Changed

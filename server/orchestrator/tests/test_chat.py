@@ -12,10 +12,11 @@ import httpx
 import pytest
 
 from orchestrator import main
+from orchestrator.chat_titles import is_title_request
 from orchestrator.eval.verdict import DEFAULT_RECOMMENDED
 from orchestrator.main import app, get_model_client
 from orchestrator.model.testing import EchoModelClient, ScriptedModelClient, ScriptedStep
-from orchestrator.model.types import TurnContext
+from orchestrator.model.types import ModelRequest, TurnContext
 from orchestrator.model_prefs import ModelPrefs
 from orchestrator.store import InMemoryChatStore
 
@@ -421,6 +422,18 @@ def _capture_each(reply: str = "ok") -> ScriptedModelClient:
     return scripted
 
 
+def _reply_calls(scripted: ScriptedModelClient) -> list[ModelRequest]:
+    """Return the turns' reply requests, leaving out each new chat's title call (#396).
+
+    Arguments:
+        scripted: The client whose calls to filter.
+
+    Returns:
+        The reply requests, in dispatch order.
+    """
+    return [call for call in scripted.calls if not is_title_request(call)]
+
+
 async def test_project_instructions_thread_into_the_system_prompt(
     client: httpx.AsyncClient, isolated_store: InMemoryChatStore
 ) -> None:
@@ -459,10 +472,11 @@ async def test_per_project_instructions_select_independently(
         headers={"X-Sotto-Project-Id": home.id},
     )
 
-    assert "Be terse." in (scripted.calls[0].messages[0].content or "")
-    assert "Be warm and chatty." not in (scripted.calls[0].messages[0].content or "")
-    assert "Be warm and chatty." in (scripted.calls[1].messages[0].content or "")
-    assert "Be terse." not in (scripted.calls[1].messages[0].content or "")
+    calls = _reply_calls(scripted)
+    assert "Be terse." in (calls[0].messages[0].content or "")
+    assert "Be warm and chatty." not in (calls[0].messages[0].content or "")
+    assert "Be warm and chatty." in (calls[1].messages[0].content or "")
+    assert "Be terse." not in (calls[1].messages[0].content or "")
 
 
 async def test_tool_policy_rows_thread_into_enabled_tools(
@@ -483,10 +497,11 @@ async def test_tool_policy_rows_thread_into_enabled_tools(
         headers={"X-Sotto-Project-Id": legacy.id},
     )
 
-    names = {t.name for t in scripted.calls[0].tools}
+    calls = _reply_calls(scripted)
+    names = {t.name for t in calls[0].tools}
     assert "set_timer" in names
     assert "send_sms" not in names
-    assert "## Tools that exist but are OFF" in (scripted.calls[0].messages[0].content or "")
+    assert "## Tools that exist but are OFF" in (calls[0].messages[0].content or "")
 
 
 async def test_header_project_id_wins_over_body_and_is_echoed(

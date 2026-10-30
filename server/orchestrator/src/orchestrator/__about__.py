@@ -7,4 +7,4 @@ Keeping the version in one module lets both the package metadata and the
 running application report an identical value.
 """
 
-__version__: str = "0.29.1"
+__version__: str = "0.30.0"

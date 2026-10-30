@@ -146,11 +146,51 @@ def test_relay_job_waits_for_container_health(workflow: dict[str, Any]) -> None:
     relay = _jobs(workflow)["relay"]
     assert "ubuntu" in _runs_on(relay)
     script = _run_script(relay)
-    assert "docker compose" in script
+    # The compose command is shared through a job-level env var (it carries the
+    # per-run project name and the CI override), so the steps invoke $COMPOSE.
+    assert "docker compose" in relay["env"]["COMPOSE"]
+    assert "$COMPOSE up" in script
     assert "--wait" in script, "CI must block on the container health, not poll a host port"
     assert "relay" in script
     # The flaky host-port probe must not come back.
     assert "curl" not in script
+
+
+def test_relay_job_is_safe_to_run_twice_on_one_docker_daemon(workflow: dict[str, Any]) -> None:
+    """The relay gate claims no host port and no fixed compose project name.
+
+    Two Linux runners share one Docker daemon (and its host network), so a fixed
+    project name would make the second run adopt the first run's containers and a
+    published 3340 would fail it with "port is already allocated". The project name
+    carries the run id and attempt, and a CI override clears the relay's ports.
+    """
+    relay = _jobs(workflow)["relay"]
+    env = relay["env"]
+    project = env["COMPOSE_PROJECT_NAME"]
+    assert "github.run_id" in project and "github.run_attempt" in project
+    assert "deploy/compose.linux-nvidia.yml" in env["COMPOSE"]
+    assert "deploy/compose.relay-ci.yml" in env["COMPOSE"], "the override must clear 3340"
+    assert " -p " not in env["COMPOSE"], "the project name comes from COMPOSE_PROJECT_NAME"
+    teardown = [s for s in relay["steps"] if "down" in s.get("run", "")]
+    assert teardown and teardown[-1].get("if") == "always()"
+    assert "-v" in teardown[-1]["run"], "the run's relay-data volume must be removed"
+
+
+def test_orchestrator_job_postgres_uses_an_ephemeral_host_port(workflow: dict[str, Any]) -> None:
+    """Postgres is published on a runner-chosen host port, read back from the job.
+
+    A fixed ``5432:5432`` is a host-wide lock on the shared Docker daemon: a second
+    Linux runner running the same job would fail to start its service container.
+    Publishing only the container port lets the runner pick a free host port, and
+    the test URL reads the mapping back from ``job.services``.
+    """
+    job = _jobs(workflow)["orchestrator"]
+    ports = job["services"]["postgres"]["ports"]
+    assert [str(p) for p in ports] == ["5432"], "publish the container port only"
+    env_urls = [step.get("env", {}).get("SOTTO_TEST_PG_URL", "") for step in job.get("steps", [])]
+    url = next(u for u in env_urls if u)
+    assert "${{ job.services.postgres.ports['5432'] }}" in url
+    assert "localhost:5432" not in url
 
 
 def test_ci_gate_requires_the_relay_job(workflow: dict[str, Any]) -> None:

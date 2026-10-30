@@ -29,7 +29,7 @@ Sync runs over the iroh sidecar daemon, not over any per-language FFI. One Rust 
 
 - **iroh ALPN for sync:** `sotto/sync/1`. This is distinct from the chat ALPN (for example `sotto/openai/1`). Bumping the integer is the only way to make a breaking wire change.
 - **Dialing.** The phone sidecar dials the Mac by its iroh endpoint public key (the `EndpointId`), using discovery or an explicit `EndpointAddr` with relay fallback. The Mac runs no public endpoint.
-- **Auth.** Application-layer auth is the peer identity. The Mac holds an **allowlist of iroh peer public keys**. An incoming `sotto/sync/1` connection whose remote endpoint id is not on the allowlist is closed immediately with close code `1` and reason `unauthorized`. There are no bearer tokens, because there is no public surface to defend with one.
+- **Auth.** Application-layer auth is the peer identity. The Mac holds an **allowlist of iroh peer public keys**. An incoming `sotto/sync/1` connection whose remote endpoint id is not on the allowlist is closed by the sidecar before any byte flows, with close code `1` and reason `peer_not_allowed` (code `2`, `peer_revoked`, for a revoked peer), exactly as on the data and control planes (transport.md 5.2); the phone's `tunnel.open` reports the same codes. There are no bearer tokens, because there is no public surface to defend with one.
 - **`device_id`.** Every replica is identified by its iroh endpoint public key, rendered as the canonical lowercase `EndpointId` string. This value is the `device_id` and the LWW tiebreaker (Section 4). It is stable for the life of the keypair.
 
 ### 2.1 Local socket and iroh stream framing
@@ -475,6 +475,6 @@ One rule this contract implies but does not state, and the implementation enforc
 
 Not yet implemented, and tracked separately:
 
-- **The transport attachment.** The sidecar speaks `sotto/data/1`, `sotto/pair/1`, and `sotto/ctrl/1`; `sotto/sync/1` accept and attach plumbing is not in the Rust crate yet, so no production caller feeds `SyncSession` a stream. The engine takes a `SyncStreamLike` port (the same shape the tool-control plane uses), so attaching it is a wiring change on both sides. It lands with the phone half, issue #285.
+- **The orchestrator's attachment.** The sidecar now serves `sotto/sync/1` behind the same admission as `sotto/ctrl/1` and hands each admitted stream to a local consumer through `control.attach {"alpn": "sotto/sync/1"}` (transport.md 2.6, 8.6). Nothing on the orchestrator calls it yet, so no production caller feeds `SyncSession` a stream. The engine takes a `SyncStreamLike` port (the same shape the tool-control plane uses), so attaching it is an orchestrator wiring change.
 - **The phone mirror** (Room, cursor, dirty tracking, dead-letter) and **retiring the interim `PUT /v1/tools/policy` route** (7.4): issue #285.
 - **Write-through from the existing `ChatStore` surfaces.** REST and agent-loop writes do not yet emit change records into the log, so the log carries only what a peer pushes or a caller publishes through `SyncHub`. Wiring the Mac's own writes is part of #285's scope.

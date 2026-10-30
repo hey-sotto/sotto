@@ -25,6 +25,7 @@ use tracing::{debug, warn};
 use crate::error::{Code, ControlError};
 use crate::node::{ControlStream, Role, Sidecar, GRACEFUL_CLOSE};
 use crate::protocol::{err_line, ok_line, HelloResult, NodeAddrWire, Request, PROTOCOL_VERSION};
+use crate::routing::AppStreamKind;
 use crate::SIDECAR_VERSION;
 
 /// The 1 MiB control-frame ceiling (transport spec 2.2 and the section 10
@@ -87,6 +88,39 @@ struct ControlOpenParams {
     node_id: String,
     #[serde(default)]
     node_addr: Option<NodeAddrWire>,
+}
+
+/// Params for `control.attach` (listener side).
+///
+/// `alpn` picks which plane's next stream to take: absent (or `null`) is the
+/// app-control plane, so callers from before the sync ALPN are unchanged.
+#[derive(Debug, Default, Deserialize)]
+struct ControlAttachParams {
+    #[serde(default)]
+    alpn: Option<String>,
+}
+
+/// Parse `control.attach` params into the stream kind to wait for.
+///
+/// Absent params, an absent `alpn`, and `"alpn": null` all mean
+/// [`AppStreamKind::Ctrl`]. Any value other than the two served app ALPNs is
+/// `bad_params`: the data and pairing planes are never handed out this way.
+fn attach_kind(params: &serde_json::Value) -> Result<AppStreamKind, ControlError> {
+    let parsed: ControlAttachParams = if params.is_null() {
+        ControlAttachParams::default()
+    } else {
+        serde_json::from_value(params.clone())
+            .map_err(|e| ControlError::new(Code::BadParams, format!("control.attach: {e}")))?
+    };
+    match parsed.alpn.as_deref() {
+        None => Ok(AppStreamKind::Ctrl),
+        Some(alpn) => AppStreamKind::from_alpn(alpn).ok_or_else(|| {
+            ControlError::new(
+                Code::BadParams,
+                format!("control.attach: alpn must be sotto/ctrl/1 or sotto/sync/1, got {alpn:?}"),
+            )
+        }),
+    }
 }
 
 /// Params for `trust.revoke`.
@@ -461,8 +495,10 @@ async fn sidecar_trust(
 ///
 /// All three answer once on the NDJSON socket, then flip the same connection to
 /// opaque passthrough for the rest of its life: `tunnel.open` bridges the data
-/// plane, `control.open` and `control.attach` bridge the app-control plane
-/// (tools.md section 3).
+/// plane (or, with an explicit `alpn`, any plane the dialer names, which is how the
+/// phone opens a sync stream), `control.open` bridges the app-control plane
+/// (tools.md section 3), and `control.attach` hands the listener the next
+/// app-control or sync stream (its `alpn` param picks which).
 fn is_passthrough_method(method: &str) -> bool {
     matches!(method, "tunnel.open" | "control.open" | "control.attach")
 }
@@ -525,14 +561,22 @@ async fn upgrade_control_open(
     passthrough_control(stream, reader, write_half).await
 }
 
-/// Surface the next accepted inbound control stream (listener side, tools.md
-/// section 3), then relay the local socket to it as opaque bytes.
+/// Surface the next accepted inbound app-level stream (listener side), then relay
+/// the local socket to it as opaque bytes.
 ///
-/// The Mac orchestrator calls this. It blocks until a phone stream arrives, then
-/// answers with the verified peer NodeId and `direct` before flipping to raw.
+/// The Mac orchestrator calls this. `params.alpn` picks the plane: absent is the
+/// app-control plane (tools.md section 3), `"sotto/sync/1"` the replication plane
+/// (sync.md section 2), and each only ever yields its own kind of stream. It
+/// blocks until a phone stream arrives, then answers with the verified peer
+/// NodeId, `direct`, and the `alpn` it attached for before flipping to raw.
+///
+/// While it waits it also watches the local client: if the client hangs up (an
+/// orchestrator attach that timed out and closed its socket), the wait ends
+/// without taking a stream, so an abandoned attach never swallows the next phone
+/// stream that a live attach is waiting for.
 async fn upgrade_control_attach(
     req: Request,
-    reader: BufReader<tokio::net::unix::OwnedReadHalf>,
+    mut reader: BufReader<tokio::net::unix::OwnedReadHalf>,
     mut write_half: tokio::net::unix::OwnedWriteHalf,
     sidecar: Arc<Sidecar>,
 ) -> Result<()> {
@@ -542,9 +586,32 @@ async fn upgrade_control_attach(
         return Ok(());
     }
 
-    let stream = match sidecar.accept_control_stream().await {
-        Ok(s) => s,
+    let kind = match attach_kind(&req.params) {
+        Ok(kind) => kind,
         Err(e) => {
+            write_owned(&mut write_half, &err_line(&req.id, &e)).await?;
+            return Ok(());
+        }
+    };
+
+    // `biased` so a client that left is noticed before a stream that became ready
+    // at the same moment is taken. Both branches are cancel-safe: losing the race
+    // drops the accept future, which takes no stream.
+    let taken = tokio::select! {
+        biased;
+        () = local_client_left(&mut reader) => None,
+        stream = sidecar.accept_app_stream(kind) => Some(stream),
+    };
+    let stream = match taken {
+        None => {
+            debug!(
+                alpn = kind.as_str(),
+                "control.attach client left before a stream arrived"
+            );
+            return Ok(());
+        }
+        Some(Ok(s)) => s,
+        Some(Err(e)) => {
             write_owned(&mut write_half, &err_line(&req.id, &e)).await?;
             return Ok(());
         }
@@ -553,11 +620,32 @@ async fn upgrade_control_attach(
     let node_id = stream.peer_node_id().to_string();
     let response = ok_line(
         &req.id,
-        json!({"node_id": node_id, "direct": stream.direct}),
+        json!({"node_id": node_id, "direct": stream.direct, "alpn": kind.as_str()}),
     );
+    // Remaining window: a client that leaves after the stream is taken but before
+    // this line is written fails the write, the stream is dropped, and the phone
+    // redials.
     write_owned(&mut write_half, &response).await?;
 
     passthrough_control(stream, reader, write_half).await
+}
+
+/// Resolve once the local client has hung up (end of stream or a read error).
+///
+/// End of stream is what a half-close of the client's write side looks like too,
+/// so a client that shuts down its write half while it waits is treated as gone:
+/// a `control.attach` consumer must keep its write side open until the answer
+/// arrives (transport spec 2.6).
+///
+/// Uses `fill_buf`, which consumes nothing, so any bytes the client sent early stay
+/// buffered for the passthrough. A client that does send early has evidently not
+/// left, so from then on this simply never resolves rather than spinning on the
+/// already-buffered bytes.
+async fn local_client_left(reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>) {
+    match reader.fill_buf().await {
+        Ok([]) | Err(_) => {}
+        Ok(_) => std::future::pending::<()>().await,
+    }
 }
 
 /// Relay the local socket to a peer control stream as OPAQUE bytes.
@@ -617,6 +705,7 @@ async fn upgrade_tunnel(
         }
     };
 
+    let is_data = sidecar.is_data_alpn(params.alpn.as_deref());
     let tunnel = match sidecar
         .open_tunnel(&params.node_id, params.node_addr, params.alpn.as_deref())
         .await
@@ -638,7 +727,9 @@ async fn upgrade_tunnel(
     // iroh bytes back. The sidecar imposes no framing; the carried HTTP frames
     // itself. `copy_bidirectional` propagates a half-close on either side, which a
     // backend that frames by EOF and SSE responses both depend on.
-    let _guard = sidecar.tunnel_guard();
+    // Only a data tunnel counts toward `status.active_tunnels`; a stream on another
+    // ALPN (the phone's sync stream) is not a data tunnel (transport spec 2.6).
+    let _guard = is_data.then(|| sidecar.tunnel_guard());
     let (conn, send, recv) = tunnel.into_stream();
     let mut client = tokio::io::join(reader, write_half);
     let mut peer = tokio::io::join(recv, send);
@@ -701,6 +792,40 @@ fn set_dir_owner_only(_path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attach_kind_defaults_to_ctrl_and_refuses_other_alpns() {
+        assert_eq!(
+            attach_kind(&serde_json::Value::Null).unwrap(),
+            AppStreamKind::Ctrl
+        );
+        assert_eq!(attach_kind(&json!({})).unwrap(), AppStreamKind::Ctrl);
+        assert_eq!(
+            attach_kind(&json!({"alpn": null})).unwrap(),
+            AppStreamKind::Ctrl
+        );
+        assert_eq!(
+            attach_kind(&json!({"alpn": "sotto/ctrl/1"})).unwrap(),
+            AppStreamKind::Ctrl
+        );
+        assert_eq!(
+            attach_kind(&json!({"alpn": "sotto/sync/1"})).unwrap(),
+            AppStreamKind::Sync
+        );
+        for bad in [
+            json!({"alpn": "sotto/data/1"}),
+            json!({"alpn": "sotto/pair/1"}),
+            json!({"alpn": ""}),
+            json!({"alpn": 1}),
+            json!("sotto/sync/1"),
+        ] {
+            assert_eq!(
+                attach_kind(&bad).unwrap_err().code(),
+                Code::BadParams,
+                "{bad}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn reads_a_complete_line() {

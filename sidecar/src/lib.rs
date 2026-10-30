@@ -16,6 +16,7 @@ pub mod launch;
 pub mod node;
 pub mod pair;
 pub mod protocol;
+pub mod routing;
 pub mod smoke;
 pub mod trust;
 
@@ -43,6 +44,15 @@ pub const PAIR_ALPN: &[u8] = b"sotto/pair/1";
 /// stream with chat traffic, and every inbound control connection is gated by the
 /// same NodeId allowlist as the data plane.
 pub const CTRL_ALPN: &[u8] = b"sotto/ctrl/1";
+
+/// ALPN for the replication plane (sync.md section 2): the phone mirror and the
+/// Mac's canonical store exchange change records over it. It is served exactly
+/// like [`CTRL_ALPN`]: the same NodeId allowlist and revocation teardown gate every
+/// inbound connection, the stream is handed to a local consumer through
+/// `control.attach {"alpn": "sotto/sync/1"}`, and the bytes stay opaque (the
+/// endpoints frame their own messages, 8 MiB maximum). It never reaches the HTTP
+/// data bridge, and a sync stream is never handed to a control consumer.
+pub const SYNC_ALPN: &[u8] = b"sotto/sync/1";
 
 /// Run the dial-mode sidecar to completion, serving its control socket at
 /// `socket` with state under `state_dir`. This is the library entry the CLI

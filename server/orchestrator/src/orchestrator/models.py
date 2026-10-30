@@ -83,7 +83,10 @@ class Chat(Base):
         ForeignKey("projects.id"),
         nullable=True,
     )
-    title: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Encrypted at rest when store encryption is on (issue #311): a completion turn
+    # titles its chat from the first message (#396), so the title carries the words
+    # of that message. Plaintext ``TEXT`` otherwise.
+    title: Mapped[str | None] = mapped_column(EncryptedText, nullable=True)
     created_at: Mapped[float] = mapped_column(Float, nullable=False)
 
     __table_args__ = (

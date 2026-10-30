@@ -555,6 +555,23 @@ class ChatStore(ABC):
             KeyError: If the chat does not exist.
         """
 
+    @abstractmethod
+    def replace_chat_title(self, chat_id: ChatId, expected: str | None, title: str) -> bool:
+        """Set a chat's title only if it is still ``expected``, as one atomic step.
+
+        The auto-title of a new chat (#396) swaps its stand-in for the model's title
+        with this, so a rename that landed in between is never overwritten.
+
+        Arguments:
+            chat_id: Identifier of the chat to retitle.
+            expected: The title the chat must still carry for the write to happen.
+            title: The new title.
+
+        Returns:
+            True when the title was written; False when the chat's title had
+            changed, or the chat no longer exists.
+        """
+
     # --- Messages ----------------------------------------------------------
 
     @abstractmethod
@@ -911,6 +928,14 @@ class InMemoryChatStore(ChatStore):
             raise KeyError(f"unknown chat: {chat_id}")
         chat.title = title
         return chat
+
+    def replace_chat_title(self, chat_id: ChatId, expected: str | None, title: str) -> bool:
+        """Swap a chat's title if unchanged. See ChatStore.replace_chat_title."""
+        chat = self._chats.get(chat_id)
+        if chat is None or chat.title != expected:
+            return False
+        chat.title = title
+        return True
 
     def append_message(self, chat_id: ChatId, message: Message) -> Message:
         """Append a message to a chat. See ChatStore.append_message."""

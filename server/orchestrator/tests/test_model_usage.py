@@ -5,9 +5,9 @@
 
 A switch must not unload a model that a running turn still sends requests to, so
 every turn holds the tag it read for as long as it runs. These cover the registry
-itself, and that the text path (buffered, streamed, and the memory capture after a
-streamed reply), a failed turn, and the voice path all hold the model while they use
-it and let go once they end.
+itself, and that the text path (buffered, streamed, the memory capture after a
+streamed reply, and a new chat's title), a failed turn, and the voice path all hold
+the model while they use it and let go once they end.
 """
 
 from __future__ import annotations
@@ -140,20 +140,23 @@ async def test_a_turn_that_outlives_an_unload_is_logged(caplog: pytest.LogCaptur
 
 
 async def test_a_buffered_turn_holds_its_model(probe: _UsageProbe, http: httpx.AsyncClient) -> None:
-    """The buffered completion holds the model while it runs and releases it after."""
+    """The buffered completion holds the model while it runs and releases it after.
+
+    The new chat's title call after the reply (#396) runs under the same hold.
+    """
     response = await http.post(
         "/v1/chat/completions",
         json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
     )
     assert response.status_code == 200
-    assert probe.holds == [1]
+    assert probe.holds == [1, 1], "the reply and the title should each see the hold"
     assert model_usage.in_use(_TAG) == 0
 
 
 async def test_a_streamed_turn_and_its_capture_hold_the_model(
     probe: _UsageProbe, http: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The streamed reply and the memory capture after it both run under the hold."""
+    """The streamed reply, the memory capture, and the chat title all run under the hold."""
     monkeypatch.setattr(main, "_capture_config", CaptureConfig(enabled=True))
     response = await http.post(
         "/v1/chat/completions",
@@ -165,7 +168,7 @@ async def test_a_streamed_turn_and_its_capture_hold_the_model(
     )
     assert response.status_code == 200
     assert response.text
-    assert probe.holds == [1, 1], "the reply and the capture should each see the hold"
+    assert probe.holds == [1, 1, 1], "the reply, capture, and title should each see the hold"
     assert model_usage.in_use(_TAG) == 0
 
 

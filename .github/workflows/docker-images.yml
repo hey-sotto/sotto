@@ -42,6 +42,12 @@ jobs:
   build:
     name: Build service images
     runs-on: ${{ fromJSON(vars.CI_RUNNER_LINUX || '["ubuntu-latest"]') }}
+    env:
+      # Two Linux runners share one Docker daemon, so image tags and the smoke
+      # container are named per run. A fixed `:ci` tag would let a concurrent run
+      # smoke-test (or delete) the other run's image. The suffix is the same for
+      # every step of this run and unique across runs and re-run attempts.
+      RUN_TAG: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
 
@@ -54,7 +60,7 @@ jobs:
           context: server/orchestrator
           push: false
           load: true
-          tags: sotto-orchestrator:ci
+          tags: sotto-orchestrator:ci-${{ github.run_id }}-${{ github.run_attempt }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -64,7 +70,7 @@ jobs:
           context: server/tts
           push: false
           load: true
-          tags: sotto-tts:ci
+          tags: sotto-tts:ci-${{ github.run_id }}-${{ github.run_attempt }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -74,7 +80,7 @@ jobs:
           context: server/stt
           push: false
           load: true
-          tags: sotto-stt:ci
+          tags: sotto-stt:ci-${{ github.run_id }}-${{ github.run_attempt }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -84,7 +90,7 @@ jobs:
           context: sidecar
           push: false
           load: true
-          tags: sotto-sidecar:ci
+          tags: sotto-sidecar:ci-${{ github.run_id }}-${{ github.run_attempt }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -93,19 +99,26 @@ jobs:
         # libraries by path; running --help forces the dynamic linker to load
         # every one, so a missing library (a build-layout change upstream) fails
         # here rather than only when a model is mounted at deploy time.
-        run: docker run --rm --entrypoint whisper-server sotto-stt:ci --help
+        run: docker run --rm --entrypoint whisper-server "sotto-stt:ci-$RUN_TAG" --help
 
       - name: Smoke-test the orchestrator /health
         run: |
           # Start the image with the SQLite default so the entrypoint migration
           # runs without a database service. /health never calls the model backend,
           # so liveness is independent of whether Ollama is reachable.
-          docker run -d --name orch-smoke -p 8000:8000 \
+          #
+          # Publish the container port only: the daemon picks a free host port, so
+          # a concurrent run on the same daemon can never collide on 8000. Read the
+          # mapped port back with `docker port`.
+          docker run -d --name "orch-smoke-$RUN_TAG" -p 8000 \
             -e DATABASE_URL=sqlite+pysqlite:////tmp/sotto.db \
-            sotto-orchestrator:ci
+            "sotto-orchestrator:ci-$RUN_TAG"
+
+          host_port=$(docker port "orch-smoke-$RUN_TAG" 8000/tcp | head -n 1 | sed 's/.*://')
+          echo "orchestrator published on host port $host_port"
 
           for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8000/health; then
+            if curl -fsS "http://127.0.0.1:$host_port/health"; then
               echo
               echo "orchestrator /health is healthy"
               exit 0
@@ -114,9 +127,16 @@ jobs:
           done
 
           echo "orchestrator /health did not become healthy" >&2
-          docker logs orch-smoke
+          docker logs "orch-smoke-$RUN_TAG"
           exit 1
 
-      - name: Tear down the smoke container
+      - name: Tear down the smoke container and this run's images
         if: always()
-        run: docker rm -f orch-smoke || true
+        run: |
+          # Remove only what this run created, so a concurrent run's container and
+          # images are untouched, and the shared daemon's disk does not fill with
+          # one set of four images per run.
+          docker rm -f "orch-smoke-$RUN_TAG" || true
+          for image in orchestrator tts stt sidecar; do
+            docker rmi -f "sotto-$image:ci-$RUN_TAG" || true
+          done

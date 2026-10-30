@@ -1,0 +1,14 @@
+# CI override for the relay gate (.github/workflows/ci.yml, job "relay").
+#
+# Layered on top of deploy/compose.linux-nvidia.yml. The base file publishes the
+# relay on 3340:3340, which is a host-wide lock on the shared Docker daemon: two
+# Linux runners running the gate at once would fail the second bring-up with "port
+# is already allocated". The gate waits on the container's own loopback healthcheck
+# (`up --wait`), so nothing outside the container needs the port. Clear it.
+#
+#   docker compose -f deploy/compose.linux-nvidia.yml -f deploy/compose.relay-ci.yml \
+#     up -d --wait relay
+
+services:
+  relay:
+    ports: !reset []

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Query, Response, status
 
+from orchestrator.chat_titles import pending_titles
 from orchestrator.config import load_tools_config
 from orchestrator.errors import APIError
 from orchestrator.memory_policy import MemoryOverrideError, MemoryOverrides
@@ -564,10 +565,15 @@ def rename_chat(chat_id: str, body: ChatUpdate) -> ChatOut:
     Raises:
         APIError: 404 when no such chat exists.
     """
-    try:
-        chat = get_store().rename_chat(chat_id, body.title)
-    except KeyError as exc:
-        raise _not_found(exc, param="chat_id") from exc
+    # A rename (a clear included) always beats the auto-title pending on a new chat,
+    # even one to exactly the stand-in's words, which the stored title cannot show
+    # (#396). The write and the mark are one step against the title write.
+    with pending_titles.writing():
+        try:
+            chat = get_store().rename_chat(chat_id, body.title)
+        except KeyError as exc:
+            raise _not_found(exc, param="chat_id") from exc
+        pending_titles.mark_renamed(chat_id)
     return _chat_out(chat)
 
 

@@ -3,9 +3,10 @@
 
 """Encrypted store round-trip and at-rest tests (issue #311).
 
-The four sensitive columns (``messages.content``, ``tool_invocations.arguments``,
-``projects.instructions``, ``permission_grants.granted``) carry the encrypted
-column types. With encryption on and a key held, a value round-trips through the
+The sensitive columns (``messages.content``, ``tool_invocations.arguments``,
+``projects.instructions``, ``permission_grants.granted``, and ``chats.title``, which
+holds words of the chat's first message once a turn titles it, #396) carry the
+encrypted column types. With encryption on and a key held, a value round-trips through the
 ORM unchanged while the bytes on disk are unreadable ciphertext. With encryption
 off, the columns behave exactly as before (plaintext, native JSON).
 """
@@ -51,7 +52,9 @@ def _seed_all(session: Session) -> None:
             created_at=time.time(),
         )
     )
-    session.add(Chat(id="c1", project_id="p1", title="t", created_at=time.time()))
+    session.add(
+        Chat(id="c1", project_id="p1", title="my secret chat title", created_at=time.time())
+    )
     session.add(
         Message(
             id="m1", chat_id="c1", role="user", content="my secret message", created_at=time.time()
@@ -93,6 +96,7 @@ def test_round_trip_under_encryption(tmp_path) -> None:
     with Session(engine) as s:
         assert s.get(Message, "m1").content == "my secret message"
         assert s.get(Project, "p1").instructions == "secret system prompt"
+        assert s.get(Chat, "c1").title == "my secret chat title"
         assert s.get(ToolInvocation, "ti1").arguments == {
             "to": "+15551234567",
             "body": "confidential",
@@ -114,6 +118,7 @@ def test_ciphertext_at_rest(tmp_path) -> None:
     for secret in (
         b"my secret message",
         b"secret system prompt",
+        b"my secret chat title",
         b"+15551234567",
         b"confidential",
         b"read_calendar",

@@ -98,7 +98,7 @@ These are the canonical JSON objects returned by the API. The Pydantic response 
 | --- | --- | --- |
 | `id` | string (uuid) | Server-generated. |
 | `project_id` | string (uuid) or null | The owning project, or `null` for a project-less chat (the design doc's "Recent, no project"). |
-| `title` | string or null | Defaults to `null`. The orchestrator may later auto-title a chat from its first turn; that is a separate concern and not required by this contract. |
+| `title` | string or null | Defaults to `null` for a chat created through `POST /v1/chats`. A chat is auto-titled by the completion turn that stores its first message, whether that turn created the chat or named an existing untitled, empty one (#396): it starts with a stand-in, the first six words of the user's first message on one line (capped at 60 characters), and once the reply is done the same model writes a title of at most five words that replaces the stand-in unless the chat was renamed meanwhile, so a rename always wins. See `api.md` section 7.6. Only the first turn of a chat titles it. |
 | `created_at` | number | Unix seconds. |
 
 The chat object **does not embed its messages**. Messages are fetched through the messages endpoint (Section 4.7) so chat list and chat get stay bounded in size.
@@ -452,6 +452,10 @@ class ChatStore(ABC):
     # Sets the chat title (None clears it), returns the stored chat.
     # Raises KeyError if the chat does not exist.
 
+    def replace_chat_title(self, chat_id: ChatId, expected: str | None, title: str) -> bool: ...
+    # Sets the title only if it still equals `expected`, as one atomic step.
+    # Returns False (and writes nothing) when it changed or the chat is gone.
+
     # Messages
     def append_message(self, chat_id: ChatId, message: Message) -> Message: ...
     # Assigns id and created_at if not set, persists, returns the stored Message.
@@ -480,6 +484,7 @@ The current `store.py` must change as follows. These are the only behavioral cha
 - New methods: `list_projects`, `list_chats`, `list_messages`, `delete_chat`, `rename_chat`.
 - `delete_chat` removes the chat, cascades to its messages, and removes its chat-scoped `tool_policy` rows. The cascade is Python-driven in the SQL backend (not a database `ON DELETE`), so it is identical on SQLite (which does not enforce the foreign key by default) and Postgres. It raises `KeyError("unknown chat: c")` for an unknown id.
 - `rename_chat` mutates only the `title` (`None` clears it) and returns the stored `Chat`; it raises `KeyError("unknown chat: c")` for an unknown id.
+- `replace_chat_title` (#396) is the compare-and-set the auto-title uses: it writes the title only when the chat still carries `expected`. `chats.title` is sealed at rest when store encryption is on, and each seal has a fresh nonce, so the SQL backend cannot compare `expected` in SQL: it reads the stored value raw, opens and compares it, and writes with one `UPDATE` guarded on that exact stored value, so a rename committed from another request between the read and the write is never overwritten. It never raises for an unknown chat; it returns `False`.
 
 ### 5.3 Behavioral guarantees (the contract)
 
@@ -499,6 +504,7 @@ Every backend must satisfy all of the following. These map one-to-one onto the c
 12. **Rename update.** After `rename_chat(c, t)`, `get_chat(c).title == t` (with `t` possibly `None`); no other field changes. On a durable backend the new title survives a reopen.
 13. **Project update.** `update_project(p, ...)` writes exactly the fields passed and leaves every UNSET field, plus `id` and `created_at`, unchanged. `instructions=None` clears the instructions. `tool_overrides` and `memory_overrides` are replaced wholesale, never merged. On a durable backend the update survives a reopen.
 14. **Project delete cascade.** After `delete_project(p)`, `get_project(p)` returns `None` and `p` no longer appears in `list_projects`. Every chat that named `p` is gone from `list_chats`, `get_chat` returns `None` for it, and `list_messages` on it raises `KeyError`; the project-scoped tool policies for `p` and the chat-scoped policies of its chats are gone. Every other project, chat, and message is untouched. On a durable backend the whole cascade survives a reopen.
+15. **Conditional retitle.** `replace_chat_title(c, e, t)` returns `True` and sets the title to `t` when `get_chat(c).title == e`; otherwise it returns `False` and changes nothing. An unknown chat returns `False`.
 
 ### 5.4 The shared contract test
 
@@ -539,6 +545,7 @@ The completions endpoint is the only writer of messages in this revision. The st
 - When no `chat_id` is present, the turn is **still recorded**: the orchestrator creates a chat via `create_chat(project_id)` and writes the same two messages into it, then echoes the new id so the client can adopt it. This is `api.md` section 7.3 rule 3, and it is what makes "start talking, keep the conversation" work without the client having to create a chat first. An earlier revision of this section claimed the no-`chat_id` case was stateless; that was wrong and contradicted `api.md`.
 - The one truly stateless path is the explicit `store: false` opt-out (`api.md` section 7.5): no chat is created and no message is written, not even against a supplied `chat_id`. It exists so a one-shot caller (a probe, a script, a stock OpenAI SDK client) does not leave a chat behind on every call.
 - The user message is persisted before generation so that an interrupted turn (barge-in) still records what the user said. The assistant message is persisted once, with final content, when generation finishes.
+- The turn that stores a chat's first message titles it (`api.md` section 7.6), whether it created the chat or named an existing untitled, empty one: the chat gets a stand-in title before the reply, and the model's short title replaces it after the reply, before the stream's `[DONE]` (or before the non-streamed response returns), unless the chat was renamed meanwhile.
 - A client that lets the server create the chat MUST persist the echoed id and send it on the next turn, or every turn starts a fresh single-turn chat and the recents list fills with orphans. The Android client's binding of that id is tracked separately in issue #227.
 
 This means the messages returned by `GET /v1/chats/{chat_id}/messages` are the durable record assembled by completions, and the phone's offline Room cache (design doc section 10) reconciles against exactly this list.
