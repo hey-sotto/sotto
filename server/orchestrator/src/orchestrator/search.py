@@ -20,8 +20,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Protocol
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
@@ -35,66 +36,28 @@ _MAX_RESULTS_CAP = 10
 
 _WEATHER_ENGINE = "openmeteo"
 _WEATHER_URL = "https://open-meteo.com"
-_WEATHER_TRIGGERS = frozenset({"weather", "forecast", "temperature"})
+_WEATHER_TRIGGERS = frozenset({"weather", "forecast", "forecasts", "temperature", "temperatures"})
+_PLACE_PREPOSITIONS = frozenset({"in", "at", "for", "near"})
+_MAX_PLACE_WORDS = 4
+_WEATHER_ATTEMPTS = 3
+_WEATHER_BUDGET_S = 4.0
 # Words that frame a weather question without naming a place. What is left once they
 # are gone is handed to the weather engine's geocoder, which only resolves a bare
 # place name ("Lisbon", "Lisbon, Portugal"), never a sentence.
-_WEATHER_FILLER = frozenset(
-    {
-        "a",
-        "about",
-        "an",
-        "and",
-        "at",
-        "be",
-        "better",
-        "can",
-        "cold",
-        "current",
-        "currently",
-        "do",
-        "does",
-        "for",
-        "going",
-        "hot",
-        "how",
-        "i",
-        "in",
-        "is",
-        "it",
-        "it's",
-        "its",
-        "like",
-        "me",
-        "my",
-        "near",
-        "need",
-        "now",
-        "of",
-        "outside",
-        "please",
-        "right",
-        "show",
-        "should",
-        "tell",
-        "the",
-        "there",
-        "this",
-        "to",
-        "today",
-        "today's",
-        "tomorrow",
-        "tonight",
-        "warm",
-        "weekend",
-        "what",
-        "what's",
-        "whats",
-        "will",
-    }
+_FILLER_WORDS = (
+    "a about afternoon all an and any are at be better can coming cold condition conditions "
+    "current currently day days degrees do does during evening for friday go going good got "
+    "hot how i in is it it's its later like look looking me midday monday morning my near need "
+    "next night noon now of on outside over please raining rainy right saturday show should "
+    "sunday tell thursday the there this to today today's tomorrow tonight tuesday warm "
+    "wednesday week weekday weekdays weekend wearing what what's whats will with"
 )
-_FORECAST_STEP = 3
-_FORECAST_ENTRIES = 3
+_WEATHER_FILLER = frozenset(_FILLER_WORDS.split())
+
+# Forecast sampling: SearXNG returns hourly entries from now for about three days.
+_FORECAST_STEP_HOURS = 6
+_FORECAST_SAMPLES = 8
+_DAILY_RANGES = 3
 
 
 @dataclass(slots=True)
@@ -174,33 +137,83 @@ def web_search_executor(backend: SearchBackend) -> ServerToolFn:
     return _execute
 
 
-def weather_location(query: str) -> str | None:
-    """Pull the place out of a weather question, or None when it is not one.
+def _place_tokens(query: str) -> list[str]:
+    """Tokens of a weather question that name a place, or [] when it is not one."""
+    tokens = query.replace("\u2019", "'").replace("\u2018", "'").replace("?", " ").split()
+    keys = [token.lower().strip(".,!;:") for token in tokens]
+    if not _WEATHER_TRIGGERS.intersection(keys):
+        return []
+    residue = [
+        (index, token)
+        for index, (token, key) in enumerate(zip(tokens, keys, strict=True))
+        if key and key not in _WEATHER_TRIGGERS and key not in _WEATHER_FILLER
+    ]
+    if not residue or len(residue) > _MAX_PLACE_WORDS:
+        return []
+    if "weather" not in keys:
+        # "forecast" and "temperature" also turn up in cooking and science questions,
+        # so they need a place-like token: a preposition followed by the place, or a
+        # capitalised word ("temperature in Tokyo", "Tokyo temperature").
+        first_residue = residue[0][0]
+        after_preposition = any(
+            key in _PLACE_PREPOSITIONS and index < residue[-1][0]
+            for index, key in enumerate(keys)
+            if index < first_residue
+        )
+        capitalised = any(token[:1].isupper() for _, token in residue)
+        if not (after_preposition or capitalised):
+            return []
+    return [token for _, token in residue]
 
-    SearXNG's weather engine geocodes the whole query string, and the geocoder
-    resolves only a bare place name, so ``weather in Lisbon today`` finds nothing
-    while ``Lisbon`` does. A query counts as a weather question when it contains
-    ``weather``, ``forecast`` or ``temperature``; the place is whatever remains after
-    those words and the usual framing words are dropped.
+
+def weather_candidates(query: str) -> list[str]:
+    """The place names to try for a weather question, best first, at most three.
+
+    The geocoder is exact about its input, so the place as written comes first, then
+    the same with a comma before its last word (``Lisbon Portugal`` becomes
+    ``Lisbon, Portugal``, the form it accepts), then without the last word.
 
     Arguments:
         query: The user's search string.
 
     Returns:
-        The place text (original casing, commas kept) or None when the query is not
-        about weather or names no place.
+        Candidate place strings (original casing), or an empty list when the query is
+        not a weather question or names no place.
     """
-    tokens = query.replace("?", " ").split()
-    keys = [token.lower().strip(".,!;:") for token in tokens]
-    if not _WEATHER_TRIGGERS.intersection(keys):
-        return None
-    kept = [
-        token
-        for token, key in zip(tokens, keys, strict=True)
-        if key and key not in _WEATHER_TRIGGERS and key not in _WEATHER_FILLER
-    ]
-    place = " ".join(kept).strip(" ,.!;:")
-    return place or None
+    tokens = _place_tokens(query)
+    if not tokens:
+        return []
+    clean = [token.strip(" ,.!;:") for token in tokens]
+    candidates = [" ".join(tokens).strip(" ,.!;:")]
+    if len(clean) > 1:
+        if "," not in tokens[-2]:
+            candidates.append(f"{' '.join(clean[:-1])}, {clean[-1]}")
+        candidates.append(" ".join(clean[:-1]))
+    unique: list[str] = []
+    for candidate in candidates:
+        if candidate and candidate not in unique:
+            unique.append(candidate)
+    return unique[:_WEATHER_ATTEMPTS]
+
+
+def weather_location(query: str) -> str | None:
+    """Pull the place out of a weather question, or None when it is not one.
+
+    SearXNG's weather engine geocodes the whole query string, and the geocoder
+    resolves only a bare place name, so ``weather in Lisbon today`` finds nothing
+    while ``Lisbon`` does. ``weather`` marks a weather question; ``forecast`` and
+    ``temperature`` do only alongside a place-like word. The place is whatever remains
+    after those words and the usual framing words are dropped, and a leftover of more
+    than four words is not treated as a place.
+
+    Arguments:
+        query: The user's search string.
+
+    Returns:
+        The place text (original casing, commas kept) or None.
+    """
+    candidates = weather_candidates(query)
+    return candidates[0] if candidates else None
 
 
 def _number(measure: object) -> str | None:
@@ -210,6 +223,61 @@ def _number(measure: object) -> str | None:
     unit = measure.get("unit")
     text = f"{round(measure['val'])}"
     return f"{text} {unit}" if isinstance(unit, str) and unit else text
+
+
+def _local_time(stamp: object, zone: ZoneInfo | None) -> datetime | None:
+    """Parse a forecast stamp (naive UTC, see compose.yml) into the place's time."""
+    if not isinstance(stamp, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(stamp).replace(tzinfo=UTC)
+    except ValueError:
+        return None
+    return moment.astimezone(zone) if zone else moment
+
+
+def _zone(name: object) -> ZoneInfo | None:
+    if not isinstance(name, str) or not name:
+        return None
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+
+
+def _forecast_lines(answer: dict[str, Any], zone: ZoneInfo | None) -> list[str]:
+    """Sampled hours and per-day ranges from a weather answer's forecasts."""
+    entries: list[tuple[datetime, dict[str, Any]]] = []
+    for entry in answer.get("forecasts") or []:
+        if not isinstance(entry, dict):
+            continue
+        when = _local_time((entry.get("datetime") or {}).get("datetime"), zone)
+        if when is not None:
+            entries.append((when, entry))
+    lines: list[str] = []
+    samples: list[str] = []
+    for when, entry in entries[::_FORECAST_STEP_HOURS][:_FORECAST_SAMPLES]:
+        temperature = _number(entry.get("temperature"))
+        condition = entry.get("condition")
+        if temperature is not None and isinstance(condition, str):
+            samples.append(f"{when:%a %H:%M} {temperature} {condition}")
+    if samples:
+        label = zone.key if zone else "UTC"
+        lines.append(f"Next 48 hours (local time, {label}): {'; '.join(samples)}")
+    days: dict[Any, list[float]] = {}
+    unit = ""
+    for when, entry in entries:
+        measure = entry.get("temperature")
+        if isinstance(measure, dict) and isinstance(measure.get("val"), (int, float)):
+            days.setdefault(when.date(), []).append(measure["val"])
+            unit = unit or str(measure.get("unit") or "")
+    ranges = [
+        f"{day:%a} {day.day} {day:%b} {round(min(values))} to {round(max(values))} {unit}".rstrip()
+        for day, values in list(days.items())[:_DAILY_RANGES]
+    ]
+    if ranges:
+        lines.append(f"Daily range: {'; '.join(ranges)}")
+    return lines
 
 
 def _weather_snippet(answer: dict[str, Any]) -> str:
@@ -226,32 +294,13 @@ def _weather_snippet(answer: dict[str, Any]) -> str:
     cloud = current.get("cloud_cover")
     if isinstance(cloud, (int, float)):
         parts.append(f"cloud cover {round(cloud)}%")
-    text = ", ".join(parts)
-    forecasts = answer.get("forecasts") or []
-    steps: list[str] = []
-    for entry in forecasts[::_FORECAST_STEP][:_FORECAST_ENTRIES]:
-        temperature = _number(entry.get("temperature"))
-        when = _forecast_time((entry.get("datetime") or {}).get("datetime"))
-        condition = entry.get("condition")
-        if temperature is None or when is None or not isinstance(condition, str):
-            continue
-        steps.append(f"{when} {temperature} {condition}")
-    if steps:
-        text = f"{text}. Next: {'; '.join(steps)}" if text else f"Next: {'; '.join(steps)}"
+    sections = [", ".join(parts)] if parts else []
+    zone = _zone((current.get("location") or {}).get("timezone"))
+    sections.extend(_forecast_lines(answer, zone))
     service = answer.get("service")
     if isinstance(service, str) and service:
-        text = f"{text}. Source: {service}" if text else f"Source: {service}"
-    return text
-
-
-def _forecast_time(stamp: object) -> str | None:
-    """Format a forecast's ISO timestamp as ``Fri 19:00`` (local time at the place)."""
-    if not isinstance(stamp, str):
-        return None
-    try:
-        return datetime.fromisoformat(stamp).strftime("%a %H:%M")
-    except ValueError:
-        return None
+        sections.append(f"Source: {service}")
+    return ". ".join(sections)
 
 
 def _answer_result(answer: dict[str, Any]) -> SearchResult | None:
@@ -303,14 +352,23 @@ class SearxngBackend:
         base_url: The SearXNG instance base URL.
         client: An httpx client to reuse, or None to open a short-lived one per query.
         timeout: The per-query timeout in seconds when opening an own client.
+        weather_timeout: The budget in seconds for the whole weather lookup, retries
+            included. It runs alongside the main query, so it never delays the results
+            past this.
     """
 
     def __init__(
-        self, base_url: str, *, client: httpx.AsyncClient | None = None, timeout: float = 5.0
+        self,
+        base_url: str,
+        *,
+        client: httpx.AsyncClient | None = None,
+        timeout: float = 5.0,
+        weather_timeout: float = _WEATHER_BUDGET_S,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._client = client
         self._timeout = timeout
+        self._weather_timeout = weather_timeout
 
     async def search(self, query: str, *, max_results: int) -> list[SearchResult]:
         """Query SearXNG and return up to ``max_results`` mapped hits.
@@ -325,10 +383,10 @@ class SearxngBackend:
         """
         client = self._client or httpx.AsyncClient(timeout=self._timeout)
         try:
-            place = weather_location(query)
+            places = weather_candidates(query)
             general, weather = await asyncio.gather(
                 self._get(client, {"q": query, "format": "json"}),
-                self._weather(client, place) if place else _none(),
+                self._weather(client, places) if places else _none(),
                 return_exceptions=True,
             )
         finally:
@@ -362,15 +420,28 @@ class SearxngBackend:
         payload = response.json()
         return payload if isinstance(payload, dict) else {}
 
-    async def _weather(self, client: httpx.AsyncClient, place: str) -> dict[str, Any] | None:
-        """Ask only the weather engine about ``place``; a fault yields None."""
+    async def _weather(self, client: httpx.AsyncClient, places: list[str]) -> dict[str, Any] | None:
+        """Ask only the weather engine, place by place, until one answers.
+
+        Arguments:
+            client: The client to query with.
+            places: The candidate place names, best first.
+
+        Returns:
+            The first response that carries an answer, or None when none does, a call
+            fails, or the budget runs out.
+        """
         try:
-            return await self._get(
-                client, {"q": place, "format": "json", "engines": _WEATHER_ENGINE}
-            )
+            async with asyncio.timeout(self._weather_timeout):
+                for place in places:
+                    payload = await self._get(
+                        client, {"q": place, "format": "json", "engines": _WEATHER_ENGINE}
+                    )
+                    if payload.get("answers"):
+                        return payload
         except Exception:
             logger.warning("web_search: weather lookup failed", exc_info=True)
-            return None
+        return None
 
 
 async def _none() -> None:

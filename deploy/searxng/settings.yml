@@ -34,6 +34,10 @@ engines:
   # reaches it; the orchestrator asks for it by name (engines=openmeteo).
   - name: openmeteo
     disabled: false
+    # A cold lookup geocodes, then fetches the forecast over fresh TLS connections;
+    # measured at over 3 s through a VPN exit, so the 3 s default cuts it off. The
+    # geocode is cached, so later lookups take a fraction of a second.
+    timeout: 6.0
   # Ships inactive upstream because its bot check needs a proof of work.
   - name: mojeek
     inactive: false

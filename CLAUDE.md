@@ -674,14 +674,27 @@ the **phone edge** and in **packaging**:
     saved configuration loads with tools on). `SOTTO_SEARXNG_URL` is passed through the same
     way and left out when empty (the mini's renderer, `deploy/mac-mini/render.sh`, escapes
     it for sed and XML and omits the plist key; every other substituted value is sed-escaped
-    too, after XML escaping). The SearXNG it points at is
-    [`deploy/searxng/`](deploy/searxng/) (pinned image, `127.0.0.1:8888` only, secret from the
-    git-ignored `searxng.env`, five engines: DuckDuckGo, Brave, Mojeek, Wikipedia, and the
-    Open-Meteo weather engine). `SearxngBackend` puts SearXNG's `answers` and `infoboxes`
-    ahead of the ordinary results, and a weather question also queries `engines=openmeteo`
-    with just the place, because that engine geocodes the whole query and only a bare place
-    name resolves (`weather in Lisbon` finds nothing, `Lisbon` does); the stack is started by
-    hand on the mini, nothing launches it yet. `setOverride` drops a stale phone-tool `true`, and any key the tool catalog does
+    too, after XML escaping).
+    The SearXNG it points at is [`deploy/searxng/`](deploy/searxng/): a pinned image run as
+    uid 977 with every capability dropped (the image runs as root and never drops
+    privileges, and root without capabilities cannot write the searxng-owned cache volume),
+    `TZ=UTC`, published on `127.0.0.1:8888` only, the secret read from the git-ignored
+    `searxng.env`, five engines (DuckDuckGo, Brave, Mojeek, Wikipedia, and the Open-Meteo
+    weather engine, whose timeout is raised to 6 s because a cold lookup through a VPN exit
+    measured over 3 s). `SearxngBackend` puts SearXNG's `answers` and `infoboxes` ahead of
+    the ordinary results. A weather question (`weather`, or `forecast`/`temperature` beside
+    a place-like word) also queries `engines=openmeteo` with just the place, because that
+    engine geocodes the whole query and only a bare place name resolves (`weather in
+    Lisbon` finds nothing, `Lisbon` and `Lisbon, Portugal` do). `weather_candidates` strips
+    the framing words, refuses a leftover of more than four words, and tries the place as
+    written, then with a comma before its last word, then without it (three requests at
+    most, inside a 4 s budget that runs alongside the main query). SearXNG stamps forecast
+    hours in its container's naive local time, so the compose file pins UTC and the
+    snippet converts each hour to the place's own zone. The stack is started by hand on the
+    mini, nothing launches it yet. From the Datacamp VPN exit used while building this,
+    only Mojeek answered (DuckDuckGo 403, Wikipedia 429, Brave's parser crashing), so
+    ordinary results depend on which engines your egress IP is allowed to use.
+    `setOverride` drops a stale phone-tool `true`, and any key the tool catalog does
     not list, from the map it sends, since the picker shows the first as Default and the
     server would refuse the whole map either way. Override keys
     are checked against the registry (an unknown name is `422` `unknown_tool`, as on

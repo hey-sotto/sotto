@@ -86,4 +86,3 @@ scripts/wakeword/.voicematch/
 
 # SearXNG secret (deploy/searxng/README.md)
 deploy/searxng/searxng.env
-searxng.env

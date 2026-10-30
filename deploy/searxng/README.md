@@ -51,26 +51,34 @@ the weather in Lisbon today" to confirm the end to end path.
 
 The Open-Meteo engine geocodes the whole query string, and its geocoder resolves
 only a bare place name: `Lisbon` and `Lisbon, Portugal` work, `weather in Lisbon
-today` returns nothing. The engine is also in SearXNG's `weather` category, so a
-general search never calls it. The orchestrator therefore detects a weather question,
-strips the framing words, and sends a second request for just the place with
-`engines=openmeteo`. Do not test weather with `q=weather+lisbon`; it will return no
+today` and `Lisbon Portugal` return nothing. The engine is also in SearXNG's
+`weather` category, so a general search never calls it. The orchestrator therefore
+detects a weather question, strips the framing words, and sends a request for just
+the place with `engines=openmeteo`, retrying with a comma before the last word and
+then without it. Do not test weather with `q=weather+lisbon`; it will return no
 answer by design.
+
+SearXNG stamps forecast hours with the container's naive local time. `compose.yml`
+pins `TZ=UTC` and the orchestrator converts each hour to the place's time zone.
+Changing that variable shifts every forecast time.
 
 `SearxngBackend` returns SearXNG's `answers` and `infoboxes` first, then the ordinary
 results, capped at the tool's `max_results`.
 
 ## Notes
 
+- The container runs as uid 977 (`searxng`) with every capability dropped. The image
+  runs as root by default and never drops privileges, and root without capabilities
+  cannot write the `searxng`-owned cache volume.
 - Mojeek ships inactive upstream because its bot check needs a proof of work.
-  `settings.yml` switches it on. If its queries are slow or time out
-  (`outgoing.request_timeout` is 3 s), SearXNG simply drops that engine from the
-  response; remove it from `keep_only` if you would rather not pay for it.
+  `settings.yml` switches it on; it answered within the 3 s limit when tested.
+- Which engines answer depends on your egress IP. Through the Datacamp VPN exit used
+  when this was built, only Mojeek returned results (DuckDuckGo 403, Wikipedia 429,
+  Brave's parser crashing). Check `unresponsive_engines` in the JSON when results look
+  thin.
 - To update, change the tag in `compose.yml` to a release at least two weeks old,
   then `docker compose pull && docker compose up -d`.
-- The recorded fixture `server/orchestrator/tests/fixtures/searxng_weather.json` was
-  written by hand from SearXNG's source, not captured from a running instance:
-  `searx/engines/open_meteo.py` (what the engine emits), `searx/result_types/answer.py`
-  and `searx/weather.py` (the `WeatherAnswer` and unit structs), and
-  `searx/webutils.py` `get_json_response` (how answers are serialized). Replace it
-  with a real capture (`curl ... > searxng_weather.json`) when the stack first runs.
+- The fixtures in `server/orchestrator/tests/fixtures/` (`searxng_weather.json` for
+  Lisbon, `searxng_weather_tokyo.json` for Tokyo) are real
+  `q=<place>&format=json&engines=openmeteo` responses captured from this image on
+  2026-10-30.

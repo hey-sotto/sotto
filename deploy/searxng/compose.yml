@@ -17,17 +17,18 @@ services:
     env_file:
       - searxng.env
     environment:
-      # The single settings file is mounted read-only, so the entrypoint must not
-      # try to chown it.
-      FORCE_OWNERSHIP: "false"
+      # SearXNG stamps forecast hours with the container's naive local time. Pin it
+      # to UTC so the orchestrator can convert them to the place's own time zone.
+      TZ: UTC
     volumes:
       - ./settings.yml:/etc/searxng/settings.yml:ro
       - searxng-cache:/var/cache/searxng
+    # The image runs as root by default and never drops privileges. Run it as its
+    # own searxng user (uid 977) with every capability dropped; root with no
+    # capabilities cannot write the searxng-owned cache volume.
+    user: "977:977"
     cap_drop:
       - ALL
-    cap_add:
-      - SETGID
-      - SETUID
     security_opt:
       - no-new-privileges:true
 
