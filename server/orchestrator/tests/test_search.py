@@ -426,6 +426,22 @@ def test_placeless_weather_queries_reach_no_geocoder(query: str) -> None:
     assert weather_candidates(query) == []
 
 
+@pytest.mark.parametrize(
+    ("query", "first"),
+    [
+        ("weather in college station", "college station"),
+        ("weather in cook islands", "cook islands"),
+        ("weather in mount cook", "mount cook"),
+        ("weather in point pleasant", "point pleasant"),
+        ("weather in water valley", "water valley"),
+        ("weather french quarter", "french quarter"),
+    ],
+)
+def test_lowercase_places_with_an_everyday_word_still_resolve(query: str, first: str) -> None:
+    """Voice transcripts are lowercase; only an all-everyday-word leftover is rejected."""
+    assert weather_candidates(query)[0] == first
+
+
 def test_weather_candidates() -> None:
     """Retries: the place as written, a comma before its last word, then without it."""
     assert weather_candidates("weather in Lisbon") == ["Lisbon"]

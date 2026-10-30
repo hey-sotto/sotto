@@ -56,8 +56,9 @@ _FILLER_WORDS = (
 )
 _WEATHER_FILLER = frozenset(_FILLER_WORDS.split())
 # Everyday words that show up beside "weather", "forecast" or "temperature" in questions
-# that are not about a place. A lowercase leftover containing one of these is not sent
-# to the geocoder; a capitalised word is taken as a place name regardless.
+# that are not about a place. A lowercase leftover made up only of these is not sent to
+# the geocoder ("water boils"); one with any other word is ("college station"), since
+# voice transcripts are lowercase. A capitalised word is taken as a place regardless.
 _NOT_PLACE_TEXT = (
     "api app apps balloon bake baking best boil boils boiling bread cake chicken cook "
     "cooking data dew freeze freezes freezing function map maps melt melts model "
@@ -162,7 +163,7 @@ def _place_tokens(query: str) -> list[str]:
     if not residue or len(residue) > _MAX_PLACE_WORDS:
         return []
     capitalised = any(token[:1].isupper() for _, token in residue)
-    if not capitalised and any(
+    if not capitalised and all(
         token.lower().strip(".,!;:") in _NOT_PLACE_WORDS for _, token in residue
     ):
         return []
