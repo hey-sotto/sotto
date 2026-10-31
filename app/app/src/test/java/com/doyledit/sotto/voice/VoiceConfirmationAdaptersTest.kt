@@ -113,6 +113,7 @@ class VoiceConfirmationAdaptersTest {
         earcon = ConfirmationEarcon { events += "chime" },
         mayAsk = { true },
         engineContext = EmptyCoroutineContext,
+        micGuard = { events += "guard" },
     )
 
     @Test
@@ -140,6 +141,8 @@ class VoiceConfirmationAdaptersTest {
                     "cancel",
                     "released",
                     "say",
+                    // A beat after the question drains, so its tail cannot reach the mic.
+                    "guard",
                     // And again before listening, so a fresh capture always starts.
                     "cancel",
                     "released",
@@ -150,6 +153,36 @@ class VoiceConfirmationAdaptersTest {
                 ),
                 events,
             )
+        }
+
+    @Test
+    fun theMicOpensOnlyAfterTheDefaultGuardFollowingTheQuestion() =
+        runTest {
+            val events = mutableListOf<String>()
+            val dictation = FakeDictation(backgroundScope, answers = listOf("Yes."), events = events)
+            var spokeAt = -1L
+            var startedAt = -1L
+            val timed =
+                object : DictationEngine by dictation {
+                    override fun start(handsFree: Boolean) {
+                        startedAt = testScheduler.currentTime
+                        dictation.start(handsFree)
+                    }
+                }
+            val subject =
+                VoiceConfirmationSession.onDevice(
+                    tts = SpeechEngine { _, _, _ -> spokeAt = testScheduler.currentTime },
+                    dictation = timed,
+                    speakerId = { 0 },
+                    speed = { 1f },
+                    earcon = ConfirmationEarcon { },
+                    mayAsk = { true },
+                    engineContext = EmptyCoroutineContext,
+                )
+
+            assertEquals(Decision.APPROVED, subject.ask(request))
+            assertEquals(VoiceConfirmationSession.MIC_GUARD_MS, startedAt - spokeAt)
+            assertEquals(300L, VoiceConfirmationSession.MIC_GUARD_MS)
         }
 
     @Test

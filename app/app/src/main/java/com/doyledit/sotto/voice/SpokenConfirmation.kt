@@ -55,23 +55,26 @@ object SpokenConfirmation {
     }
 
     /**
-     * The one re-ask after an unclear answer, naming the tool's own action. Only the prompt
-     * changes per tool: the answer is still matched against the same strict yes words, so "call"
-     * after "Sorry, call or cancel?" is unclear, not a yes.
+     * The one re-ask after an unclear answer, naming the tool's own action but asking for "yes",
+     * so it invites only a word the strict matcher accepts ("call" is not one).
      *
      * Arguments:
      *     tool: The tool `name` being confirmed.
      */
     fun reask(tool: String): String =
         when (tool) {
-            "send_sms" -> "Sorry, send it or cancel?"
-            "place_call" -> "Sorry, call or cancel?"
-            else -> "Sorry, go ahead or cancel?"
+            "send_sms" -> "Sorry, say yes to send it, or cancel?"
+            "place_call" -> "Sorry, say yes to call, or cancel?"
+            else -> "Sorry, say yes to go ahead, or cancel?"
         }
 
     /**
      * The question the phone speaks before it listens, built on the phone from the tool and its
      * resolved arguments, so it names who a text or call really reaches.
+     *
+     * Every question ends in "Should I ...?", which is outside both word sets. A tail such as
+     * "Send it?" is a complete yes on its own, and over Bluetooth output latency the tail of the
+     * question can still be playing when the mic opens, so it must never read as an answer.
      *
      * Arguments:
      *     tool: The tool `name` about to run.
@@ -90,12 +93,13 @@ object SpokenConfirmation {
         return when (tool) {
             "send_sms" -> {
                 val body = args["body"]?.trim().orEmpty()
-                if (body.isEmpty()) "Text $who. Send it?" else "Text $who: ${asSentence(body)} Send it?"
+                val message = if (body.isEmpty()) "Text $who." else "Text $who: ${asSentence(body)}"
+                "$message Should I send it?"
             }
-            "place_call" -> "Call $who?"
+            "place_call" -> "Call $who. Should I call?"
             else -> {
                 val what = summary.trim().trimEnd { it in sentenceEnd }.trim().ifEmpty { "Run $tool" }
-                "$what. Go ahead?"
+                "$what. Should I go ahead?"
             }
         }
     }

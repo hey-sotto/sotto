@@ -323,7 +323,7 @@ class ToolInvocationHandlerTest {
             job.join()
 
             val request = asked.single()
-            assertEquals("Text Mom's mobile: I'm on my way home. Send it?", request.readBack)
+            assertEquals("Text Mom's mobile: I'm on my way home. Should I send it?", request.readBack)
             assertEquals(mapOf("to" to "+14155550123", "body" to "I'm on my way home"), request.arguments)
             assertEquals("Mom (mobile) +14155550123", request.recipient)
             // The Mac's own wording stays the prompt (and the tray alert's text).

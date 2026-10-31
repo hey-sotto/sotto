@@ -8,11 +8,13 @@ import com.doyledit.sotto.tools.ConfirmationRequest
 import com.doyledit.sotto.tools.VoiceConfirmer
 import com.doyledit.sotto.tools.control.Decision
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +24,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.CoroutineContext
 
 /** Speaks a confirmation's words and returns once they have played. Throws when it cannot. */
@@ -109,6 +112,22 @@ interface DictationEngine {
     suspend fun awaitReleased()
 }
 
+/** Signals that must stop a live question at once (the screen going off, the phone locking). */
+fun interface QuestionInterrupts {
+    /**
+     * Start watching for an interrupt while a question is live.
+     *
+     * Returns:
+     *     A handle that stops watching when closed.
+     */
+    fun watch(onInterrupt: () -> Unit): AutoCloseable
+
+    companion object {
+        /** Nothing interrupts a question. */
+        val None: QuestionInterrupts = QuestionInterrupts { AutoCloseable {} }
+    }
+}
+
 /** Where a spoken confirmation is, so the voice surface can show it and stand its own loop down. */
 enum class ConfirmationVoiceState { IDLE, SPEAKING, LISTENING }
 
@@ -127,9 +146,10 @@ enum class ConfirmationVoiceState { IDLE, SPEAKING, LISTENING }
  *
  * Whether the surface may ask out loud at all is [mayAsk]: only for a turn the owner spoke on this
  * surface, while it is on screen, unmuted, and the phone is unlocked ([VoiceSurfaceGate]). It is
- * checked when the request arrives ([canAsk]), when the question starts, and again after the
- * question has played, just before the mic opens. When it fails, or [withdraw] is called (the
- * owner muted mid-question), [ask] returns null and the request goes to the card and its tray
+ * checked when the request arrives ([canAsk]), when the question starts, after the question has
+ * played (just before the mic opens), and again once the answer is in, before a yes can count.
+ * When it fails, or [withdraw] is called (the owner muted mid-question, or [interrupts] fired
+ * because the screen went off), [ask] returns null and the request goes to the card and its tray
  * alert, which needs an unlock to act on.
  *
  * The loop stays half-duplex: the mic opens only after the question has played. [state] says
@@ -142,14 +162,16 @@ enum class ConfirmationVoiceState { IDLE, SPEAKING, LISTENING }
  *     dictation: Listens for one answer.
  *     earcon: The chime played as the mic opens.
  *     clock: Bounds each listen; the coroutine clock by default.
- *     mayAsk: Whether the surface may ask out loud right now.
+ *     mayAsk: Whether the surface may ask this request out loud right now.
+ *     interrupts: Signals that stop a live question at once, handing it to the card.
  */
 class VoiceConfirmationSession(
     private val tts: ConfirmationSpeech,
     private val dictation: ConfirmationDictation,
     private val earcon: ConfirmationEarcon,
     private val clock: ConfirmationClock = ConfirmationClock.Coroutines,
-    private val mayAsk: () -> Boolean = { true },
+    private val mayAsk: (ConfirmationRequest) -> Boolean = { true },
+    private val interrupts: QuestionInterrupts = QuestionInterrupts.None,
 ) : VoiceConfirmer {
     private val mutex = Mutex()
     private val _state = MutableStateFlow(ConfirmationVoiceState.IDLE)
@@ -161,14 +183,19 @@ class VoiceConfirmationSession(
 
     @Volatile private var inFlight: Job? = null
 
-    override fun canAsk(request: ConfirmationRequest): Boolean = !closed && mayAsk()
+    // Bumped by every withdraw, so a withdraw that lands before the question is published as in
+    // flight (and so finds nothing to cancel) is still seen when it is.
+    private val withdrawals = AtomicLong()
+
+    override fun canAsk(request: ConfirmationRequest): Boolean = !closed && mayAsk(request)
 
     override suspend fun ask(request: ConfirmationRequest): Decision? =
         mutex.withLock {
+            val epoch = withdrawals.get()
             when {
                 closed -> Decision.DENIED
-                !mayAsk() -> null
-                else -> converseInterruptibly(request)
+                !mayAsk(request) -> null
+                else -> converseInterruptibly(request, epoch)
             }
         }
 
@@ -178,6 +205,7 @@ class VoiceConfirmationSession(
      * once the surface allows it.
      */
     fun withdraw() {
+        withdrawals.incrementAndGet()
         inFlight?.cancel()
     }
 
@@ -190,14 +218,21 @@ class VoiceConfirmationSession(
         inFlight?.cancel()
     }
 
-    /** Run the conversation as its own job, so [withdraw] and [close] can stop it. */
-    private suspend fun converseInterruptibly(request: ConfirmationRequest): Decision? =
-        try {
+    /**
+     * Run the conversation as its own job, so [withdraw], [close], and an interrupt (the screen
+     * going off) can stop it. The job is published before it starts, then a withdraw or close
+     * that landed since [ask] checked the surface cancels it before anything is spoken.
+     */
+    private suspend fun converseInterruptibly(
+        request: ConfirmationRequest,
+        epoch: Long,
+    ): Decision? {
+        val watch = interrupts.watch { withdraw() }
+        return try {
             coroutineScope {
-                val conversation = async { converse(request) }
+                val conversation = async(start = CoroutineStart.LAZY) { converse(request) }
                 inFlight = conversation
-                // A close that landed between the check in ask and publishing the job.
-                if (closed) conversation.cancel()
+                if (closed || withdrawals.get() != epoch) conversation.cancel() else conversation.start()
                 try {
                     conversation.await()
                 } catch (cancelled: CancellationException) {
@@ -209,14 +244,17 @@ class VoiceConfirmationSession(
                 }
             }
         } finally {
+            watch.close()
             inFlight = null
             _state.value = ConfirmationVoiceState.IDLE
         }
+    }
 
     /** The read-back, then at most one re-ask; null hands the request to the card. */
     private suspend fun converse(request: ConfirmationRequest): Decision? {
-        val first = askOnce(request.readBack)
-        val answer = if (first == SpokenAnswer.UNCLEAR) askOnce(SpokenConfirmation.reask(request.tool)) else first
+        val first = askOnce(request, request.readBack)
+        val answer =
+            if (first == SpokenAnswer.UNCLEAR) askOnce(request, SpokenConfirmation.reask(request.tool)) else first
         return when (answer) {
             null -> null
             SpokenAnswer.YES -> Decision.APPROVED
@@ -225,15 +263,21 @@ class VoiceConfirmationSession(
     }
 
     /**
-     * Speak [question] and hear the answer. A question nobody heard is a no; a surface that may
-     * no longer ask once it has played (the phone locked, the surface left the screen) returns
-     * null rather than open the mic.
+     * Speak [question] and hear the answer. A question nobody heard is a no. A surface that may
+     * no longer ask once the question has played, or once the answer is in (the phone locked or
+     * the surface left the screen during the listen), returns null for the card, never a yes.
      */
-    private suspend fun askOnce(question: String): SpokenAnswer? =
+    private suspend fun askOnce(
+        request: ConfirmationRequest,
+        question: String,
+    ): SpokenAnswer? =
         when {
             !speak(question) -> SpokenAnswer.NO
-            !mayAsk() -> null
-            else -> listen()?.let(SpokenConfirmation::classify) ?: SpokenAnswer.NO
+            !mayAsk(request) -> null
+            else -> {
+                val heard = listen()
+                if (mayAsk(request)) heard?.let(SpokenConfirmation::classify) ?: SpokenAnswer.NO else null
+            }
         }
 
     /** Speak [text]; false when the voice could not, since an unheard question must not listen. */
@@ -269,6 +313,9 @@ class VoiceConfirmationSession(
         /** How long one listen waits for an answer before it counts as silence. */
         const val LISTEN_TIMEOUT_MS: Long = 8_000L
 
+        /** How long after a question has drained before the mic opens. */
+        const val MIC_GUARD_MS: Long = 300L
+
         private const val TAG = "SottoVoiceConfirm"
 
         /**
@@ -291,6 +338,8 @@ class VoiceConfirmationSession(
          *     earcon: The chime played once the mic is hot.
          *     mayAsk: Whether the surface may ask out loud right now ([VoiceSurfaceGate]).
          *     engineContext: Where the engines are driven; the main thread in the app.
+         *     micGuard: The pause after a question drains before the mic opens, [MIC_GUARD_MS].
+         *     interrupts: Signals that stop a live question (screen off), handing it to the card.
          */
         @Suppress("LongParameterList") // the engine seams; three of seven are defaulted
         fun onDevice(
@@ -299,8 +348,10 @@ class VoiceConfirmationSession(
             speakerId: () -> Int,
             speed: () -> Float,
             earcon: ConfirmationEarcon = ConfirmationEarcon { VoiceEarcon.playListening() },
-            mayAsk: () -> Boolean = { true },
+            mayAsk: (ConfirmationRequest) -> Boolean = { true },
             engineContext: CoroutineContext = Dispatchers.Main.immediate,
+            micGuard: suspend () -> Unit = { delay(MIC_GUARD_MS) },
+            interrupts: QuestionInterrupts = QuestionInterrupts.None,
         ): VoiceConfirmationSession =
             VoiceConfirmationSession(
                 tts = { text ->
@@ -308,10 +359,14 @@ class VoiceConfirmationSession(
                         dictation.release()
                         tts.speakAndAwait(text, speakerId(), speed())
                     }
+                    // Playback has drained, but the audio path (a Bluetooth headset especially)
+                    // can still be sounding the tail; give it a beat before any mic opens.
+                    micGuard()
                 },
                 dictation = { onMicHot -> withContext(engineContext) { dictation.listenOnce(onMicHot) } },
                 earcon = earcon,
                 mayAsk = mayAsk,
+                interrupts = interrupts,
             )
     }
 }

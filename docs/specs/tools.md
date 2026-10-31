@@ -349,38 +349,51 @@ wire is the same for both (this frame, then `tool.confirm_decision`):
 - **Out loud, only for a spoken turn.** A voice surface (in-app voice mode or the wake
   overlay) registers a confirmer with the phone's confirmation controller while it is on
   screen, unmuted, and the phone is unlocked. A request is spoken instead of carded only when
-  all of these hold when it arrives: the most recent turn was sent by voice from that surface
-  and is still running, the surface is visible (its lifecycle at least started; the overlay's
-  host is started only while shown), its mic is not muted, and the phone is not locked
-  (`KeyguardManager.isDeviceLocked`). The same check runs again when the question starts and
-  after it has played, before the mic opens. A typed turn, a backgrounded app, a muted mic, or a
-  locked phone gets the card and its tray alert instead, and acting on that alert needs an
-  unlock, so a spoken yes can never approve an action from a locked phone. When spoken:
+  all of these hold when it arrives: the request's `turn_id` is one the surface recorded as a
+  turn it sent by voice, that turn is still running, the surface is visible (its lifecycle at
+  least started; the overlay's host is started only while shown), its mic is not muted, and the
+  phone is not locked (`KeyguardManager.isDeviceLocked`). The same check runs again when the
+  question starts, after it has played (before the mic opens), and once the answer is in (before
+  a yes can count). A typed turn (or any turn the surface cannot prove it started), a backgrounded
+  app, a muted mic, or a locked phone gets the card and its tray alert instead, and acting on that
+  alert needs an unlock, so a spoken yes can never approve an action from a locked phone.
+  **Today no turn can be proven**: the orchestrator stamps each `tool.invoke` with a fresh
+  `turn_id` and the completion stream carries none, so the phone cannot correlate a request with
+  its own send and every confirmation uses the card. Spoken confirmation becomes live once the
+  phone mints the turn id for a voice send and the Mac stamps that id on the turn's invocations.
+  When spoken:
   1. Any capture already running is cancelled and its recorder awaited, before the question
      plays and again before the answer is listened for. A mic left hot (hands-free voice mode
-     sitting in Listening) would otherwise record the phone's own "... Send it?" and return it
+     sitting in Listening) would otherwise record the phone's own question and return its tail
      as the answer.
   2. The phone speaks a **read-back** it builds itself from the tool, the resolved recipient,
-     and the resolved arguments: `send_sms` reads "Text {who}: {body}. Send it?", `place_call`
-     reads "Call {who}?", and any other confirming tool reads "{summary}. Go ahead?". `{who}`
+     and the resolved arguments: `send_sms` reads "Text {who}: {body}. Should I send it?",
+     `place_call` reads "Call {who}. Should I call?", and any other confirming tool reads
+     "{summary}. Should I go ahead?". Every question ends in "Should I ...?", outside both word
+     sets, so neither its last sentence nor the whole question classifies as a yes: a tail such
+     as "Send it?" is a complete yes on its own and, over Bluetooth output latency, could still
+     be playing when the mic opens. `{who}`
      is the contact label read naturally ("Mom's mobile") with the digits dropped, or the
      number spelled digit by digit when there is no label. The read-back carries the real
      name and number, so it is built and spoken on the phone and never sent to the Mac.
-  3. It opens the mic (half-duplex: only after the question has played), plays the listening
-     earcon the moment the mic is actually capturing, and listens up to 8 s.
+  3. It opens the mic only after the question has drained plus a 300 ms guard (half-duplex),
+     plays the listening earcon the moment the mic is actually capturing, and listens up to 8 s.
+     Nothing is trimmed from the start of the capture.
   4. A small pure matcher approves only a **plain yes**: every word of the answer must be a yes
      word (yes, yeah, yep, yup, sure, ok, okay, send, send it, do it, go ahead) or filler
      (please, just, it, that, them, sotto, um, uh), with at least one yes word. A negation or
      hesitation word anywhere (no, nope, not, cancel, stop, don't, do not, never mind, wait,
      hold, hold on, later, instead, maybe, unsure, don't know) denies. "Call" is never a yes
-     word, since the read-back for a call says "Call Mom's mobile?". Anything else ("sure, but
-     change it", or an echo of the read-back) is unclear and is asked once more with the tool's own prompt: "Sorry, send it or cancel?",
-     "Sorry, call or cancel?", or "Sorry, go ahead or cancel?". Only the prompt changes; the
-     answer is matched against the same words.
+     word, since the read-back for a call says "Call Mom's mobile". Anything else ("sure, but
+     change it", or an echo of the read-back) is unclear and is asked once more, naming the
+     tool's action but asking for a yes the matcher accepts: "Sorry, say yes to send it, or
+     cancel?", "Sorry, say yes to call, or cancel?", or "Sorry, say yes to go ahead, or
+     cancel?". The answer is matched against the same words.
   5. A second unclear answer, 8 s of silence, a recognizer error, a voice that cannot speak,
-     or the voice surface closing mid-question all **deny**. Muting the mic or the surface
-     leaving the screen mid-question stops the voice and the mic and moves the request to the
-     card. Nothing runs without a clear yes, and the whole exchange (at most two listens) ends
+     or the voice surface closing mid-question all **deny**. Muting the mic, the surface
+     leaving the screen, or the screen going off (`ACTION_SCREEN_OFF`, watched only while a
+     question is live) stops the voice and the mic and moves the request to the card, as does
+     the phone locking during the listen. Nothing runs without a clear yes, and the whole exchange (at most two listens) ends
      well inside the 120 s budget (3.8).
   "Sent." or "Cancelled." is never spoken by the phone: it comes through the model's normal
   reply after the `tool.result`. The voice loop also reopens the mic once after any reply

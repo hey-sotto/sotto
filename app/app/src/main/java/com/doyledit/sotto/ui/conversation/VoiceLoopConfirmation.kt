@@ -16,6 +16,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.doyledit.sotto.tools.ToolLoop
 import com.doyledit.sotto.voice.OnDeviceDictation
 import com.doyledit.sotto.voice.OnDeviceTts
+import com.doyledit.sotto.voice.ScreenOffInterrupts
 import com.doyledit.sotto.voice.VoiceConfirmationSession
 import com.doyledit.sotto.voice.VoicePreferencesStore
 import com.doyledit.sotto.voice.VoiceSurfaceGate
@@ -45,8 +46,11 @@ internal fun phaseAfterReply(
  * closed when it leaves. Each request is gated again by [VoiceSurfaceGate]: it is asked out loud
  * only for this surface's own spoken turn ([voiceTurnInFlight]) and only while the surface may
  * still ask, so a typed turn, a backgrounded app, or a locked phone gets the card and its alert.
- * Muting or leaving the screen mid-question hands the question to the card, so the surface never
- * shows "Microphone muted" over a live mic.
+ * Muting, leaving the screen, or the screen going off mid-question hands the question to the
+ * card, so the surface never shows "Microphone muted" over a live mic.
+ *
+ * Note the turn binding: [VoiceSurfaceGate.recordVoiceTurn] is never called yet, because the phone
+ * cannot learn the Mac's turn id for its own send, so today every request goes to the card.
  *
  * Arguments:
  *     dictation: The surface's recognizer.
@@ -86,7 +90,8 @@ internal fun rememberSpokenConfirmation(
                 dictation = dictation,
                 speakerId = { prefsStore.state.value.speakerId },
                 speed = { prefsStore.state.value.speed },
-                mayAsk = gate::allowsSpokenConfirmation,
+                mayAsk = { request -> gate.allowsSpokenConfirmation(request.turnId) },
+                interrupts = ScreenOffInterrupts(context),
             )
         }
     // Declared first so it is disposed last: the session is unregistered before it is closed, so

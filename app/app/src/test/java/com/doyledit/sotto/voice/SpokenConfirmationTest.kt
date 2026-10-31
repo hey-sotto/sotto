@@ -4,6 +4,7 @@
 package com.doyledit.sotto.voice
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -79,9 +80,10 @@ class SpokenConfirmationTest {
 
     @Test
     fun theReAskNamesTheToolsOwnAction() {
-        assertEquals("Sorry, send it or cancel?", SpokenConfirmation.reask("send_sms"))
-        assertEquals("Sorry, call or cancel?", SpokenConfirmation.reask("place_call"))
-        assertEquals("Sorry, go ahead or cancel?", SpokenConfirmation.reask("toggle_setting"))
+        // A re-ask only invites words the strict yes set accepts ("call" is not one).
+        assertEquals("Sorry, say yes to send it, or cancel?", SpokenConfirmation.reask("send_sms"))
+        assertEquals("Sorry, say yes to call, or cancel?", SpokenConfirmation.reask("place_call"))
+        assertEquals("Sorry, say yes to go ahead, or cancel?", SpokenConfirmation.reask("toggle_setting"))
     }
 
     @Test
@@ -89,12 +91,12 @@ class SpokenConfirmationTest {
         val args = mapOf("to" to "+14155550123", "body" to "I'm on my way home")
 
         assertEquals(
-            "Text Mom's mobile: I'm on my way home. Send it?",
+            "Text Mom's mobile: I'm on my way home. Should I send it?",
             SpokenConfirmation.readBack("send_sms", args, "Mom's mobile"),
         )
         // A body that already ends a sentence keeps its own punctuation.
         assertEquals(
-            "Text Mom's mobile: On my way! Send it?",
+            "Text Mom's mobile: On my way! Should I send it?",
             SpokenConfirmation.readBack("send_sms", args + ("body" to "On my way!"), "Mom's mobile"),
         )
     }
@@ -104,7 +106,7 @@ class SpokenConfirmationTest {
         val args = mapOf("to" to "+14155550123", "body" to "Running late")
 
         assertEquals(
-            "Text 1 4 1 5 5 5 5 0 1 2 3: Running late. Send it?",
+            "Text 1 4 1 5 5 5 5 0 1 2 3: Running late. Should I send it?",
             SpokenConfirmation.readBack("send_sms", args, null),
         )
     }
@@ -112,7 +114,7 @@ class SpokenConfirmationTest {
     @Test
     fun readBackForACallNamesTheContact() {
         assertEquals(
-            "Call Mom's mobile?",
+            "Call Mom's mobile. Should I call?",
             SpokenConfirmation.readBack("place_call", mapOf("to" to "+14155550123"), "Mom's mobile"),
         )
     }
@@ -120,11 +122,11 @@ class SpokenConfirmationTest {
     @Test
     fun readBackForAnotherHighRiskToolUsesTheSummary() {
         assertEquals(
-            "Turn on airplane mode. Go ahead?",
+            "Turn on airplane mode. Should I go ahead?",
             SpokenConfirmation.readBack("toggle_setting", emptyMap(), null, summary = "Turn on airplane mode?"),
         )
         assertEquals(
-            "Run toggle_setting. Go ahead?",
+            "Run toggle_setting. Should I go ahead?",
             SpokenConfirmation.readBack("toggle_setting", emptyMap(), null),
         )
     }
@@ -137,5 +139,28 @@ class SpokenConfirmationTest {
         assertEquals("1 4 1 5 5 5 5 0 1 2 3", SpokenConfirmation.spokenRecipient("+14155550123"))
         assertNull(SpokenConfirmation.spokenRecipient(null))
         assertNull(SpokenConfirmation.spokenRecipient("  "))
+    }
+
+    @Test
+    fun noReadBackOrReAskEndsInSomethingThatIsAYesOnItsOwn() {
+        // Over Bluetooth the tail of the question can reach a mic that opens a beat too early, so
+        // neither the last sentence nor the whole question may classify as a yes.
+        val spoken =
+            listOf(
+                SpokenConfirmation.readBack("send_sms", mapOf("to" to "+14155550123", "body" to "ok"), "Mom's mobile"),
+                SpokenConfirmation.readBack("send_sms", mapOf("to" to "+14155550123", "body" to "Yes!"), null),
+                SpokenConfirmation.readBack("send_sms", mapOf("to" to "+14155550123"), "Mom's mobile"),
+                SpokenConfirmation.readBack("place_call", mapOf("to" to "+14155550123"), "Mom's mobile"),
+                SpokenConfirmation.readBack("toggle_setting", emptyMap(), null, summary = "Send it"),
+                SpokenConfirmation.readBack("toggle_setting", emptyMap(), null),
+                SpokenConfirmation.reask("send_sms"),
+                SpokenConfirmation.reask("place_call"),
+                SpokenConfirmation.reask("toggle_setting"),
+            )
+        for (question in spoken) {
+            val lastSentence = question.split(Regex("(?<=[.!?:])\\s+")).last()
+            assertNotEquals(question, SpokenAnswer.YES, SpokenConfirmation.classify(lastSentence))
+            assertNotEquals(question, SpokenAnswer.YES, SpokenConfirmation.classify(question))
+        }
     }
 }

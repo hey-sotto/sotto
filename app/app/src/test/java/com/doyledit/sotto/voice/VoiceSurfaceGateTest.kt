@@ -18,30 +18,58 @@ class VoiceSurfaceGateTest {
             voiceTurnInFlight = true
             visible = true
             muted = false
+            recordVoiceTurn(SPOKEN_TURN)
         }
 
     @Test
     fun aSpokenTurnOnAVisibleUnlockedSurfaceMayAskOutLoud() {
-        assertTrue(gate().allowsSpokenConfirmation())
+        assertTrue(gate().allowsSpokenConfirmation(SPOKEN_TURN))
     }
 
     @Test
     fun aTypedTurnGoesToTheCard() {
-        assertFalse(gate().apply { voiceTurnInFlight = false }.allowsSpokenConfirmation())
+        assertFalse(gate().apply { voiceTurnInFlight = false }.allowsSpokenConfirmation(SPOKEN_TURN))
     }
 
     @Test
     fun aBackgroundedSurfaceGoesToTheCard() {
-        assertFalse(gate().apply { visible = false }.allowsSpokenConfirmation())
+        assertFalse(gate().apply { visible = false }.allowsSpokenConfirmation(SPOKEN_TURN))
     }
 
     @Test
     fun aMutedSurfaceGoesToTheCard() {
-        assertFalse(gate().apply { muted = true }.allowsSpokenConfirmation())
+        assertFalse(gate().apply { muted = true }.allowsSpokenConfirmation(SPOKEN_TURN))
     }
 
     @Test
     fun aLockedPhoneGoesToTheCard() {
-        assertFalse(gate(locked = true).allowsSpokenConfirmation())
+        assertFalse(gate(locked = true).allowsSpokenConfirmation(SPOKEN_TURN))
+    }
+
+    @Test
+    fun aRequestFromATurnThisSurfaceDidNotSendGoesToTheCard() {
+        // A typed turn in the activity can run while the overlay's own spoken turn is in flight;
+        // its request must not be spoken in the overlay.
+        val subject = gate()
+
+        assertFalse(subject.allowsSpokenConfirmation("turn_typed_elsewhere"))
+        assertTrue(subject.allowsSpokenConfirmation(SPOKEN_TURN))
+    }
+
+    @Test
+    fun aSurfaceThatCannotProveAnyTurnUsesTheCard() {
+        // Today the phone cannot learn the Mac's turn id for its own send, so nothing is recorded
+        // and every request goes to the card.
+        val subject =
+            VoiceSurfaceGate(isDeviceLocked = { false }).apply {
+                voiceTurnInFlight = true
+                visible = true
+            }
+
+        assertFalse(subject.allowsSpokenConfirmation(SPOKEN_TURN))
+    }
+
+    private companion object {
+        const val SPOKEN_TURN = "turn_spoken_here"
     }
 }

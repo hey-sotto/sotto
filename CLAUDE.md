@@ -115,27 +115,40 @@ the **phone edge** and in **packaging**:
   are now **confirmed out loud when the owner is talking to Sotto** ("hey sotto, text mom that
   I'm on my way home" must not end in a tap): an open voice surface registers a
   `VoiceConfirmationSession` with `ToolConfirmationController.registerVoice`, and a request is
-  spoken instead of carded only when `VoiceSurfaceGate` allows it: the surface's own spoken turn
-  is still running, the surface is visible (lifecycle at least STARTED, which for the overlay is
-  its session host while shown), unmuted, and the phone is unlocked (`KeyguardManager`). The gate
-  is checked when the request arrives (`VoiceConfirmer.canAsk`), when the question starts, and
-  again after it has played; a typed turn, a backgrounded app, or a locked phone gets the card and
-  its tray alert (which needs an unlock), and muting or leaving the screen mid-question hands the
-  request to the card (`VoiceConfirmer.ask` returns null). The phone builds the read-back
+  spoken instead of carded only when `VoiceSurfaceGate` allows it: the request's `turn_id` is one
+  the surface recorded as a turn it sent by voice (`recordVoiceTurn`), that turn is still running,
+  the surface is visible (lifecycle at least STARTED, which for the overlay is its session host
+  while shown), unmuted, and the phone is unlocked (`KeyguardManager`). **Spoken confirmation is
+  therefore dormant today**: the orchestrator stamps each `tool.invoke` with a fresh `turn_id`
+  (`tools_channel.current_turn_id()` falls back to a new id, since nothing enters `turn_scope`) and
+  the completion stream carries none, so the phone cannot prove any turn is its own and nothing
+  calls `recordVoiceTurn`; every request gets the card. Making it live needs the phone to mint a
+  turn id per voice send and the Mac to stamp it on that turn's invocations. The gate is checked
+  when the request arrives (`VoiceConfirmer.canAsk`), when the question starts, after it has
+  played, and once the answer is in (a lock during the listen turns a yes into the card); a typed
+  turn, a backgrounded app, or a locked phone gets the card and its tray alert (which needs an
+  unlock), and muting, leaving the screen, or the screen going off (`ScreenOffInterrupts`, a
+  receiver registered only while a question is live) hands the request to the card
+  (`VoiceConfirmer.ask` returns null). A withdraw that lands before the question is published is
+  not lost: `withdraw` bumps an epoch the session re-checks before it starts the (lazily started)
+  conversation. The phone builds the read-back
   itself in `SpokenConfirmation.readBack` from the resolved recipient and arguments ("Text Mom's
-  mobile: I'm on my way home. Send it?", "Call Mom's mobile?", else "{summary}. Go ahead?"),
+  mobile: I'm on my way home. Should I send it?", "Call Mom's mobile. Should I call?", else
+  "{summary}. Should I go ahead?"; every question ends outside both word sets, because a tail
+  like "Send it?" is a complete yes and Bluetooth latency can carry it into the mic),
   carried on `ConfirmationRequest.readBack` next to the flattened `arguments`; it names the real
   contact, so it is never sent to the Mac. **The read-back must never be able to answer
   itself**: the on-device adapters cancel any capture and await its recorder
   (`DictationEngine.cancel` + `awaitReleased`) before speaking and again before listening, because
   `OnDeviceDictation.start` adopts a capture that is still running and a hot hands-free mic would
-  hand back the phone's own "... Send it?". The session listens up to 8 s and chimes once the mic is
-  actually capturing. `SpokenConfirmation.classify` approves only a **plain yes** (every word a
+  hand back the tail of the phone's own question. The mic opens only after the question drains
+  plus a 300 ms guard (`MIC_GUARD_MS`, injectable as `micGuard`). The session listens up to 8 s
+  and chimes once the mic is actually capturing. `SpokenConfirmation.classify` approves only a **plain yes** (every word a
   yes word or filler; "call" is never a yes word, since a call's read-back says "Call ..."), any
   negation or hesitation word ("not", "wait", "instead", "later") denies, and anything else is
-  asked once more with the tool's own prompt (`SpokenConfirmation.reask`: "Sorry, send it or
-  cancel?", "Sorry, call or cancel?", "Sorry, go ahead or cancel?"), the answer still matched
-  against the same strict words. A second unclear answer, silence, a recognizer or voice failure,
+  asked once more (`SpokenConfirmation.reask`: "Sorry, say yes to send it, or cancel?", "Sorry,
+  say yes to call, or cancel?", "Sorry, say yes to go ahead, or cancel?", which invite only a word
+  the matcher accepts), the answer still matched against the same strict words. A second unclear answer, silence, a recognizer or voice failure,
   or the surface closing mid-question denies. Otherwise the request goes to the
   `ToolConfirmationCard`, hosted on the conversation screen through `ToolConfirmationHost` (in-app
   voice mode draws it over itself instead, and the conversation does not compose a second copy
@@ -569,7 +582,8 @@ the **phone edge** and in **packaging**:
   the live tool-policy and sync stores through their own APIs (deleting a DataStore file
   underneath a process singleton leaves every enabled tool callable) and clears every
   preference file (`LocalDataEraser.PREFERENCE_FILES`, pinned by a test, including the
-  `BlockedGrantStore` file); it deliberately spares `sidecar/node.key` and the multi-gigabyte
+  `BlockedGrantStore` file), and deletes the sealed voice-match set (`voiceprint.enc`) along with
+  the store-key blob; it deliberately spares `sidecar/node.key` and the multi-gigabyte
   model bundle. Erase now **records an off** for every tool instead of forgetting the toggles, and
   writes those offs to the Mac, so it keeps `tool_policy.preferences_pb` (the offs must survive a
   process death until they sync). It runs under `SyncEngine.withSessionsPaused`, and the mirror is

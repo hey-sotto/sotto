@@ -13,6 +13,7 @@ import com.doyledit.sotto.transport.SidecarTrustClient
 import com.doyledit.sotto.ui.onboarding.OnboardingCompletionStore
 import com.doyledit.sotto.ui.tools.BlockedGrantStore
 import com.doyledit.sotto.voice.VoicePreferencesStore
+import com.doyledit.sotto.voice.enroll.AndroidVoiceprintVault
 import kotlinx.coroutines.CancellationException
 import java.io.File
 
@@ -47,7 +48,8 @@ fun interface ClearableStore {
  * just wants to re-pair keeps their tool toggles and preferences.
  *
  * [eraseEverything] additionally empties the live tool-policy and sync stores, drops the
- * wrapped store-encryption key blob, and clears every preference file, returning the app to
+ * wrapped store-encryption key blob and the sealed voice-match set (`voiceprint.enc`), and clears
+ * every preference file, returning the app to
  * its fresh-install state (including first-run onboarding). The one file kept is the tool
  * policy: erasing records every tool as an explicit "off" there, which has to survive until
  * it syncs so the Mac's older "on" rows cannot switch the tools back on (sync.md 7.4). Dropping the
@@ -100,7 +102,9 @@ class LocalDataEraser(
         // The tool-policy file is not here: its store records every tool as an explicit
         // "off" on erase, and those records must outlive a process death until they sync,
         // or the Mac's older "on" rows would switch the tools back on (sync.md 7.4).
-        internal val ERASABLE_FILES = listOf(AndroidStoreKeyVault.BLOB_FILE)
+        // The store-key blob, and the sealed voice-match set (the owner's voice, which an erase
+        // must not leave behind; the vault reads the file on every use, so a delete is enough).
+        internal val ERASABLE_FILES = listOf(AndroidStoreKeyVault.BLOB_FILE, AndroidVoiceprintVault.BLOB_FILE)
 
         /** Every preference file the app writes; [forContext] clears each one on erase. */
         internal val PREFERENCE_FILES =

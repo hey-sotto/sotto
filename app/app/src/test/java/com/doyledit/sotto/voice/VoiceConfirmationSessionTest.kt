@@ -68,10 +68,29 @@ class VoiceConfirmationSessionTest {
             }
     }
 
+    /** Interrupt signals (screen off, the phone locking) a test can fire by hand. */
+    private class FakeInterrupts : QuestionInterrupts {
+        var listener: (() -> Unit)? = null
+        var watches = 0
+
+        override fun watch(onInterrupt: () -> Unit): AutoCloseable {
+            watches++
+            listener = onInterrupt
+            return AutoCloseable { listener = null }
+        }
+    }
+
     private fun session(
         script: Script,
-        mayAsk: () -> Boolean = { true },
-    ) = VoiceConfirmationSession(script.tts, script.dictation, script.earcon, mayAsk = mayAsk)
+        mayAsk: (ConfirmationRequest) -> Boolean = { true },
+        interrupts: QuestionInterrupts = QuestionInterrupts.None,
+    ) = VoiceConfirmationSession(
+        script.tts,
+        script.dictation,
+        script.earcon,
+        mayAsk = mayAsk,
+        interrupts = interrupts,
+    )
 
     @Test
     fun yesApproves() =
@@ -121,7 +140,7 @@ class VoiceConfirmationSessionTest {
                     "say:${request.readBack}",
                     "listen",
                     "chime",
-                    "say:Sorry, send it or cancel?",
+                    "say:Sorry, say yes to send it, or cancel?",
                     "listen",
                     "chime",
                 ),
@@ -135,17 +154,17 @@ class VoiceConfirmationSessionTest {
             val script = Script({ "Hmm, what?" }, { "Yeah." })
 
             assertEquals(Decision.APPROVED, session(script).ask(request))
-            assertEquals("say:Sorry, send it or cancel?", script.events[3])
+            assertEquals("say:Sorry, say yes to send it, or cancel?", script.events[3])
         }
 
     @Test
-    fun theReAskForACallNamesTheCallButCallIsNotAYes() =
+    fun theReAskForACallAsksForAYesItCanAccept() =
         runTest {
-            val call = request.copy(tool = "place_call", readBack = "Call Mom's mobile?")
-            val script = Script({ "Hmm?" }, { "Call." })
+            val call = request.copy(tool = "place_call", readBack = "Call Mom's mobile. Should I call?")
+            val script = Script({ "Hmm?" }, { "Yes." })
 
-            assertEquals(Decision.DENIED, session(script).ask(call))
-            assertEquals("say:Sorry, call or cancel?", script.events[3])
+            assertEquals(Decision.APPROVED, session(script).ask(call))
+            assertEquals("say:Sorry, say yes to call, or cancel?", script.events[3])
         }
 
     @Test
@@ -227,6 +246,68 @@ class VoiceConfirmationSessionTest {
 
             assertNull(session(script, mayAsk = { unlocked }).ask(request))
             assertFalse("a locked phone must not take a spoken yes", "listen" in script.events)
+        }
+
+    @Test
+    fun aWithdrawBeforeTheQuestionStartsHandsItToTheCard() =
+        runTest {
+            val script = Script({ "Yes." })
+            lateinit var subject: VoiceConfirmationSession
+            var first = true
+            // The withdraw lands after ask has checked the surface and before the question is
+            // published as in flight, where it used to find nothing to cancel.
+            subject =
+                session(
+                    script,
+                    mayAsk = {
+                        if (first) {
+                            first = false
+                            subject.withdraw()
+                        }
+                        true
+                    },
+                )
+
+            assertNull(subject.ask(request))
+            assertTrue("no read-back may play after a withdraw", script.events.isEmpty())
+        }
+
+    @Test
+    fun aDeviceThatLocksDuringTheListenGetsTheCardEvenForAYes() =
+        runTest {
+            var unlocked = true
+            val script =
+                Script({
+                    unlocked = false
+                    "Yes."
+                })
+
+            assertNull(session(script, mayAsk = { unlocked }).ask(request))
+        }
+
+    @Test
+    fun aScreenOffDuringTheQuestionHandsItToTheCard() =
+        runTest {
+            var listening = true
+            val script =
+                Script({
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        listening = false
+                    }
+                })
+            val interrupts = FakeInterrupts()
+            val subject = session(script, interrupts = interrupts)
+            val answer = async { subject.ask(request) }
+            runCurrent()
+            assertEquals("the screen is watched only while a question is live", 1, interrupts.watches)
+
+            interrupts.listener!!.invoke()
+
+            assertNull(answer.await())
+            assertFalse("the mic must close with the question", listening)
+            assertNull("the watch is dropped once the question ends", interrupts.listener)
         }
 
     @Test
