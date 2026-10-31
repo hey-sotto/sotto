@@ -19,6 +19,7 @@ chat, 400 for a bad cursor or limit, 422 for a body that fails schema validation
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 
 from fastapi import APIRouter, Query, Response, status
@@ -73,6 +74,8 @@ from orchestrator.tools import (
 )
 
 router = APIRouter(prefix="/v1", tags=["projects", "chats", "messages"])
+
+_logger = logging.getLogger(__name__)
 
 # The literal project_id filter value selecting only project-less chats
 # (data-and-rest.md section 4.5).
@@ -365,6 +368,8 @@ async def create_project(body: ProjectCreate) -> ProjectOut:
 
     With phone sync configured, ``tool_overrides`` are published through the
     change log once the project exists (tools.md 4.4), rather than written as rows.
+    If that publish fails, the just-created project is removed again before the
+    500, so a client's retry cannot leave a duplicate.
 
     Arguments:
         body: The validated create payload.
@@ -391,14 +396,41 @@ async def create_project(body: ProjectCreate) -> ProjectOut:
         memory_overrides=memory_overrides,
     )
     if writer is not None:
-        await replace_project_toggles(
-            writer.hub,
-            store,
-            project_id=project.id,
-            overrides=tool_overrides,
-            mac_device_id=writer.mac_device_id,
-        )
+        try:
+            await replace_project_toggles(
+                writer.hub,
+                store,
+                project_id=project.id,
+                overrides=tool_overrides,
+                mac_device_id=writer.mac_device_id,
+            )
+        except Exception:
+            await _discard_created_project(writer, store, project.id)
+            raise
     return await asyncio.to_thread(_project_out, project)
+
+
+async def _discard_created_project(writer: _SyncWriter, store: ChatStore, project_id: str) -> None:
+    """Remove a project whose create failed partway, tombstoning any toggle it got.
+
+    Best effort: the create is already answering 500, so a failure here is logged
+    rather than raised over the original error.
+
+    Arguments:
+        writer: Where the project's toggles were being published.
+        store: The canonical chat store.
+        project_id: The project the failed create made.
+    """
+    try:
+        await tombstone_project_toggles(
+            writer.hub, store, project_id=project_id, mac_device_id=writer.mac_device_id
+        )
+    except Exception:
+        _logger.exception("could not tombstone the toggles of failed create %s", project_id)
+    try:
+        await asyncio.to_thread(store.delete_project, project_id)
+    except Exception:
+        _logger.exception("could not remove project %s after its create failed", project_id)
 
 
 @router.get("/projects")
@@ -527,8 +559,11 @@ async def delete_project(project_id: str) -> Response:
     properly needs a cross-store unit of work, which is out of scope here.
 
     With phone sync configured, every live ``tool_toggle`` record for the project
-    is then tombstoned in the change log (tools.md 4.4), so neither a reconcile nor
-    the phone's mirror keeps a switch for a project that is gone.
+    is tombstoned in the change log first (tools.md 4.4), before the store delete
+    and the memory sweep, so neither a reconcile nor the phone's mirror keeps a
+    switch for a project that is gone, whichever later step fails. The tombstones
+    are idempotent, so a delete that failed after them can be retried and finishes
+    cleanly (the project is still there until the store delete succeeds).
 
     Arguments:
         project_id: The project id from the path.
@@ -542,15 +577,17 @@ async def delete_project(project_id: str) -> Response:
     """
     writer = await _sync_writer()
     store = get_store()
+    if writer is not None:
+        if await asyncio.to_thread(store.get_project, project_id) is None:
+            raise _not_found(KeyError(f"unknown project: {project_id}"), param="project_id")
+        await tombstone_project_toggles(
+            writer.hub, store, project_id=project_id, mac_device_id=writer.mac_device_id
+        )
     try:
         await asyncio.to_thread(store.delete_project, project_id)
     except KeyError as exc:
         raise _not_found(exc, param="project_id") from exc
     await asyncio.to_thread(_forget_project_memories, project_id)
-    if writer is not None:
-        await tombstone_project_toggles(
-            writer.hub, store, project_id=project_id, mac_device_id=writer.mac_device_id
-        )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

@@ -19,11 +19,11 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
+from orchestrator import rest
 from orchestrator.main import app
 from orchestrator.sql_store import build_store
 from orchestrator.store import ChatStore
 from orchestrator.sync_acceptor import SyncAcceptor
-from orchestrator.tool_projection import reconcile_tool_policy
 
 
 @pytest.fixture
@@ -342,7 +342,7 @@ async def test_patch_name_alone_publishes_nothing(
 async def test_project_delete_tombstones_its_toggles(
     client: httpx.AsyncClient, isolated_store: ChatStore, synced_mac: SyncAcceptor
 ) -> None:
-    """After a delete and a reconcile, no project row comes back and the log agrees."""
+    """A delete leaves every one of the project's log records a Mac tombstone."""
     project = await _create(client, tool_overrides={"web_search": True, "send_sms": False})
     pid = project["id"]
     other = await _create(client, tool_overrides={"web_search": False})
@@ -355,14 +355,16 @@ async def test_project_delete_tombstones_its_toggles(
         record = synced_mac.hub.store.get(f"tool:{pid}:{tool}")
         assert record is not None and record.is_delete
         assert record.updated_by == synced_mac.mac_device_id
+    # What a phone pulls for the project is deletes only, so its mirror drops them.
+    pulled = [
+        change
+        for change in synced_mac.hub.store.changes_since(0, 500, entity="tool_toggle")
+        if change.id.startswith(f"tool:{pid}:")
+    ]
+    assert len(pulled) == 2
+    assert all(change.is_delete for change in pulled)
     # Another project's toggles are untouched.
     assert _live(synced_mac, other["id"]) == {"web_search": False}
-
-    reconcile_tool_policy(
-        synced_mac.hub.store, isolated_store, mac_device_id=str(synced_mac.mac_device_id)
-    )
-
-    assert [row for row in isolated_store.list_tool_policies() if row.scope_id == pid] == []
 
 
 async def test_project_writes_answer_sync_starting_before_the_mac_id_is_known(
@@ -385,3 +387,94 @@ async def test_project_writes_answer_sync_starting_before_the_mac_id_is_known(
     assert isolated_store.project_tool_overrides(project["id"]) == {"web_search": True}
     # A create with no overrides writes no toggle, so it does not wait for sync.
     assert created.status_code == 201
+
+
+def _lenient_client() -> httpx.AsyncClient:
+    """A client that turns an unhandled server error into a 500, as a real server does."""
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    return httpx.AsyncClient(transport=transport, base_url="http://test")
+
+
+async def test_project_delete_tombstones_even_when_the_memory_sweep_fails(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    synced_mac: SyncAcceptor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tombstones go out before the sweep, so its 500 strands no live toggle."""
+    project = await _create(client, tool_overrides={"web_search": True})
+    pid = project["id"]
+
+    def broken_sweep(project_id: str) -> None:
+        raise RuntimeError("the memory store is down")
+
+    monkeypatch.setattr(rest, "_forget_project_memories", broken_sweep)
+    async with _lenient_client() as lenient:
+        deleted = await lenient.delete(f"/v1/projects/{pid}")
+
+    assert deleted.status_code == 500
+    assert _live(synced_mac, pid) == {}
+
+
+async def test_project_delete_retries_cleanly_after_the_store_delete_fails(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    synced_mac: SyncAcceptor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A store fault after the tombstones leaves the project, and a retry finishes it."""
+    project = await _create(client, tool_overrides={"web_search": True})
+    pid = project["id"]
+    real_delete = isolated_store.delete_project
+    failures = [RuntimeError("the database is busy")]
+
+    def flaky_delete(project_id: str) -> None:
+        if failures:
+            raise failures.pop()
+        real_delete(project_id)
+
+    monkeypatch.setattr(isolated_store, "delete_project", flaky_delete)
+    async with _lenient_client() as lenient:
+        first = await lenient.delete(f"/v1/projects/{pid}")
+    assert first.status_code == 500
+    assert isolated_store.get_project(pid) is not None
+    assert _live(synced_mac, pid) == {}
+
+    retried = await client.delete(f"/v1/projects/{pid}")
+
+    assert retried.status_code == 204
+    assert isolated_store.get_project(pid) is None
+    assert _live(synced_mac, pid) == {}
+
+
+async def test_create_with_overrides_answers_sync_starting_and_creates_nothing(
+    client: httpx.AsyncClient, isolated_store: ChatStore, synced_mac: SyncAcceptor
+) -> None:
+    synced_mac._mac_device_id = None  # The sidecar has not said hello.
+
+    created = await client.post(
+        "/v1/projects", json={"name": "N", "tool_overrides": {"web_search": True}}
+    )
+
+    assert created.status_code == 503
+    assert created.json()["error"]["code"] == "sync_starting"
+    assert isolated_store.list_projects().items == []
+    assert synced_mac.hub.store.head() == 0
+
+
+async def test_create_removes_the_project_when_its_toggles_fail_to_publish(
+    isolated_store: ChatStore, synced_mac: SyncAcceptor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 500 after the create leaves no project behind, so a retry cannot duplicate it."""
+
+    async def broken_publish(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("the change log is down")
+
+    monkeypatch.setattr(rest, "replace_project_toggles", broken_publish)
+    async with _lenient_client() as lenient:
+        created = await lenient.post(
+            "/v1/projects", json={"name": "N", "tool_overrides": {"web_search": True}}
+        )
+
+    assert created.status_code == 500
+    assert isolated_store.list_projects().items == []

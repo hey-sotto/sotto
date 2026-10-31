@@ -12,6 +12,7 @@ in-memory and the migrated SQLite store so the persistence is exercised end to e
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Iterator
 
 import httpx
@@ -614,3 +615,201 @@ async def test_put_without_sync_writes_directly(
 
     assert resp.status_code == 200
     assert isolated_store.get_tool_policy("set_timer", "global", None) is not None
+
+
+PHONE = "aa" * 32
+
+
+def _phone_toggle(tool: str, *, updated_at: int, enabled: bool, confirm: str) -> Change:
+    """A phone-authored global ``tool_toggle`` upsert."""
+    return Change(
+        entity="tool_toggle",
+        id=f"tool:global:{tool}",
+        op="upsert",
+        updated_at=updated_at,
+        updated_by=PHONE,
+        fields={"tool_id": tool, "scope": "global", "enabled": enabled, "confirm": confirm},
+    )
+
+
+async def test_put_keeps_an_escalation_a_phone_record_could_not_lower(
+    client: httpx.AsyncClient, isolated_store: ChatStore, synced_mac: SyncAcceptor
+) -> None:
+    """The row kept ``always`` against a phone ``never``; a plain Mac switch keeps it too."""
+    await client.put(
+        "/v1/tools/policy",
+        json={
+            "tool_name": "read_clipboard",
+            "enabled": True,
+            "confirm": "always",
+            "updated_at": 1.0,
+        },
+    )
+    await synced_mac.hub.publish(
+        _phone_toggle("read_clipboard", updated_at=2_000, enabled=False, confirm="never")
+    )
+    clamped = isolated_store.get_tool_policy("read_clipboard", "global", None)
+    assert clamped is not None and clamped.confirm == "always"
+
+    resp = await client.put(
+        "/v1/tools/policy", json={"tool_name": "read_clipboard", "enabled": True}
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["confirm"] == "always"
+    record = synced_mac.hub.store.get("tool:global:read_clipboard")
+    assert record is not None and record.fields is not None
+    assert record.updated_by == synced_mac.mac_device_id
+    assert record.fields["confirm"] == "always"
+    row = isolated_store.get_tool_policy("read_clipboard", "global", None)
+    assert row is not None and row.confirm == "always"
+
+
+async def test_put_keeps_an_escalation_after_a_refused_phone_tombstone(
+    client: httpx.AsyncClient, isolated_store: ChatStore, synced_mac: SyncAcceptor
+) -> None:
+    """The log says deleted but the row kept ``always``; a plain Mac switch keeps it."""
+    await client.put(
+        "/v1/tools/policy",
+        json={
+            "tool_name": "read_clipboard",
+            "enabled": True,
+            "confirm": "always",
+            "updated_at": 1.0,
+        },
+    )
+    await synced_mac.hub.publish(
+        Change(
+            entity="tool_toggle",
+            id="tool:global:read_clipboard",
+            op="delete",
+            updated_at=2_000,
+            updated_by=PHONE,
+        )
+    )
+    kept = isolated_store.get_tool_policy("read_clipboard", "global", None)
+    assert kept is not None and kept.confirm == "always"
+
+    resp = await client.put(
+        "/v1/tools/policy", json={"tool_name": "read_clipboard", "enabled": False}
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["confirm"] == "always"
+    record = synced_mac.hub.store.get("tool:global:read_clipboard")
+    assert record is not None and record.fields is not None
+    assert record.fields["confirm"] == "always"
+
+
+async def test_concurrent_unstamped_puts_on_one_key_both_land_in_order(
+    client: httpx.AsyncClient, isolated_store: ChatStore, synced_mac: SyncAcceptor
+) -> None:
+    """Two Mac switches at once never tie: the second one wins."""
+    ahead = 4_000_000_000_000  # A phone record stamped decades ahead.
+    await synced_mac.hub.publish(
+        _phone_toggle("set_timer", updated_at=ahead, enabled=True, confirm="default")
+    )
+
+    first, second = await asyncio.gather(
+        client.put("/v1/tools/policy", json={"tool_name": "set_timer", "enabled": False}),
+        client.put("/v1/tools/policy", json={"tool_name": "set_timer", "enabled": True}),
+    )
+
+    assert first.status_code == second.status_code == 200
+    assert first.json()["enabled"] is False
+    assert second.json()["enabled"] is True
+    record = synced_mac.hub.store.get("tool:global:set_timer")
+    assert record is not None and record.fields is not None
+    assert record.updated_at == ahead + 2
+    assert record.fields["enabled"] is True
+
+
+class _LateSidecar:
+    """A stand-in sidecar client whose ``hello`` answers after a delay."""
+
+    def __init__(self, delay: float) -> None:
+        """Answer the Mac's id ``delay`` seconds after it is asked."""
+        self._delay = delay
+
+    async def own_device_id(self) -> str:
+        """Answer the Mac's endpoint id, late."""
+        await asyncio.sleep(self._delay)
+        return "bb" * 32
+
+    async def attach_stream(self, alpn: bytes) -> object:
+        """Park forever, as an attach with no phone does."""
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    async def aclose(self) -> None:
+        """Nothing to release."""
+
+
+async def test_put_waits_for_the_mac_id_and_then_publishes(
+    client: httpx.AsyncClient, isolated_store: ChatStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write that arrives before the sidecar's hello waits for it, then goes through the log."""
+    from orchestrator import main, rest
+    from orchestrator.sync_engine import SyncHub
+    from orchestrator.sync_store import InMemorySyncStore
+
+    log = InMemorySyncStore()
+    holder: dict[str, SyncAcceptor] = {}
+
+    async def project(change: Change) -> None:
+        await holder["acceptor"].project(change)
+
+    acceptor = SyncAcceptor(
+        lambda: _LateSidecar(0.3),  # type: ignore[arg-type, return-value]
+        log,
+        SyncHub(log, on_applied=project),
+        isolated_store,
+    )
+    holder["acceptor"] = acceptor
+    monkeypatch.setattr(main, "sync_acceptor", acceptor)
+    monkeypatch.setattr(rest, "SYNC_START_WAIT_S", 3.0)
+    await acceptor.start()
+    try:
+        started = asyncio.get_running_loop().time()
+        resp = await client.put(
+            "/v1/tools/policy", json={"tool_name": "set_timer", "enabled": True}
+        )
+        waited = asyncio.get_running_loop().time() - started
+    finally:
+        await acceptor.aclose()
+
+    assert resp.status_code == 200, resp.text
+    assert 0.2 < waited < 3.0
+    record = log.get("tool:global:set_timer")
+    assert record is not None and record.updated_by == "bb" * 32
+    assert isolated_store.get_tool_policy("set_timer", "global", None) is not None
+
+
+async def test_put_gives_up_on_a_mac_id_that_does_not_arrive(
+    client: httpx.AsyncClient, isolated_store: ChatStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from orchestrator import main, rest
+    from orchestrator.sync_engine import SyncHub
+    from orchestrator.sync_store import InMemorySyncStore
+
+    log = InMemorySyncStore()
+    acceptor = SyncAcceptor(
+        lambda: _LateSidecar(60.0),  # type: ignore[arg-type, return-value]
+        log,
+        SyncHub(log),
+        isolated_store,
+    )
+    monkeypatch.setattr(main, "sync_acceptor", acceptor)
+    monkeypatch.setattr(rest, "SYNC_START_WAIT_S", 0.1)
+    await acceptor.start()
+    try:
+        resp = await client.put(
+            "/v1/tools/policy", json={"tool_name": "set_timer", "enabled": True}
+        )
+    finally:
+        await acceptor.aclose()
+
+    assert resp.status_code == 503
+    assert _error(resp.json())["code"] == "sync_starting"
+    assert log.head() == 0
+    assert isolated_store.get_tool_policy("set_timer", "global", None) is None

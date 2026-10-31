@@ -586,7 +586,8 @@ section 4.2 (a `project` scope must name an existing project, else `404`), then:
   `tool_toggle` change stamped with the Mac's endpoint id; the log's projection
   writes the row. `updated_at` (seconds) is the edit's clock when given; when
   omitted, the Mac stamps it now, or one millisecond past the record or row it
-  replaces if that is later, so an unstamped Mac edit always wins. A stale edit
+  replaces if that is later, so an unstamped Mac edit always wins (Mac writes are
+  serialized, so two at once on one key cannot tie). A stale edit
   gets the winning row back; a stamped edit that loses to a newer delete has no
   row to return and is `409` `stale_tool_policy`. The Mac's endpoint id comes from
   the sidecar's `hello`, so a write waits up to 5 s for it, and otherwise answers
@@ -607,9 +608,11 @@ not (sync.md section 14).
 A project's `tool_overrides` on `POST` and `PATCH /v1/projects` and a project
 delete follow the same split (data-and-rest.md 4.1, 4.11, 4.12): with phone sync
 configured, an overrides replacement publishes an upsert per changed tool and a
-tombstone per dropped one, a delete tombstones every live toggle record of the
-project, and both wait for the Mac's endpoint id and answer `503`
-`sync_starting` in the same way, writing nothing.
+tombstone per dropped one (a `POST` whose publish fails removes the project it
+just created before its `500`), a delete tombstones every live toggle record of the
+project before the store delete and the memory sweep (so a later failure leaves no
+live switch, and a retry finishes the delete), and all of them wait for the Mac's
+endpoint id and answer `503` `sync_starting` in the same way, writing nothing.
 
 A project- or chat-scope write that turns a **phone** tool on is refused `422`
 `invalid_tool_policy` and writes nothing: `tool.invoke` carries no project or chat,

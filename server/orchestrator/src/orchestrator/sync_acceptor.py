@@ -196,7 +196,8 @@ class SyncAcceptor:
         self._paused = False
         self._passes_again = False
         self._ready = asyncio.Event()
-        self._device_id_known = asyncio.Event()
+        # ``_device_id_known`` is kept across restarts: the id never changes back to
+        # unknown, and a waiter parked before a restart must be woken by this run.
         self._client = self._client_factory()
         self._task = asyncio.create_task(self._run(self._client), name="sync-acceptor")
         self._task.add_done_callback(_log_unexpected_exit)

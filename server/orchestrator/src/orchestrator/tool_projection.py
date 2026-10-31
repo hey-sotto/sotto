@@ -55,6 +55,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import weakref
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final, Literal
@@ -78,6 +79,27 @@ KEEP_CONFIRM: Final = "keep"
 
 type ConfirmChoice = ConfirmPolicy | None | Literal["keep"]
 """A published toggle's confirm: a policy, None for the tier default, or keep."""
+
+_publish_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+"""One lock per event loop serializing Mac-side toggle publishes (see :func:`_publish_lock`)."""
+
+
+def _publish_lock() -> asyncio.Lock:
+    """Return the running loop's lock for Mac-side toggle publishes.
+
+    A publish reads the current record, stamps past it, and publishes. Two
+    concurrent unstamped writes to one key would otherwise read the same record,
+    compute the same stamp, and tie, and a tie loses, so the later write would be
+    dropped. Keyed by loop because an :class:`asyncio.Lock` binds to the first loop
+    it waits on.
+    """
+    loop = asyncio.get_running_loop()
+    lock = _publish_locks.get(loop)
+    if lock is None:
+        lock = _publish_locks[loop] = asyncio.Lock()
+    return lock
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,7 +231,9 @@ async def publish_tool_toggle(
     stamped now, or one millisecond past the newest record or row it replaces when
     that is later, so an unstamped Mac edit is always the newest write (a phone
     whose clock runs ahead cannot make it lose). The hub's projection hook writes
-    the ``tool_policy`` row; last-write-wins is the log's.
+    the ``tool_policy`` row; last-write-wins is the log's. The read, the stamp and
+    the publish run under one process-wide lock, so two Mac writes to one key at
+    once never tie.
 
     Arguments:
         hub: The sync hub the change is published through.
@@ -235,6 +259,37 @@ async def publish_tool_toggle(
     """
     key_scope = GLOBAL_SCOPE if scope == "global" else str(scope_id)
     change_id = tool_toggle_id(key_scope, tool_name)
+    async with _publish_lock():
+        return await _publish_tool_toggle_locked(
+            hub,
+            store,
+            change_id=change_id,
+            key_scope=key_scope,
+            tool_name=tool_name,
+            scope=scope,
+            scope_id=scope_id,
+            enabled=enabled,
+            confirm=confirm,
+            mac_device_id=mac_device_id,
+            updated_at_ms=updated_at_ms,
+        )
+
+
+async def _publish_tool_toggle_locked(
+    hub: SyncHub,
+    store: ChatStore,
+    *,
+    change_id: str,
+    key_scope: str,
+    tool_name: str,
+    scope: Literal["global", "project"],
+    scope_id: str | None,
+    enabled: bool | None,
+    confirm: ConfirmChoice,
+    mac_device_id: str,
+    updated_at_ms: int | None,
+) -> ToolPolicy | None:
+    """The body of :func:`publish_tool_toggle`, run under the publish lock."""
     record = await asyncio.to_thread(hub.store.get, change_id)
     row = await asyncio.to_thread(store.get_tool_policy, tool_name, scope, scope_id)
     live = record if record is not None and not record.is_delete else None
@@ -344,14 +399,16 @@ async def tombstone_project_toggles(
 ) -> int:
     """Publish a tombstone for every live toggle record of a deleted project.
 
-    Run after the project (and its rows) are gone, so neither a reconcile nor a
-    phone mirror keeps a switch for a project that no longer exists. Records for
-    tools this build does not register are tombstoned too.
+    Run before the project is deleted from the store, so neither a reconcile nor
+    a phone mirror keeps a switch for a project that no longer exists, whatever
+    fails after. It is idempotent (a key with no live record publishes nothing),
+    so a delete that failed later can simply be retried. Records for tools this
+    build does not register are tombstoned too.
 
     Arguments:
         hub: The sync hub the tombstones are published through.
         store: The canonical chat store holding ``tool_policy``.
-        project_id: The deleted project.
+        project_id: The project being deleted.
         mac_device_id: The Mac's own device id, stamped as ``updated_by``.
 
     Returns:

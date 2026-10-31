@@ -237,10 +237,14 @@ the **phone edge** and in **packaging**:
   Mac-side global or project `tool_policy` write goes through the change log** (`rest.py` over
   `tool_projection.publish_tool_toggle` / `replace_project_toggles` / `tombstone_project_toggles`):
   `PUT /v1/tools/policy`, a project's `tool_overrides` on `POST`/`PATCH /v1/projects`, and a
-  project delete (which tombstones every live toggle record of the project, so no reconcile or
-  phone mirror keeps it) publish a `tool_toggle` stamped with the Mac's endpoint id, and the hub's
-  projection writes the row. An unstamped write is stamped now or 1 ms past the record or row it
-  replaces, whichever is later, so a Mac edit always wins over a phone clock running ahead; an
+  project delete publish a `tool_toggle` stamped with the Mac's endpoint id, and the hub's
+  projection writes the row. A delete checks the project exists, tombstones every live toggle
+  record of it, then deletes it from the store, then sweeps memories: tombstones first, so a later
+  500 leaves no live switch in the log or a phone mirror, and since they are idempotent a retry
+  finishes the delete. A `POST` whose toggle publish fails removes the project it just created
+  before its 500, so a retry cannot duplicate it. An unstamped write is stamped now or 1 ms past the record or row it
+  replaces, whichever is later, so a Mac edit always wins over a phone clock running ahead (the
+  read, stamp and publish run under one per-loop lock, so two Mac writes to one key cannot tie); an
   omitted `confirm` carries the stronger of the record's and the row's (never resetting an
   escalation); a stamped write that loses to a newer delete is `409` `stale_tool_policy`. A
   chat-scope `PUT` still writes its row directly (the wire has no chat scope). The mode is set by

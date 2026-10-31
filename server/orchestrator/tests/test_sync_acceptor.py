@@ -926,3 +926,61 @@ async def test_a_failing_pass_logs_its_traceback_once(
     assert len(tracebacks) == 1
     retries = [r for r in caplog.records if "failed again" in r.getMessage()]
     assert retries and all(r.levelno == logging.DEBUG for r in retries)
+
+
+async def test_a_device_id_waiter_parked_before_a_restart_wakes_when_it_arrives(
+    sidecar: FakeSyncSidecar, socket_path: Path
+) -> None:
+    """A restart keeps the one event, so a waiter from before it is woken, not timed out."""
+    sidecar.stall_hello = True
+    acceptor = _acceptor(socket_path)
+    await acceptor.start()
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    waiter = asyncio.create_task(acceptor.wait_for_device_id(4.0))
+    await asyncio.sleep(0.05)
+    await acceptor.aclose()
+
+    sidecar.stall_hello = False
+    await acceptor.start()
+    try:
+        assert await asyncio.wait_for(waiter, WAIT_S) == MAC
+        assert loop.time() - started < 3.0
+    finally:
+        await acceptor.aclose()
+
+
+async def test_the_process_hub_projects_mac_writes_through_the_acceptor(
+    sidecar: FakeSyncSidecar, socket_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lifespan's acceptor shares the process hub, whose hook runs the projection."""
+    import httpx
+
+    from orchestrator import main
+
+    # The production wiring, read before anything is swapped.
+    assert main.sync_hub._on_applied is main._project_published
+
+    monkeypatch.setenv("SOTTO_SIDECAR_SOCKET", str(socket_path))
+    chat = InMemoryChatStore()
+    log = InMemorySyncStore()
+    monkeypatch.setattr(main, "store", chat)
+    monkeypatch.setattr(main, "sync_store", log)
+    monkeypatch.setattr(main, "sync_hub", SyncHub(log, on_applied=main._project_published))
+    acceptor = main._build_sync_acceptor()
+    assert acceptor is not None
+    assert acceptor.hub is main.sync_hub
+    monkeypatch.setattr(main, "sync_acceptor", acceptor)
+
+    async with main.lifespan(main.app):
+        assert await acceptor.wait_for_device_id(WAIT_S) == MAC
+        transport = httpx.ASGITransport(app=main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.put(
+                "/v1/tools/policy", json={"tool_name": "web_search", "enabled": True}
+            )
+    assert resp.status_code == 200, resp.text
+    record = log.get("tool:global:web_search")
+    assert record is not None and record.updated_by == MAC
+    row = chat.get_tool_policy("web_search", "global", None)
+    assert row is not None and row.enabled is True
