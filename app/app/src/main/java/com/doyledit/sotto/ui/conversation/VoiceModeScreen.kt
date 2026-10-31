@@ -154,7 +154,8 @@ internal fun rememberVoiceLoop(
     val restPhase = if (handsFree) VoicePhase.Listening else VoicePhase.Idle
     // Push-to-talk reopened the mic once because the reply asked something.
     var followUp by remember { mutableStateOf(false) }
-    val confirmation = rememberSpokenConfirmation(dictation, tts, prefsStore, muted, voiceTurnInFlight = ttsTurnActive)
+    val spoken = rememberSpokenConfirmation(dictation, tts, prefsStore, muted)
+    val confirmation = spoken.session
     val confirmState by confirmation.state.collectAsStateWithLifecycle()
     // A spoken tool confirmation owns the voice and the mic right now.
     val confirming = confirmState != ConfirmationVoiceState.IDLE
@@ -219,6 +220,13 @@ internal fun rememberVoiceLoop(
         phase = VoicePhase.Idle
     }
 
+    // A spoken turn ends when its reply completes or fails, on a barge-in, or on a mode switch
+    // (each clears ttsTurnActive); its id is dropped then, so a confirmation the Mac sends for it
+    // later goes to the card. Leaving the surface ends it too (rememberSpokenConfirmation).
+    LaunchedEffect(ttsTurnActive) {
+        if (!ttsTurnActive) spoken.turns.end()
+    }
+
     // A finished utterance becomes a chat turn.
     LaunchedEffect(dictationState.finalText) {
         val text = dictationState.finalText
@@ -231,7 +239,9 @@ internal fun rememberVoiceLoop(
             turnBaselineMessages = chatState.messages.size
             ttsTurnActive = true
             viewModel.onIntent(ConversationIntent.InputChanged(text))
-            viewModel.onIntent(ConversationIntent.Send(voice = true))
+            // A fresh id per spoken turn, recorded before the request goes out, so a confirmation
+            // the Mac stamps with it is this surface's to ask out loud (tools.md section 3.4).
+            viewModel.onIntent(ConversationIntent.Send(voice = true, turnId = spoken.turns.begin()))
         }
     }
 

@@ -20,6 +20,7 @@ import com.doyledit.sotto.voice.ScreenOffInterrupts
 import com.doyledit.sotto.voice.VoiceConfirmationSession
 import com.doyledit.sotto.voice.VoicePreferencesStore
 import com.doyledit.sotto.voice.VoiceSurfaceGate
+import com.doyledit.sotto.voice.VoiceTurnTracker
 
 /**
  * What follows a spoken reply: hands-free always listens again, and push-to-talk listens again
@@ -41,23 +42,36 @@ internal fun phaseAfterReply(
     }
 
 /**
+ * The spoken-confirmation half of one voice surface: [session], registered with the tool loop's
+ * confirmation controller while the surface is open, and [turns], the handle its send path uses
+ * to mint, record, and drop the id of each spoken turn.
+ *
+ * Arguments:
+ *     session: The surface's confirmer.
+ *     turns: The surface's spoken-turn tracker; [VoiceTurnTracker.begin] before each voice send,
+ *         [VoiceTurnTracker.end] when that turn ends.
+ */
+internal class SpokenConfirmationSurface(
+    val session: VoiceConfirmationSession,
+    val turns: VoiceTurnTracker,
+)
+
+/**
  * The spoken-confirmation session for this voice surface, registered with the tool loop's
  * confirmation controller while the surface is on screen, unmuted, and the phone unlocked, and
  * closed when it leaves. Each request is gated again by [VoiceSurfaceGate]: it is asked out loud
- * only for this surface's own spoken turn ([voiceTurnInFlight]) and only while the surface may
- * still ask, so a typed turn, a backgrounded app, or a locked phone gets the card and its alert.
- * Muting, leaving the screen, or the screen going off mid-question hands the question to the
- * card, so the surface never shows "Microphone muted" over a live mic.
- *
- * Note the turn binding: [VoiceSurfaceGate.recordVoiceTurn] is never called yet, because the phone
- * cannot learn the Mac's turn id for its own send, so today every request goes to the card.
+ * only when its `turn_id` is one this surface minted for a spoken send that is still running
+ * (sent as `X-Sotto-Turn-Id`, which the Mac stamps on that turn's `tool.invoke` frames), and only
+ * while the surface may still ask, so a typed turn, another surface's turn, a backgrounded app,
+ * or a locked phone gets the card and its alert. Muting, leaving the screen, or the screen going
+ * off mid-question hands the question to the card, so the surface never shows "Microphone muted"
+ * over a live mic. Leaving the surface ends its current turn.
  *
  * Arguments:
  *     dictation: The surface's recognizer.
  *     tts: The surface's voice.
  *     prefsStore: The owner's voice and pace.
  *     muted: Whether the owner muted the surface's mic.
- *     voiceTurnInFlight: Whether a turn this surface sent by voice is still running.
  */
 @Composable
 internal fun rememberSpokenConfirmation(
@@ -65,8 +79,7 @@ internal fun rememberSpokenConfirmation(
     tts: OnDeviceTts,
     prefsStore: VoicePreferencesStore,
     muted: Boolean,
-    voiceTurnInFlight: Boolean,
-): VoiceConfirmationSession {
+): SpokenConfirmationSurface {
     val context = LocalContext.current
     val controller = remember(context) { ToolLoop.getInstance(context).confirmation }
     val gate =
@@ -79,7 +92,6 @@ internal fun rememberSpokenConfirmation(
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     val visible = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
     SideEffect {
-        gate.voiceTurnInFlight = voiceTurnInFlight
         gate.visible = visible
         gate.muted = muted
     }
@@ -94,9 +106,17 @@ internal fun rememberSpokenConfirmation(
                 interrupts = ScreenOffInterrupts(context),
             )
         }
+    // Only the record/forget handle reaches the send path, not the gate.
+    val turns = remember(gate) { VoiceTurnTracker(gate) }
     // Declared first so it is disposed last: the session is unregistered before it is closed, so
-    // no request can reach a closed session and be denied for it in between.
-    DisposableEffect(session) { onDispose { session.close() } }
+    // no request can reach a closed session and be denied for it in between. The surface going
+    // away also ends its spoken turn.
+    DisposableEffect(session) {
+        onDispose {
+            turns.end()
+            session.close()
+        }
+    }
     DisposableEffect(controller, session, muted, visible) {
         if (!muted && visible && !gate.isDeviceLocked()) {
             controller.registerVoice(session)
@@ -106,7 +126,7 @@ internal fun rememberSpokenConfirmation(
         }
         onDispose { controller.unregisterVoice(session) }
     }
-    return session
+    return remember(session, turns) { SpokenConfirmationSurface(session, turns) }
 }
 
 /** Markdown that can trail a reply's closing question mark. */

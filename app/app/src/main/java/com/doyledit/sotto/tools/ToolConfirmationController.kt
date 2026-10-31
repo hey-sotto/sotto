@@ -84,7 +84,9 @@ class ToolConfirmationController(
 ) : ConfirmationPrompter {
     private val lock = Any()
     private val queue = LinkedHashMap<String, Pending>()
-    private var voice: VoiceConfirmer? = null
+
+    // Every open voice surface's confirmer, the most recently registered first.
+    private val voices = ArrayDeque<VoiceConfirmer>()
 
     private val _state = MutableStateFlow(ToolConfirmationUiState())
 
@@ -97,32 +99,37 @@ class ToolConfirmationController(
     val effects: Flow<ToolConfirmationEffect> = effectChannel.receiveAsFlow()
 
     /**
-     * Route confirmations to [session] while it is registered, instead of the card. The latest
-     * registration wins; a request already being asked keeps its session.
+     * Offer confirmations to [session] while it is registered. Several surfaces can be open at
+     * once (in-app voice mode and the wake overlay); a request goes to the first one, most
+     * recently registered first, whose [VoiceConfirmer.canAsk] accepts it (its own spoken turn),
+     * and to the card when none does. A request already being asked keeps its session.
      *
      * Arguments:
      *     session: The open voice surface's confirmer.
      */
     fun registerVoice(session: VoiceConfirmer) {
-        synchronized(lock) { voice = session }
+        synchronized(lock) {
+            voices.remove(session)
+            voices.addFirst(session)
+        }
     }
 
     /**
-     * Stop routing confirmations to a voice session, so the next one goes to the card.
+     * Stop offering confirmations to a voice session.
      *
      * Arguments:
      *     session: The session that is going away; when given, only that session is
-     *         unregistered, so a surface closing late cannot unregister a newer one. Null
-     *         unregisters whichever session is registered.
+     *         unregistered, so a surface closing late cannot unregister another one. Null
+     *         unregisters every session.
      */
     fun unregisterVoice(session: VoiceConfirmer? = null) {
-        synchronized(lock) { if (session == null || voice === session) voice = null }
+        synchronized(lock) { if (session == null) voices.clear() else voices.remove(session) }
     }
 
     override suspend fun confirm(request: ConfirmationRequest): Decision {
         val deferred = CompletableDeferred<Decision>()
         // Asked outside the lock: the session's check reads the keyguard, a binder call.
-        val spoken = synchronized(lock) { voice }?.takeIf { canAskSafely(it, request) }
+        val spoken = synchronized(lock) { voices.toList() }.firstOrNull { canAskSafely(it, request) }
         val head =
             synchronized(lock) {
                 queue[request.invocationId] = Pending(request, deferred, spoken = spoken != null)

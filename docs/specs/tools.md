@@ -349,30 +349,35 @@ wire is the same for both (this frame, then `tool.confirm_decision`):
 - **Out loud, only for a spoken turn.** A voice surface (in-app voice mode or the wake
   overlay) registers a confirmer with the phone's confirmation controller while it is on
   screen, unmuted, and the phone is unlocked. A request is spoken instead of carded only when
-  all of these hold when it arrives: the request's `turn_id` is one the surface recorded as a
-  turn it sent by voice, that turn is still running, the surface is visible (its lifecycle at
+  all of these hold when it arrives: the request's `turn_id` is one the surface minted for its
+  own spoken send and that turn is still running, the surface is visible (its lifecycle at
   least started; the overlay's host is started only while shown), its mic is not muted, and the
   phone is not locked (`KeyguardManager.isDeviceLocked`). The same check runs again when the
   question starts, after it has played (before the mic opens), and once the answer is in (before
-  a yes can count). A typed turn (or any turn the surface cannot prove it started), a backgrounded
-  app, a muted mic, or a locked phone gets the card and its tray alert instead, and acting on that
-  alert needs an unlock, so a spoken yes can never approve an action from a locked phone.
-  **Today no turn can be proven**: the orchestrator stamps each `tool.invoke` with a fresh
-  `turn_id` and the completion stream carries none, so the phone cannot correlate a request with
-  its own send and every confirmation uses the card. Spoken confirmation becomes live once the
-  phone mints the turn id for a voice send and the Mac stamps that id on the turn's invocations.
+  a yes can count). A typed turn, another surface's turn, a finished turn, a backgrounded app, a
+  muted mic, or a locked phone gets the card and its tray alert instead, and acting on that alert
+  needs an unlock, so a spoken yes can never approve an action from a locked phone.
+  **The turn id.** Every spoken send mints a fresh id (a lowercase hyphenated UUID) and sends it
+  as the `X-Sotto-Turn-Id` header on `POST /v1/chat/completions` (format `^[0-9A-Za-z-]{8,64}$`,
+  anything else a `400 invalid_turn_id`); a typed send carries none. The surface records the id
+  before the request goes out and drops it when the turn ends (its reply completes or fails, a
+  barge-in, a mode switch, or the surface going away). A Mac that honors the header stamps
+  exactly that id as the `turn_id` of every `tool.invoke` (and any `turn.cancel`) of the turn,
+  so the phone can tell its own turn's confirmations apart; several open surfaces each speak
+  only their own turn's request. Spoken confirmation is live once the Mac honors the header; a
+  Mac that ignores it stamps its own ids, which never match, so its requests go to the card.
   When spoken:
   1. Any capture already running is cancelled and its recorder awaited, before the question
      plays and again before the answer is listened for. A mic left hot (hands-free voice mode
      sitting in Listening) would otherwise record the phone's own question and return its tail
      as the answer.
   2. The phone speaks a **read-back** it builds itself from the tool, the resolved recipient,
-     and the resolved arguments: `send_sms` reads "Text {who}: {body}. Should I send it?",
-     `place_call` reads "Call {who}. Should I call?", and any other confirming tool reads
-     "{summary}. Should I go ahead?". Every question ends in "Should I ...?", outside both word
-     sets, so neither its last sentence nor the whole question classifies as a yes: a tail such
-     as "Send it?" is a complete yes on its own and, over Bluetooth output latency, could still
-     be playing when the mic opens. `{who}`
+     and the resolved arguments: `send_sms` reads "Text {who}: {body}. Send it, yes or no?",
+     `place_call` reads "Call {who}, yes or no?", and any other confirming tool reads
+     "{summary}. Go ahead, yes or no?". A tail such as "Send it?" or "Go ahead?" is a complete
+     yes on its own and, over Bluetooth output latency, the last half second of the question
+     could still be playing when the mic opens; ending every question on "no" makes every tail
+     of it, from the last word to the whole text, classify as a no, never a yes. `{who}`
      is the contact label read naturally ("Mom's mobile") with the digits dropped, or the
      number spelled digit by digit when there is no label. The read-back carries the real
      name and number, so it is built and spoken on the phone and never sent to the Mac.

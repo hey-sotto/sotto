@@ -91,12 +91,12 @@ class SpokenConfirmationTest {
         val args = mapOf("to" to "+14155550123", "body" to "I'm on my way home")
 
         assertEquals(
-            "Text Mom's mobile: I'm on my way home. Should I send it?",
+            "Text Mom's mobile: I'm on my way home. Send it, yes or no?",
             SpokenConfirmation.readBack("send_sms", args, "Mom's mobile"),
         )
         // A body that already ends a sentence keeps its own punctuation.
         assertEquals(
-            "Text Mom's mobile: On my way! Should I send it?",
+            "Text Mom's mobile: On my way! Send it, yes or no?",
             SpokenConfirmation.readBack("send_sms", args + ("body" to "On my way!"), "Mom's mobile"),
         )
     }
@@ -106,7 +106,7 @@ class SpokenConfirmationTest {
         val args = mapOf("to" to "+14155550123", "body" to "Running late")
 
         assertEquals(
-            "Text 1 4 1 5 5 5 5 0 1 2 3: Running late. Should I send it?",
+            "Text 1 4 1 5 5 5 5 0 1 2 3: Running late. Send it, yes or no?",
             SpokenConfirmation.readBack("send_sms", args, null),
         )
     }
@@ -114,7 +114,7 @@ class SpokenConfirmationTest {
     @Test
     fun readBackForACallNamesTheContact() {
         assertEquals(
-            "Call Mom's mobile. Should I call?",
+            "Call Mom's mobile, yes or no?",
             SpokenConfirmation.readBack("place_call", mapOf("to" to "+14155550123"), "Mom's mobile"),
         )
     }
@@ -122,11 +122,11 @@ class SpokenConfirmationTest {
     @Test
     fun readBackForAnotherHighRiskToolUsesTheSummary() {
         assertEquals(
-            "Turn on airplane mode. Should I go ahead?",
+            "Turn on airplane mode. Go ahead, yes or no?",
             SpokenConfirmation.readBack("toggle_setting", emptyMap(), null, summary = "Turn on airplane mode?"),
         )
         assertEquals(
-            "Run toggle_setting. Should I go ahead?",
+            "Run toggle_setting. Go ahead, yes or no?",
             SpokenConfirmation.readBack("toggle_setting", emptyMap(), null),
         )
     }
@@ -142,9 +142,10 @@ class SpokenConfirmationTest {
     }
 
     @Test
-    fun noReadBackOrReAskEndsInSomethingThatIsAYesOnItsOwn() {
-        // Over Bluetooth the tail of the question can reach a mic that opens a beat too early, so
-        // neither the last sentence nor the whole question may classify as a yes.
+    fun noTailOfAnyReadBackOrReAskIsAYes() {
+        // Over Bluetooth the tail of the question can reach a mic that opens a beat too early, and
+        // a capture may hold only its last half second, so no suffix of the question, from its
+        // last word to the whole text, may classify as a yes.
         val spoken =
             listOf(
                 SpokenConfirmation.readBack("send_sms", mapOf("to" to "+14155550123", "body" to "ok"), "Mom's mobile"),
@@ -158,9 +159,11 @@ class SpokenConfirmationTest {
                 SpokenConfirmation.reask("toggle_setting"),
             )
         for (question in spoken) {
-            val lastSentence = question.split(Regex("(?<=[.!?:])\\s+")).last()
-            assertNotEquals(question, SpokenAnswer.YES, SpokenConfirmation.classify(lastSentence))
-            assertNotEquals(question, SpokenAnswer.YES, SpokenConfirmation.classify(question))
+            val words = question.trim().split(Regex("\\s+"))
+            for (count in 1..words.size) {
+                val tail = words.takeLast(count).joinToString(" ")
+                assertNotEquals("\"$tail\" from \"$question\"", SpokenAnswer.YES, SpokenConfirmation.classify(tail))
+            }
         }
     }
 }

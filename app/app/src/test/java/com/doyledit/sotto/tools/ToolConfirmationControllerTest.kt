@@ -333,4 +333,45 @@ class ToolConfirmationControllerTest {
         assertEquals("a request with no read-back speaks its prompt", "Run send_sms?", withDefaults.readBack)
         assertEquals(emptyMap<String, String>(), withDefaults.arguments)
     }
+
+    /** A voice surface that speaks only the requests of the turn it sent. */
+    private class OwnTurnOnly(
+        private val turnId: String,
+        val asked: MutableList<String>,
+    ) : VoiceConfirmer {
+        override fun canAsk(request: ConfirmationRequest): Boolean = request.turnId == turnId
+
+        override suspend fun ask(request: ConfirmationRequest): Decision? {
+            asked += "$turnId:${request.invocationId}"
+            return Decision.APPROVED
+        }
+    }
+
+    @Test
+    fun twoOverlappingSurfacesEachSpeakOnlyTheirOwnTurnsRequest() =
+        runTest {
+            // In-app voice mode and the wake overlay can both be open with a spoken turn each.
+            val controller = ToolConfirmationController()
+            val asked = mutableListOf<String>()
+            val inApp = OwnTurnOnly("turn-in-app", asked)
+            val overlay = OwnTurnOnly("turn-overlay", asked)
+            controller.registerVoice(inApp)
+            controller.registerVoice(overlay)
+
+            assertEquals(Decision.APPROVED, controller.confirm(request("call_1").copy(turnId = "turn-in-app")))
+            assertEquals(Decision.APPROVED, controller.confirm(request("call_2").copy(turnId = "turn-overlay")))
+            assertEquals(listOf("turn-in-app:call_1", "turn-overlay:call_2"), asked)
+
+            // A turn neither surface sent goes to the card.
+            val typed = async { controller.confirm(request("call_3").copy(turnId = "turn-typed")) }
+            runCurrent()
+            assertEquals("call_3", controller.state.value.pending?.invocationId)
+            controller.onIntent(ToolConfirmationIntent.Deny("call_3"))
+            assertEquals(Decision.DENIED, typed.await())
+
+            // Closing one surface leaves the other speaking its own turn.
+            controller.unregisterVoice(overlay)
+            assertEquals(Decision.APPROVED, controller.confirm(request("call_4").copy(turnId = "turn-in-app")))
+            assertEquals("turn-in-app:call_4", asked.last())
+        }
 }

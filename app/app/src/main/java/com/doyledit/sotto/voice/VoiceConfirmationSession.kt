@@ -189,15 +189,18 @@ class VoiceConfirmationSession(
 
     override fun canAsk(request: ConfirmationRequest): Boolean = !closed && mayAsk(request)
 
-    override suspend fun ask(request: ConfirmationRequest): Decision? =
-        mutex.withLock {
-            val epoch = withdrawals.get()
+    override suspend fun ask(request: ConfirmationRequest): Decision? {
+        // Read before waiting on the lock, so a withdraw (a mute, the screen going off) while this
+        // request queues behind another question also sends it to the card.
+        val epoch = withdrawals.get()
+        return mutex.withLock {
             when {
                 closed -> Decision.DENIED
                 !mayAsk(request) -> null
                 else -> converseInterruptibly(request, epoch)
             }
         }
+    }
 
     /**
      * Stop the question being asked and hand it to the card (the owner muted, or the surface
@@ -223,12 +226,21 @@ class VoiceConfirmationSession(
      * going off) can stop it. The job is published before it starts, then a withdraw or close
      * that landed since [ask] checked the surface cancels it before anything is spoken.
      */
+    @Suppress("TooGenericExceptionCaught")
     private suspend fun converseInterruptibly(
         request: ConfirmationRequest,
         epoch: Long,
     ): Decision? {
-        val watch = interrupts.watch { withdraw() }
+        var watch: AutoCloseable? = null
         return try {
+            // A question that cannot be interrupted (the receiver would not register) is not asked.
+            watch =
+                try {
+                    interrupts.watch { withdraw() }
+                } catch (failure: Exception) {
+                    Log.w(TAG, "could not watch for interrupts; using the card", failure)
+                    return null
+                }
             coroutineScope {
                 val conversation = async(start = CoroutineStart.LAZY) { converse(request) }
                 inFlight = conversation
@@ -244,7 +256,7 @@ class VoiceConfirmationSession(
                 }
             }
         } finally {
-            watch.close()
+            runCatching { watch?.close() }
             inFlight = null
             _state.value = ConfirmationVoiceState.IDLE
         }
@@ -264,8 +276,9 @@ class VoiceConfirmationSession(
 
     /**
      * Speak [question] and hear the answer. A question nobody heard is a no. A surface that may
-     * no longer ask once the question has played, or once the answer is in (the phone locked or
-     * the surface left the screen during the listen), returns null for the card, never a yes.
+     * no longer ask once the question has played returns null for the card. Once the answer is in,
+     * only a yes is checked again: a phone that locked (or a surface that left the screen) during
+     * the listen turns a yes into the card, while a no stands, since denying needs no unlock.
      */
     private suspend fun askOnce(
         request: ConfirmationRequest,
@@ -275,8 +288,8 @@ class VoiceConfirmationSession(
             !speak(question) -> SpokenAnswer.NO
             !mayAsk(request) -> null
             else -> {
-                val heard = listen()
-                if (mayAsk(request)) heard?.let(SpokenConfirmation::classify) ?: SpokenAnswer.NO else null
+                val answer = listen()?.let(SpokenConfirmation::classify) ?: SpokenAnswer.NO
+                if (answer == SpokenAnswer.YES && !mayAsk(request)) null else answer
             }
         }
 

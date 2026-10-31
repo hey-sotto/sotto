@@ -51,6 +51,12 @@ class TunnelingChatCompletionsClient(
     override fun stream(
         messages: List<ChatMessage>,
         voice: Boolean,
+    ): Flow<StreamEvent> = stream(messages, voice, null)
+
+    override fun stream(
+        messages: List<ChatMessage>,
+        voice: Boolean,
+        turnId: String?,
     ): Flow<StreamEvent> =
         flow {
             connector.open().use { connection ->
@@ -66,7 +72,7 @@ class TunnelingChatCompletionsClient(
                     return@use
                 }
 
-                output.write(httpRequest(messages, voice).toByteArray())
+                output.write(httpRequest(messages, voice, turnId).toByteArray())
                 output.flush()
                 streamHttpResponse(reader)
             }
@@ -180,6 +186,7 @@ class TunnelingChatCompletionsClient(
     private fun httpRequest(
         messages: List<ChatMessage>,
         voice: Boolean,
+        turnId: String?,
     ): String {
         val body =
             json.encodeToString(
@@ -192,23 +199,19 @@ class TunnelingChatCompletionsClient(
             append("Content-Type: application/json\r\n")
             append("Accept: text/event-stream\r\n")
             if (voice) append("X-Sotto-Voice: true\r\n")
+            // Only a well-formed id: the Mac refuses anything else with a 400, and a value that is
+            // not plain text must never reach the header block.
+            turnId?.takeIf(TURN_ID_FORMAT::matches)?.let { append("X-Sotto-Turn-Id: $it\r\n") }
             append("Content-Length: ${body.toByteArray().size}\r\n")
             append("Connection: close\r\n\r\n")
             append(body)
         }
     }
 
-    private fun ChatMessage.toWire() =
-        WireMessage(
-            role =
-                when (role) {
-                    Role.User -> "user"
-                    Role.Assistant -> "assistant"
-                },
-            content = content,
-        )
-
     companion object {
+        /** The `X-Sotto-Turn-Id` format the Mac accepts (api.md); anything else is not sent. */
+        val TURN_ID_FORMAT: Regex = Regex("^[0-9A-Za-z-]{8,64}$")
+
         /**
          * The failure code for a Mac that never answered: the dial failed, the transport
          * threw, or the stream died before it completed. It is the only failure the
@@ -245,6 +248,17 @@ class TunnelingChatCompletionsClient(
             }
     }
 }
+
+/** A transcript message as the completion request carries it. */
+private fun ChatMessage.toWire() =
+    WireMessage(
+        role =
+            when (role) {
+                Role.User -> "user"
+                Role.Assistant -> "assistant"
+            },
+        content = content,
+    )
 
 @Serializable
 private data class ControlRequest(val id: String, val method: String, val params: JsonObject)

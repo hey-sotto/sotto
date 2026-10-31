@@ -165,7 +165,7 @@ class ConversationViewModel(
     fun onIntent(intent: ConversationIntent) {
         when (intent) {
             is ConversationIntent.InputChanged -> _state.update { it.copy(input = intent.text) }
-            is ConversationIntent.Send -> send(intent.voice)
+            is ConversationIntent.Send -> send(intent.voice, intent.turnId)
             ConversationIntent.Retry -> retry()
             ConversationIntent.Reconnect -> linkStatusSource.recheck()
             ConversationIntent.LoadWorkspace -> loadWorkspace()
@@ -177,12 +177,15 @@ class ConversationViewModel(
         }
     }
 
-    private fun send(voice: Boolean) {
+    private fun send(
+        voice: Boolean,
+        turnId: String?,
+    ) {
         val current = _state.value
         if (!current.canSend) return
         val history = current.messages + ChatMessage(Role.User, current.input.trim())
         _state.update { it.copy(input = "") }
-        startTurn(history, voice)
+        startTurn(history, voice, turnId)
     }
 
     private fun retry() {
@@ -199,6 +202,7 @@ class ConversationViewModel(
     private fun startTurn(
         history: List<ChatMessage>,
         voice: Boolean = false,
+        turnId: String? = null,
     ) {
         retryHistory = null
         _state.update {
@@ -209,12 +213,13 @@ class ConversationViewModel(
             )
         }
         streamJob?.cancel()
-        streamJob = viewModelScope.launch { collectStream(history, voice) }
+        streamJob = viewModelScope.launch { collectStream(history, voice, turnId) }
     }
 
     private suspend fun collectStream(
         history: List<ChatMessage>,
         voice: Boolean,
+        turnId: String?,
     ) {
         var sawDone = false
         var servedLocally = false
@@ -222,7 +227,7 @@ class ConversationViewModel(
         val startNs = System.nanoTime()
         Log.i(TIMING_TAG, "turn sent")
         client
-            .stream(history, voice)
+            .stream(history, voice, turnId)
             .catch { failTurn(history) }
             .collect { event ->
                 when (event) {

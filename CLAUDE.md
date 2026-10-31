@@ -116,26 +116,35 @@ the **phone edge** and in **packaging**:
   I'm on my way home" must not end in a tap): an open voice surface registers a
   `VoiceConfirmationSession` with `ToolConfirmationController.registerVoice`, and a request is
   spoken instead of carded only when `VoiceSurfaceGate` allows it: the request's `turn_id` is one
-  the surface recorded as a turn it sent by voice (`recordVoiceTurn`), that turn is still running,
-  the surface is visible (lifecycle at least STARTED, which for the overlay is its session host
-  while shown), unmuted, and the phone is unlocked (`KeyguardManager`). **Spoken confirmation is
-  therefore dormant today**: the orchestrator stamps each `tool.invoke` with a fresh `turn_id`
-  (`tools_channel.current_turn_id()` falls back to a new id, since nothing enters `turn_scope`) and
-  the completion stream carries none, so the phone cannot prove any turn is its own and nothing
-  calls `recordVoiceTurn`; every request gets the card. Making it live needs the phone to mint a
-  turn id per voice send and the Mac to stamp it on that turn's invocations. The gate is checked
+  the surface minted for its own spoken send and that turn is still running, the surface is
+  visible (lifecycle at least STARTED, which for the overlay is its session host while shown),
+  unmuted, and the phone is unlocked (`KeyguardManager`). **The turn id**: every spoken send mints
+  a fresh lowercase UUID (`VoiceTurnTracker.begin`, recorded in the gate through the
+  `VoiceTurnRecorder` handle before the request goes out) and sends it as `X-Sotto-Turn-Id` on
+  the completion request (`ConversationIntent.Send(turnId)` -> `ChatCompletionsClient.stream`'s
+  turn-aware overload, which every decorator forwards; only a `^[0-9A-Za-z-]{8,64}$` value is sent);
+  a typed send carries none. The id is dropped when the turn ends (`ttsTurnActive` clears: reply
+  done or failed, barge-in, mode switch) or the surface goes away. A Mac that honors the header
+  stamps that id on the turn's `tool.invoke` frames (the orchestrator half lands with the
+  tools-over-sync PR 3), and the controller offers each request to every registered surface, so
+  in-app voice mode and the overlay each speak only their own turn's request. A Mac that ignores
+  the header stamps its own ids, which never match, so its requests go to the card. The gate is checked
   when the request arrives (`VoiceConfirmer.canAsk`), when the question starts, after it has
-  played, and once the answer is in (a lock during the listen turns a yes into the card); a typed
+  played, and once the answer is in (a lock during the listen turns a yes into the card, while a
+  no stands, since denying needs no unlock); a typed
   turn, a backgrounded app, or a locked phone gets the card and its tray alert (which needs an
   unlock), and muting, leaving the screen, or the screen going off (`ScreenOffInterrupts`, a
   receiver registered only while a question is live) hands the request to the card
   (`VoiceConfirmer.ask` returns null). A withdraw that lands before the question is published is
-  not lost: `withdraw` bumps an epoch the session re-checks before it starts the (lazily started)
-  conversation. The phone builds the read-back
+  not lost: `withdraw` bumps an epoch, read when `ask` is entered (before it waits on the session
+  lock, so a request queued behind a withdrawn question goes to the card too) and re-checked
+  before the (lazily started) conversation begins. An interrupt watch that cannot register hands
+  the request to the card. The phone builds the read-back
   itself in `SpokenConfirmation.readBack` from the resolved recipient and arguments ("Text Mom's
-  mobile: I'm on my way home. Should I send it?", "Call Mom's mobile. Should I call?", else
-  "{summary}. Should I go ahead?"; every question ends outside both word sets, because a tail
-  like "Send it?" is a complete yes and Bluetooth latency can carry it into the mic),
+  mobile: I'm on my way home. Send it, yes or no?", "Call Mom's mobile, yes or no?", else
+  "{summary}. Go ahead, yes or no?"; every question ends on "no", so every tail of it classifies
+  as a no, because a tail like "Send it?" is a complete yes and Bluetooth latency can carry the
+  last half second into the mic),
   carried on `ConfirmationRequest.readBack` next to the flattened `arguments`; it names the real
   contact, so it is never sent to the Mac. **The read-back must never be able to answer
   itself**: the on-device adapters cancel any capture and await its recorder
@@ -488,7 +497,7 @@ the **phone edge** and in **packaging**:
   hosts the **spoken tool confirmation** (see the Tools bullet): `rememberVoiceLoop` registers a
   `VoiceConfirmationSession` (registered only while visible and unmuted; muting or leaving the
   screen withdraws a live question to the card; closed on leave, which denies a question still
-  waiting), and the loop tells its gate whether its own spoken turn is still running. While the
+  waiting), mints a turn id for each spoken send and drops it when the turn ends. While the
   question owns the engines the loop's listen effect (which cancels any capture it left live as
   the question starts speaking), chime, finalText send, follow-up timer, and reply speech all
   stand down, and the surface shows the question as Speaking then Listening. The question cuts the reply's TTS stream only after the sentences already queued have

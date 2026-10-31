@@ -72,9 +72,10 @@ object SpokenConfirmation {
      * The question the phone speaks before it listens, built on the phone from the tool and its
      * resolved arguments, so it names who a text or call really reaches.
      *
-     * Every question ends in "Should I ...?", which is outside both word sets. A tail such as
-     * "Send it?" is a complete yes on its own, and over Bluetooth output latency the tail of the
-     * question can still be playing when the mic opens, so it must never read as an answer.
+     * Every question ends in ", yes or no?". A tail such as "Send it?" or "Go ahead?" is a
+     * complete yes on its own, and over Bluetooth output latency the last half second of the
+     * question can still be playing when the mic opens; ending on "no" means every tail of the
+     * question, from its last word to the whole text, reads as a no, never a yes.
      *
      * Arguments:
      *     tool: The tool `name` about to run.
@@ -94,12 +95,12 @@ object SpokenConfirmation {
             "send_sms" -> {
                 val body = args["body"]?.trim().orEmpty()
                 val message = if (body.isEmpty()) "Text $who." else "Text $who: ${asSentence(body)}"
-                "$message Should I send it?"
+                "$message Send it, yes or no?"
             }
-            "place_call" -> "Call $who. Should I call?"
+            "place_call" -> "Call $who, yes or no?"
             else -> {
                 val what = summary.trim().trimEnd { it in sentenceEnd }.trim().ifEmpty { "Run $tool" }
-                "$what. Should I go ahead?"
+                "$what. Go ahead, yes or no?"
             }
         }
     }

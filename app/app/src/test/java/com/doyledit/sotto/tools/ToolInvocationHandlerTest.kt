@@ -323,7 +323,10 @@ class ToolInvocationHandlerTest {
             job.join()
 
             val request = asked.single()
-            assertEquals("Text Mom's mobile: I'm on my way home. Should I send it?", request.readBack)
+            assertEquals("Text Mom's mobile: I'm on my way home. Send it, yes or no?", request.readBack)
+            // The turn id is the Mac's, as sent on the tool.invoke, never one minted here: it is
+            // what a voice surface matches against the turn it sent.
+            assertEquals("turn_1", request.turnId)
             assertEquals(mapOf("to" to "+14155550123", "body" to "I'm on my way home"), request.arguments)
             assertEquals("Mom (mobile) +14155550123", request.recipient)
             // The Mac's own wording stays the prompt (and the tray alert's text).

@@ -40,7 +40,7 @@ class VoiceConfirmationSessionTest {
             prompt = "Text Mom?",
             recipient = "Mom (mobile) +14155550123",
             arguments = mapOf("to" to "+14155550123", "body" to "I'm on my way home"),
-            readBack = "Text Mom's mobile: I'm on my way home. Send it?",
+            readBack = "Text Mom's mobile: I'm on my way home. Send it, yes or no?",
         )
 
     /** Records what was said and the order of speech, listens, and chimes. */
@@ -160,7 +160,7 @@ class VoiceConfirmationSessionTest {
     @Test
     fun theReAskForACallAsksForAYesItCanAccept() =
         runTest {
-            val call = request.copy(tool = "place_call", readBack = "Call Mom's mobile. Should I call?")
+            val call = request.copy(tool = "place_call", readBack = "Call Mom's mobile, yes or no?")
             val script = Script({ "Hmm?" }, { "Yes." })
 
             assertEquals(Decision.APPROVED, session(script).ask(call))
@@ -270,6 +270,52 @@ class VoiceConfirmationSessionTest {
 
             assertNull(subject.ask(request))
             assertTrue("no read-back may play after a withdraw", script.events.isEmpty())
+        }
+
+    @Test
+    fun aDeviceThatLocksDuringTheListenStillHonorsANo() =
+        runTest {
+            // Denying needs no unlock, so a spoken no stands even if the phone locked meanwhile.
+            var unlocked = true
+            val script =
+                Script({
+                    unlocked = false
+                    "No."
+                })
+
+            assertEquals(Decision.DENIED, session(script, mayAsk = { unlocked }).ask(request))
+        }
+
+    @Test
+    fun aRequestQueuedBehindAWithdrawnQuestionGoesToTheCard() =
+        runTest {
+            val script = Script({ awaitCancellation() }, { "Yes." })
+            val subject = session(script)
+            val first = async { subject.ask(request) }
+            runCurrent()
+            // A second request waits behind the first question.
+            val second = async { subject.ask(request.copy(invocationId = "call_2")) }
+            runCurrent()
+
+            // The owner mutes (or the screen goes off) while both are pending.
+            subject.withdraw()
+
+            assertNull(first.await())
+            assertNull("the queued request must not be asked after a withdraw", second.await())
+            assertEquals("only the first question was ever spoken", 1, script.events.count { it.startsWith("say:") })
+        }
+
+    @Test
+    fun aWatchThatThrowsHandsTheQuestionToTheCard() =
+        runTest {
+            val script = Script({ "Yes." })
+            val failing = QuestionInterrupts { error("receiver registration refused") }
+
+            val subject = session(script, interrupts = failing)
+
+            assertNull(subject.ask(request))
+            assertTrue("nothing is spoken without the interrupt watch", script.events.isEmpty())
+            assertEquals(ConfirmationVoiceState.IDLE, subject.state.value)
         }
 
     @Test

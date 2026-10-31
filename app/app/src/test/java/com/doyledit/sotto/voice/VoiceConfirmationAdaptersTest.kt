@@ -36,6 +36,8 @@ class VoiceConfirmationAdaptersTest {
             tool = "send_sms",
             risk = Risk.HIGH,
             prompt = "Text Mom?",
+            // Echo-prone on purpose (the old wording): its tail alone is a complete yes, so a
+            // capture that hears it proves the release ordering, not the wording.
             readBack = "Text Mom's mobile: I'm on my way home. Send it?",
         )
 
