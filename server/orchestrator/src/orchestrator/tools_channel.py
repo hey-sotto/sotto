@@ -46,12 +46,16 @@ the newest stream per peer: a phone that reconnects replaces its older stream,
 which is closed, so a dead stream queued in the sidecar never shadows a live one.
 A tool call goes to the peer whose stream attached most recently.
 
+A tool call's ``turn_id`` is the one bound by :func:`turn_scope`. The completion
+route binds it from the ``X-Sotto-Turn-Id`` header (api.md section 7.7), which the
+phone sends on a voice turn so it can match a confirmation request to the turn it
+spoke; with no header each invocation gets a fresh id.
+
 A few public seams here are working and covered by tests but have no production
 caller yet: :meth:`SidecarControlChannel.granted_capabilities` is staged for the
 compose-time capability gate (``resolve_exposure`` / ``ToolExposure`` in
-:mod:`orchestrator.tools`), and :func:`turn_scope` with
-:meth:`SidecarControlChannel.cancel_turn` are staged for the voice barge-in path.
-Their per-symbol docstrings note the intended consumer.
+:mod:`orchestrator.tools`), and :meth:`SidecarControlChannel.cancel_turn` is staged
+for the voice barge-in path. Their per-symbol docstrings note the intended consumer.
 """
 
 from __future__ import annotations
@@ -60,7 +64,7 @@ import asyncio
 import contextlib
 import contextvars
 import logging
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -86,10 +90,10 @@ CLOSE_TIMEOUT_S = 2.0
 # bloat the card text or the narrated line.
 _MAX_SUMMARY_ARG_LEN = 40
 
-# The orchestrator has no turn_id of its own today, so the channel takes one from
-# this contextvar when a caller (a future voice/barge-in path) sets a turn scope,
-# and otherwise mints a fresh ULID per invocation. Threading it here keeps the
-# ``ToolChannel`` Protocol and the agent loop untouched (tools.md 3.2 turn_id).
+# The turn id a tool call carries. The completion route binds it from the phone's
+# ``X-Sotto-Turn-Id`` header (api.md 7.7) for the whole turn, streamed or buffered;
+# outside a scope the channel mints a fresh ULID per invocation. Threading it here
+# keeps the ``ToolChannel`` Protocol and the agent loop untouched (tools.md 3.2).
 _current_turn_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "sotto_current_turn_id", default=None
 )
@@ -99,10 +103,12 @@ _current_turn_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 def turn_scope(turn_id: str) -> Iterator[None]:
     """Bind a ``turn_id`` for every tool invocation dispatched inside the block.
 
-    Lets a caller group a turn's invocations under one id so a barge-in can cancel
-    the whole turn (tools.md section 3.7). Outside any scope the channel mints a
-    fresh id per invocation. No production path binds a scope yet; its consumer is
-    the voice barge-in path, and today it is exercised only by tests.
+    Groups a turn's invocations under one id, so the phone can match a
+    confirmation request to the voice turn it sent and either side can cancel the
+    whole turn (tools.md sections 3.2 and 3.7). Outside any scope the channel mints
+    a fresh id per invocation. The completion route binds it from the
+    ``X-Sotto-Turn-Id`` header; a streamed turn's body binds it through
+    :func:`iterate_in_turn_scope`, since the body runs after the handler returns.
 
     Arguments:
         turn_id: The agent turn id to bind for the duration of the block.
@@ -112,6 +118,37 @@ def turn_scope(turn_id: str) -> Iterator[None]:
         yield
     finally:
         _current_turn_id.reset(token)
+
+
+async def iterate_in_turn_scope[T](body: AsyncIterator[T], turn_id: str) -> AsyncIterator[T]:
+    """Yield ``body``'s items, running each step of it inside :func:`turn_scope`.
+
+    A streamed response iterates its body after the route handler has returned, so
+    a scope the handler opened has already closed. The scope is bound around each
+    step rather than across a ``yield``: a step always starts and ends in the task
+    that awaits it, so the binding never leaks into the consumer, and a body closed
+    from another task (a client disconnect) still resets cleanly.
+
+    Arguments:
+        body: The iterator to run in the scope.
+        turn_id: The turn id every step binds.
+
+    Yields:
+        Each item of ``body``, unchanged.
+    """
+    try:
+        while True:
+            with turn_scope(turn_id):
+                try:
+                    item = await anext(body)
+                except StopAsyncIteration:
+                    return
+            yield item
+    finally:
+        aclose = getattr(body, "aclose", None)
+        if aclose is not None:
+            with turn_scope(turn_id):
+                await aclose()
 
 
 def current_turn_id() -> str | None:

@@ -22,7 +22,12 @@ from orchestrator import appctrl
 from orchestrator.audit import InMemoryAuditLog
 from orchestrator.model.types import ToolCall, ToolSpec
 from orchestrator.sidecar import SidecarTimeoutError, SidecarUnavailableError
-from orchestrator.tools_channel import SidecarControlChannel, turn_scope
+from orchestrator.tools_channel import (
+    SidecarControlChannel,
+    current_turn_id,
+    iterate_in_turn_scope,
+    turn_scope,
+)
 
 _PEER = "d75a3f00000000000000000000000000000000000000000000000000000000e0"
 
@@ -810,3 +815,30 @@ async def test_caps_report_cached_on_connect() -> None:
         assert grants[0].peer_id == _PEER
     finally:
         await channel.aclose()
+
+
+async def test_iterate_in_turn_scope_binds_each_step_and_never_the_consumer() -> None:
+    """A streamed body sees the turn id on every step; its consumer never does."""
+    seen: list[str | None] = []
+    closed_in_scope: list[str | None] = []
+
+    async def body():  # type: ignore[no-untyped-def]
+        try:
+            for item in range(3):
+                seen.append(current_turn_id())
+                yield item
+        finally:
+            closed_in_scope.append(current_turn_id())
+
+    consumer: list[str | None] = []
+    scoped = iterate_in_turn_scope(body(), "turn-0123456789")
+    async for _item in scoped:
+        consumer.append(current_turn_id())
+        if len(consumer) == 2:
+            break
+    await scoped.aclose()  # type: ignore[attr-defined]
+
+    assert seen == ["turn-0123456789", "turn-0123456789"]
+    assert consumer == [None, None]
+    assert closed_in_scope == ["turn-0123456789"]
+    assert current_turn_id() is None

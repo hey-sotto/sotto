@@ -43,6 +43,7 @@ import base64
 import contextlib
 import functools
 import logging
+import re
 import threading
 import time
 import uuid
@@ -134,7 +135,7 @@ from orchestrator.sync_acceptor import SyncAcceptor
 from orchestrator.sync_engine import SyncHub
 from orchestrator.sync_store import SyncStore, build_sync_store
 from orchestrator.tool_dispatch import ServerToolFn, SidecarToolDispatcher
-from orchestrator.tools_channel import SidecarControlChannel
+from orchestrator.tools_channel import SidecarControlChannel, iterate_in_turn_scope, turn_scope
 from orchestrator.turn_tools import apply_turn_tools, normalize_peer
 from orchestrator.vector_index import build_vector_index
 from orchestrator.voice import router as voice_router
@@ -1061,6 +1062,40 @@ def resolve_project_chat(
     return project, chat_id
 
 
+# A phone-chosen turn id (api.md 7.7): a ULID or a hyphenated UUID fits.
+_TURN_ID_PATTERN = re.compile(r"[0-9A-Za-z-]{8,64}")
+
+
+def _check_turn_id(value: str | None) -> str | None:
+    """Return the ``X-Sotto-Turn-Id`` header's value, refusing a malformed one.
+
+    The id is advisory correlation only: it is copied onto every ``tool.invoke`` of
+    the turn so the phone can match a confirmation request to the voice turn it
+    sent (tools.md 3.2). It grants nothing.
+
+    Arguments:
+        value: The header value, or None when the header is absent.
+
+    Returns:
+        The turn id, or None when the header is absent.
+
+    Raises:
+        APIError: 400 ``invalid_turn_id`` when the value is not 8 to 64 ASCII
+            letters, digits, or hyphens.
+    """
+    if value is None:
+        return None
+    if _TURN_ID_PATTERN.fullmatch(value) is None:
+        raise APIError(
+            status_code=400,
+            message="X-Sotto-Turn-Id must be 8 to 64 letters, digits, or hyphens",
+            type_="invalid_request_error",
+            param="X-Sotto-Turn-Id",
+            code="invalid_turn_id",
+        )
+    return value
+
+
 def _pick_id(header: str | None, body: str | None, *, field: str) -> str | None:
     """Choose the canonical id between header and body (api.md section 7.3).
 
@@ -1574,6 +1609,7 @@ async def chat_completions(
     x_sotto_chat_id: str | None = Header(default=None),
     x_sotto_voice: str | None = Header(default=None),
     x_sotto_peer: str | None = Header(default=None),
+    x_sotto_turn_id: str | None = Header(default=None),
 ) -> ChatCompletionResponse | StreamingResponse:
     """Complete a chat conversation (api.md sections 5-8).
 
@@ -1595,14 +1631,17 @@ async def chat_completions(
         x_sotto_voice: Set when the reply will be spoken.
         x_sotto_peer: The verified peer the sidecar stamped, recorded on audited tool
             invocations.
+        x_sotto_turn_id: The phone's own id for this turn (api.md 7.7), carried on
+            every ``tool.invoke`` the turn dispatches, or None for a fresh id each.
 
     Returns:
         An OpenAI-compatible chat completion response, or a streaming SSE response
         when ``stream`` is true.
 
     Raises:
-        APIError: 400 ``messages_empty`` for empty messages, 404 ``model_not_found``
-            for a ``model`` other than ``"sotto"``, or the routing errors from
+        APIError: 400 ``messages_empty`` for empty messages, 400 ``invalid_turn_id``
+            for a malformed ``X-Sotto-Turn-Id``, 404 ``model_not_found`` for a
+            ``model`` other than ``"sotto"``, or the routing errors from
             ``_resolve_routing``.
     """
     if not request.messages:
@@ -1613,6 +1652,8 @@ async def chat_completions(
             param="messages",
             code="messages_empty",
         )
+    # Refused before any routing side effect, so a bad id never leaves a chat behind.
+    turn_id = _check_turn_id(x_sotto_turn_id)
 
     history = [ModelMessage(role=m.role, content=m.content) for m in request.messages]
     # A client whose reply is spoken (the app's on-device voice mode) sets X-Sotto-Voice
@@ -1656,6 +1697,7 @@ async def chat_completions(
             x_sotto_project_id=x_sotto_project_id,
             x_sotto_chat_id=x_sotto_chat_id,
             x_sotto_peer=x_sotto_peer,
+            turn_id=turn_id,
         )
     except BaseException:
         lease.release()
@@ -1719,6 +1761,7 @@ async def _complete_on_model(
     x_sotto_project_id: str | None,
     x_sotto_chat_id: str | None,
     x_sotto_peer: str | None = None,
+    turn_id: str | None = None,
 ) -> ChatCompletionResponse | StreamingResponse:
     """Run a completion turn on ``model``, which the turn holds through ``lease``.
 
@@ -1737,6 +1780,7 @@ async def _complete_on_model(
         x_sotto_project_id: The ``X-Sotto-Project-Id`` routing header.
         x_sotto_chat_id: The ``X-Sotto-Chat-Id`` routing header.
         x_sotto_peer: The ``X-Sotto-Peer`` header the sidecar stamped, or None.
+        turn_id: The validated ``X-Sotto-Turn-Id``, or None.
 
     Returns:
         The aggregated completion, or the streamed SSE response.
@@ -1797,6 +1841,7 @@ async def _complete_on_model(
             model=model,
             lease=lease,
             peer_id=normalize_peer(x_sotto_peer),
+            turn_id=turn_id,
         )
     except BaseException:
         # The response never formed (or the buffered turn failed), so no title is
@@ -1820,6 +1865,7 @@ async def _run_routed_turn(
     model: str,
     lease: ModelLease,
     peer_id: str | None = None,
+    turn_id: str | None = None,
 ) -> ChatCompletionResponse | StreamingResponse:
     """Run a turn whose project and chat are resolved. See :func:`_complete_on_model`.
 
@@ -1836,6 +1882,8 @@ async def _run_routed_turn(
         model: The backend tag the turn runs on.
         lease: The turn's hold on ``model``.
         peer_id: The verified peer the sidecar stamped, or None.
+        turn_id: The phone's id for this turn, bound for every tool call it makes
+            (tools.md 3.2), or None for a fresh id per call.
 
     Returns:
         The aggregated completion, or the streamed SSE response.
@@ -1894,6 +1942,10 @@ async def _run_routed_turn(
             ),
             after_reply=title_chat,
         )
+        if turn_id is not None:
+            # The body runs after this handler returns, so the scope is bound inside
+            # it, around every step, not here (a `with` here would have exited).
+            body = iterate_in_turn_scope(body, turn_id)
         headers = {
             "Cache-Control": "no-cache",
             "Connection": "keep-alive",
@@ -1916,9 +1968,10 @@ async def _run_routed_turn(
     # The lease covers the reply and the new chat's title after it, which runs on
     # the same model before the response returns (#396).
     try:
-        turn = await run_agent_turn_buffered(
-            ctx, client=client, model=model, dispatcher=_tool_dispatcher, audit=_audit_log
-        )
+        with turn_scope(turn_id) if turn_id is not None else contextlib.nullcontext():
+            turn = await run_agent_turn_buffered(
+                ctx, client=client, model=model, dispatcher=_tool_dispatcher, audit=_audit_log
+            )
         # A backend that failed mid-turn yields finish_reason "error". Surface it as
         # a 502 rather than a 200 with empty content, and return before persisting
         # so a failed generation never pollutes the canonical store (api.md section

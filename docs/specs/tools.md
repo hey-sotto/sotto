@@ -303,6 +303,16 @@ Every control message shares this envelope:
 | `v` | int | Protocol version. Currently `1`. |
 | `id` | string | Unique message id (ULID recommended). |
 | `turn_id` | string | The agent turn this message belongs to. Lets either side cancel a whole turn on barge-in. |
+
+Every `tool.invoke` of one completion turn carries the same `turn_id`. When the
+turn's `POST /v1/chat/completions` carried an `X-Sotto-Turn-Id` header (api.md
+section 7.7), that `turn_id` is exactly the header's value, on every `tool.invoke`
+and on any `turn.cancel` for the turn, streamed or buffered. The phone sends the
+header on each voice turn and speaks a confirmation request (section 3.4) only
+when the request's `turn_id` is one it sent by voice, so a turn typed on one
+surface can never be approved by voice on another. Without the header each
+`tool.invoke` gets a fresh id. The id is correlation only: it changes no tool
+enablement, confirmation policy, or peer check.
 | `ts` | number | Unix seconds, float. |
 
 Control message types:

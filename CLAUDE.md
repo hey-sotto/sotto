@@ -45,7 +45,12 @@ the **phone edge** and in **packaging**:
   runs the `ToolLoopController`, which opens the `sotto/ctrl/1` control stream to the paired
   Mac (via `MacPeerStore`), keeps it attached with reconnect, and pumps `tool.invoke` frames
   through a single `ToolInvocationHandler` (emitting the opening `caps.report`); results are
-  written back (#251). The native `send_sms` executor is the first real device action, wired
+  written back (#251). The phone's voice turn id now reaches its tool calls: the completion
+  route binds an `X-Sotto-Turn-Id` header (api.md 7.7, a `400 invalid_turn_id` when malformed)
+  as the `turn_id` of every `tool.invoke` and `turn.cancel` of that turn (inside the streamed
+  body via `iterate_in_turn_scope`, since a scope opened in the handler has exited by then), so
+  the phone's spoken confirmation, which answers only a `turn_id` it sent by voice, is live. The
+  native `send_sms` executor is the first real device action, wired
   into the `DeviceToolExecutorRegistry` and gated behind per-use confirmation (#252). Every
   other non-Shizuku phone tool now has a native `DeviceToolExecutor` too (place_call, timers
   and alarms, calendar read/write, notifications, the intent tools, clipboard, battery, media,
