@@ -147,7 +147,7 @@ class ContactResolver(private val source: ContactSource) {
 
     /**
      * Every number of [contacts], each labelled like `Mom (mobile)`. Two numbers whose labels
-     * would read the same get an ordinal instead (`Mom (mobile 1)`, `Mom (mobile 2)`), assigned
+     * would read the same get an ordinal instead (`Mom (mobile, #1)`, `Mom (mobile, #2)`), assigned
      * by sorting on the number so it is stable. The number itself never appears in a label: the
      * labels are what the model sees, and it is relayed off the phone.
      */
