@@ -387,7 +387,10 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     in the background it learns the Mac's device id, brings ``tool_policy`` in step
     with the change log, and then serves every phone ``sotto/sync/1`` stream.
     Shutdown closes its sessions and its pending attach, then waits for any write
-    the sync hub still has in flight.
+    the sync hub still has in flight. With tool dispatch on as well, the phone
+    control channel starts its attach loop beside it, so a phone's control stream
+    (and its opening ``caps.report``) is taken as soon as the phone connects;
+    shutdown cancels the pending attach and closes every control stream first.
 
     Audit debug mode is an active, announced state, not a silent flag (tools.md
     7.4): when it is actually recording argument content, a warning is logged at
@@ -415,9 +418,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     acceptor = sync_acceptor
     if acceptor is not None:
         await acceptor.start()
+    control = _control_channel()
+    if control is not None:
+        await control.start()
     try:
         yield
     finally:
+        if control is not None:
+            await control.aclose()
         if acceptor is not None:
             await acceptor.aclose()
         await sync_hub.aclose()
@@ -673,10 +681,10 @@ def _build_tool_channel(
     """Build the phone control channel from config, or None when it is not configured.
 
     The channel round-trips client-side tool calls to the phone over the sidecar's
-    tool-control stream (tools.md section 3). It attaches lazily on the first client
-    tool call, so construction here opens no connection and needs no live phone or
-    sidecar: the channel is safe to build at import even when neither is running,
-    and a client call simply resolves to ``unavailable`` until a stream attaches.
+    tool-control stream (tools.md section 3). Construction opens no connection and
+    needs no live phone or sidecar, so the channel is safe to build at import; the
+    lifespan starts its attach loop, and a client call resolves to ``unavailable``
+    until a stream attaches.
 
     Arguments:
         sidecar_socket: The sidecar control-socket path, or None to leave the phone
@@ -692,6 +700,15 @@ def _build_tool_channel(
         return None
     client = SidecarClient(sidecar_socket)
     return SidecarControlChannel(client.attach_control, audit=audit)
+
+
+def _control_channel() -> SidecarControlChannel | None:
+    """Return the process dispatcher's phone control channel, if it has one.
+
+    Read at call time, so a test that swaps ``_tool_dispatcher`` is honored.
+    """
+    channel = getattr(_tool_dispatcher, "channel", None)
+    return channel if isinstance(channel, SidecarControlChannel) else None
 
 
 def _build_tool_dispatcher(audit: AuditLog | None = None) -> SidecarToolDispatcher | None:

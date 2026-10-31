@@ -233,7 +233,8 @@ async def publish_tool_toggle(
     whose clock runs ahead cannot make it lose). The hub's projection hook writes
     the ``tool_policy`` row; last-write-wins is the log's. The read, the stamp and
     the publish run under one process-wide lock, so two Mac writes to one key at
-    once never tie.
+    once never tie. That section runs to completion even when the caller is
+    cancelled, and keeps the lock until it does.
 
     Arguments:
         hub: The sync hub the change is published through.
@@ -259,20 +260,46 @@ async def publish_tool_toggle(
     """
     key_scope = GLOBAL_SCOPE if scope == "global" else str(scope_id)
     change_id = tool_toggle_id(key_scope, tool_name)
-    async with _publish_lock():
-        return await _publish_tool_toggle_locked(
-            hub,
-            store,
-            change_id=change_id,
-            key_scope=key_scope,
-            tool_name=tool_name,
-            scope=scope,
-            scope_id=scope_id,
-            enabled=enabled,
-            confirm=confirm,
-            mac_device_id=mac_device_id,
-            updated_at_ms=updated_at_ms,
-        )
+    lock = _publish_lock()
+
+    async def locked() -> ToolPolicy | None:
+        async with lock:
+            return await _publish_tool_toggle_locked(
+                hub,
+                store,
+                change_id=change_id,
+                key_scope=key_scope,
+                tool_name=tool_name,
+                scope=scope,
+                scope_id=scope_id,
+                enabled=enabled,
+                confirm=confirm,
+                mac_device_id=mac_device_id,
+                updated_at_ms=updated_at_ms,
+            )
+
+    # One shielded task holds the lock from the read through the publish. The hub
+    # finishes a publish whose caller was cancelled (a client disconnect, say), so
+    # releasing the lock at the cancel would let the next unstamped write read the
+    # record before that publish lands, stamp the same time, and tie with it. The
+    # hub tracks the task, so shutdown waits for it too.
+    task = asyncio.ensure_future(locked())
+    hub.track(task)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # The caller is gone, so nobody will see a failure: log it here.
+        task.add_done_callback(_log_orphaned_publish)
+        raise
+
+
+def _log_orphaned_publish(task: asyncio.Future[ToolPolicy | None]) -> None:
+    """Log the failure of a toggle publish whose caller was cancelled."""
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        _logger.error("a tool toggle publish failed after its caller left", exc_info=exc)
 
 
 async def _publish_tool_toggle_locked(

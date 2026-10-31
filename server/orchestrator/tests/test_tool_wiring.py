@@ -12,10 +12,13 @@ without any network.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from orchestrator import main
 from orchestrator.model.types import ToolCall, ToolSpec
+from orchestrator.tools_channel import SidecarControlChannel
 
 
 def _web_search_spec() -> ToolSpec:
@@ -74,3 +77,26 @@ async def test_enabled_without_searxng_leaves_web_search_unimplemented(
     assert result.status == "unavailable"
     assert result.error is not None
     assert result.error["code"] == "not_implemented"
+
+
+async def test_lifespan_keeps_the_control_channel_attached(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The lifespan starts the control channel's attach loop and stops it on shutdown.
+
+    The sidecar socket here does not exist, so every attach fails and the loop
+    keeps retrying; shutdown must still end it cleanly.
+    """
+    monkeypatch.setenv("SOTTO_TOOLS_ENABLED", "true")
+    monkeypatch.setenv("SOTTO_SIDECAR_SOCKET", str(tmp_path / "absent.sock"))
+    dispatcher = main._build_tool_dispatcher()
+    assert dispatcher is not None
+    channel = dispatcher.channel
+    assert isinstance(channel, SidecarControlChannel)
+    monkeypatch.setattr(main, "_tool_dispatcher", dispatcher)
+    monkeypatch.setattr(main, "sync_acceptor", None)
+
+    assert not channel.running
+    async with main.lifespan(main.app):
+        assert channel.running
+    assert not channel.running

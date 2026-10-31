@@ -480,7 +480,7 @@ class SidecarClient:
             raise
         return DataTunnel(reader, writer, info)
 
-    async def attach_control(self) -> ControlStream:
+    async def attach_control(self, *, timeout: float | None = None) -> ControlStream:
         """Attach to the next inbound tool-control stream from a phone.
 
         ``control.attach`` pulls the next accepted control stream the listener
@@ -489,20 +489,26 @@ class SidecarClient:
         a fresh connection, issues ``control.attach``, and on success hands back a
         :class:`ControlStream` bound to the verified peer whose NodeId the sidecar
         returns out of band (tools.md section 3.1). Only a listener sidecar accepts
-        ``control.attach``; a dialer rejects it with ``unknown_method``.
+        ``control.attach``; a dialer rejects it with ``unknown_method``. The
+        sidecar answers only once a phone has opened a stream, so the control
+        channel's attach loop passes no ``timeout`` and keeps the call pending.
+
+        Arguments:
+            timeout: Seconds to wait for the sidecar's answer, or None to wait for
+                as long as it takes a stream to arrive.
 
         Returns:
             A connected :class:`ControlStream` carrying the peer identity and the
             length-prefixed appctrl frames.
 
         Raises:
-            SidecarUnavailableError: The connection could not be established or the
-                sidecar closed it before responding.
+            SidecarUnavailableError: The connection could not be established, the
+                sidecar closed it before responding, or ``timeout`` elapsed.
             SidecarRPCError: The sidecar returned ``ok:false`` (for example
-                ``unknown_method`` on a dialer, or no stream is pending).
+                ``unknown_method`` on a dialer).
             SidecarProtocolError: The ``control.attach`` result was malformed.
         """
-        reader, writer, info = await self._attach(None, self._connect_timeout)
+        reader, writer, info = await self._attach(None, timeout)
         return ControlStream(reader, writer, info)
 
     async def attach_stream(self, alpn: str, *, timeout: float | None = None) -> SyncStream:

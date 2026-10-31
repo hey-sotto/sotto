@@ -724,6 +724,45 @@ async def test_concurrent_unstamped_puts_on_one_key_both_land_in_order(
     assert record.fields["enabled"] is True
 
 
+async def test_a_cancelled_put_still_orders_before_the_next_unstamped_put(
+    client: httpx.AsyncClient, isolated_store: ChatStore, synced_mac: SyncAcceptor
+) -> None:
+    """A PUT whose caller left mid-publish keeps the key until its write lands.
+
+    The hub finishes a publish whose caller was cancelled. The next unstamped write
+    to the key must read that write's record and stamp past it, not tie with it.
+    """
+    hub = synced_mac.hub
+    ahead = 4_000_000_000_000  # A phone record stamped decades ahead.
+    await hub.publish(_phone_toggle("set_timer", updated_at=ahead, enabled=True, confirm="default"))
+
+    async with hub.ordering():
+        # The first write blocks inside the hub's publish, behind the ordering lock.
+        first = asyncio.create_task(
+            client.put("/v1/tools/policy", json={"tool_name": "set_timer", "enabled": False})
+        )
+        await asyncio.sleep(0.1)
+        first.cancel()  # The client disconnected mid-publish.
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        second = asyncio.create_task(
+            client.put("/v1/tools/policy", json={"tool_name": "set_timer", "enabled": True})
+        )
+        await asyncio.sleep(0.1)
+
+    resp = await asyncio.wait_for(second, 5.0)
+    await hub.aclose()
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["enabled"] is True
+    record = hub.store.get("tool:global:set_timer")
+    assert record is not None and record.fields is not None
+    assert record.updated_at == ahead + 2
+    assert record.fields["enabled"] is True
+    row = isolated_store.get_tool_policy("set_timer", "global", None)
+    assert row is not None and row.enabled is True
+
+
 class _LateSidecar:
     """A stand-in sidecar client whose ``hello`` answers after a delay."""
 

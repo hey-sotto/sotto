@@ -264,6 +264,25 @@ NodeId, supplied by the Mac sidecar out of band (not inside the JSON). The
 orchestrator rejects any frame whose NodeId is not on the Mac's allowlist. There
 is no token field in the messages; peer identity is the authorization.
 
+The orchestrator takes these streams eagerly. Its control channel
+(`SidecarControlChannel`, started in the lifespan when tool dispatch and a
+sidecar socket are both configured) keeps one `control.attach` pending at all
+times and attaches again as soon as one returns, so a phone's stream is taken,
+and its opening `caps.report` (section 4.3) cached and audited, when the phone
+connects rather than on the first tool call. A failed attach (the sidecar absent,
+restarting, or not answering) is retried with a capped backoff (0.5 s doubling to
+30 s), the same shape as the sync acceptor's. The channel holds the newest stream
+per peer: a stream from a peer that already has one replaces it, and the older
+stream is closed, failing any invocation still waiting on it as `unavailable`, so
+a dead stream left queued by an earlier connection never shadows a live one. A
+`tool.invoke` goes to the peer whose stream attached most recently, waiting up to
+5 s for one when none is attached before it resolves `unavailable`
+(`phone_unreachable`). An inbound frame only reaches the invocations that were
+sent on its own stream, so one peer can never answer, approve, or cancel another
+peer's call. Shutdown cancels the pending attach (closing its socket, so the
+sidecar never hands the next stream to a consumer that left) and closes every
+stream.
+
 ### 3.2 Message envelope
 
 Every control message shares this envelope:

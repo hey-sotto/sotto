@@ -648,6 +648,38 @@ async def test_attach_control_rejected_by_a_dialer(socket_path: Path) -> None:
         await fake.stop()
 
 
+async def test_attach_control_waits_past_the_connect_timeout(socket_path: Path) -> None:
+    # The control channel keeps one attach pending until a phone connects, so with
+    # no timeout given the call outlasts the connect timeout instead of failing.
+    fake = FakeSidecar(role="listen")
+    fake.attach_hold = asyncio.Event()
+    await _serve(fake, socket_path)
+    try:
+        async with SidecarClient(socket_path, connect_timeout=0.1) as client:
+            pending = asyncio.create_task(client.attach_control())
+            await asyncio.sleep(0.3)
+            assert not pending.done()
+
+            fake.attach_hold.set()
+            stream = await asyncio.wait_for(pending, 1.0)
+            assert stream.peer_node_id == _PEER
+            await stream.aclose()
+    finally:
+        await fake.stop()
+
+
+async def test_attach_control_timeout_is_bounded_when_given(socket_path: Path) -> None:
+    fake = FakeSidecar(role="listen")
+    fake.stall_methods.add("control.attach")
+    await _serve(fake, socket_path)
+    try:
+        async with SidecarClient(socket_path) as client:
+            with pytest.raises(SidecarUnavailableError):
+                await client.attach_control(timeout=0.1)
+    finally:
+        await fake.stop()
+
+
 async def test_attach_stream_sends_alpn_and_binds_peer(socket_path: Path) -> None:
     fake = await _serve(FakeSidecar(role="listen"), socket_path)
     try:

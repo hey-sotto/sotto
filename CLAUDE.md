@@ -58,7 +58,20 @@ the **phone edge** and in **packaging**:
   it is log-backed (a global or project write is a Mac-authored `tool_toggle` change published
   through `sync_hub`, see the sync bullet below), so both sides converge in the one change log. The orchestrator records each
   `caps.report` to the `permission_grants` audit
-  trail (#253). The `caps.report` `granted` list is now the live `CapabilityProbe` (runtime
+  trail (#253). The Mac's `SidecarControlChannel` (`tools_channel.py`) now attaches **eagerly**:
+  the lifespan starts it (when tool dispatch and a sidecar socket are both on) and it keeps one
+  `control.attach` pending at all times, retrying a failed attach with the sync acceptor's 0.5 s
+  to 30 s backoff (a sidecar restart included), so a phone's stream is taken, and its opening
+  `caps.report` cached and audited, when the phone connects rather than on the first tool call
+  (`SidecarClient.attach_control` now waits without a bound unless given a `timeout`). It holds
+  the **newest stream per peer**: a reconnecting phone's new stream replaces the old one, which is
+  closed and fails its waiting invocations, so a dead stream queued in the sidecar no longer
+  shadows a live one. A `tool.invoke` goes to the most recently attached peer (waiting up to 5 s
+  when none is attached), and an inbound frame only reaches invocations sent on its own stream, so
+  one peer cannot answer, approve, or cancel another's call. Still open: the compose-time caps
+  gate (`granted_capabilities` / `resolve_exposure`) has no live caller yet, so a turn's tool
+  exposure is still policy-only and the dispatch-time backstop is what refuses a reported-ungranted
+  call. The `caps.report` `granted` list is now the live `CapabilityProbe` (runtime
   permissions, the notification-listener binding, the Shizuku grant), re-emitted whenever a grant
   moves, and the Tools screen requests a tool's runtime permission when you enable it, so an
   enabled + granted tool finally passes the gate and executes end to end (#268). The audit trail now
@@ -244,7 +257,10 @@ the **phone edge** and in **packaging**:
   finishes the delete. A `POST` whose toggle publish fails removes the project it just created
   before its 500, so a retry cannot duplicate it. An unstamped write is stamped now or 1 ms past the record or row it
   replaces, whichever is later, so a Mac edit always wins over a phone clock running ahead (the
-  read, stamp and publish run under one per-loop lock, so two Mac writes to one key cannot tie); an
+  read, stamp and publish run under one per-loop lock, so two Mac writes to one key cannot tie,
+  and as one shielded task that keeps the lock until the publish lands even when the caller is
+  cancelled, since the hub finishes that publish anyway and an early release let the next
+  unstamped write tie with it); an
   omitted `confirm` carries the stronger of the record's and the row's (never resetting an
   escalation); a stamped write that loses to a newer delete is `409` `stale_tool_policy`. A
   chat-scope `PUT` still writes its row directly (the wire has no chat scope). The mode is set by
