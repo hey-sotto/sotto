@@ -43,6 +43,7 @@ import base64
 import contextlib
 import functools
 import logging
+import re
 import threading
 import time
 import uuid
@@ -129,9 +130,12 @@ from orchestrator.sql_memory import build_memory_store
 from orchestrator.sql_store import build_store
 from orchestrator.sse import sse_chat_stream
 from orchestrator.store import Message, Project
+from orchestrator.sync import Change
+from orchestrator.sync_acceptor import SyncAcceptor
+from orchestrator.sync_engine import SyncHub
 from orchestrator.sync_store import SyncStore, build_sync_store
 from orchestrator.tool_dispatch import ServerToolFn, SidecarToolDispatcher
-from orchestrator.tools_channel import SidecarControlChannel
+from orchestrator.tools_channel import SidecarControlChannel, iterate_in_turn_scope, turn_scope
 from orchestrator.turn_tools import apply_turn_tools, normalize_peer
 from orchestrator.vector_index import build_vector_index
 from orchestrator.voice import router as voice_router
@@ -380,6 +384,15 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     second sweeper enforces it so expired audit rows do not accumulate. Both
     sweepers are started for the process lifetime and cancelled cleanly on shutdown.
 
+    When a sidecar socket is configured, the sync acceptor starts too (sync.md 14):
+    in the background it learns the Mac's device id, brings ``tool_policy`` in step
+    with the change log, and then serves every phone ``sotto/sync/1`` stream.
+    Shutdown closes its sessions and its pending attach, then waits for any write
+    the sync hub still has in flight. With tool dispatch on as well, the phone
+    control channel starts its attach loop beside it, so a phone's control stream
+    (and its opening ``caps.report``) is taken as soon as the phone connects;
+    shutdown cancels the pending attach and closes every control stream first.
+
     Audit debug mode is an active, announced state, not a silent flag (tools.md
     7.4): when it is actually recording argument content, a warning is logged at
     startup so the owner sees that the trail is knowingly keeping PII.
@@ -403,16 +416,47 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         sweepers.append(
             asyncio.create_task(_audit_sweep_loop(_audit_sweep_interval(window), window))
         )
+    acceptor = sync_acceptor
+    if acceptor is not None:
+        await acceptor.start()
+    control = _control_channel()
+    if control is not None:
+        await control.start()
     try:
         yield
     finally:
+        # Every step runs even when an earlier one raised: a failure is logged with
+        # its traceback and shutdown goes on, so one closer cannot strand the rest.
+        if control is not None:
+            await _shutdown_step("the phone control channel", control.aclose())
+        if acceptor is not None:
+            await _shutdown_step("the sync acceptor", acceptor.aclose())
+        await _shutdown_step("the sync hub", sync_hub.aclose())
         background = [*sweepers, pin] if pin is not None else sweepers
         for task in background:
             task.cancel()
         for task in background:
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        await cancel_pending_releases()
+            await _shutdown_step(f"the background task {task.get_name()}", _reap(task))
+        await _shutdown_step("the pending model releases", cancel_pending_releases())
+
+
+async def _reap(task: asyncio.Task[None]) -> None:
+    """Wait for a cancelled background task, treating its cancellation as success."""
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
+async def _shutdown_step(what: str, step: Awaitable[None]) -> None:
+    """Run one shutdown step, logging (not raising) any failure.
+
+    Arguments:
+        what: Names the step in the log line.
+        step: The awaitable that performs it.
+    """
+    try:
+        await step
+    except Exception:
+        logger.exception("shutdown: closing %s failed; continuing", what)
 
 
 app = FastAPI(
@@ -658,10 +702,10 @@ def _build_tool_channel(
     """Build the phone control channel from config, or None when it is not configured.
 
     The channel round-trips client-side tool calls to the phone over the sidecar's
-    tool-control stream (tools.md section 3). It attaches lazily on the first client
-    tool call, so construction here opens no connection and needs no live phone or
-    sidecar: the channel is safe to build at import even when neither is running,
-    and a client call simply resolves to ``unavailable`` until a stream attaches.
+    tool-control stream (tools.md section 3). Construction opens no connection and
+    needs no live phone or sidecar, so the channel is safe to build at import; the
+    lifespan starts its attach loop, and a client call resolves to ``unavailable``
+    until a stream attaches.
 
     Arguments:
         sidecar_socket: The sidecar control-socket path, or None to leave the phone
@@ -677,6 +721,15 @@ def _build_tool_channel(
         return None
     client = SidecarClient(sidecar_socket)
     return SidecarControlChannel(client.attach_control, audit=audit)
+
+
+def _control_channel() -> SidecarControlChannel | None:
+    """Return the process dispatcher's phone control channel, if it has one.
+
+    Read at call time, so a test that swaps ``_tool_dispatcher`` is honored.
+    """
+    channel = getattr(_tool_dispatcher, "channel", None)
+    return channel if isinstance(channel, SidecarControlChannel) else None
 
 
 def _build_tool_dispatcher(audit: AuditLog | None = None) -> SidecarToolDispatcher | None:
@@ -747,16 +800,76 @@ _tool_dispatcher = _build_tool_dispatcher(_audit_log)
 sync_store: SyncStore = build_sync_store()
 
 
+async def _project_published(change: Change) -> None:
+    """Mirror a change the hub accepted onto ``tool_policy`` (its ``on_applied`` hook).
+
+    Delegates to the sync acceptor, which knows the Mac's device id once the sidecar
+    has answered. Read at call time, so a test that swaps ``sync_acceptor`` is
+    honored. With no acceptor (no sidecar socket configured) there is no device id
+    to tell a phone's record from the Mac's, so nothing is projected here; the
+    acceptor's startup reconcile writes it on the next start that has one.
+
+    Arguments:
+        change: A change the log accepted as the winner, or a cascade tombstone.
+    """
+    acceptor = sync_acceptor
+    if acceptor is not None:
+        await acceptor.project(change)
+
+
+# The process-wide sync fan-out (sync.md section 6.3): every phone session registers
+# with it, and the Mac's own writes publish through it so they reach the log, the
+# ``tool_policy`` projection, and every open session in ``seq`` order.
+sync_hub = SyncHub(sync_store, on_applied=_project_published)
+
+
+def _build_sync_acceptor() -> SyncAcceptor | None:
+    """Build the phone sync acceptor, or None when no sidecar socket is configured.
+
+    The acceptor serves ``sotto/sync/1`` whenever ``SOTTO_SIDECAR_SOCKET`` is set,
+    independent of ``SOTTO_TOOLS_ENABLED``: sync carries chats, projects and
+    memories as well as tool switches. Construction opens no connection; the
+    lifespan starts it, and it waits for a sidecar that comes up later.
+
+    Returns:
+        The acceptor over the process stores, or None without a sidecar socket.
+    """
+    socket = load_tools_config().sidecar_socket
+    if socket is None:
+        return None
+    return SyncAcceptor(lambda: SidecarClient(socket), sync_store, sync_hub, store)
+
+
+sync_acceptor: SyncAcceptor | None = _build_sync_acceptor()
+
+
+def _pause_sync_acceptor() -> None:
+    """Close live sync sessions and refuse new ones for a panic lock (a panic closer)."""
+    acceptor = sync_acceptor
+    if acceptor is not None:
+        acceptor.pause()
+
+
+def _resume_sync_acceptor() -> None:
+    """Serve sync sessions again once the orchestrator is unlocked."""
+    acceptor = sync_acceptor
+    if acceptor is not None:
+        acceptor.resume()
+
+
 def _register_panic_teardown() -> None:
     """Register the store teardown and sync-epoch bump the panic lock runs (issue #312).
 
     A panic (:func:`orchestrator.panic.lock`) drops the in-RAM key, regenerates the
     sync epoch, and closes every durable engine so the encrypted volume can be
     unmounted. This wires the four process stores (chat, memory, audit, sync) and
-    the sync epoch into that controller once at import. The audit log is optional
-    (off by default), so its closer is registered only when it exists.
+    the sync epoch into that controller once at import, after pausing the sync
+    acceptor so no phone session keeps using a store that is closing. The audit log
+    is optional (off by default), so its closer is registered only when it exists.
     """
     panic.register_epoch_bumper(sync_store.bump_epoch)
+    # First, so the live sync sessions are told to stop before their stores close.
+    panic.register_closer(_pause_sync_acceptor)
     panic.register_closer(store.close)
     panic.register_closer(memory_store.close)
     panic.register_closer(sync_store.close)
@@ -967,6 +1080,42 @@ def resolve_project_chat(
             )
 
     return project, chat_id
+
+
+# A phone-chosen turn id (api.md 7.7): a ULID or a hyphenated UUID fits.
+_TURN_ID_PATTERN = re.compile(r"[0-9A-Za-z-]{8,64}")
+
+
+def _check_turn_id(value: str | None) -> str | None:
+    """Return the ``X-Sotto-Turn-Id`` header's value, refusing a malformed one.
+
+    The id is advisory correlation only: it is copied onto every ``tool.invoke`` of
+    the turn so the phone can match a confirmation request to the voice turn it
+    sent (tools.md 3.2). It grants nothing.
+
+    Arguments:
+        value: The header value, or None when the header is absent.
+
+    Returns:
+        The turn id, or None when the header is absent. A blank or whitespace-only
+        value is treated as absent, as for the routing headers (``_pick_id``), so a
+        proxy that injects an empty header does not fail the turn.
+
+    Raises:
+        APIError: 400 ``invalid_turn_id`` when a non-blank value is not 8 to 64
+            ASCII letters, digits, or hyphens.
+    """
+    if value is None or not value.strip():
+        return None
+    if _TURN_ID_PATTERN.fullmatch(value) is None:
+        raise APIError(
+            status_code=400,
+            message="X-Sotto-Turn-Id must be 8 to 64 letters, digits, or hyphens",
+            type_="invalid_request_error",
+            param="X-Sotto-Turn-Id",
+            code="invalid_turn_id",
+        )
+    return value
 
 
 def _pick_id(header: str | None, body: str | None, *, field: str) -> str | None:
@@ -1184,6 +1333,7 @@ async def unlock_orchestrator(request: UnlockRequest) -> JSONResponse:
             param="key",
             code="key_required",
         ) from exc
+    _resume_sync_acceptor()
     return JSONResponse(status_code=200, content={"status": "unlocked"})
 
 
@@ -1481,6 +1631,7 @@ async def chat_completions(
     x_sotto_chat_id: str | None = Header(default=None),
     x_sotto_voice: str | None = Header(default=None),
     x_sotto_peer: str | None = Header(default=None),
+    x_sotto_turn_id: str | None = Header(default=None),
 ) -> ChatCompletionResponse | StreamingResponse:
     """Complete a chat conversation (api.md sections 5-8).
 
@@ -1502,14 +1653,17 @@ async def chat_completions(
         x_sotto_voice: Set when the reply will be spoken.
         x_sotto_peer: The verified peer the sidecar stamped, recorded on audited tool
             invocations.
+        x_sotto_turn_id: The phone's own id for this turn (api.md 7.7), carried on
+            every ``tool.invoke`` the turn dispatches, or None for a fresh id each.
 
     Returns:
         An OpenAI-compatible chat completion response, or a streaming SSE response
         when ``stream`` is true.
 
     Raises:
-        APIError: 400 ``messages_empty`` for empty messages, 404 ``model_not_found``
-            for a ``model`` other than ``"sotto"``, or the routing errors from
+        APIError: 400 ``messages_empty`` for empty messages, 400 ``invalid_turn_id``
+            for a malformed ``X-Sotto-Turn-Id``, 404 ``model_not_found`` for a
+            ``model`` other than ``"sotto"``, or the routing errors from
             ``_resolve_routing``.
     """
     if not request.messages:
@@ -1520,6 +1674,8 @@ async def chat_completions(
             param="messages",
             code="messages_empty",
         )
+    # Refused before any routing side effect, so a bad id never leaves a chat behind.
+    turn_id = _check_turn_id(x_sotto_turn_id)
 
     history = [ModelMessage(role=m.role, content=m.content) for m in request.messages]
     # A client whose reply is spoken (the app's on-device voice mode) sets X-Sotto-Voice
@@ -1563,6 +1719,7 @@ async def chat_completions(
             x_sotto_project_id=x_sotto_project_id,
             x_sotto_chat_id=x_sotto_chat_id,
             x_sotto_peer=x_sotto_peer,
+            turn_id=turn_id,
         )
     except BaseException:
         lease.release()
@@ -1626,6 +1783,7 @@ async def _complete_on_model(
     x_sotto_project_id: str | None,
     x_sotto_chat_id: str | None,
     x_sotto_peer: str | None = None,
+    turn_id: str | None = None,
 ) -> ChatCompletionResponse | StreamingResponse:
     """Run a completion turn on ``model``, which the turn holds through ``lease``.
 
@@ -1644,6 +1802,7 @@ async def _complete_on_model(
         x_sotto_project_id: The ``X-Sotto-Project-Id`` routing header.
         x_sotto_chat_id: The ``X-Sotto-Chat-Id`` routing header.
         x_sotto_peer: The ``X-Sotto-Peer`` header the sidecar stamped, or None.
+        turn_id: The validated ``X-Sotto-Turn-Id``, or None.
 
     Returns:
         The aggregated completion, or the streamed SSE response.
@@ -1704,6 +1863,7 @@ async def _complete_on_model(
             model=model,
             lease=lease,
             peer_id=normalize_peer(x_sotto_peer),
+            turn_id=turn_id,
         )
     except BaseException:
         # The response never formed (or the buffered turn failed), so no title is
@@ -1727,6 +1887,7 @@ async def _run_routed_turn(
     model: str,
     lease: ModelLease,
     peer_id: str | None = None,
+    turn_id: str | None = None,
 ) -> ChatCompletionResponse | StreamingResponse:
     """Run a turn whose project and chat are resolved. See :func:`_complete_on_model`.
 
@@ -1743,6 +1904,8 @@ async def _run_routed_turn(
         model: The backend tag the turn runs on.
         lease: The turn's hold on ``model``.
         peer_id: The verified peer the sidecar stamped, or None.
+        turn_id: The phone's id for this turn, bound for every tool call it makes
+            (tools.md 3.2), or None for a fresh id per call.
 
     Returns:
         The aggregated completion, or the streamed SSE response.
@@ -1801,6 +1964,10 @@ async def _run_routed_turn(
             ),
             after_reply=title_chat,
         )
+        if turn_id is not None:
+            # The body runs after this handler returns, so the scope is bound inside
+            # it, around every step, not here (a `with` here would have exited).
+            body = iterate_in_turn_scope(body, turn_id)
         headers = {
             "Cache-Control": "no-cache",
             "Connection": "keep-alive",
@@ -1823,9 +1990,10 @@ async def _run_routed_turn(
     # The lease covers the reply and the new chat's title after it, which runs on
     # the same model before the response returns (#396).
     try:
-        turn = await run_agent_turn_buffered(
-            ctx, client=client, model=model, dispatcher=_tool_dispatcher, audit=_audit_log
-        )
+        with turn_scope(turn_id) if turn_id is not None else contextlib.nullcontext():
+            turn = await run_agent_turn_buffered(
+                ctx, client=client, model=model, dispatcher=_tool_dispatcher, audit=_audit_log
+            )
         # A backend that failed mid-turn yields finish_reason "error". Surface it as
         # a 502 rather than a 200 with empty content, and return before persisting
         # so a failed generation never pollutes the canonical store (api.md section

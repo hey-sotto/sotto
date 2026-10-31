@@ -48,6 +48,28 @@ def test_sqlite_alembic_check_no_diff(tmp_path, monkeypatch: pytest.MonkeyPatch)
     command.check(config)
 
 
+def _sync_record_indexes(db_url: str) -> dict[str, list[str]]:
+    """Map each ``sync_records`` index name to its column list."""
+    engine = make_engine(db_url)
+    try:
+        indexes = sa.inspect(engine).get_indexes("sync_records")
+    finally:
+        engine.dispose()
+    return {str(index["name"]): list(index["column_names"]) for index in indexes}
+
+
+def test_sync_records_has_an_entity_seq_index(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A per-entity pull (``WHERE entity = ? AND seq > ? ORDER BY seq``) has its index."""
+    db_url = f"sqlite+pysqlite:///{tmp_path / 'entity_seq.db'}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    config = make_alembic_config(db_url)
+    command.upgrade(config, "head")
+    assert _sync_record_indexes(db_url)["ix_sync_records_entity"] == ["entity", "seq"]
+
+    command.downgrade(config, "-1")
+    assert "ix_sync_records_entity" not in _sync_record_indexes(db_url)
+
+
 def test_sqlite_engine_enables_foreign_keys(tmp_path) -> None:
     """The SQLite engine emits PRAGMA foreign_keys=ON on connect."""
     db_path = tmp_path / "pragma.db"

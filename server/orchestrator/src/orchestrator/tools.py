@@ -176,7 +176,11 @@ DECLARED_TOOLS: list[ToolDescriptor] = [
             {
                 "to": {
                     "type": "string",
-                    "description": "Recipient phone number in E.164 form, or a contact name.",
+                    "description": (
+                        "Recipient: a phone number in E.164 form, a contact name, or a "
+                        "choice label from an earlier ambiguous answer, for example "
+                        '"Mom (mobile)" or "Mom (mobile, #2)".'
+                    ),
                 },
                 "body": {"type": "string", "description": "Message text. Plain text only."},
             },
@@ -213,7 +217,11 @@ DECLARED_TOOLS: list[ToolDescriptor] = [
             {
                 "to": {
                     "type": "string",
-                    "description": "Phone number in E.164 form, or a contact name.",
+                    "description": (
+                        "Who to call: a phone number in E.164 form, a contact name, or a "
+                        "choice label from an earlier ambiguous answer, for example "
+                        '"Mom (mobile)" or "Mom (mobile, #2)".'
+                    ),
                 }
             },
             ["to"],

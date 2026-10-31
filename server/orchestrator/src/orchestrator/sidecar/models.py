@@ -142,10 +142,13 @@ class ControlAttachInfo(_Frame):
         node_id: The verified iroh peer NodeId on the far end, lowercase hex. This
             is the authorization identity for every frame on the stream.
         direct: True when the path is hole-punched direct, False when relayed.
+        alpn: The plane the stream belongs to, echoed by the sidecar. Absent from
+            a sidecar that predates the sync ALPN, which only serves tool control.
     """
 
     node_id: str
     direct: bool = False
+    alpn: str | None = None
 
 
 class SidecarEvent(BaseModel):

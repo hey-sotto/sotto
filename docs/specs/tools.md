@@ -88,7 +88,7 @@ field by field.
     "properties": {
       "to": {
         "type": "string",
-        "description": "Recipient phone number in E.164 form, or a contact name."
+        "description": "Recipient: a phone number in E.164 form, a contact name, or a choice label from an earlier ambiguous answer, for example \"Mom (mobile)\" or \"Mom (mobile, #2)\"."
       },
       "body": {
         "type": "string",
@@ -134,7 +134,7 @@ function-calling tool object into the `tools` array of the model request:
     "parameters": {
       "type": "object",
       "properties": {
-        "to":   { "type": "string", "description": "Recipient phone number in E.164 form, or a contact name." },
+        "to":   { "type": "string", "description": "Recipient: a phone number in E.164 form, a contact name, or a choice label from an earlier ambiguous answer, for example \"Mom (mobile)\" or \"Mom (mobile, #2)\"." },
         "body": { "type": "string", "description": "Message text. Plain text only." }
       },
       "required": ["to", "body"],
@@ -264,6 +264,32 @@ NodeId, supplied by the Mac sidecar out of band (not inside the JSON). The
 orchestrator rejects any frame whose NodeId is not on the Mac's allowlist. There
 is no token field in the messages; peer identity is the authorization.
 
+The orchestrator takes these streams eagerly. Its control channel
+(`SidecarControlChannel`, started in the lifespan when tool dispatch and a
+sidecar socket are both configured) keeps one `control.attach` pending at all
+times and attaches again as soon as one returns, so a phone's stream is taken,
+and its opening `caps.report` (section 4.3) cached and audited, when the phone
+connects rather than on the first tool call. A failed attach (the sidecar absent,
+restarting, or not answering) is retried with a capped backoff (0.5 s doubling to
+30 s), the same shape as the sync acceptor's. The channel holds the newest stream
+per peer: a stream from a peer that already has one replaces it, and the older
+stream is closed, failing any invocation still waiting on it as `unavailable`, so
+a dead stream left queued by an earlier connection never shadows a live one. A
+`tool.invoke` goes to the peer whose stream attached most recently, waiting up to
+5 s for one when none is attached before it resolves `unavailable`
+(`phone_unreachable`). The wait is skipped, and a waiting call ends at once, when
+the attach loop's latest attempt could not reach the sidecar at all (the
+connection was refused or the socket file is missing): no phone can attach then,
+so the call resolves `unavailable` (`phone_unreachable`) immediately. Such a call
+also wakes the attach loop to retry at once instead of sleeping out the rest of
+its backoff, so a sidecar that has come back is noticed by the next call rather
+than up to 30 s later. A sidecar that is up with no phone attached yet still gets
+the full 5 s. An inbound frame only reaches the invocations that were
+sent on its own stream, so one peer can never answer, approve, or cancel another
+peer's call. Shutdown cancels the pending attach (closing its socket, so the
+sidecar never hands the next stream to a consumer that left) and closes every
+stream.
+
 ### 3.2 Message envelope
 
 Every control message shares this envelope:
@@ -285,6 +311,15 @@ Every control message shares this envelope:
 | `id` | string | Unique message id (ULID recommended). |
 | `turn_id` | string | The agent turn this message belongs to. Lets either side cancel a whole turn on barge-in. |
 | `ts` | number | Unix seconds, float. |
+
+When the completion request carries `X-Sotto-Turn-Id` (api.md section 7.7), every
+`tool.invoke` of that turn carries that id; otherwise each invocation gets a fresh
+one. With the header, the same id is on any `turn.cancel` for the turn, streamed or
+buffered. The phone sends the header on each voice turn and speaks a confirmation
+request (section 3.4) only when the request's `turn_id` is one it sent by voice, so
+a turn typed on one surface can never be approved by voice on another. The id is
+correlation only: it changes no tool enablement, confirmation policy, or peer
+check.
 
 Control message types:
 
@@ -563,17 +598,13 @@ auditable over time. The recording is best-effort: an audit-write fault is logge
 and swallowed rather than tearing down the control stream, since the caps cache is
 already updated and the turn's callability is unaffected.
 
-### 4.4 Policy write-through: interim binding
+### 4.4 Policy writes: `PUT /v1/tools/policy`
 
 The phone owns the Tools-screen toggles in its DataStore mirror and writes each
-edit through to the Mac canonical `tool_policy` store (section 4.1). The canonical
-transport for that write-through is the `SyncEngine` `tool_toggle` change
-(sync.md section 7.4), which reconciles last-write-wins on `updated_at`.
-
-Until the `SyncEngine` lands, the write-through has an **interim binding**: a
-peer-authenticated data-plane call, carried on the same `sotto/data/1` link as the
-completion surface (so it is no new attack surface and is authorized by the same
-verified peer identity), not the control stream:
+edit as a `tool_toggle` change on `sotto/sync/1` (sync.md section 7.4), which the
+Mac's change log reconciles last-write-wins on `updated_at` and projects onto the
+canonical `tool_policy` store (section 4.1). The Mac's own switches (the mac-app,
+scripts) are written with a peer-authenticated data-plane call:
 
 ```
 PUT /v1/tools/policy
@@ -582,14 +613,41 @@ PUT /v1/tools/policy
 ```
 
 The Mac validates `tool_name` against the registry and the scope against
-section 4.2, then upserts the `tool_policy` row, honoring last-write-wins: a stale
-edit (an `updated_at` older than the stored row) does not clobber a newer one. A
-write that names no `confirm` override preserves the stored one, so a plain
-enable/disable never silently clears a per-scope escalation. The response is the
-stored (winning) row. This interim binding is a one-way push (the phone does not
-pull a rejected write's winning value back), so full two-way convergence against
-the same table and `updated_at` reconciliation arrives only with the bidirectional
-`SyncEngine` path, which then subsumes and retires this route.
+section 4.2 (a `project` scope must name an existing project, else `404`), then:
+
+- **With phone sync configured** (`SOTTO_SIDECAR_SOCKET` set), a `global` or
+  `project` write goes through the change log, so the log stays the only place
+  last-write-wins is decided and the phone sees the edit. The write is a
+  `tool_toggle` change stamped with the Mac's endpoint id; the log's projection
+  writes the row. `updated_at` (seconds) is the edit's clock when given; when
+  omitted, the Mac stamps it now, or one millisecond past the record or row it
+  replaces if that is later, so an unstamped Mac edit always wins (Mac writes are
+  serialized, so two at once on one key cannot tie). A stale edit
+  gets the winning row back; a stamped edit that loses to a newer delete has no
+  row to return and is `409` `stale_tool_policy`. The Mac's endpoint id comes from
+  the sidecar's `hello`, so a write waits up to 5 s for it, and otherwise answers
+  `503` `sync_starting` having written nothing (the sidecar may start after the
+  orchestrator). A write while the stores are locked (an encrypted store whose
+  key has not arrived) is `503` `orchestrator_locked`.
+- **Without phone sync** (no sidecar socket), and **always for a `chat` scope**
+  (the sync wire has no chat scope), the row is written directly, last-write-wins
+  on the row's `updated_at`: a stale edit does not clobber a newer one, and one
+  with no `updated_at` is stamped now.
+
+Either way, a write that names no `confirm` override keeps the current one (on the
+log path, the stronger of the log record's and the row's), so a plain
+enable/disable never silently clears a per-scope escalation, and the response is
+the stored (winning) row. A Mac-side change may lower a confirmation; a phone's may
+not (sync.md section 14).
+
+A project's `tool_overrides` on `POST` and `PATCH /v1/projects` and a project
+delete follow the same split (data-and-rest.md 4.1, 4.11, 4.12): with phone sync
+configured, an overrides replacement publishes an upsert per changed tool and a
+tombstone per dropped one (a `POST` whose publish fails removes the project it
+just created before its `500`), a delete tombstones every live toggle record of the
+project before the store delete and the memory sweep (so a later failure leaves no
+live switch, and a retry finishes the delete), and all of them wait for the Mac's
+endpoint id and answer `503` `sync_starting` in the same way, writing nothing.
 
 A project- or chat-scope write that turns a **phone** tool on is refused `422`
 `invalid_tool_policy` and writes nothing: `tool.invoke` carries no project or chat,
@@ -788,7 +846,7 @@ the orchestrator registry.
   "parameters": {
     "type": "object",
     "properties": {
-      "to": { "type": "string", "description": "Phone number in E.164 form, or a contact name." }
+      "to": { "type": "string", "description": "Who to call: a phone number in E.164 form, a contact name, or a choice label from an earlier ambiguous answer, for example \"Mom (mobile)\" or \"Mom (mobile, #2)\"." }
     },
     "required": ["to"],
     "additionalProperties": false

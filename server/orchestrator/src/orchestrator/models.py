@@ -289,6 +289,9 @@ class SyncRecord(Base):
         Index(None, "parent_id", "deleted"),
         # The tombstone GC sweep (sync.md section 9.2).
         Index(None, "deleted", "updated_at"),
+        # A one-entity read of the log in seq order (``changes_since(entity=...)``),
+        # which the tool_policy passes and the project routes run.
+        Index(None, "entity", "seq"),
     )
 
 

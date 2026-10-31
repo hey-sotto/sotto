@@ -41,6 +41,27 @@ class SidecarProtocolError(SidecarError):
     """
 
 
+class SidecarAlpnMismatchError(SidecarError):
+    """The sidecar answered an attach for one plane with a stream on another.
+
+    ``control.attach`` with an ``alpn`` asks for the next stream on that plane, and
+    the sidecar echoes the plane of the stream it hands over (transport.md 2.6). A
+    sidecar that predates the sync ALPN ignores the request and hands over the next
+    tool-control stream with no echo at all. Serving that stream as the requested
+    plane would break it, so the client closes it and raises this instead.
+
+    Arguments:
+        requested: The ALPN the caller asked for.
+        received: The ALPN the sidecar echoed, or None when it echoed none.
+    """
+
+    def __init__(self, requested: str, received: str | None) -> None:
+        shown = "no alpn" if received is None else repr(received)
+        super().__init__(f"asked the sidecar for {requested!r}, it answered with {shown}")
+        self.requested = requested
+        self.received = received
+
+
 class SidecarRPCError(SidecarError):
     """The sidecar returned ``ok:false`` for a request (transport spec 2.4).
 
