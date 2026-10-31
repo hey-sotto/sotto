@@ -92,7 +92,8 @@ class CapabilityProbeTest {
         val everyPermission = CapabilityProbe.CAPABILITY_PERMISSIONS.values.toSet()
         val everything = probe(permissions = everyPermission, notifications = true, shizuku = true).snapshot()
 
-        assertEquals(Capability.TOOL_CAPABILITY.values.toSet(), everything.granted)
+        // `contacts` backs no tool of its own; it tells the Mac a name can be resolved here.
+        assertEquals(Capability.TOOL_CAPABILITY.values.toSet() + Capability.CONTACTS, everything.granted)
     }
 
     @Test
@@ -108,22 +109,49 @@ class CapabilityProbeTest {
     }
 
     @Test
-    fun runtimePermissionForMapsAToolToTheGrantTheToolsScreenMustRequest() {
-        assertEquals(SmsToolExecutor.SEND_SMS_PERMISSION, CapabilityProbe.runtimePermissionFor("send_sms"))
-        assertEquals(PlaceCallToolExecutor.CALL_PHONE_PERMISSION, CapabilityProbe.runtimePermissionFor("place_call"))
+    fun contactsIsReportedOnceReadContactsIsGranted() {
+        assertFalse(Capability.CONTACTS in probe().snapshot().granted)
+        val onlyContacts = probe(permissions = setOf(RecipientResolver.READ_CONTACTS_PERMISSION)).snapshot()
+        assertTrue(Capability.CONTACTS in onlyContacts.granted)
+        // Contacts gates no tool: holding it alone does not make texting or calling available...
+        assertFalse(onlyContacts.available("send_sms"))
+        assertFalse(onlyContacts.available("place_call"))
+        // ...and lacking it does not stop them, since a number still texts and calls.
+        val withoutContacts =
+            probe(
+                permissions = setOf(SmsToolExecutor.SEND_SMS_PERMISSION, PlaceCallToolExecutor.CALL_PHONE_PERMISSION),
+            ).snapshot()
+        assertFalse(Capability.CONTACTS in withoutContacts.granted)
+        assertTrue(withoutContacts.available("send_sms"))
+        assertTrue(withoutContacts.available("place_call"))
+    }
+
+    @Test
+    fun runtimePermissionsForCapabilityMapsAKeyToTheGrantsTheToolsScreenMustRequest() {
+        val contacts = RecipientResolver.READ_CONTACTS_PERMISSION
+        // Texting and calling also ask for contacts, so "text Mom" can find Mom.
         assertEquals(
-            CalendarToolExecutor.READ_CALENDAR_PERMISSION,
-            CapabilityProbe.runtimePermissionFor("calendar_read"),
+            listOf(SmsToolExecutor.SEND_SMS_PERMISSION, contacts),
+            CapabilityProbe.runtimePermissionsForCapability("sms"),
         )
         assertEquals(
-            CalendarToolExecutor.WRITE_CALENDAR_PERMISSION,
-            CapabilityProbe.runtimePermissionFor("calendar_write"),
+            listOf(PlaceCallToolExecutor.CALL_PHONE_PERMISSION, contacts),
+            CapabilityProbe.runtimePermissionsForCapability("phone_call"),
         )
-        // Tools with no requestable runtime permission: the ungated ones, the notification
-        // listener (a settings-screen special access), and the Shizuku-backed ones.
-        assertEquals(null, CapabilityProbe.runtimePermissionFor("set_timer"))
-        assertEquals(null, CapabilityProbe.runtimePermissionFor("read_notifications"))
-        assertEquals(null, CapabilityProbe.runtimePermissionFor("toggle_setting"))
-        assertEquals(null, CapabilityProbe.runtimePermissionFor("no_such_tool"))
+        assertEquals(
+            listOf(CalendarToolExecutor.READ_CALENDAR_PERMISSION),
+            CapabilityProbe.runtimePermissionsForCapability("calendar_read"),
+        )
+        assertEquals(
+            listOf(CalendarToolExecutor.WRITE_CALENDAR_PERMISSION),
+            CapabilityProbe.runtimePermissionsForCapability("calendar_write"),
+        )
+        // Keys with no requestable runtime permission: the ungated ones, the notification
+        // listener (a settings-screen special access), Shizuku, and a Mac-side tool (null).
+        assertEquals(emptyList<String>(), CapabilityProbe.runtimePermissionsForCapability("alarms"))
+        assertEquals(emptyList<String>(), CapabilityProbe.runtimePermissionsForCapability("notifications"))
+        assertEquals(emptyList<String>(), CapabilityProbe.runtimePermissionsForCapability("shizuku"))
+        assertEquals(emptyList<String>(), CapabilityProbe.runtimePermissionsForCapability("no_such_capability"))
+        assertEquals(emptyList<String>(), CapabilityProbe.runtimePermissionsForCapability(null))
     }
 }

@@ -32,4 +32,24 @@ interface ChatCompletionsClient {
         messages: List<ChatMessage>,
         voice: Boolean = false,
     ): Flow<StreamEvent>
+
+    /**
+     * Streams the assistant reply for a turn that may carry its own turn id.
+     *
+     * A voice surface mints a fresh id for each spoken send and the transport sends it as
+     * `X-Sotto-Turn-Id`, so the Mac stamps that turn's `tool.invoke` frames with it and the
+     * surface can tell its own turn's confirmations from anyone else's (docs/specs/tools.md
+     * section 3.4). A typed send passes null. A client with no Mac behind it (the on-device
+     * model, a stub) ignores the id, which is this default; a decorator must forward it.
+     *
+     * @param messages the full conversation so far, oldest first.
+     * @param voice true when the reply will be spoken.
+     * @param turnId the voice surface's turn id, or null for a typed send.
+     * @return a cold flow of decoded stream events for the assistant's reply.
+     */
+    fun stream(
+        messages: List<ChatMessage>,
+        voice: Boolean,
+        turnId: String?,
+    ): Flow<StreamEvent> = stream(messages, voice)
 }

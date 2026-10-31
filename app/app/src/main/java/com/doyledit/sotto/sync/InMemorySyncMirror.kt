@@ -22,6 +22,7 @@ import kotlinx.coroutines.sync.withLock
  * is why the Room-backed mirror the spec calls for is the follow-up to this seam: swapping
  * it in changes only which [SyncMirror] the graph builds, not the engine or the clients.
  */
+@Suppress("TooManyFunctions") // implements SyncMirror, one method per sync step
 class InMemorySyncMirror : SyncMirror {
     private val mutex = Mutex()
     private val state = MutableStateFlow(MirrorSnapshot())
@@ -87,6 +88,24 @@ class InMemorySyncMirror : SyncMirror {
             }
         }
 
+    override suspend fun seed(change: SyncChange): Boolean =
+        mutex.withLock {
+            var stored = false
+            state.update { current ->
+                if (!change.wins(current.records[change.id]?.change)) return@update current
+                stored = true
+                current.copy(records = current.records + (change.id to MirroredRecord(change, dirty = true)))
+            }
+            stored
+        }
+
+    override suspend fun reset(keepDirty: Set<String>) =
+        mutex.withLock {
+            state.update { current ->
+                MirrorSnapshot(records = current.records.filter { (id, record) -> record.dirty && id in keepDirty })
+            }
+        }
+
     override suspend fun pending(): List<SyncChange> =
         state.value.records.values
             .filter { it.dirty }
@@ -117,22 +136,31 @@ class InMemorySyncMirror : SyncMirror {
         mutex.withLock {
             state.update { current ->
                 val records = current.records.toMutableMap()
-                if (winner.wins(records[winner.id]?.change)) applyOne(records, winner)
-                // The winner already carries a seq, so adopting it keeps the cursor from
-                // re-pulling a change the phone has just been handed (section 5.6).
-                val cursor = maxOf(current.cursor, winner.seq ?: 0L)
+                // applyOne keeps a newer local edit and clears a dirty record the winner is
+                // identical to, which is the Mac reporting the push already held.
+                applyOne(records, winner)
+                // The cursor promises every seq up to it has been applied (section 6.2). A
+                // winner at the very next seq keeps that promise, so adopting it saves a
+                // re-pull; a winner further up may sit above live changes still in flight,
+                // and jumping past them would make the next session pull from above them and
+                // never see them. Such a winner leaves the cursor to the batches; pulling it
+                // again later is harmless under LWW (section 5.6).
+                val cursor = winner.seq?.takeIf { it == current.cursor + 1 } ?: current.cursor
                 current.copy(records = records, cursor = cursor)
             }
         }
 
     override suspend fun deadLetter(
-        id: String,
+        pushed: SyncChange,
         reason: String,
     ) = mutex.withLock {
         state.update { current ->
-            val stored = current.records[id] ?: return@update current
+            val stored = current.records[pushed.id] ?: return@update current
+            // Same guard as markApplied: a newer local edit is still unsent and must not be
+            // dead-lettered by the rejection of the edit it replaced.
+            if (stored.change.updatedAt != pushed.updatedAt) return@update current
             val records = current.records.toMutableMap()
-            records.remove(id)
+            records.remove(pushed.id)
             current.copy(
                 records = records,
                 deadLetters = current.deadLetters + DeadLetter(stored.change, reason),
@@ -141,12 +169,21 @@ class InMemorySyncMirror : SyncMirror {
     }
 }
 
-/** Apply one record under LWW: a winning delete drops the row, a winning upsert stores it. */
+/**
+ * Apply one record under LWW: a winning delete drops the row, a winning upsert stores it.
+ *
+ * A record identical to a dirty local one is applied too, although it only ties: that is the
+ * phone's own push coming back (a drain after a lost `push_ack`, or a `stale` answer to a
+ * re-push), so the push already landed and the record is clean. Skipping it on the tie would
+ * leave it dirty forever, to be pushed, tied and answered `stale` again on every round.
+ */
 private fun applyOne(
     records: MutableMap<String, MirroredRecord>,
     change: SyncChange,
 ) {
-    if (!change.wins(records[change.id]?.change)) return
+    val stored = records[change.id]
+    val ownPushReturned = stored != null && stored.dirty && change.isSameEditAs(stored.change)
+    if (!ownPushReturned && !change.wins(stored?.change)) return
     if (change.isDelete) {
         // The Mac is the authority on deletion, so the phone keeps no tombstone of its own
         // (section 9): the row simply goes, and the delete has already won LWW here.

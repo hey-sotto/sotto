@@ -29,6 +29,12 @@ object Capability {
     const val LOCATION: String = "location"
 
     /**
+     * Contact lookup (READ_CONTACTS). Not a tool's own gate: `send_sms` and `place_call` work
+     * with a number alone. It is reported so the Mac knows a contact name can be resolved here.
+     */
+    const val CONTACTS: String = "contacts"
+
+    /**
      * The v1 tool `name` to `capability` key mapping (docs/specs/tools.md section 6). A tool
      * absent from this map has no phone capability gate (it is a Mac-side tool the phone
      * never receives, so it is not listed).

@@ -138,6 +138,27 @@ data class SyncChange(
             else -> updatedBy > stored.updatedBy
         }
 
+    /**
+     * Whether [other] is this very edit: the same record under the same clock and writer,
+     * with the same content. `seq` is ignored, since a pushed record has none until the Mac
+     * assigns it. A tie under [wins] cannot tell a push coming back from the Mac apart from
+     * a different record stamped at the same instant; this can, which is how a dirty record
+     * whose push landed (but whose ack was lost) is recognised and cleared (sync.md 5.6).
+     *
+     * Arguments:
+     *     other: The record to compare against.
+     *
+     * Returns:
+     *     True when the two describe the same edit.
+     */
+    fun isSameEditAs(other: SyncChange): Boolean =
+        entity == other.entity &&
+            id == other.id &&
+            op == other.op &&
+            updatedAt == other.updatedAt &&
+            updatedBy == other.updatedBy &&
+            fields == other.fields
+
     companion object {
         /**
          * Parse one change record from its wire form, or return null when this build cannot

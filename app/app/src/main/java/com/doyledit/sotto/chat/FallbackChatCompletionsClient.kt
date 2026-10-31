@@ -40,9 +40,15 @@ class FallbackChatCompletionsClient(
     override fun stream(
         messages: List<ChatMessage>,
         voice: Boolean,
+    ): Flow<StreamEvent> = stream(messages, voice, null)
+
+    override fun stream(
+        messages: List<ChatMessage>,
+        voice: Boolean,
+        turnId: String?,
     ): Flow<StreamEvent> =
         flow {
-            val outcome = forwardPrimary(messages, voice)
+            val outcome = forwardPrimary(messages, voice, turnId)
             when {
                 // Settled by the Mac: never reroute, but do not swallow a failure that
                 // arrived after the terminal chunk (a stream cut between it and [DONE]).
@@ -65,12 +71,13 @@ class FallbackChatCompletionsClient(
     private suspend fun FlowCollector<StreamEvent>.forwardPrimary(
         messages: List<ChatMessage>,
         voice: Boolean,
+        turnId: String?,
     ): PrimaryOutcome {
         var streamedContent = false
         var settled = false
         var failure: StreamEvent.Failed? = null
         try {
-            primary.stream(messages, voice).collect { event ->
+            primary.stream(messages, voice, turnId).collect { event ->
                 when (event) {
                     is StreamEvent.Failed -> failure = event
                     is StreamEvent.Delta -> {

@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.sync
 
+import com.doyledit.sotto.tools.ToolToggle
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
@@ -28,9 +29,9 @@ class SyncToolPolicyWriteThroughTest {
     fun `a toggle is recorded as a dirty tool_toggle change under its deterministic id`() =
         runTest {
             val mirror = InMemorySyncMirror()
-            val writeThrough = SyncToolPolicyWriteThrough(SyncOutbox(mirror), now = { 1_719_500_000_000 })
+            val writeThrough = SyncToolPolicyWriteThrough(SyncOutbox(mirror))
 
-            writeThrough.write("send_sms", enabled = true)
+            writeThrough.write(ToolToggle("send_sms", true, 1_719_500_000_000, "default"))
 
             val pending = mirror.pending().single()
             assertEquals("tool:global:send_sms", pending.id)
@@ -43,15 +44,25 @@ class SyncToolPolicyWriteThroughTest {
         }
 
     @Test
+    fun `writeThroughCarriesConfirm`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+
+            SyncToolPolicyWriteThrough(SyncOutbox(mirror)).write(ToolToggle("place_call", true, 9L, "always"))
+
+            val pending = mirror.pending().single()
+            assertEquals("always", pending.fields?.get("confirm")?.jsonPrimitive?.content)
+            assertEquals(9L, pending.updatedAt)
+        }
+
+    @Test
     fun `flipping the same toggle twice converges on one row`() =
         runTest {
             val mirror = InMemorySyncMirror()
-            var clock = 1L
-            val writeThrough = SyncToolPolicyWriteThrough(SyncOutbox(mirror)) { clock }
+            val writeThrough = SyncToolPolicyWriteThrough(SyncOutbox(mirror))
 
-            writeThrough.write("send_sms", enabled = true)
-            clock = 2
-            writeThrough.write("send_sms", enabled = false)
+            writeThrough.write(ToolToggle("send_sms", true, 1L, "default"))
+            writeThrough.write(ToolToggle("send_sms", false, 2L, "default"))
 
             val pending = mirror.pending().single()
             assertEquals(2L, pending.updatedAt)
@@ -64,7 +75,7 @@ class SyncToolPolicyWriteThroughTest {
             val mirror = InMemorySyncMirror()
             val outbox = SyncOutbox(mirror) { "phone-endpoint" }
 
-            SyncToolPolicyWriteThrough(outbox) { 5L }.write("send_sms", enabled = true)
+            SyncToolPolicyWriteThrough(outbox).write(ToolToggle("send_sms", true, 5L, "default"))
 
             assertEquals("phone-endpoint", mirror.pending().single().updatedBy)
         }
@@ -74,7 +85,7 @@ class SyncToolPolicyWriteThroughTest {
         runTest {
             val mirror = InMemorySyncMirror()
             val outbox = SyncOutbox(mirror)
-            SyncToolPolicyWriteThrough(outbox) { 5L }.write("read_clipboard", enabled = true)
+            SyncToolPolicyWriteThrough(outbox).write(ToolToggle("read_clipboard", true, 5L, "default"))
             val stream = FakeSyncStream()
             backgroundScope.launch {
                 SyncSession(stream, mirror, outbox, pingIntervalMillis = FOREVER, now = { 1L }).run()

@@ -122,14 +122,40 @@ class ToolLoop private constructor(context: Context) {
             policyWriteThrough,
         )
 
+    /**
+     * The Mac's tool catalog (`GET /v1/tools`) with its on-disk copy, shared by the Tools screen
+     * and the settings erase. The paired Mac is resolved per read, so a pairing completed after
+     * this graph was built still takes effect.
+     */
+    val catalogSource: ToolCatalogSource =
+        ToolCatalogSource(
+            PairedToolCatalogClient(
+                resolve = {
+                    MacPeerStore.forContext(appContext).load()?.let { macPeer ->
+                        TunnelingToolCatalogClient(LocalSocketConnector(SidecarHost.socketPath(appContext)), macPeer)
+                    }
+                },
+            ),
+            DataStoreToolCatalogCache(
+                PreferenceDataStoreFactory.create(scope = scope) {
+                    File(appContext.filesDir, DataStoreToolCatalogCache.FILE_NAME)
+                },
+            ),
+        )
+
     private val capabilitySignal = CapabilityChangeSignal(grantManager.grantState)
+
+    private val capabilityProbe = CapabilityProbe.fromContext(appContext) { grantManager.capabilityGranted }
+
+    /** The capability keys the phone holds right now, read fresh (the Tools screen's grant state). */
+    fun grantedCapabilities(): Set<String> = capabilityProbe.snapshot().granted
 
     private val availability =
         ToolAvailability.of(
             // The persisted Tools-screen toggles are the phone's hard local veto.
             policy = policyStore,
             // The live per-permission, listener, and Shizuku grants are the capability half.
-            capabilities = CapabilityProbe.fromContext(appContext) { grantManager.capabilityGranted },
+            capabilities = capabilityProbe,
             changes = capabilitySignal.changes,
         )
 

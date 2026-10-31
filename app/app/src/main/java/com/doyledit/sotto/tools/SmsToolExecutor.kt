@@ -50,7 +50,9 @@ fun interface SmsSender {
 
 /**
  * The on-device executor for `send_sms`, the first real native phone tool (docs/specs/tools.md
- * section 6). It maps the `{to, body}` arguments onto [SmsSender] and reports a structured
+ * section 6). It resolves `to` through the contact book when it is a name ([prepare] does it
+ * before the owner is asked to confirm, [execute] again so a direct call is safe), then maps the
+ * `{to, body}` arguments onto [SmsSender] and reports a structured
  * [ToolOutcome]: [ToolOutcome.Ok] once the message is handed to the platform,
  * [ToolOutcome.Failed] on malformed arguments or a send error, and [ToolOutcome.Unavailable]
  * when the `SEND_SMS` runtime permission is not granted (which [ToolInvocationHandler] maps to
@@ -64,11 +66,27 @@ fun interface SmsSender {
  * Arguments:
  *     permissions: The runtime-permission source gated on `SEND_SMS`.
  *     sender: The SMS submission seam.
+ *     contacts: Resolves a contact name in `to` to a number. The default knows no contacts, so a
+ *         name is refused; a number never needs it.
  */
 class SmsToolExecutor(
     private val permissions: RuntimePermissionState,
     private val sender: SmsSender,
+    contacts: ContactResolver = ContactResolver { emptyList() },
 ) : DeviceToolExecutor {
+    private val recipients = RecipientResolver(contacts, permissions)
+
+    override suspend fun prepare(
+        tool: String,
+        arguments: JsonElement,
+    ): ToolPreparation =
+        // A grant revoked since the last caps.report is refused here, before any card is shown.
+        if (permissions.isGranted(SEND_SMS_PERMISSION)) {
+            recipients.prepare(arguments)
+        } else {
+            ToolPreparation.Unavailable("permission_missing")
+        }
+
     override suspend fun execute(
         tool: String,
         arguments: JsonElement,
@@ -79,14 +97,18 @@ class SmsToolExecutor(
         return parseAndSend(arguments)
     }
 
-    private fun parseAndSend(arguments: JsonElement): ToolOutcome {
+    private suspend fun parseAndSend(arguments: JsonElement): ToolOutcome {
         val obj = arguments as? JsonObject ?: return ToolOutcome.Failed("bad_arguments", "expected an object")
         val to = (obj["to"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
         val body = (obj["body"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
         return when {
             to == null -> ToolOutcome.Failed("bad_arguments", "missing 'to'")
             body == null -> ToolOutcome.Failed("bad_arguments", "missing 'body'")
-            else -> trySend(to, body)
+            else ->
+                when (val recipient = recipients.resolve(to)) {
+                    is Recipient.Rejected -> recipient.failure
+                    is Recipient.Resolved -> trySend(recipient.number, body)
+                }
         }
     }
 
@@ -122,6 +144,7 @@ class SmsToolExecutor(
                     ContextCompat.checkSelfPermission(app, permission) == PackageManager.PERMISSION_GRANTED
                 },
                 sender = PlatformSmsSender(app),
+                contacts = ContactResolver(ContentResolverContactSource(app)),
             )
         }
     }

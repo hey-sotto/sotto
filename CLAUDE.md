@@ -61,7 +61,19 @@ the **phone edge** and in **packaging**:
   the interim one-way `TunnelingToolPolicyClient`. The orchestrator's `PUT /v1/tools/policy` route
   is no longer interim: it is the mac-app's and scripts' write path, and with phone sync configured
   it is log-backed (a global or project write is a Mac-authored `tool_toggle` change published
-  through `sync_hub`, see the sync bullet below), so both sides converge in the one change log. The orchestrator records each
+  through `sync_hub`, see the sync bullet below), so both sides converge in the one change log. Each stored toggle now carries
+  its own `updated_at` and `confirm`, and toggles sync **both ways**: after each sync session's
+  initial drain the phone seeds every stored toggle that beats the mirror's `tool:global:*` record
+  into the outbox and applies a mirror record that beats the store, and a winning global
+  `tool_toggle` the Mac sends later is applied too. Every reconcile runs under the store's one
+  policy lock with a compare-and-set, so a tap is never undone by a sync. The first sync is
+  therefore the union of both sides ("on if on anywhere"), and a toggle flipped offline reaches
+  the Mac after a relaunch (sync.md 7.4). A settings erase records an explicit off for every tool
+  (every stored toggle and every cached catalog tool, stamped at erase time) and records those
+  offs in the outbox for the next sync. The erase unpairs first, so they never reach the Mac the
+  phone was paired with; they wait on the phone and reach whichever Mac is paired next, so that
+  Mac's older "on" rows cannot switch wiped tools back on.
+  The orchestrator records each
   `caps.report` to the `permission_grants` audit
   trail (#253). The Mac's `SidecarControlChannel` (`tools_channel.py`) now attaches **eagerly**:
   the lifespan starts it (when tool dispatch and a sidecar socket are both on) and it keeps one
@@ -79,7 +91,16 @@ the **phone edge** and in **packaging**:
   call. The `caps.report` `granted` list is now the live `CapabilityProbe` (runtime
   permissions, the notification-listener binding, the Shizuku grant), re-emitted whenever a grant
   moves, and the Tools screen requests a tool's runtime permission when you enable it, so an
-  enabled + granted tool finally passes the gate and executes end to end (#268). The audit trail now
+  enabled + granted tool finally passes the gate and executes end to end (#268). The Tools screen no longer lists nine hardcoded tools: it renders the
+  Mac's `GET /v1/tools` catalog (`ToolCatalogClient` over `SidecarDataPlane`, `ToolsListViewModel`),
+  grouped by risk with each tool's permission state, so web search and every other registry tool can be
+  toggled. The last catalog is cached in a DataStore (`ToolCatalogSource`), so the list still renders
+  offline, and a settings erase records an off for every cached catalog tool as well, so a Mac "on" row
+  that has not drained yet cannot come back. The permission requested on enable comes from the catalog's
+  own `capability` key, not a static map. Each row's dot follows its risk tier (teal low, amber medium,
+  coral high, with the tier word in the heading and the spoken description; only high is "sensitive"),
+  and the catalog is also refetched once per drained sync session (`CatalogRefreshingListener`, off the
+  push path) so the erase's catalog-wide offs do not depend on the Tools screen having been opened. The audit trail now
   carries its retention + privacy layer (#237, tools.md 7.4): `SOTTO_AUDIT_RETENTION` (off by default
   and recording nothing, a `30m`/`24h`/`14d` window, or `indefinite`) gates whether the log is built
   at all, records are metadata-only (argument values null) unless `SOTTO_AUDIT_DEBUG` opts into PII
@@ -95,7 +116,91 @@ the **phone edge** and in **packaging**:
   (tools.md 4.3), not a static flag on the Mac. Still open in the sibling parts of #240: `app_control`
   and `set_location_mode` (both Shizuku) have no executor yet, and the `CapabilityProbe` still reports
   their capabilities as granted, so an enabled one is callable and resolves `unavailable` at dispatch
-  instead of sitting in the OFF catalog.
+  instead of sitting in the OFF catalog. "Text Mom" and "call Mom" now work: `ContactResolver`
+  (`tools/ContactResolver.kt`) resolves the `to` of `send_sms` and `place_call` on the phone, over
+  `ContactsContract` behind a `ContactSource` seam, so the address book never leaves the phone. A
+  number-shaped input is normalized and used as is (and never needs contacts access); a name matches
+  exactly, then a number label the owner was just offered (`Mom (mobile)`), then by whole leading
+  words, ignoring case, accents, punctuation, and emoji; the first tier with a hit wins. The words
+  tier matches whole words only, never a fragment of a word ("dan" does not find "Daniela"), so a short prefix cannot text the wrong person
+  or enumerate the address book. No match is `bad_arguments`; more than one number (two on one
+  contact, or two contacts) is the new `ambiguous` error whose message lists the choices by label
+  only, never a phone number (labels that would read the same are numbered, "Mom (mobile, #2)", and a number typed into a display name or echoed by a platform error is masked to `[number]` by `PhoneNumberMask` in every label and failure message; more
+  than 5 matches is "too many", naming nobody), so the model asks the owner which, and is never
+  guessed. A tool enabled before the app asked for contacts shows "Contacts access off, tap to
+  allow" on its Tools row and requests it from that tap (or opens the app's settings page, "open settings to allow", once the system has stopped showing the dialog; that state is remembered across restarts in `BlockedGrantStore`). A one-letter word never matches in the whole-word tier. The resolution runs in a new
+  `DeviceToolExecutor.prepare` hook that `ToolInvocationHandler` calls before the confirmation card,
+  so an ambiguous or unknown name is refused with no card, and the card's `ConfirmationRequest.recipient`
+  names the real number. The Tools screen asks for `READ_CONTACTS` together with `SEND_SMS` or
+  `CALL_PHONE` (`runtimePermissionsForCapability` is now a list), and `caps.report` carries a `contacts`
+  capability that gates no tool. The Mac accepts any capability key, so it needed no change. The
+  rule throughout is that **no phone number reaches the Mac from the phone**: the resolved number
+  lives only in the arguments the phone executes, the confirmation, and the card. High-risk tools
+  are now **confirmed out loud when the owner is talking to Sotto** ("hey sotto, text mom that
+  I'm on my way home" must not end in a tap): an open voice surface registers a
+  `VoiceConfirmationSession` with `ToolConfirmationController.registerVoice`, and a request is
+  spoken instead of carded only when `VoiceSurfaceGate` allows it: the request's `turn_id` is one
+  the surface minted for its own spoken send and that turn is still running, the surface is
+  visible (lifecycle at least STARTED, which for the overlay is its session host while shown),
+  unmuted, and the phone is unlocked (`KeyguardManager`). **The turn id**: every spoken send mints
+  a fresh lowercase UUID (`VoiceTurnTracker.begin`, recorded in the gate through the
+  `VoiceTurnRecorder` handle before the request goes out) and sends it as `X-Sotto-Turn-Id` on
+  the completion request (`ConversationIntent.Send(turnId)` -> `ChatCompletionsClient.stream`'s
+  turn-aware overload, which every decorator forwards; only a `^[0-9A-Za-z-]{8,64}$` value is sent);
+  a typed send carries none. The id is dropped when the turn ends (`ttsTurnActive` clears: reply
+  done or failed, barge-in, mode switch) or the surface goes away. A Mac that honors the header
+  stamps that id on the turn's `tool.invoke` frames (the orchestrator half lands with the
+  tools-over-sync PR 3), and the controller offers each request to every registered surface, so
+  in-app voice mode and the overlay each speak only their own turn's request. A Mac that ignores
+  the header stamps its own ids, which never match, so its requests go to the card. The gate is checked
+  when the request arrives (`VoiceConfirmer.canAsk`, which defaults to false so a surface that
+  forgets to override it gets the card), before each question is spoken (the read-back and the
+  re-ask, so a phone that locked during the first listen never says the re-ask aloud), after it
+  has played, and once the answer is in (a lock during the listen turns a yes into the card, while
+  a no stands, since denying needs no unlock); a typed
+  turn, a backgrounded app, or a locked phone gets the card and its tray alert (which needs an
+  unlock), and muting, leaving the screen, or the screen going off (`ScreenOffInterrupts`, a
+  receiver registered only while a question is live) hands the request to the card
+  (`VoiceConfirmer.ask` returns null). A withdraw that lands before the question is published is
+  not lost: `withdraw` bumps an epoch, read when `ask` is entered (before it waits on the session
+  lock, so a request queued behind a withdrawn question goes to the card too) and re-checked
+  before the (lazily started) conversation begins. An interrupt watch that cannot register hands
+  the request to the card. A configuration change mid-question (rotation, a dark-mode switch, a
+  font-scale or locale change) recreates the activity, which disposes in-app voice mode and closes
+  its session, so the question in flight is **denied** and the turn id is dropped (a later request
+  of that turn goes to the card). This is a known behavior and it errs safe; it is deliberately
+  not fixed with `android:configChanges`. A phone in a car mount that rotates while Sotto asks
+  cancels the action, which is not a matcher failure. Keeping the question across recreation
+  (a saveable `voiceMode` plus a session that outlives the composition) is follow-up work. The
+  phone builds the read-back
+  itself in `SpokenConfirmation.readBack` from the resolved recipient and arguments ("Text Mom's
+  mobile: I'm on my way home. Send it, yes or no?", "Call Mom's mobile, yes or no?", else
+  "{summary}. Go ahead, yes or no?"; every question ends on "no", so every tail of it classifies
+  as a no, because a tail like "Send it?" is a complete yes and Bluetooth latency can carry the
+  last half second into the mic),
+  carried on `ConfirmationRequest.readBack` next to the flattened `arguments`; it names the real
+  contact, so it is never sent to the Mac. **The read-back must never be able to answer
+  itself**: the on-device adapters cancel any capture and await its recorder
+  (`DictationEngine.cancel` + `awaitReleased`) before speaking and again before listening, because
+  `OnDeviceDictation.start` adopts a capture that is still running and a hot hands-free mic would
+  hand back the tail of the phone's own question. The mic opens only after the question drains
+  plus a 300 ms guard (`MIC_GUARD_MS`, injectable as `micGuard`). The session listens up to 8 s
+  and chimes once the mic is actually capturing. `SpokenConfirmation.classify` approves only a **plain yes** (every word a
+  yes word or filler; "call" is never a yes word, since a call's read-back says "Call ..."), any
+  negation or hesitation word ("not", "wait", "instead", "later") denies, and anything else is
+  asked once more (`SpokenConfirmation.reask`: "Sorry, say yes to send it, or cancel?", "Sorry,
+  say yes to call, or cancel?", "Sorry, say yes to go ahead, or cancel?", which invite only a word
+  the matcher accepts), the answer still matched against the same strict words. A second unclear answer, silence, a recognizer or voice failure,
+  or the surface closing mid-question denies. Otherwise the request goes to the
+  `ToolConfirmationCard`, hosted on the conversation screen through `ToolConfirmationHost` (in-app
+  voice mode draws it over itself instead, and the conversation does not compose a second copy
+  underneath, which TalkBack could reach); it names the recipient with the number and,
+  for a text, the message, with Approve and Cancel. The controller resolves one pending entry for
+  both paths and the first decision wins, so a late tap and a spoken answer cannot both decide
+  (tools.md 3.4). The live voice exchange is `test:manual` on device; every piece is unit-tested
+  behind seams (`ConfirmationSpeech`, `ConfirmationDictation`, `ConfirmationEarcon`,
+  `ConfirmationClock`, and `SpeechEngine` / `DictationEngine` under the real adapters, whose
+  dictation fake models the adopt-a-running-capture behavior).
 - Chat: the orchestrator now owns the full chat-management API. Alongside the existing
   `GET`/`POST /v1/chats`, `PATCH /v1/chats/{id}` renames a chat and `DELETE /v1/chats/{id}`
   removes it, cascading to its messages and its chat-scoped `tool_policy` rows (the cascade is
@@ -173,7 +278,11 @@ the **phone edge** and in **packaging**:
   `sync/` package with the section 2.1 framing, the change-record codec, a `SyncMirror` (LWW
   apply, atomic batch-plus-cursor, dirty tracking, dead letters, buffered full-resync swap), a
   `SyncSession` that runs hello -> drain -> push -> live, and a `SyncEngine` reconnect loop the
-  `ToolLoopService` runs alongside the tool link. `SyncProjectsClient` (which replaced
+  `ToolLoopService` runs alongside the tool link. The session waits at most 10 s for `hello_ack`
+  (sync.md 5.2), then closes the stream and fails so the engine redials, because the keepalive
+  only starts after the handshake and a Mac that admits the stream but never answers would
+  otherwise hold it forever. A `stale` push winner moves the cursor only when its seq is the next
+  one (`cursor + 1`, sync.md 5.6), so it can never jump past a live change still in flight. `SyncProjectsClient` (which replaced
   `StubProjectsClient` in the production wiring) and `SyncToolPolicyWriteThrough` read and write
   that mirror. The sidecar **serves the ALPN**: a phone dial on `sotto/sync/1` passes exactly the
   `sotto/ctrl/1` admission (allowlist and revoked check under the trust lock, `last_seen`,
@@ -185,7 +294,12 @@ the **phone edge** and in **packaging**:
   `unknown_alpn` (code 4) instead of falling through to the HTTP data bridge, and the configurable
   data ALPN may not equal a reserved one. An attach whose local client hangs up while waiting now
   returns without taking a stream (it used to orphan and swallow the next phone stream), and a
-  queued stream whose connection already closed is skipped. `SyncSession` is hardened for real
+  queued stream whose connection already closed is skipped. The phone side of the toggle path is
+  complete: it seeds its toggles after each drain and applies inbound global toggles (see the Tools
+  bullet), pushes at most 500 changes per `push` and sends the next chunk only after the previous
+  `push_ack`, accepts only the one `push_ack` for the push in flight (a duplicate or unsolicited
+  ack cannot release a second push), and stores a record identical to its own dirty write as that
+  push coming back, so a lost `push_ack` no longer re-pushes forever. `SyncSession` is hardened for real
   peers (#285): a pushed change must be stamped with the pusher's own verified endpoint id
   (`updated_by` is the LWW tiebreak, so a mismatch is a `rejected` / `updated_by_mismatch` ack and
   never reaches the log), every store call runs off the event loop (`asyncio.to_thread`, since the
@@ -208,8 +322,7 @@ the **phone edge** and in **packaging**:
   (push ack `rejected` / `too_large`, `SyncHub.publish` raises `ChangeTooLargeError`), a
   `SyncSession` serves exactly one stream, and a push, a publish, and a hook run detached so a
   cancelled caller cannot strand a committed seq. A push is capped at 1000 changes
-  (`push_too_large`; the phone's `pushLoop` does not chunk yet, so a phone with more dirty records
-  than that cannot sync until it does). A pull reports `has_more` rather than arm live streaming
+  (`push_too_large`; the phone chunks its pushes at 500, see above). A pull reports `has_more` rather than arm live streaming
   over a change `send_live` skipped mid-read, and a hello registers with the hub first and re-reads
   the log (at most 3 times) until nothing was skipped. The `tool_toggle` projection
   (`tool_projection.py`) mirrors each winning toggle onto `tool_policy`: `project_change` writes
@@ -513,7 +626,20 @@ the **phone edge** and in **packaging**:
   hot (a new `DictationState.capturing`), so the wake's brief load/hand-off delay has a clear "you
   can talk now" cue. It fires **only on the wake overlay** (`rememberVoiceLoop`'s `chimeOnListen`,
   true from `VoiceOverlay`, false in-app): in-app voice mode is opened by a deliberate tap, so its
-  onset is not in doubt and a chime every hands-free turn would just be noise. The reactive orb is now `VoiceVisualizer`
+  onset is not in doubt and a chime every hands-free turn would just be noise. The loop also
+  hosts the **spoken tool confirmation** (see the Tools bullet): `rememberVoiceLoop` registers a
+  `VoiceConfirmationSession` (registered only while visible and unmuted; muting or leaving the
+  screen withdraws a live question to the card; closed on leave, which denies a question still
+  waiting), mints a turn id for each spoken send and drops it when the turn ends. While the
+  question owns the engines the loop's listen effect (which cancels any capture it left live as
+  the question starts speaking), chime, finalText send, follow-up timer, and reply speech all
+  stand down, and the surface shows the question as Speaking then Listening. The question cuts the reply's TTS stream only after the sentences already queued have
+  played (`OnDeviceTts.speakAndAwait` ends the stream, waits up to 15 s for it to drain, then speaks
+  and suspends until heard), and the reply after the tool result opens a fresh stream; the phase
+  only returns to rest once the reply is complete, not when the question cut the speech. Any reply
+  that ends in "?" now reopens the mic (`phaseAfterReply`): hands-free already did, and push-to-talk
+  now listens once, hands-free style, chiming as the mic opens and closing again after 8 s with
+  nothing said. The reactive orb is now `VoiceVisualizer`
   (a glowing amber core + expanding ripple rings on a continuous clock, mic-level-reactive) rather
   than a flat circle. An assist gesture lands in the same session, so the
   gesture now opens the same overlay rather than bouncing to the full-screen in-app voice mode
@@ -597,8 +723,14 @@ the **phone edge** and in **packaging**:
   on the next pairing, which would otherwise resurrect the old Mac. Erase additionally empties
   the live tool-policy and sync stores through their own APIs (deleting a DataStore file
   underneath a process singleton leaves every enabled tool callable) and clears every
-  preference file; it deliberately spares `sidecar/node.key` and the multi-gigabyte model
-  bundle. App preferences that must be read while the first frame composes sit on
+  preference file (`LocalDataEraser.PREFERENCE_FILES`, pinned by a test, including the
+  `BlockedGrantStore` file), and deletes the sealed voice-match set (`voiceprint.enc`) along with
+  the store-key blob; it deliberately spares `sidecar/node.key` and the multi-gigabyte
+  model bundle. Erase now **records an off** for every tool instead of forgetting the toggles, and
+  queues those offs for the next sync, so it keeps `tool_policy.preferences_pb` (the offs must
+  survive a process death until they sync). Erase unpairs first, so the offs reach whichever Mac
+  is paired next, not the Mac the phone was paired with. It runs under `SyncEngine.withSessionsPaused`, and the mirror is
+  reset keeping only those offs, so no other unpushed record reaches the next paired Mac. App preferences that must be read while the first frame composes sit on
   `SharedPreferences` behind the `PreferenceBackend` seam, which is what makes them testable
   off-device; config-and-secrets.md section 9 was corrected to say so (it claimed DataStore for
   everything, which the app never matched). The **Mac half of #283 is now closed too (#300)**:

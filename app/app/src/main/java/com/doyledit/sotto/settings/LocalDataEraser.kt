@@ -6,14 +6,14 @@ package com.doyledit.sotto.settings
 import android.content.Context
 import com.doyledit.sotto.storekey.AndroidStoreKeyVault
 import com.doyledit.sotto.sync.SyncGraph
-import com.doyledit.sotto.tools.ToolLoop
-import com.doyledit.sotto.tools.ToolPolicyStore
 import com.doyledit.sotto.transport.LocalSocketConnector
 import com.doyledit.sotto.transport.MacPeerStore
 import com.doyledit.sotto.transport.SidecarHost
 import com.doyledit.sotto.transport.SidecarTrustClient
 import com.doyledit.sotto.ui.onboarding.OnboardingCompletionStore
+import com.doyledit.sotto.ui.tools.BlockedGrantStore
 import com.doyledit.sotto.voice.VoicePreferencesStore
+import com.doyledit.sotto.voice.enroll.AndroidVoiceprintVault
 import kotlinx.coroutines.CancellationException
 import java.io.File
 
@@ -47,9 +47,12 @@ fun interface ClearableStore {
  * delete behind its back would silently restore the old peer. Nothing else goes, so a user who
  * just wants to re-pair keeps their tool toggles and preferences.
  *
- * [eraseEverything] additionally empties the live tool-policy and sync stores, drops their
- * files (including the wrapped store-encryption key blob), and clears every preference file,
- * returning the app to its fresh-install state (including first-run onboarding). Dropping the
+ * [eraseEverything] additionally empties the live tool-policy and sync stores, drops the
+ * wrapped store-encryption key blob and the sealed voice-match set (`voiceprint.enc`), and clears
+ * every preference file, returning the app to
+ * its fresh-install state (including first-run onboarding). The one file kept is the tool
+ * policy: erasing records every tool as an explicit "off" there, which has to survive until
+ * it syncs so the Mac's older "on" rows cannot switch the tools back on (sync.md 7.4). Dropping the
  * store-key blob is safe as a plain file delete because the vault caches no key in memory and
  * regenerates on its next use; it is also the recovery path if the Keystore state changed and
  * the old blob can no longer be unwrapped (issue #363).
@@ -96,30 +99,39 @@ class LocalDataEraser(
     }
 
     companion object {
-        private val ERASABLE_FILES = listOf(ToolPolicyStore.FILE_NAME, AndroidStoreKeyVault.BLOB_FILE)
+        // The tool-policy file is not here: its store records every tool as an explicit
+        // "off" on erase, and those records must outlive a process death until they sync,
+        // or the Mac's older "on" rows would switch the tools back on (sync.md 7.4).
+        // The store-key blob, and the sealed voice-match set (the owner's voice, which an erase
+        // must not leave behind; the vault reads the file on every use, so a delete is enough).
+        internal val ERASABLE_FILES = listOf(AndroidStoreKeyVault.BLOB_FILE, AndroidVoiceprintVault.BLOB_FILE)
+
+        /** Every preference file the app writes; [forContext] clears each one on erase. */
+        internal val PREFERENCE_FILES =
+            listOf(
+                AppPreferencesStore.FILE,
+                AppPreferencesStore.CHAT_FILE,
+                VoicePreferencesStore.FILE,
+                OnboardingCompletionStore.FILE,
+                BlockedGrantStore.FILE,
+            )
 
         /** The eraser over this app's real stores. */
         fun forContext(context: Context): LocalDataEraser {
             val app = context.applicationContext
             val trust = SidecarTrustClient(LocalSocketConnector(SidecarHost.socketPath(app)))
-            val syncMirror = SyncGraph.getInstance(app).mirror
+            val syncGraph = SyncGraph.getInstance(app)
             return LocalDataEraser(
                 filesDir = app.filesDir,
-                preferences =
-                    listOf(
-                        AppPreferencesStore.FILE,
-                        AppPreferencesStore.CHAT_FILE,
-                        VoicePreferencesStore.FILE,
-                        OnboardingCompletionStore.FILE,
-                    ).map { PreferenceBackend.forFile(app, it) },
+                preferences = PREFERENCE_FILES.map { PreferenceBackend.forFile(app, it) },
                 revoker = { nodeId -> trust.revoke(nodeId) },
                 liveStores =
                     listOf(
-                        ClearableStore { ToolLoop.getInstance(app).policyStore.clearAll() },
-                        // The mirrored chats and projects the Mac sent this session live only in
-                        // memory (docs/specs/sync.md section 1), so an erase has to empty them or
-                        // the conversation would repaint them after the user was sent to onboarding.
-                        ClearableStore { syncMirror.replaceAll(emptyList(), 0, null) },
+                        // Records every tool off and writes the offs through the outbox, then
+                        // empties the sync mirror keeping only those offs: the chats and projects
+                        // the Mac sent live only in memory (docs/specs/sync.md section 1), and no
+                        // other unpushed phone record may reach the next paired Mac.
+                        ClearableStore { syncGraph.eraseLocalState() },
                     ),
             )
         }

@@ -51,6 +51,7 @@ data class MirrorSnapshot(
  *  - A full resync clears the mirror **only after** the replacement pull has fully drained,
  *    so an interrupted resync leaves the old mirror intact rather than an empty one.
  */
+@Suppress("TooManyFunctions") // one method per step of the sync.md section 10 flow
 interface SyncMirror {
     /** The observable read view the projects and tool-policy clients render. */
     val snapshot: StateFlow<MirrorSnapshot>
@@ -99,6 +100,31 @@ interface SyncMirror {
      */
     suspend fun record(change: SyncChange)
 
+    /**
+     * Record a local value that was read from a store outside the mirror, as a dirty write,
+     * but only when it beats the stored record under last-write-wins. Unlike [record] it is
+     * never nudged forward: a seed carries the time the value was last edited, so a newer
+     * record (a tap that landed after the value was read, or a Mac edit) must keep winning.
+     *
+     * Arguments:
+     *     change: The locally authored record, with its own `updated_at`.
+     *
+     * Returns:
+     *     True when the record was stored, false when it lost and was dropped.
+     */
+    suspend fun seed(change: SyncChange): Boolean
+
+    /**
+     * Empty the mirror for the settings erase: drop every record, the cursor, the epoch and
+     * the dead letters, keeping only the dirty records named in [keepDirty]. Unlike
+     * [replaceAll], unpushed local writes are dropped too, so nothing the phone authored
+     * before the erase reaches the next paired Mac except what the erase itself kept.
+     *
+     * Arguments:
+     *     keepDirty: Ids of dirty records to keep (the erase's tool-toggle offs).
+     */
+    suspend fun reset(keepDirty: Set<String>)
+
     /** Every dirty record awaiting a push, parents before children (sync.md section 5.5). */
     suspend fun pending(): List<SyncChange>
 
@@ -118,14 +144,24 @@ interface SyncMirror {
 
     /**
      * Reconcile a record the Mac says lost last-write-wins with the winner it returned
-     * (sync.md 5.6). The winner is stored unless a newer local edit now beats it, and the
-     * cursor advances to the winner's `seq` either way so it is not pulled again.
+     * (sync.md 5.6). The winner is stored unless a newer local edit now beats it. The cursor
+     * advances to the winner's `seq` only when that is the next seq after it, since a higher
+     * winner can sit above live changes not yet delivered; otherwise the batches move it. A
+     * winner identical to the dirty record (the Mac already held this very push) clears it.
      */
     suspend fun overwrite(winner: SyncChange)
 
-    /** Move a `rejected` push to the dead-letter list; it is never retried automatically. */
+    /**
+     * Move a `rejected` push to the dead-letter list; it is never retried automatically.
+     *
+     * Arguments:
+     *     pushed: The record as it was pushed. A local edit made while the push was in flight
+     *         leaves a newer record under the same id, and that one is still unsent: the
+     *         rejection answers the edit that was sent, not the one that replaced it.
+     *     reason: The Mac's reason for refusing it.
+     */
     suspend fun deadLetter(
-        id: String,
+        pushed: SyncChange,
         reason: String,
     )
 }

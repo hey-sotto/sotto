@@ -366,9 +366,10 @@ defense-in-depth check.
 
 ### 3.4 `tool.confirm_request` (phone to Mac)
 
-When `requires_confirmation` is true, the phone presents a confirmation card and
-emits this so the Mac knows the turn is paused on a human, can narrate ("I need
-your OK to send that text"), and will not treat the silence as a tool timeout.
+When `requires_confirmation` is true, the phone asks the human (out loud during a voice
+session, otherwise on a confirmation card; see below) and emits this so the Mac knows the
+turn is paused on a human, can narrate ("I need your OK to send that text"), and will not
+treat the silence as a tool timeout.
 
 ```json
 {
@@ -381,6 +382,77 @@ your OK to send that text"), and will not treat the silence as a tool timeout.
   "prompt": "Send this text to +1 415 555 0123?"
 }
 ```
+
+**Spoken confirmation (hands-free).** The phone asks the human in one of two ways, and the
+wire is the same for both (this frame, then `tool.confirm_decision`):
+
+- **Out loud, only for a spoken turn.** A voice surface (in-app voice mode or the wake
+  overlay) registers a confirmer with the phone's confirmation controller while it is on
+  screen, unmuted, and the phone is unlocked. A request is spoken instead of carded only when
+  all of these hold when it arrives: the request's `turn_id` is one the surface minted for its
+  own spoken send and that turn is still running, the surface is visible (its lifecycle at
+  least started; the overlay's host is started only while shown), its mic is not muted, and the
+  phone is not locked (`KeyguardManager.isDeviceLocked`). The same check runs again before each
+  question is spoken (the read-back and the re-ask, so a phone that locked during the first
+  listen hands the request to the card without saying the re-ask aloud), after it has played
+  (before the mic opens), and once the answer is in (before a yes can count). A typed turn,
+  another surface's turn, a finished turn, a backgrounded app, a muted mic, or a locked phone gets
+  the card and its tray alert instead, and acting on that alert
+  needs an unlock, so a spoken yes can never approve an action from a locked phone.
+  **The turn id.** Every spoken send mints a fresh id (a lowercase hyphenated UUID) and sends it
+  as the `X-Sotto-Turn-Id` header on `POST /v1/chat/completions` (format `^[0-9A-Za-z-]{8,64}$`,
+  anything else a `400 invalid_turn_id`); a typed send carries none. The surface records the id
+  before the request goes out and drops it when the turn ends (its reply completes or fails, a
+  barge-in, a mode switch, or the surface going away). A Mac that honors the header stamps
+  exactly that id as the `turn_id` of every `tool.invoke` (and any `turn.cancel`) of the turn,
+  so the phone can tell its own turn's confirmations apart; several open surfaces each speak
+  only their own turn's request. Spoken confirmation is live once the Mac honors the header; a
+  Mac that ignores it stamps its own ids, which never match, so its requests go to the card.
+  When spoken:
+  1. Any capture already running is cancelled and its recorder awaited, before the question
+     plays and again before the answer is listened for. A mic left hot (hands-free voice mode
+     sitting in Listening) would otherwise record the phone's own question and return its tail
+     as the answer.
+  2. The phone speaks a **read-back** it builds itself from the tool, the resolved recipient,
+     and the resolved arguments: `send_sms` reads "Text {who}: {body}. Send it, yes or no?",
+     `place_call` reads "Call {who}, yes or no?", and any other confirming tool reads
+     "{summary}. Go ahead, yes or no?". A tail such as "Send it?" or "Go ahead?" is a complete
+     yes on its own and, over Bluetooth output latency, the last half second of the question
+     could still be playing when the mic opens; ending every question on "no" makes every tail
+     of it, from the last word to the whole text, classify as a no, never a yes. `{who}`
+     is the contact label read naturally ("Mom's mobile") with the digits dropped, or the
+     number spelled digit by digit when there is no label. The read-back carries the real
+     name and number, so it is built and spoken on the phone and never sent to the Mac.
+  3. It opens the mic only after the question has drained plus a 300 ms guard (half-duplex),
+     plays the listening earcon the moment the mic is actually capturing, and listens up to 8 s.
+     Nothing is trimmed from the start of the capture.
+  4. A small pure matcher approves only a **plain yes**: every word of the answer must be a yes
+     word (yes, yeah, yep, yup, sure, ok, okay, send, send it, do it, go ahead) or filler
+     (please, just, it, that, them, sotto, um, uh), with at least one yes word. A negation or
+     hesitation word anywhere (no, nope, not, cancel, stop, don't, do not, never mind, wait,
+     hold, hold on, later, instead, maybe, unsure, don't know) denies. "Call" is never a yes
+     word, since the read-back for a call says "Call Mom's mobile". Anything else ("sure, but
+     change it", or an echo of the read-back) is unclear and is asked once more, naming the
+     tool's action but asking for a yes the matcher accepts: "Sorry, say yes to send it, or
+     cancel?", "Sorry, say yes to call, or cancel?", or "Sorry, say yes to go ahead, or
+     cancel?". The answer is matched against the same words.
+  5. A second unclear answer, 8 s of silence, a recognizer error, a voice that cannot speak,
+     or the voice surface closing mid-question all **deny**. Muting the mic, the surface
+     leaving the screen, or the screen going off (`ACTION_SCREEN_OFF`, watched only while a
+     question is live) stops the voice and the mic and moves the request to the card, as does
+     the phone locking during the listen. Nothing runs without a clear yes, and the whole exchange (at most two listens) ends
+     well inside the 120 s budget (3.8).
+  "Sent." or "Cancelled." is never spoken by the phone: it comes through the model's normal
+  reply after the `tool.result`. The voice loop also reopens the mic once after any reply
+  that ends in a question, in push-to-talk as well as hands-free (chiming when it does), so a
+  follow-up such as "Mobile or home?" can be answered without a tap.
+- **On a card otherwise.** The conversation screen hosts the card (in-app voice mode draws it
+  over itself instead, so only one copy is ever composed), which names the recipient (with the
+  number, which stays on the phone) and, for a text, the message, with Approve and Cancel. The
+  waiting-confirmation notification opens the app onto it.
+
+Both paths resolve the same pending entry in one controller, and the first decision wins: a
+late tap after a spoken answer, or a spoken answer after a tap, is ignored.
 
 ### 3.5 `tool.confirm_decision` (phone to Mac)
 
@@ -441,6 +513,17 @@ for the next model step:
 ```json
 { "role": "tool", "tool_call_id": "call_abc123", "content": "{\"message_id\":\"sms_9931\",\"delivered\":true}" }
 ```
+
+Error codes the phone sets on `error.code` (the set is open; a client treats an unknown
+code as a plain failure and reads `message`):
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `bad_arguments` | `error` | An argument is missing or malformed, or `to` names no contact ("I couldn't find \"Mom\" in your contacts."). The model can correct itself or say so. |
+| `ambiguous` | `error` | `to` fits more than one number (two numbers on one contact, or two contacts). The message lists the choices by label only, exactly like `"Mom (mobile)", "Mom (home)"` (two labels that would read the same are numbered `"Mom (mobile, #1)", "Mom (mobile, #2)"`, by a stable sort on the number's digits), and never a phone number: the message is relayed off the phone, so any run of four or more digits (with spaces, dots, dashes, parentheses, or a plus between them) in a label or in any failure message is replaced with `[number]`, whether it came from a display name or from a platform exception that echoed a destination. The model asks the owner which one, then calls again with that label as written. With more than 5 matches the message says there are too many to list and to ask for a more specific name, naming nobody; one contact with more than 5 numbers gets "too many numbers to list, ask which kind" instead. Never guessed, and no confirmation is shown for it. |
+| `permission_missing` | `error` | `to` is a name but the phone does not hold contacts access, so it cannot be looked up. A number still works. (The same code with status `unavailable` means the tool's own OS permission is missing.) |
+| `send_failed`, `call_failed`, `execution_failed` | `error` | The platform refused or the action threw; `message` says why. |
+| `user_denied`, `confirmation_timeout` | `denied`, `timeout` | The owner declined, or no decision arrived in the 120 s window. |
 
 For non-ok statuses the `content` is a compact JSON object such as
 `{"status":"denied","message":"User declined to send the SMS."}` so the model
@@ -522,7 +605,9 @@ Justification:
    ungranted), so this is defense in depth, not blind trust.
 
 The phone DataStore keeps a mirror so the Tools screen renders offline and edits
-feel instant. Edits are optimistic locally and written through to the Mac.
+feel instant. Edits are optimistic locally and written through to the Mac, and a
+global toggle edited on the Mac flows back into the mirror over the sync session,
+each side settling on the newest edit (sync.md section 7.4).
 
 ### 4.2 Precedence within the canonical store
 
@@ -584,6 +669,11 @@ level. `shizuku` indicates whether the Shizuku bridge is authorized (gates all
 Shizuku-backed tools). The Mac caches this per peer and recomputes the two-tier
 split on the next turn. A tool that is policy-enabled but not in `granted`
 falls to tier two with the `(permission needed)` annotation.
+
+One reported key backs no tool of its own: `contacts` (`android.permission.READ_CONTACTS`).
+It is requested together with `send_sms` and `place_call` and tells the Mac that a contact
+name in `to` can be resolved on the phone (section 6.2). It is not part of
+`callable = policy_enabled AND capability_available`: a number works without it.
 
 A capability is reported only when the installed app can both hold the permission
 and act on it: a key whose tools have no device-side executor in this build must
@@ -856,6 +946,19 @@ the orchestrator registry.
 
 ### 6.2 Notes on the v1 set
 
+- Contacts: `send_sms` and `place_call` take `to` as a phone number or a contact name, and the
+  phone resolves a name (the address book never leaves it). Number-shaped input ("+1 (415)
+  555-0123", "415.555.0123") is normalized and used as is. Otherwise `to` matches a display
+  name or nickname exactly, then a number label the owner was just offered (`Mom (mobile)`,
+  or `Mom (mobile, #2)`), then whole leading words of a name, ignoring case, accents,
+  punctuation, and emoji: "jose" finds "José García" and "mom" finds "Mom Smith", but "dan"
+  never finds "Daniela". Every word of the query must be at least 2 characters (punctuation
+  splits "D'Angelo" and "J. Smith" into one-letter words, which never match), so a fragment
+  cannot text the wrong person or list the address book. A full name still matches exactly. No match is `bad_arguments`; more than one number is
+  `ambiguous` (section 3.6). Resolution happens
+  before the owner is asked to confirm, so the confirmation names the real recipient and an
+  ambiguous or unknown name is refused without a card. Needs `READ_CONTACTS` (the `contacts`
+  capability, section 4.3).
 - Shizuku-backed tools (`toggle_setting`, `app_control`, and `set_location_mode`
   when it uses Shizuku) are all `high` and gated behind both the policy toggle
   and the `shizuku: true` flag in `caps.report`.

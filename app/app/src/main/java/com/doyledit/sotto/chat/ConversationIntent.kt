@@ -12,8 +12,10 @@ sealed interface ConversationIntent {
     data class InputChanged(val text: String) : ConversationIntent
 
     /** The user asked to send the current draft. [voice] marks a spoken (voice-mode) turn,
-     * so the reply uses the server's plain, brief spoken persona. */
-    data class Send(val voice: Boolean = false) : ConversationIntent
+     * so the reply uses the server's plain, brief spoken persona. [turnId] is the id a voice
+     * surface minted for this spoken turn (sent as `X-Sotto-Turn-Id`, so the surface can tell its
+     * own turn's tool confirmations apart); a typed send has none. */
+    data class Send(val voice: Boolean = false, val turnId: String? = null) : ConversationIntent
 
     /** Retry the last turn (or load) after a failure, without retyping. */
     data object Retry : ConversationIntent

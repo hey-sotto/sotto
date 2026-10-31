@@ -39,6 +39,10 @@
          default; requested at runtime when the tool is enabled. -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <!-- send_sms and place_call resolve a contact name ("text Mom") to a number on the phone
+         (docs/specs/tools.md section 6.2). Requested at runtime with those tools; a number
+         still works without it. The address book never leaves the phone. -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
     <!-- The set_timer and set_alarm tools hand off to the clock app through AlarmClock intents
          (docs/specs/tools.md section 6). A normal, install-time permission. -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />

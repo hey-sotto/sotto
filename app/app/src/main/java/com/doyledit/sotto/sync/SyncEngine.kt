@@ -4,9 +4,15 @@
 package com.doyledit.sotto.sync
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Keeps one `sotto/sync/1` session to the Mac attached for as long as the caller's scope
@@ -32,6 +38,53 @@ class SyncEngine(
     private val baseReconnectDelayMillis: Long = DEFAULT_BASE_RECONNECT_DELAY_MILLIS,
     private val maxReconnectDelayMillis: Long = DEFAULT_MAX_RECONNECT_DELAY_MILLIS,
 ) {
+    // Held while a session runs, and by withSessionsPaused, so the two never overlap.
+    private val sessionGate = Mutex()
+
+    // Guards the hand-off between a starting session and a pause: either the session is
+    // registered first (and the pause stops it) or the pause is counted first (and the
+    // session never starts).
+    private val liveLock = Any()
+    private var pauses = 0
+    private var live: LiveSession? = null
+
+    /** The running session's job and stream, so a pause can end it. */
+    private class LiveSession(
+        val job: Job,
+        val stream: SyncStream,
+    ) {
+        fun stop() {
+            job.cancel()
+            // A blocking socket read does not see cancellation; closing the stream ends it.
+            runCatching { stream.close() }
+        }
+    }
+
+    /**
+     * Run [block] with no sync session live: end the current one (if any), wait until it has
+     * fully stopped, and keep a new one from starting until [block] returns. The settings
+     * erase runs under this, so nothing the pre-erase session still had in flight (a late
+     * `push_ack`, a buffered batch) can write into the erased state. The reconnect loop keeps
+     * going afterwards; a session that was skipped is simply retried on the next dial.
+     *
+     * Arguments:
+     *     block: The work that must not overlap a session.
+     *
+     * Returns:
+     *     What [block] returns.
+     */
+    suspend fun <T> withSessionsPaused(block: suspend () -> T): T {
+        synchronized(liveLock) {
+            pauses += 1
+            live?.stop()
+        }
+        try {
+            return sessionGate.withLock { block() }
+        } finally {
+            synchronized(liveLock) { pauses -= 1 }
+        }
+    }
+
     /**
      * Run the connect-sync-reconnect loop until the calling scope is cancelled. A benign
      * per-connection failure is swallowed so the loop always reconnects; only a fatal throw
@@ -59,12 +112,35 @@ class SyncEngine(
                 return false
             }
         try {
-            runCatching { sessionFactory(stream).run() }.exceptionOrNull()?.let(::rethrowIfFatal)
+            sessionGate.withLock { runSession(stream) }
         } finally {
             runCatching { stream.close() }
         }
         return true
     }
+
+    /** Run one session over [stream] unless a pause is in progress; a pause may end it. */
+    private suspend fun runSession(stream: SyncStream) =
+        coroutineScope {
+            val job =
+                launch(start = CoroutineStart.LAZY) {
+                    runCatching { sessionFactory(stream).run() }.exceptionOrNull()?.let(::rethrowIfFatal)
+                }
+            val admitted =
+                synchronized(liveLock) {
+                    (pauses == 0).also { if (it) live = LiveSession(job, stream) }
+                }
+            if (!admitted) {
+                job.cancel()
+                return@coroutineScope
+            }
+            try {
+                job.start()
+                job.join()
+            } finally {
+                synchronized(liveLock) { if (live?.job === job) live = null }
+            }
+        }
 
     /** Rethrow what the loop must not recover from: a cancellation or a non-[Exception]. */
     private fun rethrowIfFatal(failure: Throwable) {
