@@ -35,7 +35,8 @@ anything the hook skipped meanwhile.
 
 A panic lock pauses the acceptor (:meth:`SyncAcceptor.pause`, registered as a
 panic closer): every live session is cancelled, and when the panic runs it from
-its worker thread the call returns only once those sessions have ended.
+its worker thread the call returns only once those sessions have ended and any
+``tool_policy`` pass already running has finished.
 """
 
 from __future__ import annotations
@@ -135,7 +136,9 @@ class SyncAcceptor:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task[None] | None = None
         self._passes: asyncio.Task[None] | None = None
+        self._pass: asyncio.Task[None] | None = None
         self._passes_again = False
+        self._device_id_known = asyncio.Event()
         self._ready = asyncio.Event()
         self._sessions: set[asyncio.Task[None]] = set()
         self._refusals: set[asyncio.Task[None]] = set()
@@ -150,6 +153,25 @@ class SyncAcceptor:
     @property
     def mac_device_id(self) -> str | None:
         """The Mac's own endpoint id, once the sidecar has reported it."""
+        return self._mac_device_id
+
+    async def wait_for_device_id(self, timeout: float) -> str | None:
+        """Return the Mac's own endpoint id, waiting (bounded) for the sidecar to say it.
+
+        A Mac-side ``tool_policy`` write needs the id to stamp its change, and the
+        sidecar may come up after the orchestrator.
+
+        Arguments:
+            timeout: How long to wait, in seconds, when the id is not known yet.
+
+        Returns:
+            The id, or None when it is still unknown after ``timeout`` (or the
+            acceptor is not running, so it cannot learn it).
+        """
+        if self._mac_device_id is not None or not self.running:
+            return self._mac_device_id
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._device_id_known.wait(), timeout)
         return self._mac_device_id
 
     @property
@@ -174,6 +196,7 @@ class SyncAcceptor:
         self._paused = False
         self._passes_again = False
         self._ready = asyncio.Event()
+        self._device_id_known = asyncio.Event()
         self._client = self._client_factory()
         self._task = asyncio.create_task(self._run(self._client), name="sync-acceptor")
         self._task.add_done_callback(_log_unexpected_exit)
@@ -202,9 +225,11 @@ class SyncAcceptor:
         Safe to call from any thread. :func:`orchestrator.panic.lock` runs its
         closers on a worker thread; from there this blocks (up to
         :data:`PAUSE_WAIT_S`) until the sessions have ended on the event loop, so
-        none serves another request after the lock. Called on the loop itself it
-        cannot wait, and only cancels them. New streams are refused from the
-        moment it is called.
+        none serves another request after the lock, and until a ``tool_policy``
+        pass already running has finished, so no reconcile writes to a store the
+        lock is closing. Called on the loop itself it cannot wait, and only
+        cancels the sessions. New streams are refused, and no new pass starts,
+        from the moment it is called.
         """
         self._paused = True
         loop = self._loop
@@ -223,7 +248,9 @@ class SyncAcceptor:
         try:
             ended.result(timeout=PAUSE_WAIT_S)
         except TimeoutError:
-            _logger.warning("sync: live sessions were still ending when the lock went on")
+            _logger.warning(
+                "sync: live sessions or a tool policy pass were still ending when the lock went on"
+            )
 
     def resume(self) -> None:
         """Serve new streams again after an unlock, and rerun the ``tool_policy`` passes.
@@ -271,10 +298,15 @@ class SyncAcceptor:
             task.cancel()
 
     async def _end_sessions(self) -> None:
-        """Cancel every live session and wait until each has ended."""
+        """Cancel every live session, then wait for each and for a pass in flight."""
         tasks = list(self._sessions)
         self._cancel_sessions()
         await asyncio.gather(*tasks, return_exceptions=True)
+        in_flight = self._pass
+        if in_flight is not None:
+            # Waited for, not cancelled: a cancel cannot stop a worker thread, and
+            # once refusing, the passes loop starts no further pass.
+            await asyncio.wait([in_flight])
 
     def _refusing(self) -> bool:
         """Whether a new stream is refused rather than served."""
@@ -283,6 +315,7 @@ class SyncAcceptor:
     async def _run(self, client: SidecarClient) -> None:
         """Learn the device id, then attach while the ``tool_policy`` passes run."""
         self._mac_device_id = await self._own_device_id(client)
+        self._device_id_known.set()
         self._schedule_passes()
         await self._attach_loop(client)
 
@@ -318,29 +351,51 @@ class SyncAcceptor:
     async def _passes_loop(self, mac_device_id: str) -> None:
         """Run both passes until they complete once, then again if asked meanwhile."""
         delay = self._retry_initial
+        failures = 0
         while True:
             while self._refusing():
                 await asyncio.sleep(self._lock_poll)
             try:
-                await self._run_passes(mac_device_id)
-            except Exception:
+                await self._run_tracked_pass(mac_device_id)
+            except Exception as exc:
                 if self._refusing():
                     # A lock landed mid-pass and closed the stores under it; the
                     # passes run again once it lifts.
                     _logger.info("sync: a lock interrupted the tool policy passes; deferring")
                     continue
-                _logger.exception("sync: bringing tool_policy in step with the change log failed")
+                failures += 1
+                if failures == 1:
+                    _logger.exception(
+                        "sync: bringing tool_policy in step with the change log failed"
+                    )
+                else:
+                    _logger.debug("sync: the tool policy passes failed again (%r); retrying", exc)
                 # Serve anyway: the log is authoritative and the hook projects new
                 # changes. Retry the passes in the background.
                 self._ready.set()
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, self._retry_max)
                 continue
+            if failures:
+                _logger.info(
+                    "sync: the tool policy passes succeeded after %d attempts", failures + 1
+                )
+                failures = 0
             self._ready.set()
             if not self._passes_again:
                 return
             self._passes_again = False
             delay = self._retry_initial
+
+    async def _run_tracked_pass(self, mac_device_id: str) -> None:
+        """Run both passes once as a task :meth:`pause` can wait for."""
+        task = asyncio.create_task(self._run_passes(mac_device_id), name="sync-pass")
+        self._pass = task
+        try:
+            await task
+        finally:
+            if self._pass is task:
+                self._pass = None
 
     async def _run_passes(self, mac_device_id: str) -> None:
         """Backfill the log from ``tool_policy``, then reconcile ``tool_policy`` from it."""

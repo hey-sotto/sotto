@@ -285,14 +285,12 @@ class ChatUpdate(BaseModel):
 
 
 class ToolPolicySet(BaseModel):
-    """Request body for PUT /v1/tools/policy, the phone's policy write-through.
+    """Request body for PUT /v1/tools/policy, one tool switch (tools.md section 4.4).
 
-    The phone owns the Tools-screen toggles in its DataStore mirror and writes each
-    edit through to the Mac canonical ``tool_policy`` store, which is the source of
-    truth (tools.md section 4.1). This is the interim data-plane binding of that
-    write-through until the ``SyncEngine`` ``tool_toggle`` path (sync.md section 7.4)
-    subsumes it and adds the reverse pull for full two-way convergence; both reconcile
-    the same row last-write-wins on ``updated_at``.
+    The mac-app and scripts set toggles here; the phone sends ``tool_toggle`` changes
+    on ``sotto/sync/1`` (sync.md section 7.4). With phone sync configured, a global
+    or project write is published through the same change log, so both reconcile
+    last-write-wins on ``updated_at`` in one place.
 
     Arguments:
         tool_name: The tool's stable registry ``name`` (tools.md 1.1). Rejected with
@@ -302,9 +300,9 @@ class ToolPolicySet(BaseModel):
             ``global`` and set otherwise.
         enabled: Whether this scope enables the tool.
         confirm: A per-scope confirmation override (``always`` or ``never``), or None
-            to inherit the tool's risk-tier default (tools.md section 5).
-        updated_at: The phone edit's Unix-seconds timestamp, the last-write-wins key.
-            None lets the Mac stamp it at receipt.
+            to keep the current one (the tier default when there is none).
+        updated_at: The edit's Unix-seconds timestamp, the last-write-wins key. None
+            lets the Mac stamp it at receipt, so the edit wins.
     """
 
     model_config = ConfigDict(extra="forbid")

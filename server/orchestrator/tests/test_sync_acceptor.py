@@ -833,3 +833,96 @@ async def test_aclose_leaves_the_hub_to_its_owner(
     await (await sidecar.phone(PHONE)).hello()
     await acceptor.aclose()
     assert closed == []
+
+
+async def test_wait_for_device_id_returns_the_id_once_the_sidecar_answers(
+    sidecar: FakeSyncSidecar, socket_path: Path
+) -> None:
+    acceptor = _acceptor(socket_path)
+    assert await acceptor.wait_for_device_id(5.0) is None  # Not started: it cannot learn it.
+    await acceptor.start()
+    try:
+        assert await acceptor.wait_for_device_id(WAIT_S) == MAC
+    finally:
+        await acceptor.aclose()
+
+
+async def test_wait_for_device_id_gives_up_after_its_timeout(
+    sidecar: FakeSyncSidecar, socket_path: Path
+) -> None:
+    """A sidecar that never says hello leaves the id unknown, and the wait is bounded."""
+    sidecar.stall_hello = True
+    acceptor = _acceptor(socket_path)
+    await acceptor.start()
+    try:
+        started = asyncio.get_running_loop().time()
+        assert await acceptor.wait_for_device_id(0.2) is None
+        assert asyncio.get_running_loop().time() - started < 2.0
+    finally:
+        await acceptor.aclose()
+
+
+async def test_pause_off_the_loop_waits_for_a_pass_in_flight(
+    sidecar: FakeSyncSidecar, socket_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A panic closer returns only once a running reconcile has stopped writing."""
+    import threading
+
+    from orchestrator import sync_acceptor as module
+
+    entered = threading.Event()
+    release = threading.Event()
+    order: list[str] = []
+
+    def reconcile(*args: Any, mac_device_id: str) -> int:
+        entered.set()
+        release.wait(WAIT_S)
+        order.append("reconcile done")
+        return 0
+
+    monkeypatch.setattr(module, "reconcile_tool_policy", reconcile)
+    acceptor = _acceptor(socket_path)
+    await acceptor.start()
+    try:
+        await _until(entered.is_set, "the reconcile to start")
+
+        pausing = asyncio.create_task(asyncio.to_thread(acceptor.pause))
+        await asyncio.sleep(0.1)
+        assert not pausing.done()
+        release.set()
+        await asyncio.wait_for(pausing, WAIT_S)
+        order.append("paused")
+        assert order == ["reconcile done", "paused"]
+    finally:
+        release.set()
+        await acceptor.aclose()
+
+
+async def test_a_failing_pass_logs_its_traceback_once(
+    sidecar: FakeSyncSidecar,
+    socket_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A persistent failure is one traceback, then a debug line per retry."""
+    from orchestrator import sync_acceptor as module
+
+    attempts: list[int] = []
+
+    async def backfill(*args: Any, mac_device_id: str) -> int:
+        attempts.append(1)
+        raise RuntimeError("the store is broken")
+
+    monkeypatch.setattr(module, "backfill_tool_policy", backfill)
+    acceptor = _acceptor(socket_path)
+    with caplog.at_level(logging.DEBUG, logger="orchestrator.sync_acceptor"):
+        await acceptor.start()
+        try:
+            await _until(lambda: len(attempts) >= 3, "three attempts")
+        finally:
+            await acceptor.aclose()
+
+    tracebacks = [r for r in caplog.records if r.exc_info and "tool_policy" in r.getMessage()]
+    assert len(tracebacks) == 1
+    retries = [r for r in caplog.records if "failed again" in r.getMessage()]
+    assert retries and all(r.levelno == logging.DEBUG for r in retries)

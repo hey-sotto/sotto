@@ -43,13 +43,21 @@ Four rules guard the rows:
 A guard that changes what is stored is logged at info when it writes; a record
 whose guarded outcome the row already holds is silent, so a repeated reconcile
 logs nothing.
+
+The Mac's own global and project writes (``PUT /v1/tools/policy``, a project's
+``tool_overrides``, a project delete) go through the log as well, via
+:func:`publish_tool_toggle` and the helpers built on it, so the log stays the one
+place last-write-wins is decided and the phone sees every Mac edit.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Final, Literal
 
 from orchestrator.store import ChatStore, ConfirmPolicy, ToolPolicy, ToolScope
 from orchestrator.sync import GLOBAL_SCOPE, Change, tool_toggle_id
@@ -64,6 +72,12 @@ TOOL_TOGGLE = "tool_toggle"
 
 RECONCILE_PAGE = 500
 """How many log records one reconcile read pulls at a time."""
+
+KEEP_CONFIRM: Final = "keep"
+"""Pass as ``confirm`` to carry the current confirmation onto a published toggle."""
+
+type ConfirmChoice = ConfirmPolicy | None | Literal["keep"]
+"""A published toggle's confirm: a policy, None for the tier default, or keep."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,6 +189,240 @@ async def backfill_tool_policy(hub: SyncHub, store: ChatStore, *, mac_device_id:
                 "tool policy backfill: the log did not accept %s (%s)", change.id, outcome.status
             )
     return published
+
+
+async def publish_tool_toggle(
+    hub: SyncHub,
+    store: ChatStore,
+    *,
+    tool_name: str,
+    scope: Literal["global", "project"],
+    scope_id: str | None,
+    enabled: bool | None,
+    confirm: ConfirmChoice,
+    mac_device_id: str,
+    updated_at_ms: int | None,
+) -> ToolPolicy | None:
+    """Publish one Mac-side tool switch through the change log and return its row.
+
+    The change is stamped with the Mac's device id. With no ``updated_at_ms`` it is
+    stamped now, or one millisecond past the newest record or row it replaces when
+    that is later, so an unstamped Mac edit is always the newest write (a phone
+    whose clock runs ahead cannot make it lose). The hub's projection hook writes
+    the ``tool_policy`` row; last-write-wins is the log's.
+
+    Arguments:
+        hub: The sync hub the change is published through.
+        store: The canonical chat store holding ``tool_policy``.
+        tool_name: The registry name of the tool.
+        scope: ``global`` or ``project`` (chat rows never sync).
+        scope_id: The project id for ``project``, None for ``global``.
+        enabled: The switch, or None to publish a tombstone (inherit).
+        confirm: The confirmation to record, None for the tier default, or
+            :data:`KEEP_CONFIRM` to carry the stronger of the log record's and the
+            row's, so a plain switch never resets an escalation.
+        mac_device_id: The Mac's own device id, stamped as ``updated_by``.
+        updated_at_ms: The edit's own clock in milliseconds, or None to stamp it.
+
+    Returns:
+        The row after the publish (the winner's, when the edit lost), the log's
+        winning record as a row when the projection has not written it yet, or
+        None when the winner is a tombstone (nothing is stored at that key). A
+        tombstone with nothing to remove publishes nothing and returns None.
+
+    Raises:
+        ValueError: If the log rejects the change as malformed.
+    """
+    key_scope = GLOBAL_SCOPE if scope == "global" else str(scope_id)
+    change_id = tool_toggle_id(key_scope, tool_name)
+    record = await asyncio.to_thread(hub.store.get, change_id)
+    row = await asyncio.to_thread(store.get_tool_policy, tool_name, scope, scope_id)
+    live = record if record is not None and not record.is_delete else None
+    if enabled is None and live is None and row is None:
+        return None
+    stamp = updated_at_ms if updated_at_ms is not None else _next_stamp(record, row)
+    if enabled is None:
+        change = Change(
+            entity=TOOL_TOGGLE,
+            id=change_id,
+            op="delete",
+            updated_at=stamp,
+            updated_by=mac_device_id,
+        )
+    else:
+        chosen = _kept_confirm(live, row) if confirm == KEEP_CONFIRM else confirm
+        change = Change(
+            entity=TOOL_TOGGLE,
+            id=change_id,
+            op="upsert",
+            updated_at=stamp,
+            updated_by=mac_device_id,
+            fields={
+                "tool_id": tool_name,
+                "scope": key_scope,
+                "enabled": enabled,
+                "confirm": chosen or "default",
+            },
+        )
+    outcome = await hub.publish(change)
+    if outcome.status == "rejected":
+        raise ValueError(f"the change log rejected {change_id}: {outcome.reason}")
+    current = await asyncio.to_thread(store.get_tool_policy, tool_name, scope, scope_id)
+    if current is not None:
+        return current
+    # The hook stood down (the acceptor is pausing), so answer from the log.
+    winner = await asyncio.to_thread(hub.store.get, change_id)
+    desired = _desired(winner) if winner is not None else None
+    if desired is None:
+        return None  # The winner is a tombstone: nothing is stored at this key.
+    return ToolPolicy(
+        tool_name=tool_name,
+        scope=scope,
+        scope_id=scope_id,
+        enabled=desired.enabled,
+        confirm=desired.confirm,
+        updated_at=desired.updated_at,
+    )
+
+
+async def replace_project_toggles(
+    hub: SyncHub,
+    store: ChatStore,
+    *,
+    project_id: str,
+    overrides: Mapping[str, bool],
+    mac_device_id: str,
+) -> None:
+    """Make a project's toggles exactly ``overrides`` by publishing through the log.
+
+    The replacement ``PATCH /v1/projects`` describes: a tool in the map is
+    published on or off (keeping its confirmation) unless its row and live record
+    already say so, and every other tool the project has a row or a live record
+    for is tombstoned, so it inherits again. The caller validates the map.
+
+    Arguments:
+        hub: The sync hub the changes are published through.
+        store: The canonical chat store holding ``tool_policy``.
+        project_id: The project whose toggles are replaced.
+        overrides: Tool name to enabled, the whole new set.
+        mac_device_id: The Mac's own device id, stamped as ``updated_by``.
+    """
+    rows = await asyncio.to_thread(store.project_tool_overrides, project_id)
+    live = await asyncio.to_thread(live_project_toggles, hub.store, project_id)
+    for tool_name, enabled in overrides.items():
+        record = live.get(tool_name)
+        record_agrees = record is None or (record.fields or {}).get("enabled") == enabled
+        if rows.get(tool_name) == enabled and record_agrees:
+            continue
+        await publish_tool_toggle(
+            hub,
+            store,
+            tool_name=tool_name,
+            scope="project",
+            scope_id=project_id,
+            enabled=enabled,
+            confirm=KEEP_CONFIRM,
+            mac_device_id=mac_device_id,
+            updated_at_ms=None,
+        )
+    for tool_name in sorted((rows.keys() | live.keys()) - overrides.keys()):
+        await publish_tool_toggle(
+            hub,
+            store,
+            tool_name=tool_name,
+            scope="project",
+            scope_id=project_id,
+            enabled=None,
+            confirm=None,
+            mac_device_id=mac_device_id,
+            updated_at_ms=None,
+        )
+
+
+async def tombstone_project_toggles(
+    hub: SyncHub, store: ChatStore, *, project_id: str, mac_device_id: str
+) -> int:
+    """Publish a tombstone for every live toggle record of a deleted project.
+
+    Run after the project (and its rows) are gone, so neither a reconcile nor a
+    phone mirror keeps a switch for a project that no longer exists. Records for
+    tools this build does not register are tombstoned too.
+
+    Arguments:
+        hub: The sync hub the tombstones are published through.
+        store: The canonical chat store holding ``tool_policy``.
+        project_id: The deleted project.
+        mac_device_id: The Mac's own device id, stamped as ``updated_by``.
+
+    Returns:
+        How many tombstones were published.
+    """
+    live = await asyncio.to_thread(live_project_toggles, hub.store, project_id)
+    for tool_name in sorted(live):
+        await publish_tool_toggle(
+            hub,
+            store,
+            tool_name=tool_name,
+            scope="project",
+            scope_id=project_id,
+            enabled=None,
+            confirm=None,
+            mac_device_id=mac_device_id,
+            updated_at_ms=None,
+        )
+    return len(live)
+
+
+def live_project_toggles(sync_store: SyncStore, project_id: str) -> dict[str, Change]:
+    """Return a project's live (not tombstoned) ``tool_toggle`` records by tool name.
+
+    Blocking: it pages through every toggle record, so run it on a worker thread.
+
+    Arguments:
+        sync_store: The canonical change log.
+        project_id: The project whose records to read.
+
+    Returns:
+        Tool name to its newest upsert record.
+    """
+    prefix = f"tool:{project_id}:"
+    live: dict[str, Change] = {}
+    since = 0
+    while page := sync_store.changes_since(since, RECONCILE_PAGE, entity=TOOL_TOGGLE):
+        for change in page:
+            if change.id.startswith(prefix) and not change.is_delete:
+                live[change.id.removeprefix(prefix)] = change
+        since = page[-1].seq or since
+    return live
+
+
+def _next_stamp(record: Change | None, row: ToolPolicy | None) -> int:
+    """Stamp an unstamped Mac edit: now, or just past whatever it replaces."""
+    stamp = time.time_ns() // 1_000_000
+    if record is not None:
+        stamp = max(stamp, record.updated_at + 1)
+    if row is not None:
+        stamp = max(stamp, _ms(row.updated_at) + 1)
+    return stamp
+
+
+def _kept_confirm(record: Change | None, row: ToolPolicy | None) -> ConfirmPolicy | None:
+    """The stronger of a live record's and a row's confirmation (None is the default).
+
+    They differ only when a phone record was clamped (the row kept the stronger
+    value) or a row was written outside the log; taking the stronger never
+    resets an escalation.
+    """
+    held: list[ConfirmPolicy | None] = []
+    if record is not None:
+        desired = _desired(record)
+        if desired is not None:
+            held.append(desired.confirm)
+    if row is not None:
+        held.append(row.confirm)
+    if not held:
+        return None
+    return max(held, key=lambda confirm: _CONFIRM_RANK[confirm])
 
 
 def _backfill_change(row: ToolPolicy, mac_device_id: str) -> Change | None:

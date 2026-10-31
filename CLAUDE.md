@@ -53,9 +53,10 @@ the **phone edge** and in **packaging**:
   registered (#254). The Tools toggles now persist in a DataStore-backed `ToolPolicyStore` (the
   loop's local veto and the Tools screen read one shared instance) and are now replicated to the
   Mac as `tool_toggle` change records on the phone `SyncEngine` (sync.md 7.4, #285), which retired
-  the interim one-way `TunnelingToolPolicyClient`; the orchestrator's `PUT /v1/tools/policy` route
-  stays only until the Mac half of the sync path is reachable (see the sync bullet below), and the
-  two converge on the same row by last-write-wins on `updated_at`. The orchestrator records each
+  the interim one-way `TunnelingToolPolicyClient`. The orchestrator's `PUT /v1/tools/policy` route
+  is no longer interim: it is the mac-app's and scripts' write path, and with phone sync configured
+  it is log-backed (a global or project write is a Mac-authored `tool_toggle` change published
+  through `sync_hub`, see the sync bullet below), so both sides converge in the one change log. The orchestrator records each
   `caps.report` to the `permission_grants` audit
   trail (#253). The `caps.report` `granted` list is now the live `CapabilityProbe` (runtime
   permissions, the notification-listener binding, the Shizuku grant), re-emitted whenever a grant
@@ -230,10 +231,24 @@ the **phone edge** and in **packaging**:
   which reruns both passes so whatever the hook skipped reaches `tool_policy`. Shutdown cancels the
   sessions and the pending attach (closing its socket, so the sidecar does not hand the next phone
   stream to nobody) and waits for a reconcile already on its worker thread. A change applied
-  before the Mac's id is known is left to the passes. Still open: the Mac's own `tool_policy`
-  writes (`PUT /v1/tools/policy`, the Projects pane) still write the table directly rather than
-  publishing through `sync_hub`, which is why the interim REST route cannot be deleted yet; the
-  phone mirror is in-memory only, so it backfills from `cursor = 0` each launch (the Room mirror
+  before the Mac's id is known is left to the passes. The pause also waits (inside the same 2 s)
+  for a `tool_policy` pass already running, so no reconcile writes to a store the lock is closing,
+  and a pass that keeps failing logs one traceback and then a debug line per retry. **Every
+  Mac-side global or project `tool_policy` write goes through the change log** (`rest.py` over
+  `tool_projection.publish_tool_toggle` / `replace_project_toggles` / `tombstone_project_toggles`):
+  `PUT /v1/tools/policy`, a project's `tool_overrides` on `POST`/`PATCH /v1/projects`, and a
+  project delete (which tombstones every live toggle record of the project, so no reconcile or
+  phone mirror keeps it) publish a `tool_toggle` stamped with the Mac's endpoint id, and the hub's
+  projection writes the row. An unstamped write is stamped now or 1 ms past the record or row it
+  replaces, whichever is later, so a Mac edit always wins over a phone clock running ahead; an
+  omitted `confirm` carries the stronger of the record's and the row's (never resetting an
+  escalation); a stamped write that loses to a newer delete is `409` `stale_tool_policy`. A
+  chat-scope `PUT` still writes its row directly (the wire has no chat scope). The mode is set by
+  the socket: with no `SOTTO_SIDECAR_SOCKET` (no acceptor) the writes go straight to
+  `tool_policy` as before; with one, a write waits up to 5 s (`SyncAcceptor.wait_for_device_id`)
+  for the sidecar to report the Mac's id and otherwise answers `503` `sync_starting` having
+  written nothing. These handlers are now `async`, with their store calls on worker threads. Still
+  open: the phone mirror is in-memory only, so it backfills from `cursor = 0` each launch (the Room mirror
   the spec calls for is a drop-in behind the `SyncMirror` seam); and `ProjectsClient` is still a
   one-shot suspend read, so the workspace samples the mirror at launch instead of observing
   `SyncMirror.snapshot`, and a backfill that lands afterwards does not repaint.
@@ -894,9 +909,9 @@ the **phone edge** and in **packaging**:
   The log is compacted (one row per entity id at its newest `seq`), which a mirror cannot tell
   from a full log because LWW is whole-record. The sidecar serves `sotto/sync/1` and the
   orchestrator's `sync_acceptor.py` feeds each admitted phone stream to a `SyncSession` (see the
-  Sync bullet above). Still open, all in #285: the phone's Room mirror and cursor; retiring the
-  interim `PUT /v1/tools/policy` route; and write-through from the existing REST and agent-loop
-  writes into the change log.
+  Sync bullet above). Still open, all in #285: the phone's Room mirror and cursor; and
+  write-through from the remaining REST and agent-loop writes (projects, chats, messages,
+  memories) into the change log. `tool_policy` writes already go through it.
 - Transport (sidecar): the packaged `sotto-sidecar smoke` gate now exists and runs in CI
   (`scripts/sidecar-smoke.sh`, the `Sidecar (Rust)` job), covering transport.md 9.1
   steps 1 to 5, 7, and 8 against real listener/dialer/intruder processes (#246). Step 6

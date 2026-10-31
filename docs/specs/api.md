@@ -57,7 +57,7 @@ Consequences for the HTTP contract:
 | `POST` | `/v1/models/pull` | Download a model, streaming newline-delimited progress (section 6.1). |
 | `GET` | `/v1/tools` | The tool catalog: every tool this build can run, without enablement (tools.md 4.5). |
 | `GET` | `/v1/tools/policy` | Each tool's stored row and effective enablement at `scope=global` or `scope=project&scope_id=<id>` (tools.md 4.4); `effective` is false for every tool while tool dispatch is off. |
-| `PUT` | `/v1/tools/policy` | Write one tool toggle through to the canonical policy store (tools.md 4.4). |
+| `PUT` | `/v1/tools/policy` | Write one tool toggle (tools.md 4.4). With phone sync configured, a global or project write goes through the sync change log stamped with the Mac's endpoint id, and answers `503` `sync_starting` (nothing written) while the sidecar has not reported that id within 5 s; a chat-scope write, and any write without sync, goes straight to the policy store. |
 
 All request and response bodies are UTF-8 JSON unless the response is an SSE stream (section 8). The base path is `/v1` to mirror OpenAI.
 
@@ -355,7 +355,7 @@ All errors (streamed or not) use the OpenAI error envelope. This replaces FastAP
 ```
 
 - `message` (string, required): human-readable.
-- `type` (string, required): one of `invalid_request_error`, `not_found`, `rate_limit_error`, `server_error`, `upstream_error`.
+- `type` (string, required): one of `invalid_request_error`, `not_found`, `rate_limit_error`, `server_error`, `upstream_error`, `service_unavailable`.
 - `param` (string or null): the offending field when applicable.
 - `code` (string or null): a stable machine code.
 
@@ -370,11 +370,14 @@ All errors (streamed or not) use the OpenAI error envelope. This replaces FastAP
 | 404 | `not_found` | `model_not_found` | A completion's `model` is not `"sotto"`, or a model-management tag is unknown to the backend (section 6). |
 | 404 | `not_found` | `project_not_found` | Unknown `project_id`. |
 | 404 | `not_found` | `chat_not_found` | Unknown `chat_id` under the project. |
+| 409 | `invalid_request_error` | `stale_tool_policy` | A stamped `PUT /v1/tools/policy` lost to a newer delete of that toggle, so there is no row to return (tools.md 4.4). |
 | 422 | `invalid_request_error` | `schema_validation` | Body fails schema validation. |
 | 429 | `rate_limit_error` | `backend_busy` | Backend at capacity. |
 | 500 | `server_error` | `internal_error` | Unexpected server fault. |
 | 500 | `server_error` | `model_prefs_unwritable` | A model switch could not be saved; the model in use is unchanged (section 6.1). |
 | 502 | `upstream_error` | `model_backend_unavailable` | LLM backend (Ollama or MLX) unreachable or errored. |
+| 503 | `service_unavailable` | `orchestrator_locked` | The orchestrator is locked (a panic lock, or for a synced tool write, an encrypted store whose key has not arrived). |
+| 503 | `service_unavailable` | `sync_starting` | A tool switch (`PUT /v1/tools/policy`, a project's `tool_overrides`, a project delete) arrived with phone sync configured before the sidecar reported the Mac's endpoint id (waited 5 s); nothing was written. Retry. |
 
 > Note: FastAPI request-body validation defaults to `422` with its own shape. To honor this contract, the orchestrator MUST install an exception handler that re-wraps `RequestValidationError` and `HTTPException` into the envelope above. The chosen status for body-schema failures is `422` with `type` `invalid_request_error` and `code` `schema_validation`; the explicit empty-messages guard returns `400` `messages_empty`.
 

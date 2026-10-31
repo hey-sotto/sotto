@@ -88,7 +88,7 @@ field by field.
     "properties": {
       "to": {
         "type": "string",
-        "description": "Recipient phone number in E.164 form, or a contact name."
+        "description": "Recipient: a phone number in E.164 form, a contact name, or a choice label from an earlier ambiguous answer, for example \"Mom (mobile)\" or \"Mom (mobile, #2)\"."
       },
       "body": {
         "type": "string",
@@ -134,7 +134,7 @@ function-calling tool object into the `tools` array of the model request:
     "parameters": {
       "type": "object",
       "properties": {
-        "to":   { "type": "string", "description": "Recipient phone number in E.164 form, or a contact name." },
+        "to":   { "type": "string", "description": "Recipient: a phone number in E.164 form, a contact name, or a choice label from an earlier ambiguous answer, for example \"Mom (mobile)\" or \"Mom (mobile, #2)\"." },
         "body": { "type": "string", "description": "Message text. Plain text only." }
       },
       "required": ["to", "body"],
@@ -563,17 +563,13 @@ auditable over time. The recording is best-effort: an audit-write fault is logge
 and swallowed rather than tearing down the control stream, since the caps cache is
 already updated and the turn's callability is unaffected.
 
-### 4.4 Policy write-through: interim binding
+### 4.4 Policy writes: `PUT /v1/tools/policy`
 
 The phone owns the Tools-screen toggles in its DataStore mirror and writes each
-edit through to the Mac canonical `tool_policy` store (section 4.1). The canonical
-transport for that write-through is the `SyncEngine` `tool_toggle` change
-(sync.md section 7.4), which reconciles last-write-wins on `updated_at`.
-
-Until the `SyncEngine` lands, the write-through has an **interim binding**: a
-peer-authenticated data-plane call, carried on the same `sotto/data/1` link as the
-completion surface (so it is no new attack surface and is authorized by the same
-verified peer identity), not the control stream:
+edit as a `tool_toggle` change on `sotto/sync/1` (sync.md section 7.4), which the
+Mac's change log reconciles last-write-wins on `updated_at` and projects onto the
+canonical `tool_policy` store (section 4.1). The Mac's own switches (the mac-app,
+scripts) are written with a peer-authenticated data-plane call:
 
 ```
 PUT /v1/tools/policy
@@ -582,14 +578,38 @@ PUT /v1/tools/policy
 ```
 
 The Mac validates `tool_name` against the registry and the scope against
-section 4.2, then upserts the `tool_policy` row, honoring last-write-wins: a stale
-edit (an `updated_at` older than the stored row) does not clobber a newer one. A
-write that names no `confirm` override preserves the stored one, so a plain
-enable/disable never silently clears a per-scope escalation. The response is the
-stored (winning) row. This interim binding is a one-way push (the phone does not
-pull a rejected write's winning value back), so full two-way convergence against
-the same table and `updated_at` reconciliation arrives only with the bidirectional
-`SyncEngine` path, which then subsumes and retires this route.
+section 4.2 (a `project` scope must name an existing project, else `404`), then:
+
+- **With phone sync configured** (`SOTTO_SIDECAR_SOCKET` set), a `global` or
+  `project` write goes through the change log, so the log stays the only place
+  last-write-wins is decided and the phone sees the edit. The write is a
+  `tool_toggle` change stamped with the Mac's endpoint id; the log's projection
+  writes the row. `updated_at` (seconds) is the edit's clock when given; when
+  omitted, the Mac stamps it now, or one millisecond past the record or row it
+  replaces if that is later, so an unstamped Mac edit always wins. A stale edit
+  gets the winning row back; a stamped edit that loses to a newer delete has no
+  row to return and is `409` `stale_tool_policy`. The Mac's endpoint id comes from
+  the sidecar's `hello`, so a write waits up to 5 s for it, and otherwise answers
+  `503` `sync_starting` having written nothing (the sidecar may start after the
+  orchestrator). A write while the stores are locked (an encrypted store whose
+  key has not arrived) is `503` `orchestrator_locked`.
+- **Without phone sync** (no sidecar socket), and **always for a `chat` scope**
+  (the sync wire has no chat scope), the row is written directly, last-write-wins
+  on the row's `updated_at`: a stale edit does not clobber a newer one, and one
+  with no `updated_at` is stamped now.
+
+Either way, a write that names no `confirm` override keeps the current one (on the
+log path, the stronger of the log record's and the row's), so a plain
+enable/disable never silently clears a per-scope escalation, and the response is
+the stored (winning) row. A Mac-side change may lower a confirmation; a phone's may
+not (sync.md section 14).
+
+A project's `tool_overrides` on `POST` and `PATCH /v1/projects` and a project
+delete follow the same split (data-and-rest.md 4.1, 4.11, 4.12): with phone sync
+configured, an overrides replacement publishes an upsert per changed tool and a
+tombstone per dropped one, a delete tombstones every live toggle record of the
+project, and both wait for the Mac's endpoint id and answer `503`
+`sync_starting` in the same way, writing nothing.
 
 A project- or chat-scope write that turns a **phone** tool on is refused `422`
 `invalid_tool_policy` and writes nothing: `tool.invoke` carries no project or chat,
@@ -788,7 +808,7 @@ the orchestrator registry.
   "parameters": {
     "type": "object",
     "properties": {
-      "to": { "type": "string", "description": "Phone number in E.164 form, or a contact name." }
+      "to": { "type": "string", "description": "Who to call: a phone number in E.164 form, a contact name, or a choice label from an earlier ambiguous answer, for example \"Mom (mobile)\" or \"Mom (mobile, #2)\"." }
     },
     "required": ["to"],
     "additionalProperties": false
