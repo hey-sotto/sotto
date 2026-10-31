@@ -784,7 +784,7 @@ class SyncHub:
         """
         task = asyncio.current_task()
         if task is not None and self._owner is task:
-            raise RuntimeError("SyncHub.publish was called from an on_applied hook")
+            raise RuntimeError("the current task already holds the SyncHub ordering lock")
 
     async def publish(self, change: Change) -> ApplyResult:
         """Apply one Mac-side change and stream it to every open session.

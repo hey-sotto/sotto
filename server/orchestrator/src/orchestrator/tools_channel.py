@@ -61,9 +61,10 @@ for the voice barge-in path. Their per-symbol docstrings note the intended consu
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -119,7 +120,7 @@ def turn_scope(turn_id: str) -> Iterator[None]:
         _current_turn_id.reset(token)
 
 
-async def iterate_in_turn_scope[T](body: AsyncIterator[T], turn_id: str) -> AsyncIterator[T]:
+async def iterate_in_turn_scope[T](body: AsyncIterator[T], turn_id: str) -> AsyncGenerator[T]:
     """Yield ``body``'s items, running each step of it inside :func:`turn_scope`.
 
     A streamed response iterates its body after the route handler has returned, so
@@ -266,6 +267,10 @@ class SidecarControlChannel:
         # all, so a tool call fails at once instead of waiting for a phone that
         # cannot attach. Cleared as each attempt starts.
         self._sidecar_down = asyncio.Event()
+        # Set by a tool call that failed fast on a down sidecar, to cut the attach
+        # loop's backoff short: a sidecar that came back is then noticed by the
+        # next call, not up to ``retry_max`` later.
+        self._retry_now = asyncio.Event()
         self._attach_task: asyncio.Task[None] | None = None
         # Tasks closing a replaced stream, so the attach loop never waits on one.
         self._retiring: set[asyncio.Task[None]] = set()
@@ -449,8 +454,12 @@ class SidecarControlChannel:
         closed, has no loop that could attach one. Nor does a channel whose latest
         attach could not reach the sidecar at all, since no phone can attach
         through it; the wait also ends early if an attempt fails that way meanwhile.
+        A call that finds the sidecar down wakes the attach loop to retry now
+        rather than after the rest of its backoff, and still fails at once.
         """
-        if not self._streams and self.running and not self._sidecar_down.is_set():
+        if not self._streams and self.running and self._sidecar_down.is_set():
+            self._retry_now.set()
+        elif not self._streams and self.running:
             waits = [
                 asyncio.ensure_future(self._any_stream.wait()),
                 asyncio.ensure_future(self._sidecar_down.wait()),
@@ -471,6 +480,7 @@ class SidecarControlChannel:
         failures = 0
         while True:
             self._sidecar_down.clear()
+            self._retry_now.clear()
             try:
                 stream = await self._attacher()
             except (SidecarError, OSError) as exc:
@@ -481,7 +491,7 @@ class SidecarControlChannel:
                 failures += 1
                 log = _logger.warning if failures == 1 else _logger.debug
                 log("tools: attaching the phone control stream failed (%r); retrying", exc)
-                await asyncio.sleep(delay)
+                await self._backoff(delay)
                 delay = min(delay * 2, self._retry_max)
                 continue
             except Exception:
@@ -495,6 +505,11 @@ class SidecarControlChannel:
             failures = 0
             delay = self._retry_initial
             await self._adopt(stream)
+
+    async def _backoff(self, delay: float) -> None:
+        """Sleep ``delay`` seconds before the next attach, or less if a call wakes it."""
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._retry_now.wait(), delay)
 
     async def _adopt(self, stream: ControlStreamLike) -> None:
         """Make ``stream`` its peer's stream and start reading it; close any older one."""

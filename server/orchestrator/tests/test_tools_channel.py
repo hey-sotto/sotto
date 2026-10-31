@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 
 import pytest
 
@@ -704,7 +704,12 @@ async def test_an_invocation_on_a_replaced_stream_resolves_unreachable_at_once()
     old = FakeControlStream()
     new = FakeControlStream()
     attacher = ScriptedAttacher(old)
-    channel = SidecarControlChannel(attacher)  # type: ignore[arg-type]
+    card_raised = asyncio.Event()
+
+    async def narrator(_invocation_id: str, _prompt: str) -> None:
+        card_raised.set()
+
+    channel = SidecarControlChannel(attacher, narrator=narrator)  # type: ignore[arg-type]
     await channel.start()
     try:
         await _wait_for(lambda: channel.peers == (_PEER,), "the first stream")
@@ -717,7 +722,9 @@ async def test_an_invocation_on_a_replaced_stream_resolves_unreachable_at_once()
         )
         invoke = await _next_invoke(old)
         old.push({**_ok_result(invoke), "type": "tool.confirm_request", "prompt": "?"})
-        await asyncio.sleep(0)
+        # The channel has taken the confirm request (the narrator fires only then),
+        # so the call is on the 120 s human budget when its stream is replaced.
+        await asyncio.wait_for(card_raised.wait(), 1.0)
 
         attacher.items.put_nowait(new)
         result = await asyncio.wait_for(task, 1.0)
@@ -965,7 +972,7 @@ async def test_iterate_in_turn_scope_binds_each_step_and_never_the_consumer() ->
     seen: list[str | None] = []
     closed_in_scope: list[str | None] = []
 
-    async def body():  # type: ignore[no-untyped-def]
+    async def body() -> AsyncGenerator[int]:
         try:
             for item in range(3):
                 seen.append(current_turn_id())
@@ -979,9 +986,83 @@ async def test_iterate_in_turn_scope_binds_each_step_and_never_the_consumer() ->
         consumer.append(current_turn_id())
         if len(consumer) == 2:
             break
-    await scoped.aclose()  # type: ignore[attr-defined]
+    await scoped.aclose()
 
     assert seen == ["turn-0123456789", "turn-0123456789"]
     assert consumer == [None, None]
     assert closed_in_scope == ["turn-0123456789"]
     assert current_turn_id() is None
+
+
+async def test_iterate_in_turn_scope_resets_when_the_consumer_is_cancelled_mid_step() -> None:
+    """A client disconnect cancels the consumer inside a step; nothing leaks out."""
+    in_step = asyncio.Event()
+    body_saw: list[str | None] = []
+    after_cancel: list[str | None] = []
+
+    async def body() -> AsyncGenerator[int]:
+        try:
+            yield 0
+            in_step.set()
+            await asyncio.Event().wait()  # A step that never finishes on its own.
+            yield 1
+        finally:
+            body_saw.append(current_turn_id())
+
+    async def consume() -> None:
+        try:
+            async for _item in iterate_in_turn_scope(body(), "turn-0123456789"):
+                pass
+        except asyncio.CancelledError:
+            after_cancel.append(current_turn_id())
+            raise
+
+    consumer = asyncio.create_task(consume())
+    await asyncio.wait_for(in_step.wait(), 1.0)
+    consumer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await consumer
+
+    assert body_saw == ["turn-0123456789"]  # The body unwound inside the scope.
+    assert after_cancel == [None]  # The consumer's context was reset.
+    assert current_turn_id() is None  # The outer context never saw the id.
+
+
+async def test_a_fast_failed_invoke_wakes_the_attach_retry() -> None:
+    """A call that finds the sidecar down retries the attach now, not after the backoff.
+
+    The call itself still fails at once; a sidecar that has come back is then picked
+    up by the woken retry, so the next call goes through without waiting out a
+    backoff of up to 30 s.
+    """
+    attacher = ScriptedAttacher(_refused())
+    channel = SidecarControlChannel(
+        attacher,  # type: ignore[arg-type]
+        attach_timeout=5.0,
+        retry_initial=60.0,
+    )
+    await channel.start()
+    try:
+        await _wait_for(lambda: attacher.calls == 1, "the refused attach")
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        down = await asyncio.wait_for(
+            channel.invoke(
+                ToolCall(id="down", name="get_battery", arguments={}),
+                _spec("get_battery"),
+                requires_confirmation=False,
+            ),
+            2.0,
+        )
+        assert loop.time() - started < 1.0
+        assert down.status == "unavailable"
+
+        # The sidecar is back, and a phone stream is ready to attach through it.
+        stream = FakeControlStream()
+        attacher.items.put_nowait(stream)
+        await _wait_for(lambda: channel.peers == (_PEER,), "the woken retry to attach")
+        # The refused attach, the woken retry, and the next attach kept pending.
+        assert attacher.calls == 3
+        assert await _round_trip(channel, stream, "back") == "ok"
+    finally:
+        await channel.aclose()

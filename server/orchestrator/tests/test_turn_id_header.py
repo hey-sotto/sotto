@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator, Iterator
+from typing import Any
 
 import httpx
 import pytest
@@ -35,14 +36,17 @@ class AnsweringPhone:
     """A control stream standing in for the phone: records invokes, answers them.
 
     It holds its answers until ``batch`` invokes are outstanding, then answers them
-    all, so two turns can be made to have an invoke in flight at the same time.
+    all, so two turns can be made to have an invoke in flight at the same time. With
+    ``answer`` false it never answers, as a phone that went quiet.
     """
 
-    def __init__(self, *, batch: int = 1) -> None:
+    def __init__(self, *, batch: int = 1, answer: bool = True) -> None:
         self._batch = batch
-        self._held: list[dict] = []
+        self._answer = answer
+        self._held: list[dict[str, Any]] = []
         self.inbound: asyncio.Queue[bytes | None] = asyncio.Queue()
-        self.invokes: list[dict] = []
+        self.invokes: list[dict[str, Any]] = []
+        self.cancels: list[dict[str, Any]] = []
 
     @property
     def peer_node_id(self) -> str:
@@ -50,9 +54,13 @@ class AnsweringPhone:
 
     async def send_frame(self, payload: bytes) -> None:
         message = appctrl.decode(payload)
+        if message.get("type") == appctrl.TURN_CANCEL:
+            self.cancels.append(message)
         if message.get("type") != appctrl.TOOL_INVOKE:
             return
         self.invokes.append(message)
+        if not self._answer:
+            return
         self._held.append(message)
         if len(self._held) < self._batch:
             return
@@ -117,7 +125,7 @@ def scripted_model() -> Iterator[ScriptedModelClient]:
 
 
 async def _wire_phone(
-    monkeypatch: pytest.MonkeyPatch, phone: AnsweringPhone
+    monkeypatch: pytest.MonkeyPatch, phone: AnsweringPhone, **options: float
 ) -> SidecarControlChannel:
     """Attach ``phone`` to a started channel and make it the process dispatcher."""
     handed = asyncio.Event()
@@ -128,7 +136,7 @@ async def _wire_phone(
         handed.set()
         return phone
 
-    channel = SidecarControlChannel(attacher)  # type: ignore[arg-type]
+    channel = SidecarControlChannel(attacher, **options)  # type: ignore[arg-type]
     await channel.start()
     for _ in range(100):
         if channel.peers:
@@ -141,7 +149,7 @@ async def _wire_phone(
     return channel
 
 
-def _body(text: str, *, stream: bool) -> dict:
+def _body(text: str, *, stream: bool) -> dict[str, Any]:
     return {
         "model": "sotto",
         "stream": stream,
@@ -231,6 +239,95 @@ async def test_turn_id_header_absent_keeps_fresh_ids(
     assert response.status_code == 200, response.text
     first, second = (i["turn_id"] for i in phone.invokes)
     assert first != second
+
+
+@pytest.mark.parametrize("value", ["", "   "], ids=["empty", "whitespace"])
+async def test_blank_turn_id_is_treated_as_absent(
+    client: httpx.AsyncClient,
+    scripted_model: ScriptedModelClient,
+    monkeypatch: pytest.MonkeyPatch,
+    value: str,
+) -> None:
+    """A blank header is no header (as for the routing headers): fresh ids, no 400."""
+    phone = AnsweringPhone()
+    channel = await _wire_phone(monkeypatch, phone)
+    try:
+        response = await client.post(
+            "/v1/chat/completions",
+            json=_body("check turn a", stream=True),
+            headers={"X-Sotto-Turn-Id": value},
+        )
+    finally:
+        await channel.aclose()
+
+    assert response.status_code == 200, response.text
+    first, second = (i["turn_id"] for i in phone.invokes)
+    assert first != second
+    assert value.strip() not in (first, second)
+
+
+async def test_timeout_turn_cancel_carries_the_header_turn_id(
+    client: httpx.AsyncClient,
+    scripted_model: ScriptedModelClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tool that times out cancels the turn under the phone's own turn id."""
+    phone = AnsweringPhone(answer=False)
+    channel = await _wire_phone(monkeypatch, phone, tool_timeout=0.05)
+    try:
+        response = await client.post(
+            "/v1/chat/completions",
+            json=_body("check turn a", stream=True),
+            headers={"X-Sotto-Turn-Id": _TURN_ID},
+        )
+    finally:
+        await channel.aclose()
+
+    assert response.status_code == 200, response.text
+    assert [i["turn_id"] for i in phone.invokes] == [_TURN_ID, _TURN_ID]
+    assert [c["reason"] for c in phone.cancels] == ["timeout", "timeout"]
+    assert [c["turn_id"] for c in phone.cancels] == [_TURN_ID, _TURN_ID]
+
+
+async def test_cancel_turn_by_the_header_id_reaches_the_turns_invoke(
+    client: httpx.AsyncClient,
+    scripted_model: ScriptedModelClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``cancel_turn`` with the header id cancels the invoke that turn has in flight."""
+    phone = AnsweringPhone(answer=False)
+    channel = await _wire_phone(monkeypatch, phone)
+    try:
+        turn = asyncio.create_task(
+            client.post(
+                "/v1/chat/completions",
+                json=_body("check turn a", stream=False),
+                headers={"X-Sotto-Turn-Id": _TURN_ID},
+            )
+        )
+        for _ in range(200):
+            if phone.invokes:
+                break
+            await asyncio.sleep(0.005)
+        assert len(phone.invokes) == 1
+
+        await channel.cancel_turn(_TURN_ID, "barge_in")
+
+        # The cancelled invoke frees the loop, whose next invoke then waits again:
+        # cancel that one too, and the turn ends.
+        for _ in range(200):
+            if len(phone.invokes) == 2:
+                break
+            await asyncio.sleep(0.005)
+        await channel.cancel_turn(_TURN_ID, "barge_in")
+        response = await asyncio.wait_for(turn, 2.0)
+    finally:
+        await channel.aclose()
+
+    assert response.status_code == 200, response.text
+    assert [c["turn_id"] for c in phone.cancels] == [_TURN_ID, _TURN_ID]
+    assert [c["reason"] for c in phone.cancels] == ["barge_in", "barge_in"]
+    assert [i["turn_id"] for i in phone.invokes] == [_TURN_ID, _TURN_ID]
 
 
 @pytest.mark.parametrize("value", ["short", "has space id", "x" * 65, "bad/slash-123"])

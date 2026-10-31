@@ -280,8 +280,11 @@ a dead stream left queued by an earlier connection never shadows a live one. A
 (`phone_unreachable`). The wait is skipped, and a waiting call ends at once, when
 the attach loop's latest attempt could not reach the sidecar at all (the
 connection was refused or the socket file is missing): no phone can attach then,
-so the call resolves `unavailable` (`phone_unreachable`) immediately. A sidecar
-that is up with no phone attached yet still gets the full 5 s. An inbound frame only reaches the invocations that were
+so the call resolves `unavailable` (`phone_unreachable`) immediately. Such a call
+also wakes the attach loop to retry at once instead of sleeping out the rest of
+its backoff, so a sidecar that has come back is noticed by the next call rather
+than up to 30 s later. A sidecar that is up with no phone attached yet still gets
+the full 5 s. An inbound frame only reaches the invocations that were
 sent on its own stream, so one peer can never answer, approve, or cancel another
 peer's call. Shutdown cancels the pending attach (closing its socket, so the
 sidecar never hands the next stream to a consumer that left) and closes every
@@ -307,17 +310,16 @@ Every control message shares this envelope:
 | `v` | int | Protocol version. Currently `1`. |
 | `id` | string | Unique message id (ULID recommended). |
 | `turn_id` | string | The agent turn this message belongs to. Lets either side cancel a whole turn on barge-in. |
-
-Every `tool.invoke` of one completion turn carries the same `turn_id`. When the
-turn's `POST /v1/chat/completions` carried an `X-Sotto-Turn-Id` header (api.md
-section 7.7), that `turn_id` is exactly the header's value, on every `tool.invoke`
-and on any `turn.cancel` for the turn, streamed or buffered. The phone sends the
-header on each voice turn and speaks a confirmation request (section 3.4) only
-when the request's `turn_id` is one it sent by voice, so a turn typed on one
-surface can never be approved by voice on another. Without the header each
-`tool.invoke` gets a fresh id. The id is correlation only: it changes no tool
-enablement, confirmation policy, or peer check.
 | `ts` | number | Unix seconds, float. |
+
+When the completion request carries `X-Sotto-Turn-Id` (api.md section 7.7), every
+`tool.invoke` of that turn carries that id; otherwise each invocation gets a fresh
+one. With the header, the same id is on any `turn.cancel` for the turn, streamed or
+buffered. The phone sends the header on each voice turn and speaks a confirmation
+request (section 3.4) only when the request's `turn_id` is one it sent by voice, so
+a turn typed on one surface can never be approved by voice on another. The id is
+correlation only: it changes no tool enablement, confirmation policy, or peer
+check.
 
 Control message types:
 

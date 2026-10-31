@@ -1077,13 +1077,15 @@ def _check_turn_id(value: str | None) -> str | None:
         value: The header value, or None when the header is absent.
 
     Returns:
-        The turn id, or None when the header is absent.
+        The turn id, or None when the header is absent. A blank or whitespace-only
+        value is treated as absent, as for the routing headers (``_pick_id``), so a
+        proxy that injects an empty header does not fail the turn.
 
     Raises:
-        APIError: 400 ``invalid_turn_id`` when the value is not 8 to 64 ASCII
-            letters, digits, or hyphens.
+        APIError: 400 ``invalid_turn_id`` when a non-blank value is not 8 to 64
+            ASCII letters, digits, or hyphens.
     """
-    if value is None:
+    if value is None or not value.strip():
         return None
     if _TURN_ID_PATTERN.fullmatch(value) is None:
         raise APIError(

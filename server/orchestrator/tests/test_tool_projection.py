@@ -548,7 +548,7 @@ async def test_publish_tool_toggle_refuses_while_the_caller_holds_the_ordering_l
     hub = SyncHub(log)
 
     async with hub.ordering():
-        with pytest.raises(RuntimeError, match="on_applied hook"):
+        with pytest.raises(RuntimeError, match="already holds the SyncHub ordering lock"):
             await asyncio.wait_for(_publish_global_timer(hub, chat), 1.0)
 
     assert log.get(tool_toggle_id("global", "set_timer")) is None
@@ -574,3 +574,4 @@ async def test_publish_tool_toggle_refuses_from_an_on_applied_hook() -> None:
 
     assert len(raised) == 1
     assert isinstance(raised[0], RuntimeError)
+    assert "already holds the SyncHub ordering lock" in str(raised[0])
