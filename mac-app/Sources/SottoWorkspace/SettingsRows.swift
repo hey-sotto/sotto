@@ -27,6 +27,11 @@ extension SettingsPane {
                 Text(tool.description)
                     .font(SottoFont.body(size: 11))
                     .foregroundStyle(SottoColor.slate)
+                if let note = model.toolNote(tool.name) {
+                    Text(note)
+                        .font(SottoFont.body(size: 11))
+                        .foregroundStyle(SottoColor.peach)
+                }
             }
             Spacer(minLength: 12)
             Toggle("", isOn: Binding(

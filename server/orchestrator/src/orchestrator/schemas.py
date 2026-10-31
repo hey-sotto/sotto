@@ -172,7 +172,8 @@ class ProjectCreate(BaseModel):
     Arguments:
         name: Human-readable project name, 1..200 chars after trim.
         instructions: Optional project-level system instructions.
-        tool_overrides: Optional per-project tool overrides, by tool id.
+        tool_overrides: Optional per-project tool overrides, by tool id. Written as
+            project-scope ``tool_policy`` rows; a phone tool may only be set false.
         memory_overrides: Optional per-project memory sharing controls (memory.md
             section 5). Semantic validation (known knobs, value ranges) happens at
             the store boundary and surfaces as a 422.
@@ -207,7 +208,8 @@ class ProjectUpdate(BaseModel):
         name: New project name, 1..200 chars after trim.
         instructions: New instructions, or null to clear them.
         tool_overrides: The replacement override map (a replacement, not a merge),
-            or null to clear every override.
+            or null to clear every override. Rows for tools missing from it are
+            deleted; a phone tool may only be set false.
         memory_overrides: The replacement memory controls (memory.md section 5), or
             null to inherit every deployment knob again.
     """
@@ -333,6 +335,47 @@ class ToolPolicyOut(BaseModel):
     enabled: bool
     confirm: str | None
     updated_at: float
+
+
+class ToolPolicyRowOut(BaseModel):
+    """The policy row stored at one scope, as the policy read reports it.
+
+    Arguments:
+        enabled: Whether this scope enables the tool.
+        confirm: The per-scope confirmation override, or None.
+    """
+
+    enabled: bool
+    confirm: str | None
+
+
+class EffectiveToolPolicyEntry(BaseModel):
+    """One tool's stored row and effective enablement at a scope (tools.md 4.4).
+
+    Arguments:
+        name: The tool's registry ``name``.
+        executor: ``phone`` or ``mac``.
+        row: The row stored at exactly the requested scope, or null when the scope
+            states nothing for the tool.
+        effective: Whether a turn at this scope would be able to call the tool,
+            after inheritance, the phone-tool rule, and ``web_search`` being
+            withheld when no search backend is configured.
+    """
+
+    name: str
+    executor: str
+    row: ToolPolicyRowOut | None
+    effective: bool
+
+
+class EffectiveToolPolicy(BaseModel):
+    """Response body for GET /v1/tools/policy (tools.md section 4.4).
+
+    Arguments:
+        tools: One entry per live registry tool, in registry order.
+    """
+
+    tools: list[EffectiveToolPolicyEntry]
 
 
 class ToolCatalogEntry(BaseModel):
@@ -481,7 +524,8 @@ class ProjectOut(BaseModel):
         id: Server-generated uuid.
         name: Human-readable project name.
         instructions: Project-level system instructions, or null.
-        tool_overrides: Per-project tool overrides, by tool id.
+        tool_overrides: Per-project tool overrides, by tool id, derived from the
+            project's ``scope='project'`` ``tool_policy`` rows.
         memory_overrides: Per-project memory sharing controls, holding only the
             knobs the project has set (memory.md section 5).
         created_at: Unix timestamp (seconds) when the project was created.

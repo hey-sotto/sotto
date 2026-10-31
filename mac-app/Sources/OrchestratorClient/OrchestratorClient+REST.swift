@@ -82,13 +82,26 @@ public extension OrchestratorClient {
         return response.tools
     }
 
+    /// Reads every tool's stored row and effective enablement at one scope
+    /// (`docs/specs/tools.md` section 4.4, `GET /v1/tools/policy`).
+    ///
+    /// The read side of `setToolPolicy`: a settings surface renders its toggles from
+    /// this instead of echoing what it last wrote, and a project view reads the
+    /// inherited verdict off `effective` where the project holds no row.
+    ///
+    /// - Parameter scope: The scope to read. Defaults to the global one.
+    /// - Returns: One entry per live registry tool, in registry order.
+    func toolPolicy(scope: ToolPolicyScope = .global) async throws -> [ToolPolicyEntry] {
+        let response: ToolPolicyResponse = try await get(path: apiPath("/tools/policy"), query: scope.queryItems)
+        return response.tools
+    }
+
     /// Writes a tool's global default through to the canonical policy store
     /// (`docs/specs/tools.md` section 4.1, `PUT /v1/tools/policy`).
     ///
     /// The interim data-plane binding of the write-through, the same one the phone's
     /// Tools screen used before its edits became `tool_toggle` sync records. It stays
-    /// the mac-app's only way to set enablement: there is no read side, so what the Mac
-    /// shows is what the Mac last wrote.
+    /// the mac-app's way to set enablement; `toolPolicy(scope:)` is its read side.
     ///
     /// The timestamp is not sent. The route stamps it at receipt, and since this writer
     /// and the store are the same machine, a locally skewed clock would otherwise make

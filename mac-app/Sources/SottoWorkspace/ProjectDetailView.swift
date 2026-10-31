@@ -93,13 +93,16 @@ struct ProjectDetailView: View {
     private var overridesSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle("Tool overrides")
-            // Says what actually happens today rather than what tools.md 4.2 will mean
-            // once the tool_policy layering reaches the agent loop: right now an
-            // absent override resolves to off, so "Default" is off, not "ask the
-            // account-wide setting". See ToolOverrideState.
-            Text("Only tools turned on here can be called from this project's chats. Default is off.")
+            // The loop layers tool_policy narrowest-first (tools.md 4.2), so Default is the
+            // account-wide setting, and each Default segment says what that is right now.
+            Text("Default follows the account-wide Tools setting in Settings. On and Off override it for this project.")
                 .font(SottoFont.body(size: 11))
                 .foregroundStyle(SottoColor.slate)
+            if let notice = model.toolsNotice {
+                Text(notice)
+                    .font(SottoFont.body(size: 11))
+                    .foregroundStyle(SottoColor.peach)
+            }
             if model.tools.isEmpty {
                 Text("The tool catalog is not available.")
                     .font(SottoFont.body(size: 12))
@@ -110,10 +113,13 @@ struct ProjectDetailView: View {
                         ToolOverrideRow(
                             tool: tool,
                             state: model.overrideState(for: tool.name),
-                            isBusy: model.phase == .saving
-                        ) { state in
-                            Task { await model.setOverride(tool: tool.name, to: state) }
-                        }
+                            options: model.options(for: tool),
+                            label: { model.label(for: $0, tool: tool.name) },
+                            isBusy: model.phase == .saving,
+                            onChange: { state in
+                                Task { await model.setOverride(tool: tool.name, to: state) }
+                            }
+                        )
                         Divider().overlay(SottoColor.slateDim.opacity(0.35))
                     }
                 }

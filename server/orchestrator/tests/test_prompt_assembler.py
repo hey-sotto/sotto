@@ -115,6 +115,20 @@ def test_build_returns_only_enabled_tools_disjoint_from_disabled() -> None:
     assert names.isdisjoint({t.name for t in disabled})
 
 
+def test_catalog_tools_say_calling_is_off_when_dispatch_is_off() -> None:
+    """With no dispatcher the hint is not 'enable it in the app', which may already be done."""
+    disabled = [ToolSpec("set_timer", "Set a timer.", _PARAMS, "client", enabled=False)]
+    on_hint = _system_text(_ctx(disabled_tools=disabled))
+    off_hint = _system_text(_ctx(disabled_tools=disabled, dispatch_enabled=False))
+
+    assert (
+        "set_timer: Set a timer. (disabled; tell the user to enable it in the SOTTO app)" in on_hint
+    )
+    assert "Tool calling is off on this Mac" in off_hint
+    assert "set_timer: Set a timer. (unavailable; tool calling is off on this Mac)" in off_hint
+    assert "(disabled; tell the user to enable it" not in off_hint
+
+
 def test_sections_render_in_inside_out_order() -> None:
     """Tools, then project instructions, then memory, then RAG (section 7)."""
     ctx = _ctx(

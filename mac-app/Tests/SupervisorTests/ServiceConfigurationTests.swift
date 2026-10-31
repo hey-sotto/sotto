@@ -73,6 +73,44 @@ final class ServiceConfigurationTests: XCTestCase {
         XCTAssertFalse(ServiceSpec.default(for: .ollama, configuration: managed).adoptExternal)
     }
 
+    func testOrchestratorSpecSetsToolsEnabledByDefault() throws {
+        // Tool dispatch is off in the orchestrator unless the deployment opts in, so the
+        // app has to opt in or the phone's tools never reach a turn (tools.md 4.2).
+        let spec = try XCTUnwrap(
+            ServiceSpec.defaults(configuration: .defaults).first { $0.service == .orchestrator }
+        )
+        XCTAssertEqual(spec.environment["SOTTO_TOOLS_ENABLED"], "1")
+    }
+
+    func testToolsEnabledOffLeavesTheVariableOut() {
+        var configuration = ServiceConfiguration.defaults
+        configuration.toolsEnabled = false
+        let spec = ServiceSpec.default(for: .orchestrator, configuration: configuration)
+        XCTAssertNil(spec.environment["SOTTO_TOOLS_ENABLED"])
+    }
+
+    func testEmptySearxngURLIsUnset() {
+        let spec = ServiceSpec.default(for: .orchestrator, configuration: .defaults)
+        XCTAssertNil(spec.environment["SOTTO_SEARXNG_URL"])
+    }
+
+    func testSearxngURLIsExported() {
+        var configuration = ServiceConfiguration.defaults
+        configuration.searxngURL = "http://127.0.0.1:8888"
+        let spec = ServiceSpec.default(for: .orchestrator, configuration: configuration)
+        XCTAssertEqual(spec.environment["SOTTO_SEARXNG_URL"], "http://127.0.0.1:8888")
+    }
+
+    func testOldSavedConfigurationDecodesWithToolsOn() throws {
+        // A configuration saved before tool dispatch was a setting omits both keys. It
+        // must come back with tools on and no search backend, not fail the whole load.
+        let legacy = #"{"orchestratorPort":8123,"ollamaPort":11434,"irohBindPort":0,"relayURL":""}"#
+        let configuration = try JSONDecoder().decode(ServiceConfiguration.self, from: Data(legacy.utf8))
+        XCTAssertTrue(configuration.toolsEnabled)
+        XCTAssertEqual(configuration.searxngURL, "")
+        XCTAssertEqual(configuration.orchestratorPort, 8123)
+    }
+
     func testTheOrchestratorGetsNoModelVariable() throws {
         let spec = try XCTUnwrap(
             ServiceSpec.defaults(configuration: ServiceConfiguration()).first { $0.service == .orchestrator }

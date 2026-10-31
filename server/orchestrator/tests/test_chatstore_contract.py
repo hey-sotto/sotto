@@ -115,7 +115,7 @@ def test_create_then_get_project_round_trip(store: ChatStore) -> None:
     )
     assert created.name == "Planning"
     assert created.instructions == "Be concise."
-    assert created.tool_overrides == {"send_sms": True}
+    assert store.project_tool_overrides(created.id) == {"send_sms": True}
     assert created.id  # Behavior 1: an id is assigned.
     assert created.created_at > 0  # Behavior 2: created_at is set.
     assert store.get_project(created.id) == created
@@ -127,7 +127,7 @@ def test_project_defaults(store: ChatStore) -> None:
     """Optional project fields default to null instructions and empty overrides."""
     created = store.create_project("Home")
     assert created.instructions is None
-    assert created.tool_overrides == {}
+    assert store.project_tool_overrides(created.id) == {}
     assert created.memory_overrides == MemoryOverrides()
 
 
@@ -332,7 +332,7 @@ def test_update_project_changes_only_named_fields(store: ChatStore) -> None:
 
     assert updated.name == "Planning Work"
     assert updated.instructions == "Be concise."
-    assert updated.tool_overrides == {"send_sms": True}
+    assert store.project_tool_overrides(project.id) == {"send_sms": True}
     assert updated.created_at == project.created_at
     assert store.get_project(project.id) == updated
 
@@ -343,7 +343,29 @@ def test_update_project_replaces_tool_overrides_wholesale(store: ChatStore) -> N
 
     updated = store.update_project(project.id, tool_overrides={"place_call": False})
 
-    assert updated.tool_overrides == {"place_call": False}
+    assert updated.id == project.id
+    assert store.project_tool_overrides(project.id) == {"place_call": False}
+    # The dropped key's row is gone, not left behind as a stale override.
+    assert store.get_tool_policy("send_sms", "project", project.id) is None
+
+
+def test_project_tool_overrides_many_batches_by_project(store: ChatStore) -> None:
+    """The batched read equals the per-project read, with an empty map for no overrides."""
+    first = store.create_project("A", tool_overrides={"web_search": True, "send_sms": False})
+    second = store.create_project("B", tool_overrides={"place_call": False})
+    bare = store.create_project("C")
+    store.set_tool_policy("web_search", "global", None, True)
+    store.set_tool_policy("web_search", "project", "unrequested-project", False)
+
+    got = store.project_tool_overrides_many([first.id, second.id, bare.id])
+
+    assert got == {
+        first.id: {"web_search": True, "send_sms": False},
+        second.id: {"place_call": False},
+        bare.id: {},
+    }
+    assert got[first.id] == store.project_tool_overrides(first.id)
+    assert store.project_tool_overrides_many([]) == {}
 
 
 def test_update_project_can_clear_instructions(store: ChatStore) -> None:
@@ -787,11 +809,11 @@ def test_tool_policy_durability(factory: _Factory) -> None:
 
 @pytest.mark.postgres
 def test_tool_overrides_round_trip_postgres() -> None:
-    """tool_overrides survives a reopen on Postgres, field-for-field (the JSON column).
+    """Project overrides survive a reopen on Postgres, as project-scope policy rows.
 
-    Behavior 4 specialized to the container variant: a non-empty
-    ``tool_overrides`` mapping written through the JSON column must read back
-    equal after reopening the store against the same Postgres URL.
+    Behavior 4 specialized to the container variant: a non-empty override mapping
+    written as policy rows must read back equal after reopening the store against
+    the same Postgres URL.
     """
     pg_url = _require_pg_url()
     _reset_postgres(to_sync_url(pg_url))
@@ -803,5 +825,66 @@ def test_tool_overrides_round_trip_postgres() -> None:
     reopened = build_store(pg_url)
     got = reopened.get_project(project.id)
     assert got is not None
-    assert got.tool_overrides == overrides
+    assert reopened.project_tool_overrides(project.id) == overrides
     assert got == project
+
+
+def test_resolve_tool_policy_splits_scopes(store: ChatStore) -> None:
+    """Each scope's rows come back in their own map; other scopes' rows are excluded."""
+    store.set_tool_policy("send_sms", "global", None, True, confirm="never")
+    store.set_tool_policy("send_sms", "project", "P", False)
+    store.set_tool_policy("get_battery", "chat", "C", True)
+    store.set_tool_policy("set_timer", "project", "Q", True)
+    store.set_tool_policy("set_timer", "chat", "D", True, confirm="always")
+
+    resolved = store.resolve_tool_policy(project_id="P", chat_id="C")
+
+    assert resolved.enabled_global == {"send_sms": True}
+    assert resolved.enabled_project == {"send_sms": False}
+    assert resolved.enabled_chat == {"get_battery": True}
+    assert resolved.confirm_global == {"send_sms": "never"}
+    assert resolved.confirm_project == {}
+    assert resolved.confirm_chat == {}
+
+
+def test_resolve_tool_policy_with_only_a_chat_resolves_its_owning_project(
+    store: ChatStore,
+) -> None:
+    """A chat id alone reads the chat's own project rows, and no other project's."""
+    owner = store.create_project("owner")
+    other = store.create_project("other")
+    chat = store.create_chat(owner.id)
+    store.set_tool_policy("send_sms", "global", None, True)
+    store.set_tool_policy("send_sms", "project", owner.id, False)
+    store.set_tool_policy("send_sms", "project", other.id, True)
+    store.set_tool_policy("get_battery", "chat", chat.id, True)
+
+    resolved = store.resolve_tool_policy(chat_id=chat.id)
+
+    assert resolved.enabled_global == {"send_sms": True}
+    assert resolved.enabled_project == {"send_sms": False}
+    assert resolved.enabled_chat == {"get_battery": True}
+
+
+def test_resolve_tool_policy_without_scopes_reads_only_global(store: ChatStore) -> None:
+    """With no project or chat given, only the global rows apply."""
+    store.set_tool_policy("send_sms", "global", None, True)
+    store.set_tool_policy("send_sms", "project", "P", False)
+
+    resolved = store.resolve_tool_policy()
+
+    assert resolved.enabled_global == {"send_sms": True}
+    assert resolved.enabled_project == {}
+    assert resolved.enabled_chat == {}
+
+
+def test_delete_tool_policy_removes_only_that_row(store: ChatStore) -> None:
+    """Deleting one row returns True and leaves the others; a second delete is False."""
+    store.set_tool_policy("send_sms", "global", None, True)
+    store.set_tool_policy("send_sms", "project", "P", False)
+
+    assert store.delete_tool_policy("send_sms", "project", "P") is True
+
+    assert store.get_tool_policy("send_sms", "project", "P") is None
+    assert store.get_tool_policy("send_sms", "global", None) is not None
+    assert store.delete_tool_policy("send_sms", "project", "P") is False

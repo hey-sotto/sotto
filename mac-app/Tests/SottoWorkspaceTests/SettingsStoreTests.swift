@@ -28,7 +28,6 @@ struct SettingsStoreTests {
         #expect(settings == SottoSettings())
         #expect(settings.openWindowAtLaunch)
         #expect(settings.orchestratorPort == 8000)
-        #expect(store.loadToolDefaults().isEmpty)
     }
 
     @Test("every field survives a round trip")
@@ -44,7 +43,9 @@ struct SettingsStoreTests {
             relayURL: "https://relay.example.com",
             ollamaHostOverride: "http://localhost:3000/api/proxy",
             ollamaApiKey: "oa-secret",
-            manageModelEngine: true
+            manageModelEngine: true,
+            toolsEnabled: false,
+            searxngURL: "http://127.0.0.1:8888"
         )
 
         store.save(settings)
@@ -64,16 +65,5 @@ struct SettingsStoreTests {
 
         #expect(settings.startAtLogin)
         #expect(!settings.openWindowAtLaunch)
-    }
-
-    @Test("the tool defaults echo round trips")
-    func toolDefaultsRoundTrip() {
-        let defaults = makeDefaults()
-        let store = UserDefaultsSettingsStore(defaults: defaults)
-
-        store.saveToolDefaults(["send_sms": true, "place_call": false])
-
-        let reloaded = UserDefaultsSettingsStore(defaults: defaults).loadToolDefaults()
-        #expect(reloaded == ["send_sms": true, "place_call": false])
     }
 }

@@ -7,15 +7,13 @@
 /// it, present and true, or present and false. Removing a key is the only way back to
 /// the map a fresh project has, and a two-state toggle could not express it.
 ///
-/// **What "default" means today.** `docs/specs/tools.md` section 4.2 defines
-/// enablement as narrowest-scope-first over the `tool_policy` table (chat beats
-/// project beats global), which would make an absent override mean "let the broader
-/// scope decide". The live agent loop does not do that yet: it calls
-/// `resolve_tools(project.tool_overrides)`, which reads `overrides.get(name, False)`,
-/// so an absent override is **off**. The label and the pane's copy say off, not
-/// "inherit", rather than promising a layering that is not on the hot path. When the
-/// `tool_policy` resolution lands in the loop, the wording is what changes, not these
-/// three states.
+/// **What "default" means.** `docs/specs/tools.md` section 4.2 defines enablement as
+/// narrowest-scope-first over the `tool_policy` table (chat beats project beats
+/// global), and the agent loop resolves every turn that way. An absent project override
+/// therefore lets the account-wide setting decide, and the segment says what that
+/// currently is ("Default (on)") from `GET /v1/tools/policy`. A phone tool is the
+/// exception on the other side: a project can only turn it off, never on, because
+/// `tool.invoke` carries no project and the phone vetoes against its global toggle.
 public enum ToolOverrideState: Sendable, Equatable, CaseIterable {
     /// The project holds no override for this tool.
     case inherit
@@ -42,12 +40,33 @@ public enum ToolOverrideState: Sendable, Equatable, CaseIterable {
         }
     }
 
-    /// The label shown on the picker segment for this state.
+    /// The label shown on the picker segment for this state, before the server has said
+    /// what Default resolves to.
     public var label: String {
+        label(defaultEffective: nil)
+    }
+
+    /// The label for this state.
+    ///
+    /// - Parameter defaultEffective: What the account-wide scope decides for the tool,
+    ///   or nil when unknown. Only the Default state uses it.
+    public func label(defaultEffective: Bool?) -> String {
         switch self {
-        case .inherit: "Default"
+        case .inherit:
+            switch defaultEffective {
+            case nil: "Default"
+            case true?: "Default (on)"
+            case false?: "Default (off)"
+            }
         case .enabled: "On"
         case .disabled: "Off"
         }
+    }
+
+    /// The states a project may hold for a tool run by the given executor.
+    ///
+    /// - Parameter executor: `phone` or `mac`, as the registry reports it.
+    public static func options(forExecutor executor: String) -> [ToolOverrideState] {
+        executor == "phone" ? [.inherit, .disabled] : allCases
     }
 }

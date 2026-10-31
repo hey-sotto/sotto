@@ -10,9 +10,11 @@ Postgres too. The Postgres case is marked so a local ``uv run pytest`` skips it.
 
 from __future__ import annotations
 
+import json
 import os
 
 import pytest
+import sqlalchemy as sa
 from alembic import command
 
 from migration_helpers import make_alembic_config
@@ -54,6 +56,130 @@ def test_sqlite_engine_enables_foreign_keys(tmp_path) -> None:
         result = connection.exec_driver_sql("PRAGMA foreign_keys").scalar()
     engine.dispose()
     assert result == 1
+
+
+def _seed_legacy_overrides(db_url: str) -> str:
+    """Insert one project carrying legacy JSON overrides; return its id."""
+    engine = make_engine(db_url)
+    project_id = "11111111-1111-1111-1111-111111111111"
+    with engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                "INSERT INTO projects (id, name, instructions, tool_overrides, memory_overrides,"
+                " created_at) VALUES (:id, 'Work', NULL, :overrides, '{}', 1.0)"
+            ),
+            {"id": project_id, "overrides": json.dumps({"web_search": True, "send_sms": False})},
+        )
+    engine.dispose()
+    return project_id
+
+
+def _project_rows(db_url: str) -> dict[str, bool]:
+    """Read the project-scope tool_policies rows as a name to enabled map."""
+    engine = make_engine(db_url)
+    with engine.connect() as connection:
+        rows = connection.execute(
+            sa.text("SELECT tool_name, enabled FROM tool_policies WHERE scope = 'project'")
+        ).all()
+    engine.dispose()
+    return {name: bool(enabled) for name, enabled in rows}
+
+
+def test_migration_copies_overrides_into_rows(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Upgrading copies a project's JSON overrides into project-scope policy rows."""
+    db_url = f"sqlite+pysqlite:///{tmp_path / 'overrides.db'}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    config = make_alembic_config(db_url)
+    command.upgrade(config, "f1a2b3c4d5e6")
+    project_id = _seed_legacy_overrides(db_url)
+
+    command.upgrade(config, "head")
+
+    assert _project_rows(db_url) == {"web_search": True, "send_sms": False}
+    engine = make_engine(db_url)
+    with engine.connect() as connection:
+        scope_ids = set(
+            connection.execute(
+                sa.text("SELECT scope_id FROM tool_policies WHERE scope = 'project'")
+            ).scalars()
+        )
+    engine.dispose()
+    assert scope_ids == {project_id}
+
+
+def test_migration_does_not_overwrite_an_existing_row(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A project row that already exists wins over the legacy JSON value."""
+    db_url = f"sqlite+pysqlite:///{tmp_path / 'existing.db'}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    config = make_alembic_config(db_url)
+    command.upgrade(config, "f1a2b3c4d5e6")
+    project_id = _seed_legacy_overrides(db_url)
+    engine = make_engine(db_url)
+    with engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                "INSERT INTO tool_policies (id, tool_name, scope, scope_id, enabled, updated_at)"
+                " VALUES ('r1', 'web_search', 'project', :pid, 0, 5.0)"
+            ),
+            {"pid": project_id},
+        )
+    engine.dispose()
+
+    command.upgrade(config, "head")
+
+    assert _project_rows(db_url) == {"web_search": False, "send_sms": False}
+
+
+def test_migration_skips_unregistered_tool_names(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A JSON key naming no registered tool is not copied (it would 422 later edits)."""
+    db_url = f"sqlite+pysqlite:///{tmp_path / 'stale.db'}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    config = make_alembic_config(db_url)
+    command.upgrade(config, "f1a2b3c4d5e6")
+    engine = make_engine(db_url)
+    with engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                "INSERT INTO projects (id, name, instructions, tool_overrides, memory_overrides,"
+                " created_at) VALUES ('p1', 'Work', NULL, :overrides, '{}', 1.0)"
+            ),
+            {"overrides": json.dumps({"set_timer": False, "ghost_tool": True})},
+        )
+    engine.dispose()
+
+    with caplog.at_level("WARNING"):
+        command.upgrade(config, "head")
+
+    assert _project_rows(db_url) == {"set_timer": False}
+    assert "ghost_tool" in caplog.text
+
+
+def test_migration_downgrade_restores_the_json_column(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Downgrading rebuilds each project's JSON overrides from its rows."""
+    db_url = f"sqlite+pysqlite:///{tmp_path / 'down.db'}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    config = make_alembic_config(db_url)
+    command.upgrade(config, "f1a2b3c4d5e6")
+    _seed_legacy_overrides(db_url)
+    command.upgrade(config, "head")
+    engine = make_engine(db_url)
+    with engine.begin() as connection:
+        connection.execute(sa.text("UPDATE projects SET tool_overrides = '{}'"))
+    engine.dispose()
+
+    command.downgrade(config, "f1a2b3c4d5e6")
+
+    engine = make_engine(db_url)
+    with engine.connect() as connection:
+        raw = connection.execute(sa.text("SELECT tool_overrides FROM projects")).scalar_one()
+    engine.dispose()
+    assert json.loads(raw) == {"web_search": True, "send_sms": False}
 
 
 @pytest.mark.postgres

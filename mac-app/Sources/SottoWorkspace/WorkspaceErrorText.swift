@@ -37,3 +37,23 @@ func describeWorkspaceError(_ error: Error) -> String {
         String(describing: error)
     }
 }
+
+/// What the tool surfaces say when the brain has no `GET /v1/tools/policy` route.
+let olderBrainMessage =
+    "The brain is older than this app and cannot report tool settings. Update the brain, then reopen this pane."
+
+/// Words for a failed global tool-policy read.
+///
+/// A 404 on that route means the orchestrator predates it (a global read never names a
+/// missing project), so say that instead of a bare "Not Found".
+func describePolicyReadError(_ error: Error) -> String {
+    isOlderBrain(error) ? olderBrainMessage : describeWorkspaceError(error)
+}
+
+/// Whether a failed policy read means the brain is older than this app.
+func isOlderBrain(_ error: Error) -> Bool {
+    if case OrchestratorError.api(404, _, _, _, _) = error {
+        return true
+    }
+    return false
+}

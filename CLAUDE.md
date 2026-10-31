@@ -30,11 +30,14 @@ promotion. Most work is produced by the autonomous engine (see "How this repo bu
 itself"). The version lives in `VERSION`, do not read a number off this file.
 
 The Mac brain (orchestrator + sidecar) is substantially complete and wired end to end:
-the tool dispatcher and audit log run on the live `/v1/chat/completions` endpoint, memory
-recall is injected into both text and voice turns with the capture (propose) path riding
-the SSE stream, a durable `SqlMemoryStore` (sqlite-vec / pgvector) is the default, and the
-Android dialer/pairing screens sit behind a real `SottoNavHost`. (Earlier drafts of this
-file listed those five as gaps; they are closed. Memory is spec-correct off by default.)
+the tool dispatcher and audit log run on the live `/v1/chat/completions` endpoint (turns
+read the layered `tool_policy` rows; dispatch is on in every deployment via
+`SOTTO_TOOLS_ENABLED`, and `web_search` needs `SOTTO_SEARXNG_URL`, a mac-app Settings
+field, a `sotto-mini.env` value, and a Compose passthrough), memory recall is injected
+into both text and voice turns with the capture (propose) path riding the SSE stream, a
+durable `SqlMemoryStore` (sqlite-vec / pgvector) is the default, and the Android
+dialer/pairing screens sit behind a real `SottoNavHost`. (Earlier drafts of this file
+listed those five as gaps; they are closed. Memory is spec-correct off by default.)
 
 Known completeness gaps (present but not wired end to end, hence pre-1.0) now cluster on
 the **phone edge** and in **packaging**:
@@ -750,14 +753,74 @@ the **phone edge** and in **packaging**:
     for a replicated `project` delete, and two paths for one user action must converge. The
     memory half is composed at the route, not in `ChatStore`, since memories are their own
     store.
-  - **The override editor's third state says "Default", not "Inherit".** tools.md 4.2 defines
-    enablement as narrowest-scope-first over `tool_policy`, but the live loop calls
-    `resolve_tools(project.tool_overrides)`, which reads `.get(name, False)`, so an absent
-    override is **off** today. The UI says off rather than promising a layering that is not on
-    the hot path. When `resolve_tool_enablement` reaches the loop, the wording changes, not the
-    three states. Note also that this pane writes `project.tool_overrides` while the phone's
-    Tools screen writes `tool_policy` rows: two tables, one concept, and only the first one is
-    read by a turn. Unifying them is open work, not something #292 settled.
+  - **Project tool overrides are `tool_policy` rows; the editor's third state says "Default".**
+    A turn does not read `projects.tool_overrides` (that JSON column stays in the schema,
+    neither read nor written, so the migration is reversible): text and voice turns call
+    `turn_tools.apply_turn_tools`, which resolves tools from the layered `tool_policy` rows
+    (`resolve_turn_tools`, chat then project then global, else off; a phone tool is enabled
+    only by a global row, a narrower `True` is treated as inherit) and also fills the
+    per-scope confirm overrides and the `X-Sotto-Peer` id (normalized by one shared
+    `turn_tools.normalize_peer`) the dispatcher and audit trail read. With no dispatcher
+    (`SOTTO_TOOLS_ENABLED` off) `dispatch_enabled` is false and every exposed tool goes into
+    the catalog-only tier, so the model is never handed a callable schema whose calls the loop
+    would drop (the prompt then says "tool calling is off on this Mac" instead of sending the
+    user to the app, and `GET /v1/tools/policy` reports `effective: false` for every tool);
+    the `web_search` withholding rule is the one `tools.is_withheld` predicate,
+    shared by the turn resolver and the effective-policy route. The orchestrator reuses the
+    oldest `default` project across restarts (a cold start scans every project page for it
+    before creating one) and leaves any duplicates earlier restarts minted in place, neither
+    merged nor deleted. `ProjectOut.tool_overrides` is a derived read from the project's `scope='project'`
+    rows (`ChatStore.project_tool_overrides`), and `POST`/`PATCH /v1/projects` write those
+    rows (a replacement: a tool missing from the map has its row deleted, which means
+    inherit, and a row's `confirm` override is kept while its tool stays in the map). The
+    `b8c9d0e1f2a3` migration copied existing JSON overrides into rows on both backends,
+    never overwriting a pair that already had a row and skipping (with a logged warning) any
+    key that names no registered tool, since a row for it could never be edited. Because the resolver ignores a
+    project-scope `True` for a phone tool (`tool.invoke` carries no project), a request that
+    sets one to `true` is a `422` `invalid_tool_policy`; a phone tool can only be turned off
+    per project, and a Mac tool such as `web_search` layers fully. `PUT /v1/tools/policy`
+    applies the same rule at chat scope, so a phone tool turns on only at global scope. The
+    mac-app Projects pane follows it: a phone tool's picker offers only Default and Off
+    (with the note "Phone tools follow the phone's setting; a project can only turn them
+    off."), a stored project `true` for a phone tool reads as Default because the loop
+    ignores it, and the Default segment names what it resolves to ("Default (on)" or
+    "Default (off)") from the global `GET /v1/tools/policy` read's `effective` value. Tool
+    dispatch needs `SOTTO_TOOLS_ENABLED`, which the orchestrator defaults off; every
+    deployment now sets it (both Compose stacks, the `deploy/mac-mini` plist, and the mac-app
+    via `ServiceConfiguration.toolsEnabled`, default on and `decodeIfPresent` so an older
+    saved configuration loads with tools on). `SOTTO_SEARXNG_URL` is passed through the same
+    way and left out when empty (the mini's renderer, `deploy/mac-mini/render.sh`, escapes
+    it for sed and XML and omits the plist key; every other substituted value is sed-escaped
+    too, after XML escaping).
+    The SearXNG it points at is [`deploy/searxng/`](deploy/searxng/): a pinned image run as
+    uid 977 with every capability dropped (the image runs as root and never drops
+    privileges, and root without capabilities cannot write the searxng-owned cache volume),
+    `TZ=UTC`, published on `127.0.0.1:8888` only, the secret read from the git-ignored
+    `searxng.env`, five engines (DuckDuckGo, Brave, Mojeek, Wikipedia, and the Open-Meteo
+    weather engine, whose timeout is raised to 6 s because a cold lookup through a VPN exit
+    measured over 3 s). `SearxngBackend` puts SearXNG's `answers` and `infoboxes` ahead of
+    the ordinary results. A weather question (`weather`, or `forecast`/`temperature` beside
+    a place-like word) also queries `engines=openmeteo` with just the place, because that
+    engine geocodes the whole query and only a bare place name resolves (`weather in
+    Lisbon` finds nothing, `Lisbon` and `Lisbon, Portugal` do). `weather_candidates` strips
+    the framing words, refuses a leftover of more than four words or a lowercase one made
+    up only of everyday words (`water boils`, `quarter`; `college station` still
+    resolves), so those never reach the geocoder, and tries the place as written, then
+    with a comma before its last word, then without it (three requests at
+    most, inside a 4 s budget that runs alongside the main query). SearXNG stamps forecast
+    hours in its container's naive local time, so the compose file pins UTC and the
+    snippet converts each hour to the place's own zone. The stack is started by hand on the
+    mini, nothing launches it yet. From the Datacamp VPN exit used while building this,
+    only Mojeek answered (DuckDuckGo 403, Wikipedia 429, Brave's parser crashing), so
+    ordinary results depend on which engines your egress IP is allowed to use.
+    `setOverride` drops a stale phone-tool `true`, and any key the tool catalog does
+    not list, from the map it sends, since the picker shows the first as Default and the
+    server would refuse the whole map either way. Override keys
+    are checked against the registry (an unknown name is `422` `unknown_tool`, as on
+    `PUT /v1/tools/policy`, which also refuses a project-scope phone tool `true`),
+    `GET /v1/tools/policy?scope=global|project&scope_id=` reports each tool's stored row and
+    effective enablement at that scope (tools.md 4.4), and `GET /v1/projects` reads a page's
+    overrides in one query (`project_tool_overrides_many`).
   - **Memory is live (#293).** The Memory pane runs on `/v1/memories` (memory.md section 7):
     a scope-filtered listing, an editor that re-embeds server-side on save, a pin toggle, an
     add sheet, and a confirmed hard forget. Two shapes there are deliberate. Scope moves as a
@@ -843,9 +906,18 @@ the **phone edge** and in **packaging**:
     own `OrchestratorClient`s have to be built from the configured port rather than the
     hardcoded loopback constant. Tool toggles are the odd one out: they write through to
     `PUT /v1/tools/policy` immediately (the canonical store is what the dispatcher reads) and
-    what the Mac shows is a **local echo of what it last wrote**, because that route has no
-    read side yet; a toggle the phone flipped is not reflected here until the sync `tool_toggle`
-    path (sync.md 7.4) retires the interim route. First run is a sheet over the workspace
+    the pane then re-reads `GET /v1/tools/policy` (tools.md 4.4), so what the Mac shows is the
+    store's global row (or its effective verdict where there is no row) rather than an echo of
+    its own last write; a toggle the phone flipped appears at the next read (the pane's
+    appearance or its own next write), with no local copy to disagree. Against an
+    orchestrator that predates the route (a `404`), Settings shows "the brain is older than
+    this app" in place of all-off toggles, and the Projects pane keeps the same notice beside its Default segments. `setOverride` is
+    refused when the tool catalog could not be read, since the endpoint replaces the whole map. The old `toolDefaults`
+    preference key is no longer written or read. The Tools group also carries the "Let the
+    brain call tools" switch (`SOTTO_TOOLS_ENABLED`) and the **SearXNG URL** field
+    (`SOTTO_SEARXNG_URL`, empty means no web search, so `web_search` is withheld from the
+    model; a `web_search` switch that is on while withheld says "needs a SearXNG URL"), both saved with the other launch settings and reaching the orchestrator at its
+    next start. First run is a sheet over the workspace
     (`OnboardingModel` + `OnboardingView`, five steps) whose dependency check resolves helpers
     with `ExecutableLocator`, the same trusted-directory rule the runner launches by, so a green
     check means the runner can actually launch that file. An unreachable model engine is

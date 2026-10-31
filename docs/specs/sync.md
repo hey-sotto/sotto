@@ -254,14 +254,14 @@ After the initial drain, while the session is open, the Mac sends a `batch` for 
 {
   "name": "Work",
   "instructions": "Tone: terse. Always include dates.",
-  "tool_overrides": { "send_sms": true, "calendar_write": true },
+  "tool_overrides": { "web_search": true, "send_sms": false },
   "created_at": 1719400000000
 }
 ```
 
 - `name`: string, required.
 - `instructions`: string, may be empty.
-- `tool_overrides`: object mapping `tool_id` to boolean. Project-scoped enable/disable that overrides the global toggle. May be empty.
+- `tool_overrides`: object mapping `tool_id` to boolean. A derived, informational read: on the Mac it is built from the project's `scope='project'` `tool_policy` rows, and those rows (carried on the wire as project-scoped `tool_toggle` records, 7.4) are the source of truth, not this field. A consumer must not treat it as authoritative when it disagrees with the `tool_toggle` records. A phone tool may only be `false` here. May be empty.
 - `created_at`: ms.
 
 ### 7.2 `chat`
@@ -370,7 +370,7 @@ Applying a delete:
 
 Deleting a parent cascades, but the cascade is made **explicit on the wire** so the mirror never has to infer it:
 
-- When the Mac accepts a `delete` for a `project`, it also emits `delete` tombstones for every `chat` in that project and every `message` in those chats, each with its own `seq`, and the project's own `tool_overrides` are gone with the project. Project-scoped `tool_toggle` and `memory` rows for that project are tombstoned too.
+- When the Mac accepts a `delete` for a `project`, it also emits `delete` tombstones for every `chat` in that project and every `message` in those chats, each with its own `seq`, and the project's own `tool_overrides` are gone with the project, because they are its project-scope `tool_policy` rows, which the delete removes. Project-scoped `tool_toggle` and `memory` rows for that project are tombstoned too.
 - When the Mac accepts a `delete` for a `chat`, it emits `delete` tombstones for that chat's messages.
 - The cascade tombstones use the same `updated_at` as the triggering delete and `updated_by` of the device that requested the parent delete, so a concurrent edit to a child elsewhere is resolved by the normal LWW rule.
 
