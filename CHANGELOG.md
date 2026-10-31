@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.35.0] - 2026-10-31
+
+### Changed
+
+- feat(app): sync tool switches both ways, list the Mac's catalog, and confirm out loud (#432) (@doyled-it)
+
 ## [0.34.0] - 2026-10-31
 
 ### Changed
