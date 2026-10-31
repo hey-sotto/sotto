@@ -81,3 +81,45 @@ def fresh_pin_status(monkeypatch: pytest.MonkeyPatch) -> None:
     from orchestrator import models_rest
 
     monkeypatch.setattr(models_rest, "_pin_status", None)
+
+
+SYNCED_MAC = "bb" * 32
+"""The Mac's endpoint id the ``synced_mac`` fixture reports."""
+
+
+@pytest.fixture
+def synced_mac(isolated_store: object, monkeypatch: pytest.MonkeyPatch) -> object:
+    """Turn phone sync on for the process, with the Mac's device id already known.
+
+    Mac-side ``tool_policy`` writes then go through the change log: the process
+    acceptor is a :class:`~orchestrator.sync_acceptor.SyncAcceptor` over a fresh
+    in-memory log and the requesting module's ``isolated_store``, whose hub
+    projects each accepted change onto that store. It is never started (nothing
+    dials a sidecar); the id is set as the sidecar's ``hello`` would set it.
+
+    Returns:
+        The acceptor; ``acceptor.hub.store`` is the change log.
+    """
+    from orchestrator import main
+    from orchestrator.sidecar import SidecarClient
+    from orchestrator.sync_acceptor import SyncAcceptor
+    from orchestrator.sync_engine import SyncHub
+    from orchestrator.sync_store import InMemorySyncStore
+
+    log = InMemorySyncStore()
+    holder: dict[str, SyncAcceptor] = {}
+
+    async def project(change: object) -> None:
+        await holder["acceptor"].project(change)  # type: ignore[arg-type]
+
+    hub = SyncHub(log, on_applied=project)
+    acceptor = SyncAcceptor(
+        lambda: SidecarClient("/nonexistent/sidecar.sock"),
+        log,
+        hub,
+        isolated_store,  # type: ignore[arg-type]
+    )
+    acceptor._mac_device_id = SYNCED_MAC  # What the sidecar hello sets.
+    holder["acceptor"] = acceptor
+    monkeypatch.setattr(main, "sync_acceptor", acceptor)
+    return acceptor

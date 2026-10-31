@@ -78,6 +78,11 @@ class SidecarToolDispatcher:
         self._server_tools: dict[str, ServerToolFn] = dict(server_tools or {})
         self._channel = channel
 
+    @property
+    def channel(self) -> ToolChannel | None:
+        """The phone control channel client tools run over, or None without one."""
+        return self._channel
+
     async def dispatch(
         self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool
     ) -> ToolResult:
