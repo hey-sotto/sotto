@@ -413,7 +413,11 @@ one is closed); `invoke` uses the newest stream for the target peer.
 - [ ] **Step 5: Commit** `fix(orchestrator): keep the phone control stream attached`.
 
 **PR 3 done when:** gates green; open (`version:minor`), merge when green; controller
-restarts the mini's orchestrator and confirms the log now holds the 15 July rows.
+rebuilds and restarts the mini's sidecar first (`cargo build --release`, then restart its
+agent), then restarts the mini's orchestrator and confirms the log now holds the 15 July rows.
+The order matters: the orchestrator refuses a sidecar that does not echo `sotto/sync/1` on
+`control.attach` (one error log, then no sync attaches until it restarts), so an orchestrator
+updated ahead of its sidecar runs with phone sync off.
 
 ---
 

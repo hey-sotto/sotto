@@ -425,18 +425,38 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        # Every step runs even when an earlier one raised: a failure is logged with
+        # its traceback and shutdown goes on, so one closer cannot strand the rest.
         if control is not None:
-            await control.aclose()
+            await _shutdown_step("the phone control channel", control.aclose())
         if acceptor is not None:
-            await acceptor.aclose()
-        await sync_hub.aclose()
+            await _shutdown_step("the sync acceptor", acceptor.aclose())
+        await _shutdown_step("the sync hub", sync_hub.aclose())
         background = [*sweepers, pin] if pin is not None else sweepers
         for task in background:
             task.cancel()
         for task in background:
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        await cancel_pending_releases()
+            await _shutdown_step(f"the background task {task.get_name()}", _reap(task))
+        await _shutdown_step("the pending model releases", cancel_pending_releases())
+
+
+async def _reap(task: asyncio.Task[None]) -> None:
+    """Wait for a cancelled background task, treating its cancellation as success."""
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
+async def _shutdown_step(what: str, step: Awaitable[None]) -> None:
+    """Run one shutdown step, logging (not raising) any failure.
+
+    Arguments:
+        what: Names the step in the log line.
+        step: The awaitable that performs it.
+    """
+    try:
+        await step
+    except Exception:
+        logger.exception("shutdown: closing %s failed; continuing", what)
 
 
 app = FastAPI(

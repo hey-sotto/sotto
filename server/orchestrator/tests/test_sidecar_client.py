@@ -22,7 +22,9 @@ import pytest
 from orchestrator import sync
 from orchestrator.sidecar import (
     NodeInfo,
+    SidecarAlpnMismatchError,
     SidecarClient,
+    SidecarError,
     SidecarEvent,
     SidecarProtocolError,
     SidecarRPCError,
@@ -75,6 +77,13 @@ class FakeSidecar:
         # (closes or half-closes its write side) while it waits.
         self.attach_hold: asyncio.Event | None = None
         self.attach_hangups = 0
+        # When True, control.attach behaves like a sidecar that predates the sync
+        # ALPN: it ignores the params and answers with no ``alpn`` at all.
+        self.attach_legacy = False
+        # When set, control.attach echoes this ALPN instead of the requested one.
+        self.attach_alpn_override: str | None = None
+        # How many attached passthroughs the client has closed (read EOF).
+        self.passthrough_closed = 0
 
     async def start(self, path: Path) -> None:
         """Bind the server to ``path`` (removing any stale socket first)."""
@@ -223,13 +232,19 @@ class FakeSidecar:
                 return
             hangup.cancel()
             await asyncio.gather(hangup, return_exceptions=True)
-        alpn = params.get("alpn") or "sotto/ctrl/1"
-        reply = _ok(rid, {"node_id": _PEER, "direct": True, "alpn": alpn})
-        writer.write((json.dumps(reply) + "\n").encode())
+        result: dict[str, object] = {"node_id": _PEER, "direct": True}
+        if not self.attach_legacy:
+            alpn = self.attach_alpn_override or params.get("alpn") or "sotto/ctrl/1"
+            result["alpn"] = alpn
+        writer.write((json.dumps(_ok(rid, result)) + "\n").encode())
         await writer.drain()
         while True:
-            chunk = await reader.read(4096)
+            try:
+                chunk = await reader.read(4096)
+            except ConnectionError:
+                chunk = b""
             if not chunk:
+                self.passthrough_closed += 1
                 break
             writer.write(chunk)
             await writer.drain()
@@ -695,6 +710,63 @@ async def test_attach_stream_sends_alpn_and_binds_peer(socket_path: Path) -> Non
             control = await client.attach_control()
             await control.aclose()
             assert fake.attach_params[1] == {}
+    finally:
+        await fake.stop()
+
+
+async def test_attach_stream_refuses_a_stream_on_another_alpn(socket_path: Path) -> None:
+    # A sidecar that hands the sync attach a tool-control stream must not have that
+    # stream served as sync: the client closes it and says why.
+    fake = FakeSidecar(role="listen")
+    fake.attach_alpn_override = "sotto/ctrl/1"
+    await _serve(fake, socket_path)
+    try:
+        async with SidecarClient(socket_path) as client:
+            with pytest.raises(SidecarAlpnMismatchError) as excinfo:
+                await client.attach_stream("sotto/sync/1")
+            assert excinfo.value.requested == "sotto/sync/1"
+            assert excinfo.value.received == "sotto/ctrl/1"
+            assert isinstance(excinfo.value, SidecarError)
+            for _ in range(200):
+                if fake.passthrough_closed:
+                    break
+                await asyncio.sleep(0.01)
+            assert fake.passthrough_closed == 1, "the mismatched stream was left open"
+    finally:
+        await fake.stop()
+
+
+async def test_attach_stream_refuses_a_reply_with_no_alpn(socket_path: Path) -> None:
+    # A sidecar that predates the sync ALPN ignores the param and echoes nothing.
+    fake = FakeSidecar(role="listen")
+    fake.attach_legacy = True
+    await _serve(fake, socket_path)
+    try:
+        async with SidecarClient(socket_path) as client:
+            with pytest.raises(SidecarAlpnMismatchError) as excinfo:
+                await client.attach_stream("sotto/sync/1")
+            assert excinfo.value.requested == "sotto/sync/1"
+            assert excinfo.value.received is None
+            for _ in range(200):
+                if fake.passthrough_closed:
+                    break
+                await asyncio.sleep(0.01)
+            assert fake.passthrough_closed == 1, "the mismatched stream was left open"
+    finally:
+        await fake.stop()
+
+
+async def test_attach_control_accepts_a_sidecar_that_echoes_no_alpn(socket_path: Path) -> None:
+    # The tool-control attach requests no ALPN, so it checks none: a sidecar that
+    # predates the echo still serves it.
+    fake = FakeSidecar(role="listen")
+    fake.attach_legacy = True
+    await _serve(fake, socket_path)
+    try:
+        async with SidecarClient(socket_path) as client:
+            stream = await client.attach_control()
+            assert stream.peer_node_id == _PEER
+            await stream.aclose()
     finally:
         await fake.stop()
 

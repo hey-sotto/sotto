@@ -12,6 +12,8 @@ without any network.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from pathlib import Path
 
 import pytest
@@ -100,3 +102,65 @@ async def test_lifespan_keeps_the_control_channel_attached(
     async with main.lifespan(main.app):
         assert channel.running
     assert not channel.running
+
+
+async def test_lifespan_shutdown_runs_every_step_when_one_raises(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failing shutdown step is logged with its traceback, and the rest still run."""
+    closed: list[str] = []
+
+    class _Raising:
+        """A closer whose ``aclose`` fails, after recording that it ran."""
+
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        async def start(self) -> None:
+            return None
+
+        async def aclose(self) -> None:
+            closed.append(self.name)
+            raise RuntimeError(f"{self.name} would not close")
+
+    class _Acceptor:
+        async def start(self) -> None:
+            return None
+
+        async def aclose(self) -> None:
+            closed.append("acceptor")
+
+    sweeper_cancelled = asyncio.Event()
+
+    async def sweep(*_args: object) -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            sweeper_cancelled.set()
+            raise
+
+    async def pin_forever() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            closed.append("pin")
+            raise
+
+    async def releases() -> None:
+        closed.append("releases")
+
+    monkeypatch.setattr(main, "_control_channel", lambda: _Raising("control"))
+    monkeypatch.setattr(main, "sync_acceptor", _Acceptor())
+    monkeypatch.setattr(main, "sync_hub", _Raising("hub"))
+    monkeypatch.setattr(main, "_retention_sweep_loop", sweep)
+    monkeypatch.setattr(main, "_start_startup_pin", lambda: asyncio.create_task(pin_forever()))
+    monkeypatch.setattr(main, "cancel_pending_releases", releases)
+
+    with caplog.at_level(logging.ERROR, logger="orchestrator.main"):
+        async with main.lifespan(main.app):
+            await asyncio.sleep(0)
+
+    assert closed == ["control", "acceptor", "hub", "pin", "releases"]
+    assert sweeper_cancelled.is_set()
+    failures = [r for r in caplog.records if r.levelno >= logging.ERROR and r.exc_info]
+    assert len(failures) == 2

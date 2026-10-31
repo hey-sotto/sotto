@@ -382,7 +382,8 @@ async def create_project(body: ProjectCreate) -> ProjectOut:
             out-of-range knob (memory.md section 5), ``unknown_tool`` when
             ``tool_overrides`` names an unregistered tool, or ``invalid_tool_policy``
             when it turns a phone tool on; 503 ``sync_starting`` (nothing written)
-            when it carries overrides and phone sync has not started yet.
+            when it carries overrides and phone sync has not started yet, or 503
+            ``orchestrator_locked`` (nothing written) when the stores are locked.
     """
     memory_overrides = _memory_overrides(body.memory_overrides)
     tool_overrides = _tool_overrides(body.tool_overrides)
@@ -508,7 +509,10 @@ async def update_project(project_id: str, body: ProjectUpdate) -> ProjectOut:
             ``unknown_tool`` when ``tool_overrides`` names an unregistered tool, or
             ``invalid_tool_policy`` when it turns a phone tool on; 503
             ``sync_starting`` (nothing written) when it carries ``tool_overrides``
-            and phone sync has not started yet.
+            and phone sync has not started yet, or 503 ``orchestrator_locked``
+            (nothing written) when the stores are locked. A failed toggle publish
+            answers 500 after the other fields were written; a retry with the same
+            body converges.
     """
     present = body.model_fields_set
     changes: dict[str, object] = {}
@@ -572,8 +576,9 @@ async def delete_project(project_id: str) -> Response:
         An empty 204 response.
 
     Raises:
-        APIError: 404 when no such project exists, or 503 ``sync_starting``
-            (nothing deleted) when phone sync has not started yet.
+        APIError: 404 when no such project exists, 503 ``sync_starting``
+            (nothing deleted) when phone sync has not started yet, or 503
+            ``orchestrator_locked`` (nothing deleted) when the stores are locked.
     """
     writer = await _sync_writer()
     store = get_store()

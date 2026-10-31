@@ -120,6 +120,13 @@ class _Row:
     updated_at: float
 
 
+_warned_unregistered: set[str] = set()
+"""Tool names the backfill has already warned about; later passes log at debug.
+
+Nothing removes a row that names an unregistered tool, so without this every
+start and every unlock would warn about it again.
+"""
+
 _CONFIRM_RANK: dict[str | None, int] = {"never": 0, None: 1, "always": 2}
 """How strongly each stored confirm value asks for confirmation (None is the tier default)."""
 
@@ -519,9 +526,10 @@ def _backfill_change(row: ToolPolicy, mac_device_id: str) -> Change | None:
     if row.scope not in ("global", "project"):
         return None  # Chat-scope rows are Mac-only and never sync.
     if not is_registered_tool(row.tool_name):
-        _logger.warning(
-            "tool policy backfill: %s is not a registered tool; not publishing it", row.tool_name
-        )
+        first = row.tool_name not in _warned_unregistered
+        _warned_unregistered.add(row.tool_name)
+        log = _logger.warning if first else _logger.debug
+        log("tool policy backfill: %s is not a registered tool; not publishing it", row.tool_name)
         return None
     if row.scope == "project" and row.enabled and is_phone_tool(row.tool_name):
         _logger.warning(

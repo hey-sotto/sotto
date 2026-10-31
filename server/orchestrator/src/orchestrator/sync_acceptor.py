@@ -23,6 +23,12 @@ Startup runs in the background so the server answers at once:
    stream that arrives before the first attempt finishes waits for it, so no
    session is served ahead of the passes.
 
+The sidecar echoes the plane of each stream it hands over. A sidecar that
+predates ``sotto/sync/1`` ignores the requested ALPN and hands over the phone's
+next tool-control stream instead; the client closes that stream, and the acceptor
+logs one error and stops attaching for the rest of the process, so it never keeps
+taking control streams away from the tool channel.
+
 "Locked" means a panic lock, or an encrypted store whose key the phone has not
 delivered yet (``crypto`` knows that, the panic flag does not). While locked or
 paused, the passes wait (polling at a short fixed interval), the projection hook
@@ -48,7 +54,7 @@ import logging
 from collections.abc import Awaitable, Callable
 
 from orchestrator import crypto, panic
-from orchestrator.sidecar import SidecarClient, SidecarError
+from orchestrator.sidecar import SidecarAlpnMismatchError, SidecarClient, SidecarError
 from orchestrator.store import ChatStore
 from orchestrator.sync import ERROR, SYNC_ALPN, Change, SyncStreamLike
 from orchestrator.sync_engine import CLOSE_TIMEOUT_S, SEND_TIMEOUT_S, SyncHub, SyncSession
@@ -423,12 +429,26 @@ class SyncAcceptor:
             )
 
     async def _attach_loop(self, client: SidecarClient) -> None:
-        """Keep one attach pending, serving every stream it yields."""
+        """Keep one attach pending, serving every stream it yields.
+
+        Stops for the rest of the process when the sidecar answers with a stream
+        on another plane (or echoes no ALPN): that sidecar predates
+        ``sotto/sync/1`` and hands every attach the phone's next tool-control
+        stream, so attaching again would keep taking those away from the control
+        channel. The client has already closed the one it handed over.
+        """
         delay = self._retry_initial
         failures = 0
         while True:
             try:
                 stream = await client.attach_stream(SYNC_ALPN)
+            except SidecarAlpnMismatchError as exc:
+                _logger.error(
+                    "sync: %s; the sidecar predates sotto/sync/1, so rebuild and restart it. "
+                    "Phone sync stays off until the orchestrator restarts.",
+                    exc,
+                )
+                return
             except SidecarError as exc:
                 failures += 1
                 log = _logger.warning if failures == 1 else _logger.debug

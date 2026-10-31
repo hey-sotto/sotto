@@ -109,6 +109,9 @@ class FakeSyncSidecar:
         self.hangups = 0
         # When True, hello is read and never answered (a wedged sidecar).
         self.stall_hello = False
+        # The ALPN a claimed attach echoes; None leaves the field out, as a sidecar
+        # that predates the sync ALPN does.
+        self.reply_alpn: str | None = sync.SYNC_ALPN
 
     async def start(self, path: Path) -> None:
         """Listen on ``path``."""
@@ -138,7 +141,10 @@ class FakeSyncSidecar:
             parked.watcher.cancel()
             await asyncio.gather(parked.watcher, return_exceptions=True)
             rid, reader, writer = parked.rid, parked.reader, parked.writer
-            reply = {"id": rid, "ok": True, "result": {"node_id": peer, "direct": True}}
+            result: dict[str, Any] = {"node_id": peer, "direct": True}
+            if self.reply_alpn is not None:
+                result["alpn"] = self.reply_alpn
+            reply = {"id": rid, "ok": True, "result": result}
             writer.write((json.dumps(reply) + "\n").encode())
             await writer.drain()
             return Phone(reader, writer)
@@ -659,6 +665,47 @@ async def test_an_acceptor_that_stops_is_logged(
         await asyncio.sleep(0.01)
     await acceptor.aclose()
     assert [r for r in caplog.records if "stopped" in r.getMessage() and r.exc_info]
+
+
+async def _assert_stops_on_a_wrong_stream(
+    sidecar: FakeSyncSidecar, socket_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The acceptor closes a stream on the wrong plane, logs once, and stops attaching."""
+    acceptor = _acceptor(socket_path)
+    with caplog.at_level(logging.DEBUG, logger="orchestrator.sync_acceptor"):
+        await acceptor.start()
+        try:
+            stolen = await sidecar.phone(PHONE)
+            # The stream is closed unserved: no hello_ack, no error frame, just EOF.
+            assert await stolen.recv() is None
+            await _until(lambda: not acceptor.running, "the attach loop to stop")
+            # It never asks the sidecar for another stream, so it cannot take the
+            # next tool-control stream away from the control channel.
+            await asyncio.sleep(0.3)
+            assert len(sidecar.attach_params) == 1
+            assert acceptor.live_sessions == 0
+        finally:
+            await acceptor.aclose()
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(errors) == 1
+    assert "rebuild and restart it" in errors[0].getMessage()
+    assert not [r for r in caplog.records if "serving a session" in r.getMessage()]
+
+
+async def test_a_sidecar_that_hands_sync_a_control_stream_stops_the_acceptor(
+    sidecar: FakeSyncSidecar, socket_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A sync attach answered with a ``sotto/ctrl/1`` stream is closed, once."""
+    sidecar.reply_alpn = "sotto/ctrl/1"
+    await _assert_stops_on_a_wrong_stream(sidecar, socket_path, caplog)
+
+
+async def test_a_sidecar_that_echoes_no_alpn_stops_the_acceptor(
+    sidecar: FakeSyncSidecar, socket_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A sidecar that predates the sync ALPN echoes none; it is treated the same way."""
+    sidecar.reply_alpn = None
+    await _assert_stops_on_a_wrong_stream(sidecar, socket_path, caplog)
 
 
 async def test_a_lock_during_startup_defers_the_passes_until_unlock(

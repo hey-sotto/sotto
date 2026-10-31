@@ -236,8 +236,17 @@ the **phone edge** and in **packaging**:
   is served ahead of the passes. The process `sync_hub` in `main.py` (owned and closed by the
   lifespan, not the acceptor) is shared by every session (so several phones work) and its
   `on_applied`, like each session's, is the acceptor's projection with the Mac's id, so a phone
-  push and a Mac publish both land on `tool_policy`. A sidecar restart fails the pending attach
-  and the loop re-attaches on its own; a phone that hangs up ends its session cleanly, and a
+  push and a Mac publish both land on `tool_policy`. **The acceptor needs the PR 2 sidecar**: the
+  client checks the `alpn` the sidecar echoes on `control.attach` and raises
+  `SidecarAlpnMismatchError` (closing the stream) when it differs from the requested one or is
+  missing, which is what a sidecar from before `sotto/sync/1` does (it ignores the param and hands
+  over the phone's next `sotto/ctrl/1` stream). The acceptor then logs one error ("rebuild and
+  restart it") and stops attaching for the rest of the process, so it never keeps stealing the
+  tool channel's control streams; the passes and Mac-side writes still run. So on the mini,
+  **rebuild and restart the sidecar before updating the orchestrator** (the orchestrator follows
+  the main checkout's venv, the sidecar is a separately built `target/release/sotto-sidecar`). The
+  tool-control attach sends no `alpn` and checks none, so it is unchanged against an old sidecar.
+  A sidecar restart fails the pending attach and the loop re-attaches on its own; a phone that hangs up ends its session cleanly, and a
   stream that breaks mid-frame or resets is dropped quietly as a lost peer (`SyncSession.serve` no
   longer reports it as `internal`). **Locked** means a panic lock or an encrypted store whose key
   has not been delivered (`sync_acceptor.store_locked`, since only `crypto` knows the second).
@@ -251,7 +260,11 @@ the **phone edge** and in **packaging**:
   stream to nobody) and waits for a reconcile already on its worker thread. A change applied
   before the Mac's id is known is left to the passes. The pause also waits (inside the same 2 s)
   for a `tool_policy` pass already running, so no reconcile writes to a store the lock is closing,
-  and a pass that keeps failing logs one traceback and then a debug line per retry. **Every
+  and a pass that keeps failing logs one traceback and then a debug line per retry (a row naming
+  an unregistered tool warns once per process, then logs at debug). The lifespan's shutdown runs
+  every step (control channel, acceptor, hub, sweepers, startup pin, pending model releases) even
+  when one raises, logging each failure with its traceback. `sync_records` has an `(entity, seq)`
+  index (migration `c2d3e4f5a6b7`) for the per-entity log reads. **Every
   Mac-side global or project `tool_policy` write goes through the change log** (`rest.py` over
   `tool_projection.publish_tool_toggle` / `replace_project_toggles` / `tombstone_project_toggles`):
   `PUT /v1/tools/policy`, a project's `tool_overrides` on `POST`/`PATCH /v1/projects`, and a

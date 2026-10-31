@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from orchestrator.sidecar.client import ControlStream, DataTunnel, SidecarClient, SyncStream
 from orchestrator.sidecar.errors import (
+    SidecarAlpnMismatchError,
     SidecarError,
     SidecarProtocolError,
     SidecarRPCError,
@@ -39,6 +40,7 @@ __all__ = [
     "NodeAddr",
     "NodeInfo",
     "RevokeResult",
+    "SidecarAlpnMismatchError",
     "SidecarClient",
     "SidecarError",
     "SidecarEvent",

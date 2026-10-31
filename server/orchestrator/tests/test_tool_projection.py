@@ -18,6 +18,7 @@ from dataclasses import dataclass
 
 import pytest
 
+from orchestrator import tool_projection
 from orchestrator.sql_store import build_store
 from orchestrator.store import ChatStore, InMemoryChatStore
 from orchestrator.sync import Change, new_uuid7, tool_toggle_id
@@ -466,6 +467,34 @@ async def test_backfill_publishes_rows_without_log_records_once(stores: Stores) 
 
     assert await backfill_tool_policy(hub, stores.chat, mac_device_id=MAC) == 0
     assert stores.log.head() == 3
+
+
+async def test_backfill_warns_once_per_unregistered_tool(
+    stores: Stores, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row naming an unknown tool warns once per process, then only at debug."""
+    monkeypatch.setattr(tool_projection, "_warned_unregistered", set())
+    hub = SyncHub(stores.log)
+    stores.chat.set_tool_policy("teleport", "global", None, True, updated_at=10.0)
+
+    with caplog.at_level(logging.DEBUG, logger="orchestrator.tool_projection"):
+        # Startup, then two unlocks: the row stays, so every pass meets it.
+        for _ in range(3):
+            assert await backfill_tool_policy(hub, stores.chat, mac_device_id=MAC) == 0
+        stores.chat.set_tool_policy("hologram", "global", None, True, updated_at=11.0)
+        await backfill_tool_policy(hub, stores.chat, mac_device_id=MAC)
+
+    def named(tool: str, level: int) -> int:
+        return sum(
+            1
+            for record in caplog.records
+            if tool in record.getMessage() and record.levelno == level
+        )
+
+    assert named("teleport", logging.WARNING) == 1
+    assert named("teleport", logging.DEBUG) == 3
+    # Another unknown tool gets its own warning.
+    assert named("hologram", logging.WARNING) == 1
 
 
 async def test_backfill_publishes_a_row_newer_than_its_log_record(stores: Stores) -> None:

@@ -28,6 +28,7 @@ from typing import Any
 from orchestrator import sync
 from orchestrator.appctrl import read_frame, write_frame
 from orchestrator.sidecar.errors import (
+    SidecarAlpnMismatchError,
     SidecarProtocolError,
     SidecarRPCError,
     SidecarTimeoutError,
@@ -492,6 +493,9 @@ class SidecarClient:
         ``control.attach``; a dialer rejects it with ``unknown_method``. The
         sidecar answers only once a phone has opened a stream, so the control
         channel's attach loop passes no ``timeout`` and keeps the call pending.
+        It sends no ``alpn`` param, which every sidecar reads as tool control, so
+        it checks no echoed ALPN either: a sidecar that predates the sync ALPN
+        still serves it.
 
         Arguments:
             timeout: Seconds to wait for the sidecar's answer, or None to wait for
@@ -537,6 +541,9 @@ class SidecarClient:
                 ``unknown_method`` on a dialer, or ``bad_params`` for an unknown
                 ALPN).
             SidecarProtocolError: The ``control.attach`` result was malformed.
+            SidecarAlpnMismatchError: The sidecar handed over a stream on another
+                plane, or echoed no ALPN (a sidecar that predates the sync ALPN).
+                That stream is closed, not returned.
         """
         reader, writer, info = await self._attach(alpn, timeout)
         return SyncStream(reader, writer, info)
@@ -561,6 +568,10 @@ class SidecarClient:
 
         Returns:
             The upgraded reader and writer plus the attach result.
+
+        Raises:
+            SidecarAlpnMismatchError: ``alpn`` was given and the sidecar echoed a
+                different one, or none. The stream it handed over is closed.
         """
         try:
             reader, writer = await self._opener()
@@ -592,6 +603,11 @@ class SidecarClient:
                     message=str(error.get("message", "")),
                 )
             info = ControlAttachInfo.model_validate(message.get("result") or {})
+            if alpn is not None and info.alpn != alpn:
+                # A sidecar that predates the sync ALPN ignores the request and
+                # hands over the next tool-control stream; closing it here (below)
+                # keeps it from being served as the wrong plane.
+                raise SidecarAlpnMismatchError(requested=alpn, received=info.alpn)
         except BaseException:
             writer.close()
             raise
