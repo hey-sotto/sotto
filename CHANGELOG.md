@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.34.0] - 2026-10-31
+
+### Changed
+
+- feat(orchestrator): serve the phone's sync stream and keep tool control attached (#431) (@doyled-it)
+
 ## [0.33.0] - 2026-10-30
 
 ### Changed
