@@ -695,6 +695,43 @@ async def test_newer_stream_replaces_older_for_same_peer() -> None:
         await channel.aclose()
 
 
+async def test_an_invocation_on_a_replaced_stream_resolves_unreachable_at_once() -> None:
+    """A call in flight on a stream a reconnect replaced fails fast (tools.md 3.1).
+
+    The phone that reconnected cannot answer a call sent on its old stream, so the
+    call must not sit out the 120 s human budget waiting for one.
+    """
+    old = FakeControlStream()
+    new = FakeControlStream()
+    attacher = ScriptedAttacher(old)
+    channel = SidecarControlChannel(attacher)  # type: ignore[arg-type]
+    await channel.start()
+    try:
+        await _wait_for(lambda: channel.peers == (_PEER,), "the first stream")
+        task = asyncio.create_task(
+            channel.invoke(
+                ToolCall(id="inflight", name="send_sms", arguments={}),
+                _spec("send_sms", risk="high"),
+                requires_confirmation=True,
+            )
+        )
+        invoke = await _next_invoke(old)
+        old.push({**_ok_result(invoke), "type": "tool.confirm_request", "prompt": "?"})
+        await asyncio.sleep(0)
+
+        attacher.items.put_nowait(new)
+        result = await asyncio.wait_for(task, 1.0)
+
+        assert result.status == "unavailable"
+        assert result.error is not None
+        assert result.error["code"] == "phone_unreachable"
+        # A late answer on the new stream for the old call is not misrouted.
+        new.push(_ok_result(invoke))
+        assert await _round_trip(channel, new, "after") == "ok"
+    finally:
+        await channel.aclose()
+
+
 async def test_streams_queued_back_to_back_keep_only_the_newest() -> None:
     """Streams the sidecar queued while nobody attached: the older ones are closed."""
     stale = [FakeControlStream() for _ in range(3)]
@@ -793,6 +830,112 @@ async def test_control_reattaches_after_sidecar_restart() -> None:
         await _wait_for(lambda: channel.peers == (_PEER,), "the stream after the restart")
         assert channel.running
         assert await _round_trip(channel, after, "back") == "ok"
+    finally:
+        await channel.aclose()
+
+
+def _refused() -> SidecarUnavailableError:
+    """The client's error when nothing listens on the socket (connection refused)."""
+    try:
+        raise ConnectionRefusedError(61, "Connection refused")
+    except ConnectionRefusedError as cause:
+        error = SidecarUnavailableError("could not connect to sidecar")
+        error.__cause__ = cause
+        return error
+
+
+def _missing_socket() -> SidecarUnavailableError:
+    """The client's error when the socket file does not exist."""
+    error = SidecarUnavailableError("could not connect to sidecar")
+    error.__cause__ = FileNotFoundError(2, "No such file or directory")
+    return error
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [_refused(), _missing_socket(), ConnectionRefusedError(61, "Connection refused")],
+    ids=["refused", "missing-socket", "raw-refused"],
+)
+async def test_invoke_fails_at_once_when_the_sidecar_is_unreachable(
+    failure: BaseException,
+) -> None:
+    """With no sidecar to attach through, a call does not sit out the attach budget."""
+    attacher = ScriptedAttacher(failure)
+    # A long backoff keeps the loop asleep after the failure, as it would be.
+    channel = SidecarControlChannel(
+        attacher,  # type: ignore[arg-type]
+        attach_timeout=5.0,
+        retry_initial=60.0,
+    )
+    await channel.start()
+    try:
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        result = await asyncio.wait_for(
+            channel.invoke(
+                ToolCall(id="down", name="get_battery", arguments={}),
+                _spec("get_battery"),
+                requires_confirmation=False,
+            ),
+            2.0,
+        )
+        assert loop.time() - started < 1.0
+        assert result.status == "unavailable"
+        assert result.error is not None
+        assert result.error["code"] == "phone_unreachable"
+        assert attacher.calls == 1
+    finally:
+        await channel.aclose()
+
+
+async def test_invoke_waits_for_the_phone_while_the_sidecar_is_up() -> None:
+    """With the sidecar up and no phone yet, a call waits and takes the phone that attaches."""
+    stream = FakeControlStream()
+    attacher = ScriptedAttacher()  # The attach is pending: the sidecar is up.
+    channel = SidecarControlChannel(attacher, attach_timeout=5.0)  # type: ignore[arg-type]
+    await channel.start()
+    try:
+        await _wait_for(lambda: attacher.calls == 1, "the attach to be pending")
+        task = asyncio.create_task(
+            channel.invoke(
+                ToolCall(id="late", name="get_battery", arguments={}),
+                _spec("get_battery"),
+                requires_confirmation=False,
+            )
+        )
+        await asyncio.sleep(0.2)
+        assert not task.done()
+
+        attacher.items.put_nowait(stream)
+        invoke = await _next_invoke(stream)
+        stream.push(_ok_result(invoke))
+        result = await asyncio.wait_for(task, 1.0)
+        assert result.status == "ok"
+    finally:
+        await channel.aclose()
+
+
+async def test_invoke_waits_again_once_the_sidecar_is_back() -> None:
+    """A failed reach is forgotten when the next attempt starts and stays pending."""
+    attacher = ScriptedAttacher(_refused())
+    channel = SidecarControlChannel(
+        attacher,  # type: ignore[arg-type]
+        attach_timeout=0.3,
+        retry_initial=0.01,
+    )
+    await channel.start()
+    try:
+        # The retry is pending with nothing queued: the sidecar answered this time.
+        await _wait_for(lambda: attacher.calls == 2, "the retry to be pending")
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        result = await channel.invoke(
+            ToolCall(id="wait", name="get_battery", arguments={}),
+            _spec("get_battery"),
+            requires_confirmation=False,
+        )
+        assert loop.time() - started >= 0.25
+        assert result.status == "unavailable"
     finally:
         await channel.aclose()
 

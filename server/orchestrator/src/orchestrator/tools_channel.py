@@ -61,7 +61,6 @@ for the voice barge-in path. Their per-symbol docstrings note the intended consu
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import contextvars
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -263,6 +262,10 @@ class SidecarControlChannel:
         self._streams: dict[str, ControlStreamLike] = {}
         self._readers: dict[ControlStreamLike, asyncio.Task[None]] = {}
         self._any_stream = asyncio.Event()
+        # Set while the attach loop's latest attempt could not reach the sidecar at
+        # all, so a tool call fails at once instead of waiting for a phone that
+        # cannot attach. Cleared as each attempt starts.
+        self._sidecar_down = asyncio.Event()
         self._attach_task: asyncio.Task[None] | None = None
         # Tasks closing a replaced stream, so the attach loop never waits on one.
         self._retiring: set[asyncio.Task[None]] = set()
@@ -443,11 +446,22 @@ class SidecarControlChannel:
         """Return the newest attached stream, waiting (bounded) for one to attach.
 
         Only a running channel waits: a channel that was never started, or was
-        closed, has no loop that could attach one.
+        closed, has no loop that could attach one. Nor does a channel whose latest
+        attach could not reach the sidecar at all, since no phone can attach
+        through it; the wait also ends early if an attempt fails that way meanwhile.
         """
-        if not self._streams and self.running:
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._any_stream.wait(), self._attach_timeout)
+        if not self._streams and self.running and not self._sidecar_down.is_set():
+            waits = [
+                asyncio.ensure_future(self._any_stream.wait()),
+                asyncio.ensure_future(self._sidecar_down.wait()),
+            ]
+            try:
+                await asyncio.wait(
+                    waits, timeout=self._attach_timeout, return_when=asyncio.FIRST_COMPLETED
+                )
+            finally:
+                for wait in waits:
+                    wait.cancel()
         peer = self._newest_peer()
         return self._streams[peer] if peer is not None else None
 
@@ -456,11 +470,14 @@ class SidecarControlChannel:
         delay = self._retry_initial
         failures = 0
         while True:
+            self._sidecar_down.clear()
             try:
                 stream = await self._attacher()
             except (SidecarError, OSError) as exc:
                 # The sidecar is absent, restarting, or not answering: wait and try
                 # again, loudly only the first time.
+                if _sidecar_unreachable(exc):
+                    self._sidecar_down.set()
                 failures += 1
                 log = _logger.warning if failures == 1 else _logger.debug
                 log("tools: attaching the phone control stream failed (%r); retrying", exc)
@@ -747,6 +764,22 @@ async def _close_quietly(stream: ControlStreamLike) -> None:
         await asyncio.wait_for(stream.aclose(), CLOSE_TIMEOUT_S)
     except (OSError, TimeoutError) as exc:
         _logger.debug("tools: closing a control stream failed: %r", exc)
+
+
+def _sidecar_unreachable(exc: BaseException) -> bool:
+    """Whether an attach failed to reach the sidecar at all.
+
+    True for a refused connection (nothing listens on the socket) or a missing
+    socket file, raised bare or as the cause of the client's
+    :class:`~orchestrator.sidecar.SidecarUnavailableError`. A sidecar that
+    answered and then failed (a timeout, an error reply) is not unreachable.
+    """
+    seen: BaseException | None = exc
+    while seen is not None:
+        if isinstance(seen, ConnectionRefusedError | FileNotFoundError):
+            return True
+        seen = seen.__cause__
+    return False
 
 
 def _unavailable(code: str, message: str) -> ToolResult:

@@ -257,7 +257,12 @@ async def publish_tool_toggle(
 
     Raises:
         ValueError: If the log rejects the change as malformed.
+        RuntimeError: If the current task holds the hub's ordering lock (an
+            ``on_applied`` hook, say), where the publish could only hang.
     """
+    # The publish runs in a task of its own, which the hub's re-entry check cannot
+    # trace back to this caller, so refuse here, before spawning it.
+    hub.refuse_reentry()
     key_scope = GLOBAL_SCOPE if scope == "global" else str(scope_id)
     change_id = tool_toggle_id(key_scope, tool_name)
     lock = _publish_lock()

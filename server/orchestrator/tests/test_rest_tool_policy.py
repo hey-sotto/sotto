@@ -13,7 +13,7 @@ in-memory and the migrated SQLite store so the persistence is exercised end to e
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 
 import httpx
 import pytest
@@ -23,6 +23,7 @@ from orchestrator.sql_store import build_store
 from orchestrator.store import ChatStore
 from orchestrator.sync import Change
 from orchestrator.sync_acceptor import SyncAcceptor
+from orchestrator.tool_projection import _publish_lock
 from orchestrator.tools import TOOL_REGISTRY
 
 
@@ -724,6 +725,21 @@ async def test_concurrent_unstamped_puts_on_one_key_both_land_in_order(
     assert record.fields["enabled"] is True
 
 
+def _waiting_on(lock: asyncio.Lock) -> int:
+    """How many tasks are queued on ``lock`` (CPython keeps them in ``_waiters``)."""
+    return len(lock._waiters or ())  # type: ignore[attr-defined]
+
+
+async def _until(condition: Callable[[], bool], what: str) -> None:
+    """Poll until ``condition`` holds, failing loudly after five seconds."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 5.0
+    while not condition():
+        if loop.time() > deadline:
+            pytest.fail(f"timed out waiting for {what}")
+        await asyncio.sleep(0.005)
+
+
 async def test_a_cancelled_put_still_orders_before_the_next_unstamped_put(
     client: httpx.AsyncClient, isolated_store: ChatStore, synced_mac: SyncAcceptor
 ) -> None:
@@ -741,14 +757,24 @@ async def test_a_cancelled_put_still_orders_before_the_next_unstamped_put(
         first = asyncio.create_task(
             client.put("/v1/tools/policy", json={"tool_name": "set_timer", "enabled": False})
         )
-        await asyncio.sleep(0.1)
+        await _until(
+            lambda: _waiting_on(hub._ordering) == 1,  # type: ignore[attr-defined]
+            "the first write to queue on the hub's ordering lock",
+        )
         first.cancel()  # The client disconnected mid-publish.
         with pytest.raises(asyncio.CancelledError):
             await first
         second = asyncio.create_task(
             client.put("/v1/tools/policy", json={"tool_name": "set_timer", "enabled": True})
         )
-        await asyncio.sleep(0.1)
+        # The race needs the second write queued behind the first one's publish lock
+        # while that write is still unfinished, not merely started after it.
+        await _until(
+            lambda: _waiting_on(_publish_lock()) == 1,
+            "the second write to queue on the toggle publish lock",
+        )
+        pending = hub.store.get("tool:global:set_timer")
+        assert pending is not None and pending.updated_at == ahead  # Nothing landed yet.
 
     resp = await asyncio.wait_for(second, 5.0)
     await hub.aclose()

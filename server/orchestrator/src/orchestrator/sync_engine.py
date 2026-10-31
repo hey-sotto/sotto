@@ -761,15 +761,30 @@ class SyncHub:
         Raises:
             RuntimeError: If the current task already holds the lock.
         """
+        self.refuse_reentry()
         task = asyncio.current_task()
-        if task is not None and self._owner is task:
-            raise RuntimeError("SyncHub.publish was called from an on_applied hook")
         async with self._ordering:
             self._owner = task
             try:
                 yield
             finally:
                 self._owner = None
+
+    def refuse_reentry(self) -> None:
+        """Raise if the current task holds the ordering lock, rather than let it hang.
+
+        A caller that hands a publish to another task (to finish it even if the
+        caller is cancelled) must call this first: the spawned task is not the lock
+        holder, so the hub's own check cannot see the re-entry, and the spawned
+        publish would wait forever on a lock its caller is holding.
+
+        Raises:
+            RuntimeError: If the current task holds the lock (an ``on_applied``
+                hook, or a caller inside :meth:`ordering`).
+        """
+        task = asyncio.current_task()
+        if task is not None and self._owner is task:
+            raise RuntimeError("SyncHub.publish was called from an on_applied hook")
 
     async def publish(self, change: Change) -> ApplyResult:
         """Apply one Mac-side change and stream it to every open session.
@@ -797,8 +812,7 @@ class SyncHub:
                 ``batch`` frame. Nothing is written: a record no batch can carry
                 would sit in the log and never reach a phone.
         """
-        if self._owner is asyncio.current_task():
-            raise RuntimeError("SyncHub.publish was called from an on_applied hook")
+        self.refuse_reentry()
         if not _fits_a_batch(change):
             raise ChangeTooLargeError(
                 f"sync change {change.entity} {change.id} is too large for a batch frame "

@@ -11,6 +11,7 @@ store and the change log alike.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -25,6 +26,7 @@ from orchestrator.sync_store import InMemorySyncStore, SyncStore, build_sync_sto
 from orchestrator.tool_projection import (
     backfill_tool_policy,
     project_change,
+    publish_tool_toggle,
     reconcile_tool_policy,
 )
 
@@ -520,3 +522,55 @@ async def test_backfill_keeps_the_15_july_rows_on(stores: Stores) -> None:
     rows = stores.chat.list_tool_policies()
     assert len(rows) == 15
     assert all(row.enabled and row.confirm is None for row in rows)
+
+
+async def _publish_global_timer(hub: SyncHub, chat: ChatStore) -> object:
+    return await publish_tool_toggle(
+        hub,
+        chat,
+        tool_name="set_timer",
+        scope="global",
+        scope_id=None,
+        enabled=True,
+        confirm=None,
+        mac_device_id=MAC,
+        updated_at_ms=None,
+    )
+
+
+async def test_publish_tool_toggle_refuses_while_the_caller_holds_the_ordering_lock() -> None:
+    """A publish under the hub's lock raises at once instead of hanging on it.
+
+    The publish runs in a spawned task, which the hub's own current-task guard
+    cannot see, so the refusal has to happen before the spawn.
+    """
+    chat, log = InMemoryChatStore(), InMemorySyncStore()
+    hub = SyncHub(log)
+
+    async with hub.ordering():
+        with pytest.raises(RuntimeError, match="on_applied hook"):
+            await asyncio.wait_for(_publish_global_timer(hub, chat), 1.0)
+
+    assert log.get(tool_toggle_id("global", "set_timer")) is None
+    await hub.aclose()
+
+
+async def test_publish_tool_toggle_refuses_from_an_on_applied_hook() -> None:
+    """A hook that publishes a toggle gets the hub's RuntimeError, not a deadlock."""
+    chat, log = InMemoryChatStore(), InMemorySyncStore()
+    raised: list[BaseException] = []
+
+    async def hook(change: Change) -> None:
+        if change.id != tool_toggle_id("global", "read_clipboard"):
+            return  # Only the first publish tries; a nested one must not recurse.
+        try:
+            await asyncio.wait_for(_publish_global_timer(hub, chat), 1.0)
+        except BaseException as exc:  # The test records whatever escaped.
+            raised.append(exc)
+
+    hub = SyncHub(log, on_applied=hook)
+    await asyncio.wait_for(hub.publish(_toggle("global", "read_clipboard")), 2.0)
+    await hub.aclose()
+
+    assert len(raised) == 1
+    assert isinstance(raised[0], RuntimeError)

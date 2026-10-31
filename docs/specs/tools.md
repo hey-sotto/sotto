@@ -277,7 +277,11 @@ stream is closed, failing any invocation still waiting on it as `unavailable`, s
 a dead stream left queued by an earlier connection never shadows a live one. A
 `tool.invoke` goes to the peer whose stream attached most recently, waiting up to
 5 s for one when none is attached before it resolves `unavailable`
-(`phone_unreachable`). An inbound frame only reaches the invocations that were
+(`phone_unreachable`). The wait is skipped, and a waiting call ends at once, when
+the attach loop's latest attempt could not reach the sidecar at all (the
+connection was refused or the socket file is missing): no phone can attach then,
+so the call resolves `unavailable` (`phone_unreachable`) immediately. A sidecar
+that is up with no phone attached yet still gets the full 5 s. An inbound frame only reaches the invocations that were
 sent on its own stream, so one peer can never answer, approve, or cancel another
 peer's call. Shutdown cancels the pending attach (closing its socket, so the
 sidecar never hands the next stream to a consumer that left) and closes every
