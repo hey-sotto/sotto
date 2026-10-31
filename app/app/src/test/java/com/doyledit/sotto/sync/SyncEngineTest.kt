@@ -106,6 +106,35 @@ class SyncEngineTest {
         }
 
     @Test
+    fun `a Mac that admits the stream but never answers hello is redialed after the bound`() =
+        runTest {
+            // A sidecar newer than the orchestrator, an acceptor paused by a panic lock, or a
+            // half-open link: the stream opens and nothing ever answers. The session must give
+            // up so the loop redials, rather than parking on the stream forever.
+            val streams = mutableListOf<FakeSyncStream>()
+            val engine =
+                SyncEngine(
+                    opener = { FakeSyncStream().also { streams += it } },
+                    sessionFactory = { stream ->
+                        val mirror = InMemorySyncMirror()
+                        SyncSession(stream, mirror, SyncOutbox(mirror), helloAckTimeoutMillis = 10_000)
+                    },
+                    baseReconnectDelayMillis = 2_000,
+                )
+            backgroundScope.launch { engine.run() }
+            runCurrent()
+            assertEquals(1, streams.size)
+
+            advanceTimeBy(10_001)
+            runCurrent()
+            assertTrue("the unanswered stream must be closed", streams.single().closed)
+
+            advanceTimeBy(2_000)
+            runCurrent()
+            assertEquals(2, streams.size)
+        }
+
+    @Test
     fun `pausing for an erase ends the live session so a late ack cannot write into the erased mirror`() =
         runTest {
             val mirror = InMemorySyncMirror()

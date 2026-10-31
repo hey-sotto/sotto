@@ -112,9 +112,11 @@ fun interface VoiceConfirmer {
     /**
      * Whether this surface may ask [request] out loud right now. Checked when the request
      * arrives; a surface that may not (the turn was typed, the surface is hidden or muted, the
-     * phone is locked) leaves the request to the card and its tray alert.
+     * phone is locked) leaves the request to the card and its tray alert. Defaults to false, so
+     * an implementation that forgets to override it fails safe to the card rather than skipping
+     * the gate.
      */
-    fun canAsk(request: ConfirmationRequest): Boolean = true
+    fun canAsk(request: ConfirmationRequest): Boolean = false
 
     /**
      * Speak [request]'s read-back, listen for the answer, and return it.

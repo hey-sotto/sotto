@@ -273,6 +273,26 @@ class VoiceConfirmationSessionTest {
         }
 
     @Test
+    fun aDeviceLockedBeforeTheReAskHandsItToTheCardWithoutSpeaking() =
+        runTest {
+            // The phone locks during the first listen without the screen going off (there is no
+            // broadcast for that), and the answer is unclear. The re-ask must not be said aloud.
+            var unlocked = true
+            val script =
+                Script({
+                    unlocked = false
+                    "Hmm, what?"
+                })
+
+            assertNull(session(script, mayAsk = { unlocked }).ask(request))
+            assertEquals(
+                "no re-ask is spoken on a locked phone",
+                listOf("say:${request.readBack}"),
+                script.events.filter { it.startsWith("say:") },
+            )
+        }
+
+    @Test
     fun aDeviceThatLocksDuringTheListenStillHonorsANo() =
         runTest {
             // Denying needs no unlock, so a spoken no stands even if the phone locked meanwhile.

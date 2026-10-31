@@ -357,10 +357,12 @@ wire is the same for both (this frame, then `tool.confirm_decision`):
   all of these hold when it arrives: the request's `turn_id` is one the surface minted for its
   own spoken send and that turn is still running, the surface is visible (its lifecycle at
   least started; the overlay's host is started only while shown), its mic is not muted, and the
-  phone is not locked (`KeyguardManager.isDeviceLocked`). The same check runs again when the
-  question starts, after it has played (before the mic opens), and once the answer is in (before
-  a yes can count). A typed turn, another surface's turn, a finished turn, a backgrounded app, a
-  muted mic, or a locked phone gets the card and its tray alert instead, and acting on that alert
+  phone is not locked (`KeyguardManager.isDeviceLocked`). The same check runs again before each
+  question is spoken (the read-back and the re-ask, so a phone that locked during the first
+  listen hands the request to the card without saying the re-ask aloud), after it has played
+  (before the mic opens), and once the answer is in (before a yes can count). A typed turn,
+  another surface's turn, a finished turn, a backgrounded app, a muted mic, or a locked phone gets
+  the card and its tray alert instead, and acting on that alert
   needs an unlock, so a spoken yes can never approve an action from a locked phone.
   **The turn id.** Every spoken send mints a fresh id (a lowercase hyphenated UUID) and sends it
   as the `X-Sotto-Turn-Id` header on `POST /v1/chat/completions` (format `^[0-9A-Za-z-]{8,64}$`,

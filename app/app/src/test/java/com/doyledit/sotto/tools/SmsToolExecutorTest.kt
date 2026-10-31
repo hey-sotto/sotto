@@ -423,6 +423,32 @@ class SmsToolExecutorTest {
         }
 
     @Test
+    fun smsResolvesBeforeConfirmationSoReadBackNamesTheContact() =
+        runTest {
+            // The model asked to text "Mom", one contact with one number. The handler resolves her
+            // through the real executor before it asks, so the spoken read-back says who will get
+            // the text by name, never by number, while the number stays what is actually sent.
+            val stream = FakeControlStream()
+            val sender = RecordingSender()
+            val asked = mutableListOf<ConfirmationRequest>()
+            val prompter =
+                ConfirmationPrompter { request ->
+                    asked.add(request)
+                    Decision.APPROVED
+                }
+            val job = launch { handler(stream, prompter, sender, contacts = listOf(mom)).run() }
+            stream.deliver(sendSmsInvoke(to = "Mom"))
+            stream.endInbound()
+            job.join()
+
+            val readBack = asked.single().readBack
+            assertEquals("Text Mom's mobile: running 10 late. Send it, yes or no?", readBack)
+            assertFalse("the read-back must not speak the number", "555" in readBack || "0123" in readBack)
+            assertEquals("4155550123", asked.single().arguments["to"])
+            assertEquals(listOf("4155550123" to "running 10 late"), sender.sent)
+        }
+
+    @Test
     fun anAmbiguousContactIsRefusedWithoutShowingACard() =
         runTest {
             val stream = FakeControlStream()

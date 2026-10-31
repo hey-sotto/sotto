@@ -138,6 +138,8 @@ Every message is a JSON object with a `type`. The phone is the connecting side a
 
 If `full_resync` is `true`, the phone treats its effective `cursor` as `0` for the rest of the session and clears its mirror only after it has fully drained the resulting pull (so an interrupted resync does not leave an empty mirror).
 
+The phone waits at most 10 s for `hello_ack`. The keepalive (5.7) starts only after the handshake, so without that bound a Mac that admits the stream and never answers (a sidecar newer than the orchestrator, an acceptor paused by a panic lock or still starting, a half-open link) would hold the session open forever and the phone would never redial. On expiry the phone closes the stream (its read is a blocking socket read that cancellation alone does not end) and reconnects on its usual backoff (Section 10 step 7).
+
 ### 5.3 `pull` (phone to Mac)
 
 ```json
@@ -204,7 +206,7 @@ The phone puts at most 500 changes in one `push` and sends the next chunk only a
 Per pushed change, exactly one result:
 
 - `applied`: the change won and was assigned `seq`. The phone clears the dirty flag and records `seq`.
-- `stale`: the change lost LWW. The Mac includes the `winner` change record. The phone overwrites its local record with `winner`, clears the dirty flag, and advances its cursor to `winner.seq` if higher. The phone does **not** resend.
+- `stale`: the change lost LWW. The Mac includes the `winner` change record. The phone overwrites its local record with `winner` and clears the dirty flag. It advances its cursor to `winner.seq` only when that is the next seq after its cursor (`cursor + 1`): the cursor promises every seq up to it is applied (6.2), and a winner further up can sit above live changes still in flight, so jumping to it would make the next session pull from above them and never see them. Otherwise the cursor is left to the batches, and the winner may be pulled again later, which LWW makes harmless. The phone does **not** resend.
 - `rejected`: the change is malformed or references a missing parent that will never arrive (Section 7.6). Carries a `reason` string. The phone moves it to a local dead-letter and surfaces it; it is not retried automatically.
 
 The Mac assigns `seq` to applied pushes from the same monotonic counter it uses for its own changes, so a pushed change reappears in the phone's next `pull` with a consistent `seq`. A phone must tolerate seeing its own just-acked change again in a later `batch` (idempotent apply by LWW).

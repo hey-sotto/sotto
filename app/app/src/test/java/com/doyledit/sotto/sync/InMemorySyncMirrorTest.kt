@@ -124,7 +124,41 @@ class InMemorySyncMirrorTest {
 
             assertEquals("Mac wins", title(mirror, "c1"))
             assertTrue(mirror.pending().isEmpty())
-            assertEquals(51L, mirror.cursor())
+            // Seqs 1 to 50 have not been delivered, so the winner cannot move the cursor.
+            assertEquals(0L, mirror.cursor())
+        }
+
+    @Test
+    fun `a stale winner above an undelivered seq leaves the cursor for the batch to move`() =
+        runTest {
+            // The cursor promises every seq up to it is applied. A live batch carrying seq 11 is
+            // still in flight when the push_ack hands back a winner at seq 12: jumping to 12
+            // would make the next session pull from 12 and never see 11.
+            val mirror = InMemorySyncMirror()
+            mirror.applyBatch(emptyList(), nextCursor = 10)
+            mirror.record(chat("c1", title = "Local", updatedAt = 5))
+
+            mirror.overwrite(chat("c1", title = "Mac wins", updatedAt = 9, seq = 12))
+
+            assertEquals("Mac wins", title(mirror, "c1"))
+            assertEquals(10L, mirror.cursor())
+
+            mirror.applyBatch(listOf(chat("c2", title = "In flight", updatedAt = 8, seq = 11)), nextCursor = 12)
+
+            assertEquals("In flight", title(mirror, "c2"))
+            assertEquals(12L, mirror.cursor())
+        }
+
+    @Test
+    fun `a stale winner at the seq right after the cursor advances it`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            mirror.applyBatch(emptyList(), nextCursor = 11)
+            mirror.record(chat("c1", title = "Local", updatedAt = 5))
+
+            mirror.overwrite(chat("c1", title = "Mac wins", updatedAt = 9, seq = 12))
+
+            assertEquals(12L, mirror.cursor())
         }
 
     @Test
@@ -154,7 +188,7 @@ class InMemorySyncMirrorTest {
 
             assertTrue(mirror.pending().isEmpty())
             assertEquals(12L, mirror.snapshot.value.records.getValue("c1").change.seq)
-            assertEquals(12L, mirror.cursor())
+            assertEquals("seq 12 is not the next one after an empty cursor", 0L, mirror.cursor())
         }
 
     @Test

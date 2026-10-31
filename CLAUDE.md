@@ -63,8 +63,10 @@ the **phone edge** and in **packaging**:
   policy lock with a compare-and-set, so a tap is never undone by a sync. The first sync is
   therefore the union of both sides ("on if on anywhere"), and a toggle flipped offline reaches
   the Mac after a relaunch (sync.md 7.4). A settings erase records an explicit off for every tool
-  (every stored toggle and every cached catalog tool, stamped at erase time) and writes those offs
-  to the Mac through the outbox, so the Mac's older "on" rows cannot switch wiped tools back on.
+  (every stored toggle and every cached catalog tool, stamped at erase time) and records those
+  offs in the outbox for the next sync. The erase unpairs first, so they never reach the Mac the
+  phone was paired with; they wait on the phone and reach whichever Mac is paired next, so that
+  Mac's older "on" rows cannot switch wiped tools back on.
   The orchestrator records each
   `caps.report` to the `permission_grants` audit
   trail (#253). The `caps.report` `granted` list is now the live `CapabilityProbe` (runtime
@@ -99,9 +101,9 @@ the **phone edge** and in **packaging**:
   (`tools/ContactResolver.kt`) resolves the `to` of `send_sms` and `place_call` on the phone, over
   `ContactsContract` behind a `ContactSource` seam, so the address book never leaves the phone. A
   number-shaped input is normalized and used as is (and never needs contacts access); a name matches
-  exactly, then a number label the owner was just offered (`Mom (mobile)`), then a unique prefix,
-  ignoring case, accents, punctuation, and emoji. The last tier is whole leading words, never a
-  fragment of a word ("dan" does not find "Daniela"), so a short prefix cannot text the wrong person
+  exactly, then a number label the owner was just offered (`Mom (mobile)`), then by whole leading
+  words, ignoring case, accents, punctuation, and emoji; the first tier with a hit wins. The words
+  tier matches whole words only, never a fragment of a word ("dan" does not find "Daniela"), so a short prefix cannot text the wrong person
   or enumerate the address book. No match is `bad_arguments`; more than one number (two on one
   contact, or two contacts) is the new `ambiguous` error whose message lists the choices by label
   only, never a phone number (labels that would read the same are numbered, "Mom (mobile, #2)", and a number typed into a display name or echoed by a platform error is masked to `[number]` by `PhoneNumberMask` in every label and failure message; more
@@ -132,9 +134,11 @@ the **phone edge** and in **packaging**:
   tools-over-sync PR 3), and the controller offers each request to every registered surface, so
   in-app voice mode and the overlay each speak only their own turn's request. A Mac that ignores
   the header stamps its own ids, which never match, so its requests go to the card. The gate is checked
-  when the request arrives (`VoiceConfirmer.canAsk`), when the question starts, after it has
-  played, and once the answer is in (a lock during the listen turns a yes into the card, while a
-  no stands, since denying needs no unlock); a typed
+  when the request arrives (`VoiceConfirmer.canAsk`, which defaults to false so a surface that
+  forgets to override it gets the card), before each question is spoken (the read-back and the
+  re-ask, so a phone that locked during the first listen never says the re-ask aloud), after it
+  has played, and once the answer is in (a lock during the listen turns a yes into the card, while
+  a no stands, since denying needs no unlock); a typed
   turn, a backgrounded app, or a locked phone gets the card and its tray alert (which needs an
   unlock), and muting, leaving the screen, or the screen going off (`ScreenOffInterrupts`, a
   receiver registered only while a question is live) hands the request to the card
@@ -142,7 +146,14 @@ the **phone edge** and in **packaging**:
   not lost: `withdraw` bumps an epoch, read when `ask` is entered (before it waits on the session
   lock, so a request queued behind a withdrawn question goes to the card too) and re-checked
   before the (lazily started) conversation begins. An interrupt watch that cannot register hands
-  the request to the card. The phone builds the read-back
+  the request to the card. A configuration change mid-question (rotation, a dark-mode switch, a
+  font-scale or locale change) recreates the activity, which disposes in-app voice mode and closes
+  its session, so the question in flight is **denied** and the turn id is dropped (a later request
+  of that turn goes to the card). This is a known behavior and it errs safe; it is deliberately
+  not fixed with `android:configChanges`. A phone in a car mount that rotates while Sotto asks
+  cancels the action, which is not a matcher failure. Keeping the question across recreation
+  (a saveable `voiceMode` plus a session that outlives the composition) is follow-up work. The
+  phone builds the read-back
   itself in `SpokenConfirmation.readBack` from the resolved recipient and arguments ("Text Mom's
   mobile: I'm on my way home. Send it, yes or no?", "Call Mom's mobile, yes or no?", else
   "{summary}. Go ahead, yes or no?"; every question ends on "no", so every tail of it classifies
@@ -248,7 +259,11 @@ the **phone edge** and in **packaging**:
   `sync/` package with the section 2.1 framing, the change-record codec, a `SyncMirror` (LWW
   apply, atomic batch-plus-cursor, dirty tracking, dead letters, buffered full-resync swap), a
   `SyncSession` that runs hello -> drain -> push -> live, and a `SyncEngine` reconnect loop the
-  `ToolLoopService` runs alongside the tool link. `SyncProjectsClient` (which replaced
+  `ToolLoopService` runs alongside the tool link. The session waits at most 10 s for `hello_ack`
+  (sync.md 5.2), then closes the stream and fails so the engine redials, because the keepalive
+  only starts after the handshake and a Mac that admits the stream but never answers would
+  otherwise hold it forever. A `stale` push winner moves the cursor only when its seq is the next
+  one (`cursor + 1`, sync.md 5.6), so it can never jump past a live change still in flight. `SyncProjectsClient` (which replaced
   `StubProjectsClient` in the production wiring) and `SyncToolPolicyWriteThrough` read and write
   that mirror. The sidecar **serves the ALPN**: a phone dial on `sotto/sync/1` passes exactly the
   `sotto/ctrl/1` admission (allowlist and revoked check under the trust lock, `last_seen`,
@@ -597,8 +612,9 @@ the **phone edge** and in **packaging**:
   `BlockedGrantStore` file), and deletes the sealed voice-match set (`voiceprint.enc`) along with
   the store-key blob; it deliberately spares `sidecar/node.key` and the multi-gigabyte
   model bundle. Erase now **records an off** for every tool instead of forgetting the toggles, and
-  writes those offs to the Mac, so it keeps `tool_policy.preferences_pb` (the offs must survive a
-  process death until they sync). It runs under `SyncEngine.withSessionsPaused`, and the mirror is
+  queues those offs for the next sync, so it keeps `tool_policy.preferences_pb` (the offs must
+  survive a process death until they sync). Erase unpairs first, so the offs reach whichever Mac
+  is paired next, not the Mac the phone was paired with. It runs under `SyncEngine.withSessionsPaused`, and the mirror is
   reset keeping only those offs, so no other unpushed record reaches the next paired Mac. App preferences that must be read while the first frame composes sit on
   `SharedPreferences` behind the `PreferenceBackend` seam, which is what makes them testable
   off-device; config-and-secrets.md section 9 was corrected to say so (it claimed DataStore for

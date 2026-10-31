@@ -139,9 +139,13 @@ class InMemorySyncMirror : SyncMirror {
                 // applyOne keeps a newer local edit and clears a dirty record the winner is
                 // identical to, which is the Mac reporting the push already held.
                 applyOne(records, winner)
-                // The winner already carries a seq, so adopting it keeps the cursor from
-                // re-pulling a change the phone has just been handed (section 5.6).
-                val cursor = maxOf(current.cursor, winner.seq ?: 0L)
+                // The cursor promises every seq up to it has been applied (section 6.2). A
+                // winner at the very next seq keeps that promise, so adopting it saves a
+                // re-pull; a winner further up may sit above live changes still in flight,
+                // and jumping past them would make the next session pull from above them and
+                // never see them. Such a winner leaves the cursor to the batches; pulling it
+                // again later is harmless under LWW (section 5.6).
+                val cursor = winner.seq?.takeIf { it == current.cursor + 1 } ?: current.cursor
                 current.copy(records = records, cursor = cursor)
             }
         }

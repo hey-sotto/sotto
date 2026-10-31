@@ -4,15 +4,21 @@
 package com.doyledit.sotto.tools
 
 import com.doyledit.sotto.tools.control.Risk
+import com.doyledit.sotto.transport.DuplexStream
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
 import com.doyledit.sotto.transport.SidecarDataPlane
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * One tool as the Mac's registry catalog describes it (docs/specs/tools.md section 4.5).
@@ -86,32 +92,66 @@ class PairedToolCatalogClient(
  * The production [ToolCatalogClient]: one `GET /v1/tools` over the iroh passthrough, using the
  * shared [SidecarDataPlane] handshake like the models and tool-policy clients.
  *
+ * The whole exchange is bounded by [timeoutMillis] (15 s, matching the link probe), so a Mac
+ * that accepts the tunnel and then stalls cannot leave the Tools screen spinning or park a
+ * per-session catalog refresh. On expiry the connection is closed, because the reads are
+ * blocking socket reads that cancellation cannot interrupt, and the call fails with the same
+ * [IllegalStateException] an unreachable Mac raises.
+ *
  * Arguments:
  *     connector: Opens one duplex connection to the local sidecar per call.
  *     macPeer: The paired Mac to dial.
  *     ioDispatcher: The dispatcher the blocking socket work runs on.
+ *     timeoutMillis: How long the read may take before it is abandoned.
  */
 class TunnelingToolCatalogClient(
     private val connector: SidecarConnector,
     macPeer: MacPeer,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val timeoutMillis: Long = DEFAULT_TIMEOUT_MILLIS,
 ) : ToolCatalogClient {
     private val dataPlane = SidecarDataPlane(macPeer)
 
+    @Suppress("TooGenericExceptionCaught") // a read failed by our own close is the timeout
     override suspend fun catalog(): List<CatalogTool> =
-        withContext(ioDispatcher) {
-            connector.open().use { connection ->
-                val reader = connection.input.bufferedReader()
-                val output = connection.output
-                dataPlane.handshake(reader, output)
-
-                output.write(SidecarDataPlane.get("/v1/tools").toByteArray())
-                output.flush()
-
-                dataPlane.requireSuccess(reader, "the tool catalog read")
-                ToolCatalogCodec.decode(reader.readText().trim())
+        coroutineScope {
+            val connection = withContext(ioDispatcher) { connector.open() }
+            val expired = AtomicBoolean(false)
+            val deadline =
+                launch {
+                    delay(timeoutMillis)
+                    expired.set(true)
+                    runCatching { connection.close() }
+                }
+            try {
+                withContext(ioDispatcher) { read(connection) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (!expired.get()) throw failure
+                throw IllegalStateException("the Mac did not answer the catalog read within $timeoutMillis ms", failure)
+            } finally {
+                deadline.cancel()
+                runCatching { connection.close() }
             }
         }
+
+    private fun read(connection: DuplexStream): List<CatalogTool> {
+        val reader = connection.input.bufferedReader()
+        val output = connection.output
+        dataPlane.handshake(reader, output)
+
+        output.write(SidecarDataPlane.get("/v1/tools").toByteArray())
+        output.flush()
+
+        dataPlane.requireSuccess(reader, "the tool catalog read")
+        return ToolCatalogCodec.decode(reader.readText().trim())
+    }
+
+    companion object {
+        /** The read deadline, matching the link probe's: 15 s. */
+        const val DEFAULT_TIMEOUT_MILLIS: Long = 15_000L
+    }
 }
 
 /**

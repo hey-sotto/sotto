@@ -10,6 +10,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.booleanOrNull
@@ -21,6 +22,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /** A sync session that ended on a protocol fault; the engine reconnects from it. */
@@ -79,8 +81,10 @@ interface SyncSessionListener {
  *     pingIntervalMillis: How often an idle stream is pinged (section 5.7 recommends 20 s).
  *     now: The millisecond clock stamped into `ping`.
  *     listener: Told each record applied from the Mac and the end of the initial drain.
+ *     helloAckTimeoutMillis: How long to wait for `hello_ack` before closing the stream and
+ *         failing the session, so the engine redials.
  */
-@Suppress("LongParameterList") // seam-injection point; 4 of 7 params are defaulted
+@Suppress("LongParameterList") // seam-injection point; 5 of 8 params are defaulted
 class SyncSession(
     private val stream: SyncStream,
     private val mirror: SyncMirror,
@@ -89,6 +93,7 @@ class SyncSession(
     private val pingIntervalMillis: Long = DEFAULT_PING_INTERVAL_MILLIS,
     private val now: () -> Long = System::currentTimeMillis,
     private val listener: SyncSessionListener = SyncSessionListener.NONE,
+    private val helloAckTimeoutMillis: Long = DEFAULT_HELLO_ACK_TIMEOUT_MILLIS,
 ) {
     private val drained = CompletableDeferred<Unit>()
 
@@ -139,7 +144,13 @@ class SyncSession(
                 put("epoch", known)
             },
         )
-        val ack = stream.receive() ?: throw SyncProtocolException("the Mac closed before hello_ack")
+        // The keepalive only starts after the handshake, so without this bound a Mac that admits
+        // the stream and never answers (a sidecar newer than the orchestrator, an acceptor paused
+        // by a panic lock, a half-open link) would park the session for good and the engine
+        // would never redial (section 5.2).
+        val ack =
+            stream.receiveWithin(helloAckTimeoutMillis, "hello_ack")
+                ?: throw SyncProtocolException("the Mac closed before hello_ack")
         if (ack["type"]?.jsonPrimitive?.content != HELLO_ACK) {
             throw SyncProtocolException("the Mac answered hello with ${ack["type"]}")
         }
@@ -330,6 +341,9 @@ class SyncSession(
         /** The idle keepalive interval the spec recommends: 20 s (section 5.7). */
         const val DEFAULT_PING_INTERVAL_MILLIS: Long = 20_000L
 
+        /** How long the phone waits for `hello_ack` before it gives up and redials: 10 s. */
+        const val DEFAULT_HELLO_ACK_TIMEOUT_MILLIS: Long = 10_000L
+
         private const val MISSED_PONG_LIMIT = 2
         private const val HELLO = "hello"
         private const val HELLO_ACK = "hello_ack"
@@ -344,6 +358,55 @@ class SyncSession(
 }
 
 private const val TAG = "SyncSession"
+
+/**
+ * Receive one message, bounded by [timeoutMillis]. On expiry the stream is closed, because the
+ * production read is a blocking socket read that cancellation cannot interrupt (the same reason
+ * the keepalive closes), and [SyncProtocolException] is thrown so the engine backs off and dials
+ * again. The timeout covers a read that does honor cancellation; the close covers one that does
+ * not.
+ *
+ * Arguments:
+ *     timeoutMillis: How long to wait.
+ *     awaited: The message being waited for, for the failure's text.
+ *
+ * Returns:
+ *     The message, or null when the peer ended the stream cleanly in time.
+ */
+@Suppress("TooGenericExceptionCaught") // a read failed by our own close is the timeout
+private suspend fun SyncStream.receiveWithin(
+    timeoutMillis: Long,
+    awaited: String,
+): JsonObject? =
+    coroutineScope {
+        val expired = AtomicBoolean(false)
+        val deadline =
+            launch {
+                delay(timeoutMillis)
+                expired.set(true)
+                runCatching { close() }
+            }
+        var message: JsonObject? = null
+        val answered =
+            try {
+                withTimeoutOrNull(timeoutMillis) {
+                    message = receive()
+                    true
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (!expired.get()) throw failure
+                null
+            } finally {
+                deadline.cancel()
+            }
+        if (answered == null || expired.get()) {
+            runCatching { close() }
+            throw SyncProtocolException("the Mac did not send $awaited within $timeoutMillis ms")
+        }
+        message
+    }
 
 /** Run one listener hook; its failure is logged and never ends the session. */
 private suspend fun tell(hook: suspend () -> Unit) {

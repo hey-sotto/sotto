@@ -148,7 +148,9 @@ class SyncSessionTest {
             runCurrent()
 
             assertTrue(mirror.pending().isEmpty())
-            assertEquals(44_232L, mirror.cursor())
+            assertEquals(50L, mirror.snapshot.value.records.getValue("c1").change.updatedAt)
+            // The winner sits far above the drained cursor, so the cursor waits for a batch.
+            assertEquals(0L, mirror.cursor())
             assertEquals(1, stream.sentOfType("push").size)
         }
 

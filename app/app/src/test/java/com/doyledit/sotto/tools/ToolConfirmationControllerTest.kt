@@ -170,7 +170,7 @@ class ToolConfirmationControllerTest {
         runTest {
             val notifier = RecordingNotifier()
             val controller = ToolConfirmationController(AlertCenter(notifier))
-            val voice = VoiceConfirmer { error("an unregistered voice session must not be asked") }
+            val voice = speaking { error("an unregistered voice session must not be asked") }
             controller.registerVoice(voice)
             controller.unregisterVoice(voice)
 
@@ -190,7 +190,7 @@ class ToolConfirmationControllerTest {
             val controller = ToolConfirmationController(AlertCenter(notifier))
             val asked = mutableListOf<String>()
             controller.registerVoice(
-                VoiceConfirmer { request ->
+                speaking { request ->
                     asked += request.invocationId
                     Decision.APPROVED
                 },
@@ -207,11 +207,37 @@ class ToolConfirmationControllerTest {
     fun unregisteringAnotherSessionKeepsTheActiveOne() =
         runTest {
             val controller = ToolConfirmationController()
-            val active = VoiceConfirmer { Decision.DENIED }
+            val active = speaking { Decision.DENIED }
             controller.registerVoice(active)
-            controller.unregisterVoice(VoiceConfirmer { Decision.APPROVED })
+            controller.unregisterVoice(speaking { Decision.APPROVED })
 
             assertEquals(Decision.DENIED, controller.confirm(request("call_1")))
+        }
+
+    /** A voice surface that may ask every request out loud and answers with [answer]. */
+    private fun speaking(answer: suspend (ConfirmationRequest) -> Decision?): VoiceConfirmer =
+        object : VoiceConfirmer {
+            override fun canAsk(request: ConfirmationRequest): Boolean = true
+
+            override suspend fun ask(request: ConfirmationRequest): Decision? = answer(request)
+        }
+
+    @Test
+    fun aSurfaceThatDoesNotSayItMayAskGoesToTheCard() =
+        runTest {
+            // canAsk defaults to false, so an implementation that forgets to override it fails
+            // safe to the card instead of skipping the visible, unmuted, unlocked, own-turn gate.
+            val notifier = RecordingNotifier()
+            val controller = ToolConfirmationController(AlertCenter(notifier))
+            controller.registerVoice(VoiceConfirmer { error("a surface that never said it may ask must not be asked") })
+
+            val pending = async { controller.confirm(request("call_1")) }
+            runCurrent()
+
+            assertEquals("call_1", controller.state.value.pending?.invocationId)
+            assertEquals(SottoAlert.ActionNeeded("send_sms", "Run send_sms?"), notifier.posted.single())
+            controller.onIntent(ToolConfirmationIntent.Deny("call_1"))
+            assertEquals(Decision.DENIED, pending.await())
         }
 
     /** A voice surface that may not ask out loud right now (typed turn, hidden, locked, muted). */
@@ -259,7 +285,7 @@ class ToolConfirmationControllerTest {
             // Muted, hidden, or locked mid-question: the session gives the question back.
             val notifier = RecordingNotifier()
             val controller = ToolConfirmationController(AlertCenter(notifier))
-            controller.registerVoice(VoiceConfirmer { null })
+            controller.registerVoice(speaking { null })
 
             val pending = async { controller.confirm(request("call_1")) }
             runCurrent()
@@ -279,7 +305,7 @@ class ToolConfirmationControllerTest {
             val effects = mutableListOf<ToolConfirmationEffect>()
             val collector = launch { controller.effects.collect { effects.add(it) } }
             val spoken = CompletableDeferred<Decision>()
-            controller.registerVoice(VoiceConfirmer { spoken.await() })
+            controller.registerVoice(speaking { spoken.await() })
 
             val pending = async { controller.confirm(request("call_1")) }
             runCurrent()
@@ -299,7 +325,7 @@ class ToolConfirmationControllerTest {
     fun aVoiceSessionThatFailsDenies() =
         runTest {
             val controller = ToolConfirmationController()
-            controller.registerVoice(VoiceConfirmer { error("recognizer crashed") })
+            controller.registerVoice(speaking { error("recognizer crashed") })
 
             assertEquals(Decision.DENIED, controller.confirm(request("call_1")))
         }
@@ -310,7 +336,7 @@ class ToolConfirmationControllerTest {
             val controller = ToolConfirmationController()
             var stopped = false
             controller.registerVoice(
-                VoiceConfirmer {
+                speaking {
                     try {
                         awaitCancellation()
                     } finally {

@@ -144,9 +144,10 @@ interface SyncMirror {
 
     /**
      * Reconcile a record the Mac says lost last-write-wins with the winner it returned
-     * (sync.md 5.6). The winner is stored unless a newer local edit now beats it, and the
-     * cursor advances to the winner's `seq` either way so it is not pulled again. A winner
-     * identical to the dirty record (the Mac already held this very push) clears it.
+     * (sync.md 5.6). The winner is stored unless a newer local edit now beats it. The cursor
+     * advances to the winner's `seq` only when that is the next seq after it, since a higher
+     * winner can sit above live changes not yet delivered; otherwise the batches move it. A
+     * winner identical to the dirty record (the Mac already held this very push) clears it.
      */
     suspend fun overwrite(winner: SyncChange)
 

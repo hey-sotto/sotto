@@ -146,8 +146,9 @@ enum class ConfirmationVoiceState { IDLE, SPEAKING, LISTENING }
  *
  * Whether the surface may ask out loud at all is [mayAsk]: only for a turn the owner spoke on this
  * surface, while it is on screen, unmuted, and the phone is unlocked ([VoiceSurfaceGate]). It is
- * checked when the request arrives ([canAsk]), when the question starts, after the question has
- * played (just before the mic opens), and again once the answer is in, before a yes can count.
+ * checked when the request arrives ([canAsk]), before each question is spoken (the read-back and
+ * the re-ask), after it has played (just before the mic opens), and again once the answer is in,
+ * before a yes can count.
  * When it fails, or [withdraw] is called (the owner muted mid-question, or [interrupts] fired
  * because the screen went off), [ask] returns null and the request goes to the card and its tray
  * alert, which needs an unlock to act on.
@@ -275,16 +276,20 @@ class VoiceConfirmationSession(
     }
 
     /**
-     * Speak [question] and hear the answer. A question nobody heard is a no. A surface that may
-     * no longer ask once the question has played returns null for the card. Once the answer is in,
-     * only a yes is checked again: a phone that locked (or a surface that left the screen) during
-     * the listen turns a yes into the card, while a no stands, since denying needs no unlock.
+     * Speak [question] and hear the answer. A surface that may no longer ask before the question
+     * is spoken returns null for the card without saying anything: a phone that locked during the
+     * first listen (there is no broadcast for that) must not say the re-ask aloud. A question
+     * nobody heard is a no. A surface that may no longer ask once the question has played returns
+     * null too. Once the answer is in, only a yes is checked again: a phone that locked (or a
+     * surface that left the screen) during the listen turns a yes into the card, while a no
+     * stands, since denying needs no unlock.
      */
     private suspend fun askOnce(
         request: ConfirmationRequest,
         question: String,
     ): SpokenAnswer? =
         when {
+            !mayAsk(request) -> null
             !speak(question) -> SpokenAnswer.NO
             !mayAsk(request) -> null
             else -> {

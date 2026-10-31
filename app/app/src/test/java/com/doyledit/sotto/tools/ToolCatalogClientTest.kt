@@ -14,6 +14,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.util.concurrent.CountDownLatch
 
 private const val MAC = "5660d5c84571639dddf3f692262f183f0842ab0c36f246bf1deaecec7d8bf7de"
 private const val HELLO_OK =
@@ -83,6 +86,47 @@ class ToolCatalogClientTest {
         val client = TunnelingToolCatalogClient(FakeConnector(response("503 Service Unavailable", "{}")), MacPeer(MAC))
 
         assertThrows(IllegalStateException::class.java) { runBlocking { client.catalog() } }
+    }
+
+    /** An input that blocks like a socket read with no data and fails only once closed. */
+    private class SilentPeerInput : InputStream() {
+        private val closed = CountDownLatch(1)
+
+        override fun read(): Int {
+            closed.await()
+            throw IOException("socket closed")
+        }
+
+        override fun close() = closed.countDown()
+    }
+
+    @Test
+    fun aMacThatNeverAnswersFailsAfterTheDeadlineAndClosesTheConnection() {
+        // The tunnel opens and nothing ever comes back: the read must give up on the deadline,
+        // through the same IllegalStateException an unreachable Mac raises, rather than leave
+        // the Tools screen spinning. Closing is what ends a blocking read.
+        val input = SilentPeerInput()
+        var closed = false
+        val connector =
+            SidecarConnector {
+                DuplexStream(input, ByteArrayOutputStream()) {
+                    closed = true
+                    input.close()
+                }
+            }
+        val client = TunnelingToolCatalogClient(connector, MacPeer(MAC), timeoutMillis = 200)
+
+        val started = System.nanoTime()
+        assertThrows(IllegalStateException::class.java) { runBlocking { client.catalog() } }
+        val elapsedMillis = (System.nanoTime() - started) / 1_000_000
+
+        assertTrue("the read must end near the deadline, took $elapsedMillis ms", elapsedMillis < 5_000)
+        assertTrue("the stalled connection must be closed", closed)
+    }
+
+    @Test
+    fun theCatalogDeadlineMatchesTheLinkProbe() {
+        assertEquals(15_000L, TunnelingToolCatalogClient.DEFAULT_TIMEOUT_MILLIS)
     }
 
     @Test
