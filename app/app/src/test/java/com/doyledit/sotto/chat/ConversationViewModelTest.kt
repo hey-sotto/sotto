@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -180,5 +181,40 @@ class ConversationViewModelTest {
 
             assertTrue(viewModel.state.value.messages.isEmpty())
             assertNull(fake.captured)
+        }
+
+    /** Records the turn id each send handed the client, through the turn-aware overload. */
+    private class TurnRecordingClient : ChatCompletionsClient {
+        val turnIds = mutableListOf<String?>()
+
+        override fun stream(
+            messages: List<ChatMessage>,
+            voice: Boolean,
+        ): Flow<StreamEvent> = stream(messages, voice, null)
+
+        override fun stream(
+            messages: List<ChatMessage>,
+            voice: Boolean,
+            turnId: String?,
+        ): Flow<StreamEvent> {
+            turnIds += turnId
+            return emptyFlow()
+        }
+    }
+
+    @Test
+    fun aVoiceSendCarriesItsTurnIdAndATypedSendDoesNot() =
+        runTest(dispatcher) {
+            val fake = TurnRecordingClient()
+            val viewModel = ConversationViewModel(fake, StubProjectsClient)
+
+            viewModel.onIntent(ConversationIntent.InputChanged("Text Mom that I'm on my way home"))
+            viewModel.onIntent(ConversationIntent.Send(voice = true, turnId = "0b7c6d2e-1f3a-4c5b-9d8e-7f6a5b4c3d2e"))
+            advanceUntilIdle()
+            viewModel.onIntent(ConversationIntent.InputChanged("What's the weather?"))
+            viewModel.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+
+            assertEquals(listOf("0b7c6d2e-1f3a-4c5b-9d8e-7f6a5b4c3d2e", null), fake.turnIds)
         }
 }

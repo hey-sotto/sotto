@@ -14,13 +14,20 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import AsyncGenerator, Awaitable, Callable
 
 import pytest
 
 from orchestrator import appctrl
 from orchestrator.audit import InMemoryAuditLog
 from orchestrator.model.types import ToolCall, ToolSpec
-from orchestrator.tools_channel import SidecarControlChannel, turn_scope
+from orchestrator.sidecar import SidecarTimeoutError, SidecarUnavailableError
+from orchestrator.tools_channel import (
+    SidecarControlChannel,
+    current_turn_id,
+    iterate_in_turn_scope,
+    turn_scope,
+)
 
 _PEER = "d75a3f00000000000000000000000000000000000000000000000000000000e0"
 
@@ -65,16 +72,51 @@ def _spec(name: str, *, risk: str = "low") -> ToolSpec:
     )
 
 
-def _channel(
-    stream: FakeControlStream,
-    *,
+class ScriptedAttacher:
+    """Stands in for the sidecar's ``control.attach``: each call takes the next item.
+
+    An item is a stream to hand over or an exception to raise. With nothing queued
+    a call waits, as an attach does while no phone has opened a stream.
+    """
+
+    def __init__(self, *items: FakeControlStream | BaseException) -> None:
+        self.items: asyncio.Queue[FakeControlStream | BaseException] = asyncio.Queue()
+        self.calls = 0
+        for item in items:
+            self.items.put_nowait(item)
+
+    async def __call__(self) -> FakeControlStream:
+        self.calls += 1
+        item = await self.items.get()
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+
+async def _channel(
+    *streams: FakeControlStream,
     audit: InMemoryAuditLog | None = None,
+    narrator: Callable[[str, str], Awaitable[None]] | None = None,
     **kwargs: float,
 ) -> SidecarControlChannel:
-    async def attach() -> FakeControlStream:
-        return stream
+    """Build a started channel whose attach loop hands over ``streams`` in order."""
+    channel = SidecarControlChannel(
+        ScriptedAttacher(*streams),  # type: ignore[arg-type]
+        audit=audit,
+        narrator=narrator,
+        **kwargs,
+    )
+    await channel.start()
+    return channel
 
-    return SidecarControlChannel(attach, audit=audit, **kwargs)  # type: ignore[arg-type]
+
+async def _wait_for(condition: Callable[[], bool], what: str) -> None:
+    """Poll until ``condition`` holds, failing the test after a second."""
+    for _ in range(100):
+        if condition():
+            return
+        await asyncio.sleep(0.01)
+    pytest.fail(f"timed out waiting for {what}")
 
 
 async def _next_invoke(stream: FakeControlStream) -> dict:
@@ -85,7 +127,7 @@ async def _next_invoke(stream: FakeControlStream) -> dict:
 
 async def test_non_confirming_tool_round_trips_ok() -> None:
     stream = FakeControlStream()
-    channel = _channel(stream)
+    channel = await _channel(stream)
     call = ToolCall(id="call_1", name="get_battery", arguments={})
     task = asyncio.create_task(
         channel.invoke(call, _spec("get_battery"), requires_confirmation=False)
@@ -115,7 +157,7 @@ async def test_non_confirming_tool_round_trips_ok() -> None:
 
 async def test_confirming_tool_sets_decision_from_confirm_decision() -> None:
     stream = FakeControlStream()
-    channel = _channel(stream)
+    channel = await _channel(stream)
     call = ToolCall(id="call_2", name="send_sms", arguments={"to": "+1", "body": "hi"})
     task = asyncio.create_task(
         channel.invoke(call, _spec("send_sms", risk="high"), requires_confirmation=True)
@@ -161,7 +203,7 @@ async def test_confirming_tool_sets_decision_from_confirm_decision() -> None:
 
 async def test_denied_confirmation_returns_denied() -> None:
     stream = FakeControlStream()
-    channel = _channel(stream)
+    channel = await _channel(stream)
     call = ToolCall(id="call_3", name="place_call", arguments={"to": "Mom"})
     task = asyncio.create_task(
         channel.invoke(call, _spec("place_call", risk="high"), requires_confirmation=True)
@@ -195,7 +237,7 @@ async def test_denied_confirmation_returns_denied() -> None:
 
 async def test_non_confirming_timeout_synthesizes_timeout_and_cancels_turn() -> None:
     stream = FakeControlStream()
-    channel = _channel(stream, tool_timeout=0.05, human_timeout=0.05)
+    channel = await _channel(stream, tool_timeout=0.05, human_timeout=0.05)
     call = ToolCall(id="call_4", name="get_battery", arguments={})
     task = asyncio.create_task(
         channel.invoke(call, _spec("get_battery"), requires_confirmation=False)
@@ -214,7 +256,7 @@ async def test_non_confirming_timeout_synthesizes_timeout_and_cancels_turn() -> 
 async def test_confirm_request_extends_past_the_tool_timeout() -> None:
     # A human is on the card, so the orchestrator must not 30 s-timeout them.
     stream = FakeControlStream()
-    channel = _channel(stream, tool_timeout=0.05, human_timeout=2.0)
+    channel = await _channel(stream, tool_timeout=0.05, human_timeout=2.0)
     call = ToolCall(id="call_5", name="send_sms", arguments={})
     task = asyncio.create_task(
         channel.invoke(call, _spec("send_sms", risk="high"), requires_confirmation=True)
@@ -248,10 +290,14 @@ async def test_confirm_request_extends_past_the_tool_timeout() -> None:
 
 
 async def test_unavailable_when_no_stream_attaches() -> None:
-    async def failing_attach() -> FakeControlStream:
-        raise ConnectionError("no phone")
-
-    channel = SidecarControlChannel(failing_attach, attach_timeout=0.2)  # type: ignore[arg-type]
+    attacher = ScriptedAttacher(*(ConnectionError("no phone") for _ in range(50)))
+    channel = SidecarControlChannel(
+        attacher,  # type: ignore[arg-type]
+        attach_timeout=0.2,
+        retry_initial=0.01,
+        retry_max=0.01,
+    )
+    await channel.start()
     result = await channel.invoke(
         ToolCall(id="c", name="get_battery", arguments={}),
         _spec("get_battery"),
@@ -260,11 +306,12 @@ async def test_unavailable_when_no_stream_attaches() -> None:
     assert result.status == "unavailable"
     assert result.error is not None
     assert result.error["code"] == "phone_unreachable"
+    await channel.aclose()
 
 
 async def test_capability_gate_refuses_ungranted_tool() -> None:
     stream = FakeControlStream()
-    channel = _channel(stream)
+    channel = await _channel(stream)
     # First invoke attaches the stream and its reader; let it complete so the reader
     # is running to process the caps.report that follows.
     warmup = asyncio.create_task(
@@ -307,7 +354,7 @@ async def test_capability_gate_refuses_ungranted_tool() -> None:
 
 async def test_turn_cancel_fails_pending_invocations() -> None:
     stream = FakeControlStream()
-    channel = _channel(stream)
+    channel = await _channel(stream)
     call = ToolCall(id="call_7", name="get_battery", arguments={})
     with turn_scope("turn_x"):
         task = asyncio.create_task(
@@ -325,7 +372,7 @@ async def test_turn_cancel_fails_pending_invocations() -> None:
 
 async def test_caps_report_is_cached_per_peer() -> None:
     stream = FakeControlStream()
-    channel = _channel(stream)
+    channel = await _channel(stream)
     # Force attach with a warmup invoke so the reader task starts.
     warmup = asyncio.create_task(
         channel.invoke(
@@ -359,7 +406,7 @@ async def test_caps_report_is_recorded_in_the_audit_trail() -> None:
     # permission_grants trail is no longer always empty (tools.md sections 4.3, 7.2).
     audit = InMemoryAuditLog()
     stream = FakeControlStream()
-    channel = _channel(stream, audit=audit)
+    channel = await _channel(stream, audit=audit)
     warmup = asyncio.create_task(
         channel.invoke(
             ToolCall(id="w", name="get_battery", arguments={}),
@@ -397,7 +444,7 @@ async def test_each_caps_report_appends_a_snapshot() -> None:
     # recorded rather than deduplicated (tools.md 7.2 PermissionGrant).
     audit = InMemoryAuditLog()
     stream = FakeControlStream()
-    channel = _channel(stream, audit=audit)
+    channel = await _channel(stream, audit=audit)
     warmup = asyncio.create_task(
         channel.invoke(
             ToolCall(id="w", name="get_battery", arguments={}),
@@ -430,7 +477,7 @@ async def test_each_caps_report_appends_a_snapshot() -> None:
 async def test_caps_report_without_an_audit_log_still_caches() -> None:
     # The audit log is optional; a channel built without one still caches caps.
     stream = FakeControlStream()
-    channel = _channel(stream)
+    channel = await _channel(stream)
     warmup = asyncio.create_task(
         channel.invoke(
             ToolCall(id="w", name="get_battery", arguments={}),
@@ -464,7 +511,7 @@ async def test_caps_report_survives_an_audit_write_failure() -> None:
             raise RuntimeError("disk is full")
 
     stream = FakeControlStream()
-    channel = _channel(stream, audit=_BrokenAudit())
+    channel = await _channel(stream, audit=_BrokenAudit())
     warmup = asyncio.create_task(
         channel.invoke(
             ToolCall(id="w", name="get_battery", arguments={}),
@@ -493,7 +540,7 @@ async def test_caps_report_survives_an_audit_write_failure() -> None:
 
 async def test_summary_truncates_long_arguments() -> None:
     stream = FakeControlStream()
-    channel = _channel(stream)
+    channel = await _channel(stream)
     long_value = "x" * 200
     call = ToolCall(id="call_8", name="send_sms", arguments={"body": long_value})
     task = asyncio.create_task(
@@ -527,10 +574,7 @@ async def test_confirm_request_fires_and_tracks_the_narrator_task() -> None:
     async def narrator(invocation_id: str, prompt: str) -> None:
         narrated.put_nowait((invocation_id, prompt))
 
-    async def attach() -> FakeControlStream:
-        return stream
-
-    channel = SidecarControlChannel(attach, narrator=narrator)  # type: ignore[arg-type]
+    channel = await _channel(stream, narrator=narrator)
     call = ToolCall(id="call_9", name="send_sms", arguments={})
     task = asyncio.create_task(
         channel.invoke(call, _spec("send_sms", risk="high"), requires_confirmation=True)
@@ -576,3 +620,449 @@ async def _wait_for_caps(channel: SidecarControlChannel, key: str) -> tuple[set[
             return granted, shizuku
         await asyncio.sleep(0.01)
     pytest.fail(f"capability {key!r} was never cached")
+
+
+# --- The eager attach loop (one attach always pending, newest stream per peer) ---
+
+_OTHER_PEER = "e0" + "11" * 31
+
+
+def _ok_result(invoke: dict) -> dict:
+    """The phone's ``tool.result`` answering ``invoke`` with ok."""
+    return {
+        "type": "tool.result",
+        "turn_id": invoke["turn_id"],
+        "invocation_id": invoke["invocation_id"],
+        "status": "ok",
+        "output": {},
+        "error": None,
+    }
+
+
+async def _round_trip(
+    channel: SidecarControlChannel, stream: FakeControlStream, call_id: str
+) -> str:
+    """Invoke one tool, answer it on ``stream``, and return the result status."""
+    task = asyncio.create_task(
+        channel.invoke(
+            ToolCall(id=call_id, name="get_battery", arguments={}),
+            _spec("get_battery"),
+            requires_confirmation=False,
+        )
+    )
+    invoke = await _next_invoke(stream)
+    assert invoke["invocation_id"] == call_id
+    stream.push(_ok_result(invoke))
+    result = await asyncio.wait_for(task, 1.0)
+    return result.status
+
+
+async def test_channel_attaches_before_first_invoke() -> None:
+    """Starting the channel attaches at once, and keeps a further attach pending."""
+    stream = FakeControlStream()
+    attacher = ScriptedAttacher(stream)
+    channel = SidecarControlChannel(attacher, attach_timeout=0.01)  # type: ignore[arg-type]
+    await channel.start()
+    try:
+        assert channel.running
+        await _wait_for(lambda: channel.peers == (_PEER,), "the stream to attach")
+        # The loop is already waiting for the next stream, with no invoke yet.
+        await _wait_for(lambda: attacher.calls == 2, "the next attach to be pending")
+        # A first invoke needs no attach of its own, even with a tiny attach budget.
+        assert await _round_trip(channel, stream, "first") == "ok"
+    finally:
+        await channel.aclose()
+    assert not channel.running
+    assert stream.closed
+
+
+async def test_newer_stream_replaces_older_for_same_peer() -> None:
+    """A phone that reconnects gets its new stream used, and the old one closed."""
+    old = FakeControlStream()
+    new = FakeControlStream()
+    attacher = ScriptedAttacher(old)
+    channel = SidecarControlChannel(attacher)  # type: ignore[arg-type]
+    await channel.start()
+    try:
+        await _wait_for(lambda: channel.peers == (_PEER,), "the first stream")
+        attacher.items.put_nowait(new)
+        await _wait_for(lambda: old.closed, "the older stream to close")
+        assert channel.peers == (_PEER,)
+
+        assert await _round_trip(channel, new, "after") == "ok"
+        assert old.sent.empty()
+    finally:
+        await channel.aclose()
+
+
+async def test_an_invocation_on_a_replaced_stream_resolves_unreachable_at_once() -> None:
+    """A call in flight on a stream a reconnect replaced fails fast (tools.md 3.1).
+
+    The phone that reconnected cannot answer a call sent on its old stream, so the
+    call must not sit out the 120 s human budget waiting for one.
+    """
+    old = FakeControlStream()
+    new = FakeControlStream()
+    attacher = ScriptedAttacher(old)
+    card_raised = asyncio.Event()
+
+    async def narrator(_invocation_id: str, _prompt: str) -> None:
+        card_raised.set()
+
+    channel = SidecarControlChannel(attacher, narrator=narrator)  # type: ignore[arg-type]
+    await channel.start()
+    try:
+        await _wait_for(lambda: channel.peers == (_PEER,), "the first stream")
+        task = asyncio.create_task(
+            channel.invoke(
+                ToolCall(id="inflight", name="send_sms", arguments={}),
+                _spec("send_sms", risk="high"),
+                requires_confirmation=True,
+            )
+        )
+        invoke = await _next_invoke(old)
+        old.push({**_ok_result(invoke), "type": "tool.confirm_request", "prompt": "?"})
+        # The channel has taken the confirm request (the narrator fires only then),
+        # so the call is on the 120 s human budget when its stream is replaced.
+        await asyncio.wait_for(card_raised.wait(), 1.0)
+
+        attacher.items.put_nowait(new)
+        result = await asyncio.wait_for(task, 1.0)
+
+        assert result.status == "unavailable"
+        assert result.error is not None
+        assert result.error["code"] == "phone_unreachable"
+        # A late answer on the new stream for the old call is not misrouted.
+        new.push(_ok_result(invoke))
+        assert await _round_trip(channel, new, "after") == "ok"
+    finally:
+        await channel.aclose()
+
+
+async def test_streams_queued_back_to_back_keep_only_the_newest() -> None:
+    """Streams the sidecar queued while nobody attached: the older ones are closed."""
+    stale = [FakeControlStream() for _ in range(3)]
+    live = FakeControlStream()
+    channel = await _channel(*stale, live)
+    try:
+        await _wait_for(lambda: all(s.closed for s in stale), "the stale streams to close")
+        assert channel.peers == (_PEER,)
+        assert not live.closed
+        assert await _round_trip(channel, live, "live") == "ok"
+    finally:
+        await channel.aclose()
+    assert live.closed
+
+
+async def test_a_second_peer_keeps_the_first_peers_stream() -> None:
+    """Streams are per peer: a second phone does not close the first one's stream."""
+    first = FakeControlStream()
+    second = FakeControlStream(peer_node_id=_OTHER_PEER)
+    channel = await _channel(first, second)
+    try:
+        await _wait_for(lambda: len(channel.peers) == 2, "both streams")
+        assert not first.closed
+        # The newest peer is the one an invoke targets.
+        assert channel.peers[-1] == _OTHER_PEER
+        assert await _round_trip(channel, second, "newest") == "ok"
+        assert first.sent.empty()
+    finally:
+        await channel.aclose()
+
+
+async def test_a_frame_only_reaches_invocations_on_its_own_stream() -> None:
+    """Another peer cannot answer, approve, or cancel a call sent to this phone."""
+    target = FakeControlStream(peer_node_id=_OTHER_PEER)
+    other = FakeControlStream()
+    channel = await _channel(other, target, tool_timeout=0.3)
+    try:
+        await _wait_for(lambda: len(channel.peers) == 2, "both streams")
+        task = asyncio.create_task(
+            channel.invoke(
+                ToolCall(id="mine", name="send_sms", arguments={}),
+                _spec("send_sms", risk="high"),
+                requires_confirmation=True,
+            )
+        )
+        invoke = await _next_invoke(target)
+        other.push({**_ok_result(invoke), "type": "tool.confirm_decision", "decision": "approved"})
+        other.push(_ok_result(invoke))
+        other.push({"type": "turn.cancel", "turn_id": invoke["turn_id"], "reason": "barge_in"})
+        await asyncio.sleep(0.05)
+        assert not task.done()
+
+        target.push({**_ok_result(invoke), "type": "tool.confirm_decision", "decision": "denied"})
+        target.push({**_ok_result(invoke), "status": "denied"})
+        result = await asyncio.wait_for(task, 1.0)
+        assert result.status == "denied"
+        assert result.decision == "denied"
+    finally:
+        await channel.aclose()
+
+
+async def test_control_reattaches_after_sidecar_restart() -> None:
+    """A sidecar restart drops the stream and fails attaches; the loop comes back."""
+    before = FakeControlStream()
+    after = FakeControlStream()
+    attacher = ScriptedAttacher(before)
+    channel = SidecarControlChannel(
+        attacher,  # type: ignore[arg-type]
+        attach_timeout=0.05,
+        retry_initial=0.01,
+        retry_max=0.02,
+    )
+    await channel.start()
+    try:
+        await _wait_for(lambda: channel.peers == (_PEER,), "the first stream")
+
+        # The sidecar goes away: the live stream ends, the pending attach dies with
+        # it, and attaches fail every way a restarting sidecar can make them fail.
+        before.inbound.put_nowait(None)
+        for exc in (
+            SidecarUnavailableError("sidecar closed the stream before responding"),
+            SidecarUnavailableError("could not connect to sidecar"),
+            SidecarTimeoutError("the sidecar did not answer"),
+            ConnectionResetError("reset"),
+        ):
+            attacher.items.put_nowait(exc)
+        await _wait_for(lambda: channel.peers == (), "the dead stream to drop")
+        unreachable = await channel.invoke(
+            ToolCall(id="gap", name="get_battery", arguments={}),
+            _spec("get_battery"),
+            requires_confirmation=False,
+        )
+        assert unreachable.status == "unavailable"
+
+        attacher.items.put_nowait(after)
+        await _wait_for(lambda: channel.peers == (_PEER,), "the stream after the restart")
+        assert channel.running
+        assert await _round_trip(channel, after, "back") == "ok"
+    finally:
+        await channel.aclose()
+
+
+def _refused() -> SidecarUnavailableError:
+    """The client's error when nothing listens on the socket (connection refused)."""
+    try:
+        raise ConnectionRefusedError(61, "Connection refused")
+    except ConnectionRefusedError as cause:
+        error = SidecarUnavailableError("could not connect to sidecar")
+        error.__cause__ = cause
+        return error
+
+
+def _missing_socket() -> SidecarUnavailableError:
+    """The client's error when the socket file does not exist."""
+    error = SidecarUnavailableError("could not connect to sidecar")
+    error.__cause__ = FileNotFoundError(2, "No such file or directory")
+    return error
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [_refused(), _missing_socket(), ConnectionRefusedError(61, "Connection refused")],
+    ids=["refused", "missing-socket", "raw-refused"],
+)
+async def test_invoke_fails_at_once_when_the_sidecar_is_unreachable(
+    failure: BaseException,
+) -> None:
+    """With no sidecar to attach through, a call does not sit out the attach budget."""
+    attacher = ScriptedAttacher(failure)
+    # A long backoff keeps the loop asleep after the failure, as it would be.
+    channel = SidecarControlChannel(
+        attacher,  # type: ignore[arg-type]
+        attach_timeout=5.0,
+        retry_initial=60.0,
+    )
+    await channel.start()
+    try:
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        result = await asyncio.wait_for(
+            channel.invoke(
+                ToolCall(id="down", name="get_battery", arguments={}),
+                _spec("get_battery"),
+                requires_confirmation=False,
+            ),
+            2.0,
+        )
+        assert loop.time() - started < 1.0
+        assert result.status == "unavailable"
+        assert result.error is not None
+        assert result.error["code"] == "phone_unreachable"
+        assert attacher.calls == 1
+    finally:
+        await channel.aclose()
+
+
+async def test_invoke_waits_for_the_phone_while_the_sidecar_is_up() -> None:
+    """With the sidecar up and no phone yet, a call waits and takes the phone that attaches."""
+    stream = FakeControlStream()
+    attacher = ScriptedAttacher()  # The attach is pending: the sidecar is up.
+    channel = SidecarControlChannel(attacher, attach_timeout=5.0)  # type: ignore[arg-type]
+    await channel.start()
+    try:
+        await _wait_for(lambda: attacher.calls == 1, "the attach to be pending")
+        task = asyncio.create_task(
+            channel.invoke(
+                ToolCall(id="late", name="get_battery", arguments={}),
+                _spec("get_battery"),
+                requires_confirmation=False,
+            )
+        )
+        await asyncio.sleep(0.2)
+        assert not task.done()
+
+        attacher.items.put_nowait(stream)
+        invoke = await _next_invoke(stream)
+        stream.push(_ok_result(invoke))
+        result = await asyncio.wait_for(task, 1.0)
+        assert result.status == "ok"
+    finally:
+        await channel.aclose()
+
+
+async def test_invoke_waits_again_once_the_sidecar_is_back() -> None:
+    """A failed reach is forgotten when the next attempt starts and stays pending."""
+    attacher = ScriptedAttacher(_refused())
+    channel = SidecarControlChannel(
+        attacher,  # type: ignore[arg-type]
+        attach_timeout=0.3,
+        retry_initial=0.01,
+    )
+    await channel.start()
+    try:
+        # The retry is pending with nothing queued: the sidecar answered this time.
+        await _wait_for(lambda: attacher.calls == 2, "the retry to be pending")
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        result = await channel.invoke(
+            ToolCall(id="wait", name="get_battery", arguments={}),
+            _spec("get_battery"),
+            requires_confirmation=False,
+        )
+        assert loop.time() - started >= 0.25
+        assert result.status == "unavailable"
+    finally:
+        await channel.aclose()
+
+
+async def test_caps_report_cached_on_connect() -> None:
+    """The phone's opening caps.report is read and audited when the stream attaches."""
+    audit = InMemoryAuditLog()
+    stream = FakeControlStream()
+    # The phone writes caps.report first: QUIC hides its stream until it does.
+    stream.push({"type": "caps.report", "granted": ["alarms"], "shizuku": True})
+    channel = await _channel(stream, audit=audit)
+    try:
+        granted, shizuku = await _wait_for_caps(channel, "alarms")
+        assert granted == {"alarms"}
+        assert shizuku is True
+        # No invoke has run, yet the newest peer's caps are known and recorded.
+        assert channel.granted_capabilities() == ({"alarms"}, True)
+        grants = audit.list_grants().items
+        assert len(grants) == 1
+        assert grants[0].peer_id == _PEER
+    finally:
+        await channel.aclose()
+
+
+async def test_iterate_in_turn_scope_binds_each_step_and_never_the_consumer() -> None:
+    """A streamed body sees the turn id on every step; its consumer never does."""
+    seen: list[str | None] = []
+    closed_in_scope: list[str | None] = []
+
+    async def body() -> AsyncGenerator[int]:
+        try:
+            for item in range(3):
+                seen.append(current_turn_id())
+                yield item
+        finally:
+            closed_in_scope.append(current_turn_id())
+
+    consumer: list[str | None] = []
+    scoped = iterate_in_turn_scope(body(), "turn-0123456789")
+    async for _item in scoped:
+        consumer.append(current_turn_id())
+        if len(consumer) == 2:
+            break
+    await scoped.aclose()
+
+    assert seen == ["turn-0123456789", "turn-0123456789"]
+    assert consumer == [None, None]
+    assert closed_in_scope == ["turn-0123456789"]
+    assert current_turn_id() is None
+
+
+async def test_iterate_in_turn_scope_resets_when_the_consumer_is_cancelled_mid_step() -> None:
+    """A client disconnect cancels the consumer inside a step; nothing leaks out."""
+    in_step = asyncio.Event()
+    body_saw: list[str | None] = []
+    after_cancel: list[str | None] = []
+
+    async def body() -> AsyncGenerator[int]:
+        try:
+            yield 0
+            in_step.set()
+            await asyncio.Event().wait()  # A step that never finishes on its own.
+            yield 1
+        finally:
+            body_saw.append(current_turn_id())
+
+    async def consume() -> None:
+        try:
+            async for _item in iterate_in_turn_scope(body(), "turn-0123456789"):
+                pass
+        except asyncio.CancelledError:
+            after_cancel.append(current_turn_id())
+            raise
+
+    consumer = asyncio.create_task(consume())
+    await asyncio.wait_for(in_step.wait(), 1.0)
+    consumer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await consumer
+
+    assert body_saw == ["turn-0123456789"]  # The body unwound inside the scope.
+    assert after_cancel == [None]  # The consumer's context was reset.
+    assert current_turn_id() is None  # The outer context never saw the id.
+
+
+async def test_a_fast_failed_invoke_wakes_the_attach_retry() -> None:
+    """A call that finds the sidecar down retries the attach now, not after the backoff.
+
+    The call itself still fails at once; a sidecar that has come back is then picked
+    up by the woken retry, so the next call goes through without waiting out a
+    backoff of up to 30 s.
+    """
+    attacher = ScriptedAttacher(_refused())
+    channel = SidecarControlChannel(
+        attacher,  # type: ignore[arg-type]
+        attach_timeout=5.0,
+        retry_initial=60.0,
+    )
+    await channel.start()
+    try:
+        await _wait_for(lambda: attacher.calls == 1, "the refused attach")
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        down = await asyncio.wait_for(
+            channel.invoke(
+                ToolCall(id="down", name="get_battery", arguments={}),
+                _spec("get_battery"),
+                requires_confirmation=False,
+            ),
+            2.0,
+        )
+        assert loop.time() - started < 1.0
+        assert down.status == "unavailable"
+
+        # The sidecar is back, and a phone stream is ready to attach through it.
+        stream = FakeControlStream()
+        attacher.items.put_nowait(stream)
+        await _wait_for(lambda: channel.peers == (_PEER,), "the woken retry to attach")
+        # The refused attach, the woken retry, and the next attach kept pending.
+        assert attacher.calls == 3
+        assert await _round_trip(channel, stream, "back") == "ok"
+    finally:
+        await channel.aclose()

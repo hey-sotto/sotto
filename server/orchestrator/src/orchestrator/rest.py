@@ -18,15 +18,22 @@ chat, 400 for a bad cursor or limit, 422 for a body that fails schema validation
 
 from __future__ import annotations
 
+import asyncio
+import logging
+from dataclasses import dataclass
+
 from fastapi import APIRouter, Query, Response, status
 
 from orchestrator.chat_titles import pending_titles
+from orchestrator.config import load_tools_config
 from orchestrator.errors import APIError
 from orchestrator.memory_policy import MemoryOverrideError, MemoryOverrides
 from orchestrator.schemas import (
     ChatCreate,
     ChatOut,
     ChatUpdate,
+    EffectiveToolPolicy,
+    EffectiveToolPolicyEntry,
     MessageOut,
     Page,
     ProjectCreate,
@@ -35,6 +42,7 @@ from orchestrator.schemas import (
     ToolCatalog,
     ToolCatalogEntry,
     ToolPolicyOut,
+    ToolPolicyRowOut,
     ToolPolicySet,
 )
 from orchestrator.store import (
@@ -49,13 +57,32 @@ from orchestrator.store import (
 from orchestrator.store import (
     Page as StorePage,
 )
-from orchestrator.tools import TOOL_REGISTRY, is_registered_tool
+from orchestrator.sync_acceptor import store_locked
+from orchestrator.sync_engine import SyncHub
+from orchestrator.tool_projection import (
+    KEEP_CONFIRM,
+    publish_tool_toggle,
+    replace_project_toggles,
+    tombstone_project_toggles,
+)
+from orchestrator.tools import (
+    TOOL_REGISTRY,
+    effective_enabled,
+    is_phone_tool,
+    is_registered_tool,
+    is_withheld,
+)
 
 router = APIRouter(prefix="/v1", tags=["projects", "chats", "messages"])
+
+_logger = logging.getLogger(__name__)
 
 # The literal project_id filter value selecting only project-less chats
 # (data-and-rest.md section 4.5).
 _PROJECT_LESS = "none"
+
+SYNC_START_WAIT_S = 5.0
+"""How long a Mac-side tool switch waits for the sidecar to report the Mac's id."""
 
 
 def get_store() -> ChatStore:
@@ -71,6 +98,55 @@ def get_store() -> ChatStore:
     from orchestrator import main
 
     return main.store
+
+
+@dataclass(frozen=True, slots=True)
+class _SyncWriter:
+    """Where a Mac-side tool switch is published, and the id it is stamped with."""
+
+    hub: SyncHub
+    mac_device_id: str
+
+
+async def _sync_writer() -> _SyncWriter | None:
+    """Resolve how a Mac-side global or project tool switch must be written.
+
+    With no ``SOTTO_SIDECAR_SOCKET`` there is no sync acceptor and no phone to
+    tell, so the caller writes ``tool_policy`` directly, as before sync existed.
+    With one, the switch goes through the change log stamped with the Mac's
+    endpoint id; that id comes from the sidecar's ``hello``, so this waits up to
+    :data:`SYNC_START_WAIT_S` for it. Call it before writing anything, so a
+    refusal leaves every store untouched.
+
+    Returns:
+        The hub and the Mac's id, or None when sync is not configured.
+
+    Raises:
+        APIError: 503 ``sync_starting`` when the id is still unknown after the
+            wait, or 503 ``orchestrator_locked`` when the stores are locked (an
+            encrypted store whose key has not arrived).
+    """
+    from orchestrator import main
+
+    acceptor = main.sync_acceptor
+    if acceptor is None:
+        return None
+    if store_locked():
+        raise APIError(
+            status_code=503,
+            message="the orchestrator is locked; unlock it with the session key",
+            type_="service_unavailable",
+            code="orchestrator_locked",
+        )
+    mac_device_id = await acceptor.wait_for_device_id(SYNC_START_WAIT_S)
+    if mac_device_id is None:
+        raise APIError(
+            status_code=503,
+            message="phone sync is still starting (the sidecar has not answered); retry shortly",
+            type_="service_unavailable",
+            code="sync_starting",
+        )
+    return _SyncWriter(hub=acceptor.hub, mac_device_id=mac_device_id)
 
 
 def _validate_limit(limit: int) -> None:
@@ -160,13 +236,78 @@ def _memory_overrides(raw: dict[str, object] | None) -> MemoryOverrides:
         ) from exc
 
 
-def _project_out(project: Project) -> ProjectOut:
-    """Render a stored project as its response model."""
+def _unknown_tool(tool_name: str, *, param: str) -> APIError:
+    """Build the 422 ``unknown_tool`` error for a name outside the live registry."""
+    return APIError(
+        status_code=422,
+        message=f"unknown tool: {tool_name}",
+        type_="invalid_request_error",
+        param=param,
+        code="unknown_tool",
+    )
+
+
+def _phone_tool_on(tool_name: str, *, param: str) -> APIError:
+    """Build the 422 ``invalid_tool_policy`` error for a phone tool set on below global."""
+    return APIError(
+        status_code=422,
+        message=(
+            f"{tool_name} is a phone tool; phone tools can only be turned off "
+            "per project or chat, and turned on only globally"
+        ),
+        type_="invalid_request_error",
+        param=param,
+        code="invalid_tool_policy",
+    )
+
+
+def _tool_overrides(raw: dict[str, bool] | None) -> dict[str, bool]:
+    """Validate a request's ``tool_overrides`` before it is written as policy rows.
+
+    Every key must be a registered tool, the same rule ``PUT /v1/tools/policy``
+    applies, so a typo is refused instead of stored as a row that never matches.
+    A phone tool can only be turned off per project: ``tool.invoke`` carries no
+    project, so the phone vetoes against its global toggle and the resolver ignores
+    a project-scope "on" for it (tools.md 4.2). Rejecting it here, rather than
+    storing a row that does nothing, tells the client why.
+
+    Arguments:
+        raw: The request's ``tool_overrides`` map, or None when null or absent.
+
+    Returns:
+        The validated map, empty when absent.
+
+    Raises:
+        APIError: 422 ``unknown_tool`` when a key is not a registered tool, or 422
+            ``invalid_tool_policy`` when a phone tool is set to true.
+    """
+    overrides = raw or {}
+    for tool_name, enabled in overrides.items():
+        if not is_registered_tool(tool_name):
+            raise _unknown_tool(tool_name, param="tool_overrides")
+        if enabled and is_phone_tool(tool_name):
+            raise _phone_tool_on(tool_name, param="tool_overrides")
+    return overrides
+
+
+def _project_out(project: Project, tool_overrides: dict[str, bool] | None = None) -> ProjectOut:
+    """Render a stored project as its response model.
+
+    The tool overrides are derived from the project's policy rows, not stored on
+    the project.
+
+    Arguments:
+        project: The stored project.
+        tool_overrides: The project's override map when the caller already read it
+            (a listing reads a whole page at once), else read here.
+    """
+    if tool_overrides is None:
+        tool_overrides = get_store().project_tool_overrides(project.id)
     return ProjectOut(
         id=project.id,
         name=project.name,
         instructions=project.instructions,
-        tool_overrides=project.tool_overrides,
+        tool_overrides=tool_overrides,
         memory_overrides=project.memory_overrides.to_dict(),
         created_at=project.created_at,
     )
@@ -222,8 +363,13 @@ def _page[StoreT, OutT](page: StorePage[StoreT], render: object) -> Page[OutT]:
 
 
 @router.post("/projects", status_code=201)
-def create_project(body: ProjectCreate) -> ProjectOut:
+async def create_project(body: ProjectCreate) -> ProjectOut:
     """Create a project (data-and-rest.md section 4.1).
+
+    With phone sync configured, ``tool_overrides`` are published through the
+    change log once the project exists (tools.md 4.4), rather than written as rows.
+    If that publish fails, the just-created project is removed again before the
+    500, so a client's retry cannot leave a duplicate.
 
     Arguments:
         body: The validated create payload.
@@ -233,16 +379,59 @@ def create_project(body: ProjectCreate) -> ProjectOut:
 
     Raises:
         APIError: 422 when ``memory_overrides`` carries an unknown-typed or
-            out-of-range knob (memory.md section 5).
+            out-of-range knob (memory.md section 5), ``unknown_tool`` when
+            ``tool_overrides`` names an unregistered tool, or ``invalid_tool_policy``
+            when it turns a phone tool on; 503 ``sync_starting`` (nothing written)
+            when it carries overrides and phone sync has not started yet, or 503
+            ``orchestrator_locked`` (nothing written) when the stores are locked.
     """
     memory_overrides = _memory_overrides(body.memory_overrides)
-    project = get_store().create_project(
+    tool_overrides = _tool_overrides(body.tool_overrides)
+    writer = await _sync_writer() if tool_overrides else None
+    store = get_store()
+    project = await asyncio.to_thread(
+        store.create_project,
         name=body.name,
         instructions=body.instructions,
-        tool_overrides=body.tool_overrides,
+        tool_overrides=tool_overrides if writer is None else {},
         memory_overrides=memory_overrides,
     )
-    return _project_out(project)
+    if writer is not None:
+        try:
+            await replace_project_toggles(
+                writer.hub,
+                store,
+                project_id=project.id,
+                overrides=tool_overrides,
+                mac_device_id=writer.mac_device_id,
+            )
+        except Exception:
+            await _discard_created_project(writer, store, project.id)
+            raise
+    return await asyncio.to_thread(_project_out, project)
+
+
+async def _discard_created_project(writer: _SyncWriter, store: ChatStore, project_id: str) -> None:
+    """Remove a project whose create failed partway, tombstoning any toggle it got.
+
+    Best effort: the create is already answering 500, so a failure here is logged
+    rather than raised over the original error.
+
+    Arguments:
+        writer: Where the project's toggles were being published.
+        store: The canonical chat store.
+        project_id: The project the failed create made.
+    """
+    try:
+        await tombstone_project_toggles(
+            writer.hub, store, project_id=project_id, mac_device_id=writer.mac_device_id
+        )
+    except Exception:
+        _logger.exception("could not tombstone the toggles of failed create %s", project_id)
+    try:
+        await asyncio.to_thread(store.delete_project, project_id)
+    except Exception:
+        _logger.exception("could not remove project %s after its create failed", project_id)
 
 
 @router.get("/projects")
@@ -267,7 +456,9 @@ def list_projects(
         page = get_store().list_projects(limit=limit, cursor=cursor)
     except ValueError as exc:
         raise _bad_cursor(exc) from exc
-    return _page(page, _project_out)
+    # One read for the whole page, not one query per project.
+    overrides = get_store().project_tool_overrides_many([p.id for p in page.items])
+    return _page(page, lambda project: _project_out(project, overrides[project.id]))
 
 
 @router.get("/projects/{project_id}")
@@ -296,12 +487,14 @@ def get_project(project_id: str) -> ProjectOut:
 
 
 @router.patch("/projects/{project_id}")
-def update_project(project_id: str, body: ProjectUpdate) -> ProjectOut:
+async def update_project(project_id: str, body: ProjectUpdate) -> ProjectOut:
     """Update a project's mutable fields (data-and-rest.md section 4.11).
 
     Only the keys present in the body are forwarded to the store, read from
     ``model_fields_set`` rather than from a None default, so ``{"instructions":
     null}`` clears the instructions while an omitted key leaves them untouched.
+    With phone sync configured, a ``tool_overrides`` replacement is published
+    through the change log (tools.md 4.4) after the other fields are written.
 
     Arguments:
         project_id: The project id from the path.
@@ -312,7 +505,14 @@ def update_project(project_id: str, body: ProjectUpdate) -> ProjectOut:
 
     Raises:
         APIError: 404 when no such project exists, 422 when ``memory_overrides``
-            carries an unknown-typed or out-of-range knob (memory.md section 5).
+            carries an unknown-typed or out-of-range knob (memory.md section 5),
+            ``unknown_tool`` when ``tool_overrides`` names an unregistered tool, or
+            ``invalid_tool_policy`` when it turns a phone tool on; 503
+            ``sync_starting`` (nothing written) when it carries ``tool_overrides``
+            and phone sync has not started yet, or 503 ``orchestrator_locked``
+            (nothing written) when the stores are locked. A failed toggle publish
+            answers 500 after the other fields were written; a retry with the same
+            body converges.
     """
     present = body.model_fields_set
     changes: dict[str, object] = {}
@@ -320,19 +520,30 @@ def update_project(project_id: str, body: ProjectUpdate) -> ProjectOut:
         changes["name"] = body.name
     if "instructions" in present:
         changes["instructions"] = body.instructions
-    if "tool_overrides" in present:
-        changes["tool_overrides"] = body.tool_overrides or {}
+    overrides = _tool_overrides(body.tool_overrides) if "tool_overrides" in present else None
     if "memory_overrides" in present:
         changes["memory_overrides"] = _memory_overrides(body.memory_overrides)
+    writer = await _sync_writer() if overrides is not None else None
+    if overrides is not None and writer is None:
+        changes["tool_overrides"] = overrides
+    store = get_store()
     try:
-        project = get_store().update_project(project_id, **changes)  # type: ignore[arg-type]
+        project = await asyncio.to_thread(store.update_project, project_id, **changes)  # type: ignore[arg-type]
     except KeyError as exc:
         raise _not_found(exc, param="project_id") from exc
-    return _project_out(project)
+    if overrides is not None and writer is not None:
+        await replace_project_toggles(
+            writer.hub,
+            store,
+            project_id=project_id,
+            overrides=overrides,
+            mac_device_id=writer.mac_device_id,
+        )
+    return await asyncio.to_thread(_project_out, project)
 
 
 @router.delete("/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_project(project_id: str) -> Response:
+async def delete_project(project_id: str) -> Response:
     """Delete a project and everything scoped to it (data-and-rest.md section 4.12).
 
     The chats, their messages, and the tool policies cascade inside the store. The
@@ -351,6 +562,13 @@ def delete_project(project_id: str) -> Response:
     404s, so the Memory surface is where such a leftover is cleaned up. Closing it
     properly needs a cross-store unit of work, which is out of scope here.
 
+    With phone sync configured, every live ``tool_toggle`` record for the project
+    is tombstoned in the change log first (tools.md 4.4), before the store delete
+    and the memory sweep, so neither a reconcile nor the phone's mirror keeps a
+    switch for a project that is gone, whichever later step fails. The tombstones
+    are idempotent, so a delete that failed after them can be retried and finishes
+    cleanly (the project is still there until the store delete succeeds).
+
     Arguments:
         project_id: The project id from the path.
 
@@ -358,13 +576,23 @@ def delete_project(project_id: str) -> Response:
         An empty 204 response.
 
     Raises:
-        APIError: 404 when no such project exists.
+        APIError: 404 when no such project exists, 503 ``sync_starting``
+            (nothing deleted) when phone sync has not started yet, or 503
+            ``orchestrator_locked`` (nothing deleted) when the stores are locked.
     """
+    writer = await _sync_writer()
+    store = get_store()
+    if writer is not None:
+        if await asyncio.to_thread(store.get_project, project_id) is None:
+            raise _not_found(KeyError(f"unknown project: {project_id}"), param="project_id")
+        await tombstone_project_toggles(
+            writer.hub, store, project_id=project_id, mac_device_id=writer.mac_device_id
+        )
     try:
-        get_store().delete_project(project_id)
+        await asyncio.to_thread(store.delete_project, project_id)
     except KeyError as exc:
         raise _not_found(exc, param="project_id") from exc
-    _forget_project_memories(project_id)
+    await asyncio.to_thread(_forget_project_memories, project_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -554,41 +782,37 @@ def list_messages(
 
 
 @router.put("/tools/policy")
-def put_tool_policy(body: ToolPolicySet) -> ToolPolicyOut:
-    """Write a Tools-screen toggle through to the canonical policy store.
+async def put_tool_policy(body: ToolPolicySet) -> ToolPolicyOut:
+    """Write one tool toggle (tools.md section 4.4).
 
-    The phone owns the toggles in its DataStore mirror and writes each edit through
-    to the Mac, which is the source of truth for enablement (tools.md section 4.1).
-    This is the interim data-plane binding of that write-through, peer-authenticated
-    over the same link as the completion surface.
-
-    The Android client no longer calls it: its toggles are now ``tool_toggle`` change
-    records on the ``sotto/sync/1`` outbox (sync.md section 7.4). The route stays until
-    the Mac half of that path is reachable end to end (the sidecar acceptor for the sync
-    ALPN, and the projection of an applied ``tool_toggle`` onto this ``tool_policy``
-    row), because until then removing it would leave the mac-app and any script with no
-    way to set a toggle at all. Both paths reconcile against the same row by
-    last-write-wins on ``updated_at``, so they converge.
+    The mac-app and scripts call this; the phone's toggles travel as ``tool_toggle``
+    change records on ``sotto/sync/1`` (sync.md section 7.4). With phone sync
+    configured (``SOTTO_SIDECAR_SOCKET``), a global or project write is itself a
+    ``tool_toggle`` record published through the change log, stamped with the Mac's
+    endpoint id: the log decides last-write-wins, its projection writes the
+    ``tool_policy`` row, and the phone receives the edit. An omitted ``updated_at``
+    is stamped now (or just past the record it replaces, if that is later), so it
+    wins; an omitted ``confirm`` keeps the current one. Without sync configured,
+    and always for a chat scope (the wire has no chat scope), the row is written
+    directly under the same rules.
 
     Arguments:
         body: The validated toggle: tool name, scope, enablement, optional confirm
-            override, and the phone edit's last-write-wins timestamp.
+            override, and an optional last-write-wins timestamp (seconds).
 
     Returns:
         The stored policy row (the winning one when a stale edit is rejected).
 
     Raises:
         APIError: 422 when the tool name is not registered, or the scope, scope_id,
-            or confirm value is invalid (tools.md sections 4.2, 5).
+            or confirm value is invalid (tools.md sections 4.2, 5), or
+            ``invalid_tool_policy`` when a phone tool is turned on below global
+            scope; 404 for an unknown project; 409 ``stale_tool_policy`` when a
+            stamped write loses to a newer delete; 503 ``sync_starting`` (nothing
+            written) when phone sync has not started yet.
     """
     if not is_registered_tool(body.tool_name):
-        raise APIError(
-            status_code=422,
-            message=f"unknown tool: {body.tool_name}",
-            type_="invalid_request_error",
-            param="tool_name",
-            code="unknown_tool",
-        )
+        raise _unknown_tool(body.tool_name, param="tool_name")
     try:
         validate_tool_policy(body.scope, body.scope_id, body.confirm)
     except ValueError as exc:
@@ -599,25 +823,77 @@ def put_tool_policy(body: ToolPolicySet) -> ToolPolicyOut:
             param="scope",
             code="invalid_tool_policy",
         ) from exc
+    # The same rule POST and PATCH /v1/projects enforce: a project-scope "on" for a
+    # phone tool would be a row the resolver ignores (tools.md 4.2).
+    # A chat-scope "on" is no different: the phone never receives a chat id either, so
+    # phone tools turn on only at global scope.
+    if body.scope in ("project", "chat") and body.enabled and is_phone_tool(body.tool_name):
+        raise _phone_tool_on(body.tool_name, param="enabled")
 
+    writer = None if body.scope == "chat" else await _sync_writer()
     store = get_store()
+    if (
+        body.scope == "project"
+        and await asyncio.to_thread(store.get_project, str(body.scope_id)) is None
+    ):
+        raise APIError(
+            status_code=404,
+            message=f"unknown project: {body.scope_id}",
+            type_="not_found",
+            param="scope_id",
+            code="not_found",
+        )
+    if writer is None:
+        policy = await asyncio.to_thread(_write_tool_policy, store, body)
+        return _tool_policy_out(policy)
+
+    published = await publish_tool_toggle(
+        writer.hub,
+        store,
+        tool_name=body.tool_name,
+        scope="project" if body.scope == "project" else "global",
+        scope_id=body.scope_id,
+        enabled=body.enabled,
+        confirm=body.confirm if body.confirm is not None else KEEP_CONFIRM,
+        mac_device_id=writer.mac_device_id,
+        updated_at_ms=None if body.updated_at is None else round(body.updated_at * 1000),
+    )
+    if published is None:
+        raise APIError(
+            status_code=409,
+            message=f"a newer edit removed the {body.tool_name} toggle at this scope",
+            type_="invalid_request_error",
+            param="updated_at",
+            code="stale_tool_policy",
+        )
+    return _tool_policy_out(published)
+
+
+def _write_tool_policy(store: ChatStore, body: ToolPolicySet) -> ToolPolicy:
+    """Write a toggle straight to ``tool_policy`` (no sync, or a chat scope).
+
+    Last-write-wins on the row: a stale edit (an older timestamp than the stored
+    row) does not clobber a newer one, and an edit with no timestamp is stamped now.
+    A write that names no confirm override keeps the stored one, since the upsert
+    is a full replace and tools.md sections 4.2/5 forbid silently downgrading a tool
+    below confirmation.
+
+    Arguments:
+        store: The canonical chat store.
+        body: The validated toggle.
+
+    Returns:
+        The stored row, or the newer existing one when this edit is stale.
+    """
     existing = store.get_tool_policy(body.tool_name, body.scope, body.scope_id)
-    # Last-write-wins: a stale edit (an older timestamp than the stored row) does not
-    # clobber a newer one (tools.md section 4.2, sync.md section 4). When the incoming
-    # edit carries no timestamp the Mac stamps it now, so it wins as the latest write.
     if (
         existing is not None
         and body.updated_at is not None
         and existing.updated_at > body.updated_at
     ):
-        return _tool_policy_out(existing)
-
-    # A phone toggle expresses only enablement, so a write that names no confirm override
-    # preserves any existing one rather than clearing an escalation: the store upsert is a
-    # full replace, and tools.md sections 4.2/5 forbid silently downgrading a tool below
-    # confirmation. An explicit confirm in the body still overrides.
+        return existing
     confirm = body.confirm if body.confirm is not None else (existing.confirm if existing else None)
-    policy = store.set_tool_policy(
+    return store.set_tool_policy(
         tool_name=body.tool_name,
         scope=body.scope,
         scope_id=body.scope_id,
@@ -625,7 +901,94 @@ def put_tool_policy(body: ToolPolicySet) -> ToolPolicyOut:
         confirm=confirm,
         updated_at=body.updated_at,
     )
-    return _tool_policy_out(policy)
+
+
+@router.get("/tools/policy")
+def get_tool_policy(
+    scope: str = Query(default="global"),
+    scope_id: str | None = Query(default=None),
+) -> EffectiveToolPolicy:
+    """Read every tool's stored row and effective enablement at one scope.
+
+    The read side of ``PUT /v1/tools/policy`` (tools.md section 4.4): a settings
+    surface renders its toggles from here instead of echoing what it last wrote.
+    ``row`` is the policy row stored at exactly this scope (null when none), and
+    ``effective`` is what a turn at this scope would decide, by the same
+    :func:`effective_enabled` rule and the same ``web_search`` withholding
+    :func:`resolve_turn_tools` applies, so a project view shows an inherited global
+    verdict where it has no row of its own. A chat scope is not readable here: a
+    chat's rows are per-turn state, not a setting.
+
+    Arguments:
+        scope: ``global`` (default) or ``project``.
+        scope_id: The project id for ``project``; must be absent for ``global``.
+
+    Returns:
+        One entry per live registry tool, in registry order.
+
+    Raises:
+        APIError: 422 ``invalid_tool_policy`` for a chat or unknown scope or a
+            scope_id that does not match the scope, 404 for an unknown project.
+    """
+    if scope == "chat":
+        raise APIError(
+            status_code=422,
+            message="chat scope is not readable here; read global or project scope",
+            type_="invalid_request_error",
+            param="scope",
+            code="invalid_tool_policy",
+        )
+    try:
+        validate_tool_policy(scope, scope_id, None)
+    except ValueError as exc:
+        raise APIError(
+            status_code=422,
+            message=str(exc),
+            type_="invalid_request_error",
+            param="scope",
+            code="invalid_tool_policy",
+        ) from exc
+
+    store = get_store()
+    if scope == "project":
+        if scope_id is None or store.get_project(scope_id) is None:
+            raise APIError(
+                status_code=404,
+                message=f"unknown project: {scope_id}",
+                type_="not_found",
+                param="scope_id",
+                code="not_found",
+            )
+        policy = store.resolve_tool_policy(project_id=scope_id)
+        rows, confirms = policy.enabled_project, policy.confirm_project
+    else:
+        policy = store.resolve_tool_policy()
+        rows, confirms = policy.enabled_global, policy.confirm_global
+
+    from orchestrator import main
+
+    web_search_configured = load_tools_config().searxng_url is not None
+    # With no dispatcher nothing can run, so nothing is effective whatever the rows say
+    # (the turn resolver demotes every tool to catalog-only in the same case).
+    dispatch_enabled = main._tool_dispatcher is not None
+    entries = []
+    for descriptor in TOOL_REGISTRY:
+        name = descriptor.name
+        row = (
+            ToolPolicyRowOut(enabled=rows[name], confirm=confirms.get(name))
+            if name in rows
+            else None
+        )
+        # resolve_turn_tools withholds web_search entirely without a backend, so it
+        # is not callable here either whatever the rows say.
+        withheld = is_withheld(descriptor, web_search_configured=web_search_configured)
+        effective = effective_enabled(descriptor, policy) and not withheld and dispatch_enabled
+        entries.append(
+            EffectiveToolPolicyEntry(
+                name=name, executor=descriptor.executor, row=row, effective=effective
+            )
+        )
+    return EffectiveToolPolicy(tools=entries)
 
 
 # --- Tool catalog ----------------------------------------------------------

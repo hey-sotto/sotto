@@ -3,6 +3,12 @@
 
 package com.doyledit.sotto.settings
 
+import com.doyledit.sotto.storekey.AndroidStoreKeyVault
+import com.doyledit.sotto.tools.ToolPolicyStore
+import com.doyledit.sotto.ui.onboarding.OnboardingCompletionStore
+import com.doyledit.sotto.ui.tools.BlockedGrantStore
+import com.doyledit.sotto.voice.VoicePreferencesStore
+import com.doyledit.sotto.voice.enroll.AndroidVoiceprintVault
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -47,6 +53,7 @@ class LocalDataEraserTest {
         seed("sidecar/node.key")
         seed("tool_policy.preferences_pb")
         seed("store-key.enc")
+        seed("voiceprint.enc")
         seed("models/gemma4-e4b.task")
         preferences = listOf(FakePreferenceBackend(mapOf("a" to "b")), FakePreferenceBackend())
         return LocalDataEraser(
@@ -80,6 +87,7 @@ class LocalDataEraserTest {
             assertTrue("this phone keeps its own identity", exists("sidecar/node.key"))
             assertTrue("tool toggles survive a re-pair", exists("tool_policy.preferences_pb"))
             assertTrue("the store key survives a re-pair", exists("store-key.enc"))
+            assertTrue("the voice-match set survives a re-pair", exists("voiceprint.enc"))
             assertEquals(0, preferences.sumOf { it.clears })
             assertTrue(cleared.isEmpty())
         }
@@ -115,8 +123,12 @@ class LocalDataEraserTest {
 
             assertEquals(listOf(nodeId), revoked)
             assertFalse(exists("mac-peer.json"))
-            assertFalse(exists("tool_policy.preferences_pb"))
+            // The tool store was emptied through its own API into explicit "off" records, which
+            // must outlive a process death until they sync, or the Mac's older "on" rows would
+            // switch the tools back on (sync.md 7.4). Deleting the file would lose them.
+            assertTrue("the recorded tool offs survive the erase", exists("tool_policy.preferences_pb"))
             assertFalse("the store key blob goes with a full erase", exists("store-key.enc"))
+            assertFalse("the sealed voice-match set goes with a full erase", exists("voiceprint.enc"))
             assertEquals(listOf("tools", "sync"), cleared)
             assertEquals(preferences.size, preferences.sumOf { it.clears })
             assertTrue(preferences.all { it.keys.isEmpty() })
@@ -143,4 +155,33 @@ class LocalDataEraserTest {
 
             assertFalse(exists("mac-peer.json"))
         }
+
+    @Test
+    fun theRealEraserClearsEveryPreferenceFileTheAppWrites() {
+        // forContext needs a Context, so the lists it is built from are pinned here instead: a
+        // preference file missing from this list survives an erase (the blocked-grant memory
+        // would keep a tool's "open settings to allow" state after a reset, for one).
+        assertEquals(
+            listOf(
+                AppPreferencesStore.FILE,
+                AppPreferencesStore.CHAT_FILE,
+                VoicePreferencesStore.FILE,
+                OnboardingCompletionStore.FILE,
+                BlockedGrantStore.FILE,
+            ),
+            LocalDataEraser.PREFERENCE_FILES,
+        )
+    }
+
+    @Test
+    fun theRealEraserDropsTheStoreKeyAndKeepsTheToolPolicy() {
+        assertEquals(
+            listOf(AndroidStoreKeyVault.BLOB_FILE, AndroidVoiceprintVault.BLOB_FILE),
+            LocalDataEraser.ERASABLE_FILES,
+        )
+        assertFalse(
+            "the erase's tool offs must outlive a process death until they sync",
+            ToolPolicyStore.FILE_NAME in LocalDataEraser.ERASABLE_FILES,
+        )
+    }
 }

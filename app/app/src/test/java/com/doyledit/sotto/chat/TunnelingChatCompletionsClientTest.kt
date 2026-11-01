@@ -9,6 +9,7 @@ import com.doyledit.sotto.transport.SidecarConnector
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -261,5 +262,35 @@ class TunnelingChatCompletionsClientTest {
                     .stream(listOf(ChatMessage(Role.User, "hi"))).toList()
 
             assertTrue(events.last() is StreamEvent.Failed)
+        }
+
+    @Test
+    fun aVoiceTurnCarriesItsTurnIdHeaderAndATypedTurnDoesNot() =
+        runBlocking {
+            val turnId = "0b7c6d2e-1f3a-4c5b-9d8e-7f6a5b4c3d2e"
+            val voiced =
+                FakeConnector(server(HELLO_OK + "\n" + TUNNEL_OK + "\n", httpResponse("200 OK", "data: [DONE]\n\n")))
+            TunnelingChatCompletionsClient(voiced, MacPeer(MAC))
+                .stream(listOf(ChatMessage(Role.User, "ping")), voice = true, turnId = turnId).toList()
+            val typed =
+                FakeConnector(server(HELLO_OK + "\n" + TUNNEL_OK + "\n", httpResponse("200 OK", "data: [DONE]\n\n")))
+            TunnelingChatCompletionsClient(typed, MacPeer(MAC))
+                .stream(listOf(ChatMessage(Role.User, "ping"))).toList()
+
+            assertTrue(voiced.sent.toByteArray().decodeToString().contains("X-Sotto-Turn-Id: $turnId\r\n"))
+            assertFalse(typed.sent.toByteArray().decodeToString().contains("X-Sotto-Turn-Id"))
+        }
+
+    @Test
+    fun aTurnIdOutsideTheContractFormatIsNotSent() =
+        runBlocking {
+            // The Mac answers a malformed id with a 400; the phone never mints one, but a bad
+            // value must not cost the turn either.
+            val connector =
+                FakeConnector(server(HELLO_OK + "\n" + TUNNEL_OK + "\n", httpResponse("200 OK", "data: [DONE]\n\n")))
+            TunnelingChatCompletionsClient(connector, MacPeer(MAC))
+                .stream(listOf(ChatMessage(Role.User, "ping")), voice = true, turnId = "bad id\r\nX-Evil: 1").toList()
+
+            assertFalse(connector.sent.toByteArray().decodeToString().contains("X-Sotto-Turn-Id"))
         }
 }

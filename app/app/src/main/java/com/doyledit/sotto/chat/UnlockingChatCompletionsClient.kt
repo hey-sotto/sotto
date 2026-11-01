@@ -39,11 +39,17 @@ class UnlockingChatCompletionsClient(
     override fun stream(
         messages: List<ChatMessage>,
         voice: Boolean,
+    ): Flow<StreamEvent> = stream(messages, voice, null)
+
+    override fun stream(
+        messages: List<ChatMessage>,
+        voice: Boolean,
+        turnId: String?,
     ): Flow<StreamEvent> =
         flow {
             var contentEmitted = false
             var failure: StreamEvent.Failed? = null
-            delegate.stream(messages, voice).collect { event ->
+            delegate.stream(messages, voice, turnId).collect { event ->
                 if (event is StreamEvent.Failed) {
                     failure = event
                 } else {
@@ -58,7 +64,7 @@ class UnlockingChatCompletionsClient(
                     pending.code == TunnelingChatCompletionsClient.ORCHESTRATOR_LOCKED &&
                     ensureUnlocked().let { it == Outcome.Delivered || it == Outcome.AlreadyUnlocked }
             if (recovered) {
-                emitAll(delegate.stream(messages, voice))
+                emitAll(delegate.stream(messages, voice, turnId))
             } else {
                 emit(pending)
             }

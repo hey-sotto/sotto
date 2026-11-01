@@ -19,6 +19,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -197,6 +198,31 @@ class ToolInvocationHandlerTest {
         }
 
     @Test
+    fun everyFailureMessageSentToTheMacHasPhoneNumbersMasked() =
+        runTest {
+            // A platform exception can echo the destination; the Mac must never receive it, whichever
+            // executor raised it and whichever way it was reported.
+            val stream = FakeControlStream()
+            val executors =
+                listOf(
+                    DeviceToolExecutor { _, _ -> throw IllegalStateException("send to +14155550123 refused") },
+                    DeviceToolExecutor { _, _ -> ToolOutcome.Failed("call_failed", "cannot dial (415) 555-0123") },
+                )
+            for ((index, executor) in executors.withIndex()) {
+                val job = launch { handler(stream, executor = executor).run() }
+                val call = invoke("set_timer", Risk.LOW, requiresConfirmation = false, invocationId = "call_$index")
+                stream.deliver(call)
+                runCurrent()
+                job.cancel()
+            }
+
+            val messages = stream.sent().results().map { it.error?.message.orEmpty() }
+            assertEquals(2, messages.size)
+            assertTrue(messages.toString(), messages.none { "555" in it })
+            assertTrue(messages.toString(), messages.all { "[number]" in it })
+        }
+
+    @Test
     fun nonConfirmingToolExecutesAndReturnsOk() =
         runTest {
             val stream = FakeControlStream()
@@ -255,6 +281,56 @@ class ToolInvocationHandlerTest {
             val result = stream.sent().results().single()
             assertEquals(ResultStatus.DENIED, result.status)
             assertEquals("user_denied", result.error?.code)
+        }
+
+    @Test
+    fun theConfirmationReadsBackTheResolvedRecipientAndBody() =
+        runTest {
+            val stream = FakeControlStream()
+            val asked = mutableListOf<ConfirmationRequest>()
+            val resolving =
+                object : DeviceToolExecutor {
+                    override suspend fun execute(
+                        tool: String,
+                        arguments: JsonElement,
+                    ): ToolOutcome = ToolOutcome.Ok(buildJsonObject { })
+
+                    override suspend fun prepare(
+                        tool: String,
+                        arguments: JsonElement,
+                    ): ToolPreparation =
+                        ToolPreparation.Ready(
+                            buildJsonObject {
+                                put("to", "+14155550123")
+                                put("body", "I'm on my way home")
+                            },
+                            recipient = "Mom (mobile) +14155550123",
+                        )
+                }
+            val handler =
+                handler(
+                    stream,
+                    snapshot = CapabilitySnapshot(setOf(Capability.SMS), false),
+                    prompter = { request ->
+                        asked += request
+                        Decision.APPROVED
+                    },
+                    executor = resolving,
+                )
+            val job = launch { handler.run() }
+            stream.deliver(invoke("send_sms", Risk.HIGH, requiresConfirmation = true))
+            stream.endInbound()
+            job.join()
+
+            val request = asked.single()
+            assertEquals("Text Mom's mobile: I'm on my way home. Send it, yes or no?", request.readBack)
+            // The turn id is the Mac's, as sent on the tool.invoke, never one minted here: it is
+            // what a voice surface matches against the turn it sent.
+            assertEquals("turn_1", request.turnId)
+            assertEquals(mapOf("to" to "+14155550123", "body" to "I'm on my way home"), request.arguments)
+            assertEquals("Mom (mobile) +14155550123", request.recipient)
+            // The Mac's own wording stays the prompt (and the tray alert's text).
+            assertEquals("Do send_sms?", request.prompt)
         }
 
     @Test

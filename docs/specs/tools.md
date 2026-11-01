@@ -88,7 +88,7 @@ field by field.
     "properties": {
       "to": {
         "type": "string",
-        "description": "Recipient phone number in E.164 form, or a contact name."
+        "description": "Recipient: a phone number in E.164 form, a contact name, or a choice label from an earlier ambiguous answer, for example \"Mom (mobile)\" or \"Mom (mobile, #2)\"."
       },
       "body": {
         "type": "string",
@@ -134,7 +134,7 @@ function-calling tool object into the `tools` array of the model request:
     "parameters": {
       "type": "object",
       "properties": {
-        "to":   { "type": "string", "description": "Recipient phone number in E.164 form, or a contact name." },
+        "to":   { "type": "string", "description": "Recipient: a phone number in E.164 form, a contact name, or a choice label from an earlier ambiguous answer, for example \"Mom (mobile)\" or \"Mom (mobile, #2)\"." },
         "body": { "type": "string", "description": "Message text. Plain text only." }
       },
       "required": ["to", "body"],
@@ -229,6 +229,11 @@ Both tiers are sorted by `name` ascending so prompt composition is
 deterministic and cache-friendly. The two-tier split partitions the full
 registry: every registered tool appears in exactly one tier on every turn.
 
+When tool dispatch is off (`SOTTO_TOOLS_ENABLED` unset, so the orchestrator has no
+dispatcher to run a call), nothing can execute, so every exposed tool is placed in
+tier two whatever the policy says. The model is never handed a callable schema whose
+call the loop would drop.
+
 ---
 
 ## 3. Per-use confirmation wire protocol (Mac to phone)
@@ -259,6 +264,32 @@ NodeId, supplied by the Mac sidecar out of band (not inside the JSON). The
 orchestrator rejects any frame whose NodeId is not on the Mac's allowlist. There
 is no token field in the messages; peer identity is the authorization.
 
+The orchestrator takes these streams eagerly. Its control channel
+(`SidecarControlChannel`, started in the lifespan when tool dispatch and a
+sidecar socket are both configured) keeps one `control.attach` pending at all
+times and attaches again as soon as one returns, so a phone's stream is taken,
+and its opening `caps.report` (section 4.3) cached and audited, when the phone
+connects rather than on the first tool call. A failed attach (the sidecar absent,
+restarting, or not answering) is retried with a capped backoff (0.5 s doubling to
+30 s), the same shape as the sync acceptor's. The channel holds the newest stream
+per peer: a stream from a peer that already has one replaces it, and the older
+stream is closed, failing any invocation still waiting on it as `unavailable`, so
+a dead stream left queued by an earlier connection never shadows a live one. A
+`tool.invoke` goes to the peer whose stream attached most recently, waiting up to
+5 s for one when none is attached before it resolves `unavailable`
+(`phone_unreachable`). The wait is skipped, and a waiting call ends at once, when
+the attach loop's latest attempt could not reach the sidecar at all (the
+connection was refused or the socket file is missing): no phone can attach then,
+so the call resolves `unavailable` (`phone_unreachable`) immediately. Such a call
+also wakes the attach loop to retry at once instead of sleeping out the rest of
+its backoff, so a sidecar that has come back is noticed by the next call rather
+than up to 30 s later. A sidecar that is up with no phone attached yet still gets
+the full 5 s. An inbound frame only reaches the invocations that were
+sent on its own stream, so one peer can never answer, approve, or cancel another
+peer's call. Shutdown cancels the pending attach (closing its socket, so the
+sidecar never hands the next stream to a consumer that left) and closes every
+stream.
+
 ### 3.2 Message envelope
 
 Every control message shares this envelope:
@@ -280,6 +311,15 @@ Every control message shares this envelope:
 | `id` | string | Unique message id (ULID recommended). |
 | `turn_id` | string | The agent turn this message belongs to. Lets either side cancel a whole turn on barge-in. |
 | `ts` | number | Unix seconds, float. |
+
+When the completion request carries `X-Sotto-Turn-Id` (api.md section 7.7), every
+`tool.invoke` of that turn carries that id; otherwise each invocation gets a fresh
+one. With the header, the same id is on any `turn.cancel` for the turn, streamed or
+buffered. The phone sends the header on each voice turn and speaks a confirmation
+request (section 3.4) only when the request's `turn_id` is one it sent by voice, so
+a turn typed on one surface can never be approved by voice on another. The id is
+correlation only: it changes no tool enablement, confirmation policy, or peer
+check.
 
 Control message types:
 
@@ -326,9 +366,10 @@ defense-in-depth check.
 
 ### 3.4 `tool.confirm_request` (phone to Mac)
 
-When `requires_confirmation` is true, the phone presents a confirmation card and
-emits this so the Mac knows the turn is paused on a human, can narrate ("I need
-your OK to send that text"), and will not treat the silence as a tool timeout.
+When `requires_confirmation` is true, the phone asks the human (out loud during a voice
+session, otherwise on a confirmation card; see below) and emits this so the Mac knows the
+turn is paused on a human, can narrate ("I need your OK to send that text"), and will not
+treat the silence as a tool timeout.
 
 ```json
 {
@@ -341,6 +382,77 @@ your OK to send that text"), and will not treat the silence as a tool timeout.
   "prompt": "Send this text to +1 415 555 0123?"
 }
 ```
+
+**Spoken confirmation (hands-free).** The phone asks the human in one of two ways, and the
+wire is the same for both (this frame, then `tool.confirm_decision`):
+
+- **Out loud, only for a spoken turn.** A voice surface (in-app voice mode or the wake
+  overlay) registers a confirmer with the phone's confirmation controller while it is on
+  screen, unmuted, and the phone is unlocked. A request is spoken instead of carded only when
+  all of these hold when it arrives: the request's `turn_id` is one the surface minted for its
+  own spoken send and that turn is still running, the surface is visible (its lifecycle at
+  least started; the overlay's host is started only while shown), its mic is not muted, and the
+  phone is not locked (`KeyguardManager.isDeviceLocked`). The same check runs again before each
+  question is spoken (the read-back and the re-ask, so a phone that locked during the first
+  listen hands the request to the card without saying the re-ask aloud), after it has played
+  (before the mic opens), and once the answer is in (before a yes can count). A typed turn,
+  another surface's turn, a finished turn, a backgrounded app, a muted mic, or a locked phone gets
+  the card and its tray alert instead, and acting on that alert
+  needs an unlock, so a spoken yes can never approve an action from a locked phone.
+  **The turn id.** Every spoken send mints a fresh id (a lowercase hyphenated UUID) and sends it
+  as the `X-Sotto-Turn-Id` header on `POST /v1/chat/completions` (format `^[0-9A-Za-z-]{8,64}$`,
+  anything else a `400 invalid_turn_id`); a typed send carries none. The surface records the id
+  before the request goes out and drops it when the turn ends (its reply completes or fails, a
+  barge-in, a mode switch, or the surface going away). A Mac that honors the header stamps
+  exactly that id as the `turn_id` of every `tool.invoke` (and any `turn.cancel`) of the turn,
+  so the phone can tell its own turn's confirmations apart; several open surfaces each speak
+  only their own turn's request. Spoken confirmation is live once the Mac honors the header; a
+  Mac that ignores it stamps its own ids, which never match, so its requests go to the card.
+  When spoken:
+  1. Any capture already running is cancelled and its recorder awaited, before the question
+     plays and again before the answer is listened for. A mic left hot (hands-free voice mode
+     sitting in Listening) would otherwise record the phone's own question and return its tail
+     as the answer.
+  2. The phone speaks a **read-back** it builds itself from the tool, the resolved recipient,
+     and the resolved arguments: `send_sms` reads "Text {who}: {body}. Send it, yes or no?",
+     `place_call` reads "Call {who}, yes or no?", and any other confirming tool reads
+     "{summary}. Go ahead, yes or no?". A tail such as "Send it?" or "Go ahead?" is a complete
+     yes on its own and, over Bluetooth output latency, the last half second of the question
+     could still be playing when the mic opens; ending every question on "no" makes every tail
+     of it, from the last word to the whole text, classify as a no, never a yes. `{who}`
+     is the contact label read naturally ("Mom's mobile") with the digits dropped, or the
+     number spelled digit by digit when there is no label. The read-back carries the real
+     name and number, so it is built and spoken on the phone and never sent to the Mac.
+  3. It opens the mic only after the question has drained plus a 300 ms guard (half-duplex),
+     plays the listening earcon the moment the mic is actually capturing, and listens up to 8 s.
+     Nothing is trimmed from the start of the capture.
+  4. A small pure matcher approves only a **plain yes**: every word of the answer must be a yes
+     word (yes, yeah, yep, yup, sure, ok, okay, send, send it, do it, go ahead) or filler
+     (please, just, it, that, them, sotto, um, uh), with at least one yes word. A negation or
+     hesitation word anywhere (no, nope, not, cancel, stop, don't, do not, never mind, wait,
+     hold, hold on, later, instead, maybe, unsure, don't know) denies. "Call" is never a yes
+     word, since the read-back for a call says "Call Mom's mobile". Anything else ("sure, but
+     change it", or an echo of the read-back) is unclear and is asked once more, naming the
+     tool's action but asking for a yes the matcher accepts: "Sorry, say yes to send it, or
+     cancel?", "Sorry, say yes to call, or cancel?", or "Sorry, say yes to go ahead, or
+     cancel?". The answer is matched against the same words.
+  5. A second unclear answer, 8 s of silence, a recognizer error, a voice that cannot speak,
+     or the voice surface closing mid-question all **deny**. Muting the mic, the surface
+     leaving the screen, or the screen going off (`ACTION_SCREEN_OFF`, watched only while a
+     question is live) stops the voice and the mic and moves the request to the card, as does
+     the phone locking during the listen. Nothing runs without a clear yes, and the whole exchange (at most two listens) ends
+     well inside the 120 s budget (3.8).
+  "Sent." or "Cancelled." is never spoken by the phone: it comes through the model's normal
+  reply after the `tool.result`. The voice loop also reopens the mic once after any reply
+  that ends in a question, in push-to-talk as well as hands-free (chiming when it does), so a
+  follow-up such as "Mobile or home?" can be answered without a tap.
+- **On a card otherwise.** The conversation screen hosts the card (in-app voice mode draws it
+  over itself instead, so only one copy is ever composed), which names the recipient (with the
+  number, which stays on the phone) and, for a text, the message, with Approve and Cancel. The
+  waiting-confirmation notification opens the app onto it.
+
+Both paths resolve the same pending entry in one controller, and the first decision wins: a
+late tap after a spoken answer, or a spoken answer after a tap, is ignored.
 
 ### 3.5 `tool.confirm_decision` (phone to Mac)
 
@@ -401,6 +513,17 @@ for the next model step:
 ```json
 { "role": "tool", "tool_call_id": "call_abc123", "content": "{\"message_id\":\"sms_9931\",\"delivered\":true}" }
 ```
+
+Error codes the phone sets on `error.code` (the set is open; a client treats an unknown
+code as a plain failure and reads `message`):
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `bad_arguments` | `error` | An argument is missing or malformed, or `to` names no contact ("I couldn't find \"Mom\" in your contacts."). The model can correct itself or say so. |
+| `ambiguous` | `error` | `to` fits more than one number (two numbers on one contact, or two contacts). The message lists the choices by label only, exactly like `"Mom (mobile)", "Mom (home)"` (two labels that would read the same are numbered `"Mom (mobile, #1)", "Mom (mobile, #2)"`, by a stable sort on the number's digits), and never a phone number: the message is relayed off the phone, so any run of four or more digits (with spaces, dots, dashes, parentheses, or a plus between them) in a label or in any failure message is replaced with `[number]`, whether it came from a display name or from a platform exception that echoed a destination. The model asks the owner which one, then calls again with that label as written. With more than 5 matches the message says there are too many to list and to ask for a more specific name, naming nobody; one contact with more than 5 numbers gets "too many numbers to list, ask which kind" instead. Never guessed, and no confirmation is shown for it. |
+| `permission_missing` | `error` | `to` is a name but the phone does not hold contacts access, so it cannot be looked up. A number still works. (The same code with status `unavailable` means the tool's own OS permission is missing.) |
+| `send_failed`, `call_failed`, `execution_failed` | `error` | The platform refused or the action threw; `message` says why. |
+| `user_denied`, `confirmation_timeout` | `denied`, `timeout` | The owner declined, or no decision arrived in the 120 s window. |
 
 For non-ok statuses the `content` is a compact JSON object such as
 `{"status":"denied","message":"User declined to send the SMS."}` so the model
@@ -470,7 +593,7 @@ Justification:
    composing the prompt, adding latency to the hot path the design budgets
    tightly (section 05). With the Mac as authority, composition is local.
 2. **Policy is per project and per chat**, and projects, chats, and their
-   `tool_overrides` already live canonically on the Mac (FIG 7). Splitting the
+   project-scope policy rows (the `tool_overrides` a project reports) already live canonically on the Mac (FIG 7). Splitting the
    authority would mean two systems own overlapping rows, which is exactly the
    last-write-wins reconciliation pain the design already accepts for
    conversations. Keeping policy with the rows it scopes avoids a second sync
@@ -482,7 +605,9 @@ Justification:
    ungranted), so this is defense in depth, not blind trust.
 
 The phone DataStore keeps a mirror so the Tools screen renders offline and edits
-feel instant. Edits are optimistic locally and written through to the Mac.
+feel instant. Edits are optimistic locally and written through to the Mac, and a
+global toggle edited on the Mac flows back into the mirror over the sync session,
+each side settling on the newest edit (sync.md section 7.4).
 
 ### 4.2 Precedence within the canonical store
 
@@ -545,6 +670,11 @@ Shizuku-backed tools). The Mac caches this per peer and recomputes the two-tier
 split on the next turn. A tool that is policy-enabled but not in `granted`
 falls to tier two with the `(permission needed)` annotation.
 
+One reported key backs no tool of its own: `contacts` (`android.permission.READ_CONTACTS`).
+It is requested together with `send_sms` and `place_call` and tells the Mac that a contact
+name in `to` can be resolved on the phone (section 6.2). It is not part of
+`callable = policy_enabled AND capability_available`: a number works without it.
+
 A capability is reported only when the installed app can both hold the permission
 and act on it: a key whose tools have no device-side executor in this build must
 not be reported as granted, since this report is the phone's half of the same
@@ -558,17 +688,13 @@ auditable over time. The recording is best-effort: an audit-write fault is logge
 and swallowed rather than tearing down the control stream, since the caps cache is
 already updated and the turn's callability is unaffected.
 
-### 4.4 Policy write-through: interim binding
+### 4.4 Policy writes: `PUT /v1/tools/policy`
 
 The phone owns the Tools-screen toggles in its DataStore mirror and writes each
-edit through to the Mac canonical `tool_policy` store (section 4.1). The canonical
-transport for that write-through is the `SyncEngine` `tool_toggle` change
-(sync.md section 7.4), which reconciles last-write-wins on `updated_at`.
-
-Until the `SyncEngine` lands, the write-through has an **interim binding**: a
-peer-authenticated data-plane call, carried on the same `sotto/data/1` link as the
-completion surface (so it is no new attack surface and is authorized by the same
-verified peer identity), not the control stream:
+edit as a `tool_toggle` change on `sotto/sync/1` (sync.md section 7.4), which the
+Mac's change log reconciles last-write-wins on `updated_at` and projects onto the
+canonical `tool_policy` store (section 4.1). The Mac's own switches (the mac-app,
+scripts) are written with a peer-authenticated data-plane call:
 
 ```
 PUT /v1/tools/policy
@@ -577,14 +703,86 @@ PUT /v1/tools/policy
 ```
 
 The Mac validates `tool_name` against the registry and the scope against
-section 4.2, then upserts the `tool_policy` row, honoring last-write-wins: a stale
-edit (an `updated_at` older than the stored row) does not clobber a newer one. A
-write that names no `confirm` override preserves the stored one, so a plain
-enable/disable never silently clears a per-scope escalation. The response is the
-stored (winning) row. This interim binding is a one-way push (the phone does not
-pull a rejected write's winning value back), so full two-way convergence against
-the same table and `updated_at` reconciliation arrives only with the bidirectional
-`SyncEngine` path, which then subsumes and retires this route.
+section 4.2 (a `project` scope must name an existing project, else `404`), then:
+
+- **With phone sync configured** (`SOTTO_SIDECAR_SOCKET` set), a `global` or
+  `project` write goes through the change log, so the log stays the only place
+  last-write-wins is decided and the phone sees the edit. The write is a
+  `tool_toggle` change stamped with the Mac's endpoint id; the log's projection
+  writes the row. `updated_at` (seconds) is the edit's clock when given; when
+  omitted, the Mac stamps it now, or one millisecond past the record or row it
+  replaces if that is later, so an unstamped Mac edit always wins (Mac writes are
+  serialized, so two at once on one key cannot tie). A stale edit
+  gets the winning row back; a stamped edit that loses to a newer delete has no
+  row to return and is `409` `stale_tool_policy`. The Mac's endpoint id comes from
+  the sidecar's `hello`, so a write waits up to 5 s for it, and otherwise answers
+  `503` `sync_starting` having written nothing (the sidecar may start after the
+  orchestrator). A write while the stores are locked (an encrypted store whose
+  key has not arrived) is `503` `orchestrator_locked`.
+- **Without phone sync** (no sidecar socket), and **always for a `chat` scope**
+  (the sync wire has no chat scope), the row is written directly, last-write-wins
+  on the row's `updated_at`: a stale edit does not clobber a newer one, and one
+  with no `updated_at` is stamped now.
+
+Either way, a write that names no `confirm` override keeps the current one (on the
+log path, the stronger of the log record's and the row's), so a plain
+enable/disable never silently clears a per-scope escalation, and the response is
+the stored (winning) row. A Mac-side change may lower a confirmation; a phone's may
+not (sync.md section 14).
+
+A project's `tool_overrides` on `POST` and `PATCH /v1/projects` and a project
+delete follow the same split (data-and-rest.md 4.1, 4.11, 4.12): with phone sync
+configured, an overrides replacement publishes an upsert per changed tool and a
+tombstone per dropped one (a `POST` whose publish fails removes the project it
+just created before its `500`), a delete tombstones every live toggle record of the
+project before the store delete and the memory sweep (so a later failure leaves no
+live switch, and a retry finishes the delete), and all of them wait for the Mac's
+endpoint id and answer `503` `sync_starting` in the same way, writing nothing.
+
+A project- or chat-scope write that turns a **phone** tool on is refused `422`
+`invalid_tool_policy` and writes nothing: `tool.invoke` carries no project or chat,
+so the phone vetoes against its global toggle and the resolver ignores a narrower
+`true` for it (section 4.2). A phone tool turns on only at global scope and can be
+turned off at any scope. This
+is the same rule `POST`/`PATCH /v1/projects` apply to `tool_overrides`
+(data-and-rest.md 4.11), and those keys are checked against the registry too: an
+unregistered name is `422` `unknown_tool`, the code this route uses.
+
+#### Reading effective policy
+
+```
+GET /v1/tools/policy?scope=global
+GET /v1/tools/policy?scope=project&scope_id=<project id>
+```
+
+The read side of the write-through, so a settings surface renders its toggles from
+the canonical store instead of echoing what it last wrote. `scope` defaults to
+`global`. It answers one entry per live registry tool (section 4.5), in registry
+order:
+
+```json
+{
+  "tools": [
+    { "name": "send_sms", "executor": "phone",
+      "row": { "enabled": true, "confirm": "always" }, "effective": true },
+    { "name": "web_search", "executor": "mac", "row": null, "effective": false }
+  ]
+}
+```
+
+`row` is the policy row stored at **exactly** the requested scope, or `null` when
+that scope states nothing for the tool (it inherits). `effective` is what a turn at
+that scope would decide: the same `effective_enabled` layering the turn uses
+(section 4.2, narrowest scope first, a phone tool's project `true` ignored), and
+`false` for `web_search` while no search backend is configured, since the turn
+withholds it from both tiers. `effective` is also `false` for every tool while tool
+dispatch is off (section 2.3): nothing can run, so no turn would call it, whatever the
+rows say. So a project view with no row for a globally enabled
+tool reads `row: null, effective: true`.
+
+`chat` is not readable here and, like a `scope_id` that does not match the scope
+(absent for `project`, present for `global`), is `422` `invalid_tool_policy`. An
+unknown project is `404`.
 
 ### 4.5 Catalog read
 
@@ -738,7 +936,7 @@ the orchestrator registry.
   "parameters": {
     "type": "object",
     "properties": {
-      "to": { "type": "string", "description": "Phone number in E.164 form, or a contact name." }
+      "to": { "type": "string", "description": "Who to call: a phone number in E.164 form, a contact name, or a choice label from an earlier ambiguous answer, for example \"Mom (mobile)\" or \"Mom (mobile, #2)\"." }
     },
     "required": ["to"],
     "additionalProperties": false
@@ -748,6 +946,19 @@ the orchestrator registry.
 
 ### 6.2 Notes on the v1 set
 
+- Contacts: `send_sms` and `place_call` take `to` as a phone number or a contact name, and the
+  phone resolves a name (the address book never leaves it). Number-shaped input ("+1 (415)
+  555-0123", "415.555.0123") is normalized and used as is. Otherwise `to` matches a display
+  name or nickname exactly, then a number label the owner was just offered (`Mom (mobile)`,
+  or `Mom (mobile, #2)`), then whole leading words of a name, ignoring case, accents,
+  punctuation, and emoji: "jose" finds "José García" and "mom" finds "Mom Smith", but "dan"
+  never finds "Daniela". Every word of the query must be at least 2 characters (punctuation
+  splits "D'Angelo" and "J. Smith" into one-letter words, which never match), so a fragment
+  cannot text the wrong person or list the address book. A full name still matches exactly. No match is `bad_arguments`; more than one number is
+  `ambiguous` (section 3.6). Resolution happens
+  before the owner is asked to confirm, so the confirmation names the real recipient and an
+  ambiguous or unknown name is refused without a card. Needs `READ_CONTACTS` (the `contacts`
+  capability, section 4.3).
 - Shizuku-backed tools (`toggle_setting`, `app_control`, and `set_location_mode`
   when it uses Shizuku) are all `high` and gated behind both the policy toggle
   and the `shizuku: true` flag in `caps.report`.

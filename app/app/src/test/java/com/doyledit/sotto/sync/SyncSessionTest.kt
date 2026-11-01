@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
@@ -147,7 +148,9 @@ class SyncSessionTest {
             runCurrent()
 
             assertTrue(mirror.pending().isEmpty())
-            assertEquals(44_232L, mirror.cursor())
+            assertEquals(50L, mirror.snapshot.value.records.getValue("c1").change.updatedAt)
+            // The winner sits far above the drained cursor, so the cursor waits for a batch.
+            assertEquals(0L, mirror.cursor())
             assertEquals(1, stream.sentOfType("push").size)
         }
 
@@ -320,6 +323,282 @@ class SyncSessionTest {
 
             assertEquals(listOf("after"), mirror.snapshot.value.live(SyncEntity.Chat).map { it.id })
         }
+
+    @Test
+    fun `the listener hears each applied change and the end of the drain before the first push`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val outbox = SyncOutbox(mirror)
+            val heard = mutableListOf<String>()
+            val stream = FakeSyncStream()
+            val listener =
+                object : SyncSessionListener {
+                    override suspend fun onRemote(change: SyncChange) {
+                        heard += "remote:${change.id}"
+                    }
+
+                    override suspend fun afterDrain() {
+                        heard += "drained:push=${stream.sentOfType("push").size}"
+                        // A write the listener makes here must ride the session's first push.
+                        outbox.write(localChat("seeded", updatedAt = 50))
+                    }
+                }
+            backgroundScope.launch {
+                SyncSession(stream, mirror, outbox, pingIntervalMillis = FOREVER, listener = listener).run()
+            }
+            runCurrent()
+            stream.reply(helloAck(head = 2))
+            runCurrent()
+            stream.reply(batch(listOf(macChat("c1", seq = 1)), nextCursor = 1, hasMore = true))
+            runCurrent()
+            stream.reply(batch(listOf(macChat("c2", seq = 2)), nextCursor = 2, hasMore = false))
+            runCurrent()
+            // A live batch after the drain is heard too, but the drain hook does not run again.
+            stream.reply(batch(listOf(macChat("c3", seq = 3)), nextCursor = 3, hasMore = false))
+            runCurrent()
+
+            assertEquals(listOf("remote:c1", "remote:c2", "drained:push=0", "remote:c3"), heard)
+            val pushed =
+                stream.onlySentOfType("push")["changes"]?.jsonArray?.map { it.jsonObject["id"]?.jsonPrimitive?.content }
+            assertEquals(listOf("seeded"), pushed)
+        }
+
+    @Test
+    fun `a failing listener does not end the session`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val listener =
+                object : SyncSessionListener {
+                    override suspend fun onRemote(change: SyncChange): Unit = throw java.io.IOException("disk")
+
+                    override suspend fun afterDrain(): Unit = throw java.io.IOException("disk")
+                }
+            val stream = FakeSyncStream()
+            backgroundScope.launch {
+                SyncSession(stream, mirror, SyncOutbox(mirror), pingIntervalMillis = FOREVER, listener = listener).run()
+            }
+            drain(stream)
+
+            stream.reply(batch(listOf(macChat("live", seq = 9)), nextCursor = 9, hasMore = false))
+            runCurrent()
+
+            assertEquals(listOf("live"), mirror.snapshot.value.live(SyncEntity.Chat).map { it.id })
+        }
+
+    @Test
+    fun `more than 500 dirty records go out in pushes of at most 500, each after the previous ack`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val outbox = SyncOutbox(mirror)
+            repeat(1_200) { i -> outbox.write(localChat("local-$i", updatedAt = 10L + i)) }
+            val stream = FakeSyncStream()
+            backgroundScope.launch { session(stream, mirror, outbox).run() }
+            drain(stream)
+
+            var seq = 0L
+            repeat(3) { round ->
+                val pushes = stream.sentOfType("push")
+                assertEquals("push ${round + 1} waits for the previous ack", round + 1, pushes.size)
+                val changes = pushes.last()["changes"]?.jsonArray.orEmpty()
+                val ids = changes.map { it.jsonObject["id"]?.jsonPrimitive?.content }
+                assertEquals(if (round < 2) 500 else 200, ids.size)
+                stream.reply(
+                    buildJsonObject {
+                        put("type", "push_ack")
+                        putJsonArray("results") {
+                            ids.forEach { id ->
+                                add(
+                                    buildJsonObject {
+                                        put("id", id)
+                                        put("status", "applied")
+                                        put("seq", ++seq)
+                                    },
+                                )
+                            }
+                        }
+                    },
+                )
+                runCurrent()
+            }
+
+            assertEquals(3, stream.sentOfType("push").size)
+            assertTrue(mirror.pending().isEmpty())
+        }
+
+    @Test
+    fun `a push whose ack was lost is cleared by the same record in the next drain, not pushed forever`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val outbox = SyncOutbox(mirror)
+            // A seeded record already carries this phone's writer id, so the Mac's copy of
+            // it ties under LWW rather than beating a blank writer.
+            val pushed = localChat("c1", updatedAt = 9).copy(updatedBy = "phone-endpoint")
+            assertTrue(outbox.seed(pushed))
+
+            // The Mac applies the push, but the link drops before its push_ack arrives.
+            val first = FakeSyncStream()
+            backgroundScope.launch { session(first, mirror, outbox).run() }
+            drain(first)
+            assertEquals(1, first.sentOfType("push").size)
+            first.endOfStream()
+            runCurrent()
+
+            // Reconnect: the drain carries the very record the phone pushed, with its seq.
+            val second = FakeSyncStream()
+            backgroundScope.launch { session(second, mirror, outbox).run() }
+            runCurrent()
+            second.reply(helloAck(head = 12))
+            runCurrent()
+            second.reply(batch(listOf(pushed.copy(seq = 12)), nextCursor = 12, hasMore = false))
+            runCurrent()
+            // Answer any push the way the Mac does when it already holds the record: stale,
+            // with that same record as the winner.
+            repeat(3) {
+                second.sentOfType("push").drop(it).forEach { push -> second.reply(staleSelfAck(push)) }
+                runCurrent()
+            }
+
+            assertTrue("re-pushed ${second.sentOfType("push").size} times", second.sentOfType("push").size <= 1)
+            assertTrue(mirror.pending().isEmpty())
+            assertEquals(12L, mirror.snapshot.value.records.getValue("c1").change.seq)
+        }
+
+    @Test
+    fun `a stale ack whose winner is the pushed record itself clears it and does not resend`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val outbox = SyncOutbox(mirror)
+            assertTrue(outbox.seed(localChat("c1", updatedAt = 9).copy(updatedBy = "phone-endpoint")))
+            val stream = FakeSyncStream()
+            backgroundScope.launch { session(stream, mirror, outbox).run() }
+            drain(stream)
+
+            stream.reply(staleSelfAck(stream.onlySentOfType("push"), seq = 12))
+            runCurrent()
+
+            assertEquals(1, stream.sentOfType("push").size)
+            assertTrue(mirror.pending().isEmpty())
+        }
+
+    @Test
+    fun `an ack that leaves a record unresolved does not cause a second immediate push`() =
+        runTest {
+            val unresolving =
+                mapOf(
+                    "stale without a winner" to
+                        buildJsonObject {
+                            put("id", "c1")
+                            put("status", "stale")
+                        },
+                    "applied without a seq" to
+                        buildJsonObject {
+                            put("id", "c1")
+                            put("status", "applied")
+                        },
+                    "an unknown status" to
+                        buildJsonObject {
+                            put("id", "c1")
+                            put("status", "deferred")
+                        },
+                    "a result with no id" to
+                        buildJsonObject {
+                            put("status", "applied")
+                            put("seq", 5)
+                        },
+                )
+            unresolving.forEach { (case, result) ->
+                val mirror = InMemorySyncMirror()
+                val outbox = SyncOutbox(mirror)
+                outbox.write(localChat("c1", updatedAt = 9))
+                val stream = FakeSyncStream()
+                val job = backgroundScope.launch { session(stream, mirror, outbox).run() }
+                drain(stream)
+
+                stream.reply(pushAck(result))
+                runCurrent()
+                assertEquals("$case: an immediate re-push", 1, stream.sentOfType("push").size)
+
+                // The next local write goes out, so the record is not stranded for good.
+                outbox.write(localChat("c2", updatedAt = 10))
+                runCurrent()
+                val pushes = stream.sentOfType("push")
+                assertEquals("$case: the next write must be pushed", 2, pushes.size)
+                assertTrue(case, "c2" in pushedIds(pushes.last()))
+                job.cancel()
+            }
+        }
+
+    @Test
+    fun `a push_ack with no push in flight does not let a second push out before the first is answered`() =
+        runTest {
+            val mirror = InMemorySyncMirror()
+            val outbox = SyncOutbox(mirror)
+            outbox.write(localChat("c1", updatedAt = 9))
+            val stream = FakeSyncStream()
+            backgroundScope.launch { session(stream, mirror, outbox).run() }
+            drain(stream)
+            val applied =
+                pushAck(
+                    buildJsonObject {
+                        put("id", "c1")
+                        put("status", "applied")
+                        put("seq", 1)
+                    },
+                )
+            stream.reply(applied)
+            runCurrent()
+            // A duplicate of that ack, answering a push that is no longer in flight.
+            stream.reply(applied)
+            runCurrent()
+            assertTrue(mirror.pending().isEmpty())
+
+            outbox.write(localChat("c2", updatedAt = 10))
+            runCurrent()
+            assertEquals(2, stream.sentOfType("push").size)
+            outbox.write(localChat("c3", updatedAt = 11))
+            runCurrent()
+            assertEquals("push 2 is still unanswered", 2, stream.sentOfType("push").size)
+
+            stream.reply(
+                pushAck(
+                    buildJsonObject {
+                        put("id", "c2")
+                        put("status", "applied")
+                        put("seq", 2)
+                    },
+                ),
+            )
+            runCurrent()
+            val pushes = stream.sentOfType("push")
+            assertEquals(3, pushes.size)
+            assertEquals(listOf("c3"), pushedIds(pushes.last()))
+        }
+
+    private fun pushAck(vararg results: JsonObject) =
+        buildJsonObject {
+            put("type", "push_ack")
+            putJsonArray("results") { results.forEach { add(it) } }
+        }
+
+    /** The Mac's answer to a push of records it already holds: stale, each its own winner. */
+    private fun staleSelfAck(
+        push: JsonObject,
+        seq: Long = 12,
+    ) = pushAck(
+        *push["changes"]
+            ?.jsonArray
+            .orEmpty()
+            .map { change ->
+                buildJsonObject {
+                    put("id", change.jsonObject["id"]?.jsonPrimitive?.content)
+                    put("status", "stale")
+                    put("winner", JsonObject(change.jsonObject + ("seq" to JsonPrimitive(seq))))
+                }
+            }.toTypedArray(),
+    )
+
+    private fun pushedIds(push: JsonObject): List<String?> =
+        push["changes"]?.jsonArray.orEmpty().map { it.jsonObject["id"]?.jsonPrimitive?.content }
 
     /** Walk a fresh session through its handshake and empty drain. */
     private fun kotlinx.coroutines.test.TestScope.drain(stream: FakeSyncStream) {

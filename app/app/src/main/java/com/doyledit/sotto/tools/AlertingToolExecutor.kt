@@ -46,6 +46,13 @@ class AlertingToolExecutor(
         return outcome
     }
 
+    // Forwarded untouched and without an alert: a refusal before the owner is asked (an ambiguous
+    // contact) is the model's cue to ask a question, not an action that failed.
+    override suspend fun prepare(
+        tool: String,
+        arguments: JsonElement,
+    ): ToolPreparation = delegate.prepare(tool, arguments)
+
     private companion object {
         /** What an executor that threw without a message is reported as. */
         const val ACTION_FAILED = "The action failed."

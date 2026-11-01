@@ -26,22 +26,8 @@ mkdir -p "$agents_dir" "$SOTTO_HOME/logs" "$SOTTO_HOME/run" "$SOTTO_HOME/config"
     "$SOTTO_HOME/secrets" "$SOTTO_HOME/sidecar"
 chmod 700 "$SOTTO_HOME/secrets"
 
-render() {
-    # Substitute @TOKEN@ placeholders with the sourced values. Every token used in
-    # the templates is listed here, so a missing one fails loud rather than shipping
-    # a literal @TOKEN@ into a running service.
-    sed \
-        -e "s|@SOTTO_HOME@|${SOTTO_HOME}|g" \
-        -e "s|@ORCH_BIN@|${ORCH_BIN}|g" \
-        -e "s|@SIDECAR_BIN@|${SIDECAR_BIN}|g" \
-        -e "s|@OLLAMA_BIN@|${OLLAMA_BIN}|g" \
-        -e "s|@OLLAMA_KEEP_ALIVE@|${OLLAMA_KEEP_ALIVE:--1}|g" \
-        -e "s|@SOTTO_ORCH_HOST@|${SOTTO_ORCH_HOST:-127.0.0.1}|g" \
-        -e "s|@SOTTO_ORCH_PORT@|${SOTTO_ORCH_PORT:-8000}|g" \
-        -e "s|@DATABASE_URL@|${DATABASE_URL}|g" \
-        -e "s|@SOTTO_IROH_BIND_PORT@|${SOTTO_IROH_BIND_PORT:-0}|g" \
-        "$1"
-}
+# shellcheck source=render.sh
+source "$here/render.sh"
 
 domain="gui/$(id -u)"
 for template in "$here"/launchd/*.plist.template; do

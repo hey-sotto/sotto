@@ -68,7 +68,7 @@ These are the canonical JSON objects returned by the API. The Pydantic response 
   "id": "9b2d7c1e-4a3f-4e2b-bf17-0c2a5d8e9f10",
   "name": "Planning Work",
   "instructions": "Be concise. Default to checklists.",
-  "tool_overrides": { "send_sms": true, "calendar": true },
+  "tool_overrides": { "web_search": true, "send_sms": false },
   "memory_overrides": { "enabled": true, "top_k": 3 },
   "created_at": 1751049600.0
 }
@@ -79,7 +79,7 @@ These are the canonical JSON objects returned by the API. The Pydantic response 
 | `id` | string (uuid) | Server-generated. |
 | `name` | string, 1..200 chars | Required on create. |
 | `instructions` | string or null | Project-level system instructions (design doc scope 2). Defaults to `null`. |
-| `tool_overrides` | object (string to bool) | Per-project tool enable/disable overrides. Defaults to `{}`. Keys are tool ids; values are booleans. The orchestrator does not validate the keys against the tool registry at this layer; it stores them verbatim. |
+| `tool_overrides` | object (string to bool) | Per-project tool enable/disable overrides. Defaults to `{}`. Keys are tool ids; values are booleans. A derived read: it is the project's `scope='project'` rows in `tool_policy` (tools.md 4.2), not a stored field. Every key must be a registered tool (an unknown name is a `422` `unknown_tool`, the code `PUT /v1/tools/policy` uses). A phone tool can only be set to `false` here (see 4.11). |
 | `memory_overrides` | object | Per-project memory sharing controls (memory.md section 5). Defaults to `{}`, which inherits every deployment memory default. Holds only the knobs the project has set, from `enabled`, `top_k`, `min_similarity`, `token_budget`, and `auto_capture`; an out-of-range value is rejected at the store boundary. |
 | `created_at` | number | Unix seconds. |
 
@@ -173,13 +173,13 @@ Request:
 {
   "name": "Planning Work",
   "instructions": "Be concise. Default to checklists.",
-  "tool_overrides": { "send_sms": true }
+  "tool_overrides": { "web_search": true }
 }
 ```
 
 - `name` is required, 1..200 chars after trim.
 - `instructions` optional, defaults to `null`.
-- `tool_overrides` optional, defaults to `{}`.
+- `tool_overrides` optional, defaults to `{}`. Each entry is written as a project-scope `tool_policy` row. An unregistered tool name is a `422` `unknown_tool`, and a phone tool set to `true` is a `422` `invalid_tool_policy` (see 4.11).
 
 Response `201 Created`, body is the Project object (Section 3.1).
 
@@ -328,7 +328,7 @@ Updates a project's mutable fields. `id` and `created_at` are immutable. Body (e
 {
   "name": "Planning Work",
   "instructions": "Be concise. Default to checklists.",
-  "tool_overrides": { "send_sms": true },
+  "tool_overrides": { "web_search": true },
   "memory_overrides": { "enabled": true, "top_k": 3 }
 }
 ```
@@ -340,6 +340,8 @@ Updates a project's mutable fields. `id` and `created_at` are immutable. Body (e
 - key present and `null`: `instructions` is cleared; `tool_overrides` resets to `{}`; `memory_overrides` resets to inherit every deployment knob. `name` is the exception: a project always has a name, so an explicit `null` name is a `422`, not a clear.
 
 `tool_overrides` and `memory_overrides` are **replacements, not merges**: a client that wants to drop one override sends the whole remaining map. Merge semantics would leave no way to remove a key.
+
+`tool_overrides` is stored as project-scope rows in `tool_policy` (tools.md 4.2), not in the `projects.tool_overrides` column, which is kept in the schema but neither read nor written. A replacement writes a row (`enabled` = the value) for every key sent and deletes the project's row for every tool not sent, so an absent tool inherits the global toggle. With phone sync configured (`SOTTO_SIDECAR_SOCKET`), those writes go through the sync change log instead of straight to the rows: each changed key is a `tool_toggle` upsert (keeping its confirmation) and each dropped one a tombstone, stamped with the Mac's endpoint id and projected onto the rows by the log (tools.md 4.4); a request that carries `tool_overrides` before the Mac's id is known (the sidecar has not answered within 5 s) is a `503` `sync_starting` with nothing changed, and one that arrives while the stores are locked (a panic lock, or an encrypted store whose key the phone has not delivered yet) is a `503` `orchestrator_locked` with nothing changed. The PATCH is not atomic across the two halves: the other fields in the body (`name`, `instructions`, `memory_overrides`) are written first and the toggles published after, so a publish that fails answers `500` with those fields already changed. Every write here is idempotent, so a retry with the same body converges. `POST /v1/projects` with non-empty `tool_overrides` does the same once the project exists, and if that publish fails it removes the just-created project (tombstoning any toggle it already published) before answering `500`, so a client's retry cannot leave a duplicate; a `503` `sync_starting` or `orchestrator_locked` creates no project at all. `GET` derives the map from the rows, so a row written elsewhere (the sync `tool_toggle` projection) shows up here. A phone tool (`executor: phone`) can only be turned off per project, because `tool.invoke` carries no project for the phone to check and the resolver ignores a project-scope `true` for it; a request that sets one to `true` is a `422` with `error.code: "invalid_tool_policy"` and nothing is changed, and a key that is not a registered tool is a `422` `unknown_tool` with nothing changed either. Mac tools layer fully.
 
 - `name`, when present, is 1..200 chars after trim, as on create.
 - Unknown body fields are rejected with `422` (`extra="forbid"`).
@@ -362,6 +364,8 @@ This is not a free choice: `sync.md` section 9.1 already ratifies exactly this c
 (An earlier draft of this section detached the chats, on the reasoning that a container's deletion should not destroy conversations. That reasoning loses to the convergence requirement above; the warning in the client UI is where the destructiveness is made plain instead.)
 
 Response `204 No Content` with an empty body, or `404` if no such project (detail `unknown project: <id>`).
+
+With phone sync configured, the route first checks the project exists (`404` otherwise), then tombstones every live `tool_toggle` record of the project in the change log, then runs the store delete, then the memory sweep. Tombstoning first means no reconcile or phone mirror keeps a switch for a project that is gone whichever later step fails (tools.md 4.4), and because the tombstones are idempotent, a delete that answered `500` after them (a store fault, with the project still present) can be retried and finishes cleanly. Both refusals come before that check, with nothing deleted: a delete before the Mac's endpoint id is known is a `503` `sync_starting`, and a delete while the stores are locked (a panic lock, or an encrypted store whose key the phone has not delivered yet) is a `503` `orchestrator_locked`.
 
 The memory cascade is composed at the HTTP layer rather than inside `ChatStore`: memories live in their own store (memory.md section 6), and the chat store has no handle on it. The store contract in Section 5 therefore covers the chats, messages, and tool policies, and the route adds the memory sweep.
 
@@ -407,6 +411,16 @@ class ChatStore(ABC):
     # Every field defaults to UNSET (leave unchanged), so an explicit None can
     # clear `instructions` without being confused with omitting it.
     # Raises KeyError if the project does not exist.
+
+    def project_tool_overrides(self, project_id: ProjectId) -> dict[str, bool]: ...
+    def project_tool_overrides_many(
+        self, project_ids: Sequence[ProjectId]
+    ) -> dict[ProjectId, dict[str, bool]]: ...
+    # The batched form, one entry per requested id (an empty map for none), so
+    # `GET /v1/projects` reads a page of overrides in one query.
+    # The project's override map, derived from its scope='project' tool_policy
+    # rows. `create_project` and `update_project` write those rows (a replacement
+    # deletes the rows for tools not in the map); `Project` carries no such field.
 
     def delete_project(self, project_id: ProjectId) -> None: ...
     # Deletes the project, cascading to its chats (and their messages and
@@ -465,7 +479,7 @@ The current `store.py` must change as follows. These are the only behavioral cha
 
 - `Message` gains `id: str` (uuid, server-generated) and `chat_id: str`. `created_at` stays.
 - `Chat` gains `title: str | None = None` and `created_at: float`. The `project_id` field becomes `ProjectId | None`. The in-list-response serialization drops the `messages` field; the dataclass may keep `messages` for `InMemoryChatStore`'s convenience but it is not part of the REST chat object.
-- `Project` gains `instructions: str | None = None`, `tool_overrides: dict[str, bool]` (default `{}`), and `created_at: float`.
+- `Project` gains `instructions: str | None = None` and `created_at: float`. Its tool overrides are project-scope `tool_policy` rows, read through `project_tool_overrides`, not a field.
 - `create_project` gains the `instructions` and `tool_overrides` parameters.
 - `create_chat` makes `project_id` optional and nullable; raises `KeyError` only when a non-null `project_id` is unknown.
 - `append_message` returns the stored `Message` (with assigned `id` and `created_at`) instead of the `Chat`. This is a return-type change from the baseline; the only current caller is the completions stub, which is updated in the same PR.
@@ -570,7 +584,7 @@ The schema uses only SQLAlchemy types that map cleanly onto both SQLite and Post
 | `name`, `title`, `instructions` | `String` / `Text` | `TEXT` | `TEXT` / `VARCHAR` |
 | `role`, `content` | `Text` | `TEXT` | `TEXT` |
 | `created_at` | `Float` (or `Numeric`) | `REAL` | `DOUBLE PRECISION` |
-| `tool_overrides`, `memory_overrides` | `JSON` | `TEXT` (JSON1) | `JSONB` is allowed; portable default is `JSON` |
+| `memory_overrides` (and the legacy, unread `tool_overrides`) | `JSON` | `TEXT` (JSON1) | `JSONB` is allowed; portable default is `JSON` |
 
 Tables: `projects`, `chats` (`project_id` nullable foreign key to `projects.id`), `messages` (`chat_id` foreign key to `chats.id`, indexed). Add an index on `messages(chat_id, created_at, id)` for the chronological list query and on `chats(project_id, created_at, id)` for the filtered chat list.
 

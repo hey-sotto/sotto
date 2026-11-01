@@ -31,16 +31,31 @@ The moving parts:
   pending human. Exactly one terminal result is produced per invocation; a late or
   duplicate ``tool.result`` for a resolved or cancelled invocation is dropped.
 
-The stream is bound to one verified peer whose NodeId the sidecar delivers once at
+Each stream is bound to one verified peer whose NodeId the sidecar delivers once at
 attach time (tools.md section 3.1); there is no per-frame authorization side
-channel over the raw passthrough, so one control stream carries exactly one peer.
+channel over the raw passthrough, so one control stream carries exactly one peer,
+and a frame only touches the invocations that were sent on its own stream.
+
+The channel attaches eagerly. :meth:`SidecarControlChannel.start` (the lifespan
+calls it) runs a background loop that always keeps one ``control.attach``
+pending, so a phone's stream is taken, and its opening ``caps.report`` read and
+audited, as soon as the phone connects rather than on the first tool call. The
+loop retries a failed attach (the sidecar absent, restarting, or not answering)
+with a capped backoff, the same shape as the sync acceptor's. The channel holds
+the newest stream per peer: a phone that reconnects replaces its older stream,
+which is closed, so a dead stream queued in the sidecar never shadows a live one.
+A tool call goes to the peer whose stream attached most recently.
+
+A tool call's ``turn_id`` is the one bound by :func:`turn_scope`. The completion
+route binds it from the ``X-Sotto-Turn-Id`` header (api.md section 7.7), which the
+phone sends on a voice turn so it can match a confirmation request to the turn it
+spoke; with no header each invocation gets a fresh id.
 
 A few public seams here are working and covered by tests but have no production
 caller yet: :meth:`SidecarControlChannel.granted_capabilities` is staged for the
 compose-time capability gate (``resolve_exposure`` / ``ToolExposure`` in
-:mod:`orchestrator.tools`), and :func:`turn_scope` with
-:meth:`SidecarControlChannel.cancel_turn` are staged for the voice barge-in path.
-Their per-symbol docstrings note the intended consumer.
+:mod:`orchestrator.tools`), and :meth:`SidecarControlChannel.cancel_turn` is staged
+for the voice barge-in path. Their per-symbol docstrings note the intended consumer.
 """
 
 from __future__ import annotations
@@ -49,7 +64,7 @@ import asyncio
 import contextlib
 import contextvars
 import logging
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -57,18 +72,28 @@ from typing import Any, Protocol
 from orchestrator import appctrl
 from orchestrator.audit import AuditLog, PermissionGrant
 from orchestrator.model.types import ConfirmDecision, ToolCall, ToolResult, ToolSpec
+from orchestrator.sidecar import SidecarError
 from orchestrator.tools import capability_available
 
 _logger = logging.getLogger(__name__)
+
+RETRY_INITIAL_S = 0.5
+"""The first wait after an attach fails; it doubles on each failure."""
+
+RETRY_MAX_S = 30.0
+"""The longest wait between two attach attempts."""
+
+CLOSE_TIMEOUT_S = 2.0
+"""How long closing a dropped or replaced stream may take before it is abandoned."""
 
 # Cap each rendered argument in a confirmation-card summary so a long value cannot
 # bloat the card text or the narrated line.
 _MAX_SUMMARY_ARG_LEN = 40
 
-# The orchestrator has no turn_id of its own today, so the channel takes one from
-# this contextvar when a caller (a future voice/barge-in path) sets a turn scope,
-# and otherwise mints a fresh ULID per invocation. Threading it here keeps the
-# ``ToolChannel`` Protocol and the agent loop untouched (tools.md 3.2 turn_id).
+# The turn id a tool call carries. The completion route binds it from the phone's
+# ``X-Sotto-Turn-Id`` header (api.md 7.7) for the whole turn, streamed or buffered;
+# outside a scope the channel mints a fresh ULID per invocation. Threading it here
+# keeps the ``ToolChannel`` Protocol and the agent loop untouched (tools.md 3.2).
 _current_turn_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "sotto_current_turn_id", default=None
 )
@@ -78,10 +103,12 @@ _current_turn_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 def turn_scope(turn_id: str) -> Iterator[None]:
     """Bind a ``turn_id`` for every tool invocation dispatched inside the block.
 
-    Lets a caller group a turn's invocations under one id so a barge-in can cancel
-    the whole turn (tools.md section 3.7). Outside any scope the channel mints a
-    fresh id per invocation. No production path binds a scope yet; its consumer is
-    the voice barge-in path, and today it is exercised only by tests.
+    Groups a turn's invocations under one id, so the phone can match a
+    confirmation request to the voice turn it sent and either side can cancel the
+    whole turn (tools.md sections 3.2 and 3.7). Outside any scope the channel mints
+    a fresh id per invocation. The completion route binds it from the
+    ``X-Sotto-Turn-Id`` header; a streamed turn's body binds it through
+    :func:`iterate_in_turn_scope`, since the body runs after the handler returns.
 
     Arguments:
         turn_id: The agent turn id to bind for the duration of the block.
@@ -91,6 +118,37 @@ def turn_scope(turn_id: str) -> Iterator[None]:
         yield
     finally:
         _current_turn_id.reset(token)
+
+
+async def iterate_in_turn_scope[T](body: AsyncIterator[T], turn_id: str) -> AsyncGenerator[T]:
+    """Yield ``body``'s items, running each step of it inside :func:`turn_scope`.
+
+    A streamed response iterates its body after the route handler has returned, so
+    a scope the handler opened has already closed. The scope is bound around each
+    step rather than across a ``yield``: a step always starts and ends in the task
+    that awaits it, so the binding never leaks into the consumer, and a body closed
+    from another task (a client disconnect) still resets cleanly.
+
+    Arguments:
+        body: The iterator to run in the scope.
+        turn_id: The turn id every step binds.
+
+    Yields:
+        Each item of ``body``, unchanged.
+    """
+    try:
+        while True:
+            with turn_scope(turn_id):
+                try:
+                    item = await anext(body)
+                except StopAsyncIteration:
+                    return
+            yield item
+    finally:
+        aclose = getattr(body, "aclose", None)
+        if aclose is not None:
+            with turn_scope(turn_id):
+                await aclose()
 
 
 def current_turn_id() -> str | None:
@@ -124,8 +182,9 @@ class ControlStreamLike(Protocol):
         ...
 
 
-# An async factory that attaches (or re-attaches) a control stream to a phone.
-# Production passes ``SidecarClient.attach_control``; tests pass a fake.
+# An async factory that waits for the next control stream a phone opens. The
+# attach loop calls it again as soon as it returns. Production passes
+# ``SidecarClient.attach_control``; tests pass a fake.
 type Attacher = Callable[[], Awaitable[ControlStreamLike]]
 
 # An optional narration hook fired when the phone shows a confirmation card, so the
@@ -149,6 +208,7 @@ class _Invocation:
     turn_id: str
     requires_confirmation: bool
     future: asyncio.Future[ToolResult]
+    stream: ControlStreamLike
     confirm_received: bool = False
     decision: ConfirmDecision | None = None
 
@@ -157,19 +217,23 @@ class SidecarControlChannel:
     """A :class:`ToolChannel` that round-trips client tool calls to the phone.
 
     Arguments:
-        attacher: An async factory returning a peer-bound control stream. Called
-            lazily on the first invocation and again after a stream drops, so the
-            channel can be constructed before any phone is connected.
+        attacher: An async factory that waits for the next peer-bound control
+            stream. Construction calls nothing; :meth:`start` runs the loop that
+            keeps one call to it pending, so the channel can be built before any
+            sidecar or phone is up.
         tool_timeout: Seconds to wait for a non-confirming tool's result before
             synthesizing a ``timeout`` (tools.md section 3.8).
         human_timeout: The extended budget after a ``tool.confirm_request`` arrives,
             covering the phone-owned human wait.
-        attach_timeout: Seconds to wait to obtain a control stream on demand.
+        attach_timeout: Seconds a tool call waits for a stream when none is
+            attached, before it resolves to ``unavailable``.
         narrator: Optional hook fired when the phone raises a confirmation card.
         audit: Optional append-only audit trail. When set, each inbound
             ``caps.report`` is recorded as a :class:`PermissionGrant` snapshot so
             the granted-capability state is auditable over time (tools.md sections
             4.3 and 7.2). None leaves the grant trail unwritten.
+        retry_initial: The first backoff after a failed attach, in seconds.
+        retry_max: The backoff ceiling, in seconds.
     """
 
     def __init__(
@@ -181,6 +245,8 @@ class SidecarControlChannel:
         attach_timeout: float = 5.0,
         narrator: ConfirmNarrator | None = None,
         audit: AuditLog | None = None,
+        retry_initial: float = RETRY_INITIAL_S,
+        retry_max: float = RETRY_MAX_S,
     ) -> None:
         self._attacher = attacher
         self._tool_timeout = tool_timeout
@@ -188,10 +254,26 @@ class SidecarControlChannel:
         self._attach_timeout = attach_timeout
         self._narrator = narrator
         self._audit = audit
+        self._retry_initial = retry_initial
+        self._retry_max = retry_max
 
-        self._stream: ControlStreamLike | None = None
-        self._reader_task: asyncio.Task[None] | None = None
-        self._attach_lock = asyncio.Lock()
+        # The newest stream per peer, in attach order: the last entry is the peer a
+        # tool call targets. Each stream has one reader task, which owns the
+        # stream's lifetime (it closes the stream when it ends, however it ends).
+        self._streams: dict[str, ControlStreamLike] = {}
+        self._readers: dict[ControlStreamLike, asyncio.Task[None]] = {}
+        self._any_stream = asyncio.Event()
+        # Set while the attach loop's latest attempt could not reach the sidecar at
+        # all, so a tool call fails at once instead of waiting for a phone that
+        # cannot attach. Cleared as each attempt starts.
+        self._sidecar_down = asyncio.Event()
+        # Set by a tool call that failed fast on a down sidecar, to cut the attach
+        # loop's backoff short: a sidecar that came back is then noticed by the
+        # next call, not up to ``retry_max`` later.
+        self._retry_now = asyncio.Event()
+        self._attach_task: asyncio.Task[None] | None = None
+        # Tasks closing a replaced stream, so the attach loop never waits on one.
+        self._retiring: set[asyncio.Task[None]] = set()
         self._pending: dict[str, _Invocation] = {}
         self._caps: dict[str, _Caps] = {}
         # Strong references to in-flight confirm-narrator tasks. Holding them keeps
@@ -199,6 +281,27 @@ class SidecarControlChannel:
         # exception it raises; each task removes itself on completion.
         self._narrator_tasks: set[asyncio.Task[None]] = set()
         self._closing = False
+
+    @property
+    def running(self) -> bool:
+        """Whether the attach loop is alive."""
+        return self._attach_task is not None and not self._attach_task.done()
+
+    @property
+    def peers(self) -> tuple[str, ...]:
+        """The peers with an attached stream, oldest attach first, newest last."""
+        return tuple(self._streams)
+
+    async def start(self) -> None:
+        """Start the attach loop that keeps one ``control.attach`` pending; returns at once.
+
+        Idempotent while running. After :meth:`aclose` it starts the channel again.
+        """
+        if self.running:
+            return
+        self._closing = False
+        self._attach_task = asyncio.create_task(self._attach_loop(), name="tool-control-attach")
+        self._attach_task.add_done_callback(_log_unexpected_exit)
 
     def granted_capabilities(self, peer_node_id: str | None = None) -> tuple[set[str], bool]:
         """Return a peer's granted capabilities, or none until its first report.
@@ -214,15 +317,15 @@ class SidecarControlChannel:
         it has no live caller yet and today is exercised only by tests.
 
         Arguments:
-            peer_node_id: The peer to look up, or None for the currently attached
-                stream's peer.
+            peer_node_id: The peer to look up, or None for the peer a tool call
+                targets (the newest attached stream's).
 
         Returns:
             The granted capability keys and the Shizuku flag, both empty/false when
             no report has been received.
         """
         if peer_node_id is None:
-            peer_node_id = self._stream.peer_node_id if self._stream is not None else None
+            peer_node_id = self._newest_peer()
         caps = self._caps.get(peer_node_id) if peer_node_id is not None else None
         if caps is None:
             return set(), False
@@ -233,9 +336,10 @@ class SidecarControlChannel:
     ) -> ToolResult:
         """Round-trip one client tool call to the phone and return its result.
 
-        Attaches a control stream on demand, refuses a call whose capability the
-        phone has not granted (defense in depth, tools.md Appendix B), sends
-        ``tool.invoke``, and awaits the single terminal ``tool.result`` within the
+        Uses the newest attached stream (waiting up to the attach budget when none
+        is attached yet), refuses a call whose capability the phone has not
+        granted (defense in depth, tools.md Appendix B), sends ``tool.invoke``,
+        and awaits the single terminal ``tool.result`` within the
         section 3.8 budget, extending it once a confirmation card is raised.
 
         Arguments:
@@ -252,14 +356,11 @@ class SidecarControlChannel:
         if self._closing:
             return _unavailable("phone_unreachable", "the control channel is closed")
 
-        try:
-            stream = await self._ensure_attached()
-        except Exception as exc:
-            # Any failure to obtain a stream is a phone-unreachable outcome, not a
-            # turn-failing exception: the loop feeds the model an unavailable tool
-            # message and moves on (tool_dispatch.py contract). CancelledError is a
-            # BaseException, so a real cancellation still propagates past this.
-            _logger.warning("control-stream attach failed: %s", exc)
+        stream = await self._target_stream()
+        if stream is None:
+            # No phone is connected: a phone-unreachable outcome, not a turn-failing
+            # exception. The loop feeds the model an unavailable tool message and
+            # moves on (tool_dispatch.py contract).
             return _unavailable("phone_unreachable", "no phone control stream is attached")
 
         peer = stream.peer_node_id
@@ -282,7 +383,10 @@ class SidecarControlChannel:
         invocation_id = call.id
         future: asyncio.Future[ToolResult] = asyncio.get_running_loop().create_future()
         inv = _Invocation(
-            turn_id=turn_id, requires_confirmation=requires_confirmation, future=future
+            turn_id=turn_id,
+            requires_confirmation=requires_confirmation,
+            future=future,
+            stream=stream,
         )
         self._pending[invocation_id] = inv
 
@@ -333,23 +437,109 @@ class SidecarControlChannel:
             other is not inv and other.turn_id == inv.turn_id for other in self._pending.values()
         )
         if not others:
-            await self._send_turn_cancel(inv.turn_id, "timeout")
+            await self._send_turn_cancel(inv.turn_id, "timeout", inv.stream)
         return ToolResult(
             status="timeout",
             error={"code": "timeout", "message": "the phone did not respond in time"},
         )
 
-    async def _ensure_attached(self) -> ControlStreamLike:
-        """Return the attached stream, obtaining one on demand under a lock."""
-        if self._stream is not None:
-            return self._stream
-        async with self._attach_lock:
-            if self._stream is not None:
-                return self._stream
-            stream = await asyncio.wait_for(self._attacher(), self._attach_timeout)
-            self._stream = stream
-            self._reader_task = asyncio.create_task(self._reader_loop(stream))
-            return stream
+    def _newest_peer(self) -> str | None:
+        """The peer whose stream attached most recently, or None with no stream."""
+        return next(reversed(self._streams), None)
+
+    async def _target_stream(self) -> ControlStreamLike | None:
+        """Return the newest attached stream, waiting (bounded) for one to attach.
+
+        Only a running channel waits: a channel that was never started, or was
+        closed, has no loop that could attach one. Nor does a channel whose latest
+        attach could not reach the sidecar at all, since no phone can attach
+        through it; the wait also ends early if an attempt fails that way meanwhile.
+        A call that finds the sidecar down wakes the attach loop to retry now
+        rather than after the rest of its backoff, and still fails at once.
+        """
+        if not self._streams and self.running and self._sidecar_down.is_set():
+            self._retry_now.set()
+        elif not self._streams and self.running:
+            waits = [
+                asyncio.ensure_future(self._any_stream.wait()),
+                asyncio.ensure_future(self._sidecar_down.wait()),
+            ]
+            try:
+                await asyncio.wait(
+                    waits, timeout=self._attach_timeout, return_when=asyncio.FIRST_COMPLETED
+                )
+            finally:
+                for wait in waits:
+                    wait.cancel()
+        peer = self._newest_peer()
+        return self._streams[peer] if peer is not None else None
+
+    async def _attach_loop(self) -> None:
+        """Keep one attach pending, adopting every stream it yields."""
+        delay = self._retry_initial
+        failures = 0
+        while True:
+            self._sidecar_down.clear()
+            self._retry_now.clear()
+            try:
+                stream = await self._attacher()
+            except (SidecarError, OSError) as exc:
+                # The sidecar is absent, restarting, or not answering: wait and try
+                # again, loudly only the first time.
+                if _sidecar_unreachable(exc):
+                    self._sidecar_down.set()
+                failures += 1
+                log = _logger.warning if failures == 1 else _logger.debug
+                log("tools: attaching the phone control stream failed (%r); retrying", exc)
+                await self._backoff(delay)
+                delay = min(delay * 2, self._retry_max)
+                continue
+            except Exception:
+                failures += 1
+                _logger.exception("tools: attaching the phone control stream failed unexpectedly")
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, self._retry_max)
+                continue
+            if failures:
+                _logger.info("tools: attached to the sidecar again")
+            failures = 0
+            delay = self._retry_initial
+            await self._adopt(stream)
+
+    async def _backoff(self, delay: float) -> None:
+        """Sleep ``delay`` seconds before the next attach, or less if a call wakes it."""
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._retry_now.wait(), delay)
+
+    async def _adopt(self, stream: ControlStreamLike) -> None:
+        """Make ``stream`` its peer's stream and start reading it; close any older one."""
+        peer = stream.peer_node_id
+        older = self._streams.pop(peer, None)
+        # Re-inserted, so the peer moves to the end: the newest attach is the target.
+        self._streams[peer] = stream
+        self._any_stream.set()
+        self._readers[stream] = asyncio.create_task(
+            self._reader_loop(stream), name="tool-control-reader"
+        )
+        if older is None:
+            _logger.info("tools: control stream attached for %s", peer)
+            return
+        _logger.info("tools: a newer control stream from %s replaced the older one", peer)
+        task = asyncio.create_task(self._retire(older), name="tool-control-retire")
+        self._retiring.add(task)
+        task.add_done_callback(self._retiring.discard)
+
+    async def _retire(self, stream: ControlStreamLike) -> None:
+        """Stop a replaced stream's reader, fail what waits on it, and close it."""
+        reader = self._readers.get(stream)
+        if reader is not None:
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
+        # A reader cancelled before it first ran never reached its own cleanup, so
+        # do it here as well (both steps are safe to repeat).
+        self._on_stream_lost(stream)
+        await _close_quietly(stream)
+        self._readers.pop(stream, None)
 
     async def _reader_loop(self, stream: ControlStreamLike) -> None:
         """Decode inbound frames and drive per-invocation state until the stream ends."""
@@ -364,16 +554,26 @@ class SidecarControlChannel:
                     # A garbled body cannot be routed; drop it rather than tearing
                     # the whole stream down over one bad frame.
                     continue
-                self._handle_message(message, stream.peer_node_id)
+                self._handle_message(message, stream)
         except (OSError, asyncio.IncompleteReadError, ValueError):
             # A transport fault or an oversized frame (past the 1 MiB ceiling) ends
-            # the stream; the finally fails every in-flight invocation.
+            # the stream; the finally fails every in-flight invocation on it.
             pass
+        except Exception:
+            _logger.exception("tools: reading the control stream failed")
         finally:
             self._on_stream_lost(stream)
+            await _close_quietly(stream)
+            if self._readers.get(stream) is asyncio.current_task():
+                del self._readers[stream]
 
-    def _handle_message(self, message: dict[str, Any], peer_node_id: str) -> None:
-        """Route one decoded control message to its per-invocation handler."""
+    def _handle_message(self, message: dict[str, Any], stream: ControlStreamLike) -> None:
+        """Route one decoded control message to its per-invocation handler.
+
+        A frame only reaches the invocations sent on its own stream, so one peer
+        can never resolve, approve, or cancel another peer's tool call.
+        """
+        peer_node_id = stream.peer_node_id
         if appctrl.message_version(message) != appctrl.CTRL_PROTOCOL_VERSION:
             # An unknown protocol version is refused: warn and, if the frame names a
             # turn, abandon it so a mismatched peer cannot leave work hanging
@@ -381,7 +581,7 @@ class SidecarControlChannel:
             _logger.warning("dropping control frame with unknown version %r", message.get("v"))
             turn_id = message.get("turn_id")
             if isinstance(turn_id, str):
-                self._cancel_local_turn(turn_id)
+                self._cancel_local_turn(turn_id, stream)
             return
 
         message_type = message.get("type")
@@ -416,7 +616,7 @@ class SidecarControlChannel:
 
         invocation_id = message.get("invocation_id")
         if message_type == appctrl.TOOL_CONFIRM_REQUEST:
-            inv = self._pending.get(invocation_id) if isinstance(invocation_id, str) else None
+            inv = self._pending_on(stream, invocation_id)
             if inv is not None:
                 inv.confirm_received = True
                 if self._narrator is not None:
@@ -429,28 +629,32 @@ class SidecarControlChannel:
             return
 
         if message_type == appctrl.TOOL_CONFIRM_DECISION:
-            inv = self._pending.get(invocation_id) if isinstance(invocation_id, str) else None
+            inv = self._pending_on(stream, invocation_id)
             decision = message.get("decision")
             if inv is not None and decision in ("approved", "denied"):
                 inv.decision = decision
             return
 
         if message_type == appctrl.TOOL_RESULT:
-            self._resolve_result(message, invocation_id)
+            self._resolve_result(message, self._pending_on(stream, invocation_id))
             return
 
         if message_type == appctrl.TURN_CANCEL:
             turn_id = message.get("turn_id")
             if isinstance(turn_id, str):
-                self._cancel_local_turn(turn_id)
+                self._cancel_local_turn(turn_id, stream)
             return
         # An unknown future type is ignored so forward compatibility is preserved.
 
-    def _resolve_result(self, message: dict[str, Any], invocation_id: object) -> None:
-        """Resolve one invocation's future from a ``tool.result`` frame."""
+    def _pending_on(self, stream: ControlStreamLike, invocation_id: object) -> _Invocation | None:
+        """Return the pending invocation with this id that was sent on ``stream``."""
         if not isinstance(invocation_id, str):
-            return
+            return None
         inv = self._pending.get(invocation_id)
+        return inv if inv is not None and inv.stream is stream else None
+
+    def _resolve_result(self, message: dict[str, Any], inv: _Invocation | None) -> None:
+        """Resolve one invocation's future from a ``tool.result`` frame."""
         if inv is None or inv.future.done():
             # No pending entry (already resolved, cancelled, or a duplicate) means a
             # late result the contract drops: exactly one terminal result per id.
@@ -470,9 +674,17 @@ class SidecarControlChannel:
             )
         )
 
-    def _cancel_local_turn(self, turn_id: str) -> None:
-        """Fail every pending invocation for a cancelled turn (tools.md 3.7)."""
+    def _cancel_local_turn(self, turn_id: str, stream: ControlStreamLike | None = None) -> None:
+        """Fail every pending invocation for a cancelled turn (tools.md 3.7).
+
+        Arguments:
+            turn_id: The turn to abandon.
+            stream: Only fail the invocations sent on this stream (a phone's own
+                ``turn.cancel``), or None for every stream (the Mac's own cancel).
+        """
         for invocation_id, inv in list(self._pending.items()):
+            if stream is not None and inv.stream is not stream:
+                continue
             if inv.turn_id == turn_id and not inv.future.done():
                 inv.future.set_result(
                     ToolResult(
@@ -494,44 +706,95 @@ class SidecarControlChannel:
             turn_id: The agent turn to abandon.
             reason: One of ``barge_in``, ``user_cancel``, ``timeout``, ``error``.
         """
-        await self._send_turn_cancel(turn_id, reason)
+        streams = {
+            id(inv.stream): inv.stream for inv in self._pending.values() if inv.turn_id == turn_id
+        }
+        if not streams:
+            peer = self._newest_peer()
+            if peer is not None:
+                streams[id(self._streams[peer])] = self._streams[peer]
+        for stream in streams.values():
+            await self._send_turn_cancel(turn_id, reason, stream)
         self._cancel_local_turn(turn_id)
 
-    async def _send_turn_cancel(self, turn_id: str, reason: str) -> None:
+    async def _send_turn_cancel(self, turn_id: str, reason: str, stream: ControlStreamLike) -> None:
         """Best-effort ``turn.cancel`` to the phone; a dead stream is ignored."""
-        stream = self._stream
-        if stream is None:
-            return
         try:
             await stream.send_frame(appctrl.encode_turn_cancel(turn_id=turn_id, reason=reason))
         except (OSError, ValueError) as exc:
             _logger.warning("sending turn.cancel failed: %s", exc)
 
     def _on_stream_lost(self, stream: ControlStreamLike) -> None:
-        """Detach a dropped stream and fail every invocation waiting on it."""
-        if self._stream is stream:
-            self._stream = None
-            self._reader_task = None
-        pending, self._pending = self._pending, {}
-        for inv in pending.values():
+        """Detach a dropped stream and fail every invocation that was sent on it."""
+        peer = stream.peer_node_id
+        if self._streams.get(peer) is stream:
+            del self._streams[peer]
+            _logger.info("tools: the control stream for %s closed", peer)
+        if not self._streams:
+            self._any_stream.clear()
+        for invocation_id, inv in list(self._pending.items()):
+            if inv.stream is not stream:
+                continue
+            self._pending.pop(invocation_id, None)
             if not inv.future.done():
                 inv.future.set_result(
                     _unavailable("phone_unreachable", "the control stream closed")
                 )
 
     async def aclose(self) -> None:
-        """Close the channel: stop the reader, drop the stream, fail pending work."""
+        """Close the channel: stop attaching, close every stream, fail pending work.
+
+        Cancelling the pending attach closes its socket, so the sidecar never hands
+        the next phone stream to a consumer that has left.
+        """
         self._closing = True
-        task = self._reader_task
-        self._reader_task = None
-        stream = self._stream
+        task, self._attach_task = self._attach_task, None
         if task is not None and task is not asyncio.current_task():
             task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        if stream is not None:
-            await stream.aclose()
-        self._on_stream_lost(stream)  # type: ignore[arg-type]
+            await asyncio.gather(task, return_exceptions=True)
+        streams = list(self._readers)
+        readers = [r for r in self._readers.values() if r is not asyncio.current_task()]
+        for reader in readers:
+            reader.cancel()
+        # Each reader closes its stream and fails the invocations sent on it.
+        await asyncio.gather(*readers, *self._retiring, return_exceptions=True)
+        for stream in streams:
+            # A reader cancelled before it first ran did neither, so repeat both.
+            self._on_stream_lost(stream)
+            await _close_quietly(stream)
+        self._streams.clear()
+        self._readers.clear()
+        self._any_stream.clear()
+        pending, self._pending = self._pending, {}
+        for inv in pending.values():
+            if not inv.future.done():
+                inv.future.set_result(
+                    _unavailable("phone_unreachable", "the control channel is closed")
+                )
+
+
+async def _close_quietly(stream: ControlStreamLike) -> None:
+    """Close a stream, bounded, logging rather than raising a transport fault."""
+    try:
+        await asyncio.wait_for(stream.aclose(), CLOSE_TIMEOUT_S)
+    except (OSError, TimeoutError) as exc:
+        _logger.debug("tools: closing a control stream failed: %r", exc)
+
+
+def _sidecar_unreachable(exc: BaseException) -> bool:
+    """Whether an attach failed to reach the sidecar at all.
+
+    True for a refused connection (nothing listens on the socket) or a missing
+    socket file, raised bare or as the cause of the client's
+    :class:`~orchestrator.sidecar.SidecarUnavailableError`. A sidecar that
+    answered and then failed (a timeout, an error reply) is not unreachable.
+    """
+    seen: BaseException | None = exc
+    while seen is not None:
+        if isinstance(seen, ConnectionRefusedError | FileNotFoundError):
+            return True
+        seen = seen.__cause__
+    return False
 
 
 def _unavailable(code: str, message: str) -> ToolResult:
@@ -567,3 +830,15 @@ def _render_arg(value: object, *, limit: int = _MAX_SUMMARY_ARG_LEN) -> str:
     if len(text) > limit:
         return text[:limit] + "..."
     return text
+
+
+def _log_unexpected_exit(task: asyncio.Task[None]) -> None:
+    """Log an attach loop that ended any way but a cancel: tool calls are down."""
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        _logger.error(
+            "tools: the control attach loop stopped; phone tools are down until a restart",
+            exc_info=exc,
+        )

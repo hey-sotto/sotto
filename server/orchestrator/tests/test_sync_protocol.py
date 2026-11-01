@@ -311,19 +311,63 @@ def test_anything_wins_against_nothing() -> None:
     assert wins(_message(), None)
 
 
-def test_a_tool_id_containing_a_colon_round_trips() -> None:
-    """The toggle id generator and its validator must agree on every tool id.
+@pytest.mark.parametrize(
+    "tool_id", ["settings:wifi", "Send_SMS", "1call", "send-sms", "send sms", "x" * 65]
+)
+def test_a_tool_toggle_with_an_implausible_tool_id_is_rejected(tool_id: str) -> None:
+    """A toggle's tool id must look like a registry name, or it would replicate everywhere.
 
-    Nothing in the registry uses a colon today, so a disagreement here would sit
-    latent until one did and then reject a legitimate toggle outright.
+    Registry names are lower-case snake case, so anything else (a colon, upper case,
+    a hyphen, a leading digit, over 64 characters) is junk the log must not keep.
     """
-    entity_id = tool_toggle_id("global", "settings:wifi")
     change = Change(
         entity="tool_toggle",
-        id=entity_id,
+        id=tool_toggle_id("global", tool_id),
         op="upsert",
         updated_at=1,
         updated_by=MAC,
-        fields={"tool_id": "settings:wifi", "scope": "global", "enabled": False},
+        fields={"tool_id": tool_id, "scope": "global", "enabled": False},
+    )
+    with pytest.raises(ChangeError, match="tool_id"):
+        Change.from_wire(change.to_wire())
+
+
+def test_a_tool_toggle_tombstone_with_an_implausible_tool_id_is_rejected() -> None:
+    """A tombstone carries no fields, so its id's tool part is checked instead."""
+    wire = {
+        "entity": "tool_toggle",
+        "id": "tool:global:" + "x" * 100,
+        "op": "delete",
+        "updated_at": 1,
+        "updated_by": MAC,
+    }
+    with pytest.raises(ChangeError, match="tool_id"):
+        Change.from_wire(wire)
+
+
+def test_a_tool_toggle_scope_must_be_global_or_a_project_id() -> None:
+    """A scope is the literal `global` or a canonical project id (section 7.4)."""
+    change = Change(
+        entity="tool_toggle",
+        id=tool_toggle_id("home", "send_sms"),
+        op="upsert",
+        updated_at=1,
+        updated_by=MAC,
+        fields={"tool_id": "send_sms", "scope": "home", "enabled": False},
+    )
+    with pytest.raises(ChangeError, match="scope"):
+        Change.from_wire(change.to_wire())
+
+
+def test_the_longest_plausible_tool_id_is_accepted() -> None:
+    """64 characters of snake case is still a plausible registry name."""
+    tool_id = "a" + "b" * 63
+    change = Change(
+        entity="tool_toggle",
+        id=tool_toggle_id(PROJECT_ID, tool_id),
+        op="upsert",
+        updated_at=1,
+        updated_by=MAC,
+        fields={"tool_id": tool_id, "scope": PROJECT_ID, "enabled": False},
     )
     assert Change.from_wire(change.to_wire()) == change

@@ -10,6 +10,7 @@ import com.doyledit.sotto.tools.control.Decision
 import com.doyledit.sotto.tools.control.ResultStatus
 import com.doyledit.sotto.tools.control.Risk
 import com.doyledit.sotto.tools.control.ToolError
+import com.doyledit.sotto.voice.SpokenConfirmation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.isActive
@@ -18,6 +19,7 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * The phone-side tool handler (docs/specs/tools.md section 3). It reads [ControlMessage]s
@@ -166,7 +168,20 @@ class ToolInvocationHandler(
             invoke.requiresConfirmation ||
                 invoke.risk == Risk.HIGH ||
                 invoke.tool in LOCALLY_HIGH_RISK_TOOLS
-        return if (needsConfirmation) confirmedPath(invoke) else executeGuarded(invoke).toEvaluated()
+        // Resolve before asking: a contact that is ambiguous or unknown is refused with no card, and
+        // the card that does appear names who the message or call will really reach.
+        return when (val preparation = executor.prepareGuarded(invoke)) {
+            is ToolPreparation.Rejected -> preparation.failure.toEvaluated()
+            is ToolPreparation.Unavailable -> ToolOutcome.Unavailable(preparation.code).toEvaluated()
+            is ToolPreparation.Ready -> {
+                val ready = invoke.copy(arguments = preparation.arguments)
+                if (needsConfirmation) {
+                    confirmedPath(ready, preparation.recipient)
+                } else {
+                    executeGuarded(ready).toEvaluated()
+                }
+            }
+        }
     }
 
     private fun precheck(invoke: ControlMessage.ToolInvoke): Evaluated? =
@@ -178,7 +193,10 @@ class ToolInvocationHandler(
             else -> null
         }
 
-    private suspend fun confirmedPath(invoke: ControlMessage.ToolInvoke): Evaluated {
+    private suspend fun confirmedPath(
+        invoke: ControlMessage.ToolInvoke,
+        recipient: String?,
+    ): Evaluated {
         stream.send(
             ControlMessage.ToolConfirmRequest(
                 id = config.ids(),
@@ -189,7 +207,7 @@ class ToolInvocationHandler(
             ),
         )
         val decision =
-            withTimeoutOrNull(config.humanWaitMillis) { prompter.confirm(invoke.toConfirmationRequest()) }
+            withTimeoutOrNull(config.humanWaitMillis) { prompter.confirm(invoke.toConfirmationRequest(recipient)) }
                 ?: return Evaluated(
                     ResultStatus.TIMEOUT,
                     error = ToolError("confirmation_timeout", "No decision within the confirmation window."),
@@ -280,7 +298,7 @@ internal fun ToolOutcome.toEvaluated(decision: Decision? = null): Evaluated =
             Evaluated(
                 ResultStatus.ERROR,
                 output = JsonNull,
-                error = ToolError(code, message),
+                error = ToolError(code, PhoneNumberMask.mask(message)),
                 decision = decision,
             )
         is ToolOutcome.Unavailable ->
@@ -291,12 +309,40 @@ internal fun ToolOutcome.toEvaluated(decision: Decision? = null): Evaluated =
             )
     }
 
-/** Derive the confirmation card's request from an invocation (prompt is the summary). */
-internal fun ControlMessage.ToolInvoke.toConfirmationRequest(): ConfirmationRequest =
-    ConfirmationRequest(
+/**
+ * Run [DeviceToolExecutor.prepare] for [invoke], turning a thrown exception into the same
+ * `execution_failed` result [ToolInvocationHandler] gives a throwing [DeviceToolExecutor.execute].
+ */
+private suspend fun DeviceToolExecutor.prepareGuarded(invoke: ControlMessage.ToolInvoke): ToolPreparation =
+    runCatching { prepare(invoke.tool, invoke.arguments) }
+        .getOrElse { failure ->
+            if (failure is CancellationException || failure !is Exception) throw failure
+            ToolPreparation.Rejected(
+                ToolOutcome.Failed("execution_failed", failure.message ?: "The tool action failed."),
+            )
+        }
+
+/**
+ * Derive the confirmation request from a prepared invocation: the prompt is the Mac's summary,
+ * and the arguments and the spoken read-back come from the resolved arguments and [recipient].
+ */
+internal fun ControlMessage.ToolInvoke.toConfirmationRequest(recipient: String? = null): ConfirmationRequest {
+    val flat = flatArguments(arguments)
+    return ConfirmationRequest(
         invocationId = invocationId,
         turnId = turnId,
         tool = tool,
         risk = risk,
         prompt = summary,
+        recipient = recipient,
+        arguments = flat,
+        readBack = SpokenConfirmation.readBack(tool, flat, SpokenConfirmation.spokenRecipient(recipient), summary),
     )
+}
+
+/** Each top-level argument as a string: a JSON string's content, anything else as JSON text. */
+private fun flatArguments(arguments: JsonElement): Map<String, String> =
+    ToolArguments.asObject(arguments)
+        ?.filterValues { it !is JsonNull }
+        ?.mapValues { (_, value) -> (value as? JsonPrimitive)?.takeIf { it.isString }?.content ?: value.toString() }
+        .orEmpty()

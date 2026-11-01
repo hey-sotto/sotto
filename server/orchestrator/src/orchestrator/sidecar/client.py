@@ -25,8 +25,10 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any
 
+from orchestrator import sync
 from orchestrator.appctrl import read_frame, write_frame
 from orchestrator.sidecar.errors import (
+    SidecarAlpnMismatchError,
     SidecarProtocolError,
     SidecarRPCError,
     SidecarTimeoutError,
@@ -479,7 +481,7 @@ class SidecarClient:
             raise
         return DataTunnel(reader, writer, info)
 
-    async def attach_control(self) -> ControlStream:
+    async def attach_control(self, *, timeout: float | None = None) -> ControlStream:
         """Attach to the next inbound tool-control stream from a phone.
 
         ``control.attach`` pulls the next accepted control stream the listener
@@ -488,18 +490,88 @@ class SidecarClient:
         a fresh connection, issues ``control.attach``, and on success hands back a
         :class:`ControlStream` bound to the verified peer whose NodeId the sidecar
         returns out of band (tools.md section 3.1). Only a listener sidecar accepts
-        ``control.attach``; a dialer rejects it with ``unknown_method``.
+        ``control.attach``; a dialer rejects it with ``unknown_method``. The
+        sidecar answers only once a phone has opened a stream, so the control
+        channel's attach loop passes no ``timeout`` and keeps the call pending.
+        It sends no ``alpn`` param, which every sidecar reads as tool control, so
+        it checks no echoed ALPN either: a sidecar that predates the sync ALPN
+        still serves it.
+
+        Arguments:
+            timeout: Seconds to wait for the sidecar's answer, or None to wait for
+                as long as it takes a stream to arrive.
 
         Returns:
             A connected :class:`ControlStream` carrying the peer identity and the
             length-prefixed appctrl frames.
 
         Raises:
-            SidecarUnavailableError: The connection could not be established or the
-                sidecar closed it before responding.
+            SidecarUnavailableError: The connection could not be established, the
+                sidecar closed it before responding, or ``timeout`` elapsed.
             SidecarRPCError: The sidecar returned ``ok:false`` (for example
-                ``unknown_method`` on a dialer, or no stream is pending).
+                ``unknown_method`` on a dialer).
             SidecarProtocolError: The ``control.attach`` result was malformed.
+        """
+        reader, writer, info = await self._attach(None, timeout)
+        return ControlStream(reader, writer, info)
+
+    async def attach_stream(self, alpn: str, *, timeout: float | None = None) -> SyncStream:
+        """Attach to the next inbound stream on one plane, framed for sync.
+
+        Issues ``control.attach`` with an explicit ``alpn`` (transport.md 2.6), so
+        the sidecar hands over the next admitted ``sotto/sync/1`` stream rather than
+        a tool-control one. The sidecar answers only when a phone has opened such a
+        stream, so a caller that wants to wait for one passes no ``timeout``. The
+        write side stays open while waiting, because a half-close reads as hanging
+        up and abandons the attach. Only a listener sidecar accepts it.
+
+        Arguments:
+            alpn: The plane to attach, for example ``sotto/sync/1``.
+            timeout: Seconds to wait for the sidecar's answer, or None to wait for
+                as long as it takes a stream to arrive.
+
+        Returns:
+            A :class:`SyncStream` bound to the verified peer, carrying the
+            length-prefixed sync frames.
+
+        Raises:
+            SidecarUnavailableError: The connection could not be established, the
+                sidecar closed it before responding, or ``timeout`` elapsed.
+            SidecarRPCError: The sidecar returned ``ok:false`` (for example
+                ``unknown_method`` on a dialer, or ``bad_params`` for an unknown
+                ALPN).
+            SidecarProtocolError: The ``control.attach`` result was malformed.
+            SidecarAlpnMismatchError: The sidecar handed over a stream on another
+                plane, or echoed no ALPN (a sidecar that predates the sync ALPN).
+                That stream is closed, not returned.
+        """
+        reader, writer, info = await self._attach(alpn, timeout)
+        return SyncStream(reader, writer, info)
+
+    async def own_device_id(self) -> str:
+        """Return this Mac's own endpoint id, the ``device_id`` it signs changes with.
+
+        This is the ``node_id`` from the sidecar ``hello`` handshake, lowercase hex.
+        It connects first when no connection is established yet.
+        """
+        hello = self._hello if self._hello is not None else await self.connect()
+        return hello.node_id
+
+    async def _attach(
+        self, alpn: str | None, timeout: float | None
+    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, ControlAttachInfo]:
+        """Open a fresh connection, issue ``control.attach``, and return it upgraded.
+
+        Arguments:
+            alpn: The plane to attach, or None to omit the param (tool control).
+            timeout: Seconds to wait for the answer, or None to wait without bound.
+
+        Returns:
+            The upgraded reader and writer plus the attach result.
+
+        Raises:
+            SidecarAlpnMismatchError: ``alpn`` was given and the sidecar echoed a
+                different one, or none. The stream it handed over is closed.
         """
         try:
             reader, writer = await self._opener()
@@ -510,11 +582,12 @@ class SidecarClient:
         # The writer is now open. Any non-success exit closes it, so a cancellation
         # or a malformed result cannot leak the socket or a half-open stream.
         try:
-            frame = json.dumps({"id": "0", "method": "control.attach", "params": {}})
+            params = {} if alpn is None else {"alpn": alpn}
+            frame = json.dumps({"id": "0", "method": "control.attach", "params": params})
             try:
                 writer.write((frame + "\n").encode())
                 await writer.drain()
-                raw = await asyncio.wait_for(reader.readline(), self._connect_timeout)
+                raw = await asyncio.wait_for(reader.readline(), timeout)
             except (OSError, TimeoutError, asyncio.LimitOverrunError) as exc:
                 raise SidecarUnavailableError("attaching control stream failed") from exc
             if not raw:
@@ -530,10 +603,15 @@ class SidecarClient:
                     message=str(error.get("message", "")),
                 )
             info = ControlAttachInfo.model_validate(message.get("result") or {})
+            if alpn is not None and info.alpn != alpn:
+                # A sidecar that predates the sync ALPN ignores the request and
+                # hands over the next tool-control stream; closing it here (below)
+                # keeps it from being served as the wrong plane.
+                raise SidecarAlpnMismatchError(requested=alpn, received=info.alpn)
         except BaseException:
             writer.close()
             raise
-        return ControlStream(reader, writer, info)
+        return reader, writer, info
 
     async def aclose(self) -> None:
         """Close the control connection and all subscriptions."""
@@ -748,6 +826,85 @@ class ControlStream:
             await self._writer.wait_closed()
 
     async def __aenter__(self) -> ControlStream:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        await self.aclose()
+
+
+class SyncStream:
+    """A raw ``sotto/sync/1`` stream to one phone after ``control.attach`` upgraded it.
+
+    Implements :class:`orchestrator.sync.SyncStreamLike`. Frames are the 4-byte
+    big-endian length-prefixed bodies of sync.md section 2.1 (8 MiB maximum), framed
+    by :func:`orchestrator.sync.write_frame` and :func:`orchestrator.sync.read_frame`.
+    The verified peer endpoint id the sidecar delivered at attach time is the peer's
+    ``device_id`` and binds the whole stream to that one peer.
+
+    Arguments:
+        reader: The upgraded stream reader.
+        writer: The upgraded stream writer.
+        info: The peer identity and direct/relay disposition from the attach result.
+    """
+
+    def __init__(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, info: ControlAttachInfo
+    ) -> None:
+        self._reader = reader
+        self._writer = writer
+        self._info = info
+
+    @property
+    def peer_device_id(self) -> str:
+        """The verified peer endpoint id, lowercase hex."""
+        return self._info.node_id
+
+    @property
+    def direct(self) -> bool:
+        """True when the path is hole-punched direct, False when relayed."""
+        return self._info.direct
+
+    async def send_frame(self, payload: bytes) -> None:
+        """Write one length-prefixed sync frame to the peer.
+
+        Arguments:
+            payload: The UTF-8 JSON message body (unframed).
+
+        Raises:
+            FrameTooLargeError: The payload exceeds the 8 MiB maximum.
+        """
+        await sync.write_frame(self._writer, payload)
+
+    async def recv_frame(self) -> bytes | None:
+        """Read one length-prefixed sync frame, or None at a clean stream end.
+
+        Raises:
+            FrameTooLargeError: The announced length exceeds the 8 MiB maximum.
+            asyncio.IncompleteReadError: The stream ended mid-frame.
+        """
+        return await sync.read_frame(self._reader)
+
+    async def aclose(self) -> None:
+        """Close the stream connection gracefully."""
+        self._writer.close()
+        with contextlib.suppress(OSError, asyncio.TimeoutError):
+            await self._writer.wait_closed()
+
+    def abort(self) -> None:
+        """Close the connection abruptly, dropping any unsent bytes.
+
+        ``wait_closed`` waits for the write buffer to drain, which a peer that is
+        not reading never allows; aborting ends the transport at once and unblocks
+        a pending read.
+        """
+        self._writer.transport.abort()
+
+    async def __aenter__(self) -> SyncStream:
         return self
 
     async def __aexit__(

@@ -30,6 +30,11 @@ class DeviceToolExecutorRegistry(
         return executor.execute(tool, arguments)
     }
 
+    override suspend fun prepare(
+        tool: String,
+        arguments: JsonElement,
+    ): ToolPreparation = executors[tool]?.prepare(tool, arguments) ?: ToolPreparation.Ready(arguments)
+
     companion object {
         /** The `unavailable` error code reported when no on-device executor is registered. */
         const val NO_EXECUTOR: String = "no_executor"

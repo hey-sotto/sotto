@@ -260,11 +260,18 @@ class PromptAssembler:
 
         if ctx.disabled_tools:
             lines = ["## Tools that exist but are OFF"]
-            for tool in sorted(ctx.disabled_tools, key=lambda t: t.name):
+            if not ctx.dispatch_enabled:
                 lines.append(
-                    f"- {tool.name}: {tool.description} "
-                    "(disabled; tell the user to enable it in the SOTTO app)"
+                    "Tool calling is off on this Mac, so none of these can run even if the "
+                    "user has enabled them. Do not tell the user to enable them in the app."
                 )
+            hint = (
+                "(unavailable; tool calling is off on this Mac)"
+                if not ctx.dispatch_enabled
+                else "(disabled; tell the user to enable it in the SOTTO app)"
+            )
+            for tool in sorted(ctx.disabled_tools, key=lambda t: t.name):
+                lines.append(f"- {tool.name}: {tool.description} {hint}")
             sections.append("\n".join(lines))
 
         if ctx.project_instructions:

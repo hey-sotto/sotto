@@ -69,6 +69,7 @@ import com.doyledit.sotto.ui.a11y.SpokenText
 import com.doyledit.sotto.ui.a11y.readsAs
 import com.doyledit.sotto.ui.a11y.traversalGroup
 import com.doyledit.sotto.ui.models.ModelPickerBadge
+import com.doyledit.sotto.ui.tools.ToolConfirmationHost
 import com.doyledit.sotto.voice.OnDeviceDictation
 import com.doyledit.sotto.voice.OnDeviceTts
 import com.doyledit.sotto.voice.VoiceEngines
@@ -143,14 +144,12 @@ fun ConversationScreen(
                         onIntent = viewModel::onIntent,
                         voice = voice,
                         onEnterVoiceMode = enterVoiceMode,
+                        showConfirmationCard = session.active,
                         // Pad by the scaffold insets, mark them consumed, then imePadding adds only
                         // the keyboard above them, so the composer sits flush above the keyboard
                         // without double-counting the navigation bar.
                         modifier =
-                            Modifier
-                                .padding(innerPadding)
-                                .consumeWindowInsets(innerPadding)
-                                .pinchTextZoom(zoom.onZoom),
+                            Modifier.padding(innerPadding).consumeWindowInsets(innerPadding).pinchTextZoom(zoom.onZoom),
                     )
                 }
             }
@@ -233,6 +232,7 @@ private fun rememberVoiceSession(): VoiceSession {
 private fun activeChatTitle(state: ConversationUiState): String =
     state.chats.firstOrNull { it.id == state.selectedChatId }?.title?.ifBlank { null } ?: "New chat"
 
+@Suppress("LongParameterList") // the card flag is defaulted; the rest is the screen's state and intents
 @Composable
 fun ConversationContent(
     state: ConversationUiState,
@@ -240,6 +240,7 @@ fun ConversationContent(
     voice: VoiceControls,
     onEnterVoiceMode: () -> Unit,
     modifier: Modifier = Modifier,
+    showConfirmationCard: Boolean = true,
 ) {
     // A tap outside the text field and keyboard dismisses the keyboard, the usual pattern.
     val focusManager = LocalFocusManager.current
@@ -271,6 +272,12 @@ fun ConversationContent(
                 )
             }
         }
+        // A high-risk tool asked for in a typed turn waits on its card, just above the composer.
+        // The card reads the process-wide tool loop, not this screen's state: the background
+        // tool loop is what suspends on the tap.
+        // In-app voice mode draws the card itself over this screen, so it is not composed here
+        // as well while voice mode is up: a hidden copy underneath would still reach TalkBack.
+        if (showConfirmationCard) ToolConfirmationHost()
         TranscriptPreview(voice)
         Composer(
             input = state.input,

@@ -100,6 +100,17 @@ def test_orchestrator_binds_all_interfaces(compose: dict[str, Any]) -> None:
     assert env["SOTTO_ORCH_HOST"] == "0.0.0.0"
 
 
+def test_orchestrator_turns_tools_on_and_passes_the_search_backend(
+    compose: dict[str, Any],
+) -> None:
+    # The orchestrator defaults tool dispatch off, so every deployment opts in
+    # (spec section 4.9). The SearXNG URL is passed through from the shell or .env;
+    # an empty value is read as unset, which withholds web_search.
+    env = compose["services"]["orchestrator"]["environment"]
+    assert str(env["SOTTO_TOOLS_ENABLED"]) == "1"
+    assert env["SOTTO_SEARXNG_URL"] == "${SOTTO_SEARXNG_URL:-}"
+
+
 def test_orchestrator_dials_speech_services_by_name(compose: dict[str, Any]) -> None:
     # The .env.example loopback defaults do not resolve between containers; the
     # orchestrator must dial the sibling services by name (spec section 10).

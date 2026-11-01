@@ -55,6 +55,9 @@ Consequences for the HTTP contract:
 | `GET` | `/v1/models` | Model management: installed models with their verdicts, the model in use, the recommended model, and the resident set (section 6.1). |
 | `POST` | `/v1/models/active` | Pick and pin the model every turn runs on (section 6.1). |
 | `POST` | `/v1/models/pull` | Download a model, streaming newline-delimited progress (section 6.1). |
+| `GET` | `/v1/tools` | The tool catalog: every tool this build can run, without enablement (tools.md 4.5). |
+| `GET` | `/v1/tools/policy` | Each tool's stored row and effective enablement at `scope=global` or `scope=project&scope_id=<id>` (tools.md 4.4); `effective` is false for every tool while tool dispatch is off. |
+| `PUT` | `/v1/tools/policy` | Write one tool toggle (tools.md 4.4). With phone sync configured, a global or project write goes through the sync change log stamped with the Mac's endpoint id, and answers `503` `sync_starting` (nothing written) while the sidecar has not reported that id within 5 s; a chat-scope write, and any write without sync, goes straight to the policy store. |
 
 All request and response bodies are UTF-8 JSON unless the response is an SSE stream (section 8). The base path is `/v1` to mirror OpenAI.
 
@@ -240,6 +243,17 @@ The turn that stores a chat's first message titles it: a turn that creates its c
 
 Only the first turn titles a chat: a chat that has a title (given at creation or by a rename) or earlier messages is never retitled, and `store: false` titles nothing. Of two first turns racing on one empty chat, only the one whose stand-in write lands titles it.
 
+### 7.7 Voice turns: `X-Sotto-Voice` and `X-Sotto-Turn-Id`
+
+Two optional request headers mark a turn the phone's voice mode sends. Neither grants anything: tool enablement, confirmation policy, and the peer check are the same with or without them.
+
+| Header | Meaning |
+| --- | --- |
+| `X-Sotto-Voice` | `1`, `true`, or `yes` when the reply will be spoken. The turn then uses the plain, brief spoken persona instead of the Markdown one. |
+| `X-Sotto-Turn-Id` | The phone's own id for this turn. The phone sends it on every voice turn and never on a typed one. |
+
+`X-Sotto-Turn-Id` must be 8 to 64 characters, each an ASCII letter, digit, or hyphen (a ULID or a hyphenated UUID fits). A blank or whitespace-only value is treated as absent, as for the routing headers in 7.3. Any other malformed value is a `400` `invalid_request_error` with `code` `invalid_turn_id` and `param` `X-Sotto-Turn-Id`, returned before any side effect: no chat is created and no message is written. A valid value becomes the `turn_id` of every `tool.invoke` the turn dispatches, and of any `turn.cancel` for it, streamed or buffered (tools.md section 3.2). The phone speaks a confirmation request only for a `turn_id` it sent by voice. When the header is absent, each `tool.invoke` gets a fresh `turn_id`, as before.
+
 ## 8. Streaming versus non-streaming
 
 The single field `stream` selects the response form. Everything else about the request is identical.
@@ -352,7 +366,7 @@ All errors (streamed or not) use the OpenAI error envelope. This replaces FastAP
 ```
 
 - `message` (string, required): human-readable.
-- `type` (string, required): one of `invalid_request_error`, `not_found`, `rate_limit_error`, `server_error`, `upstream_error`.
+- `type` (string, required): one of `invalid_request_error`, `not_found`, `rate_limit_error`, `server_error`, `upstream_error`, `service_unavailable`.
 - `param` (string or null): the offending field when applicable.
 - `code` (string or null): a stable machine code.
 
@@ -363,15 +377,19 @@ All errors (streamed or not) use the OpenAI error envelope. This replaces FastAP
 | 400 | `invalid_request_error` | `messages_empty` | `messages` missing or empty. |
 | 400 | `invalid_request_error` | `id_conflict` | Header and body id disagree (7.3). |
 | 400 | `invalid_request_error` | `invalid_stream_options` | Malformed `stream_options`. |
+| 400 | `invalid_request_error` | `invalid_turn_id` | A non-blank `X-Sotto-Turn-Id` is not 8 to 64 letters, digits, or hyphens (7.7). A blank one is treated as absent. |
 | 400 | `invalid_request_error` | `model_not_chat_capable` | A model switch named an installed model that cannot chat, such as an embedding model (section 6.1). |
 | 404 | `not_found` | `model_not_found` | A completion's `model` is not `"sotto"`, or a model-management tag is unknown to the backend (section 6). |
 | 404 | `not_found` | `project_not_found` | Unknown `project_id`. |
 | 404 | `not_found` | `chat_not_found` | Unknown `chat_id` under the project. |
+| 409 | `invalid_request_error` | `stale_tool_policy` | A stamped `PUT /v1/tools/policy` lost to a newer delete of that toggle, so there is no row to return (tools.md 4.4). |
 | 422 | `invalid_request_error` | `schema_validation` | Body fails schema validation. |
 | 429 | `rate_limit_error` | `backend_busy` | Backend at capacity. |
 | 500 | `server_error` | `internal_error` | Unexpected server fault. |
 | 500 | `server_error` | `model_prefs_unwritable` | A model switch could not be saved; the model in use is unchanged (section 6.1). |
 | 502 | `upstream_error` | `model_backend_unavailable` | LLM backend (Ollama or MLX) unreachable or errored. |
+| 503 | `service_unavailable` | `orchestrator_locked` | The orchestrator is locked (a panic lock, or for a synced tool write, an encrypted store whose key has not arrived). |
+| 503 | `service_unavailable` | `sync_starting` | A tool switch (`PUT /v1/tools/policy`, a project's `tool_overrides`, a project delete) arrived with phone sync configured before the sidecar reported the Mac's endpoint id (waited 5 s); nothing was written. Retry. |
 
 > Note: FastAPI request-body validation defaults to `422` with its own shape. To honor this contract, the orchestrator MUST install an exception handler that re-wraps `RequestValidationError` and `HTTPException` into the envelope above. The chosen status for body-schema failures is `422` with `type` `invalid_request_error` and `code` `schema_validation`; the explicit empty-messages guard returns `400` `messages_empty`.
 

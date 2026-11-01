@@ -10,6 +10,8 @@ import SwiftUI
 struct ToolOverrideRow: View {
     let tool: ToolCatalogEntry
     let state: ToolOverrideState
+    let options: [ToolOverrideState]
+    let label: (ToolOverrideState) -> String
     let isBusy: Bool
     let onChange: (ToolOverrideState) -> Void
 
@@ -28,23 +30,32 @@ struct ToolOverrideRow: View {
                     .font(SottoFont.body(size: 11))
                     .foregroundStyle(SottoColor.slate)
                     .fixedSize(horizontal: false, vertical: true)
+                if tool.executor == "phone" {
+                    Text(ToolOverrideRow.phoneToolNote)
+                        .font(SottoFont.body(size: 10))
+                        .foregroundStyle(SottoColor.slateDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 8)
             Picker(
                 tool.displayName,
                 selection: Binding(get: { state }, set: onChange)
             ) {
-                ForEach(ToolOverrideState.allCases, id: \.self) { option in
-                    Text(option.label).tag(option)
+                ForEach(options, id: \.self) { option in
+                    Text(label(option)).tag(option)
                 }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 190)
+            .frame(width: 230)
             .disabled(isBusy)
         }
         .padding(.vertical, 6)
     }
+
+    /// The line under a phone tool's row: why it has no On segment.
+    static let phoneToolNote = "Phone tools follow the phone's setting; a project can only turn them off."
 
     /// The design's three risk dots (`docs/specs/tools.md` section 5): teal, amber, coral.
     ///

@@ -172,7 +172,8 @@ class ProjectCreate(BaseModel):
     Arguments:
         name: Human-readable project name, 1..200 chars after trim.
         instructions: Optional project-level system instructions.
-        tool_overrides: Optional per-project tool overrides, by tool id.
+        tool_overrides: Optional per-project tool overrides, by tool id. Written as
+            project-scope ``tool_policy`` rows; a phone tool may only be set false.
         memory_overrides: Optional per-project memory sharing controls (memory.md
             section 5). Semantic validation (known knobs, value ranges) happens at
             the store boundary and surfaces as a 422.
@@ -207,7 +208,8 @@ class ProjectUpdate(BaseModel):
         name: New project name, 1..200 chars after trim.
         instructions: New instructions, or null to clear them.
         tool_overrides: The replacement override map (a replacement, not a merge),
-            or null to clear every override.
+            or null to clear every override. Rows for tools missing from it are
+            deleted; a phone tool may only be set false.
         memory_overrides: The replacement memory controls (memory.md section 5), or
             null to inherit every deployment knob again.
     """
@@ -283,14 +285,12 @@ class ChatUpdate(BaseModel):
 
 
 class ToolPolicySet(BaseModel):
-    """Request body for PUT /v1/tools/policy, the phone's policy write-through.
+    """Request body for PUT /v1/tools/policy, one tool switch (tools.md section 4.4).
 
-    The phone owns the Tools-screen toggles in its DataStore mirror and writes each
-    edit through to the Mac canonical ``tool_policy`` store, which is the source of
-    truth (tools.md section 4.1). This is the interim data-plane binding of that
-    write-through until the ``SyncEngine`` ``tool_toggle`` path (sync.md section 7.4)
-    subsumes it and adds the reverse pull for full two-way convergence; both reconcile
-    the same row last-write-wins on ``updated_at``.
+    The mac-app and scripts set toggles here; the phone sends ``tool_toggle`` changes
+    on ``sotto/sync/1`` (sync.md section 7.4). With phone sync configured, a global
+    or project write is published through the same change log, so both reconcile
+    last-write-wins on ``updated_at`` in one place.
 
     Arguments:
         tool_name: The tool's stable registry ``name`` (tools.md 1.1). Rejected with
@@ -300,9 +300,9 @@ class ToolPolicySet(BaseModel):
             ``global`` and set otherwise.
         enabled: Whether this scope enables the tool.
         confirm: A per-scope confirmation override (``always`` or ``never``), or None
-            to inherit the tool's risk-tier default (tools.md section 5).
-        updated_at: The phone edit's Unix-seconds timestamp, the last-write-wins key.
-            None lets the Mac stamp it at receipt.
+            to keep the current one (the tier default when there is none).
+        updated_at: The edit's Unix-seconds timestamp, the last-write-wins key. None
+            lets the Mac stamp it at receipt, so the edit wins.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -333,6 +333,47 @@ class ToolPolicyOut(BaseModel):
     enabled: bool
     confirm: str | None
     updated_at: float
+
+
+class ToolPolicyRowOut(BaseModel):
+    """The policy row stored at one scope, as the policy read reports it.
+
+    Arguments:
+        enabled: Whether this scope enables the tool.
+        confirm: The per-scope confirmation override, or None.
+    """
+
+    enabled: bool
+    confirm: str | None
+
+
+class EffectiveToolPolicyEntry(BaseModel):
+    """One tool's stored row and effective enablement at a scope (tools.md 4.4).
+
+    Arguments:
+        name: The tool's registry ``name``.
+        executor: ``phone`` or ``mac``.
+        row: The row stored at exactly the requested scope, or null when the scope
+            states nothing for the tool.
+        effective: Whether a turn at this scope would be able to call the tool,
+            after inheritance, the phone-tool rule, and ``web_search`` being
+            withheld when no search backend is configured.
+    """
+
+    name: str
+    executor: str
+    row: ToolPolicyRowOut | None
+    effective: bool
+
+
+class EffectiveToolPolicy(BaseModel):
+    """Response body for GET /v1/tools/policy (tools.md section 4.4).
+
+    Arguments:
+        tools: One entry per live registry tool, in registry order.
+    """
+
+    tools: list[EffectiveToolPolicyEntry]
 
 
 class ToolCatalogEntry(BaseModel):
@@ -481,7 +522,8 @@ class ProjectOut(BaseModel):
         id: Server-generated uuid.
         name: Human-readable project name.
         instructions: Project-level system instructions, or null.
-        tool_overrides: Per-project tool overrides, by tool id.
+        tool_overrides: Per-project tool overrides, by tool id, derived from the
+            project's ``scope='project'`` ``tool_policy`` rows.
         memory_overrides: Per-project memory sharing controls, holding only the
             knobs the project has set (memory.md section 5).
         created_at: Unix timestamp (seconds) when the project was created.

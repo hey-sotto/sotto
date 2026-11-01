@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.ui.a11y
 
+import com.doyledit.sotto.tools.control.Risk
 import com.doyledit.sotto.transport.LinkStatus
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -48,9 +49,10 @@ class SpokenTextTest {
     }
 
     @Test
-    fun aSensitiveToolIsNamedAsSensitive() {
-        assertEquals("Send SMS, sensitive", SpokenText.tool("Send SMS", sensitive = true))
-        assertEquals("Set a timer", SpokenText.tool("Set a timer", sensitive = false))
+    fun aToolIsNamedWithItsRiskTierAndOnlyAHighOneIsSensitive() {
+        assertEquals("Send SMS, high risk, sensitive", SpokenText.tool("Send SMS", Risk.HIGH))
+        assertEquals("Read clipboard, medium risk", SpokenText.tool("Read clipboard", Risk.MEDIUM))
+        assertEquals("Set a timer, low risk", SpokenText.tool("Set a timer", Risk.LOW))
     }
 
     @Test

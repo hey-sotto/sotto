@@ -21,8 +21,9 @@ public enum SettingsPhase: Sendable, Equatable {
 ///
 /// **Nothing is optimistic.** A save validates first and writes only then, so a port
 /// the app cannot bind never reaches a launch spec, and a tool toggle is shown as on
-/// only after the canonical store accepted it. The alternative (write locally, roll
-/// back on the error) shows a capability the phone does not actually have.
+/// only after the canonical store accepted it and a re-read says so. The alternative
+/// (write locally, roll back on the error) shows a capability the phone does not
+/// actually have.
 ///
 /// The draft is public and mutable because the controls bind straight to it; everything
 /// that has to stay consistent (the two linked launch toggles, tool enablement) goes
@@ -35,6 +36,9 @@ public final class SettingsModel: ObservableObject {
     @Published public private(set) var saved: SottoSettings
     /// The tool registry, in declaration order. Empty without an orchestrator seam.
     @Published public private(set) var tools: [ToolCatalogEntry] = []
+    /// Set instead of an error when the brain has no policy route, so the Tools group can
+    /// replace its toggles with a plain instruction to update the brain.
+    @Published public private(set) var toolsNotice: String?
     /// What the surface is doing.
     @Published public private(set) var phase: SettingsPhase = .idle
     /// The last failure, in words safe to show, or nil.
@@ -43,8 +47,8 @@ public final class SettingsModel: ObservableObject {
     private let store: SettingsStore
     private let applier: SettingsApplier
     private let toolPolicy: ToolPolicyService?
-    /// The global enablement this Mac last wrote, by tool name.
-    @Published private var toolDefaults: [String: Bool]
+    /// The orchestrator's global policy read, by tool name. Empty until the first read.
+    @Published private var policy: [String: ToolPolicyEntry] = [:]
 
     /// Creates the model over its seams.
     ///
@@ -60,7 +64,6 @@ public final class SettingsModel: ObservableObject {
         let loaded = store.load()
         draft = loaded
         saved = loaded
-        toolDefaults = store.loadToolDefaults()
     }
 
     /// Whether the draft differs from what is persisted.
@@ -97,6 +100,12 @@ public final class SettingsModel: ObservableObject {
     /// Sets whether Sotto manages the model engine itself rather than adopting an external one.
     public func setManageModelEngine(_ enabled: Bool) {
         draft.manageModelEngine = enabled
+        markEdited()
+    }
+
+    /// Sets whether the orchestrator dispatches tools at all.
+    public func setToolsEnabled(_ enabled: Bool) {
+        draft.toolsEnabled = enabled
         markEdited()
     }
 
@@ -170,18 +179,27 @@ public final class SettingsModel: ObservableObject {
 
     // MARK: - Tools
 
-    /// Whether a tool is enabled globally, as far as this Mac knows.
+    /// Whether a tool is enabled globally, as the orchestrator last said.
+    ///
+    /// The stored global row when there is one, else the effective verdict (which is off
+    /// unless something else enables it). The row rather than `effective` when both
+    /// exist, so a tool the owner turned on stays shown as on while it is withheld for
+    /// lack of a search backend; the toggle is the setting, not the outcome.
     ///
     /// - Parameter name: The tool's registry name.
     public func isToolEnabled(_ name: String) -> Bool {
-        // Off unless this Mac wrote it on: every tool is off by default (tools.md 4.1).
-        toolDefaults[name] ?? false
+        guard let entry = policy[name] else {
+            return false
+        }
+        return entry.row?.enabled ?? entry.effective
     }
 
-    /// Reads the tool registry.
+    /// Reads the tool registry and the global policy.
     ///
     /// Safe to call again (the pane's `task` runs it on appear). Without an orchestrator
-    /// seam it is a no-op, which is what leaves the group out of the pane.
+    /// seam it is a no-op, which is what leaves the group out of the pane. A failed
+    /// policy read leaves every toggle off and says why, rather than showing a stale
+    /// state the store may no longer hold.
     public func loadTools() async {
         guard let toolPolicy else {
             return
@@ -190,10 +208,12 @@ public final class SettingsModel: ObservableObject {
             tools = try await toolPolicy.catalog()
         } catch {
             errorMessage = describeWorkspaceError(error)
+            return
         }
+        await refreshPolicy(from: toolPolicy)
     }
 
-    /// Writes one tool's global default through, then shows it.
+    /// Writes one tool's global default through, then shows what the store now says.
     ///
     /// - Parameters:
     ///   - name: The tool's registry name.
@@ -204,11 +224,43 @@ public final class SettingsModel: ObservableObject {
         }
         do {
             try await toolPolicy.setEnabled(enabled, tool: name)
-            toolDefaults[name] = enabled
-            store.saveToolDefaults(toolDefaults)
-            errorMessage = nil
         } catch {
             errorMessage = describeWorkspaceError(error)
+            return
+        }
+        errorMessage = nil
+        await refreshPolicy(from: toolPolicy)
+    }
+
+    /// A short reason a switch that is on is not in effect, or nil when nothing needs
+    /// saying. Today that is `web_search` stored on while no SearXNG URL is configured:
+    /// the orchestrator withholds it, so the toggle alone would promise a search that
+    /// cannot happen.
+    ///
+    /// - Parameter name: The tool's registry name.
+    public func toolNote(_ name: String) -> String? {
+        guard name == "web_search", let entry = policy[name], entry.row?.enabled == true, !entry.effective else {
+            return nil
+        }
+        return "needs a SearXNG URL"
+    }
+
+    private func refreshPolicy(from toolPolicy: ToolPolicyService) async {
+        do {
+            let entries = try await toolPolicy.policy()
+            policy = Dictionary(entries.map { ($0.name, $0) }, uniquingKeysWith: { _, latest in latest })
+            toolsNotice = nil
+        } catch {
+            policy = [:]
+            if isOlderBrain(error) {
+                // Not a fault to retry: say what to do, and the pane shows this in place
+                // of toggles that would all read off whatever the store holds.
+                toolsNotice = olderBrainMessage
+                errorMessage = nil
+            } else {
+                toolsNotice = nil
+                errorMessage = describeWorkspaceError(error)
+            }
         }
     }
 

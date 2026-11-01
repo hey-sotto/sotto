@@ -200,6 +200,9 @@ class TurnContext:
         now: The turn's wall-clock instant (timezone-aware) used to render the
             prompt's current-context block, or None to omit that block. Callers
             supply it; the assembler never reads the system clock.
+        dispatch_enabled: Whether the process can run a tool call at all. False
+            when tool dispatch is off, in which case every tool is catalog-only and
+            the prompt says calling is off rather than sending the user to the app.
     """
 
     chat_id: str | None
@@ -217,6 +220,7 @@ class TurnContext:
     confirm_overrides_global: dict[str, ConfirmPolicy | None] = field(default_factory=dict)
     peer_id: str | None = None
     now: datetime | None = None
+    dispatch_enabled: bool = True
 
 
 @dataclass(slots=True)

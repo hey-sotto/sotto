@@ -14,12 +14,6 @@ public protocol SettingsStore: Sendable {
 
     /// Persists settings. The caller has already validated and trimmed them.
     func save(_ settings: SottoSettings)
-
-    /// The global tool enablement the Mac last wrote, by tool name.
-    func loadToolDefaults() -> [String: Bool]
-
-    /// Persists the global tool enablement echo.
-    func saveToolDefaults(_ defaults: [String: Bool])
 }
 
 /// The real store, over `UserDefaults`.
@@ -28,10 +22,11 @@ public protocol SettingsStore: Sendable {
 /// before this surface existed, so an install that already set them keeps its choice
 /// rather than silently reverting to the defaults.
 ///
-/// The tool defaults are an echo, not a mirror: the canonical enablement lives in the
-/// orchestrator's `tool_policy` store and there is no read route for it yet
-/// (`docs/specs/tools.md` section 4.2, the interim binding), so what is kept here is
-/// what this Mac last wrote successfully.
+/// Tool enablement is not kept here: the canonical enablement lives in the
+/// orchestrator's `tool_policy` store and the Tools group reads it back from
+/// `GET /v1/tools/policy` (`docs/specs/tools.md` section 4.4), so there is no local
+/// echo to drift from what the phone set. An install that wrote the old `toolDefaults`
+/// key simply leaves it unread.
 ///
 /// `@unchecked Sendable` because `UserDefaults` is not marked `Sendable` in the SDK
 /// while being documented as thread-safe; every access here is one of its own atomic
@@ -57,7 +52,9 @@ public struct UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable {
             relayURL: defaults.string(forKey: Keys.relayURL) ?? fallback.relayURL,
             ollamaHostOverride: defaults.string(forKey: Keys.ollamaHostOverride) ?? fallback.ollamaHostOverride,
             ollamaApiKey: defaults.string(forKey: Keys.ollamaApiKey) ?? fallback.ollamaApiKey,
-            manageModelEngine: bool(Keys.manageModelEngine, fallback.manageModelEngine)
+            manageModelEngine: bool(Keys.manageModelEngine, fallback.manageModelEngine),
+            toolsEnabled: bool(Keys.toolsEnabled, fallback.toolsEnabled),
+            searxngURL: defaults.string(forKey: Keys.searxngURL) ?? fallback.searxngURL
         )
     }
 
@@ -71,14 +68,8 @@ public struct UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable {
         defaults.set(settings.ollamaHostOverride, forKey: Keys.ollamaHostOverride)
         defaults.set(settings.ollamaApiKey, forKey: Keys.ollamaApiKey)
         defaults.set(settings.manageModelEngine, forKey: Keys.manageModelEngine)
-    }
-
-    public func loadToolDefaults() -> [String: Bool] {
-        defaults.dictionary(forKey: Keys.toolDefaults) as? [String: Bool] ?? [:]
-    }
-
-    public func saveToolDefaults(_ toolDefaults: [String: Bool]) {
-        defaults.set(toolDefaults, forKey: Keys.toolDefaults)
+        defaults.set(settings.toolsEnabled, forKey: Keys.toolsEnabled)
+        defaults.set(settings.searxngURL, forKey: Keys.searxngURL)
     }
 
     /// A stored flag, or the shipped default when the key was never written.
@@ -105,6 +96,7 @@ public struct UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable {
         static let ollamaHostOverride = "ollamaHostOverride"
         static let ollamaApiKey = "ollamaApiKey"
         static let manageModelEngine = "manageModelEngine"
-        static let toolDefaults = "toolDefaults"
+        static let toolsEnabled = "toolsEnabled"
+        static let searxngURL = "searxngURL"
     }
 }
