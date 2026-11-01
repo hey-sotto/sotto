@@ -13,15 +13,15 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from orchestrator.agent import (
-    BASE_SYSTEM_PROMPT,
-    VOICE_SYSTEM_PROMPT,
+    SYSTEM_PROMPT,
     PromptAssembler,
     current_turn_now,
 )
 from orchestrator.model.types import ModelMessage, RagChunk, ToolSpec, TurnContext
+from orchestrator.turn_notes import TurnNoteMemo
 
 _PARAMS: dict[str, object] = {"type": "object", "properties": {}}
-_PDT = timezone(timedelta(hours=-7))
+_PDT = timezone(timedelta(hours=-7), "PDT")
 _NOW = datetime(2026, 8, 21, 14, 30, tzinfo=_PDT)
 
 
@@ -45,21 +45,58 @@ def _system_text(ctx: TurnContext) -> str:
     return messages[0].content or ""
 
 
-def test_empty_context_is_exactly_the_base_prompt() -> None:
-    """With no tools, instructions, memory, or RAG the system text is the base."""
-    assert _system_text(_ctx()) == BASE_SYSTEM_PROMPT
+def test_empty_context_is_exactly_the_shared_persona() -> None:
+    """With no tools, instructions, memory, or RAG the system text is the persona."""
+    assert _system_text(_ctx()) == SYSTEM_PROMPT
 
 
-def test_text_turn_uses_the_markdown_persona() -> None:
-    """A shown reply gets the text persona, which invites Markdown formatting."""
-    assert "Markdown" in _system_text(_ctx(voice=False))
+def test_voice_and_text_turns_share_one_system_message() -> None:
+    """The cache depends on it: one system message serves both delivery modes."""
+    tools = {
+        "enabled_tools": [ToolSpec("get_time", "Tell the time.", _PARAMS, "server")],
+        "disabled_tools": [ToolSpec("send_sms", "Send a text.", _PARAMS, "client", enabled=False)],
+        "project_instructions": "Stay on topic.",
+        "now": _NOW,
+    }
+    voice, _ = PromptAssembler().build(_ctx(voice=True, **tools))
+    text, _ = PromptAssembler().build(_ctx(voice=False, **tools))
+    assert voice[0].content == text[0].content
 
 
-def test_voice_turn_uses_the_plain_spoken_persona() -> None:
-    """A spoken reply swaps in the plain, brief persona (no Markdown), read aloud."""
-    text = _system_text(_ctx(voice=True))
-    assert text == VOICE_SYSTEM_PROMPT
-    assert "read aloud" in text
+def test_the_persona_carries_both_formats_keyed_to_the_delivery_note() -> None:
+    """The shared persona explains the note and keeps both modes' formatting rules,
+    each tied to the note rather than chosen by the mode."""
+    assert "Your reply will be read aloud" not in SYSTEM_PROMPT
+    assert "ends with a bracketed note from Sotto" in SYSTEM_PROMPT
+    assert "Markdown" in SYSTEM_PROMPT  # the shown-on-screen rule
+    assert "no markdown" in SYSTEM_PROMPT  # the spoken rule
+    assert "sentence or two" in SYSTEM_PROMPT
+    assert "OFF tool" in SYSTEM_PROMPT  # the OFF-tool rule
+    assert "say so instead of guessing" in SYSTEM_PROMPT  # honesty
+
+
+def test_a_voice_turn_note_says_spoken_and_a_text_turn_note_says_shown() -> None:
+    """The per-turn delivery note on the user message carries the mode."""
+    voice, _ = PromptAssembler().build(_ctx(voice=True, now=_NOW))
+    text, _ = PromptAssembler().build(_ctx(voice=False, now=_NOW))
+    assert (
+        voice[-1].content == "hi\n\n[Sotto: Friday, 2026-08-21, 14:30 PDT. Reply will be spoken.]"
+    )
+    assert text[-1].content == (
+        "hi\n\n[Sotto: Friday, 2026-08-21, 14:30 PDT. Reply will be shown on screen.]"
+    )
+
+
+def test_project_memory_and_rag_render_in_the_system_message() -> None:
+    """Memories and RAG chunks reach the system message."""
+    text = _system_text(
+        _ctx(
+            memories=["The user prefers metric units."],
+            rag_chunks=[RagChunk(text="Launch is on Friday.", source="notes.md")],
+        )
+    )
+    assert "The user prefers metric units." in text
+    assert "Launch is on Friday." in text
 
 
 def test_history_follows_the_system_message_in_order() -> None:
@@ -160,19 +197,16 @@ def test_context_block_present_with_posture_and_lookup() -> None:
     assert "look" in text.lower() and "guessing" in text.lower()  # lookup preference
 
 
-def test_the_clock_rides_the_latest_user_message_not_the_system_message() -> None:
-    """The per-minute stamp sits on the latest user turn, so a changed minute does not
-    invalidate the cached system prompt and history in front of it."""
-    history = [
-        ModelMessage(role="user", content="earlier"),
-        ModelMessage(role="assistant", content="sure"),
-        ModelMessage(role="user", content="what time is it?"),
-    ]
+_TEXT_NOTE = "\n\n[Sotto: Friday, 2026-08-21, 14:30 PDT. Reply will be shown on screen.]"
+
+
+def test_the_note_ends_the_latest_user_message_not_the_system_message() -> None:
+    """The per-turn note sits at the end of the latest user turn, after its content, so a
+    changed minute departs from the cached prompt only after the user's own words."""
+    history = [ModelMessage(role="user", content="what time is it?")]
     messages, _ = PromptAssembler().build(_ctx(now=_NOW, history=history))
     assert "14:30" not in messages[0].content
-    assert messages[1].content == "earlier"
-    assert messages[-1].content.startswith("[Current time: Friday, 2026-08-21, 14:30")
-    assert messages[-1].content.endswith("what time is it?")
+    assert messages[-1].content == "what time is it?" + _TEXT_NOTE
     assert history[-1].content == "what time is it?"  # the caller's history is not rewritten
 
 
@@ -183,23 +217,96 @@ def test_the_system_message_is_identical_across_minutes() -> None:
     assert one[0].content == two[0].content
 
 
-def test_the_stamp_follows_the_user_message_through_a_tool_round() -> None:
-    """Mid-turn the history ends in tool traffic; the stamp stays on the user message."""
+def test_the_note_follows_the_user_message_through_a_tool_round() -> None:
+    """Mid-turn the history ends in tool traffic; the note stays on the user message."""
     history = [
         ModelMessage(role="user", content="set a timer"),
         ModelMessage(role="assistant", content=None),
         ModelMessage(role="tool", content="ok", tool_call_id="1", name="set_timer"),
     ]
     messages, _ = PromptAssembler().build(_ctx(now=_NOW, history=history))
-    assert messages[1].content.startswith("[Current time: ")
+    assert messages[1].content == "set a timer" + _TEXT_NOTE
     assert messages[-1].content == "ok"
 
 
-def test_context_block_absent_when_now_is_none() -> None:
-    """With no ``now`` supplied, the current-context section and the stamp are omitted."""
+def test_context_block_and_note_absent_when_now_is_none() -> None:
+    """With no ``now`` supplied, the current-context section and the note are omitted."""
     messages, _ = PromptAssembler().build(_ctx(now=None))
     assert "## Current context" not in messages[0].content
     assert messages[-1].content == "hi"
+
+
+def test_with_no_user_message_the_note_goes_last_in_the_system_message() -> None:
+    """Nothing can carry the note, so it ends the system message instead."""
+    messages, _ = PromptAssembler().build(_ctx(now=_NOW, history=[]))
+    assert messages[0].content.endswith(_TEXT_NOTE)
+
+
+def test_a_follow_up_renders_the_earlier_user_message_byte_identically() -> None:
+    """Turn 2 re-renders user message 1 exactly as turn 1 sent it, though the clock moved,
+    so the cached prefix runs through it; user message 2 carries the new time."""
+    assembler = PromptAssembler(turn_notes=TurnNoteMemo())
+    first = [ModelMessage(role="user", content="what's on today?")]
+    turn1, _ = assembler.build(_ctx(now=_NOW, history=first))
+    later = _NOW + timedelta(hours=1, minutes=5)
+    second = [
+        *first,
+        ModelMessage(role="assistant", content="Nothing."),
+        ModelMessage(role="user", content="and tomorrow?"),
+    ]
+    turn2, _ = assembler.build(_ctx(now=later, history=second, voice=True))
+    assert turn2[1].content == turn1[1].content
+    assert turn2[2].content == "Nothing."
+    assert turn2[3].content == (
+        "and tomorrow?\n\n[Sotto: Friday, 2026-08-21, 15:35 PDT. Reply will be spoken.]"
+    )
+
+
+def test_the_latest_user_message_is_never_read_from_the_memo() -> None:
+    """A resent latest message (a retry) gets the current time, not the remembered one."""
+    assembler = PromptAssembler(turn_notes=TurnNoteMemo())
+    assembler.build(_ctx(now=_NOW))
+    retry, _ = assembler.build(_ctx(now=_NOW + timedelta(minutes=3)))
+    assert retry[-1].content.endswith("14:33 PDT. Reply will be shown on screen.]")
+
+
+def test_another_chat_with_the_same_opening_does_not_share_its_note() -> None:
+    """The memo is keyed on the chat id, so a new chat never inherits an old time."""
+    assembler = PromptAssembler(turn_notes=TurnNoteMemo())
+    opening = ModelMessage(role="user", content="set a timer for 2 minutes")
+    assembler.build(_ctx(chat_id="chat-a", now=_NOW, history=[opening]))
+    later = _NOW + timedelta(days=1)
+    history = [opening, ModelMessage(role="assistant", content="Done."), _user("thanks")]
+    messages, _ = assembler.build(_ctx(chat_id="chat-b", now=later, history=history))
+    assert messages[1].content.endswith("2026-08-22, 14:30 PDT. Reply will be shown on screen.]")
+
+
+def test_a_chatless_turn_uses_no_memo() -> None:
+    """With no chat id (``store: false``) every user message gets this turn's note."""
+    memo = TurnNoteMemo()
+    assembler = PromptAssembler(turn_notes=memo)
+    opening = ModelMessage(role="user", content="hello")
+    assembler.build(_ctx(chat_id=None, now=_NOW, history=[opening]))
+    assert len(memo) == 0
+    later = _NOW + timedelta(minutes=10)
+    history = [opening, ModelMessage(role="assistant", content="Hi."), _user("again")]
+    messages, _ = assembler.build(_ctx(chat_id=None, now=later, history=history))
+    assert messages[1].content.endswith("14:40 PDT. Reply will be shown on screen.]")
+
+
+def test_an_assembler_without_a_memo_gives_every_message_this_turns_note() -> None:
+    """The eval's assemblers carry no memo, so a seeded history renders deterministically."""
+    assembler = PromptAssembler()
+    assembler.build(_ctx(now=_NOW - timedelta(hours=2)))
+    history = [_user("hi"), ModelMessage(role="assistant", content="Hey."), _user("next")]
+    messages, _ = assembler.build(_ctx(now=_NOW, history=history))
+    assert messages[1].content == "hi" + _TEXT_NOTE
+    assert messages[3].content == "next" + _TEXT_NOTE
+
+
+def _user(content: str) -> ModelMessage:
+    """A user message with ``content``."""
+    return ModelMessage(role="user", content=content)
 
 
 def test_current_turn_now_is_timezone_aware() -> None:
@@ -217,18 +324,18 @@ def _with_notes(tag: str = "m:1") -> PromptAssembler:
 
 def test_notes_sit_between_persona_and_context() -> None:
     system = _with_notes().build(_ctx(now=_NOW), model="m:1")[0][0].content
-    assert system.startswith(BASE_SYSTEM_PROMPT + "\n\n## Notes for this model\n" + _NOTES)
+    assert system.startswith(SYSTEM_PROMPT + "\n\n## Notes for this model\n" + _NOTES)
     assert system.index("## Notes for this model") < system.index("## Current context")
 
 
-def test_voice_turn_gets_the_same_notes_after_the_voice_persona() -> None:
+def test_voice_turn_gets_the_same_notes_after_the_shared_persona() -> None:
     system = _with_notes().build(_ctx(voice=True), model="m:1")[0][0].content
-    assert system.startswith(VOICE_SYSTEM_PROMPT + "\n\n## Notes for this model\n" + _NOTES)
+    assert system.startswith(SYSTEM_PROMPT + "\n\n## Notes for this model\n" + _NOTES)
 
 
 def test_no_file_or_no_model_is_exactly_todays_prompt() -> None:
-    assert _with_notes().build(_ctx(), model="other:1")[0][0].content == BASE_SYSTEM_PROMPT
-    assert _with_notes().build(_ctx())[0][0].content == BASE_SYSTEM_PROMPT
+    assert _with_notes().build(_ctx(), model="other:1")[0][0].content == SYSTEM_PROMPT
+    assert _with_notes().build(_ctx())[0][0].content == SYSTEM_PROMPT
 
 
 def test_system_message_identical_across_turns_with_notes() -> None:

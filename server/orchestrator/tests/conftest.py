@@ -83,6 +83,18 @@ def fresh_pin_status(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(models_rest, "_pin_status", None)
 
 
+@pytest.fixture(autouse=True)
+def fresh_turn_notes() -> None:
+    """Start every test with an empty memo of user-message notes.
+
+    The production assembler remembers each stored user message's note by chat id,
+    so a test reusing a chat id or opening must not see another test's times.
+    """
+    from orchestrator import agent
+
+    agent._DEFAULT_TURN_NOTES.clear()
+
+
 SYNCED_MAC = "bb" * 32
 """The Mac's endpoint id the ``synced_mac`` fixture reports."""
 

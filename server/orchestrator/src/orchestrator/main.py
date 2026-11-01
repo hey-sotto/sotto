@@ -57,7 +57,12 @@ from starlette.types import Receive, Scope, Send
 
 from orchestrator import crypto, models_rest, panic
 from orchestrator.__about__ import __version__
-from orchestrator.agent import current_turn_now, run_agent_turn, run_agent_turn_buffered
+from orchestrator.agent import (
+    _DEFAULT_ASSEMBLER,
+    current_turn_now,
+    run_agent_turn,
+    run_agent_turn_buffered,
+)
 from orchestrator.audio import router as audio_router
 from orchestrator.audio_contract import PEER_HEADER
 from orchestrator.audit import AuditLog, MetadataScrubbingAuditLog
@@ -107,6 +112,7 @@ from orchestrator.model_prefs import ModelPrefs, resolve_selected_model
 from orchestrator.model_usage import ModelLease, model_usage
 from orchestrator.models_rest import (
     ModelManagementClient,
+    cancel_pending_anchors,
     cancel_pending_releases,
     finish_pin,
     pin_failure_code,
@@ -114,6 +120,7 @@ from orchestrator.models_rest import (
     record_pin,
 )
 from orchestrator.models_rest import router as models_router
+from orchestrator.prompt_anchor import anchor_prompt_cache as send_prompt_anchor
 from orchestrator.rest import router as rest_router
 from orchestrator.schemas import (
     SERVED_MODEL_ALIAS,
@@ -246,7 +253,9 @@ def _start_startup_pin() -> asyncio.Task[None] | None:
     server rather than before it: the server answers at once, ``/health/ready``
     reports the model as loading, and a turn that arrives meanwhile is still served
     (Ollama loads the model on demand). The pin holds the model like a turn does, so
-    a switch made while it runs does not unload the model until it ends.
+    a switch made while it runs does not unload the model until it ends. Once the
+    model is loaded, the same task anchors the prompt cache on it
+    (:func:`anchor_prompt_cache`) before letting go of the model.
 
     Returns:
         The pin task, or None when the model client cannot pin.
@@ -281,17 +290,87 @@ async def _pin_selected_model_on_startup(
         lease: The pin's hold on ``tag``, released when the pin ends however it ends.
     """
     try:
-        await _pin_within_bound(client, tag)
+        if await _pin_within_bound(client, tag):
+            # Still under the pin's lease, so a switch meanwhile does not unload the
+            # model mid-anchor; shutdown cancels the task, and with it the anchor.
+            await anchor_prompt_cache(client, tag)
     finally:
         lease.release()
 
 
-async def _pin_within_bound(client: ModelManagementClient, tag: str) -> None:
+def _anchor_context() -> TurnContext:
+    """Build the context a new turn in the default project would have, minus history.
+
+    The anchor's system message must be a real turn's byte for byte, so this resolves
+    the project and tools the way a turn that names no project and a new chat does.
+
+    Returns:
+        A turn context with the default project's instructions and tool exposure and
+        the current time; its history is empty.
+    """
+    project = _default_project()
+    ctx = TurnContext(
+        chat_id=None,
+        project_id=project.id,
+        history=[],
+        enabled_tools=[],
+        disabled_tools=[],
+        project_instructions=project.instructions,
+        now=current_turn_now(),
+    )
+    apply_turn_tools(
+        ctx,
+        store,
+        project_id=project.id,
+        chat_id=None,
+        peer_id=None,
+        web_search_configured=load_tools_config().searxng_url is not None,
+        dispatch_enabled=_tool_dispatcher is not None,
+    )
+    return ctx
+
+
+async def anchor_prompt_cache(client: object, tag: str) -> None:
+    """Anchor the model runner's prompt cache for ``tag`` (agent-loop.md section 7.3).
+
+    Run in the background after the model is pinned at startup or by a switch, while
+    the caller holds the model's lease. It is best-effort: a client that cannot stream
+    is skipped, and any failure is a warning, never a startup or switch failure. The
+    time it took is logged at info.
+
+    Arguments:
+        client: The model client that pinned ``tag``; skipped unless it can stream.
+        tag: The model to anchor.
+    """
+    if not hasattr(client, "stream"):
+        return
+    started = time.monotonic()
+    try:
+        await send_prompt_anchor(
+            client,  # type: ignore[arg-type]
+            tag,
+            _anchor_context(),
+            assembler=_DEFAULT_ASSEMBLER,
+        )
+    except Exception:
+        logger.warning(
+            "could not anchor the prompt cache on %s; the next turn may read its whole prompt cold",
+            tag,
+            exc_info=True,
+        )
+        return
+    logger.info("anchored the prompt cache on %s in %.1f s", tag, time.monotonic() - started)
+
+
+async def _pin_within_bound(client: ModelManagementClient, tag: str) -> bool:
     """Pin ``tag`` within ``_PIN_TIMEOUT_S`` and record how it went.
 
     Arguments:
         client: The model-management client.
         tag: The model to pin.
+
+    Returns:
+        True when the model loaded, False when the pin failed (already logged).
     """
     try:
         async with asyncio.timeout(models_rest._PIN_TIMEOUT_S):
@@ -317,6 +396,8 @@ async def _pin_within_bound(client: ModelManagementClient, tag: str) -> None:
         finish_pin(tag, "failed", pin_failure_code(error))
     else:
         finish_pin(tag, "loaded")
+        return True
+    return False
 
 
 def _audit_sweep_interval(window_seconds: float) -> float:
@@ -377,7 +458,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     On startup a removed model setting that is still in the environment is named in
     a warning, the evaluation data read is named, and the selected model starts
     loading resident in the background (#226, #418), so the server answers before a
-    cold load finishes; shutdown cancels a pin still running. Without this hook the
+    cold load finishes, and then anchors the prompt cache on it (agent-loop.md section
+    7.3); shutdown cancels a pin or anchor still running, including one a model switch
+    started. Without this hook the
     memory retention model never runs in the service either: the store grows
     without bound, tombstones never hard-purge, and the per-scope cap is never
     enforced. When a finite audit retention window is configured, a
@@ -437,6 +520,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             task.cancel()
         for task in background:
             await _shutdown_step(f"the background task {task.get_name()}", _reap(task))
+        await _shutdown_step("the pending prompt anchors", cancel_pending_anchors())
         await _shutdown_step("the pending model releases", cancel_pending_releases())
 
 

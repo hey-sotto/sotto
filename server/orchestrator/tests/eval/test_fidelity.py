@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 SOTTO contributors
 
-from orchestrator.agent import VOICE_SYSTEM_PROMPT, PromptAssembler
-from orchestrator.eval.fidelity import REFERENCE_NOW, build_request, build_turn_context
+from orchestrator.agent import PromptAssembler
+from orchestrator.eval.fidelity import build_request, build_turn_context
 from orchestrator.eval.types import EvalTask
 from orchestrator.prompt_notes import fixed_prompt_notes
 
@@ -12,18 +12,50 @@ def test_build_request_injects_pinned_context_block():
     req = build_request(task, model="m")
     system = req.messages[0].content
     assert "## Current context" in system
-    # Pinned, not today's date, and on the user turn so the system prompt stays cacheable.
-    assert REFERENCE_NOW.strftime("%Y-%m-%d") in req.messages[-1].content
-
-
-def test_build_request_uses_voice_prompt_for_voice_channel():
-    task = EvalTask(
-        dimension="single_step", task_id="cap", channel="voice", user_message="capital of France?"
+    # Pinned, not today's date, and at the end of the user turn so the system prompt
+    # stays cacheable.
+    assert req.messages[-1].content == (
+        "hi\n\n[Sotto: Friday, 2026-08-21, 14:30 PDT. Reply will be shown on screen.]"
     )
-    req = build_request(task, model="m")
-    system = req.messages[0]
-    assert system.role == "system"
-    assert VOICE_SYSTEM_PROMPT.split(".")[0] in system.content
+
+
+def test_build_request_marks_a_voice_task_spoken_with_the_shared_system_message():
+    def task(channel: str) -> EvalTask:
+        return EvalTask(
+            dimension="single_step", task_id="cap", channel=channel, user_message="capital?"
+        )
+
+    voice = build_request(task("voice"), model="m")
+    text = build_request(task("text"), model="m")
+    assert voice.messages[0].role == "system"
+    assert voice.messages[0].content == text.messages[0].content
+    assert voice.messages[-1].content.endswith("Reply will be spoken.]")
+
+
+def test_seeded_user_messages_carry_the_pinned_note_whatever_ran_before():
+    """The eval's assembler has no memo, so a seeded earlier user message renders the
+    same however many tasks ran first."""
+    seeded = (
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "Hi."},
+    )
+    task = EvalTask(
+        dimension="single_step",
+        task_id="seeded",
+        channel="voice",
+        user_message="and now?",
+        seeded_history=seeded,
+    )
+    first = build_request(task, model="m")
+    build_request(
+        EvalTask(dimension="single_step", task_id="o", channel="text", user_message="hello"),
+        model="m",
+    )
+    again = build_request(task, model="m")
+    assert first.messages[1].content == again.messages[1].content
+    assert first.messages[1].content == (
+        "hello\n\n[Sotto: Friday, 2026-08-21, 14:30 PDT. Reply will be spoken.]"
+    )
 
 
 def test_build_request_serializes_enabled_tool_via_real_schema():

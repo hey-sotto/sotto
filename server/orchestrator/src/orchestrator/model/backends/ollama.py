@@ -17,6 +17,7 @@ against a real Ollama are marked gpu and run on a self-hosted Mac runner.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import AsyncIterator
 from types import TracebackType
 from typing import Any
@@ -34,6 +35,8 @@ from orchestrator.model.types import (
     ToolCallEmitted,
 )
 from orchestrator.schemas import Usage
+
+logger = logging.getLogger(__name__)
 
 _MODELS_PATH = "/v1/models"
 # Ollama's native (non-OpenAI) endpoints. These live at the host root, not under
@@ -153,6 +156,36 @@ def _usage_from_native(payload: dict[str, Any]) -> Usage:
         completion_tokens=completion,
         total_tokens=prompt + completion,
     )
+
+
+# A prompt read this long and this slowly missed the runner's prompt cache. Both are
+# needed: Ollama's MLX runner reports the whole prompt as ``prompt_eval_count`` even
+# when it resumed from a cached snapshot, so only the time tells a cold read (about
+# 20 s for 1,600 tokens on the mini) from a warm one (under 1 s).
+_COLD_PROMPT_TOKENS = 500
+_COLD_PROMPT_SECONDS = 3.0
+
+
+def _log_cold_prompt(payload: dict[str, Any], model: str) -> None:
+    """Warn when a final ``/api/chat`` chunk reports a cold read of a long prompt.
+
+    Arguments:
+        payload: The final (``done: true``) chunk.
+        model: The tag the request ran on.
+    """
+    count = payload.get("prompt_eval_count")
+    duration = payload.get("prompt_eval_duration")
+    if not isinstance(count, int) or not isinstance(duration, int | float):
+        return
+    seconds = duration / 1e9
+    if count > _COLD_PROMPT_TOKENS and seconds >= _COLD_PROMPT_SECONDS:
+        logger.warning(
+            "cold prompt on %s: prompt_eval_count=%d prompt_eval_duration=%.1f s "
+            "(the prompt cache did not cover this prompt)",
+            model,
+            count,
+            seconds,
+        )
 
 
 def is_resident(model: str, loaded: list[dict[str, Any]], digest: str | None = None) -> bool:
@@ -322,6 +355,7 @@ class OllamaModelClient:
                     if data.get("done"):
                         saw_done = True
                         usage = _usage_from_native(data)
+                        _log_cold_prompt(data, request.model)
                         finish_reason = _finish_reason(data.get("done_reason"), emitted_tool_call)
                         if finish_reason == "error":
                             yield Completed("error", usage)

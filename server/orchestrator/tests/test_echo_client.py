@@ -39,3 +39,24 @@ async def test_no_user_message_yields_empty_text_and_stops() -> None:
     assert [e for e in events if isinstance(e, TextDelta)] == []
     assert isinstance(events[-1], Completed)
     assert events[-1].finish_reason == "stop"
+
+
+async def test_the_turn_note_on_the_user_message_is_not_echoed() -> None:
+    """It echoes what the user typed, leaving off the note Sotto adds after it."""
+    client = EchoModelClient()
+    request = ModelRequest(
+        model="fast",
+        messages=[
+            ModelMessage(
+                role="user",
+                content=(
+                    "hello world\n\n[Sotto: Friday, 2026-08-21, 14:30 PDT. Reply will be spoken.]"
+                ),
+            ),
+        ],
+        tools=[],
+    )
+
+    events = [ev async for ev in client.stream(request)]
+
+    assert "".join(e.text for e in events if isinstance(e, TextDelta)) == "hello world"

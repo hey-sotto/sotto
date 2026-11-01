@@ -14,11 +14,11 @@ import statistics
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from ..agent import _DEFAULT_ASSEMBLER, PromptAssembler
+from ..agent import PromptAssembler
 from ..prompt_notes import NotesLookup, load_prompt_notes, notes_sha256
 from .dimensions import DIMENSIONS, HOST_CHECKS, LOOP_DIMENSIONS
 from .dimensions.multi_step import build_scripted_dispatcher, run_multi_step_task
-from .fidelity import build_request
+from .fidelity import EVAL_ASSEMBLER, build_request
 from .judge import Judge, is_judge_only, is_judge_task
 from .sampling import aggregate
 from .surfaces import ModelSurface
@@ -93,7 +93,7 @@ async def run_cell(
     seed: int | None = None,
     keep_draws: bool = False,
     judge: Judge | None = None,
-    assembler: PromptAssembler = _DEFAULT_ASSEMBLER,
+    assembler: PromptAssembler = EVAL_ASSEMBLER,
 ) -> TaskResult:
     """Run one task N times against one surface and aggregate the result.
 
@@ -118,7 +118,7 @@ async def run_cell(
         judge: The LLM judge to grade a judge-scored task's passing draws with,
             or None to run the deterministic scorer alone.
         assembler: The prompt assembler each request is built with; carries the
-            model's notes lookup. Defaults to the production assembler.
+            model's notes lookup. Defaults to the eval assembler (no note memo).
 
     Returns:
         The TaskResult aggregating all sampled draws.
@@ -167,7 +167,7 @@ async def run_loop_task(
     client_for: ClientFactory,
     model: str,
     keep_draws: bool = False,
-    assembler: PromptAssembler = _DEFAULT_ASSEMBLER,
+    assembler: PromptAssembler = EVAL_ASSEMBLER,
 ) -> TaskResult:
     """Run one loop-dimension task through the real agent loop and aggregate it.
 
@@ -191,7 +191,7 @@ async def run_loop_task(
         keep_draws: Whether to keep the individual draws (content, tool calls,
             scorer detail) on the result.
         assembler: The prompt assembler the loop builds requests with; carries the
-            model's notes lookup. Defaults to the production assembler.
+            model's notes lookup. Defaults to the eval assembler (no note memo).
 
     Returns:
         The TaskResult aggregating all sampled draws, with no latency sample.

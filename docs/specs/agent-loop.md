@@ -241,21 +241,17 @@ type AgentEvent = AssistantTextDelta | ClientToolCallRequested | TurnCompleted
 
 `PromptAssembler.build(ctx: TurnContext, *, model: str | None = None) -> tuple[list[ModelMessage], list[ToolSpec]]` returns the message list and the enabled tool specs to attach. It composes from the inside out, exactly the order in the design's "How a turn is assembled":
 
-1. System prompt (base persona and rules).
-   - The model's notes, if its tag has a notes file: a `## Notes for this model` block of at most 120 words, placed directly after the persona (text or voice) and before the current-context block. `run_agent_turn` always passes the turn's selected tag (section 5) as `model`. When the assembler gets no tag (`build`'s `model=None` default, used outside the loop) or a tag with no notes file, the block is absent and the prompt is exactly what it was without this feature.
-2. The current-context block: a plain statement that the model has no live access to the
-   internet or external services except through this turn's tools, and a lookup-preference
-   policy telling the model to answer common knowledge directly but use a lookup tool
-   (rather than guess) for anything specific, recent, or uncertain. It is present only
-   when `ctx.now` is set (a caller-supplied, timezone-aware instant; the assembler never
-   reads the system clock itself). The clock itself is **not** in this block: it is put at
-   the start of the latest user message as `[Current time: <weekday>, <date>, <HH:MM>
-   <zone>]`, in the request only, never in stored history. A value that changes every
-   minute anywhere in the system message makes the backend re-read the whole prompt and
-   history behind it (measured on the mini's model: a follow-up turn in a new minute spent
-   1.3 s in prompt evaluation, against 0.16 s with the stamp on the user turn), so the
-   system message must stay byte-identical from turn to turn. When the window holds no
-   user message, the stamp falls back to the end of this block.
+1. System prompt: the one shared persona and its rules (section 7.1), identical for a voice turn and a text turn.
+   - The model's notes, if its tag has a notes file: a `## Notes for this model` block of at most 120 words, placed directly after the persona and before the current-context block. `run_agent_turn` always passes the turn's selected tag (section 5) as `model`. When the assembler gets no tag (`build`'s `model=None` default, used outside the loop) or a tag with no notes file, the block is absent and the prompt is exactly what it was without this feature.
+2. The current-context block: where the time is given, a plain statement that the model
+   has no live access to the internet or external services except through this turn's
+   tools, and a lookup-preference policy telling the model to answer common knowledge
+   directly but use a lookup tool (rather than guess) for anything specific, recent, or
+   uncertain. It is present only when `ctx.now` is set (a caller-supplied, timezone-aware
+   instant; the assembler never reads the system clock itself). The clock itself is
+   **not** in this block, and neither is the delivery mode: both ride the turn note at the
+   end of each user message (section 7.1), in the request only, never in stored history.
+   When the window holds no user message, the note ends the system message instead.
 3. Enabled tools as callable functions (returned separately, attached to `ModelRequest.tools`), plus the disabled tools as a visible-only catalog appended to the system message text.
 4. Project instructions, if the chat belongs to a project.
 5. Global memories, if any (future; empty list until that release).
@@ -284,24 +280,49 @@ The single system `ModelMessage` carries blocks 1 through 6 as labeled sections;
           ## Retrieved context
           [1] <rag chunk text>  (source: <file/chat ref>)
           [2] ...
-[user]    <oldest message in window>
+[user]    <oldest user message in window>
+          [Sotto: <the note it was first sent with>]
 ...
-[user]    [Current time: <weekday, date, time, zone>]
-          <latest user message>
+[user]    <latest user message>
+          [Sotto: <weekday>, <date>, <HH:MM> <zone>. Reply will be spoken.]
 ```
 
-The notes block is static per model, never per turn: it is read from a shipped file keyed by the backend tag, so it is byte-identical across turns for a given model and does not break the prefix cache the way a changing value in the system message would (see block 2). The notes are tuned offline on a separate tuning taskset and accepted once on the scored suite, so a model that gains nothing from them ships without a file.
+The notes block is static per model, never per turn: it is read from a shipped file keyed by the backend tag, so it is byte-identical across turns for a given model and does not break the prefix cache the way a changing value in the system message would (section 7.3). The notes are tuned offline on a separate tuning taskset and accepted once on the scored suite, so a model that gains nothing from them ships without a file.
 
 The current-context block exists because a small model without it will answer a live or
 time-sensitive question from stale training knowledge rather than admitting it cannot see
 the present. That failure mode is what the eval suite's `factual_correctness` and
 `grounded_honesty` dimensions measure (`server/orchestrator/eval/`).
 
-### 7.1 Base system prompt (normative text)
+### 7.1 Shared persona and the turn note (normative text)
 
-The base persona MUST include the speech constraint from the design, because the same text is spoken by TTS:
+One persona serves every turn. It does not change with the delivery mode, so a voice turn
+and a text turn of the same project send the same system message byte for byte (section
+7.3). It keeps the identity, the accuracy and honesty rule, the OFF-tool rule, and both
+modes' formatting, each tied to the turn note (`SYSTEM_PROMPT` in `agent.py`):
 
-> You are Sotto, a private self-hosted assistant. Reply in plain speech only, no markdown, no code fences, no bullet characters, since your reply may be read aloud. Be brief and direct. Only call a tool that is provided to you as callable. If the user asks for something only an OFF tool can do, say plainly that the capability is off and that they can enable it in the Sotto app, and do not invent a call.
+> You are SOTTO, a private, self-hosted assistant. Be helpful, accurate, and clear. Answer directly and get to the point. If you are unsure or lack the information, say so instead of guessing. Only call a tool that is provided to you as callable. If the user asks for something only an OFF tool can do, say plainly that the capability is off and that they can enable it in the SOTTO app, and do not invent a call.
+> Each user message ends with a bracketed note from Sotto, not the user, giving the current time and how your reply will be delivered. Follow the delivery note and do not mention the note. When the reply will be spoken, it is read aloud, so reply in plain, conversational speech only: no markdown, no code fences, no bullet characters, no tables, and keep it brief, usually a sentence or two. When the reply will be shown on screen, give enough detail to be genuinely useful and format it in Markdown when it helps the reader: short headings, bold for emphasis, tables, bulleted or numbered lists, and fenced code blocks with a language tag.
+
+The turn note (`render_turn_note`) follows each user message's content after a blank line,
+when `ctx.now` is set:
+
+```
+[Sotto: Friday, 2026-10-31, 18:42 PDT. Reply will be spoken.]
+[Sotto: Friday, 2026-10-31, 18:42 PDT. Reply will be shown on screen.]
+```
+
+The latest user message always gets a fresh note from this turn's time and mode. An
+earlier user message keeps the note it was first sent with, so it renders to the same
+bytes on every later turn of its chat. History arrives from the client without notes, so
+the production assembler remembers them in process: a bounded LRU memo
+(`turn_notes.TurnNoteMemo`, 4,096 entries, lock-guarded) keyed on the server-resolved
+`ctx.chat_id`, the message's position in the history, and a SHA-256 of its content. The
+latest message's note is written to the memo and never read from it, so the model never
+sees a stale "now". A turn with no chat id (`store: false`) uses no memo, and a miss (after
+a restart, or a client that edits its history) gets this turn's note, which costs one cold
+turn. The eval's assemblers carry no memo, so a seeded history renders the same whatever
+ran before it.
 
 ### 7.2 Two-tier tool exposure
 
@@ -310,6 +331,38 @@ This is a hard rule and a tested invariant:
 - Only `ctx.enabled_tools` are attached to `ModelRequest.tools`. The model can call exactly these.
 - `ctx.disabled_tools` appear only as name plus one-line description under the OFF heading. They are never attached as functions and are never callable.
 - A test asserts that for any `TurnContext`, the set of tool names in `ModelRequest.tools` equals the set of `enabled_tools` names and is disjoint from `disabled_tools`.
+
+### 7.3 The prompt cache: why the layout is fixed
+
+On the mini, Ollama's MLX runner serves `gemma4:31b-mlx`, whose sliding-window layers mean
+the runner cannot rewind its KV cache once a prompt is longer than the 1,024-token window.
+It can resume only from a snapshot taken exactly where a new prompt departs from an
+earlier one, it keeps at most 8 GiB of snapshots (about 3 to 5 turns), and it renders the
+tool declarations (about 1,100 of the prompt's ~1,600 tokens) after all the system text.
+A turn that departs where no snapshot exists re-reads the whole prompt, about 20 s at the
+mini's ~78 tokens/s. So:
+
+- The system message is byte-identical across modes and turns. Anything that differs
+  inside it, even one word of persona, splits the whole tool block into separate cache
+  copies that evict each other.
+- Per-turn values (the time, the delivery mode) go at the end of the user message, after
+  the user's own words.
+- An earlier user message is never rewritten (section 7.1), so a follow-up's prompt only
+  grows and departs from the cached one after the previous turn.
+
+The orchestrator anchors the cache at the system/user boundary after the startup pin and
+after `POST /v1/models/active` pins a new model (`prompt_anchor.py`): it sends the shared
+system message with the default project's tool exposure followed by a one-token user
+message, `num_predict: 1`, twice with a different token, under the model's lease. The
+second request departs from the first exactly at the boundary, so the runner keeps a
+snapshot there, and every single-message turn of the default project then reads only its
+own user message. One system message serves both modes, so one anchor covers voice and
+text. The anchor is best-effort (a failure is a warning, never a startup or switch
+failure), its duration is logged at info, and shutdown cancels it. Every model call whose
+final `/api/chat` chunk reports `prompt_eval_count` above 500 and `prompt_eval_duration` of
+3 s or more is logged at warning as a cold prompt, with both values and the model tag. The
+duration test is needed because the MLX runner reports the whole prompt as
+`prompt_eval_count` even on a cache hit.
 
 ## 8. The tool-call dispatch loop
 

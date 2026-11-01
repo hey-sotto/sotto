@@ -12,6 +12,7 @@ it can send ``think: false``; see docs/benchmarks/model-tiers.md).
 from __future__ import annotations
 
 import json
+import logging
 
 import httpx
 import pytest
@@ -436,3 +437,63 @@ async def test_pin_rejects_a_similar_name_with_another_digest() -> None:
 async def test_digest_of_treats_an_empty_digest_as_unknown() -> None:
     client = _management_client([], installed=[{"name": "gemma4:26b", "digest": ""}])
     assert await client.digest_of("gemma4:26b") is None
+
+
+def _final_chunk(prompt_eval_count: int, prompt_eval_seconds: float) -> str:
+    """A terminal native chunk reporting a prefill of the given size and duration."""
+    return json.dumps(
+        {
+            "message": {"role": "assistant", "content": ""},
+            "done": True,
+            "done_reason": "stop",
+            "prompt_eval_count": prompt_eval_count,
+            "prompt_eval_duration": int(prompt_eval_seconds * 1e9),
+            "eval_count": 1,
+        }
+    )
+
+
+async def _drain(client: OllamaModelClient) -> None:
+    async for _event in client.stream(_request()):
+        pass
+
+
+def _cold_warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [
+        r
+        for r in caplog.records
+        if r.levelno == logging.WARNING and "cold prompt" in r.getMessage()
+    ]
+
+
+async def test_a_long_slow_prefill_logs_one_cold_turn_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """1,600 tokens that took 20 s to read is a cold turn, logged with its numbers."""
+    client = _client_with_ndjson(_final_chunk(1600, 20.0))
+    with caplog.at_level(logging.WARNING):
+        await _drain(client)
+    warnings = _cold_warnings(caplog)
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert "1600" in message and "20.0" in message and "gemma4:26b" in message
+
+
+async def test_a_warm_prefill_of_the_same_prompt_is_not_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The MLX runner reports the full prompt as prompt_eval_count even on a cache hit,
+    so a fast read of 1,600 tokens is a warm turn and stays quiet."""
+    client = _client_with_ndjson(_final_chunk(1600, 0.5))
+    with caplog.at_level(logging.WARNING):
+        await _drain(client)
+    assert _cold_warnings(caplog) == []
+
+
+async def test_a_short_prompt_is_not_logged_however_slow(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client = _client_with_ndjson(_final_chunk(40, 20.0))
+    with caplog.at_level(logging.WARNING):
+        await _drain(client)
+    assert _cold_warnings(caplog) == []

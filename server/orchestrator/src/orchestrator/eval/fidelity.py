@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from ..agent import _DEFAULT_ASSEMBLER, PromptAssembler
+from ..agent import PromptAssembler
 from ..model.types import ModelMessage, ModelRequest, ToolCall, ToolSpec, TurnContext
 from ..tools import _REGISTRY_BY_NAME, to_spec
 from .types import EvalTask
@@ -25,6 +25,11 @@ from .types import EvalTask
 # server (main -> eval_rest -> runner), so it must not need the IANA tz database to
 # start.
 REFERENCE_NOW = datetime(2026, 8, 21, 14, 30, tzinfo=timezone(timedelta(hours=-7), "PDT"))
+
+# The eval's default assembler: the production persona and notes lookup, but no memo of
+# user-message notes, so every user message in a task (seeded history included) carries
+# the REFERENCE_NOW note in that task's mode, whatever tasks ran before it.
+EVAL_ASSEMBLER = PromptAssembler()
 
 
 def _seeded_tool_calls(message: dict, index: int) -> list[ToolCall]:
@@ -114,7 +119,7 @@ def build_request(
     model: str,
     temperature: float = 0.0,
     seed: int | None = None,
-    assembler: PromptAssembler = _DEFAULT_ASSEMBLER,
+    assembler: PromptAssembler = EVAL_ASSEMBLER,
 ) -> ModelRequest:
     """Build a ModelRequest for an eval task using the real PromptAssembler.
 
@@ -123,10 +128,11 @@ def build_request(
         model: The resolved backend model tag to request.
         temperature: Sampling temperature. Defaults to 0.0 for eval determinism.
         seed: Optional seed for reproducibility.
-        assembler: The PromptAssembler to use. Defaults to the production
-            instance. The model tag is passed to ``build`` so the assembler adds
-            that model's notes block, as the live loop does, so a caller that
-            wants the two to match must pass the tag the loop runs on.
+        assembler: The PromptAssembler to use. Defaults to ``EVAL_ASSEMBLER``,
+            the production prompt without a memo of earlier notes. The model tag
+            is passed to ``build`` so the assembler adds that model's notes block,
+            as the live loop does, so a caller that wants the two to match must
+            pass the tag the loop runs on.
 
     Returns:
         The assembled ModelRequest, ready to send to a model backend.

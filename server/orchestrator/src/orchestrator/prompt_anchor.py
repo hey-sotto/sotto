@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
+"""Anchor the model runner's prompt cache at the system/user boundary.
+
+Ollama's MLX runner cannot rewind its cache for a model with sliding-window layers
+(Gemma 4) once the prompt is longer than the window. It can only resume from a
+snapshot taken exactly where a new prompt departs from an earlier one, so a turn
+whose prompt departs somewhere no snapshot exists re-reads all ~1,600 tokens (about
+20 s on the mini). Every real turn of a project departs from the others right after
+the system turn, at the first token of the user's own message, so a snapshot there
+makes every such turn warm (docs/specs/agent-loop.md section 7.3).
+
+The runner keeps a snapshot at the point where a prompt departs from an earlier one.
+So the anchor sends the shared system message followed by a one-token user message,
+twice, with a different token each time: the second request departs from the first
+exactly at the boundary, and the runner keeps a snapshot there. When a path with the
+same system message is already cached, the first request leaves that snapshot and
+the second one is read warm, in well under a second.
+"""
+
+from __future__ import annotations
+
+from contextlib import aclosing
+
+from orchestrator.agent import PromptAssembler
+from orchestrator.model.types import (
+    Completed,
+    ModelClient,
+    ModelMessage,
+    ModelRequest,
+    TurnContext,
+)
+
+# Two different one-token user messages: the second departs from the first exactly at
+# the system/user boundary.
+ANCHOR_TOKENS: tuple[str, ...] = ("a", "b")
+
+
+class AnchorFailedError(RuntimeError):
+    """The model backend answered an anchor request with an error."""
+
+
+async def anchor_prompt_cache(
+    client: ModelClient, model: str, ctx: TurnContext, *, assembler: PromptAssembler
+) -> None:
+    """Send the anchor requests for one turn context's system message.
+
+    Each request asks for a single token (``num_predict: 1``), so it costs the
+    prompt read and nothing more.
+
+    Arguments:
+        client: The model client to send the requests through.
+        model: The backend tag to anchor.
+        ctx: A turn context carrying the project, tools, and ``now`` a real turn
+            would have; its history is not read.
+        assembler: The assembler real turns are built with, so the anchor's system
+            message is theirs byte for byte.
+
+    Raises:
+        AnchorFailedError: If the backend answers a request with an error.
+    """
+    system, tools = assembler.build_system(ctx, model=model)
+    for token in ANCHOR_TOKENS:
+        request = ModelRequest(
+            model=model,
+            messages=[system, ModelMessage(role="user", content=token)],
+            tools=tools,
+            max_tokens=1,
+        )
+        async with aclosing(client.stream(request)) as stream:
+            async for event in stream:
+                if isinstance(event, Completed) and event.finish_reason == "error":
+                    raise AnchorFailedError(f"the model backend failed the anchor on {model}")

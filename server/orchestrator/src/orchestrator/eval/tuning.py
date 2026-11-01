@@ -16,10 +16,11 @@ import json
 from dataclasses import dataclass
 from typing import Literal
 
-from ..agent import TEXT_SYSTEM_PROMPT, VOICE_SYSTEM_PROMPT, render_context_block
+from ..agent import SYSTEM_PROMPT, render_context_block, render_turn_note
 from ..prompt_notes import notes_sha256
 from .capture import CaptureItem
 from .compare import GUARDED_DIMENSIONS
+from .fidelity import REFERENCE_NOW
 from .fixture_counts import FixtureCount
 from .types import EvalReport, EvalTask
 
@@ -265,12 +266,15 @@ def render_core_prompt() -> str:
     """Render Sotto's core prompt for the reviewer to read.
 
     Returns:
-        The text persona, the voice persona and the context block, each labeled.
+        The persona, the context block and the two forms of the note that ends each
+        user message, each labeled.
     """
     return (
         "# Sotto core prompt\n\n"
         "Every model gets these sections. The notes block is added after the persona.\n\n"
-        f"## Text persona\n\n{TEXT_SYSTEM_PROMPT}\n\n"
-        f"## Voice persona\n\n{VOICE_SYSTEM_PROMPT}\n\n"
-        f"## Context block\n\n{render_context_block()}\n"
+        f"## Persona\n\n{SYSTEM_PROMPT}\n\n"
+        f"## Context block\n\n{render_context_block()}\n\n"
+        "## Note at the end of each user message\n\n"
+        f"Spoken: {render_turn_note(REFERENCE_NOW, voice=True)}\n"
+        f"Shown: {render_turn_note(REFERENCE_NOW, voice=False)}\n"
     )

@@ -85,7 +85,9 @@ class AnsweringPhone:
 
 
 def _user_text(request: ModelRequest) -> str:
-    return next(m.content or "" for m in reversed(request.messages) if m.role == "user")
+    """The latest user message as typed, without the note Sotto adds after it."""
+    text = next(m.content or "" for m in reversed(request.messages) if m.role == "user")
+    return text.split("\n\n[Sotto: ")[0]
 
 
 def _two_battery_calls(request: ModelRequest) -> ScriptedStep:
