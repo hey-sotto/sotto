@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.35.1] - 2026-11-01
+
+### Changed
+
+- fix: report a relay-free connection as direct when iroh's selection is elsewhere (#429) (@doyled-it)
+
 ## [0.35.0] - 2026-10-31
 
 ### Changed
