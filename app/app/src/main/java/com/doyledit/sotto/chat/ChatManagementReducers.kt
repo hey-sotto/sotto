@@ -4,7 +4,8 @@
 package com.doyledit.sotto.chat
 
 // The pure reducers for the drawer's chat-management actions (issue #227): loading the
-// real chat list, and recording a create, delete, or rename after the Mac confirms it.
+// real chat list, starting a new conversation, opening a chat, and recording a delete or
+// rename after the Mac confirms it.
 // They live apart from ConversationUiState's streaming and project reducers so each file
 // stays small and single-purpose.
 
@@ -22,40 +23,48 @@ fun reduceChatsLoaded(
 ): ConversationUiState = state.copy(chats = chats)
 
 /**
- * Records a newly created chat into the recents (most recent first) without touching the
- * selection or the visible transcript. Used when the create round-trip resolves after the
- * user has already navigated to a different chat, so the fresh chat still appears in the
- * drawer but does not steal focus.
+ * Starts a new conversation: the transcript, draft, error, and in-flight turn are cleared and
+ * the conversation is bound to no chat. Nothing is created on the Mac here; the first send
+ * creates the chat, the Mac titles it, and the conversation adopts its ids (issue #444), so
+ * New chat never leaves an empty row behind.
  *
  * @param state the current state.
- * @param chat the chat the Mac just created.
  * @return the next state.
  */
-fun reduceChatRecorded(
-    state: ConversationUiState,
-    chat: Chat,
-): ConversationUiState = state.copy(chats = listOf(chat) + state.chats.filterNot { it.id == chat.id })
+fun reduceNewChat(state: ConversationUiState): ConversationUiState =
+    state.copy(
+        messages = emptyList(),
+        input = "",
+        error = null,
+        isStreaming = false,
+        selectedChatId = null,
+        selectedChatProjectId = null,
+    )
 
 /**
- * Records a newly created chat: it becomes the first (most recent) recent and the open
- * chat, with an empty transcript ready for the first turn.
+ * Opens a chat from the drawer and binds the conversation to it, under the project the
+ * listing names, so the next send appends to that chat (issue #444). The transcript is left
+ * as it is until the chat's messages load.
  *
- * @param state the current state, whose transcript was already cleared for the new chat.
- * @param chat the chat the Mac just created.
+ * @param state the current state.
+ * @param id the chat to open.
  * @return the next state.
  */
-fun reduceChatCreated(
+fun reduceChatSelected(
     state: ConversationUiState,
-    chat: Chat,
+    id: String,
 ): ConversationUiState =
-    reduceChatRecorded(state, chat).copy(
-        selectedChatId = chat.id,
-        messages = emptyList(),
+    state.copy(
+        selectedChatId = id,
+        selectedChatProjectId = state.chats.firstOrNull { it.id == id }?.projectId,
+        error = null,
+        isStreaming = false,
     )
 
 /**
  * Removes a deleted chat from the recents. When it was the open chat, the transcript is
- * cleared and the selection falls back to an unsaved New chat (the empty bucket).
+ * cleared and the conversation falls back to an unbound New chat, so the next send starts
+ * a new chat on the Mac.
  *
  * @param state the current state.
  * @param id the id of the chat that was deleted on the Mac.
@@ -72,6 +81,7 @@ fun reduceChatDeleted(
         state.copy(
             chats = remaining,
             selectedChatId = null,
+            selectedChatProjectId = null,
             messages = emptyList(),
             input = "",
             isStreaming = false,

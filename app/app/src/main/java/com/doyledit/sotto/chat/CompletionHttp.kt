@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.chat
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.BufferedReader
+
+// The HTTP framing of one completion turn over the tunnel: the request
+// [TunnelingChatCompletionsClient] writes, and the response head it reads back. Split out of
+// the client so the client keeps to the transport handshake and the SSE stream.
+
+/** The header that names the project a turn belongs to, sent and echoed (api.md 7.1, 7.4). */
+private const val PROJECT_HEADER = "X-Sotto-Project-Id"
+
+/** The header that names the chat a turn belongs to, sent and echoed (api.md 7.1, 7.4). */
+private const val CHAT_HEADER = "X-Sotto-Chat-Id"
+
+/**
+ * The routing id values the phone sends or adopts. The Mac's ids are UUIDs; anything that is
+ * not plain visible text could break the header block, so it is neither sent nor adopted.
+ */
+private val ROUTING_ID_FORMAT = Regex("^[0-9A-Za-z._:-]{1,128}$")
+
+/**
+ * The status line and the routing headers of a completion response.
+ *
+ * @property status the HTTP status code, or null when the Mac sent no status line.
+ * @property projectId the echoed `X-Sotto-Project-Id`, or null.
+ * @property chatId the echoed `X-Sotto-Chat-Id`, or null.
+ */
+internal data class ResponseHead(
+    val status: Int?,
+    val projectId: String?,
+    val chatId: String?,
+) {
+    /** The routing echo as a stream event, or null when the Mac echoed no id at all. */
+    fun routed(): StreamEvent.Routed? =
+        if (projectId == null && chatId == null) null else StreamEvent.Routed(projectId = projectId, chatId = chatId)
+}
+
+/**
+ * Read the status line and every response header, keeping the routing ids the Mac echoes
+ * (api.md 7.4). Header names compare case-insensitively, as HTTP requires.
+ *
+ * @param reader the response, positioned at its status line.
+ * @return the status and routing ids; the reader is left at the start of the body.
+ */
+internal fun readResponseHead(reader: BufferedReader): ResponseHead {
+    val status = reader.readLine()?.split(" ")?.getOrNull(1)?.toIntOrNull()
+    var projectId: String? = null
+    var chatId: String? = null
+    while (true) {
+        val line = reader.readLine()
+        if (line.isNullOrEmpty()) break
+        val name = line.substringBefore(':').trim()
+        val value = line.substringAfter(':', "").trim().takeIf(ROUTING_ID_FORMAT::matches)
+        when {
+            name.equals(PROJECT_HEADER, ignoreCase = true) -> projectId = value
+            name.equals(CHAT_HEADER, ignoreCase = true) -> chatId = value
+        }
+    }
+    return ResponseHead(status, projectId, chatId)
+}
+
+/**
+ * Build the HTTP request for one streamed completion turn.
+ *
+ * The chat binding travels only as the canonical headers (api.md 7.1), never also as body
+ * fields: a header and a body field that disagree are a `400 id_conflict` (api.md 7.3).
+ *
+ * @param json the codec for the request body.
+ * @param model the model alias the request names.
+ * @param messages the conversation so far, oldest first.
+ * @param voice true for a spoken turn.
+ * @param turnId the voice surface's turn id, or null.
+ * @param binding the chat the conversation is bound to, or null for a new conversation.
+ * @return the request head and body, ready to write to the tunnel.
+ */
+@Suppress("LongParameterList") // one value per request field; grouping them adds nothing
+internal fun completionRequest(
+    json: Json,
+    model: String,
+    messages: List<ChatMessage>,
+    voice: Boolean,
+    turnId: String?,
+    binding: ChatBinding?,
+): String {
+    val body =
+        json.encodeToString(
+            ChatCompletionRequest.serializer(),
+            ChatCompletionRequest(model, messages.map { it.toWire() }),
+        )
+    return buildString {
+        append("POST /v1/chat/completions HTTP/1.1\r\n")
+        append("Host: sotto\r\n")
+        append("Content-Type: application/json\r\n")
+        append("Accept: text/event-stream\r\n")
+        if (voice) append("X-Sotto-Voice: true\r\n")
+        // Only a well-formed id: the Mac refuses anything else with a 400, and a value that is
+        // not plain text must never reach the header block.
+        val sendableTurnId = turnId?.takeIf(TunnelingChatCompletionsClient.TURN_ID_FORMAT::matches)
+        sendableTurnId?.let { append("X-Sotto-Turn-Id: $it\r\n") }
+        // A binding whose ids cannot be sent is sent as no chat at all, which costs the thread
+        // but not the turn (half of it would be a 404 or the wrong project).
+        binding?.takeIf(::isSendable)?.let { bound ->
+            bound.projectId?.let { append("$PROJECT_HEADER: $it\r\n") }
+            append("$CHAT_HEADER: ${bound.chatId}\r\n")
+        }
+        append("Content-Length: ${body.toByteArray().size}\r\n")
+        append("Connection: close\r\n\r\n")
+        append(body)
+    }
+}
+
+/** Whether every id in [binding] is safe to put in a header. */
+private fun isSendable(binding: ChatBinding): Boolean =
+    ROUTING_ID_FORMAT.matches(binding.chatId) &&
+        binding.projectId?.let(ROUTING_ID_FORMAT::matches) != false
+
+/** A transcript message as the completion request carries it. */
+private fun ChatMessage.toWire() =
+    WireMessage(
+        role =
+            when (role) {
+                Role.User -> "user"
+                Role.Assistant -> "assistant"
+            },
+        content = content,
+    )
+
+@Serializable
+private data class ChatCompletionRequest(
+    val model: String,
+    val messages: List<WireMessage>,
+    val stream: Boolean = true,
+)
+
+@Serializable
+private data class WireMessage(val role: String, val content: String)

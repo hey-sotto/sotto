@@ -73,14 +73,15 @@ class TunnelingChatsClientTest {
         runBlocking {
             val page =
                 """{"items":[""" +
-                    """{"id":"c1","project_id":null,"title":"Groceries","created_at":2.0},""" +
+                    """{"id":"c1","project_id":"p-default","title":"Groceries","created_at":2.0},""" +
                     """{"id":"c2","project_id":null,"title":null,"created_at":1.0}""" +
                     """],"next_cursor":null}"""
             val (chats, connector) = client(server(response("200 OK", page)))
 
             val result = chats.list()
 
-            assertEquals(listOf(Chat("c1", "Groceries", 2.0), Chat("c2", null, 1.0)), result)
+            // The project rides along so opening a chat can address it under its project (#444).
+            assertEquals(listOf(Chat("c1", "Groceries", 2.0, "p-default"), Chat("c2", null, 1.0)), result)
             assertTrue(connector.lastRequest(), connector.lastRequest().contains("GET /v1/chats?limit=200 HTTP/1.1"))
         }
 

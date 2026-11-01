@@ -49,6 +49,12 @@ import kotlinx.coroutines.launch
  * state so tokens render as they arrive. A stream that ends without a
  * [StreamEvent.Done] (a dropped connection, per docs/specs/api.md 9.2) fails the turn.
  *
+ * A conversation stays in one chat on the Mac (issue #444): every turn carries the
+ * conversation's [ConversationUiState.binding], and an unbound conversation adopts the chat
+ * the Mac echoes on its first turn ([StreamEvent.Routed]). Each ViewModel is one
+ * conversation's owner, so the wake-word overlay, which builds its own per session, gets a
+ * new chat per wake that its follow-ups share.
+ *
  * Selecting a project swaps the visible transcript to that project's conversation
  * history, loaded once through [ProjectsClient] and cached so switching between
  * projects is instant and lossless. A load failure surfaces as
@@ -171,7 +177,7 @@ class ConversationViewModel(
             ConversationIntent.LoadWorkspace -> loadWorkspace()
             is ConversationIntent.SelectProject -> selectProject(intent.id)
             is ConversationIntent.SelectChat -> chatManager.select(intent.id)
-            ConversationIntent.NewChat -> chatManager.create()
+            ConversationIntent.NewChat -> chatManager.startNew()
             is ConversationIntent.DeleteChat -> chatManager.delete(intent.id)
             is ConversationIntent.RenameChat -> chatManager.rename(intent.id, intent.title)
         }
@@ -213,13 +219,17 @@ class ConversationViewModel(
             )
         }
         streamJob?.cancel()
-        streamJob = viewModelScope.launch { collectStream(history, voice, turnId) }
+        // The turn goes to the chat this conversation is bound to (issue #444), read when the
+        // turn starts; the Mac's echo of a new chat binds it through reduceStreamEvent.
+        val binding = _state.value.binding
+        streamJob = viewModelScope.launch { collectStream(history, voice, turnId, binding) }
     }
 
     private suspend fun collectStream(
         history: List<ChatMessage>,
         voice: Boolean,
         turnId: String?,
+        binding: ChatBinding?,
     ) {
         var sawDone = false
         var servedLocally = false
@@ -227,7 +237,7 @@ class ConversationViewModel(
         val startNs = System.nanoTime()
         Log.i(TIMING_TAG, "turn sent")
         client
-            .stream(history, voice, turnId)
+            .stream(history, voice, turnId, binding)
             .catch { failTurn(history) }
             .collect { event ->
                 when (event) {

@@ -80,7 +80,7 @@ class TunnelingChatsClient(
     }
 }
 
-private fun ChatWire.toChat() = Chat(id = id, title = title, createdAt = createdAt)
+private fun ChatWire.toChat() = Chat(id = id, title = title, createdAt = createdAt, projectId = projectId)
 
 private fun MessageWire.toMessage(): ChatMessage? =
     when (role) {
@@ -92,6 +92,7 @@ private fun MessageWire.toMessage(): ChatMessage? =
 @Serializable
 private data class ChatWire(
     val id: String,
+    @SerialName("project_id") val projectId: String? = null,
     val title: String? = null,
     @SerialName("created_at") val createdAt: Double = 0.0,
 )

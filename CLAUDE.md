@@ -210,20 +210,41 @@ the **phone edge** and in **packaging**:
   sidecar tunnel the completions client uses, via the shared `SidecarHttpExchange`) replaces the
   drawer's stub recents, and the drawer's `ChatRow` gives each real chat a long-press context menu
   and a three-dot overflow with Rename and a confirmed Delete; `ConversationViewModel` delegates
-  create/delete/rename/select to a `ChatManager`, so New chat creates a real persisted chat and
-  deleting the open chat resets to an empty New chat. The two completions specs no longer
+  New chat/delete/rename/select to a `ChatManager`, and deleting the open chat resets to an
+  unbound New chat. The two completions specs no longer
   contradict each other on persistence (#248): api.md 7.3 always won (a turn with no `chat_id`
   creates a chat and echoes its id), data-and-rest.md section 6 wrongly called that case stateless
   and is corrected, and the real stateless path is now an explicit `store: false` request field
   (api.md 7.5) that creates no chat and writes no message, omitting `X-Sotto-Chat-Id` and reporting
-  `"chat_id": null`. Sotto's own clients never send it. Still open: threading a `chat_id` through
-  the completion turn so a sent message appends to the open chat rather than spawning a fresh
-  single-turn chat per send (#227).
+  `"chat_id": null`. Sotto's own clients never send it.
+  **A phone conversation now stays in one chat (#444, closing the open half of #227).** The
+  conversation's binding is `ConversationUiState.binding` (`selectedChatId` plus
+  `selectedChatProjectId`, a `ChatBinding`), and every turn sends it through the fourth
+  `ChatCompletionsClient.stream` overload as `X-Sotto-Chat-Id` and `X-Sotto-Project-Id` headers
+  only (never body fields too, which could `400 id_conflict`; both ids, since a chat outside the
+  resolved project is a `404 chat_not_found`). The tunneling client reads the echoed ids from the
+  response head (`CompletionHttp.readResponseHead`) and emits them as `StreamEvent.Routed` before
+  any SSE event, and an unbound conversation adopts them the moment they arrive, so a turn whose
+  stream later dies still binds to the chat the Mac already created. A bound conversation never
+  rebinds on a different echo, and a turn the phone's edge model answered never reaches the Mac,
+  so it leaves the binding alone. Opening a drawer chat binds to it under the `project_id` the
+  chat listing carries (`Chat.projectId`). **New chat is lazy**: it clears the conversation and
+  binds to nothing, with no `POST /v1/chats`; the first send creates the chat and the Mac titles
+  it, so the drawer no longer fills with empty "New chat" rows. In-app voice mode drives the same
+  ViewModel, so spoken and typed turns share the open chat. The wake-word overlay builds its own
+  `ConversationViewModel` per `SottoVoiceInteractionSession` (the session's `ViewModelStore`), so
+  each wake is a new chat that the session's follow-ups share. Every decorator over the client
+  seam (alerting, unlocking, fallback, pairing-aware) must forward the binding; a new one that
+  forwards only the three-argument overload silently restarts a chat per turn. The phone still
+  resends its whole visible transcript as `messages` on each turn (the binding changed only the
+  ids). Still open: a chat the Mac listed with no project (only the old eager New chat made
+  those) cannot be addressed by a completion, since a missing project resolves to the default one
+  and the chat is then a `404`.
   Chats are **auto-titled on the server** (#396, api.md 7.6), so neither app titles anything: the
   completion turn that stores a chat's first message (text or voice, `store` not false) titles
   it, whether it created the chat (no `chat_id`) or named an existing chat with no title and no
-  messages (the phone's New chat makes one through `POST /v1/chats`, so it is titled once #227
-  threads the `chat_id`). It gives the chat a stand-in title (the first six words of the user
+  messages (a chat made through `POST /v1/chats`; the phone's New chat no longer makes one, #444).
+  It gives the chat a stand-in title (the first six words of the user
   message, one line, 60 characters at most, `chat_titles.fallback_title`), and after the reply
   the same model writes a title of at most five words (`chat_titles.generate_title`: tool-free,
   temperature 0.2, 24 tokens, cleaned of quotes, markup, lead-in lines, and `<think>` blocks,
@@ -242,12 +263,11 @@ the **phone edge** and in **packaging**:
   sees the model title: the mac-app `ChatsModel` already did, and the phone's
   `ConversationViewModel` now calls `ChatManager.refresh()` once per turn the Mac finished (not a
   locally answered or failed one; a failed refresh is silent). `ChatManager` orders its list
-  reads: a read that a newer read overtook is dropped, and one that a create, rename, or delete
+  reads: a read that a newer read overtook is dropped, and one that a rename or delete
   overtook is read again, so a stale re-read cannot bring a deleted chat back or revert a rename.
   Only the first turn titles a chat. A test that counts a fake model's calls must expect the
   extra title call on a turn that titles its chat (`chat_titles.is_title_request` filters it).
-  The fused `/v1/voice/turn` fallback does not title its chats. Note that until #227 threads the
-  `chat_id`, every phone send still creates (and now titles) a fresh single-turn chat.
+  The fused `/v1/voice/turn` fallback does not title its chats.
 - Link status: the chat plane's offline banner and send-gating are real (#291), and the
   navigation drawer's footer now reflects the real link too: `DrawerFooter` took a hardcoded
   `"Connected"` string with an always-lit amber dot, which lied whenever the phone was

@@ -10,9 +10,12 @@ package com.doyledit.sotto.chat
  * server owns the id and the timestamp, and a chat's messages are fetched separately.
  *
  * A [title] of `null` is a chat the user never named; the UI renders it as "New chat".
+ * [projectId] is the project that owns the chat (`null` for a project-less chat), which a
+ * turn must send alongside the chat id to append to it (docs/specs/api.md 7.3).
  */
 data class Chat(
     val id: String,
     val title: String? = null,
     val createdAt: Double = 0.0,
+    val projectId: String? = null,
 )

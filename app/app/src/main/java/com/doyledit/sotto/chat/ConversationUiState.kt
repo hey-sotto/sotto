@@ -28,6 +28,11 @@ import com.doyledit.sotto.transport.LinkStatus
  * [edgeFallbackReady] is true when the phone's own model can answer a turn. Offline gating
  * exists because a turn the Mac cannot answer is a dead turn, so once the phone can answer
  * it itself the composer stays live.
+ *
+ * [selectedChatId] and [selectedChatProjectId] are the chat on the Mac this conversation is
+ * bound to ([binding]), sent with every turn so the conversation stays in one chat (issue
+ * #444). Opening a chat from the drawer binds it; a new conversation starts unbound and
+ * adopts the ids the Mac echoes on its first turn ([StreamEvent.Routed]).
  */
 data class ConversationUiState(
     val messages: List<ChatMessage> = emptyList(),
@@ -40,8 +45,13 @@ data class ConversationUiState(
     val linkStatus: LinkStatus = LinkStatus.Connecting,
     val chats: List<Chat> = emptyList(),
     val selectedChatId: String? = null,
+    val selectedChatProjectId: String? = null,
     val edgeFallbackReady: Boolean = false,
 ) {
+    /** The chat every turn of this conversation is sent to, or null before its first turn. */
+    val binding: ChatBinding?
+        get() = selectedChatId?.let { ChatBinding(chatId = it, projectId = selectedChatProjectId) }
+
     /**
      * True when there is a non-blank draft, no turn is currently streaming, and the turn
      * can reach a model: either the link to the Mac is not known to be down, or the
@@ -86,6 +96,7 @@ fun reduceStreamEvent(
 ): ConversationUiState =
     when (event) {
         StreamEvent.RoleStarted -> state
+        is StreamEvent.Routed -> state.adoptRouting(event)
         // The served model feeds the model badge, not the transcript.
         is StreamEvent.ServedBy -> state
         StreamEvent.ServedLocally -> state.markStreamingTurnLocal()
@@ -155,6 +166,23 @@ fun reduceHistoryLoaded(
         state.copy(histories = cached, messages = messages)
     } else {
         state.copy(histories = cached)
+    }
+}
+
+/**
+ * Binds an unbound conversation to the chat the Mac filed its turn under (issue #444). The
+ * ids are adopted as soon as they arrive, before the reply and whether or not it finishes,
+ * because the Mac already created the chat and stored the user message. A conversation that
+ * is already bound keeps its chat: an echo of the same chat changes nothing, and an echo of
+ * another one can only come from a turn the user has since navigated away from.
+ */
+private fun ConversationUiState.adoptRouting(event: StreamEvent.Routed): ConversationUiState {
+    val chatId = event.chatId
+    val adoptable = chatId != null && (selectedChatId == null || selectedChatId == chatId)
+    return if (adoptable) {
+        copy(selectedChatId = chatId, selectedChatProjectId = event.projectId ?: selectedChatProjectId)
+    } else {
+        this
     }
 }
 

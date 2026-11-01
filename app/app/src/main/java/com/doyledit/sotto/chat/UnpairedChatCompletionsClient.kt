@@ -52,13 +52,20 @@ class PairingAwareChatCompletionsClient(
     override fun stream(
         messages: List<ChatMessage>,
         voice: Boolean,
-    ): Flow<StreamEvent> = stream(messages, voice, null)
+    ): Flow<StreamEvent> = stream(messages, voice, null, null)
 
     override fun stream(
         messages: List<ChatMessage>,
         voice: Boolean,
         turnId: String?,
-    ): Flow<StreamEvent> = delegate().stream(messages, voice, turnId)
+    ): Flow<StreamEvent> = stream(messages, voice, turnId, null)
+
+    override fun stream(
+        messages: List<ChatMessage>,
+        voice: Boolean,
+        turnId: String?,
+        binding: ChatBinding?,
+    ): Flow<StreamEvent> = delegate().stream(messages, voice, turnId, binding)
 }
 
 /**

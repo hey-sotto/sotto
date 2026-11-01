@@ -52,4 +52,26 @@ interface ChatCompletionsClient {
         voice: Boolean,
         turnId: String?,
     ): Flow<StreamEvent> = stream(messages, voice)
+
+    /**
+     * Streams the assistant reply for a turn of a conversation bound to a chat on the Mac.
+     *
+     * The transport sends [binding] as the `X-Sotto-Chat-Id` and `X-Sotto-Project-Id`
+     * headers (docs/specs/api.md 7.1), so the turn appends to that chat; a null binding sends
+     * neither, and the Mac starts a new chat and echoes its ids as a [StreamEvent.Routed]
+     * (issue #444). A client with no Mac behind it ignores the binding, which is this
+     * default; a decorator must forward it.
+     *
+     * @param messages the full conversation so far, oldest first.
+     * @param voice true when the reply will be spoken.
+     * @param turnId the voice surface's turn id, or null for a typed send.
+     * @param binding the chat this conversation is bound to, or null for a new conversation.
+     * @return a cold flow of decoded stream events for the assistant's reply.
+     */
+    fun stream(
+        messages: List<ChatMessage>,
+        voice: Boolean,
+        turnId: String?,
+        binding: ChatBinding?,
+    ): Flow<StreamEvent> = stream(messages, voice, turnId)
 }

@@ -40,15 +40,22 @@ class FallbackChatCompletionsClient(
     override fun stream(
         messages: List<ChatMessage>,
         voice: Boolean,
-    ): Flow<StreamEvent> = stream(messages, voice, null)
+    ): Flow<StreamEvent> = stream(messages, voice, null, null)
 
     override fun stream(
         messages: List<ChatMessage>,
         voice: Boolean,
         turnId: String?,
+    ): Flow<StreamEvent> = stream(messages, voice, turnId, null)
+
+    override fun stream(
+        messages: List<ChatMessage>,
+        voice: Boolean,
+        turnId: String?,
+        binding: ChatBinding?,
     ): Flow<StreamEvent> =
         flow {
-            val outcome = forwardPrimary(messages, voice, turnId)
+            val outcome = forwardPrimary(messages, voice, turnId, binding)
             when {
                 // Settled by the Mac: never reroute, but do not swallow a failure that
                 // arrived after the terminal chunk (a stream cut between it and [DONE]).
@@ -72,12 +79,13 @@ class FallbackChatCompletionsClient(
         messages: List<ChatMessage>,
         voice: Boolean,
         turnId: String?,
+        binding: ChatBinding?,
     ): PrimaryOutcome {
         var streamedContent = false
         var settled = false
         var failure: StreamEvent.Failed? = null
         try {
-            primary.stream(messages, voice, turnId).collect { event ->
+            primary.stream(messages, voice, turnId, binding).collect { event ->
                 when (event) {
                     is StreamEvent.Failed -> failure = event
                     is StreamEvent.Delta -> {
@@ -90,8 +98,9 @@ class FallbackChatCompletionsClient(
                         emit(event)
                     }
 
-                    // RoleStarted and ServedBy are metadata: forwarded, but no reply text is
-                    // shown yet, so the turn can still reroute.
+                    // RoleStarted, Routed, and ServedBy are metadata: forwarded, but no reply
+                    // text is shown yet, so the turn can still reroute. A Routed that arrived
+                    // before a reroute still names the chat the Mac stored the user turn in.
                     else -> emit(event)
                 }
             }

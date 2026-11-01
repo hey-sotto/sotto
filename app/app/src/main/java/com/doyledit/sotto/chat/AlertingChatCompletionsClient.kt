@@ -42,12 +42,19 @@ class AlertingChatCompletionsClient(
     override fun stream(
         messages: List<ChatMessage>,
         voice: Boolean,
-    ): Flow<StreamEvent> = stream(messages, voice, null)
+    ): Flow<StreamEvent> = stream(messages, voice, null, null)
 
     override fun stream(
         messages: List<ChatMessage>,
         voice: Boolean,
         turnId: String?,
+    ): Flow<StreamEvent> = stream(messages, voice, turnId, null)
+
+    override fun stream(
+        messages: List<ChatMessage>,
+        voice: Boolean,
+        turnId: String?,
+        binding: ChatBinding?,
     ): Flow<StreamEvent> =
         flow {
             // A turn is starting, so any failure notification from the last one is stale: the
@@ -56,7 +63,7 @@ class AlertingChatCompletionsClient(
             var settled = false
             emitAll(
                 delegate
-                    .stream(messages, voice, turnId)
+                    .stream(messages, voice, turnId, binding)
                     .onEach { event ->
                         when (event) {
                             is StreamEvent.Failed -> {
