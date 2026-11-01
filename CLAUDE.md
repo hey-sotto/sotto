@@ -239,7 +239,8 @@ the **phone edge** and in **packaging**:
   `next_cursor` to the end (pages run oldest first) keeping a sliding window of the newest 200
   rendered messages, so a long chat ends at its newest exchange and stays bounded; a list that
   runs past 500 pages throws as a runaway guard rather than returning the older half. A failed
-  load falls back to an unbound, empty conversation with "Could not load that chat". A project-bucket
+  load, or one still unanswered after `CHAT_LOAD_TIMEOUT_MS` (15 s), falls back to an unbound,
+  empty conversation with "Could not load that chat". A project-bucket
   history load never replaces an open chat's transcript, and selecting a project unbinds. A
   bound chat the Mac no longer has (deleted there, its project deleted, or another Mac) answers
   `404 chat_not_found` or `project_not_found`, which the tunneling client reports as `chat_gone`:
@@ -260,9 +261,14 @@ the **phone edge** and in **packaging**:
   then (`mayHoldToTalk`), an utterance the conversation refuses is spoken about
   (`refusedSpokenTurn`, checked after the draft is set and before Thinking, so a refused send can
   no longer strand the loop in Thinking) with the typed draft restored, and a gone chat says
-  "That chat is gone from your Mac. Say it again to start a new one." Opening a chat, New chat,
-  and a delete each drop a failed turn's retry, so Retry never resends one conversation into
-  another. Every decorator over the client seam
+  "That chat is gone from your Mac. Say it again to start a new one." A line said instead of a
+  reply never reopens the mic for a push-to-talk follow-up, and that follow-up obeys the
+  push-to-talk rule (`reopensForFollowUp`), so every `dictation.start` in the loop goes through
+  `mayListen` or `mayHoldToTalk`. While a chat loads the caption reads "Loading chat", which is
+  also what a push-to-talk hold pressed then shows. A failed turn's retry is dropped only when the
+  open chat actually changes (opening a different chat, New chat, deleting the open chat; the
+  `ChatManager` callback that cancels the stream), so Retry never resends one conversation into
+  another, and tapping the open chat or deleting another keeps it. Every decorator over the client seam
   (alerting, unlocking, fallback, pairing-aware) forwards the binding. The phone still
   resends its whole visible transcript as `messages` on each turn (the binding changed only the
   ids). Still open: a chat the Mac listed with no project (only the old eager New chat made

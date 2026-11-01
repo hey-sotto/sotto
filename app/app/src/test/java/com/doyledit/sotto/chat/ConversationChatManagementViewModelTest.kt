@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -248,9 +249,9 @@ class ConversationChatManagementViewModelTest {
             advanceUntilIdle()
 
             vm.onIntent(ConversationIntent.SelectChat("a"))
-            advanceUntilIdle()
+            runCurrent()
             vm.onIntent(ConversationIntent.SelectChat("b"))
-            advanceUntilIdle()
+            runCurrent()
 
             gated.release("b")
             advanceUntilIdle()

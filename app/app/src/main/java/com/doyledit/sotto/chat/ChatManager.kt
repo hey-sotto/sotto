@@ -8,6 +8,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** How long a chat opened from the drawer may take to load before it counts as failed. */
+internal const val CHAT_LOAD_TIMEOUT_MS: Long = 15_000L
 
 /**
  * The drawer's chat-management logic (issue #227), split out of [ConversationViewModel]
@@ -21,8 +25,9 @@ import kotlinx.coroutines.launch
  *     state: The ViewModel's state holder, shared so recents and the transcript stay one
  *         source of truth.
  *     scope: The ViewModel's coroutine scope; every call that reaches the Mac launches on it.
- *     cancelStream: Tears down any in-flight completion turn (New chat, delete-of-open,
- *         and select each abandon the current turn).
+ *     cancelStream: Leaves the current conversation: tears down any in-flight turn and drops
+ *         a failed turn's retry. Called only when the open chat actually changes (New chat,
+ *         opening a different chat, deleting the open chat).
  *     onFailure: Surfaces a transport failure as a user-visible error.
  */
 internal class ChatManager(
@@ -138,8 +143,15 @@ internal class ChatManager(
             // Each outcome applies only while this chat is still the one loading: a slow load
             // for a chat the user has since left (another chat, a New chat) must not touch the
             // conversation now on screen.
-            runCatching { chatsClient.messages(id) }
-                .onSuccess { messages -> state.update { reduceChatLoaded(it, id, messages) } }
+            // A load past its deadline fails like any other: a hung one would block sending, and
+            // keep voice mode's mic closed, for good. withTimeoutOrNull rather than withTimeout,
+            // since the latter's expiry is a CancellationException and would be rethrown.
+            runCatching { withTimeoutOrNull(CHAT_LOAD_TIMEOUT_MS) { chatsClient.messages(id) } }
+                .onSuccess { messages ->
+                    state.update {
+                        if (messages == null) reduceChatLoadFailed(it, id) else reduceChatLoaded(it, id, messages)
+                    }
+                }
                 .onFailure { failure ->
                     if (failure is CancellationException) throw failure
                     state.update { reduceChatLoadFailed(it, id) }

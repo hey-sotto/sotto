@@ -90,3 +90,32 @@ internal fun refusedSpokenTurn(state: ConversationUiState): String? =
  *     error: The conversation's error after the turn.
  */
 internal fun spokenFailure(error: String?): String? = SPOKEN_CHAT_GONE.takeIf { error == CHAT_GONE_NOTICE }
+
+/**
+ * Whether the speech that just finished reopens the mic in push-to-talk for one spoken answer:
+ * only when it was a reply (not a line said instead of one, such as a refusal) that asked the
+ * owner something, and only when a push-to-talk hold could open the mic now. A refusal after a
+ * reply that asked something must not reopen it: that question was asked before the refusal,
+ * and an answer would be refused again.
+ *
+ * Arguments:
+ *     reply: The conversation's last reply.
+ *     handsFree: Whether the loop is in hands-free mode, which reopens through its listen effect.
+ *     heardAReply: Whether the speech that finished was that reply.
+ *     showSettings: Whether the voice settings sheet is open.
+ *     confirming: Whether a spoken tool confirmation owns the mic.
+ *     chatLoading: Whether a chat opened from the drawer is still loading.
+ */
+@Suppress("LongParameterList") // one flag per condition the rule reads
+internal fun reopensForFollowUp(
+    reply: String,
+    handsFree: Boolean,
+    heardAReply: Boolean,
+    showSettings: Boolean,
+    confirming: Boolean,
+    chatLoading: Boolean,
+): Boolean =
+    heardAReply &&
+        !showSettings &&
+        mayHoldToTalk(handsFree, confirming, VoicePhase.Speaking, chatLoading) &&
+        phaseAfterReply(reply, handsFree) == VoicePhase.Listening

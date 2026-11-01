@@ -74,6 +74,7 @@ internal data class VoiceModeUi(
     val level: Float,
     val partial: String,
     val muted: Boolean,
+    val loadingChat: Boolean = false,
 )
 
 /** The voice screen's user actions. */
@@ -167,7 +168,11 @@ internal fun rememberVoiceLoop(
     // Say a short line in place of a reply (a refused turn, a chat gone from the Mac). The
     // loop shows Speaking while it plays, and returns to rest when it ends, exactly as after a
     // reply, so hands-free does not reopen the mic over Sotto's own voice.
+    // Whether the speech now playing is the conversation's reply, as opposed to a line said
+    // in place of one. Only a reply can reopen the mic for a push-to-talk follow-up.
+    var speakingReply by remember { mutableStateOf(false) }
     val sayInstead: (String) -> Unit = { line ->
+        speakingReply = false
         tts.speak(line, preferences.speakerId, preferences.speed)
         phase = VoicePhase.Speaking
     }
@@ -296,6 +301,7 @@ internal fun rememberVoiceLoop(
         }
         val reply = assistantReply ?: return@LaunchedEffect
         if (!streamingTts) {
+            speakingReply = true
             tts.startStreaming(preferences.speakerId, preferences.speed)
             streamingTts = true
         }
@@ -322,9 +328,19 @@ internal fun rememberVoiceLoop(
         if (phase == VoicePhase.Speaking && replyHeard) {
             streamingTts = false
             // Push-to-talk has no mute, so only the open settings sheet holds the follow-up off.
-            val next = phaseAfterReply(assistantReply.orEmpty(), handsFree)
-            val askedSomething = !handsFree && next == VoicePhase.Listening
-            if (askedSomething && !showSettings) {
+            // A line said instead of a reply never reopens it, and the follow-up obeys the same
+            // rule a push-to-talk hold does (no confirmation, no chat still loading).
+            val heardAReply = speakingReply
+            speakingReply = false
+            if (reopensForFollowUp(
+                    assistantReply.orEmpty(),
+                    handsFree,
+                    heardAReply,
+                    showSettings,
+                    confirming,
+                    chatLoading,
+                )
+            ) {
                 followUp = true
                 dictation.start(handsFree = true)
                 phase = VoicePhase.Listening
@@ -353,7 +369,15 @@ internal fun rememberVoiceLoop(
             ConfirmationVoiceState.IDLE ->
                 if (chatLoading && phase == VoicePhase.Listening) VoicePhase.Thinking else phase
         }
-    val ui = VoiceModeUi(shownPhase, preferences.mode, dictationState.level, dictationState.partialText, muted)
+    val ui =
+        VoiceModeUi(
+            shownPhase,
+            preferences.mode,
+            dictationState.level,
+            dictationState.partialText,
+            muted,
+            loadingChat = chatLoading,
+        )
     val actions =
         VoiceModeActions(
             onToggleMute = { muted = !muted },
@@ -611,9 +635,11 @@ private fun CircleControl(
     }
 }
 
-private fun caption(ui: VoiceModeUi): String =
+internal fun caption(ui: VoiceModeUi): String =
     when {
         ui.mode == VoiceInputMode.HANDS_FREE && ui.muted -> "Muted"
+        // The mic is closed until an opened chat loads; a hold pressed meanwhile reads this too.
+        ui.loadingChat && ui.phase != VoicePhase.Speaking -> LOADING_CHAT
         ui.phase == VoicePhase.Idle -> "Hold to talk"
         ui.phase == VoicePhase.Listening -> ui.partial.ifBlank { "Start talking" }
         ui.phase == VoicePhase.Thinking -> "Thinking…"
@@ -627,9 +653,10 @@ private fun caption(ui: VoiceModeUi): String =
  * name itself, and a growing partial has to be marked as the words heard rather than an
  * instruction.
  */
-private fun spokenCaption(ui: VoiceModeUi): String =
+internal fun spokenCaption(ui: VoiceModeUi): String =
     when {
         ui.mode == VoiceInputMode.HANDS_FREE && ui.muted -> "Microphone muted"
+        ui.loadingChat && ui.phase != VoicePhase.Speaking -> LOADING_CHAT
         ui.phase == VoicePhase.Idle -> "Hold to talk"
         ui.phase == VoicePhase.Listening -> SpokenText.transcript(ui.partial, error = null)
         ui.phase == VoicePhase.Thinking -> SpokenText.THINKING
@@ -637,6 +664,9 @@ private fun spokenCaption(ui: VoiceModeUi): String =
     }
 
 private const val VOICE_TAG = "SottoVoice"
+
+/** The caption while a chat opened from the drawer loads (issue #444). */
+private const val LOADING_CHAT = "Loading chat"
 
 /** How long a push-to-talk follow-up waits for the owner to start answering. */
 private const val FOLLOW_UP_SILENCE_MS = 8_000L

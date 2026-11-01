@@ -132,7 +132,13 @@ class ConversationViewModel(
             chatsClient = chatsClient,
             state = _state,
             scope = viewModelScope,
-            cancelStream = { streamJob?.cancel() },
+            // Called only when the open chat actually changes. Leaving a conversation drops its
+            // failed turn's retry, so a later Retry can never resend one conversation's
+            // transcript into another; tapping the open chat or deleting another keeps it.
+            cancelStream = {
+                streamJob?.cancel()
+                retryHistory = null
+            },
             onFailure = ::surfaceLoadFailure,
         )
 
@@ -175,20 +181,9 @@ class ConversationViewModel(
             ConversationIntent.Reconnect -> linkStatusSource.recheck()
             ConversationIntent.LoadWorkspace -> loadWorkspace()
             is ConversationIntent.SelectProject -> selectProject(intent.id)
-            // Leaving a conversation, or deleting a chat, drops the failed turn's retry, so a
-            // later Retry can never resend one conversation's transcript into another.
-            is ConversationIntent.SelectChat -> {
-                retryHistory = null
-                chatManager.select(intent.id)
-            }
-            ConversationIntent.NewChat -> {
-                retryHistory = null
-                chatManager.startNew()
-            }
-            is ConversationIntent.DeleteChat -> {
-                retryHistory = null
-                chatManager.delete(intent.id)
-            }
+            is ConversationIntent.SelectChat -> chatManager.select(intent.id)
+            ConversationIntent.NewChat -> chatManager.startNew()
+            is ConversationIntent.DeleteChat -> chatManager.delete(intent.id)
             is ConversationIntent.RenameChat -> chatManager.rename(intent.id, intent.title)
         }
     }

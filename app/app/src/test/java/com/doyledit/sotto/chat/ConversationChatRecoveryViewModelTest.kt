@@ -13,8 +13,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -158,14 +160,16 @@ class ConversationChatRecoveryViewModelTest {
             vm.onIntent(ConversationIntent.LoadWorkspace)
             advanceUntilIdle()
 
+            // runCurrent, not advanceUntilIdle, while a load is held: idling would run the
+            // virtual clock past the load deadline and fail the load.
             vm.onIntent(ConversationIntent.SelectChat("c-7"))
-            advanceUntilIdle()
+            runCurrent()
             assertEquals("c-7", vm.state.value.loadingChatId)
             assertTrue("the old transcript is not shown under the new chat", vm.state.value.messages.isEmpty())
             vm.say("And the hotel?")
-            advanceUntilIdle()
+            runCurrent()
             vm.say("And the hotel?", voice = true)
-            advanceUntilIdle()
+            runCurrent()
 
             assertFalse(vm.state.value.canSend)
             assertTrue(client.histories.isEmpty())
@@ -189,7 +193,7 @@ class ConversationChatRecoveryViewModelTest {
             advanceUntilIdle()
 
             vm.onIntent(ConversationIntent.SelectChat("c-7"))
-            advanceUntilIdle()
+            runCurrent()
             chats.gate("c-7").completeExceptionally(IllegalStateException("the Mac went away"))
             advanceUntilIdle()
 
@@ -208,7 +212,7 @@ class ConversationChatRecoveryViewModelTest {
             vm.onIntent(ConversationIntent.LoadWorkspace)
             advanceUntilIdle()
             vm.onIntent(ConversationIntent.SelectChat("c-7"))
-            advanceUntilIdle()
+            runCurrent()
 
             vm.onIntent(ConversationIntent.NewChat)
             chats.gate("c-7").complete(tripTurns)
@@ -315,17 +319,29 @@ class ConversationChatRecoveryViewModelTest {
         assertFalse(ConversationUiState().canRetry)
     }
 
-    private fun TestScope.failedTurnThen(leave: (ConversationViewModel) -> Unit): ScriptClient {
+    /**
+     * Fail a turn, then [leave] and press Retry. When [openTrip] is set the turn fails in the
+     * opened "Trip" chat (already loaded); otherwise in an unbound conversation.
+     */
+    private fun TestScope.failedTurnThen(
+        openTrip: Boolean = false,
+        leave: (ConversationViewModel) -> Unit,
+    ): ScriptClient {
         val chats = GatedChats(listOf(trip, Chat("c-8", "Other", projectId = "p-default")))
+        chats.gate("c-7").complete(tripTurns)
         val client = ScriptClient(listOf(StreamEvent.Failed("boom", null)), reply("Hi."))
         val vm = viewModel(client, chats)
         vm.onIntent(ConversationIntent.LoadWorkspace)
         advanceUntilIdle()
+        if (openTrip) {
+            vm.onIntent(ConversationIntent.SelectChat("c-7"))
+            advanceUntilIdle()
+        }
         vm.say("Text Mom")
         advanceUntilIdle()
 
         leave(vm)
-        advanceUntilIdle()
+        runCurrent()
         vm.onIntent(ConversationIntent.Retry)
         advanceUntilIdle()
         return client
@@ -334,12 +350,18 @@ class ConversationChatRecoveryViewModelTest {
     @Test
     fun openingAnotherChatDropsTheFailedTurnsRetry() =
         runTest(dispatcher) {
-            val client =
-                failedTurnThen { vm ->
-                    vm.onIntent(ConversationIntent.SelectChat("c-7"))
-                }
+            val client = failedTurnThen { vm -> vm.onIntent(ConversationIntent.SelectChat("c-8")) }
 
             assertEquals("the failed turn is never resent into another conversation", 1, client.histories.size)
+        }
+
+    @Test
+    fun tappingTheOpenChatKeepsTheFailedTurnsRetry() =
+        runTest(dispatcher) {
+            val client = failedTurnThen(openTrip = true) { vm -> vm.onIntent(ConversationIntent.SelectChat("c-7")) }
+
+            assertEquals(2, client.histories.size)
+            assertEquals(client.histories[0], client.histories[1])
         }
 
     @Test
@@ -351,10 +373,44 @@ class ConversationChatRecoveryViewModelTest {
         }
 
     @Test
-    fun deletingAChatDropsTheFailedTurnsRetry() =
+    fun deletingTheOpenChatDropsTheFailedTurnsRetry() =
         runTest(dispatcher) {
-            val client = failedTurnThen { vm -> vm.onIntent(ConversationIntent.DeleteChat("c-8")) }
+            val client = failedTurnThen(openTrip = true) { vm -> vm.onIntent(ConversationIntent.DeleteChat("c-7")) }
 
             assertEquals(1, client.histories.size)
+        }
+
+    @Test
+    fun deletingAnotherChatKeepsTheFailedTurnsRetry() =
+        runTest(dispatcher) {
+            val client = failedTurnThen(openTrip = true) { vm -> vm.onIntent(ConversationIntent.DeleteChat("c-8")) }
+
+            assertEquals(2, client.histories.size)
+            assertEquals(ChatBinding("c-7", "p-trips"), client.bindings[1])
+        }
+
+    @Test
+    fun aChatLoadThatNeverAnswersFailsAfterItsDeadline() =
+        runTest(dispatcher) {
+            // A hung load would otherwise block sending, and keep voice mode's mic closed, for
+            // good. Past the deadline it fails like any other load.
+            val chats = GatedChats(listOf(trip))
+            val vm = viewModel(ScriptClient(reply("Hi.")), chats)
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+
+            vm.onIntent(ConversationIntent.SelectChat("c-7"))
+            advanceTimeBy(CHAT_LOAD_TIMEOUT_MS - 1)
+            runCurrent()
+            assertEquals("still loading just before the deadline", "c-7", vm.state.value.loadingChatId)
+
+            advanceTimeBy(2)
+            runCurrent()
+
+            val state = vm.state.value
+            assertNull(state.binding)
+            assertNull(state.loadingChatId)
+            assertEquals(CHAT_LOAD_FAILED, state.error)
+            assertEquals(15_000L, CHAT_LOAD_TIMEOUT_MS)
         }
 }
