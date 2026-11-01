@@ -1577,19 +1577,44 @@ fn persist_last_seen(trust: &Arc<Mutex<TrustStore>>) {
     });
 }
 
-/// Whether the connection's currently selected path is direct (an IP path)
-/// rather than relayed.
+/// Whether the connection carries its data over a direct (IP) path rather than
+/// the relay.
 ///
-/// Derived from the live iroh path selection, not the static relay config, so a
-/// genuinely hole-punched connection reports `direct = true` even when a relay is
-/// configured (transport spec 2.6, 6.3). Defaults to `false` (the conservative,
-/// higher-exposure reading) when no path is selected yet.
+/// Derived from the live iroh paths, not the static relay config, so a genuinely
+/// hole-punched connection reports `direct = true` even when a relay is
+/// configured (transport spec 2.6, 6.3). See [`paths_are_direct`] for the rule.
 fn conn_is_direct(conn: &Connection) -> bool {
-    conn.paths()
-        .iter()
-        .find(|p| p.is_selected())
-        .map(|p| p.remote_addr().is_ip())
-        .unwrap_or(false)
+    paths_are_direct(
+        conn.paths()
+            .iter()
+            .map(|p| (p.is_selected(), p.remote_addr().is_ip())),
+    )
+}
+
+/// The `direct` rule over one connection's open paths, each given as
+/// `(is_selected, is_ip)`.
+///
+/// When one of the connection's own paths is selected, its kind is the answer.
+/// iroh selects a single path per remote peer, shared across every connection to
+/// that peer, so the selected path can sit on another, older connection (the
+/// long-lived control link, or a tunnel still closing) with a different address
+/// tuple. None of this connection's paths is selected then, and its data rides
+/// whichever of its own open paths noq picks, so it is direct exactly when none
+/// of them can be a relay path. A connection with no open path, or with a relay
+/// path and no selection, reads `false` (the conservative, higher-exposure
+/// reading). Reading only the selected flag reported a relay-free connection as
+/// relayed whenever the selection lived on another connection.
+fn paths_are_direct(paths: impl IntoIterator<Item = (bool, bool)>) -> bool {
+    let mut any_open = false;
+    let mut all_ip = true;
+    for (selected, ip) in paths {
+        if selected {
+            return ip;
+        }
+        any_open = true;
+        all_ip &= ip;
+    }
+    any_open && all_ip
 }
 
 /// The connection close inside a failed `Endpoint::connect`, if it carries one.
@@ -2002,6 +2027,32 @@ mod tests {
     use crate::trust::TrustStore;
     use crate::DATA_ALPN;
 
+    #[test]
+    fn direct_follows_this_connections_selected_path() {
+        // A selected IP path is direct, a selected relay path is not, whatever
+        // else is open on the connection.
+        assert!(paths_are_direct([(false, false), (true, true)]));
+        assert!(!paths_are_direct([(true, false), (false, true)]));
+    }
+
+    #[test]
+    fn direct_without_a_local_selection_reads_the_open_paths() {
+        // iroh's selection is per peer, so it can live on another connection. A
+        // connection with only IP paths then still carries its data directly
+        // (the relay-disabled case the data-plane integration test exercises).
+        assert!(paths_are_direct([(false, true)]));
+        assert!(paths_are_direct([(false, true), (false, true)]));
+        // With a relay path open and nothing selected here, the data may ride the
+        // relay, so report the conservative reading.
+        assert!(!paths_are_direct([(false, true), (false, false)]));
+        assert!(!paths_are_direct([(false, false)]));
+    }
+
+    #[test]
+    fn direct_with_no_open_path_is_false() {
+        assert!(!paths_are_direct(std::iter::empty()));
+    }
+
     /// Build a listener bound to ephemeral loopback, advertising `public_addrs`.
     async fn listener_with_public_addrs(public_addrs: Vec<SocketAddr>) -> Arc<Sidecar> {
         let dir = tempfile::tempdir().unwrap();
@@ -2082,6 +2133,113 @@ mod tests {
             addr = addr.with_ip_addr(SocketAddr::new([127, 0, 0, 1].into(), bound.port()));
         }
         addr
+    }
+
+    /// Build a sidecar with `key`, relay disabled, bound to `bind`, admitting
+    /// `trusted` (for a listener). The trust store lives in `dir`.
+    #[cfg(target_os = "linux")]
+    async fn sidecar_on(
+        dir: &std::path::Path,
+        key: iroh::SecretKey,
+        bind: SocketAddr,
+        trusted: Option<&str>,
+    ) -> Arc<Sidecar> {
+        let mut store = TrustStore::load(&dir.join("trust.json")).unwrap();
+        if let Some(node_id) = trusted {
+            store.add(node_id, "test", "dialer", "test-seed").unwrap();
+        }
+        let config = Config::parse("[relay]\nmode = \"disabled\"\n").unwrap();
+        Sidecar::build(
+            Role::Listen,
+            key,
+            config,
+            Arc::new(Mutex::new(store)),
+            "127.0.0.1:9".parse().unwrap(),
+            Some(bind),
+            DATA_ALPN.to_vec(),
+            Vec::new(),
+        )
+        .await
+        .unwrap()
+    }
+
+    /// The next `peer.connected` event's `direct` flag, bounded so a missing
+    /// event fails the test instead of hanging it.
+    #[cfg(target_os = "linux")]
+    async fn next_peer_connected_direct(events: &mut broadcast::Receiver<String>) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let line = tokio::time::timeout_at(deadline, events.recv())
+                .await
+                .expect("no peer.connected event in time")
+                .unwrap();
+            let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if v["event"] == "peer.connected" {
+                return v["data"]["direct"].as_bool().unwrap();
+            }
+        }
+    }
+
+    /// iroh selects one path per remote peer, shared across every connection to
+    /// it. Two overlapping connections from one dialer identity on different
+    /// local addresses (127.0.0.1, then 127.0.0.2) leave the listener's selection
+    /// on the first connection's address tuple, so none of the second
+    /// connection's own paths reads as selected. With the relay disabled every
+    /// path is IP, so the second connection must still report `direct = true`
+    /// (it read `false` when `direct` looked only at the selected flag). The two
+    /// local addresses come from two endpoints sharing one secret key, which makes
+    /// the differing tuple deterministic instead of waiting on NAT traversal.
+    /// Linux only: the whole 127.0.0.0/8 range is loopback there, while macOS
+    /// configures only 127.0.0.1 by default.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_second_connection_off_the_selected_tuple_still_reports_direct() {
+        let dir = tempfile::tempdir().unwrap();
+        let dialer_key = iroh::SecretKey::generate();
+        let dialer_hex = node_id_hex(&dialer_key.public());
+
+        let listener_dir = dir.path().join("listener");
+        std::fs::create_dir(&listener_dir).unwrap();
+        let listener = sidecar_on(
+            &listener_dir,
+            iroh::SecretKey::generate(),
+            "127.0.0.1:0".parse().unwrap(),
+            Some(&dialer_hex),
+        )
+        .await;
+        let mut events = listener.subscribe_events();
+        tokio::spawn(Arc::clone(&listener).run_listener());
+
+        let mut dialers = Vec::new();
+        let mut conns = Vec::new();
+        for (i, bind) in ["127.0.0.1:0", "127.0.0.2:0"].iter().enumerate() {
+            let dialer_dir = dir.path().join(format!("dialer-{i}"));
+            std::fs::create_dir(&dialer_dir).unwrap();
+            let dialer =
+                sidecar_on(&dialer_dir, dialer_key.clone(), bind.parse().unwrap(), None).await;
+            let conn = dialer
+                .endpoint
+                .connect(loopback_addr(&listener), DATA_ALPN)
+                .await
+                .unwrap();
+            // Admission (the ack the listener sends just before peer.connected).
+            let streams = establish(&conn).await.unwrap();
+            assert!(
+                next_peer_connected_direct(&mut events).await,
+                "connection {i} from 127.0.0.{} reported direct = false with the relay disabled",
+                i + 1
+            );
+            // Keep the first connection open so it still holds the selection
+            // when the second arrives.
+            conns.push((conn, streams));
+            dialers.push(dialer);
+        }
+
+        drop(conns);
+        for dialer in dialers {
+            dialer.shutdown().await;
+        }
+        listener.shutdown().await;
     }
 
     /// The pairing twin of the refusal race: an offerer with no open offer closes
