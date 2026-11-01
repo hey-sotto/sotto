@@ -248,7 +248,10 @@ def test_core_prompt_has_the_persona_the_context_block_and_both_notes():
     assert "## Persona" in text
     assert "## Current context" in text
     assert "read aloud" in text
-    assert "Reply will be spoken.]" in text and "Reply will be shown on screen.]" in text
+    assert (
+        "Reply will be spoken: plain speech, a sentence or two.]" in text
+        and "Reply will be shown on screen.]" in text
+    )
 
 
 def test_duplicate_report_cell_is_an_error():

@@ -29,7 +29,9 @@ def test_build_request_marks_a_voice_task_spoken_with_the_shared_system_message(
     text = build_request(task("text"), model="m")
     assert voice.messages[0].role == "system"
     assert voice.messages[0].content == text.messages[0].content
-    assert voice.messages[-1].content.endswith("Reply will be spoken.]")
+    assert voice.messages[-1].content.endswith(
+        "Reply will be spoken: plain speech, a sentence or two.]"
+    )
 
 
 def test_seeded_user_messages_carry_the_pinned_note_whatever_ran_before():
@@ -54,7 +56,8 @@ def test_seeded_user_messages_carry_the_pinned_note_whatever_ran_before():
     again = build_request(task, model="m")
     assert first.messages[1].content == again.messages[1].content
     assert first.messages[1].content == (
-        "hello\n\n[Sotto: Friday, 2026-08-21, 14:30 PDT. Reply will be spoken.]"
+        "hello\n\n[Sotto: Friday, 2026-08-21, 14:30 PDT. "
+        "Reply will be spoken: plain speech, a sentence or two.]"
     )
 
 

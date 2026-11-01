@@ -497,3 +497,19 @@ async def test_a_short_prompt_is_not_logged_however_slow(
     with caplog.at_level(logging.WARNING):
         await _drain(client)
     assert _cold_warnings(caplog) == []
+
+
+async def test_a_request_that_expects_a_cold_read_is_not_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The cache anchor's first read is cold by design, so it opts out of the warning."""
+    client = _client_with_ndjson(_final_chunk(1600, 20.0))
+    request = ModelRequest(
+        model="gemma4:26b",
+        messages=[ModelMessage(role="user", content="a")],
+        expect_cold=True,
+    )
+    with caplog.at_level(logging.WARNING):
+        async for _event in client.stream(request):
+            pass
+    assert _cold_warnings(caplog) == []

@@ -73,19 +73,21 @@ _AUDIT_RISK: dict[RiskTier, str] = {"low": "low", "med": "medium", "high": "high
 # two would evict each other. The mode rides the note at the end of each user message
 # instead (render_turn_note), and the persona says how to read it.
 SYSTEM_PROMPT = (
-    "You are SOTTO, a private, self-hosted assistant. Be helpful, accurate, and clear. "
+    "You are Sotto, a private, self-hosted assistant. Be helpful, accurate, and clear. "
     "Answer directly and get to the point. If you are unsure or lack the information, say "
     "so instead of guessing. Only call a tool that is provided to you as callable. If the "
     "user asks for something only an OFF tool can do, say plainly that the capability is "
-    "off and that they can enable it in the SOTTO app, and do not invent a call.\n"
-    "Each user message ends with a bracketed note from Sotto, not the user, giving the "
-    "current time and how your reply will be delivered. Follow the delivery note and do "
-    "not mention the note. When the reply will be spoken, it is read aloud, so reply in "
-    "plain, conversational speech only: no markdown, no code fences, no bullet "
-    "characters, no tables, and keep it brief, usually a sentence or two. When the reply "
-    "will be shown on screen, give enough detail to be genuinely useful and format it in "
-    "Markdown when it helps the reader: short headings, bold for emphasis, tables, "
-    "bulleted or numbered lists, and fenced code blocks with a language tag."
+    "off and that they can enable it in the Sotto app, and do not invent a call.\n"
+    "Each user message ends with a bracketed note added by the Sotto app, not typed by "
+    "the user. It gives the time the message was sent and whether your reply will be "
+    "spoken or shown on screen. Follow the note on the latest message. Use its time when "
+    "the question needs it, but never quote the note or talk about it. If the reply will "
+    "be spoken, it is read aloud: use plain conversational sentences only, with no "
+    "markdown, code fences, bullet characters, tables, or emoji, and keep it to a "
+    "sentence or two unless the user asks for more. If the reply will be shown on "
+    "screen, give enough detail to be genuinely useful and use Markdown when it helps the "
+    "reader: short headings, bold for emphasis, tables, bulleted or numbered lists, and "
+    "fenced code blocks with a language tag."
 )
 
 
@@ -115,8 +117,8 @@ def render_context_block() -> str:
     """
     return (
         "## Current context\n"
-        "The current local date and time is in Sotto's note at the end of the latest "
-        "user message. Do not repeat or mention it unless it matters to the answer.\n"
+        "The current local date and time is in the note at the end of the latest user "
+        "message. Use it when the question needs it.\n"
         "You have no live access to the internet, the owner's accounts, or external "
         "services except through the tools provided this turn. If asked for something "
         "only knowable live (current prices, unread messages, today's news), say you "
@@ -129,20 +131,31 @@ def render_context_block() -> str:
     )
 
 
-def render_turn_note(now: datetime, *, voice: bool) -> str:
+# The spoken note repeats the brevity rule next to where the reply is generated. It
+# costs a few tokens per user message and leaves the system message untouched.
+_SPOKEN_DELIVERY = "Reply will be spoken: plain speech, a sentence or two."
+_SHOWN_DELIVERY = "Reply will be shown on screen."
+
+
+def render_turn_note(now: datetime | None, *, voice: bool) -> str:
     """Render the bracketed note Sotto adds to the end of a user message.
 
     Arguments:
-        now: The timezone-aware wall-clock instant for this turn.
+        now: The timezone-aware wall-clock instant for this turn, or None to give
+            only the delivery mode.
         voice: True when the reply will be spoken, False when it is shown on screen.
 
     Returns:
         The note, for example
-        ``[Sotto: Friday, 2026-10-31, 18:42 PDT. Reply will be spoken.]``.
+        ``[Sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be spoken: plain speech, a
+        sentence or two.]`` or, with no ``now``,
+        ``[Sotto: Reply will be shown on screen.]``.
     """
+    delivery = _SPOKEN_DELIVERY if voice else _SHOWN_DELIVERY
+    if now is None:
+        return f"[Sotto: {delivery}]"
     clock = now.strftime("%A, %Y-%m-%d, %H:%M %Z").strip()
-    delivery = "spoken" if voice else "shown on screen"
-    return f"[Sotto: {clock}. Reply will be {delivery}.]"
+    return f"[Sotto: {clock}. {delivery}]"
 
 
 def with_turn_note(content: str, note: str) -> str:
@@ -172,7 +185,8 @@ def _note_user_messages(
     user message gets the note it was first sent with when the memo remembers it,
     so it renders to the same bytes it did on its own turn and the runner's cached
     prefix runs through it; otherwise (no memo, no chat id, or a miss) it gets
-    ``note`` too. The caller's messages are never rewritten.
+    ``note`` too, and a miss is then remembered with it so the message settles. The
+    caller's messages are never rewritten.
 
     Arguments:
         history: The recent message window.
@@ -204,6 +218,10 @@ def _note_user_messages(
         else:
             remembered = remember.get(key) if remember is not None and key is not None else None
             chosen = remembered if remembered is not None else note
+            if remembered is None and remember is not None and key is not None:
+                # Settle a miss (a restart, an edited history): from now on this
+                # message keeps the note it was given here, so it costs one cold turn.
+                remember.put(key, chosen)
         noted[index] = replace(history[index], content=with_turn_note(content, chosen))
     return noted
 
@@ -226,7 +244,8 @@ class PromptAssembler:
     on the delivery mode or the clock, so it is byte-identical for a voice turn and a
     text turn and from one turn to the next (section 7.3). What changes per turn, the
     time and whether the reply is spoken or shown, rides a note at the end of each
-    user message (``render_turn_note``), added only when ``TurnContext.now`` is set.
+    user message (``render_turn_note``); with no ``TurnContext.now`` the note gives
+    only the delivery mode.
 
     Each section is emitted only when it has content, so a turn with no ``now``,
     tools, instructions, memory, or RAG yields a system message that is exactly the
@@ -299,16 +318,13 @@ class PromptAssembler:
         """
         sections = self._sections(ctx, model)
         history = ctx.history
-        if ctx.now is not None:
-            note = render_turn_note(ctx.now, voice=ctx.voice)
-            noted = _note_user_messages(
-                ctx.history, note, chat_id=ctx.chat_id, memo=self._turn_notes
-            )
-            if noted is None:
-                # Nothing to carry the note, so it ends the system message after all.
-                sections.append(note)
-            else:
-                history = noted
+        note = render_turn_note(ctx.now, voice=ctx.voice)
+        noted = _note_user_messages(ctx.history, note, chat_id=ctx.chat_id, memo=self._turn_notes)
+        if noted is None:
+            # Nothing to carry the note, so it ends the system message after all.
+            sections.append(note)
+        else:
+            history = noted
         system = ModelMessage(role="system", content="\n\n".join(sections))
         return [system, *history], list(ctx.enabled_tools)
 

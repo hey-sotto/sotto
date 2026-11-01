@@ -249,7 +249,7 @@ Two optional request headers mark a turn the phone's voice mode sends. Neither g
 
 | Header | Meaning |
 | --- | --- |
-| `X-Sotto-Voice` | `1`, `true`, or `yes` when the reply will be spoken. The turn then uses the plain, brief spoken persona instead of the Markdown one. |
+| `X-Sotto-Voice` | `1`, `true`, or `yes` when the reply will be spoken. The note on the turn's user message then says the reply will be spoken, so the model answers in plain, brief speech instead of Markdown; the system message is the same either way (agent-loop.md 7.1). |
 | `X-Sotto-Turn-Id` | The phone's own id for this turn. The phone sends it on every voice turn and never on a typed one. |
 
 `X-Sotto-Turn-Id` must be 8 to 64 characters, each an ASCII letter, digit, or hyphen (a ULID or a hyphenated UUID fits). A blank or whitespace-only value is treated as absent, as for the routing headers in 7.3. Any other malformed value is a `400` `invalid_request_error` with `code` `invalid_turn_id` and `param` `X-Sotto-Turn-Id`, returned before any side effect: no chat is created and no message is written. A valid value becomes the `turn_id` of every `tool.invoke` the turn dispatches, and of any `turn.cancel` for it, streamed or buffered (tools.md section 3.2). The phone speaks a confirmation request only for a `turn_id` it sent by voice. When the header is absent, each `tool.invoke` gets a fresh `turn_id`, as before.

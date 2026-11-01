@@ -254,8 +254,10 @@ def _start_startup_pin() -> asyncio.Task[None] | None:
     reports the model as loading, and a turn that arrives meanwhile is still served
     (Ollama loads the model on demand). The pin holds the model like a turn does, so
     a switch made while it runs does not unload the model until it ends. Once the
-    model is loaded, the same task anchors the prompt cache on it
-    (:func:`anchor_prompt_cache`) before letting go of the model.
+    model is loaded, and if it is still the model in use, the pin starts the prompt
+    cache anchor on it (:func:`anchor_prompt_cache`, through
+    :func:`orchestrator.models_rest.schedule_anchor`), which takes its own hold on the
+    model before the pin lets go.
 
     Returns:
         The pin task, or None when the model client cannot pin.
@@ -290,12 +292,48 @@ async def _pin_selected_model_on_startup(
         lease: The pin's hold on ``tag``, released when the pin ends however it ends.
     """
     try:
-        if await _pin_within_bound(client, tag):
-            # Still under the pin's lease, so a switch meanwhile does not unload the
-            # model mid-anchor; shutdown cancels the task, and with it the anchor.
-            await anchor_prompt_cache(client, tag)
+        # Checked and scheduled in one synchronous step: a switch that saved during the
+        # pin is seen here (no anchor for a model no longer in use), and one that saves
+        # later cancels this anchor, since both run in the same registry. The anchor
+        # takes its own lease before this pin's is released.
+        if await _pin_within_bound(client, tag) and selected_model() == tag:
+            models_rest.schedule_anchor(tag, client, anchor_prompt_cache)
     finally:
         lease.release()
+
+
+# Two cold reads of the ~1,600-token prompt take about 40 s on the mini. The bound
+# leaves headroom while making sure a hung backend cannot hold the model's lease (and so
+# defer a switch's unload of it) for long.
+_ANCHOR_TIMEOUT_S = 120.0
+
+# An anchor that could not read the store because it was locked: the client and tag
+# to anchor again after the next successful unlock, or None.
+_anchor_after_unlock: tuple[object, str] | None = None
+
+
+def _store_locked() -> bool:
+    """Whether the store cannot be read right now: a panic lock, or no session key.
+
+    Returns:
+        True when the orchestrator is locked, or store encryption is on and no key is
+        held yet (before the phone delivers it).
+    """
+    return panic.is_locked() or (crypto.encryption_enabled() and not crypto.is_unlocked())
+
+
+def _anchor_once_unlocked() -> None:
+    """Run the anchor a locked store put off, now that ``POST /v1/unlock`` succeeded.
+
+    Only the model still in use is anchored, and only once.
+    """
+    global _anchor_after_unlock
+    pending, _anchor_after_unlock = _anchor_after_unlock, None
+    if pending is None:
+        return
+    client, tag = pending
+    if selected_model() == tag:
+        models_rest.schedule_anchor(tag, client, anchor_prompt_cache)  # type: ignore[arg-type]
 
 
 def _anchor_context() -> TurnContext:
@@ -333,33 +371,63 @@ def _anchor_context() -> TurnContext:
 async def anchor_prompt_cache(client: object, tag: str) -> None:
     """Anchor the model runner's prompt cache for ``tag`` (agent-loop.md section 7.3).
 
-    Run in the background after the model is pinned at startup or by a switch, while
-    the caller holds the model's lease. It is best-effort: a client that cannot stream
-    is skipped, and any failure is a warning, never a startup or switch failure. The
-    time it took is logged at info.
+    Run in the background, through :func:`orchestrator.models_rest.schedule_anchor`,
+    after the model is pinned at startup or by a switch, holding the model's lease. It
+    is best-effort and never fails startup or a switch:
+
+    - a client that cannot stream is skipped;
+    - a model that is no longer the one in use when the anchor starts is skipped;
+    - a locked store (a panic lock, or encryption on with no key yet) cannot be read
+      for the default project, so the anchor is put off until ``POST /v1/unlock``;
+    - the whole anchor is bounded by ``_ANCHOR_TIMEOUT_S``, and a timeout or any other
+      failure is a warning.
+
+    The time it took is logged at info.
 
     Arguments:
         client: The model client that pinned ``tag``; skipped unless it can stream.
         tag: The model to anchor.
     """
+    global _anchor_after_unlock
     if not hasattr(client, "stream"):
+        return
+    if selected_model() != tag:
+        logger.info("skipped the prompt-cache anchor on %s: it is no longer the model in use", tag)
+        return
+    if _store_locked():
+        _anchor_after_unlock = (client, tag)
+        logger.info("the store is locked; the prompt cache on %s is anchored after unlock", tag)
         return
     started = time.monotonic()
     try:
-        await send_prompt_anchor(
-            client,  # type: ignore[arg-type]
+        async with asyncio.timeout(_ANCHOR_TIMEOUT_S):
+            await send_prompt_anchor(
+                client,  # type: ignore[arg-type]
+                tag,
+                _anchor_context(),
+                assembler=_DEFAULT_ASSEMBLER,
+            )
+    except TimeoutError:
+        logger.warning(
+            "the prompt-cache anchor on %s did not finish within %g s; gave it up",
             tag,
-            _anchor_context(),
-            assembler=_DEFAULT_ASSEMBLER,
+            _ANCHOR_TIMEOUT_S,
         )
+        return
     except Exception:
+        if _store_locked():
+            _anchor_after_unlock = (client, tag)
         logger.warning(
             "could not anchor the prompt cache on %s; the next turn may read its whole prompt cold",
             tag,
             exc_info=True,
         )
         return
-    logger.info("anchored the prompt cache on %s in %.1f s", tag, time.monotonic() - started)
+    logger.info(
+        "anchored the prompt cache on %s in %.1f s (its first read is cold by design)",
+        tag,
+        time.monotonic() - started,
+    )
 
 
 async def _pin_within_bound(client: ModelManagementClient, tag: str) -> bool:
@@ -1418,6 +1486,7 @@ async def unlock_orchestrator(request: UnlockRequest) -> JSONResponse:
             code="key_required",
         ) from exc
     _resume_sync_acceptor()
+    _anchor_once_unlocked()
     return JSONResponse(status_code=200, content={"status": "unlocked"})
 
 
@@ -1762,8 +1831,9 @@ async def chat_completions(
     turn_id = _check_turn_id(x_sotto_turn_id)
 
     history = [ModelMessage(role=m.role, content=m.content) for m in request.messages]
-    # A client whose reply is spoken (the app's on-device voice mode) sets X-Sotto-Voice
-    # so the turn uses the plain, brief spoken persona instead of the Markdown one.
+    # A client whose reply is spoken (the app's on-device voice mode) sets X-Sotto-Voice,
+    # so the note on the user message says the reply will be spoken; the system message
+    # is the same either way (agent-loop.md 7.1).
     ctx = TurnContext(
         chat_id=None,
         project_id=None,

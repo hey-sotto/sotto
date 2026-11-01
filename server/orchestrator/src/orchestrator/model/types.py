@@ -136,6 +136,9 @@ class ModelRequest:
         max_tokens: Optional output cap.
         stop: Optional stop sequences.
         seed: Optional seed for reproducibility in tests.
+        expect_cold: True when the caller expects the backend to read the whole
+            prompt without its cache (the prompt-cache anchor), so the backend does
+            not log the read as a cold prompt.
     """
 
     model: str
@@ -146,6 +149,7 @@ class ModelRequest:
     max_tokens: int | None = None
     stop: list[str] = field(default_factory=list)
     seed: int | None = None
+    expect_cold: bool = False
 
 
 @dataclass(slots=True)
@@ -184,8 +188,9 @@ class TurnContext:
         project_instructions: Project-scoped instructions, if any.
         memories: Global memory bullets (empty until the memory release).
         rag_chunks: Retrieved context chunks for this turn.
-        voice: True when the reply will be spoken (a voice turn), selecting the
-            plain, brief spoken persona over the Markdown text persona.
+        voice: True when the reply will be spoken (a voice turn). It sets the
+            delivery mode the turn note on each user message carries ("Reply will
+            be spoken"); the system message is the same either way.
         max_tool_iterations: Cap on the server-side tool dispatch loop.
         confirm_overrides_chat: The chat scope's per-tool ``confirm`` overrides
             (tool name to "always"/"never"/None), narrowest in precedence. Fed to

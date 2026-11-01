@@ -251,6 +251,7 @@ type AgentEvent = AssistantTextDelta | ClientToolCallRequested | TurnCompleted
    instant; the assembler never reads the system clock itself). The clock itself is
    **not** in this block, and neither is the delivery mode: both ride the turn note at the
    end of each user message (section 7.1), in the request only, never in stored history.
+   The block tells the model to use that time when the question needs it.
    When the window holds no user message, the note ends the system message instead.
 3. Enabled tools as callable functions (returned separately, attached to `ModelRequest.tools`), plus the disabled tools as a visible-only catalog appended to the system message text.
 4. Project instructions, if the chat belongs to a project.
@@ -284,7 +285,7 @@ The single system `ModelMessage` carries blocks 1 through 6 as labeled sections;
           [Sotto: <the note it was first sent with>]
 ...
 [user]    <latest user message>
-          [Sotto: <weekday>, <date>, <HH:MM> <zone>. Reply will be spoken.]
+          [Sotto: <weekday>, <date>, <HH:MM> <zone>. Reply will be spoken: plain speech, a sentence or two.]
 ```
 
 The notes block is static per model, never per turn: it is read from a shipped file keyed by the backend tag, so it is byte-identical across turns for a given model and does not break the prefix cache the way a changing value in the system message would (section 7.3). The notes are tuned offline on a separate tuning taskset and accepted once on the scored suite, so a model that gains nothing from them ships without a file.
@@ -299,18 +300,24 @@ the present. That failure mode is what the eval suite's `factual_correctness` an
 One persona serves every turn. It does not change with the delivery mode, so a voice turn
 and a text turn of the same project send the same system message byte for byte (section
 7.3). It keeps the identity, the accuracy and honesty rule, the OFF-tool rule, and both
-modes' formatting, each tied to the turn note (`SYSTEM_PROMPT` in `agent.py`):
+modes' formatting, each tied to the turn note (`SYSTEM_PROMPT` in `agent.py`, two
+paragraphs joined by one newline):
 
-> You are SOTTO, a private, self-hosted assistant. Be helpful, accurate, and clear. Answer directly and get to the point. If you are unsure or lack the information, say so instead of guessing. Only call a tool that is provided to you as callable. If the user asks for something only an OFF tool can do, say plainly that the capability is off and that they can enable it in the SOTTO app, and do not invent a call.
-> Each user message ends with a bracketed note from Sotto, not the user, giving the current time and how your reply will be delivered. Follow the delivery note and do not mention the note. When the reply will be spoken, it is read aloud, so reply in plain, conversational speech only: no markdown, no code fences, no bullet characters, no tables, and keep it brief, usually a sentence or two. When the reply will be shown on screen, give enough detail to be genuinely useful and format it in Markdown when it helps the reader: short headings, bold for emphasis, tables, bulleted or numbered lists, and fenced code blocks with a language tag.
+> You are Sotto, a private, self-hosted assistant. Be helpful, accurate, and clear. Answer directly and get to the point. If you are unsure or lack the information, say so instead of guessing. Only call a tool that is provided to you as callable. If the user asks for something only an OFF tool can do, say plainly that the capability is off and that they can enable it in the Sotto app, and do not invent a call.
+>
+> Each user message ends with a bracketed note added by the Sotto app, not typed by the user. It gives the time the message was sent and whether your reply will be spoken or shown on screen. Follow the note on the latest message. Use its time when the question needs it, but never quote the note or talk about it. If the reply will be spoken, it is read aloud: use plain conversational sentences only, with no markdown, code fences, bullet characters, tables, or emoji, and keep it to a sentence or two unless the user asks for more. If the reply will be shown on screen, give enough detail to be genuinely useful and use Markdown when it helps the reader: short headings, bold for emphasis, tables, bulleted or numbered lists, and fenced code blocks with a language tag.
 
-The turn note (`render_turn_note`) follows each user message's content after a blank line,
-when `ctx.now` is set:
+The turn note (`render_turn_note`) follows each user message's content after a blank line.
+The spoken form repeats the brevity rule, next to where the reply is generated, at a cost
+of a few tokens per user message and none to the system message:
 
 ```
-[Sotto: Friday, 2026-10-31, 18:42 PDT. Reply will be spoken.]
-[Sotto: Friday, 2026-10-31, 18:42 PDT. Reply will be shown on screen.]
+[Sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be spoken: plain speech, a sentence or two.]
+[Sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be shown on screen.]
 ```
+
+With no `ctx.now` (a library caller or a test), the note carries only the delivery mode,
+for example `[Sotto: Reply will be shown on screen.]`.
 
 The latest user message always gets a fresh note from this turn's time and mode. An
 earlier user message keeps the note it was first sent with, so it renders to the same
@@ -319,10 +326,12 @@ the production assembler remembers them in process: a bounded LRU memo
 (`turn_notes.TurnNoteMemo`, 4,096 entries, lock-guarded) keyed on the server-resolved
 `ctx.chat_id`, the message's position in the history, and a SHA-256 of its content. The
 latest message's note is written to the memo and never read from it, so the model never
-sees a stale "now". A turn with no chat id (`store: false`) uses no memo, and a miss (after
-a restart, or a client that edits its history) gets this turn's note, which costs one cold
-turn. The eval's assemblers carry no memo, so a seeded history renders the same whatever
-ran before it.
+sees a stale "now". A turn with no chat id (`store: false`) uses no memo. An earlier
+message the memo misses (after a restart, or a client that edits its history) gets this
+turn's note, and that note is then remembered, so the miss costs one cold turn and the
+message renders the same from then on. A panic lock (`panic.lock()`) clears the memo,
+since it holds hashes of user messages. The eval's assemblers carry no memo, so a seeded
+history renders the same whatever ran before it.
 
 ### 7.2 Two-tier tool exposure
 
@@ -357,12 +366,25 @@ message, `num_predict: 1`, twice with a different token, under the model's lease
 second request departs from the first exactly at the boundary, so the runner keeps a
 snapshot there, and every single-message turn of the default project then reads only its
 own user message. One system message serves both modes, so one anchor covers voice and
-text. The anchor is best-effort (a failure is a warning, never a startup or switch
-failure), its duration is logged at info, and shutdown cancels it. Every model call whose
-final `/api/chat` chunk reports `prompt_eval_count` above 500 and `prompt_eval_duration` of
-3 s or more is logged at warning as a cold prompt, with both values and the model tag. The
-duration test is needed because the MLX runner reports the whole prompt as
-`prompt_eval_count` even on a cache hit.
+text. The anchor is best-effort and bounded:
+
+- Every anchor (from the startup pin, a switch, or an unlock) runs through one registry
+  (`models_rest.schedule_anchor`), so a new anchor or a switch cancels the one in flight,
+  and shutdown cancels it.
+- It runs only when its model is still the one in use when it starts.
+- The whole anchor is bounded by 120 s (`_ANCHOR_TIMEOUT_S`); a timeout or any other
+  failure is a warning, never a startup or switch failure, and the model's lease is
+  released either way.
+- A locked store (a panic lock, or store encryption on with no session key yet) cannot be
+  read for the default project's context, so the anchor is put off and runs once after
+  the next successful `POST /v1/unlock`.
+- Its duration is logged at info, and its requests set `ModelRequest.expect_cold`, since
+  the first read is cold by design.
+
+Every other model call whose final `/api/chat` chunk reports `prompt_eval_count` above 500
+and `prompt_eval_duration` of 3 s or more is logged at warning as a cold prompt, with both
+values and the model tag. The duration test is needed because the MLX runner reports the
+whole prompt as `prompt_eval_count` even on a cache hit.
 
 ## 8. The tool-call dispatch loop
 

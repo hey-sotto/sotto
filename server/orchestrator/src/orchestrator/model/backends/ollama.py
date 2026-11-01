@@ -355,7 +355,8 @@ class OllamaModelClient:
                     if data.get("done"):
                         saw_done = True
                         usage = _usage_from_native(data)
-                        _log_cold_prompt(data, request.model)
+                        if not request.expect_cold:
+                            _log_cold_prompt(data, request.model)
                         finish_reason = _finish_reason(data.get("done_reason"), emitted_tool_call)
                         if finish_reason == "error":
                             yield Completed("error", usage)

@@ -205,8 +205,9 @@ _switch_locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
 # by tag: at most one per tag, referenced until it ends so shutdown can cancel it.
 _pending_releases: dict[str, asyncio.Task[None]] = {}
 
-# The prompt-cache anchor a switch started, referenced until it ends so shutdown (or the
-# next switch) can cancel it. At most one runs at a time.
+# The prompt-cache anchor in flight (from the startup pin, a switch, or an unlock),
+# referenced until it ends so shutdown or the next anchor can cancel it. At most one
+# runs at a time.
 _pending_anchors: set[asyncio.Task[None]] = set()
 
 
@@ -320,16 +321,26 @@ async def wait_for_pending_releases() -> None:
     Each release logs its own failures, so this never raises for one.
     """
     while _pending_releases:
-        await asyncio.gather(*list(_pending_releases.values()), return_exceptions=True)
+        tasks = list(_pending_releases.values())
+        await asyncio.gather(*tasks, return_exceptions=True)
+        # As in wait_for_pending_anchors: an all-done gather does not yield, so the
+        # finished releases are forgotten here rather than by their callbacks.
+        for tag, task in list(_pending_releases.items()):
+            if task in tasks:
+                del _pending_releases[tag]
 
 
 async def wait_for_pending_anchors() -> None:
-    """Wait until every prompt-cache anchor a switch started has finished.
+    """Wait until every prompt-cache anchor started so far has finished.
 
     Each anchor logs its own failures, so this never raises for one.
     """
     while _pending_anchors:
-        await asyncio.gather(*list(_pending_anchors), return_exceptions=True)
+        tasks = list(_pending_anchors)
+        await asyncio.gather(*tasks, return_exceptions=True)
+        # A gather over tasks that are all done completes without yielding to the
+        # loop, so their done callbacks would never get to forget them: do it here.
+        _pending_anchors.difference_update(tasks)
 
 
 async def cancel_pending_anchors() -> None:
@@ -340,17 +351,20 @@ async def cancel_pending_anchors() -> None:
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def _schedule_anchor(model: str, client: ModelManagementClient, anchor: PromptAnchor) -> None:
-    """Start anchoring the prompt cache on a model a switch just saved.
+def schedule_anchor(model: str, client: ModelManagementClient, anchor: PromptAnchor) -> None:
+    """Start anchoring the prompt cache on the model in use, in the background.
 
-    Called under the switch lock. An anchor an earlier switch started is cancelled,
-    since its model is no longer the one in use. The new anchor holds ``model``'s
-    lease while it runs, so a switch away meanwhile defers the unload until it ends.
+    Every anchor runs through here: the startup pin's, a switch's (called under the
+    switch lock), and one a locked store put off until unlock. An anchor still running
+    from earlier is cancelled, since its model is no longer the one just pinned. The
+    new anchor holds ``model``'s lease from this call until it ends, so a switch away
+    meanwhile defers the unload until it ends; shutdown cancels it.
 
     Arguments:
-        model: The model the switch saved.
-        client: The model-management client that pinned it.
-        anchor: Sends the anchor; it logs and swallows its own failures.
+        model: The model just pinned.
+        client: The model client that pinned it.
+        anchor: Sends the anchor; it logs and swallows its own failures, and bounds
+            its own time.
     """
     for earlier in list(_pending_anchors):
         earlier.cancel()
@@ -611,7 +625,7 @@ async def set_active_model(
         # the save may still be running on it, so its unload waits for them in the
         # background rather than here.
         _schedule_release(previous, model, client, selected)
-        _schedule_anchor(model, client, anchor)
+        schedule_anchor(model, client, anchor)
     return ActiveModelResponse(active=model)
 
 

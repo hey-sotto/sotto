@@ -20,7 +20,7 @@ from typing import Any
 import httpx
 import pytest
 
-from orchestrator import main, models_rest
+from orchestrator import main, models_rest, panic
 from orchestrator.agent import _DEFAULT_ASSEMBLER, SYSTEM_PROMPT
 from orchestrator.chat_titles import is_title_request
 from orchestrator.model.testing import FakeModelClient, ScriptedModelClient, ScriptedStep
@@ -92,6 +92,7 @@ def anchoring(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AnchoringClien
     """Route the startup pin and the switch through one anchoring client."""
     fake = AnchoringClient()
     monkeypatch.setattr(main, "_startup_pin_client", lambda: fake)
+    monkeypatch.setattr(main, "_anchor_after_unlock", None)
     monkeypatch.setattr(main, "model_prefs", ModelPrefs(tmp_path / "p.json"))
     monkeypatch.setenv("SOTTO_MODEL", "pinned:tag")
     main.app.dependency_overrides[models_rest.get_model_management_client] = lambda: fake
@@ -114,9 +115,11 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
 
 
 async def _startup_finished() -> None:
+    """Wait for the startup pin and the anchor it started."""
     task = main._startup_pin_task
     assert task is not None
     await task
+    await models_rest.wait_for_pending_anchors()
 
 
 def _assert_anchor(request: ModelRequest, model: str) -> None:
@@ -128,6 +131,8 @@ def _assert_anchor(request: ModelRequest, model: str) -> None:
     assert "## Current context" in request.messages[0].content
     assert request.messages[-1].content in ANCHOR_TOKENS
     assert len(request.messages[-1].content) == 1
+    # Its first read is cold by design, so it must not raise the cold-prompt warning.
+    assert request.expect_cold is True
 
 
 async def test_a_successful_startup_pin_anchors_the_cache(
@@ -178,6 +183,78 @@ async def test_shutdown_cancels_an_anchor_still_running(anchoring: AnchoringClie
     assert anchoring.cancelled.is_set()
     assert main._startup_pin_task is not None and main._startup_pin_task.done()
     assert model_usage.in_use("pinned:tag") == 0
+
+
+async def test_a_switch_during_the_startup_anchor_cancels_it(
+    anchoring: AnchoringClient, client: httpx.AsyncClient
+) -> None:
+    """The startup anchor runs in the same registry as a switch's, so a switch away
+    cancels it and the outgoing model's lease is let go."""
+    anchoring.gate = asyncio.Event()
+    async with main.lifespan(main.app):
+        while not anchoring.requests:
+            await asyncio.sleep(0)
+        assert anchoring.requests[0].model == "pinned:tag"
+        response = await client.post("/v1/models/active", json={"model": "gemma4:31b"})
+        assert response.status_code == 200
+        await asyncio.wait_for(anchoring.cancelled.wait(), 5.0)
+        anchoring.gate.set()
+        await models_rest.wait_for_pending_anchors()
+        await models_rest.wait_for_pending_releases()
+        assert model_usage.in_use("pinned:tag") == 0
+        assert [r.model for r in anchoring.requests[1:]] == ["gemma4:31b"] * len(ANCHOR_TOKENS)
+
+
+async def test_a_switch_during_the_startup_pin_skips_the_old_models_anchor(
+    anchoring: AnchoringClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The anchor runs only for the model still in use when it would start."""
+    pin = anchoring.pin
+
+    async def pin_then_switch(model: str) -> None:
+        await pin(model)
+        monkeypatch.setattr(main, "selected_model", lambda: "another:tag")
+
+    anchoring.pin = pin_then_switch  # type: ignore[method-assign]
+    async with main.lifespan(main.app):
+        await _startup_finished()
+    assert anchoring.pinned == ["pinned:tag"]
+    assert anchoring.requests == []
+
+
+async def test_a_hung_anchor_times_out_and_releases_the_lease(
+    anchoring: AnchoringClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A backend that never answers cannot hold the model's lease past the bound."""
+    monkeypatch.setattr(main, "_ANCHOR_TIMEOUT_S", 0.05)
+    anchoring.gate = asyncio.Event()
+    with caplog.at_level(logging.WARNING):
+        async with main.lifespan(main.app):
+            await _startup_finished()
+            assert anchoring.cancelled.is_set()
+            assert model_usage.in_use("pinned:tag") == 0
+    assert any("did not finish within" in r.getMessage() for r in caplog.records)
+
+
+async def test_an_anchor_skipped_while_locked_runs_after_unlock(
+    anchoring: AnchoringClient, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store that is locked at boot cannot be read for the anchor's context, so the
+    anchor waits for ``POST /v1/unlock`` and then runs."""
+    monkeypatch.setattr(panic, "_locked", True)
+    async with main.lifespan(main.app):
+        await _startup_finished()
+        assert anchoring.requests == []
+        response = await client.post("/v1/unlock", json={})
+        assert response.status_code == 200
+        await models_rest.wait_for_pending_anchors()
+        assert [r.model for r in anchoring.requests] == ["pinned:tag"] * len(ANCHOR_TOKENS)
+        # Once it ran, a later unlock does not anchor again.
+        await client.post("/v1/unlock", json={})
+        await models_rest.wait_for_pending_anchors()
+        assert len(anchoring.requests) == len(ANCHOR_TOKENS)
 
 
 async def test_a_failed_pin_sends_no_anchor(anchoring: AnchoringClient) -> None:

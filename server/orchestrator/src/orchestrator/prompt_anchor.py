@@ -67,6 +67,8 @@ async def anchor_prompt_cache(
             messages=[system, ModelMessage(role="user", content=token)],
             tools=tools,
             max_tokens=1,
+            # The first read is cold by design; it is not a cache miss to warn about.
+            expect_cold=True,
         )
         async with aclosing(client.stream(request)) as stream:
             async for event in stream:
