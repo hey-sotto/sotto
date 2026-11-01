@@ -268,7 +268,7 @@ fun ConversationContent(
             state.error?.let { message ->
                 ErrorBanner(
                     message = message,
-                    onRetry = { onIntent(ConversationIntent.Retry) },
+                    onRetry = { onIntent(ConversationIntent.Retry) }.takeIf { state.canRetry },
                 )
             }
         }

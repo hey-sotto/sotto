@@ -12,6 +12,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -287,5 +288,73 @@ class ConversationChatRecoveryViewModelTest {
             advanceUntilIdle()
 
             assertEquals(before, chats.listCalls)
+        }
+
+    @Test
+    fun aChatGoneKeepsADraftTypedWhileTheTurnRan() {
+        val streaming =
+            ConversationUiState(
+                selectedChatId = "c-1",
+                messages = listOf(ChatMessage(Role.User, "Send it to Dad"), ChatMessage(Role.Assistant, "", true)),
+                isStreaming = true,
+                input = "and tell him I'm late",
+            )
+
+        val gone = StreamEvent.Failed(CHAT_GONE_NOTICE, TunnelingChatCompletionsClient.CHAT_GONE)
+
+        val next = reduceStreamEvent(streaming, gone)
+
+        assertEquals("and tell him I'm late", next.input)
+        assertNull(next.binding)
+    }
+
+    @Test
+    fun theChatGoneNoticeOffersNoRetry() {
+        assertFalse(ConversationUiState(error = CHAT_GONE_NOTICE).canRetry)
+        assertTrue(ConversationUiState(error = "the server returned HTTP 500").canRetry)
+        assertFalse(ConversationUiState().canRetry)
+    }
+
+    private fun TestScope.failedTurnThen(leave: (ConversationViewModel) -> Unit): ScriptClient {
+        val chats = GatedChats(listOf(trip, Chat("c-8", "Other", projectId = "p-default")))
+        val client = ScriptClient(listOf(StreamEvent.Failed("boom", null)), reply("Hi."))
+        val vm = viewModel(client, chats)
+        vm.onIntent(ConversationIntent.LoadWorkspace)
+        advanceUntilIdle()
+        vm.say("Text Mom")
+        advanceUntilIdle()
+
+        leave(vm)
+        advanceUntilIdle()
+        vm.onIntent(ConversationIntent.Retry)
+        advanceUntilIdle()
+        return client
+    }
+
+    @Test
+    fun openingAnotherChatDropsTheFailedTurnsRetry() =
+        runTest(dispatcher) {
+            val client =
+                failedTurnThen { vm ->
+                    vm.onIntent(ConversationIntent.SelectChat("c-7"))
+                }
+
+            assertEquals("the failed turn is never resent into another conversation", 1, client.histories.size)
+        }
+
+    @Test
+    fun newChatDropsTheFailedTurnsRetry() =
+        runTest(dispatcher) {
+            val client = failedTurnThen { vm -> vm.onIntent(ConversationIntent.NewChat) }
+
+            assertEquals(1, client.histories.size)
+        }
+
+    @Test
+    fun deletingAChatDropsTheFailedTurnsRetry() =
+        runTest(dispatcher) {
+            val client = failedTurnThen { vm -> vm.onIntent(ConversationIntent.DeleteChat("c-8")) }
+
+            assertEquals(1, client.histories.size)
         }
 }

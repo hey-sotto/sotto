@@ -28,12 +28,14 @@ import java.net.URLEncoder
  *     macPeer: The paired Mac to dial (its NodeId and optional address).
  *     ioDispatcher: The dispatcher the blocking socket work runs on.
  *     json: The codec for the request and response bodies.
+ *     maxMessagePages: The runaway guard on one chat's message pages.
  */
 class TunnelingChatsClient(
     connector: SidecarConnector,
     macPeer: MacPeer,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val json: Json = DEFAULT_JSON,
+    private val maxMessagePages: Int = MAX_MESSAGE_PAGES,
 ) : ChatsClient {
     private val exchange = SidecarHttpExchange(connector, macPeer, ioDispatcher, json)
 
@@ -59,30 +61,40 @@ class TunnelingChatsClient(
     }
 
     /**
-     * Reads every page of the chat, oldest first, following `next_cursor` (data-and-rest.md
-     * 4.7), so a long chat reopened from the drawer ends at its newest exchange: that is the
-     * context the next turn sends. [MAX_MESSAGE_PAGES] bounds a server that never ends the list.
+     * Reads the chat to its end, following `next_cursor` (data-and-rest.md 4.7; pages run oldest
+     * first), and keeps only the newest [MESSAGE_WINDOW] rendered messages as it goes. A long
+     * chat reopened from the drawer therefore ends at its newest exchange, which is the context
+     * the next turn sends, and the transcript stays bounded however long the chat is.
+     *
+     * A list that does not end within [maxMessagePages] pages (a runaway server) throws rather
+     * than returning what was read: that would be the chat's older half, and binding the
+     * conversation to it would send the next turn without the latest exchanges.
      */
     override suspend fun messages(id: String): List<ChatMessage> {
-        val messages = mutableListOf<ChatMessage>()
+        val window = ArrayDeque<ChatMessage>()
         var cursor: String? = null
-        var pages = 0
-        do {
+        repeat(maxMessagePages) {
             val query = cursor?.let { "&cursor=${URLEncoder.encode(it, Charsets.UTF_8.name())}" }.orEmpty()
             val response = exchange.send("GET", "/v1/chats/$id/messages?limit=$PAGE_LIMIT$query", null)
             check(response.ok) { "the Mac returned HTTP ${response.code} loading messages" }
             val decoded = json.decodeFromString(MessagePage.serializer(), response.body)
-            decoded.items.mapNotNullTo(messages) { it.toMessage() }
-            cursor = decoded.nextCursor
-        } while (cursor != null && ++pages < MAX_MESSAGE_PAGES)
-        return messages
+            decoded.items.forEach { wire ->
+                wire.toMessage()?.let(window::addLast)
+                if (window.size > MESSAGE_WINDOW) window.removeFirst()
+            }
+            cursor = decoded.nextCursor ?: return window.toList()
+        }
+        error("the chat's message list did not end within $maxMessagePages pages")
     }
 
     private companion object {
         const val PAGE_LIMIT = 200
 
-        /** At most this many pages (10,000 messages) are read for one chat. */
-        const val MAX_MESSAGE_PAGES = 50
+        /** How many of a chat's newest messages a reopened chat keeps. */
+        const val MESSAGE_WINDOW = 200
+
+        /** The runaway guard: a chat whose list runs past this many pages fails to load. */
+        const val MAX_MESSAGE_PAGES = 500
         val DEFAULT_JSON =
             Json {
                 ignoreUnknownKeys = true

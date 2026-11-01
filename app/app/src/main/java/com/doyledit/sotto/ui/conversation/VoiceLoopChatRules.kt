@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.ui.conversation
+
+import com.doyledit.sotto.chat.CHAT_GONE_NOTICE
+import com.doyledit.sotto.chat.ConversationUiState
+import com.doyledit.sotto.transport.LinkStatus
+
+// The voice loop's rules for the conversation's chat (issue #444), pulled out of
+// rememberVoiceLoop so they can be tested without Compose. In-app voice mode and the wake
+// overlay share them.
+
+/** Said when a spoken turn arrives while a chat opened from the drawer is still loading. */
+internal const val SPOKEN_CHAT_LOADING = "One moment, that chat is still loading."
+
+/** Said when a spoken turn cannot reach the Mac and the phone has no model of its own. */
+internal const val SPOKEN_MAC_UNREACHABLE = "I can't reach your Mac right now."
+
+/** Said when a spoken turn is refused for any other reason. */
+internal const val SPOKEN_NOT_SENT = "I couldn't send that. Try again in a moment."
+
+/** Said when the chat a spoken turn went to is gone from the Mac. */
+internal const val SPOKEN_CHAT_GONE = "That chat is gone from your Mac. Say it again to start a new one."
+
+/**
+ * Whether hands-free may keep the mic open now. It stays closed while an opened chat loads, so
+ * nothing can be said into a conversation that cannot take a turn yet; the listen effect is
+ * keyed on the load, so the mic reopens by itself once the chat's messages are in.
+ *
+ * Arguments:
+ *     muted: Whether the owner muted the mic.
+ *     showSettings: Whether the voice settings sheet is open.
+ *     phase: The loop's phase.
+ *     chatLoading: Whether a chat opened from the drawer is still loading.
+ */
+internal fun mayListen(
+    muted: Boolean,
+    showSettings: Boolean,
+    phase: VoicePhase,
+    chatLoading: Boolean,
+): Boolean = !muted && !showSettings && phase == VoicePhase.Listening && !chatLoading
+
+/**
+ * Whether a push-to-talk hold may open the mic now: only in push-to-talk, not during a spoken
+ * confirmation, from rest or over a playing reply (a barge-in), and not while an opened chat
+ * loads.
+ *
+ * Arguments:
+ *     handsFree: Whether the loop is in hands-free mode.
+ *     confirming: Whether a spoken tool confirmation owns the mic.
+ *     phase: The loop's phase.
+ *     chatLoading: Whether a chat opened from the drawer is still loading.
+ */
+internal fun mayHoldToTalk(
+    handsFree: Boolean,
+    confirming: Boolean,
+    phase: VoicePhase,
+    chatLoading: Boolean,
+): Boolean =
+    !handsFree &&
+        !confirming &&
+        !chatLoading &&
+        (phase == VoicePhase.Idle || phase == VoicePhase.Speaking)
+
+/**
+ * What to say when the conversation will not take a spoken turn, read after the utterance was
+ * put in the draft and before the loop commits to Thinking. A refused send never starts a turn,
+ * so a loop that waited for one would sit in Thinking for good.
+ *
+ * Arguments:
+ *     state: The conversation state with the utterance as its draft.
+ *
+ * Returns:
+ *     The line to speak, or null when the turn can be sent.
+ */
+internal fun refusedSpokenTurn(state: ConversationUiState): String? =
+    when {
+        state.canSend -> null
+        state.loadingChatId != null -> SPOKEN_CHAT_LOADING
+        state.linkStatus == LinkStatus.Offline && !state.edgeFallbackReady -> SPOKEN_MAC_UNREACHABLE
+        else -> SPOKEN_NOT_SENT
+    }
+
+/**
+ * What to say when a spoken turn failed, or null to stay silent as before. Only a chat gone from
+ * the Mac is spoken: the words the owner said are not sent, and voice mode shows no banner.
+ *
+ * Arguments:
+ *     error: The conversation's error after the turn.
+ */
+internal fun spokenFailure(error: String?): String? = SPOKEN_CHAT_GONE.takeIf { error == CHAT_GONE_NOTICE }

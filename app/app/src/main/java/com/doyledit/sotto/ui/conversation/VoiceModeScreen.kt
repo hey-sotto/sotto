@@ -161,6 +161,16 @@ internal fun rememberVoiceLoop(
     val confirmState by confirmation.state.collectAsStateWithLifecycle()
     // A spoken tool confirmation owns the voice and the mic right now.
     val confirming = confirmState != ConfirmationVoiceState.IDLE
+    // A chat opened from the drawer is still loading: the conversation cannot take a turn yet,
+    // so the mic stays closed until it can (issue #444).
+    val chatLoading = chatState.loadingChatId != null
+    // Say a short line in place of a reply (a refused turn, a chat gone from the Mac). The
+    // loop shows Speaking while it plays, and returns to rest when it ends, exactly as after a
+    // reply, so hands-free does not reopen the mic over Sotto's own voice.
+    val sayInstead: (String) -> Unit = { line ->
+        tts.speak(line, preferences.speakerId, preferences.speed)
+        phase = VoicePhase.Speaking
+    }
 
     // Switching mode resets to that mode's resting state.
     LaunchedEffect(preferences.mode) {
@@ -177,7 +187,7 @@ internal fun rememberVoiceLoop(
     // the assistant's own loud voice), which tripped barge-in and cut the reply off as it started
     // to speak. The reply now plays uninterrupted, then the mic reopens for the next turn. Off
     // when muted or in settings.
-    LaunchedEffect(handsFree, phase, muted, showSettings, confirming) {
+    LaunchedEffect(handsFree, phase, muted, showSettings, confirming, chatLoading) {
         if (confirming) {
             // A question is starting: close any capture this loop left live, so it cannot hear
             // the read-back and hand it back as the answer. Only while the question is still
@@ -186,8 +196,7 @@ internal fun rememberVoiceLoop(
             return@LaunchedEffect
         }
         if (!handsFree) return@LaunchedEffect
-        val shouldListen = !muted && !showSettings && phase == VoicePhase.Listening
-        if (shouldListen) {
+        if (mayListen(muted, showSettings, phase, chatLoading)) {
             if (!dictationState.isListening) dictation.start(handsFree = true)
         } else if (dictationState.isListening) {
             dictation.cancel()
@@ -234,21 +243,24 @@ internal fun rememberVoiceLoop(
         val text = dictationState.finalText
         // An answer to a confirmation question is the question's, never a new chat turn.
         if (phase == VoicePhase.Listening && !confirming && !text.isNullOrBlank()) {
-            if (chatState.loadingChatId != null) {
-                // The chat just opened from the drawer is still loading, and a turn sent now
-                // would reach it without its own history, so the conversation refuses it. Keep
-                // the words in the draft rather than lose them, and wait for the next utterance.
-                Log.i(VOICE_TAG, "utterance held: the open chat is still loading")
-                viewModel.onIntent(ConversationIntent.InputChanged(text))
+            followUp = false
+            val draft = viewModel.state.value.input
+            viewModel.onIntent(ConversationIntent.InputChanged(text))
+            // Ask before committing to Thinking: a send the conversation refuses (offline with
+            // no phone model, or a chat that began loading a frame ago) starts no turn, and a
+            // loop waiting for one would sit in Thinking for good. Say why, and leave the
+            // owner's typed draft as it was.
+            refusedSpokenTurn(viewModel.state.value)?.let { line ->
+                Log.i(VOICE_TAG, "utterance refused: $line")
+                viewModel.onIntent(ConversationIntent.InputChanged(draft))
+                sayInstead(line)
                 return@LaunchedEffect
             }
             Log.i(VOICE_TAG, "utterance -> send (${text.length} chars)")
-            followUp = false
             phase = VoicePhase.Thinking
             segmenter.reset()
-            turnBaseline = chatState.turnsStarted
+            turnBaseline = viewModel.state.value.turnsStarted
             ttsTurnActive = true
-            viewModel.onIntent(ConversationIntent.InputChanged(text))
             // A fresh id per spoken turn, recorded before the request goes out, so a confirmation
             // the Mac stamps with it is this surface's to ask out loud (tools.md section 3.4).
             viewModel.onIntent(ConversationIntent.Send(voice = true, turnId = spoken.turns.begin()))
@@ -277,7 +289,9 @@ internal fun rememberVoiceLoop(
             if (streamingTts) tts.stop()
             streamingTts = false
             ttsTurnActive = false
-            phase = restPhase
+            // A chat gone from the Mac is said out loud, since voice mode shows no banner and
+            // the words were not sent; other failures return to rest quietly, as before.
+            spokenFailure(chatState.error)?.let(sayInstead) ?: run { phase = restPhase }
             return@LaunchedEffect
         }
         val reply = assistantReply ?: return@LaunchedEffect
@@ -335,7 +349,9 @@ internal fun rememberVoiceLoop(
         when (confirmState) {
             ConfirmationVoiceState.SPEAKING -> VoicePhase.Speaking
             ConfirmationVoiceState.LISTENING -> VoicePhase.Listening
-            ConfirmationVoiceState.IDLE -> phase
+            // While an opened chat loads the mic is closed, so the loop shows it is busy.
+            ConfirmationVoiceState.IDLE ->
+                if (chatLoading && phase == VoicePhase.Listening) VoicePhase.Thinking else phase
         }
     val ui = VoiceModeUi(shownPhase, preferences.mode, dictationState.level, dictationState.partialText, muted)
     val actions =
@@ -346,8 +362,7 @@ internal fun rememberVoiceLoop(
             onHoldStart = {
                 // Holding to talk also barges in on a playing reply, but not on a confirmation
                 // question, which is waiting for a spoken answer of its own.
-                val canHold = !handsFree && !confirming
-                if (canHold && (phase == VoicePhase.Idle || phase == VoicePhase.Speaking)) {
+                if (mayHoldToTalk(handsFree, confirming, phase, chatLoading)) {
                     if (phase == VoicePhase.Speaking) {
                         tts.stop()
                         streamingTts = false

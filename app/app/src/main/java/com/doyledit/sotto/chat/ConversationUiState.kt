@@ -72,6 +72,13 @@ data class ConversationUiState(
                 loadingChatId == null &&
                 (linkStatus != LinkStatus.Offline || edgeFallbackReady)
 
+    /**
+     * True when the error on screen can be retried. A chat gone from the Mac cannot: its
+     * message is already back in the composer, and sending it again starts a new chat.
+     */
+    val canRetry: Boolean
+        get() = error != null && error != CHAT_GONE_NOTICE
+
     /** True once the bucket named by [projectId] has a cached transcript. */
     fun hasHistoryFor(projectId: String?): Boolean = histories.containsKey(projectId)
 }
@@ -212,7 +219,8 @@ private fun ConversationUiState.adoptRouting(event: StreamEvent.Routed): Convers
 
 /**
  * The bound chat is gone from the Mac (issue #444): unbind, clear its transcript, and put the
- * message that was not sent back in the composer, with a notice saying so. The message is not
+ * message that was not sent back in the composer (unless a newer draft is already there), with
+ * a notice saying so. The message is not
  * resent by itself, since that would carry the gone chat's transcript into a new chat.
  */
 private fun ConversationUiState.chatGone(): ConversationUiState =
@@ -221,7 +229,8 @@ private fun ConversationUiState.chatGone(): ConversationUiState =
         selectedChatProjectId = null,
         loadingChatId = null,
         messages = emptyList(),
-        input = messages.lastOrNull { it.role == Role.User }?.content.orEmpty(),
+        // A draft typed while the turn ran is the newer intent and is kept.
+        input = input.ifBlank { messages.lastOrNull { it.role == Role.User }?.content.orEmpty() },
         isStreaming = false,
         error = CHAT_GONE_NOTICE,
     )

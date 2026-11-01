@@ -168,6 +168,48 @@ class TunnelingChatsClientTest {
         assertThrows(IllegalStateException::class.java) { runBlocking { chats.messages("c1") } }
     }
 
+    private fun messagePage(
+        from: Int,
+        count: Int,
+        next: String?,
+    ): String {
+        val items =
+            (from until from + count).joinToString(",") {
+                """{"id":"m$it","chat_id":"c1","role":"user","content":"msg $it","created_at":$it.0}"""
+            }
+        val cursor = next?.let { "\"$it\"" } ?: "null"
+        return """{"items":[$items],"next_cursor":$cursor}"""
+    }
+
+    @Test
+    fun aLongChatKeepsOnlyItsNewestMessages() =
+        runBlocking {
+            // Paging runs to the end, keeping a sliding window of the newest 200, so the
+            // transcript always ends at the latest exchange and stays bounded.
+            val (chats, _) =
+                client(
+                    server(response("200 OK", messagePage(from = 0, count = 150, next = "p2"))),
+                    server(response("200 OK", messagePage(from = 150, count = 100, next = null))),
+                )
+
+            val result = chats.messages("c1")
+
+            assertEquals(200, result.size)
+            assertEquals(ChatMessage(Role.User, "msg 50"), result.first())
+            assertEquals(ChatMessage(Role.User, "msg 249"), result.last())
+        }
+
+    @Test
+    fun aListThatNeverEndsFailsTheLoadInsteadOfReturningAPartialTranscript() {
+        // A server that keeps handing back a cursor trips the runaway guard. Returning what was
+        // read would bind the chat to a transcript that is missing its newest messages.
+        val endless = Array(3) { server(response("200 OK", messagePage(from = it, count = 1, next = "again"))) }
+        val connector = FakeConnector(*endless)
+        val chats = TunnelingChatsClient(connector, MacPeer(MAC), maxMessagePages = 3)
+
+        assertThrows(IllegalStateException::class.java) { runBlocking { chats.messages("c1") } }
+    }
+
     @Test
     fun listThrowsWhenTheTunnelCannotOpen() {
         val tunnelErr = """{"id":"2","ok":false,"error":{"code":"dial_timeout","message":"x"}}"""

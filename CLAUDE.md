@@ -235,14 +235,17 @@ the **phone edge** and in **packaging**:
   conversation onto a new chat re-reads the drawer even if it then failed. Opening a drawer chat
   binds to it under the `project_id` the chat listing carries (`Chat.projectId`), clears the old
   transcript at once, and blocks sending (`loadingChatId`, which `canSend` checks, so typed and
-  voice sends alike) until the chat's own messages load; `TunnelingChatsClient.messages` follows
-  `next_cursor` through every page so a long chat ends at its newest exchange, and a failed load
-  falls back to an unbound, empty conversation with "Could not load that chat". A project-bucket
+  voice sends alike) until the chat's own messages load. `TunnelingChatsClient.messages` follows
+  `next_cursor` to the end (pages run oldest first) keeping a sliding window of the newest 200
+  rendered messages, so a long chat ends at its newest exchange and stays bounded; a list that
+  runs past 500 pages throws as a runaway guard rather than returning the older half. A failed
+  load falls back to an unbound, empty conversation with "Could not load that chat". A project-bucket
   history load never replaces an open chat's transcript, and selecting a project unbinds. A
   bound chat the Mac no longer has (deleted there, its project deleted, or another Mac) answers
   `404 chat_not_found` or `project_not_found`, which the tunneling client reports as `chat_gone`:
   the conversation unbinds, clears the transcript, puts the unsent message back in the composer
-  with a notice, does not offer a retry, and refreshes the drawer. It never resends by itself,
+  (unless the owner already typed a newer draft), shows a notice whose banner has no Retry
+  (`ConversationUiState.canRetry`), and refreshes the drawer. It never resends by itself,
   since that would carry the gone chat's transcript into a new one. **New chat is lazy**: it
   clears the conversation and binds to nothing; the first send creates the chat and the Mac
   titles it, so the drawer no longer fills with empty "New chat" rows. The phone has no way to
@@ -251,7 +254,15 @@ the **phone edge** and in **packaging**:
   `ConversationViewModel` per `SottoVoiceInteractionSession` (the session's `ViewModelStore`), so
   each wake is a new chat that the session's follow-ups share. The voice loop waits for the new
   turn by `ConversationUiState.turnsStarted`, not the message count, because a gone chat ends a
-  turn with fewer messages than it started with. Every decorator over the client seam
+  turn with fewer messages than it started with. Its chat rules are pure functions in
+  `VoiceLoopChatRules.kt`: the mic stays closed while an opened chat loads (`mayListen`, and the
+  listen effect is keyed on the load so the mic reopens by itself), push-to-talk cannot start
+  then (`mayHoldToTalk`), an utterance the conversation refuses is spoken about
+  (`refusedSpokenTurn`, checked after the draft is set and before Thinking, so a refused send can
+  no longer strand the loop in Thinking) with the typed draft restored, and a gone chat says
+  "That chat is gone from your Mac. Say it again to start a new one." Opening a chat, New chat,
+  and a delete each drop a failed turn's retry, so Retry never resends one conversation into
+  another. Every decorator over the client seam
   (alerting, unlocking, fallback, pairing-aware) forwards the binding. The phone still
   resends its whole visible transcript as `messages` on each turn (the binding changed only the
   ids). Still open: a chat the Mac listed with no project (only the old eager New chat made
