@@ -389,4 +389,38 @@ class TunnelingChatCompletionsClientTest {
 
             assertEquals(listOf<StreamEvent>(StreamEvent.Done), events)
         }
+
+    private fun failureFor404(code: String): StreamEvent.Failed {
+        val envelope =
+            """{"error":{"message":"gone","type":"not_found","param":"chat_id","code":"$code"}}"""
+        val http =
+            "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\n" +
+                "Content-Length: ${envelope.length}\r\nConnection: close\r\n\r\n$envelope"
+        val connector = FakeConnector(server(HELLO_OK + "\n" + TUNNEL_OK + "\n", http))
+        val binding = ChatBinding(chatId = "c-1", projectId = "p-default")
+        return runBlocking {
+            TunnelingChatCompletionsClient(connector, MacPeer(MAC))
+                .stream(listOf(ChatMessage(Role.User, "hi")), voice = false, turnId = null, binding = binding)
+                .toList()
+                .single() as StreamEvent.Failed
+        }
+    }
+
+    @Test
+    fun aChatTheMacNoLongerHasIsReportedAsGone() {
+        val failed = failureFor404("chat_not_found")
+
+        assertEquals(TunnelingChatCompletionsClient.CHAT_GONE, failed.code)
+        assertEquals(CHAT_GONE_NOTICE, failed.message)
+    }
+
+    @Test
+    fun aProjectTheMacNoLongerHasIsReportedAsGone() {
+        assertEquals(TunnelingChatCompletionsClient.CHAT_GONE, failureFor404("project_not_found").code)
+    }
+
+    @Test
+    fun anyOtherNotFoundStaysAPlainHttpError() {
+        assertEquals(TunnelingChatCompletionsClient.MAC_HTTP_ERROR, failureFor404("model_not_found").code)
+    }
 }

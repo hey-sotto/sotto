@@ -4,7 +4,6 @@
 package com.doyledit.sotto.chat
 
 import android.content.Context
-import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -216,6 +215,7 @@ class ConversationViewModel(
                 messages = history + ChatMessage(Role.Assistant, "", isStreaming = true),
                 isStreaming = true,
                 error = null,
+                turnsStarted = it.turnsStarted + 1,
             )
         }
         streamJob?.cancel()
@@ -231,28 +231,17 @@ class ConversationViewModel(
         turnId: String?,
         binding: ChatBinding?,
     ) {
-        var sawDone = false
-        var servedLocally = false
-        var firstToken = true
-        val startNs = System.nanoTime()
-        Log.i(TIMING_TAG, "turn sent")
+        val progress = TurnProgress(startedBound = binding != null)
         client
             .stream(history, voice, turnId, binding)
             .catch { failTurn(history) }
             .collect { event ->
+                progress.observe(event)
                 when (event) {
-                    is StreamEvent.Delta -> {
-                        if (firstToken) {
-                            firstToken = false
-                            Log.i(TIMING_TAG, "first token @${(System.nanoTime() - startNs) / 1_000_000}ms")
-                        }
-                    }
-                    is StreamEvent.Done -> {
-                        sawDone = true
-                        Log.i(TIMING_TAG, "stream done @${(System.nanoTime() - startNs) / 1_000_000}ms")
-                    }
                     is StreamEvent.Failed -> {
-                        retryHistory = history
+                        // A gone chat is not retried: the message went back to the composer,
+                        // and resending the old transcript would carry it into a new chat.
+                        retryHistory = history.takeUnless { event.code == TunnelingChatCompletionsClient.CHAT_GONE }
                         // Only a transport failure says anything about the link. A refusal
                         // the Mac itself sent proves the opposite: it answered.
                         if (event.code == TunnelingChatCompletionsClient.MAC_UNREACHABLE) {
@@ -261,19 +250,14 @@ class ConversationViewModel(
                     }
                     // The phone only answers a turn the Mac produced nothing for, so this
                     // is itself evidence the link moved since the last check.
-                    StreamEvent.ServedLocally -> {
-                        servedLocally = true
-                        linkStatusSource.recheck()
-                    }
+                    StreamEvent.ServedLocally -> linkStatusSource.recheck()
                     is StreamEvent.ServedBy -> servedModels.report(event.model)
                     else -> Unit
                 }
                 _state.update { reduceStreamEvent(it, event) }
             }
-        if (!sawDone && _state.value.error == null) failTurn(history)
-        // A turn the Mac finished may have created a chat and titled it before [DONE]
-        // (#396), so the drawer reads the list once more. A local answer never reached it.
-        if (sawDone && !servedLocally) chatManager.refresh()
+        if (!progress.sawDone && _state.value.error == null) failTurn(history)
+        if (progress.changedChats(boundNow = _state.value.binding != null)) chatManager.refresh()
     }
 
     private fun failTurn(history: List<ChatMessage>) {
@@ -324,7 +308,6 @@ class ConversationViewModel(
 
     companion object {
         private const val LOAD_FAILED = "Could not reach your Mac to load projects."
-        private const val TIMING_TAG = "SottoTiming"
 
         /**
          * A [ViewModelProvider.Factory] that streams chat over the real iroh transport:

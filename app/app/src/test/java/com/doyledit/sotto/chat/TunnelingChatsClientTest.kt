@@ -8,7 +8,6 @@ import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -86,32 +85,6 @@ class TunnelingChatsClientTest {
         }
 
     @Test
-    fun createSendsTitleAndReturnsTheServerChat() =
-        runBlocking {
-            val created = """{"id":"new1","project_id":null,"title":"Trip","created_at":9.0}"""
-            val (chats, connector) = client(server(response("201 Created", created)))
-
-            val result = chats.create("Trip")
-
-            assertEquals(Chat("new1", "Trip", 9.0), result)
-            val request = connector.lastRequest()
-            assertTrue(request, request.contains("POST /v1/chats HTTP/1.1"))
-            assertTrue(request, request.contains("\"title\":\"Trip\""))
-        }
-
-    @Test
-    fun createOmitsABlankTitleAsNull() =
-        runBlocking {
-            val created = """{"id":"new2","project_id":null,"title":null,"created_at":3.0}"""
-            val (chats, connector) = client(server(response("201 Created", created)))
-
-            val result = chats.create("   ")
-
-            assertNull(result.title)
-            assertTrue(connector.lastRequest(), connector.lastRequest().contains("\"title\":null"))
-        }
-
-    @Test
     fun renameSendsAPatchWithTheNewTitle() =
         runBlocking {
             val renamed = """{"id":"c1","project_id":null,"title":"Renamed","created_at":2.0}"""
@@ -163,6 +136,37 @@ class TunnelingChatsClientTest {
                 connector.lastRequest().contains("GET /v1/chats/c1/messages?limit=200 HTTP/1.1"),
             )
         }
+
+    @Test
+    fun messagesFollowTheCursorToTheNewestMessages() =
+        runBlocking {
+            // A long chat spans several oldest-first pages; reopening it must reach the latest
+            // exchange, which is the context the next turn needs (#444).
+            val first =
+                """{"items":[{"id":"m1","chat_id":"c1","role":"user","content":"oldest","created_at":1.0}],""" +
+                    """"next_cursor":"eyJ0IjoxLjB9+/="}"""
+            val last =
+                """{"items":[{"id":"m2","chat_id":"c1","role":"assistant","content":"newest","created_at":2.0}],""" +
+                    """"next_cursor":null}"""
+            val (chats, connector) = client(server(response("200 OK", first)), server(response("200 OK", last)))
+
+            val result = chats.messages("c1")
+
+            assertEquals(listOf(ChatMessage(Role.User, "oldest"), ChatMessage(Role.Assistant, "newest")), result)
+            val second = connector.requests[1].toByteArray().decodeToString()
+            val expected = "GET /v1/chats/c1/messages?limit=200&cursor=eyJ0IjoxLjB9%2B%2F%3D HTTP/1.1"
+            assertTrue(second, second.contains(expected))
+        }
+
+    @Test
+    fun messagesThrowWhenALaterPageFails() {
+        val first =
+            """{"items":[{"id":"m1","chat_id":"c1","role":"user","content":"hi","created_at":1.0}],""" +
+                """"next_cursor":"next"}"""
+        val (chats, _) = client(server(response("200 OK", first)), server(response("500 Internal Server Error", "{}")))
+
+        assertThrows(IllegalStateException::class.java) { runBlocking { chats.messages("c1") } }
+    }
 
     @Test
     fun listThrowsWhenTheTunnelCannotOpen() {

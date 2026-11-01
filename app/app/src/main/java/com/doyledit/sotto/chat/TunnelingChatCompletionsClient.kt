@@ -55,17 +55,6 @@ class TunnelingChatCompletionsClient(
     override fun stream(
         messages: List<ChatMessage>,
         voice: Boolean,
-    ): Flow<StreamEvent> = stream(messages, voice, null, null)
-
-    override fun stream(
-        messages: List<ChatMessage>,
-        voice: Boolean,
-        turnId: String?,
-    ): Flow<StreamEvent> = stream(messages, voice, turnId, null)
-
-    override fun stream(
-        messages: List<ChatMessage>,
-        voice: Boolean,
         turnId: String?,
         binding: ChatBinding?,
     ): Flow<StreamEvent> =
@@ -101,15 +90,9 @@ class TunnelingChatCompletionsClient(
             return
         }
         if (code !in HTTP_OK_MIN..HTTP_OK_MAX) {
-            // Read the error body so a locked Mac (503 orchestrator_locked, api.md 9) is
-            // surfaced as its own code. That lets the unlocking decorator retry only a
-            // genuinely locked turn, rather than probing readiness on every HTTP error. The
-            // substring match is robust to chunk framing (the token is not split in a small
-            // single-chunk body), the same tolerance the readiness probe uses.
-            val body = reader.readText()
-            val failureCode =
-                if (code == HTTP_LOCKED && body.contains(ORCHESTRATOR_LOCKED)) ORCHESTRATOR_LOCKED else MAC_HTTP_ERROR
-            emit(StreamEvent.Failed("the server returned HTTP $code", failureCode))
+            // Read the error body so a locked Mac and a chat the Mac no longer has surface as
+            // their own codes ([httpFailure]); every other status is a plain HTTP error.
+            emit(httpFailure(code, reader.readText()))
             return
         }
         // The echoed ids come first, ahead of any content, so the conversation binds to the
@@ -212,6 +195,14 @@ class TunnelingChatCompletionsClient(
         const val ORCHESTRATOR_LOCKED = "orchestrator_locked"
 
         /**
+         * The failure code for a turn whose bound chat the Mac no longer has: a `404` with
+         * `chat_not_found` or `project_not_found` (api.md 7.3 rule 4), because the chat was
+         * deleted on the Mac, its project was, or the phone now talks to another Mac (issue
+         * #444). The conversation unbinds and gives the message back rather than resending it.
+         */
+        const val CHAT_GONE = "chat_gone"
+
+        /**
          * The one model alias the Mac serves; it answers with whichever model is in use
          * and names it in each chunk's `model`.
          */
@@ -221,7 +212,6 @@ class TunnelingChatCompletionsClient(
         private const val PROTOCOL_VERSION = 1
         private const val HTTP_OK_MIN = 200
         private const val HTTP_OK_MAX = 299
-        private const val HTTP_LOCKED = 503
         private val DEFAULT_JSON =
             Json {
                 ignoreUnknownKeys = true

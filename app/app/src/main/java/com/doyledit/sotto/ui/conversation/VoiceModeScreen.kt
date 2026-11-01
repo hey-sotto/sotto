@@ -143,10 +143,12 @@ internal fun rememberVoiceLoop(
     var showSettings by remember { mutableStateOf(false) }
     // A reply is being handed to TTS this turn (guards against re-speaking a finished reply).
     var ttsTurnActive by remember { mutableStateOf(false) }
-    // The message count when the current turn was sent. The collected chat state lags the
-    // send by a frame, so this tells the feed effect to ignore the previous, already-spoken
-    // reply until the new turn's messages are actually visible.
-    var turnBaselineMessages by remember { mutableStateOf(0) }
+    // The conversation's turn count when the current turn was sent. The collected chat state
+    // lags the send by a frame, so this tells the feed effect to ignore the previous,
+    // already-spoken reply until the state shows the new turn. A count rather than the message
+    // count, because a turn can end with fewer messages than it started with: a chat the Mac
+    // no longer has clears the transcript (issue #444).
+    var turnBaseline by remember { mutableStateOf(0) }
     // A streaming TTS session is currently open.
     var streamingTts by remember { mutableStateOf(false) }
     val segmenter = remember { StreamingSpeechSegmenter() }
@@ -232,11 +234,19 @@ internal fun rememberVoiceLoop(
         val text = dictationState.finalText
         // An answer to a confirmation question is the question's, never a new chat turn.
         if (phase == VoicePhase.Listening && !confirming && !text.isNullOrBlank()) {
+            if (chatState.loadingChatId != null) {
+                // The chat just opened from the drawer is still loading, and a turn sent now
+                // would reach it without its own history, so the conversation refuses it. Keep
+                // the words in the draft rather than lose them, and wait for the next utterance.
+                Log.i(VOICE_TAG, "utterance held: the open chat is still loading")
+                viewModel.onIntent(ConversationIntent.InputChanged(text))
+                return@LaunchedEffect
+            }
             Log.i(VOICE_TAG, "utterance -> send (${text.length} chars)")
             followUp = false
             phase = VoicePhase.Thinking
             segmenter.reset()
-            turnBaselineMessages = chatState.messages.size
+            turnBaseline = chatState.turnsStarted
             ttsTurnActive = true
             viewModel.onIntent(ConversationIntent.InputChanged(text))
             // A fresh id per spoken turn, recorded before the request goes out, so a confirmation
@@ -250,6 +260,7 @@ internal fun rememberVoiceLoop(
     val assistantReply = chatState.messages.lastOrNull { it.role == Role.Assistant }?.content
     LaunchedEffect(
         ttsTurnActive,
+        chatState.turnsStarted,
         chatState.messages.size,
         assistantReply,
         chatState.isStreaming,
@@ -259,9 +270,9 @@ internal fun rememberVoiceLoop(
         // Hold the reply while a confirmation question is speaking or listening; it resumes, in a
         // fresh stream, once the question is answered.
         if (!ttsTurnActive || confirming) return@LaunchedEffect
-        // Wait until the new turn's messages are visible: the collected state lags the send,
-        // so on the first frame it still shows the previous, already-spoken reply.
-        if (chatState.messages.size <= turnBaselineMessages) return@LaunchedEffect
+        // Wait until the state shows the new turn: the collected state lags the send, so on
+        // the first frame it still shows the previous, already-spoken reply.
+        if (chatState.turnsStarted <= turnBaseline) return@LaunchedEffect
         if (chatState.error != null) {
             if (streamingTts) tts.stop()
             streamingTts = false

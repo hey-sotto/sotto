@@ -64,6 +64,40 @@ internal fun readResponseHead(reader: BufferedReader): ResponseHead {
     return ResponseHead(status, projectId, chatId)
 }
 
+/** The status a locked Mac answers with (503 `orchestrator_locked`, api.md 9). */
+private const val HTTP_LOCKED = 503
+
+/** The status of an unknown project or chat (api.md 7.3, rule 4). */
+private const val HTTP_NOT_FOUND = 404
+
+/** The error-envelope codes that mean the bound chat is gone from the Mac. */
+private val CHAT_GONE_CODE = Regex("\"code\"\\s*:\\s*\"(chat_not_found|project_not_found)\"")
+
+/**
+ * Classify a non-2xx completion response by its status and error envelope.
+ *
+ * A locked Mac (`503 orchestrator_locked`) gets its own code so the unlocking decorator can
+ * deliver the store key and retry only that case (issue #363). A `404` naming the chat or its
+ * project gets [TunnelingChatCompletionsClient.CHAT_GONE] with [CHAT_GONE_NOTICE], so the
+ * conversation can unbind (issue #444). Each match reads the body as text rather than decoding
+ * it, which tolerates the chunk framing a small single-chunk body can carry.
+ *
+ * @param code the HTTP status, outside 2xx.
+ * @param body the response body, read to its end.
+ * @return the turn's terminal failure.
+ */
+internal fun httpFailure(
+    code: Int,
+    body: String,
+): StreamEvent.Failed =
+    when {
+        code == HTTP_LOCKED && body.contains(TunnelingChatCompletionsClient.ORCHESTRATOR_LOCKED) ->
+            StreamEvent.Failed("the server returned HTTP $code", TunnelingChatCompletionsClient.ORCHESTRATOR_LOCKED)
+        code == HTTP_NOT_FOUND && CHAT_GONE_CODE.containsMatchIn(body) ->
+            StreamEvent.Failed(CHAT_GONE_NOTICE, TunnelingChatCompletionsClient.CHAT_GONE)
+        else -> StreamEvent.Failed("the server returned HTTP $code", TunnelingChatCompletionsClient.MAC_HTTP_ERROR)
+    }
+
 /**
  * Build the HTTP request for one streamed completion turn.
  *

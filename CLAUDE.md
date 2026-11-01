@@ -206,7 +206,7 @@ the **phone edge** and in **packaging**:
   removes it, cascading to its messages and its chat-scoped `tool_policy` rows (the cascade is
   Python-driven so it is identical on SQLite and Postgres); both return the api.md `404` envelope
   for an unknown id (data-and-rest.md 4.8-4.9, part of #227). The app half of #227 is now wired:
-  a transport-backed `TunnelingChatsClient` (list/create/rename/delete/messages over the same
+  a transport-backed `TunnelingChatsClient` (list/rename/delete/messages over the same
   sidecar tunnel the completions client uses, via the shared `SidecarHttpExchange`) replaces the
   drawer's stub recents, and the drawer's `ChatRow` gives each real chat a long-press context menu
   and a three-dot overflow with Rename and a confirmed Delete; `ConversationViewModel` delegates
@@ -219,27 +219,44 @@ the **phone edge** and in **packaging**:
   `"chat_id": null`. Sotto's own clients never send it.
   **A phone conversation now stays in one chat (#444, closing the open half of #227).** The
   conversation's binding is `ConversationUiState.binding` (`selectedChatId` plus
-  `selectedChatProjectId`, a `ChatBinding`), and every turn sends it through the fourth
-  `ChatCompletionsClient.stream` overload as `X-Sotto-Chat-Id` and `X-Sotto-Project-Id` headers
+  `selectedChatProjectId`, a `ChatBinding`), and every turn sends it through the one abstract
+  `ChatCompletionsClient.stream(messages, voice, turnId, binding)` (the two- and three-argument
+  overloads are defaults that pass null, so no implementation can be written that drops the
+  ids) as `X-Sotto-Chat-Id` and `X-Sotto-Project-Id` headers
   only (never body fields too, which could `400 id_conflict`; both ids, since a chat outside the
   resolved project is a `404 chat_not_found`). The tunneling client reads the echoed ids from the
   response head (`CompletionHttp.readResponseHead`) and emits them as `StreamEvent.Routed` before
   any SSE event, and an unbound conversation adopts them the moment they arrive, so a turn whose
   stream later dies still binds to the chat the Mac already created. A bound conversation never
-  rebinds on a different echo, and a turn the phone's edge model answered never reaches the Mac,
-  so it leaves the binding alone. Opening a drawer chat binds to it under the `project_id` the
-  chat listing carries (`Chat.projectId`). **New chat is lazy**: it clears the conversation and
-  binds to nothing, with no `POST /v1/chats`; the first send creates the chat and the Mac titles
-  it, so the drawer no longer fills with empty "New chat" rows. In-app voice mode drives the same
+  rebinds on a different echo. A turn the phone's edge model answered changes the binding only
+  through that echo: when the Mac's headers arrived before the stream died, the Mac had already
+  stored the user message in that chat, so the conversation binds to it (the edge reply itself
+  is never stored there); when the Mac never answered, nothing changes. A turn that moved the
+  conversation onto a new chat re-reads the drawer even if it then failed. Opening a drawer chat
+  binds to it under the `project_id` the chat listing carries (`Chat.projectId`), clears the old
+  transcript at once, and blocks sending (`loadingChatId`, which `canSend` checks, so typed and
+  voice sends alike) until the chat's own messages load; `TunnelingChatsClient.messages` follows
+  `next_cursor` through every page so a long chat ends at its newest exchange, and a failed load
+  falls back to an unbound, empty conversation with "Could not load that chat". A project-bucket
+  history load never replaces an open chat's transcript, and selecting a project unbinds. A
+  bound chat the Mac no longer has (deleted there, its project deleted, or another Mac) answers
+  `404 chat_not_found` or `project_not_found`, which the tunneling client reports as `chat_gone`:
+  the conversation unbinds, clears the transcript, puts the unsent message back in the composer
+  with a notice, does not offer a retry, and refreshes the drawer. It never resends by itself,
+  since that would carry the gone chat's transcript into a new one. **New chat is lazy**: it
+  clears the conversation and binds to nothing; the first send creates the chat and the Mac
+  titles it, so the drawer no longer fills with empty "New chat" rows. The phone has no way to
+  create a chat at all any more (`ChatsClient.create` is gone). In-app voice mode drives the same
   ViewModel, so spoken and typed turns share the open chat. The wake-word overlay builds its own
   `ConversationViewModel` per `SottoVoiceInteractionSession` (the session's `ViewModelStore`), so
-  each wake is a new chat that the session's follow-ups share. Every decorator over the client
-  seam (alerting, unlocking, fallback, pairing-aware) must forward the binding; a new one that
-  forwards only the three-argument overload silently restarts a chat per turn. The phone still
+  each wake is a new chat that the session's follow-ups share. The voice loop waits for the new
+  turn by `ConversationUiState.turnsStarted`, not the message count, because a gone chat ends a
+  turn with fewer messages than it started with. Every decorator over the client seam
+  (alerting, unlocking, fallback, pairing-aware) forwards the binding. The phone still
   resends its whole visible transcript as `messages` on each turn (the binding changed only the
   ids). Still open: a chat the Mac listed with no project (only the old eager New chat made
   those) cannot be addressed by a completion, since a missing project resolves to the default one
-  and the chat is then a `404`.
+  and the chat is then a `404` (now the `chat_gone` notice rather than a stuck error).
   Chats are **auto-titled on the server** (#396, api.md 7.6), so neither app titles anything: the
   completion turn that stores a chat's first message (text or voice, `store` not false) titles
   it, whether it created the chat (no `chat_id`) or named an existing chat with no title and no

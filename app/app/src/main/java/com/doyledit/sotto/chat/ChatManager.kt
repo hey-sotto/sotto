@@ -127,22 +127,23 @@ internal class ChatManager(
 
     /**
      * Open an existing chat, loading its transcript from the Mac, and bind the conversation
-     * to it so the next send appends to that chat (issue #444).
+     * to it so the next send appends to that chat (issue #444). Sending waits for the load,
+     * and a failed load leaves an unbound conversation with an error.
      */
     fun select(id: String) {
         if (id == state.value.selectedChatId) return
         cancelStream()
         state.update { reduceChatSelected(it, id) }
         scope.launch {
+            // Each outcome applies only while this chat is still the one loading: a slow load
+            // for a chat the user has since left (another chat, a New chat) must not touch the
+            // conversation now on screen.
             runCatching { chatsClient.messages(id) }
-                // Only apply the transcript while its chat is still selected: a slow load
-                // for a chat the user has since switched away from (or a fresh New chat)
-                // must not clobber the visible transcript. This mirrors reduceHistoryLoaded
-                // on the project path.
-                .onSuccess { messages ->
-                    state.update { if (it.selectedChatId == id) it.copy(messages = messages) else it }
+                .onSuccess { messages -> state.update { reduceChatLoaded(it, id, messages) } }
+                .onFailure { failure ->
+                    if (failure is CancellationException) throw failure
+                    state.update { reduceChatLoadFailed(it, id) }
                 }
-                .onFailure { onFailure(it) }
         }
     }
 

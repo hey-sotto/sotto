@@ -31,11 +31,6 @@ class ChatBindingForwardingTest {
         override fun stream(
             messages: List<ChatMessage>,
             voice: Boolean,
-        ): Flow<StreamEvent> = stream(messages, voice, null, null)
-
-        override fun stream(
-            messages: List<ChatMessage>,
-            voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
         ): Flow<StreamEvent> {
@@ -52,6 +47,8 @@ class ChatBindingForwardingTest {
         override fun stream(
             messages: List<ChatMessage>,
             voice: Boolean,
+            turnId: String?,
+            binding: ChatBinding?,
         ): Flow<StreamEvent> = error("the local model must not be asked")
     }
 
@@ -94,11 +91,6 @@ class ChatBindingForwardingTest {
             val bindings = mutableListOf<ChatBinding?>()
             val inner =
                 object : ChatCompletionsClient {
-                    override fun stream(
-                        messages: List<ChatMessage>,
-                        voice: Boolean,
-                    ): Flow<StreamEvent> = error("the binding overload must be used")
-
                     override fun stream(
                         messages: List<ChatMessage>,
                         voice: Boolean,

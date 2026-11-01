@@ -24,7 +24,8 @@ import org.junit.Test
 /**
  * A conversation stays in one chat on the Mac (issue #444): it adopts the chat and project
  * ids the Mac echoes on its first turn and sends both on every later turn, a drawer chat
- * binds the conversation to it, New chat is lazy (no ids, no `POST /v1/chats`), deleting the
+ * binds the conversation to it, New chat is lazy (no ids, and the phone has no way to create a
+ * chat on the Mac any more, so there is no `POST /v1/chats`), deleting the
  * open chat unbinds, and a turn the phone answered itself leaves the binding alone.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -56,11 +57,6 @@ class ConversationChatThreadViewModelTest {
         override fun stream(
             messages: List<ChatMessage>,
             voice: Boolean,
-        ): Flow<StreamEvent> = stream(messages, voice, null, null)
-
-        override fun stream(
-            messages: List<ChatMessage>,
-            voice: Boolean,
             turnId: String?,
             binding: ChatBinding?,
         ): Flow<StreamEvent> {
@@ -74,15 +70,9 @@ class ConversationChatThreadViewModelTest {
         private var listing: List<Chat> = emptyList(),
         private val transcripts: Map<String, List<ChatMessage>> = emptyMap(),
     ) : ChatsClient {
-        var creates = 0
         val deleted = mutableListOf<String>()
 
         override suspend fun list(): List<Chat> = listing
-
-        override suspend fun create(title: String?): Chat {
-            creates++
-            return Chat("created$creates")
-        }
 
         override suspend fun rename(
             id: String,
@@ -221,14 +211,12 @@ class ConversationChatThreadViewModelTest {
 
             assertNull(vm.state.value.selectedChatId)
             assertEquals(emptyList<ChatMessage>(), vm.state.value.messages)
-            assertEquals(0, chats.creates)
 
             vm.say("A fresh topic")
             advanceUntilIdle()
 
             assertNull(client.sent[1].binding)
             assertEquals(listOf(ChatMessage(Role.User, "A fresh topic")), client.sent[1].messages)
-            assertEquals(0, chats.creates)
         }
 
     @Test

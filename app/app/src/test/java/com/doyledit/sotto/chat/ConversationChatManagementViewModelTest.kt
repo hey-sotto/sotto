@@ -51,6 +51,8 @@ class ConversationChatManagementViewModelTest {
             override fun stream(
                 messages: List<ChatMessage>,
                 voice: Boolean,
+                turnId: String?,
+                binding: ChatBinding?,
             ): Flow<StreamEvent> = emptyFlow()
         }
 
@@ -59,14 +61,8 @@ class ConversationChatManagementViewModelTest {
         val deleted = mutableListOf<String>()
         val renamed = mutableListOf<Pair<String, String?>>()
         var messagesById: Map<String, List<ChatMessage>> = emptyMap()
-        var creates = 0
 
         override suspend fun list(): List<Chat> = store.toList()
-
-        override suspend fun create(title: String?): Chat {
-            creates++
-            return Chat(id = "new$creates", title = title?.ifBlank { null })
-        }
 
         override suspend fun rename(
             id: String,
@@ -101,8 +97,6 @@ class ConversationChatManagementViewModelTest {
         }
 
         override suspend fun list(): List<Chat> = store.toList()
-
-        override suspend fun create(title: String?): Chat = error("New chat must not create a chat on the Mac")
 
         override suspend fun rename(
             id: String,
@@ -157,7 +151,6 @@ class ConversationChatManagementViewModelTest {
             val state = vm.state.value
             assertNull(state.selectedChatId)
             assertTrue(state.messages.isEmpty())
-            assertEquals(0, fake.creates)
             assertEquals(listOf(Chat("c1", "Open")), state.chats)
         }
 
@@ -282,8 +275,6 @@ class ConversationChatManagementViewModelTest {
             return listing
         }
 
-        override suspend fun create(title: String?): Chat = error("unused in this test")
-
         override suspend fun rename(
             id: String,
             title: String?,
@@ -299,6 +290,8 @@ class ConversationChatManagementViewModelTest {
             override fun stream(
                 messages: List<ChatMessage>,
                 voice: Boolean,
+                turnId: String?,
+                binding: ChatBinding?,
             ): Flow<StreamEvent> = flowOf(*events)
         }
 
@@ -410,8 +403,6 @@ class ConversationChatManagementViewModelTest {
             held.removeFirstOrNull()?.await()
             return snapshot
         }
-
-        override suspend fun create(title: String?): Chat = error("unused in this test")
 
         override suspend fun rename(
             id: String,

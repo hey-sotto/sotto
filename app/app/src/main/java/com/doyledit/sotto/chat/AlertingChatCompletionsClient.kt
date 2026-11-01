@@ -42,17 +42,6 @@ class AlertingChatCompletionsClient(
     override fun stream(
         messages: List<ChatMessage>,
         voice: Boolean,
-    ): Flow<StreamEvent> = stream(messages, voice, null, null)
-
-    override fun stream(
-        messages: List<ChatMessage>,
-        voice: Boolean,
-        turnId: String?,
-    ): Flow<StreamEvent> = stream(messages, voice, turnId, null)
-
-    override fun stream(
-        messages: List<ChatMessage>,
-        voice: Boolean,
         turnId: String?,
         binding: ChatBinding?,
     ): Flow<StreamEvent> =

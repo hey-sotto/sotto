@@ -9,6 +9,13 @@ package com.doyledit.sotto.chat
 // They live apart from ConversationUiState's streaming and project reducers so each file
 // stays small and single-purpose.
 
+/** What the conversation says when its bound chat is gone from the Mac (issue #444). */
+const val CHAT_GONE_NOTICE: String =
+    "That chat is no longer on your Mac. Your message wasn't sent; send it again to start a new chat."
+
+/** What the conversation says when a chat opened from the drawer could not be loaded. */
+const val CHAT_LOAD_FAILED: String = "Could not load that chat"
+
 /**
  * Folds a freshly loaded chat list onto the state. The visible transcript, selection,
  * and composer draft are untouched, so a refresh does not disturb the open conversation.
@@ -39,12 +46,14 @@ fun reduceNewChat(state: ConversationUiState): ConversationUiState =
         isStreaming = false,
         selectedChatId = null,
         selectedChatProjectId = null,
+        loadingChatId = null,
     )
 
 /**
  * Opens a chat from the drawer and binds the conversation to it, under the project the
- * listing names, so the next send appends to that chat (issue #444). The transcript is left
- * as it is until the chat's messages load.
+ * listing names, so the next send appends to that chat (issue #444). The previous transcript
+ * is cleared at once and sending is blocked ([ConversationUiState.loadingChatId]) until the
+ * chat's own messages load, so a send can never carry one conversation into another chat.
  *
  * @param state the current state.
  * @param id the chat to open.
@@ -57,9 +66,51 @@ fun reduceChatSelected(
     state.copy(
         selectedChatId = id,
         selectedChatProjectId = state.chats.firstOrNull { it.id == id }?.projectId,
+        loadingChatId = id,
+        messages = emptyList(),
         error = null,
         isStreaming = false,
     )
+
+/**
+ * Shows the transcript of a chat opened from the drawer, unless the user has since moved on
+ * (another chat, New chat, a delete), in which case the late load is dropped.
+ *
+ * @param state the current state.
+ * @param id the chat whose messages loaded.
+ * @param messages the chat's messages, oldest first.
+ * @return the next state.
+ */
+fun reduceChatLoaded(
+    state: ConversationUiState,
+    id: String,
+    messages: List<ChatMessage>,
+): ConversationUiState = if (state.loadingChatId == id) state.copy(messages = messages, loadingChatId = null) else state
+
+/**
+ * A chat opened from the drawer could not be loaded: fall back to an unbound, empty
+ * conversation, keeping the draft. A bound chat with no transcript would send the next turn
+ * into that chat with none of its context, so it is not kept.
+ *
+ * @param state the current state.
+ * @param id the chat whose load failed.
+ * @return the next state.
+ */
+fun reduceChatLoadFailed(
+    state: ConversationUiState,
+    id: String,
+): ConversationUiState =
+    if (state.loadingChatId == id) {
+        state.copy(
+            selectedChatId = null,
+            selectedChatProjectId = null,
+            loadingChatId = null,
+            messages = emptyList(),
+            error = CHAT_LOAD_FAILED,
+        )
+    } else {
+        state
+    }
 
 /**
  * Removes a deleted chat from the recents. When it was the open chat, the transcript is
@@ -82,6 +133,7 @@ fun reduceChatDeleted(
             chats = remaining,
             selectedChatId = null,
             selectedChatProjectId = null,
+            loadingChatId = null,
             messages = emptyList(),
             input = "",
             isStreaming = false,
