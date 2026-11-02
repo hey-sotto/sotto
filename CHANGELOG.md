@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.37.0] - 2026-11-02
+
+### Changed
+
+- perf(orchestrator): keep the prompt cache warm across voice, text and follow-up turns (#452) (@doyled-it)
+
 ## [0.36.0] - 2026-11-02
 
 ### Changed
