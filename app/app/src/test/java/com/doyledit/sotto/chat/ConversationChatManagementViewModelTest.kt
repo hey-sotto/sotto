@@ -15,11 +15,11 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -28,9 +28,10 @@ import org.junit.Test
 /**
  * Unit tests for the chat-management half of [ConversationViewModel] (issue #227),
  * driven by a fake [ChatsClient] and an idle completions client: the drawer's recents
- * load from the Mac, New chat creates and opens a real chat, delete removes it (and
- * resets to an empty New chat when the open chat is the one deleted), rename updates the
- * title, and selecting a chat makes its transcript visible.
+ * load from the Mac, New chat clears the conversation without creating anything on the Mac
+ * (the first send creates the chat, issue #444), delete removes a chat (and resets to an
+ * empty New chat when the open chat is the one deleted), rename updates the title, and
+ * selecting a chat makes its transcript visible.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ConversationChatManagementViewModelTest {
@@ -51,6 +52,8 @@ class ConversationChatManagementViewModelTest {
             override fun stream(
                 messages: List<ChatMessage>,
                 voice: Boolean,
+                turnId: String?,
+                binding: ChatBinding?,
             ): Flow<StreamEvent> = emptyFlow()
         }
 
@@ -59,15 +62,8 @@ class ConversationChatManagementViewModelTest {
         val deleted = mutableListOf<String>()
         val renamed = mutableListOf<Pair<String, String?>>()
         var messagesById: Map<String, List<ChatMessage>> = emptyMap()
-        private var nextId = 0
 
         override suspend fun list(): List<Chat> = store.toList()
-
-        override suspend fun create(title: String?): Chat {
-            val chat = Chat(id = "new${nextId++}", title = title?.ifBlank { null })
-            store.add(0, chat)
-            return chat
-        }
 
         override suspend fun rename(
             id: String,
@@ -93,9 +89,7 @@ class ConversationChatManagementViewModelTest {
     private class GatedChatsClient(initial: List<Chat>) : ChatsClient {
         private val store = initial.toMutableList()
         var messagesById: Map<String, List<ChatMessage>> = emptyMap()
-        var createdChat: Chat = Chat(id = "new", title = "New")
         private val gates = mutableMapOf<String, CompletableDeferred<Unit>>()
-        private val createGate = CompletableDeferred<Unit>()
 
         private fun gate(id: String) = gates.getOrPut(id) { CompletableDeferred() }
 
@@ -103,17 +97,7 @@ class ConversationChatManagementViewModelTest {
             gate(id).complete(Unit)
         }
 
-        fun releaseCreate() {
-            createGate.complete(Unit)
-        }
-
         override suspend fun list(): List<Chat> = store.toList()
-
-        override suspend fun create(title: String?): Chat {
-            createGate.await()
-            store.add(0, createdChat)
-            return createdChat
-        }
 
         override suspend fun rename(
             id: String,
@@ -150,18 +134,25 @@ class ConversationChatManagementViewModelTest {
         }
 
     @Test
-    fun newChatCreatesARealChatAndOpensItEmpty() =
+    fun newChatClearsTheConversationAndCreatesNothingOnTheMac() =
         runTest(dispatcher) {
-            val fake = FakeChatsClient()
+            // New chat is lazy (#444): the first send creates the chat on the Mac and the Mac
+            // titles it, so there are no empty "New chat" rows.
+            val fake = FakeChatsClient(listOf(Chat("c1", "Open")))
+            fake.messagesById = mapOf("c1" to listOf(ChatMessage(Role.User, "hi")))
             val vm = viewModel(fake)
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+            vm.onIntent(ConversationIntent.SelectChat("c1"))
+            advanceUntilIdle()
 
             vm.onIntent(ConversationIntent.NewChat)
             advanceUntilIdle()
 
             val state = vm.state.value
-            assertNotNull(state.selectedChatId)
-            assertEquals(state.selectedChatId, state.chats.first().id)
+            assertNull(state.selectedChatId)
             assertTrue(state.messages.isEmpty())
+            assertEquals(listOf(Chat("c1", "Open")), state.chats)
         }
 
     @Test
@@ -182,9 +173,11 @@ class ConversationChatManagementViewModelTest {
     @Test
     fun deletingTheOpenChatResetsToAnEmptyNewChat() =
         runTest(dispatcher) {
-            val fake = FakeChatsClient()
+            val fake = FakeChatsClient(listOf(Chat("c1", "Open")))
             val vm = viewModel(fake)
-            vm.onIntent(ConversationIntent.NewChat)
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+            vm.onIntent(ConversationIntent.SelectChat("c1"))
             advanceUntilIdle()
             val openId = vm.state.value.selectedChatId!!
 
@@ -256,9 +249,9 @@ class ConversationChatManagementViewModelTest {
             advanceUntilIdle()
 
             vm.onIntent(ConversationIntent.SelectChat("a"))
-            advanceUntilIdle()
+            runCurrent()
             vm.onIntent(ConversationIntent.SelectChat("b"))
-            advanceUntilIdle()
+            runCurrent()
 
             gated.release("b")
             advanceUntilIdle()
@@ -267,35 +260,6 @@ class ConversationChatManagementViewModelTest {
 
             assertEquals("b", vm.state.value.selectedChatId)
             assertEquals(bTurns, vm.state.value.messages)
-        }
-
-    @Test
-    fun creatingAChatDoesNotStealSelectionWhenTheUserHasSwitchedAway() =
-        runTest(dispatcher) {
-            // Tap New chat (its server round-trip is held), then open recent "a" before the
-            // create resolves. When the create finally lands it must appear in recents but
-            // must not yank the user off "a" onto the empty new chat.
-            val aTurns = listOf(ChatMessage(Role.Assistant, "from A"))
-            val gated = GatedChatsClient(listOf(Chat("a", "A")))
-            gated.messagesById = mapOf("a" to aTurns)
-            gated.createdChat = Chat("new", "New")
-            val vm = viewModel(gated)
-            vm.onIntent(ConversationIntent.LoadWorkspace)
-            advanceUntilIdle()
-
-            vm.onIntent(ConversationIntent.NewChat)
-            advanceUntilIdle()
-            vm.onIntent(ConversationIntent.SelectChat("a"))
-            advanceUntilIdle()
-
-            gated.release("a")
-            advanceUntilIdle()
-            gated.releaseCreate()
-            advanceUntilIdle()
-
-            assertEquals("a", vm.state.value.selectedChatId)
-            assertEquals(aTurns, vm.state.value.messages)
-            assertTrue(vm.state.value.chats.any { it.id == "new" })
         }
 
     /**
@@ -312,8 +276,6 @@ class ConversationChatManagementViewModelTest {
             return listing
         }
 
-        override suspend fun create(title: String?): Chat = error("unused in this test")
-
         override suspend fun rename(
             id: String,
             title: String?,
@@ -329,6 +291,8 @@ class ConversationChatManagementViewModelTest {
             override fun stream(
                 messages: List<ChatMessage>,
                 voice: Boolean,
+                turnId: String?,
+                binding: ChatBinding?,
             ): Flow<StreamEvent> = flowOf(*events)
         }
 
@@ -440,8 +404,6 @@ class ConversationChatManagementViewModelTest {
             held.removeFirstOrNull()?.await()
             return snapshot
         }
-
-        override suspend fun create(title: String?): Chat = error("unused in this test")
 
         override suspend fun rename(
             id: String,

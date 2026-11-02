@@ -18,10 +18,17 @@ package com.doyledit.sotto.chat
  * [ServedBy] is metadata, not content: the tunneling client reads it off the chunks'
  * `model` field and emits it once per turn, before the first event of the first chunk
  * that names a model. Only the Mac path emits it.
+ *
+ * [Routed] is metadata too: the ids the Mac echoed in the response headers (api.md 7.4),
+ * emitted once, before any SSE event, so the conversation can bind to the chat the turn
+ * landed in even if the stream later fails. Only the Mac path emits it.
  */
 sealed interface StreamEvent {
     /** The role-first chunk: generation has begun, no content yet. */
     data object RoleStarted : StreamEvent
+
+    /** The Mac filed this turn under [projectId] and [chatId] (either may be absent). */
+    data class Routed(val projectId: String?, val chatId: String?) : StreamEvent
 
     /** The Mac is answering this turn with [model], the tag its chunks name. */
     data class ServedBy(val model: String) : StreamEvent

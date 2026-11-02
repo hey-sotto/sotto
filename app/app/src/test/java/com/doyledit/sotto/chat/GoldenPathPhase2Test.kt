@@ -172,6 +172,8 @@ class GoldenPathPhase2Test {
         override fun stream(
             messages: List<ChatMessage>,
             voice: Boolean,
+            turnId: String?,
+            binding: ChatBinding?,
         ): Flow<StreamEvent> {
             sentTurns += messages
             val lines = Channel<String>(Channel.UNLIMITED)

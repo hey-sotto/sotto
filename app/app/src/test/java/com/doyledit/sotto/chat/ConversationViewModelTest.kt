@@ -57,6 +57,8 @@ class ConversationViewModelTest {
         override fun stream(
             messages: List<ChatMessage>,
             voice: Boolean,
+            turnId: String?,
+            binding: ChatBinding?,
         ): Flow<StreamEvent> {
             captured = messages
             capturedVoice = voice
@@ -190,12 +192,8 @@ class ConversationViewModelTest {
         override fun stream(
             messages: List<ChatMessage>,
             voice: Boolean,
-        ): Flow<StreamEvent> = stream(messages, voice, null)
-
-        override fun stream(
-            messages: List<ChatMessage>,
-            voice: Boolean,
             turnId: String?,
+            binding: ChatBinding?,
         ): Flow<StreamEvent> {
             turnIds += turnId
             return emptyFlow()

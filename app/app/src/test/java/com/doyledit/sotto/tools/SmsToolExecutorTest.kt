@@ -59,6 +59,7 @@ class SmsToolExecutorTest {
         sender: SmsSender = RecordingSender(),
         contacts: List<ContactEntry> = emptyList(),
         contactsGranted: Boolean = true,
+        history: ContactHistory = ContactHistory.NONE,
     ): SmsToolExecutor =
         SmsToolExecutor(
             permissions = { permission ->
@@ -67,6 +68,7 @@ class SmsToolExecutorTest {
             },
             sender = sender,
             contacts = ContactResolver { contacts },
+            history = history,
         )
 
     @Test
@@ -373,8 +375,12 @@ class SmsToolExecutorTest {
         prompter: ConfirmationPrompter,
         sender: SmsSender,
         contacts: List<ContactEntry> = emptyList(),
+        history: ContactHistory = ContactHistory.NONE,
     ): ToolInvocationHandler {
-        val registry = DeviceToolExecutorRegistry(mapOf("send_sms" to executor(sender = sender, contacts = contacts)))
+        val registry =
+            DeviceToolExecutorRegistry(
+                mapOf("send_sms" to executor(sender = sender, contacts = contacts, history = history)),
+            )
         val snapshot = CapabilitySnapshot(setOf(Capability.SMS), shizuku = false)
         var counter = 0
         return ToolInvocationHandler(
@@ -535,5 +541,61 @@ class SmsToolExecutorTest {
                 )
             assertEquals("bad_arguments", (outcome as ToolOutcome.Failed).code)
             assertFalse("a JSON null body never sends the literal \"null\"", sender.sent.any { it.second == "null" })
+        }
+
+    private val keyedMom = mom.copy(key = "mom-key")
+
+    @Test
+    fun aSentTextCountsTowardTheContactHistory() =
+        runBlocking {
+            val history = RecordingContactHistory()
+            val subject = executor(contacts = listOf(keyedMom), history = history)
+
+            subject.execute("send_sms", textTo("mom"))
+            // The handler hands execute the prepared number, which still counts for Mom.
+            subject.execute("send_sms", textTo("4155550123"))
+
+            assertEquals(listOf("mom-key", "mom-key"), history.recorded)
+        }
+
+    @Test
+    fun aTextThatWasNotSentCountsNothing() =
+        runBlocking {
+            val history = RecordingContactHistory()
+            val failing = RecordingSender().apply { throwOnSend = IllegalStateException("no SIM") }
+
+            executor(sender = failing, contacts = listOf(keyedMom), history = history)
+                .execute("send_sms", textTo("mom"))
+            executor(granted = false, contacts = listOf(keyedMom), history = history)
+                .execute("send_sms", textTo("mom"))
+
+            assertTrue(history.recorded.isEmpty())
+        }
+
+    @Test
+    fun aTextWithoutContactsAccessCountsNothing() =
+        runBlocking {
+            val history = RecordingContactHistory()
+
+            executor(contacts = listOf(keyedMom), contactsGranted = false, history = history)
+                .execute("send_sms", textTo("4155550123"))
+
+            assertTrue(history.recorded.isEmpty())
+        }
+
+    @Test
+    fun onlyAnApprovedConfirmationCountsAndOnlyOnce() =
+        runTest {
+            val cases = listOf(Decision.DENIED to emptyList<String>(), Decision.APPROVED to listOf("mom-key"))
+            for ((decision, expected) in cases) {
+                val stream = FakeControlStream()
+                val history = RecordingContactHistory()
+                val job = launch { handler(stream, { decision }, RecordingSender(), listOf(keyedMom), history).run() }
+                stream.deliver(sendSmsInvoke(to = "Mom"))
+                stream.endInbound()
+                job.join()
+
+                assertEquals("after $decision", expected, history.recorded)
+            }
         }
 }

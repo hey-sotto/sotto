@@ -293,4 +293,134 @@ class TunnelingChatCompletionsClientTest {
 
             assertFalse(connector.sent.toByteArray().decodeToString().contains("X-Sotto-Turn-Id"))
         }
+
+    /** A 200 SSE response whose head carries the routing ids the Mac echoes (api.md 7.4). */
+    private fun routedResponse(
+        headers: String,
+        vararg sseChunks: String,
+    ): String =
+        buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: text/event-stream\r\n")
+            append(headers)
+            append("Transfer-Encoding: chunked\r\n\r\n")
+            sseChunks.forEach { append(chunk(it)) }
+            append("0\r\n\r\n")
+        }
+
+    private fun sentBy(binding: ChatBinding?): String {
+        val connector =
+            FakeConnector(server(HELLO_OK + "\n" + TUNNEL_OK + "\n", httpResponse("200 OK", "data: [DONE]\n\n")))
+        runBlocking {
+            TunnelingChatCompletionsClient(connector, MacPeer(MAC))
+                .stream(listOf(ChatMessage(Role.User, "ping")), voice = false, turnId = null, binding = binding)
+                .toList()
+        }
+        return connector.sent.toByteArray().decodeToString()
+    }
+
+    @Test
+    fun aBoundTurnSendsBothRoutingHeaders() {
+        val sent = sentBy(ChatBinding(chatId = "4f1c2b9e-7d3a-4e8b-9c1d-2a3b4c5d6e7f", projectId = "proj_123"))
+
+        assertTrue(sent.contains("X-Sotto-Project-Id: proj_123\r\n"))
+        assertTrue(sent.contains("X-Sotto-Chat-Id: 4f1c2b9e-7d3a-4e8b-9c1d-2a3b4c5d6e7f\r\n"))
+        // Headers only: a body field that disagreed with a header would be a 400 id_conflict.
+        assertFalse(sent.contains("\"chat_id\""))
+        assertFalse(sent.contains("\"project_id\""))
+    }
+
+    @Test
+    fun anUnboundTurnSendsNoRoutingHeaders() {
+        val sent = sentBy(null)
+
+        assertFalse(sent.contains("X-Sotto-Project-Id"))
+        assertFalse(sent.contains("X-Sotto-Chat-Id"))
+    }
+
+    @Test
+    fun aBoundChatWithNoProjectSendsOnlyTheChatHeader() {
+        val sent = sentBy(ChatBinding(chatId = "c-1", projectId = null))
+
+        assertTrue(sent.contains("X-Sotto-Chat-Id: c-1\r\n"))
+        assertFalse(sent.contains("X-Sotto-Project-Id"))
+    }
+
+    @Test
+    fun aRoutingIdThatCouldBreakTheHeaderBlockIsNotSent() {
+        val sent = sentBy(ChatBinding(chatId = "c-1\r\nX-Evil: 1", projectId = "p 1"))
+
+        assertFalse(sent.contains("X-Sotto-Chat-Id"))
+        assertFalse(sent.contains("X-Sotto-Project-Id"))
+        assertFalse(sent.contains("X-Evil"))
+    }
+
+    @Test
+    fun theEchoedRoutingIdsArriveAsTheFirstEvent() =
+        runBlocking {
+            val http =
+                routedResponse(
+                    "x-sotto-project-id: p-default\r\nX-Sotto-Chat-Id: c-1\r\n",
+                    """data: {"model":"gemma4:31b-mlx","choices":[{"delta":{"role":"assistant"}}]}""" + "\n\n",
+                    """data: {"model":"gemma4:31b-mlx","choices":[{"delta":{},"finish_reason":"stop"}]}""" +
+                        "\n\n",
+                    "data: [DONE]\n\n",
+                )
+            val connector = FakeConnector(server(HELLO_OK + "\n" + TUNNEL_OK + "\n", http))
+
+            val client = TunnelingChatCompletionsClient(connector, MacPeer(MAC))
+
+            val events = client.stream(listOf(ChatMessage(Role.User, "hi"))).toList()
+
+            assertEquals(StreamEvent.Routed(projectId = "p-default", chatId = "c-1"), events.first())
+            assertEquals(StreamEvent.ServedBy("gemma4:31b-mlx"), events[1])
+            assertEquals(StreamEvent.Done, events.last())
+        }
+
+    @Test
+    fun aResponseWithNoRoutingHeadersEmitsNoRoutingEvent() =
+        runBlocking {
+            val connector =
+                FakeConnector(server(HELLO_OK + "\n" + TUNNEL_OK + "\n", httpResponse("200 OK", "data: [DONE]\n\n")))
+
+            val client = TunnelingChatCompletionsClient(connector, MacPeer(MAC))
+
+            val events = client.stream(listOf(ChatMessage(Role.User, "hi"))).toList()
+
+            assertEquals(listOf<StreamEvent>(StreamEvent.Done), events)
+        }
+
+    private fun failureFor404(code: String): StreamEvent.Failed {
+        val envelope =
+            """{"error":{"message":"gone","type":"not_found","param":"chat_id","code":"$code"}}"""
+        val http =
+            "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\n" +
+                "Content-Length: ${envelope.length}\r\nConnection: close\r\n\r\n$envelope"
+        val connector = FakeConnector(server(HELLO_OK + "\n" + TUNNEL_OK + "\n", http))
+        val binding = ChatBinding(chatId = "c-1", projectId = "p-default")
+        return runBlocking {
+            TunnelingChatCompletionsClient(connector, MacPeer(MAC))
+                .stream(listOf(ChatMessage(Role.User, "hi")), voice = false, turnId = null, binding = binding)
+                .toList()
+                .single() as StreamEvent.Failed
+        }
+    }
+
+    @Test
+    fun aChatTheMacNoLongerHasIsReportedAsGone() {
+        val failed = failureFor404("chat_not_found")
+
+        assertEquals(TunnelingChatCompletionsClient.CHAT_GONE, failed.code)
+        assertEquals(CHAT_GONE_NOTICE, failed.message)
+    }
+
+    @Test
+    fun aProjectTheMacNoLongerHasIsReportedAsGone() {
+        assertEquals(TunnelingChatCompletionsClient.CHAT_GONE, failureFor404("project_not_found").code)
+    }
+
+    @Test
+    fun anyOtherNotFoundStaysAPlainHttpError() {
+        assertEquals(TunnelingChatCompletionsClient.MAC_HTTP_ERROR, failureFor404("model_not_found").code)
+    }
 }

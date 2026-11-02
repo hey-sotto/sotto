@@ -22,6 +22,8 @@ class UnlockingChatCompletionsClientTest {
         override fun stream(
             messages: List<ChatMessage>,
             voice: Boolean,
+            turnId: String?,
+            binding: ChatBinding?,
         ): Flow<StreamEvent> {
             val i = calls.coerceAtMost(streams.size - 1)
             calls++

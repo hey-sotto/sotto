@@ -4,9 +4,17 @@
 package com.doyledit.sotto.chat
 
 // The pure reducers for the drawer's chat-management actions (issue #227): loading the
-// real chat list, and recording a create, delete, or rename after the Mac confirms it.
+// real chat list, starting a new conversation, opening a chat, and recording a delete or
+// rename after the Mac confirms it.
 // They live apart from ConversationUiState's streaming and project reducers so each file
 // stays small and single-purpose.
+
+/** What the conversation says when its bound chat is gone from the Mac (issue #444). */
+const val CHAT_GONE_NOTICE: String =
+    "That chat is no longer on your Mac. Your message wasn't sent; send it again to start a new chat."
+
+/** What the conversation says when a chat opened from the drawer could not be loaded. */
+const val CHAT_LOAD_FAILED: String = "Could not load that chat"
 
 /**
  * Folds a freshly loaded chat list onto the state. The visible transcript, selection,
@@ -22,40 +30,92 @@ fun reduceChatsLoaded(
 ): ConversationUiState = state.copy(chats = chats)
 
 /**
- * Records a newly created chat into the recents (most recent first) without touching the
- * selection or the visible transcript. Used when the create round-trip resolves after the
- * user has already navigated to a different chat, so the fresh chat still appears in the
- * drawer but does not steal focus.
+ * Starts a new conversation: the transcript, draft, error, and in-flight turn are cleared and
+ * the conversation is bound to no chat. Nothing is created on the Mac here; the first send
+ * creates the chat, the Mac titles it, and the conversation adopts its ids (issue #444), so
+ * New chat never leaves an empty row behind.
  *
  * @param state the current state.
- * @param chat the chat the Mac just created.
  * @return the next state.
  */
-fun reduceChatRecorded(
-    state: ConversationUiState,
-    chat: Chat,
-): ConversationUiState = state.copy(chats = listOf(chat) + state.chats.filterNot { it.id == chat.id })
-
-/**
- * Records a newly created chat: it becomes the first (most recent) recent and the open
- * chat, with an empty transcript ready for the first turn.
- *
- * @param state the current state, whose transcript was already cleared for the new chat.
- * @param chat the chat the Mac just created.
- * @return the next state.
- */
-fun reduceChatCreated(
-    state: ConversationUiState,
-    chat: Chat,
-): ConversationUiState =
-    reduceChatRecorded(state, chat).copy(
-        selectedChatId = chat.id,
+fun reduceNewChat(state: ConversationUiState): ConversationUiState =
+    state.copy(
         messages = emptyList(),
+        input = "",
+        error = null,
+        isStreaming = false,
+        selectedChatId = null,
+        selectedChatProjectId = null,
+        loadingChatId = null,
     )
 
 /**
+ * Opens a chat from the drawer and binds the conversation to it, under the project the
+ * listing names, so the next send appends to that chat (issue #444). The previous transcript
+ * is cleared at once and sending is blocked ([ConversationUiState.loadingChatId]) until the
+ * chat's own messages load, so a send can never carry one conversation into another chat.
+ *
+ * @param state the current state.
+ * @param id the chat to open.
+ * @return the next state.
+ */
+fun reduceChatSelected(
+    state: ConversationUiState,
+    id: String,
+): ConversationUiState =
+    state.copy(
+        selectedChatId = id,
+        selectedChatProjectId = state.chats.firstOrNull { it.id == id }?.projectId,
+        loadingChatId = id,
+        messages = emptyList(),
+        error = null,
+        isStreaming = false,
+    )
+
+/**
+ * Shows the transcript of a chat opened from the drawer, unless the user has since moved on
+ * (another chat, New chat, a delete), in which case the late load is dropped.
+ *
+ * @param state the current state.
+ * @param id the chat whose messages loaded.
+ * @param messages the chat's messages, oldest first.
+ * @return the next state.
+ */
+fun reduceChatLoaded(
+    state: ConversationUiState,
+    id: String,
+    messages: List<ChatMessage>,
+): ConversationUiState = if (state.loadingChatId == id) state.copy(messages = messages, loadingChatId = null) else state
+
+/**
+ * A chat opened from the drawer could not be loaded: fall back to an unbound, empty
+ * conversation, keeping the draft. A bound chat with no transcript would send the next turn
+ * into that chat with none of its context, so it is not kept.
+ *
+ * @param state the current state.
+ * @param id the chat whose load failed.
+ * @return the next state.
+ */
+fun reduceChatLoadFailed(
+    state: ConversationUiState,
+    id: String,
+): ConversationUiState =
+    if (state.loadingChatId == id) {
+        state.copy(
+            selectedChatId = null,
+            selectedChatProjectId = null,
+            loadingChatId = null,
+            messages = emptyList(),
+            error = CHAT_LOAD_FAILED,
+        )
+    } else {
+        state
+    }
+
+/**
  * Removes a deleted chat from the recents. When it was the open chat, the transcript is
- * cleared and the selection falls back to an unsaved New chat (the empty bucket).
+ * cleared and the conversation falls back to an unbound New chat, so the next send starts
+ * a new chat on the Mac.
  *
  * @param state the current state.
  * @param id the id of the chat that was deleted on the Mac.
@@ -72,6 +132,8 @@ fun reduceChatDeleted(
         state.copy(
             chats = remaining,
             selectedChatId = null,
+            selectedChatProjectId = null,
+            loadingChatId = null,
             messages = emptyList(),
             input = "",
             isStreaming = false,

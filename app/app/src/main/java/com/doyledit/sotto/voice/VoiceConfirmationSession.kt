@@ -102,8 +102,18 @@ interface DictationEngine {
     /** Live dictation state. */
     val state: StateFlow<DictationState>
 
-    /** Begin a capture; hands-free finalizes on the speaker's pause. */
-    fun start(handsFree: Boolean = false)
+    /**
+     * Begin a capture; hands-free finalizes on the speaker's pause.
+     *
+     * Arguments:
+     *     handsFree: Finalize on the speaker's pause rather than on an explicit stop.
+     *     contactBias: Bias the capture toward commands and contact names (issue #450). A capture
+     *         that only wants a yes or no passes false, so it never reads the contact book.
+     */
+    fun start(
+        handsFree: Boolean = false,
+        contactBias: Boolean = true,
+    )
 
     /** Signal the capture to stop and drop its transcript; the recorder closes later. */
     fun cancel()
@@ -404,7 +414,8 @@ private suspend fun DictationEngine.release() {
  */
 private suspend fun DictationEngine.listenOnce(onMicHot: () -> Unit): String? {
     release()
-    start(handsFree = true)
+    // A yes or no needs no contact names, so this capture skips the contact book (issue #450).
+    start(handsFree = true, contactBias = false)
     try {
         var hot = false
         val settled =

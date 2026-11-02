@@ -53,6 +53,8 @@ class ConversationEdgeFallbackViewModelTest {
         override fun stream(
             messages: List<ChatMessage>,
             voice: Boolean,
+            turnId: String?,
+            binding: ChatBinding?,
         ): Flow<StreamEvent> {
             calls += messages
             val channel = Channel<StreamEvent>(Channel.UNLIMITED)

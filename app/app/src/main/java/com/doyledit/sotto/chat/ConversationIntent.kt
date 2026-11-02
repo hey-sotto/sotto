@@ -29,10 +29,13 @@ sealed interface ConversationIntent {
     /** Select a project by id, or the project-less "Recent" bucket with `null`. */
     data class SelectProject(val id: String?) : ConversationIntent
 
-    /** Open an existing chat by id, loading its transcript from the Mac. */
+    /** Open an existing chat by id, loading its transcript and binding later sends to it. */
     data class SelectChat(val id: String) : ConversationIntent
 
-    /** Create a real, empty chat on the Mac and open it. */
+    /**
+     * Start a new conversation bound to no chat. Nothing is created on the Mac until the
+     * first send, which creates the chat for the conversation to adopt (issue #444).
+     */
     data object NewChat : ConversationIntent
 
     /** Delete a chat on the Mac and drop it from the recents. */

@@ -28,6 +28,16 @@ import com.doyledit.sotto.transport.LinkStatus
  * [edgeFallbackReady] is true when the phone's own model can answer a turn. Offline gating
  * exists because a turn the Mac cannot answer is a dead turn, so once the phone can answer
  * it itself the composer stays live.
+ *
+ * [selectedChatId] and [selectedChatProjectId] are the chat on the Mac this conversation is
+ * bound to ([binding]), sent with every turn so the conversation stays in one chat (issue
+ * #444). Opening a chat from the drawer binds it; a new conversation starts unbound and
+ * adopts the ids the Mac echoes on its first turn ([StreamEvent.Routed]). [loadingChatId]
+ * names a chat opened from the drawer whose transcript has not loaded yet: sending is blocked
+ * until it has, so a turn never reaches a chat without that chat's own history.
+ *
+ * [turnsStarted] counts the turns this conversation has started, so a surface that sent one
+ * (the voice loop) can tell when the state it reads already reflects that turn.
  */
 data class ConversationUiState(
     val messages: List<ChatMessage> = emptyList(),
@@ -40,15 +50,34 @@ data class ConversationUiState(
     val linkStatus: LinkStatus = LinkStatus.Connecting,
     val chats: List<Chat> = emptyList(),
     val selectedChatId: String? = null,
+    val selectedChatProjectId: String? = null,
+    val loadingChatId: String? = null,
+    val turnsStarted: Int = 0,
     val edgeFallbackReady: Boolean = false,
 ) {
+    /** The chat every turn of this conversation is sent to, or null before its first turn. */
+    val binding: ChatBinding?
+        get() = selectedChatId?.let { ChatBinding(chatId = it, projectId = selectedChatProjectId) }
+
     /**
-     * True when there is a non-blank draft, no turn is currently streaming, and the turn
-     * can reach a model: either the link to the Mac is not known to be down, or the
-     * on-device fallback is installed and can answer without it.
+     * True when there is a non-blank draft, no turn is currently streaming, no opened chat is
+     * still loading its transcript, and the turn can reach a model: either the link to the
+     * Mac is not known to be down, or the on-device fallback is installed and can answer
+     * without it.
      */
     val canSend: Boolean
-        get() = input.isNotBlank() && !isStreaming && (linkStatus != LinkStatus.Offline || edgeFallbackReady)
+        get() =
+            input.isNotBlank() &&
+                !isStreaming &&
+                loadingChatId == null &&
+                (linkStatus != LinkStatus.Offline || edgeFallbackReady)
+
+    /**
+     * True when the error on screen can be retried. A chat gone from the Mac cannot: its
+     * message is already back in the composer, and sending it again starts a new chat.
+     */
+    val canRetry: Boolean
+        get() = error != null && error != CHAT_GONE_NOTICE
 
     /** True once the bucket named by [projectId] has a cached transcript. */
     fun hasHistoryFor(projectId: String?): Boolean = histories.containsKey(projectId)
@@ -86,12 +115,18 @@ fun reduceStreamEvent(
 ): ConversationUiState =
     when (event) {
         StreamEvent.RoleStarted -> state
+        is StreamEvent.Routed -> state.adoptRouting(event)
         // The served model feeds the model badge, not the transcript.
         is StreamEvent.ServedBy -> state
         StreamEvent.ServedLocally -> state.markStreamingTurnLocal()
         is StreamEvent.Delta -> state.appendToStreamingTurn(event.content)
         is StreamEvent.Completed -> state.finalizeStreamingTurn()
-        is StreamEvent.Failed -> state.finalizeStreamingTurn().copy(error = event.message)
+        is StreamEvent.Failed ->
+            if (event.code == TunnelingChatCompletionsClient.CHAT_GONE) {
+                state.chatGone()
+            } else {
+                state.finalizeStreamingTurn().copy(error = event.message)
+            }
         StreamEvent.Done -> state.finalizeStreamingTurn()
     }
 
@@ -114,7 +149,9 @@ fun reduceProjectsLoaded(
  * current transcript is finalized and stashed under the outgoing project so a later
  * switch back is lossless, then the incoming project's cached transcript becomes the
  * visible one (empty until the ViewModel loads it for a bucket seen for the first
- * time). The composer draft, any in-flight stream, and any error are reset.
+ * time). The composer draft, any in-flight stream, and any error are reset, and the
+ * conversation is unbound from any chat: the transcript on screen is now the bucket's, so a
+ * send must not append it to the chat that was open (issue #444).
  *
  * @param state the current state.
  * @param projectId the project to select, or `null` for the project-less bucket.
@@ -133,12 +170,17 @@ fun reduceProjectSelected(
         messages = stashed[projectId].orEmpty(),
         input = "",
         error = null,
+        selectedChatId = null,
+        selectedChatProjectId = null,
+        loadingChatId = null,
     )
 }
 
 /**
  * Caches [messages] as the transcript of the bucket named by [projectId] and, when
- * that bucket is the one currently selected, makes it the visible transcript.
+ * that bucket is the one currently selected and no chat is open, makes it the visible
+ * transcript. An open chat's transcript is that chat's own and is never replaced by a
+ * bucket's, which a late or repeated workspace load would otherwise do (issue #444).
  *
  * @param state the current state.
  * @param projectId the bucket the transcript belongs to, `null` for "Recent".
@@ -151,12 +193,47 @@ fun reduceHistoryLoaded(
     messages: List<ChatMessage>,
 ): ConversationUiState {
     val cached = state.histories + (projectId to messages)
-    return if (state.selectedProjectId == projectId) {
+    return if (state.selectedProjectId == projectId && state.selectedChatId == null) {
         state.copy(histories = cached, messages = messages)
     } else {
         state.copy(histories = cached)
     }
 }
+
+/**
+ * Binds an unbound conversation to the chat the Mac filed its turn under (issue #444). The
+ * ids are adopted as soon as they arrive, before the reply and whether or not it finishes,
+ * because the Mac already created the chat and stored the user message. A conversation that
+ * is already bound keeps its chat: an echo of the same chat changes nothing, and an echo of
+ * another one can only come from a turn the user has since navigated away from.
+ */
+private fun ConversationUiState.adoptRouting(event: StreamEvent.Routed): ConversationUiState {
+    val chatId = event.chatId
+    val adoptable = chatId != null && (selectedChatId == null || selectedChatId == chatId)
+    return if (adoptable) {
+        copy(selectedChatId = chatId, selectedChatProjectId = event.projectId ?: selectedChatProjectId)
+    } else {
+        this
+    }
+}
+
+/**
+ * The bound chat is gone from the Mac (issue #444): unbind, clear its transcript, and put the
+ * message that was not sent back in the composer (unless a newer draft is already there), with
+ * a notice saying so. The message is not
+ * resent by itself, since that would carry the gone chat's transcript into a new chat.
+ */
+private fun ConversationUiState.chatGone(): ConversationUiState =
+    copy(
+        selectedChatId = null,
+        selectedChatProjectId = null,
+        loadingChatId = null,
+        messages = emptyList(),
+        // A draft typed while the turn ran is the newer intent and is kept.
+        input = input.ifBlank { messages.lastOrNull { it.role == Role.User }?.content.orEmpty() },
+        isStreaming = false,
+        error = CHAT_GONE_NOTICE,
+    )
 
 private fun ConversationUiState.markStreamingTurnLocal(): ConversationUiState {
     val last = messages.lastOrNull()

@@ -206,24 +206,80 @@ the **phone edge** and in **packaging**:
   removes it, cascading to its messages and its chat-scoped `tool_policy` rows (the cascade is
   Python-driven so it is identical on SQLite and Postgres); both return the api.md `404` envelope
   for an unknown id (data-and-rest.md 4.8-4.9, part of #227). The app half of #227 is now wired:
-  a transport-backed `TunnelingChatsClient` (list/create/rename/delete/messages over the same
+  a transport-backed `TunnelingChatsClient` (list/rename/delete/messages over the same
   sidecar tunnel the completions client uses, via the shared `SidecarHttpExchange`) replaces the
   drawer's stub recents, and the drawer's `ChatRow` gives each real chat a long-press context menu
   and a three-dot overflow with Rename and a confirmed Delete; `ConversationViewModel` delegates
-  create/delete/rename/select to a `ChatManager`, so New chat creates a real persisted chat and
-  deleting the open chat resets to an empty New chat. The two completions specs no longer
+  New chat/delete/rename/select to a `ChatManager`, and deleting the open chat resets to an
+  unbound New chat. The two completions specs no longer
   contradict each other on persistence (#248): api.md 7.3 always won (a turn with no `chat_id`
   creates a chat and echoes its id), data-and-rest.md section 6 wrongly called that case stateless
   and is corrected, and the real stateless path is now an explicit `store: false` request field
   (api.md 7.5) that creates no chat and writes no message, omitting `X-Sotto-Chat-Id` and reporting
-  `"chat_id": null`. Sotto's own clients never send it. Still open: threading a `chat_id` through
-  the completion turn so a sent message appends to the open chat rather than spawning a fresh
-  single-turn chat per send (#227).
+  `"chat_id": null`. Sotto's own clients never send it.
+  **A phone conversation now stays in one chat (#444, closing the open half of #227).** The
+  conversation's binding is `ConversationUiState.binding` (`selectedChatId` plus
+  `selectedChatProjectId`, a `ChatBinding`), and every turn sends it through the one abstract
+  `ChatCompletionsClient.stream(messages, voice, turnId, binding)` (the two- and three-argument
+  overloads are defaults that pass null, so no implementation can be written that drops the
+  ids) as `X-Sotto-Chat-Id` and `X-Sotto-Project-Id` headers
+  only (never body fields too, which could `400 id_conflict`; both ids, since a chat outside the
+  resolved project is a `404 chat_not_found`). The tunneling client reads the echoed ids from the
+  response head (`CompletionHttp.readResponseHead`) and emits them as `StreamEvent.Routed` before
+  any SSE event, and an unbound conversation adopts them the moment they arrive, so a turn whose
+  stream later dies still binds to the chat the Mac already created. A bound conversation never
+  rebinds on a different echo. A turn the phone's edge model answered changes the binding only
+  through that echo: when the Mac's headers arrived before the stream died, the Mac had already
+  stored the user message in that chat, so the conversation binds to it (the edge reply itself
+  is never stored there); when the Mac never answered, nothing changes. A turn that moved the
+  conversation onto a new chat re-reads the drawer even if it then failed. Opening a drawer chat
+  binds to it under the `project_id` the chat listing carries (`Chat.projectId`), clears the old
+  transcript at once, and blocks sending (`loadingChatId`, which `canSend` checks, so typed and
+  voice sends alike) until the chat's own messages load. `TunnelingChatsClient.messages` follows
+  `next_cursor` to the end (pages run oldest first) keeping a sliding window of the newest 200
+  rendered messages, so a long chat ends at its newest exchange and stays bounded; a list that
+  runs past 500 pages throws as a runaway guard rather than returning the older half. A failed
+  load, or one still unanswered after `CHAT_LOAD_TIMEOUT_MS` (15 s), falls back to an unbound,
+  empty conversation with "Could not load that chat" (the deadline cannot yet interrupt a socket
+  read that is blocked on a half-open link, #448, so there it bounds only the time between pages). A project-bucket
+  history load never replaces an open chat's transcript, and selecting a project unbinds. A
+  bound chat the Mac no longer has (deleted there, its project deleted, or another Mac) answers
+  `404 chat_not_found` or `project_not_found`, which the tunneling client reports as `chat_gone`:
+  the conversation unbinds, clears the transcript, puts the unsent message back in the composer
+  (unless the owner already typed a newer draft), shows a notice whose banner has no Retry
+  (`ConversationUiState.canRetry`), and refreshes the drawer. It never resends by itself,
+  since that would carry the gone chat's transcript into a new one. **New chat is lazy**: it
+  clears the conversation and binds to nothing; the first send creates the chat and the Mac
+  titles it, so the drawer no longer fills with empty "New chat" rows. The phone has no way to
+  create a chat at all any more (`ChatsClient.create` is gone). In-app voice mode drives the same
+  ViewModel, so spoken and typed turns share the open chat. The wake-word overlay builds its own
+  `ConversationViewModel` per `SottoVoiceInteractionSession` (the session's `ViewModelStore`), so
+  each wake is a new chat that the session's follow-ups share. The voice loop waits for the new
+  turn by `ConversationUiState.turnsStarted`, not the message count, because a gone chat ends a
+  turn with fewer messages than it started with. Its chat rules are pure functions in
+  `VoiceLoopChatRules.kt`: the mic stays closed while an opened chat loads (`mayListen`, and the
+  listen effect is keyed on the load so the mic reopens by itself), push-to-talk cannot start
+  then (`mayHoldToTalk`), an utterance the conversation refuses is spoken about
+  (`refusedSpokenTurn`, checked after the draft is set and before Thinking, so a refused send can
+  no longer strand the loop in Thinking) with the typed draft restored, and a gone chat says
+  "That chat is gone from your Mac. Say it again to start a new one." A line said instead of a
+  reply never reopens the mic for a push-to-talk follow-up, and that follow-up obeys the
+  push-to-talk rule (`reopensForFollowUp`), so every `dictation.start` in the loop goes through
+  `mayListen` or `mayHoldToTalk`. While a chat loads the caption reads "Loading chat", which is
+  also what a push-to-talk hold pressed then shows. A failed turn's retry is dropped only when the
+  open chat actually changes (opening a different chat, New chat, deleting the open chat; the
+  `ChatManager` callback that cancels the stream), so Retry never resends one conversation into
+  another, and tapping the open chat or deleting another keeps it. Every decorator over the client seam
+  (alerting, unlocking, fallback, pairing-aware) forwards the binding. The phone still
+  resends its whole visible transcript as `messages` on each turn (the binding changed only the
+  ids). Still open: a chat the Mac listed with no project (only the old eager New chat made
+  those) cannot be addressed by a completion, since a missing project resolves to the default one
+  and the chat is then a `404` (now the `chat_gone` notice rather than a stuck error).
   Chats are **auto-titled on the server** (#396, api.md 7.6), so neither app titles anything: the
   completion turn that stores a chat's first message (text or voice, `store` not false) titles
   it, whether it created the chat (no `chat_id`) or named an existing chat with no title and no
-  messages (the phone's New chat makes one through `POST /v1/chats`, so it is titled once #227
-  threads the `chat_id`). It gives the chat a stand-in title (the first six words of the user
+  messages (a chat made through `POST /v1/chats`; the phone's New chat no longer makes one, #444).
+  It gives the chat a stand-in title (the first six words of the user
   message, one line, 60 characters at most, `chat_titles.fallback_title`), and after the reply
   the same model writes a title of at most five words (`chat_titles.generate_title`: tool-free,
   temperature 0.2, 24 tokens, cleaned of quotes, markup, lead-in lines, and `<think>` blocks,
@@ -242,12 +298,11 @@ the **phone edge** and in **packaging**:
   sees the model title: the mac-app `ChatsModel` already did, and the phone's
   `ConversationViewModel` now calls `ChatManager.refresh()` once per turn the Mac finished (not a
   locally answered or failed one; a failed refresh is silent). `ChatManager` orders its list
-  reads: a read that a newer read overtook is dropped, and one that a create, rename, or delete
+  reads: a read that a newer read overtook is dropped, and one that a rename or delete
   overtook is read again, so a stale re-read cannot bring a deleted chat back or revert a rename.
   Only the first turn titles a chat. A test that counts a fake model's calls must expect the
   extra title call on a turn that titles its chat (`chat_titles.is_title_request` filters it).
-  The fused `/v1/voice/turn` fallback does not title its chats. Note that until #227 threads the
-  `chat_id`, every phone send still creates (and now titles) a fresh single-turn chat.
+  The fused `/v1/voice/turn` fallback does not title its chats.
 - Link status: the chat plane's offline banner and send-gating are real (#291), and the
   navigation drawer's footer now reflects the real link too: `DrawerFooter` took a hardcoded
   `"Connected"` string with an always-lit amber dot, which lied whenever the phone was
@@ -473,7 +528,38 @@ the **phone edge** and in **packaging**:
   the post-pin first-token latency) are `test:hardware` and unverified.
 - Voice: on-device STT/TTS on the phone is the canonical architecture (sherpa-onnx); the
   Mac fused `/v1/voice/turn` path is an optional, unused server fallback (spec ratified in
-  #242). The live loop now streams TTS and supports barge-in (#241): a `StreamingSpeechSegmenter`
+  #242). The dictation recognizer is **biased toward commands and contact names** (#450,
+  audio.md section 11): greedy decoding heard "text Mom" as "textman", so it now runs
+  `modified_beam_search` (8 paths, hotword score 2.0) and each capture creates its stream with
+  `createStream(hotwords)` rebuilt from the contact book (`ContactSpeechBiasSource`, no model
+  reload): `SET A TIMER`/`SET AN ALARM`/`REMIND ME` plus `TEXT`/`CALL`/`SEND A MESSAGE TO` each
+  selected contact's **full** name (`HotwordPhrases`). Never add first-name phrases (sherpa ends a
+  match at a complete phrase, so `TEXT JANE` switches `TEXT JANE DOE` off) and never boost a bare
+  name. Contacts come from `READ_CONTACTS` only (never call log or SMS): all of them up to 50,
+  otherwise starred by pin, then nickname/relation, then Sotto's own local count of executed
+  texts and calls (`ContactHistoryStore`, cleared by Erase everything), capped at 50
+  (`HotwordContactSelector`). The final transcript then gets a strict slot-only name correction
+  against the whole book (`TranscriptNameCorrector`: after an exact command, 0.34 Metaphone+spelling
+  threshold, 3-letter minimum, pronouns untouched, abstains on a
+  rival naming someone else). Only the slot's **first word** is ever rewritten, and only to a
+  one-word name or a first name (`TEXT TOMMY HOW` becomes `TEXT TOM HOW`). Two-word span
+  correction was **removed**: it turned "TEXT BEN CAN YOU" with two Bens into one Ben nobody
+  named, so `CALL JOHN SMYTH` stays as heard. Do not bring it back. A slot whose first word is a
+  saved first name is never corrected (the resolver asks). A fused first word like
+  `TEXTMAN` is scored whole against `TEXT<name>` and abstains when Dad is in the book too, by
+  design; a fused `CALL` also needs the remainder alone within 0.34, or Callahan becomes a call.
+  A failed correction keeps the raw text, and confirmation (yes/no) captures start with
+  `contactBias = false`, so they read no contacts. `ContactHistoryStore` instances share one lock
+  and never evict the contact just recorded. `ContactResolver` widens a
+  one-word match with same-sounding first names and with names it prefixes (`mo` asks between Mo
+  and Mom). Three sherpa 1.13.3 gotchas, enforced in `SttDecoding`: hotwords must be **uppercase**
+  (lowercase is silently ignored, accents are folded), `modelingUnit` must be `"bpe"` (the `""`
+  default calls `SHERPA_ONNX_EXIT` on the first hotword and kills the app), and **no hotwords
+  under greedy search** (null encoder). The `stt-en/bpe.vocab` that beam search needs is generated
+  by `fetch-sherpa-models.sh` from the model's Apache-2.0 `bpe.model` with pinned hashes (not
+  `case-en/bpe.vocab`, a different vocabulary); without it the phone falls back to greedy with no
+  hotwords. Real-voice accuracy on the owner's phone and the extra decode cost are `test:hardware`.
+  The live loop now streams TTS and supports barge-in (#241): a `StreamingSpeechSegmenter`
   hands each completed sentence of the streaming reply to `OnDeviceTts.startStreaming`/`submit`
   as the model generates, so the first words are audible before the reply finishes (the
   design's latency trick), and `VoiceModeScreen` keeps the mic live during Speaking so a

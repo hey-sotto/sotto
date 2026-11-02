@@ -31,6 +31,8 @@ class AlertingChatCompletionsClientTest {
             override fun stream(
                 messages: List<ChatMessage>,
                 voice: Boolean,
+                turnId: String?,
+                binding: ChatBinding?,
             ): Flow<StreamEvent> = flow(body)
         }
 
