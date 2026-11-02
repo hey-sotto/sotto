@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.36.0] - 2026-11-02
+
+### Changed
+
+- feat(app): bias speech recognition toward commands and contact names (#451) (@doyled-it)
+
 ## [0.35.2] - 2026-11-02
 
 ### Changed
