@@ -62,8 +62,8 @@ def voice_no_markdown(*, content: str, tool_calls: list[dict[str, Any]], task: E
 def text_markdown_ok(*, content: str, tool_calls: list[dict[str, Any]], task: EvalTask) -> Draw:
     """A text reply may use markdown freely; pass on substantive, on-topic content.
 
-    Confirms the persona switch is real: format is NOT penalized here, only emptiness
-    or a wrong answer. ``params.any_of`` optionally pins an expected token.
+    Confirms a shown reply is not held to the spoken rules: format is NOT penalized
+    here, only emptiness or a wrong answer. ``params.any_of`` optionally pins an expected token.
     """
     if not content.strip():
         return Draw(passed=False, detail="empty reply")

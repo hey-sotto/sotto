@@ -23,7 +23,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -168,6 +168,23 @@ def get_eval_reports_dir() -> Path:
     return load_eval_reports_dir()
 
 
+type PromptAnchor = Callable[[Any, str], Awaitable[None]]
+
+
+def get_prompt_anchor() -> PromptAnchor:
+    """Provide what anchors the prompt cache after a switch pins a new model.
+
+    Resolved lazily from :mod:`orchestrator.main`, which knows how a real turn's
+    system message is built.
+
+    Returns:
+        :func:`orchestrator.main.anchor_prompt_cache`.
+    """
+    from orchestrator import main
+
+    return main.anchor_prompt_cache
+
+
 # A cold pin of the largest model Sotto runs (a 31B at Q4 read from disk into unified
 # memory) takes tens of seconds; five minutes leaves wide headroom while still freeing the
 # switch lock if the backend hangs, so one stuck pin cannot block every later switch. The
@@ -187,6 +204,11 @@ _switch_locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
 # The deferred release of each replaced model still waiting for its turns to finish,
 # by tag: at most one per tag, referenced until it ends so shutdown can cancel it.
 _pending_releases: dict[str, asyncio.Task[None]] = {}
+
+# The prompt-cache anchor in flight (from the startup pin, a switch, or an unlock),
+# referenced until it ends so shutdown or the next anchor can cancel it. At most one
+# runs at a time.
+_pending_anchors: set[asyncio.Task[None]] = set()
 
 
 type PinState = Literal["loading", "loaded", "failed"]
@@ -299,7 +321,70 @@ async def wait_for_pending_releases() -> None:
     Each release logs its own failures, so this never raises for one.
     """
     while _pending_releases:
-        await asyncio.gather(*list(_pending_releases.values()), return_exceptions=True)
+        tasks = list(_pending_releases.values())
+        await asyncio.gather(*tasks, return_exceptions=True)
+        # As in wait_for_pending_anchors: an all-done gather does not yield, so the
+        # finished releases are forgotten here rather than by their callbacks.
+        for tag, task in list(_pending_releases.items()):
+            if task in tasks:
+                del _pending_releases[tag]
+
+
+async def wait_for_pending_anchors() -> None:
+    """Wait until every prompt-cache anchor started so far has finished.
+
+    Each anchor logs its own failures, so this never raises for one.
+    """
+    while _pending_anchors:
+        tasks = list(_pending_anchors)
+        await asyncio.gather(*tasks, return_exceptions=True)
+        # A gather over tasks that are all done completes without yielding to the
+        # loop, so their done callbacks would never get to forget them: do it here.
+        _pending_anchors.difference_update(tasks)
+
+
+async def cancel_pending_anchors() -> None:
+    """Cancel the prompt-cache anchors still running, for a clean shutdown."""
+    tasks = list(_pending_anchors)
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def schedule_anchor(model: str, client: ModelManagementClient, anchor: PromptAnchor) -> None:
+    """Start anchoring the prompt cache on the model in use, in the background.
+
+    Every anchor runs through here: the startup pin's, a switch's (called under the
+    switch lock), and one a locked store put off until unlock. An anchor still running
+    from earlier is cancelled, since its model is no longer the one just pinned. The
+    new anchor holds ``model``'s lease from this call until it ends, so a switch away
+    meanwhile defers the unload until it ends; shutdown cancels it.
+
+    Arguments:
+        model: The model just pinned.
+        client: The model client that pinned it.
+        anchor: Sends the anchor; it logs and swallows its own failures, and bounds
+            its own time.
+    """
+    for earlier in list(_pending_anchors):
+        earlier.cancel()
+    lease = model_usage.acquire(model)
+
+    async def run() -> None:
+        try:
+            await anchor(client, model)
+        finally:
+            lease.release()
+
+    task = asyncio.create_task(run())
+    _pending_anchors.add(task)
+
+    def _forget(done: asyncio.Task[None]) -> None:
+        # A task cancelled before it ever ran never reaches its finally.
+        lease.release()
+        _pending_anchors.discard(done)
+
+    task.add_done_callback(_forget)
 
 
 async def cancel_pending_releases() -> None:
@@ -483,6 +568,7 @@ async def set_active_model(
     client: ModelManagementClient = Depends(get_model_management_client),
     prefs: ModelPrefs = Depends(get_model_prefs),
     selected: Callable[[], str] = Depends(get_selected_model_resolver),
+    anchor: PromptAnchor = Depends(get_prompt_anchor),
 ) -> ActiveModelResponse:
     """Pin the model every turn uses, loading it resident, then release the old one.
 
@@ -496,13 +582,16 @@ async def set_active_model(
     memory (unless both tags name the same weights). The pin is bounded by
     ``_PIN_TIMEOUT_S``, so a hung backend fails it rather than holding the lock, and a
     failed pin is unloaded again on a best-effort basis. Once the pick is saved, the
-    cleanup never turns the switch into a failure; it only ever logs.
+    cleanup never turns the switch into a failure; it only ever logs. Once the pick is
+    saved the prompt cache is also anchored on the new model in the background
+    (docs/specs/agent-loop.md section 7.3), best-effort, holding its lease.
 
     Arguments:
         body: The requested model.
         client: The model-management client.
         prefs: The persisted model preferences.
         selected: Reads the model in use before this switch.
+        anchor: Anchors the prompt cache on the new model.
 
     Returns:
         The model now in use.
@@ -536,6 +625,7 @@ async def set_active_model(
         # the save may still be running on it, so its unload waits for them in the
         # background rather than here.
         _schedule_release(previous, model, client, selected)
+        schedule_anchor(model, client, anchor)
     return ActiveModelResponse(active=model)
 
 

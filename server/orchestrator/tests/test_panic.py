@@ -159,3 +159,13 @@ def test_reset_for_test_clears_callbacks_and_flag() -> None:
     panic.register_closer(lambda: ran.append("only-new"))
     panic.lock()
     assert ran == ["only-new"]
+
+
+def test_lock_forgets_the_turn_note_memo() -> None:
+    """The memo holds hashes of user messages; a panic must not leave them behind."""
+    from orchestrator import agent
+    from orchestrator.turn_notes import turn_note_key
+
+    agent._DEFAULT_TURN_NOTES.put(turn_note_key("chat-1", 0, "call mom"), "[Sotto: note]")
+    panic.lock()
+    assert len(agent._DEFAULT_TURN_NOTES) == 0

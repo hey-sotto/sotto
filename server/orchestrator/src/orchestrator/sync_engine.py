@@ -739,7 +739,11 @@ class SyncHub:
     async def aclose(self) -> None:
         """Wait for every detached write to finish (for an orderly shutdown)."""
         while self._writes:
-            await asyncio.gather(*list(self._writes), return_exceptions=True)
+            writes = list(self._writes)
+            await asyncio.gather(*writes, return_exceptions=True)
+            # A gather over futures that are all done completes without yielding to
+            # the loop, so their discard callbacks would never run: drop them here.
+            self._writes.difference_update(writes)
 
     @contextlib.asynccontextmanager
     async def ordering(self) -> AsyncIterator[None]:

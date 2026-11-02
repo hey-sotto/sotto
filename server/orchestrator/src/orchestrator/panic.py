@@ -15,7 +15,8 @@ needs its own plumbing to, in one step and with no restart:
 3. Close the durable store engines, releasing the open database connections so the
    encrypted volume the store lives on can be unmounted (``diskutil apfs lockVolume``,
    invoked by the mac-app supervisor or an OS panic script, epic #309) without a busy
-   file handle.
+   file handle, and forget the prompt assembler's memo of user-message notes, which
+   holds hashes of their content.
 4. Mark the orchestrator locked, so every turn is refused with a 503 until it is
    unlocked again.
 
@@ -113,6 +114,20 @@ def lock() -> None:
     _run_all(_epoch_bumpers, "sync epoch bump")
     crypto.lock()
     _run_all(_closers, "store close")
+    _run_all([_forget_turn_notes], "turn-note memo clear")
+
+
+def _forget_turn_notes() -> None:
+    """Drop the prompt assembler's memo of user-message notes.
+
+    The memo keys each note on a hash of the message's content, and a guess can
+    confirm a short message from its hash, so it must not outlive a panic. After the
+    unlock the memo refills from new turns; a miss costs one cold turn.
+    """
+    # Imported here: the agent sits above this module, which main imports early.
+    from orchestrator.agent import _DEFAULT_TURN_NOTES
+
+    _DEFAULT_TURN_NOTES.clear()
 
 
 def unlock(key: bytes | None = None) -> None:

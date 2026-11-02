@@ -2371,3 +2371,25 @@ async def test_a_stream_that_breaks_ends_quietly(
     assert stream.of_type("error") == []
     assert not [r for r in caplog.records if r.levelname == "ERROR"]
     assert hub.sessions == ()
+
+
+def test_aclose_returns_when_a_write_finished_before_its_callback_ran() -> None:
+    """A gather over futures that are all done completes without yielding to the loop,
+    so aclose must not rely on the writes' done callbacks to empty its set: it would
+    spin forever. Run on its own thread so a regression fails here instead of hanging."""
+
+    async def scenario() -> None:
+        hub = SyncHub(InMemorySyncStore())
+        write = asyncio.get_running_loop().create_future()
+        hub.track(write)
+        write.set_result(None)  # done; its discard callback is only scheduled
+        await hub.aclose()
+
+    finished = threading.Event()
+
+    def run() -> None:
+        asyncio.run(scenario())
+        finished.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    assert finished.wait(5), "SyncHub.aclose spun on a finished write"

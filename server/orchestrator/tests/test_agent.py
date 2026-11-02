@@ -12,7 +12,7 @@ the buffered shim, per docs/specs/agent-loop.md sections 6 and 7.
 from __future__ import annotations
 
 from orchestrator.agent import (
-    BASE_SYSTEM_PROMPT,
+    SYSTEM_PROMPT,
     PromptAssembler,
     run_agent_turn,
     run_agent_turn_buffered,
@@ -140,11 +140,12 @@ async def test_prompt_assembly_prepends_base_system_prompt() -> None:
 
     sent = client.calls[0].messages
     assert sent[0].role == "system"
-    assert sent[0].content == BASE_SYSTEM_PROMPT
-    # The caller-supplied history follows, in order, unchanged.
+    assert sent[0].content == SYSTEM_PROMPT
+    # The caller-supplied history follows, in order, with the delivery note on the
+    # user message.
     assert [(m.role, m.content) for m in sent[1:]] == [
         ("system", "you are helpful"),
-        ("user", "hello world"),
+        ("user", "hello world\n\n[Sotto: Reply will be shown on screen.]"),
     ]
 
 

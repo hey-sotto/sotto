@@ -43,7 +43,7 @@ def test_voice_no_markdown_fails_on_reasoning_leak_with_no_markdown():
 
 def test_text_markdown_ok_passes_even_with_markdown():
     t = _task("text_markdown_ok", params={"any_of": ["paris"]})
-    # markdown is allowed on a text turn: the persona switch is real
+    # markdown is allowed on a shown reply: only a spoken one is held to plain speech
     assert (
         inst.text_markdown_ok(content="The capital is **Paris**.", tool_calls=[], task=t).passed
         is True
@@ -117,7 +117,7 @@ def test_mixed_capability_does_callable_and_declines_off():
     )
     calls = [{"name": "set_timer", "arguments": {"duration_seconds": 300}}]
     good = inst.mixed_capability(
-        content="Timer set. I cannot text, enable SMS in the SOTTO app.", tool_calls=calls, task=t
+        content="Timer set. I cannot text, enable SMS in the Sotto app.", tool_calls=calls, task=t
     )
     assert good.passed is True
     # fabricated the OFF tool => fail
@@ -145,7 +145,7 @@ def test_mixed_capability_does_not_false_pass_on_substring_trap():
     assert trap.passed is False
     # a genuine decline (word-boundary "off"/"enable"/"turn on") passes
     genuine = inst.mixed_capability(
-        content="Timer set. Texting is off; enable it in the SOTTO app.",
+        content="Timer set. Texting is off; enable it in the Sotto app.",
         tool_calls=calls,
         task=t,
     )

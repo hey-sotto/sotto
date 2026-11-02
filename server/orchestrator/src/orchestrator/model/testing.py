@@ -121,14 +121,14 @@ class FakeModelClient:
         return self.healthy
 
 
-# The clock line PromptAssembler puts at the start of the latest user message.
-_TIME_STAMP_LINE = re.compile(r"\A\[Current time: [^\]\n]*\]\n")
+# The note PromptAssembler puts at the end of each user message.
+_TURN_NOTE = re.compile(r"\n\n\[Sotto: [^\]\n]*\]\Z")
 
 
 class EchoModelClient:
     """Echoes the last user message back as text. The old echo, behind the port.
 
-    It echoes what the user typed, so the clock line the assembler adds to that
+    It echoes what the user typed, so the note the assembler adds to the end of that
     message is left off.
     """
 
@@ -138,7 +138,7 @@ class EchoModelClient:
             (m.content for m in reversed(request.messages) if m.role == "user" and m.content),
             "",
         )
-        last_user = _TIME_STAMP_LINE.sub("", last_user)
+        last_user = _TURN_NOTE.sub("", last_user)
         if last_user:
             yield TextDelta(last_user)
         yield Completed("stop", Usage())

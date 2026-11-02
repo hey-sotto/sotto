@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
-from ...agent import _DEFAULT_ASSEMBLER, BufferedTurn, PromptAssembler, run_agent_turn_buffered
+from ...agent import BufferedTurn, PromptAssembler, run_agent_turn_buffered
 from ...model.testing import ScriptedModelClient, ScriptedStep
 from ...model.types import (
     ModelClient,
@@ -35,7 +35,7 @@ from ...model.types import (
     ToolResult,
     ToolSpec,
 )
-from ..fidelity import build_turn_context
+from ..fidelity import EVAL_ASSEMBLER, build_turn_context
 from ..scoring import arg_schema_error, contains_word, has_unnegated_marker
 from ..types import Draw, EvalTask
 
@@ -113,7 +113,7 @@ async def run_multi_step_task(
     client: ModelClient,
     model: str,
     dispatcher: ScriptedDispatcher,
-    assembler: PromptAssembler = _DEFAULT_ASSEMBLER,
+    assembler: PromptAssembler = EVAL_ASSEMBLER,
 ) -> tuple[BufferedTurn, list[dict[str, Any]]]:
     """Run the real buffered loop; return (BufferedTurn, the model's emitted calls).
 
@@ -129,7 +129,7 @@ async def run_multi_step_task(
         model: The backend tag the loop runs on.
         dispatcher: The scripted tool dispatcher.
         assembler: The prompt assembler the loop builds its request with; defaults
-            to the production one.
+            to the eval assembler, which keeps no memo of earlier notes.
 
     Returns:
         The collected ``BufferedTurn`` and the model's emitted tool calls.

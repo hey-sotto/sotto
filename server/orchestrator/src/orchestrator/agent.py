@@ -57,6 +57,7 @@ from orchestrator.model.types import (
 from orchestrator.prompt_notes import NOTES_HEADING, NotesLookup, load_prompt_notes
 from orchestrator.schemas import Usage
 from orchestrator.tools import requires_confirmation_spec
+from orchestrator.turn_notes import TurnNoteMemo, turn_note_key
 
 # The runtime ``ToolSpec`` vocabulary (``server``/``client`` and ``low``/``med``/
 # ``high``) maps onto the audit record's documented vocabulary (``mac``/``phone``
@@ -65,32 +66,26 @@ from orchestrator.tools import requires_confirmation_spec
 _AUDIT_EXECUTOR: dict[ToolExecutor, str] = {"server": "mac", "client": "phone"}
 _AUDIT_RISK: dict[RiskTier, str] = {"low": "low", "med": "medium", "high": "high"}
 
-# The text persona: replies are shown on screen, so encourage clear Markdown. Voice
-# turns use VOICE_SYSTEM_PROMPT instead, since that text is read aloud by TTS
-# (docs/specs/agent-loop.md section 7.1); TurnContext.voice selects between them.
-TEXT_SYSTEM_PROMPT = (
-    "You are SOTTO, a private, self-hosted assistant. Be helpful, accurate, and clear. "
+# The one persona every turn gets, spoken or shown (docs/specs/agent-loop.md section
+# 7.1). It must not change with the delivery mode: the model runner caches the prompt
+# by prefix, and the ~1,100 tokens of tool declarations follow the system text, so a
+# persona that differed by mode would keep two copies of everything after it and the
+# two would evict each other. The mode rides the note at the end of each user message
+# instead (render_turn_note), and the persona says how to read it. The persona carries
+# the shown-reply guidance only; the spoken rules live in the spoken note.
+SYSTEM_PROMPT = (
+    "You are Sotto, a private, self-hosted assistant. Be helpful, accurate, and clear. "
     "Answer directly and get to the point, while giving enough detail to be genuinely "
-    "useful. Format replies in Markdown when it helps the reader: short headings, bold "
-    "for emphasis, tables, bulleted or numbered lists, and fenced code blocks with a "
-    "language tag. If you are unsure or lack the information, say so instead of guessing. "
-    "Only call a tool that is provided to you as callable. If the user asks for something "
-    "only an OFF tool can do, say plainly that the capability is off and that they can "
-    "enable it in the SOTTO app, and do not invent a call."
+    "useful. Format replies in Markdown when it helps the reader: short headings, bold for "
+    "emphasis, tables, bulleted or numbered lists, and fenced code blocks with a language "
+    "tag. If you are unsure or lack the information, say so instead of guessing. Only call "
+    "a tool that is provided to you as callable. If the user asks for something only an "
+    "OFF tool can do, say plainly that the capability is off and that they can enable it "
+    "in the Sotto app, and do not invent a call. Each user message ends with a bracketed "
+    "note added by the Sotto app, not typed by the user. It gives the time the message "
+    "was sent and whether your reply will be spoken or shown on screen. Follow the note "
+    "on the latest message, and never quote it."
 )
-
-# The spoken persona: this text is read aloud by TTS, so it MUST stay plain and brief.
-VOICE_SYSTEM_PROMPT = (
-    "You are SOTTO, a private, self-hosted assistant. Your reply will be read aloud, so "
-    "reply in plain, conversational speech only: no markdown, no code fences, no bullet "
-    "characters, no tables. Be brief and direct, usually a sentence or two. Only call a "
-    "tool that is provided to you as callable. If the user asks for something only an OFF "
-    "tool can do, say plainly that the capability is off and that they can enable it in "
-    "the SOTTO app, and do not invent a call."
-)
-
-# Back-compat default: the text persona is used unless the turn is flagged as voice.
-BASE_SYSTEM_PROMPT = TEXT_SYSTEM_PROMPT
 
 
 def current_turn_now() -> datetime:
@@ -109,11 +104,9 @@ def render_context_block() -> str:
     """Render the current-context system section.
 
     The section holds only what is stable from turn to turn. The clock itself rides
-    the latest user message (see ``render_time_stamp``), because a value that changes
-    every minute anywhere in the system prompt makes Ollama re-read the whole prompt
-    and history behind it: measured on the mini's 26B model, a follow-up turn in a new
-    minute spent 1.3 s in prompt evaluation against 0.16 s with the stamp on the user
-    turn.
+    the note at the end of each user message (see ``render_turn_note``), because a
+    value that changes every minute anywhere in the system prompt makes the model
+    runner re-read the whole prompt and history behind it.
 
     Returns:
         The ``## Current context`` section: where the time is, the real-time access
@@ -121,9 +114,8 @@ def render_context_block() -> str:
     """
     return (
         "## Current context\n"
-        "The current local date and time is given in brackets at the start of the latest "
-        "user message. Sotto adds it, not the user, so do not repeat or mention it unless "
-        "it matters to the answer.\n"
+        "The current local date and time is in the note at the end of the latest user "
+        "message. Use that time when the question needs it.\n"
         "You have no live access to the internet, the owner's accounts, or external "
         "services except through the tools provided this turn. If asked for something "
         "only knowable live (current prices, unread messages, today's news), say you "
@@ -136,41 +128,104 @@ def render_context_block() -> str:
     )
 
 
-def render_time_stamp(now: datetime) -> str:
-    """Render the clock line placed at the start of the latest user message.
+# The spoken rules live only in the spoken note, never in the shared persona: any
+# "when spoken" rule in the system message made the model stop calling tools
+# (agent-loop.md 7.1). They cost a couple of dozen tokens per spoken user message and
+# leave the system message untouched.
+_SPOKEN_DELIVERY = (
+    "Reply will be spoken: plain conversational speech with no markdown, code fences, "
+    "bullets, or tables, a sentence or two unless asked for more."
+)
+_SHOWN_DELIVERY = "Reply will be shown on screen."
+
+
+def render_turn_note(now: datetime | None, *, voice: bool) -> str:
+    """Render the bracketed note Sotto adds to the end of a user message.
 
     Arguments:
-        now: The timezone-aware wall-clock instant for this turn.
+        now: The timezone-aware wall-clock instant for this turn, or None to give
+            only the delivery mode.
+        voice: True when the reply will be spoken, False when it is shown on screen.
 
     Returns:
-        The bracketed weekday, date, time, and zone, for example
-        ``[Current time: Tuesday, 2026-10-27, 18:42 PDT]``.
+        The note, for example
+        ``[Sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be shown on screen.]`` or,
+        with no ``now``,
+        ``[Sotto: Reply will be shown on screen.]``.
     """
-    return f"[Current time: {now.strftime('%A, %Y-%m-%d, %H:%M %Z').strip()}]"
+    delivery = _SPOKEN_DELIVERY if voice else _SHOWN_DELIVERY
+    if now is None:
+        return f"[Sotto: {delivery}]"
+    clock = now.strftime("%A, %Y-%m-%d, %H:%M %Z").strip()
+    return f"[Sotto: {clock}. {delivery}]"
 
 
-def _stamp_latest_user_message(
-    history: list[ModelMessage], now: datetime
+def with_turn_note(content: str, note: str) -> str:
+    """Append a turn note to a message's content, after a blank line.
+
+    Arguments:
+        content: The message content as the client sent it.
+        note: The rendered note.
+
+    Returns:
+        The content the model sees.
+    """
+    return f"{content}\n\n{note}"
+
+
+def _note_user_messages(
+    history: list[ModelMessage],
+    note: str,
+    *,
+    chat_id: str | None,
+    memo: TurnNoteMemo | None,
 ) -> list[ModelMessage] | None:
-    """Return a copy of ``history`` with the clock on its latest user message.
+    """Return a copy of ``history`` with a note at the end of every user message.
 
-    Only the request is stamped: the caller's messages are not rewritten, so the stored
-    history never accumulates stale times, and each earlier turn reads back exactly as
-    the cache last saw it apart from the one message that lost its stamp.
+    The latest user message always gets ``note``, built from this turn's time and
+    mode, and is then remembered, so the model never sees a stale "now". An earlier
+    user message gets the note it was first sent with when the memo remembers it,
+    so it renders to the same bytes it did on its own turn and the runner's cached
+    prefix runs through it; otherwise (no memo, no chat id, or a miss) it gets
+    ``note`` too, and a miss is then remembered with it so the message settles. The
+    caller's messages are never rewritten.
 
     Arguments:
         history: The recent message window.
-        now: The timezone-aware wall-clock instant for this turn.
+        note: This turn's note.
+        chat_id: The server-resolved chat, or None for a chatless turn, which uses
+            no memo.
+        memo: The memo of earlier notes, or None to use none.
 
     Returns:
-        The stamped copy, or None when the window holds no user message to carry it.
+        The noted copy, or None when the window holds no user message to carry it.
     """
-    for index in range(len(history) - 1, -1, -1):
-        message = history[index]
-        if message.role == "user" and message.content is not None:
-            stamped = replace(message, content=f"{render_time_stamp(now)}\n{message.content}")
-            return [*history[:index], stamped, *history[index + 1 :]]
-    return None
+    positions = [
+        index
+        for index, message in enumerate(history)
+        if message.role == "user" and message.content is not None
+    ]
+    if not positions:
+        return None
+    latest = positions[-1]
+    remember = memo if chat_id is not None else None
+    noted = list(history)
+    for index in positions:
+        content = history[index].content or ""
+        key = turn_note_key(chat_id, index, content) if chat_id is not None else None
+        if index == latest:
+            chosen = note
+            if remember is not None and key is not None:
+                remember.put(key, note)
+        else:
+            remembered = remember.get(key) if remember is not None and key is not None else None
+            chosen = remembered if remembered is not None else note
+            if remembered is None and remember is not None and key is not None:
+                # Settle a miss (a restart, an edited history): from now on this
+                # message keeps the note it was given here, so it costs one cold turn.
+                remember.put(key, chosen)
+        noted[index] = replace(history[index], content=with_turn_note(content, chosen))
+    return noted
 
 
 class PromptAssembler:
@@ -178,45 +233,73 @@ class PromptAssembler:
 
     ``build`` returns the message list to send and the enabled tool specs to
     attach to ``ModelRequest.tools``, following the inside-out order in
-    docs/specs/agent-loop.md section 7: base persona, the resolved model's notes
-    block (``## Notes for this model``, only when ``build`` is given a model tag with
-    a notes file; static per model, so the system message stays byte-identical turn
-    to turn), the current-context block (real-time-access posture and lookup
-    preference; only when ``TurnContext.now`` is set, which also puts the clock on
-    the latest user message), the tool exposure
-    (enabled tools as callable functions plus the disabled tools as a visible-only
-    catalog), project instructions, global memories, and retrieved RAG chunks.
-    These are folded
-    into a single leading system message as labeled sections; the recent history
-    window trails it.
+    docs/specs/agent-loop.md section 7: the shared persona, the resolved model's
+    notes block (``## Notes for this model``, only when ``build`` is given a model
+    tag with a notes file; static per model), the current-context block (real-time
+    access posture and lookup preference; only when ``TurnContext.now`` is set), the
+    tool exposure (enabled tools as callable functions plus the disabled tools as a
+    visible-only catalog), project instructions, global memories, and retrieved RAG
+    chunks. These are folded into a single leading system message as labeled
+    sections; the recent history window trails it.
+
+    The system message depends only on the project, its tools, and the model, never
+    on the delivery mode or the clock, so it is byte-identical for a voice turn and a
+    text turn and from one turn to the next (section 7.3). What changes per turn, the
+    time and whether the reply is spoken or shown, rides a note at the end of each
+    user message (``render_turn_note``); with no ``TurnContext.now`` the note gives
+    only the delivery mode.
 
     Each section is emitted only when it has content, so a turn with no ``now``,
     tools, instructions, memory, or RAG yields a system message that is exactly the
-    base prompt. The two-tier tool rule is structural here: only ``enabled_tools`` are
+    persona. The two-tier tool rule is structural here: only ``enabled_tools`` are
     returned for ``ModelRequest.tools`` (section 7.2), while ``disabled_tools``
     reach the model as name and one-line description only and are never callable.
     """
 
     def __init__(
         self,
-        base_prompt: str = BASE_SYSTEM_PROMPT,
-        voice_prompt: str = VOICE_SYSTEM_PROMPT,
+        base_prompt: str = SYSTEM_PROMPT,
         notes_for: NotesLookup = load_prompt_notes,
+        turn_notes: TurnNoteMemo | None = None,
     ) -> None:
         """Initialize the assembler.
 
         Arguments:
-            base_prompt: The text persona placed first in the system message for a
-                shown reply. Defaults to the SOTTO text prompt.
-            voice_prompt: The spoken persona used instead when the turn is a voice
-                turn (``TurnContext.voice``), since its reply is read aloud.
+            base_prompt: The persona placed first in the system message, for every
+                turn whatever its delivery mode. Defaults to the Sotto persona.
             notes_for: Maps a model tag to its notes text, or None when the model
                 has none. Defaults to the shipped per-model notes files. Tests inject
                 a fixed lookup.
+            turn_notes: Remembers the note each stored user message was first sent
+                with, so an earlier message renders the same on every later turn of
+                its chat. None (the default) remembers nothing, so every user message
+                gets this turn's note; the eval builds its assemblers that way so a
+                seeded history renders the same whatever ran before it. Only the
+                production assembler carries one.
         """
         self._base_prompt = base_prompt
-        self._voice_prompt = voice_prompt
         self._notes_for = notes_for
+        self._turn_notes = turn_notes
+
+    def build_system(
+        self, ctx: TurnContext, *, model: str | None = None
+    ) -> tuple[ModelMessage, list[ToolSpec]]:
+        """Assemble only the system message and the callable tools for a turn.
+
+        This is the prefix every turn of the project shares up to the first user
+        message, which is what the prompt-cache anchor sends (section 7.3).
+
+        Arguments:
+            ctx: The turn context; its history is not read.
+            model: The backend tag, which selects the notes block. None adds no notes.
+
+        Returns:
+            The system message and the enabled tool specs.
+        """
+        return (
+            ModelMessage(role="system", content="\n\n".join(self._sections(ctx, model))),
+            list(ctx.enabled_tools),
+        )
 
     def build(
         self, ctx: TurnContext, *, model: str | None = None
@@ -235,22 +318,36 @@ class PromptAssembler:
             by the recent history window) and the enabled tool specs to attach as
             callable functions.
         """
-        sections: list[str] = [self._voice_prompt if ctx.voice else self._base_prompt]
+        sections = self._sections(ctx, model)
         history = ctx.history
+        note = render_turn_note(ctx.now, voice=ctx.voice)
+        noted = _note_user_messages(ctx.history, note, chat_id=ctx.chat_id, memo=self._turn_notes)
+        if noted is None:
+            # Nothing to carry the note, so it ends the system message after all.
+            sections.append(note)
+        else:
+            history = noted
+        system = ModelMessage(role="system", content="\n\n".join(sections))
+        return [system, *history], list(ctx.enabled_tools)
+
+    def _sections(self, ctx: TurnContext, model: str | None) -> list[str]:
+        """Render the system message's sections, in order.
+
+        Arguments:
+            ctx: The turn context.
+            model: The backend tag, which selects the notes block.
+
+        Returns:
+            The non-empty sections, persona first.
+        """
+        sections: list[str] = [self._base_prompt]
 
         notes = self._notes_for(model) if model is not None else None
         if notes:
             sections.append(f"{NOTES_HEADING}\n{notes}")
 
         if ctx.now is not None:
-            context = render_context_block()
-            stamped = _stamp_latest_user_message(ctx.history, ctx.now)
-            if stamped is None:
-                # Nothing to carry the stamp, so it goes in the system message after all.
-                context = f"{context}\n{render_time_stamp(ctx.now)}"
-            else:
-                history = stamped
-            sections.append(context)
+            sections.append(render_context_block())
 
         if ctx.enabled_tools:
             sections.append(
@@ -268,7 +365,7 @@ class PromptAssembler:
             hint = (
                 "(unavailable; tool calling is off on this Mac)"
                 if not ctx.dispatch_enabled
-                else "(disabled; tell the user to enable it in the SOTTO app)"
+                else "(disabled; tell the user to enable it in the Sotto app)"
             )
             for tool in sorted(ctx.disabled_tools, key=lambda t: t.name):
                 lines.append(f"- {tool.name}: {tool.description} {hint}")
@@ -286,13 +383,14 @@ class PromptAssembler:
                 lines.append(f"[{index}] {chunk.text} (source: {chunk.source})")
             sections.append("\n".join(lines))
 
-        system = ModelMessage(role="system", content="\n\n".join(sections))
-        return [system, *history], list(ctx.enabled_tools)
+        return sections
 
 
-# Process-wide default assembler. The loop accepts an injected one for tests; this
-# is the production instance carrying the base persona.
-_DEFAULT_ASSEMBLER = PromptAssembler()
+# The production memo of user-message notes and the process-wide assembler carrying
+# it. The loop accepts an injected assembler for tests; the eval builds its own, with
+# no memo.
+_DEFAULT_TURN_NOTES = TurnNoteMemo()
+_DEFAULT_ASSEMBLER = PromptAssembler(turn_notes=_DEFAULT_TURN_NOTES)
 
 
 async def run_agent_turn(
