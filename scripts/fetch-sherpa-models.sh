@@ -23,7 +23,44 @@ S="$TMP/sherpa-onnx-streaming-zipformer-en-2023-06-21"
 cp "$S"/encoder-epoch-99-avg-1.int8.onnx "$S"/decoder-epoch-99-avg-1.int8.onnx \
    "$S"/joiner-epoch-99-avg-1.int8.onnx "$S"/tokens.txt "$ASSETS/stt-en/"
 
-# Punctuation placement: CT-Transformer (zh-en) — good sentence boundaries.
+# The recognizer's bpe.vocab, which modified beam search needs to encode the per-utterance
+# hotwords (command phrases and contact names, issue #450). The release tarball ships none, so
+# it is generated from the bpe.model the model was trained with (Apache-2.0, the model's own
+# icefall training repo) using the logic of sherpa-onnx's scripts/export_bpe_vocab.py
+# (Apache-2.0, v1.13.3): one "piece<TAB>score" line per id. Both hashes are pinned, so a moved
+# upstream file or a different tokenizer fails here instead of silently shipping a vocabulary
+# that does not match tokens.txt. Do not reuse case-en/bpe.vocab: that is the truecasing
+# model's vocabulary, not this one. Without the file the app falls back to greedy decoding with
+# no hotwords, so a missing tokenizer is reported at the end rather than aborting the rest.
+STT_BPE_MODEL_URL="https://huggingface.co/marcoyang/icefall-libri-giga-pruned-transducer-stateless7-streaming-2023-04-04/resolve/main/data/lang_bpe_500/bpe.model"
+STT_BPE_MODEL_SHA256="c53433de083c4a6ad12d034550ef22de68cec62c4f58932a7b6b8b2f1e743fa5"
+STT_BPE_VOCAB_SHA256="f191a4935f668fa8cd8e607bcd378404f948321cd3134a5ea13d324ba921673d"
+sha256_of() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+STT_VOCAB_MISSING=""
+echo "STT bpe.vocab…"; curl -L -o "$TMP/stt-bpe.model" "$STT_BPE_MODEL_URL"
+if [ "$(sha256_of "$TMP/stt-bpe.model")" != "$STT_BPE_MODEL_SHA256" ]; then
+  echo "error: the STT bpe.model does not match its pinned sha256 ($STT_BPE_MODEL_SHA256)." >&2
+  exit 1
+fi
+rm -f "$ASSETS/stt-en/bpe.vocab"
+if (cd "$TMP" && uv run --quiet --no-project --with sentencepiece==0.2.2 python -I -c "
+import sentencepiece as spm
+sp = spm.SentencePieceProcessor()
+sp.load('stt-bpe.model')
+with open('stt-bpe.vocab', 'w', encoding='utf-8') as out:
+    for i in range(sp.get_piece_size()):
+        out.write(f'{sp.id_to_piece(i)}\t{sp.get_score(i)}\n')
+") 2>/dev/null; then
+  if [ "$(sha256_of "$TMP/stt-bpe.vocab")" != "$STT_BPE_VOCAB_SHA256" ]; then
+    echo "error: the generated stt-en/bpe.vocab does not match its pinned sha256 ($STT_BPE_VOCAB_SHA256)." >&2
+    exit 1
+  fi
+  cp "$TMP/stt-bpe.vocab" "$ASSETS/stt-en/bpe.vocab"
+else
+  STT_VOCAB_MISSING=1
+fi
+
+# Punctuation placement: CT-Transformer (zh-en), for good sentence boundaries.
 echo "Punct…"; curl -L -o "$TMP/punct.tar.bz2" \
   "https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8.tar.bz2"
 tar xjf "$TMP/punct.tar.bz2" -C "$TMP"
@@ -31,7 +68,7 @@ P="$TMP/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8"
 rm -f "$ASSETS/punct-en"/*
 cp "$P"/model.int8.onnx "$ASSETS/punct-en/"
 
-# Truecasing: the online CNN-BiLSTM punct model — used only to recover proper-noun casing.
+# Truecasing: the online CNN-BiLSTM punct model, used only to recover proper-noun casing.
 echo "Case…";  curl -L -o "$TMP/case.tar.bz2" \
   "https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/sherpa-onnx-online-punct-en-2024-08-06.tar.bz2"
 tar xjf "$TMP/case.tar.bz2" -C "$TMP"
@@ -91,3 +128,8 @@ else
 fi
 
 echo "Done: AAR in app/app/libs, models in app/app/src/main/assets/{stt-en,punct-en,case-en,tts-en,kws-en}."
+if [ -n "$STT_VOCAB_MISSING" ]; then
+  echo "error: stt-en/bpe.vocab was not generated (needs uv and network access for sentencepiece)." >&2
+  echo "       Dictation still works, but falls back to greedy decoding with no command or contact hotwords." >&2
+  exit 1
+fi

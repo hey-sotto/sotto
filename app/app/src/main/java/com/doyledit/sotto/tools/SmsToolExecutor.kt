@@ -68,11 +68,14 @@ fun interface SmsSender {
  *     sender: The SMS submission seam.
  *     contacts: Resolves a contact name in `to` to a number. The default knows no contacts, so a
  *         name is refused; a number never needs it.
+ *     history: Counts each message that was actually sent to a contact, which ranks the names
+ *         the speech recognizer is biased toward (issue #450). The default counts nothing.
  */
 class SmsToolExecutor(
     private val permissions: RuntimePermissionState,
     private val sender: SmsSender,
     contacts: ContactResolver = ContactResolver { emptyList() },
+    private val history: ContactHistory = ContactHistory.NONE,
 ) : DeviceToolExecutor {
     private val recipients = RecipientResolver(contacts, permissions)
 
@@ -107,7 +110,10 @@ class SmsToolExecutor(
             else ->
                 when (val recipient = recipients.resolve(to)) {
                     is Recipient.Rejected -> recipient.failure
-                    is Recipient.Resolved -> trySend(recipient.number, body)
+                    is Recipient.Resolved ->
+                        trySend(recipient.number, body).also { outcome ->
+                            if (outcome is ToolOutcome.Ok) recipients.recordUse(recipient.number, history)
+                        }
                 }
         }
     }
@@ -145,6 +151,7 @@ class SmsToolExecutor(
                 },
                 sender = PlatformSmsSender(app),
                 contacts = ContactResolver(ContentResolverContactSource(app)),
+                history = ContactHistoryStore.forContext(app),
             )
         }
     }

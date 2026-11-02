@@ -291,4 +291,76 @@ class ContactResolverTest {
         assertEquals(ContactResolution.NotFound, resolver.resolve("mobile"))
         assertEquals(ContactResolution.NotFound, resolver.resolve("home"))
     }
+
+    @Test
+    fun aOneWordNameAlsoOffersSameSoundingFirstNames() {
+        val resolver =
+            resolver(
+                contact("Jon Baker", "mobile" to "415-555-0101"),
+                contact("John Smith", "mobile" to "415-555-0102"),
+                contact("John Miller", "mobile" to "415-555-0103"),
+                contact("Sarah Lee", "mobile" to "415-555-0104"),
+                contact("Sara Lopez", "mobile" to "415-555-0105"),
+            )
+
+        // Without the widening, "jon" would call Jon Baker without asking.
+        val jon = resolver.resolve("jon")
+        assertTrue(jon is ContactResolution.Ambiguous)
+        assertEquals(
+            setOf("Jon Baker (mobile)", "John Smith (mobile)", "John Miller (mobile)"),
+            (jon as ContactResolution.Ambiguous).choices.toSet(),
+        )
+        assertEquals(
+            setOf("Sarah Lee (mobile)", "Sara Lopez (mobile)"),
+            (resolver.resolve("Sarah") as ContactResolution.Ambiguous).choices.toSet(),
+        )
+        // A full name is not widened.
+        assertEquals(number("4155550101", "Jon Baker (mobile)"), resolver.resolve("jon baker"))
+    }
+
+    @Test
+    fun aSameSoundingNameOnlyWidensAMatchItNeverCreatesOne() {
+        val resolver =
+            resolver(contact("Sara Lopez", "mobile" to "415-555-0105"), contact("Mo Khan", "mobile" to "415-555-0106"))
+
+        assertEquals(ContactResolution.NotFound, resolver.resolve("sera"))
+        assertEquals(ContactResolution.NotFound, resolver.resolve("sarah"))
+        assertEquals(ContactResolution.NotFound, resolver.resolve("ma"))
+    }
+
+    @Test
+    fun aOneWordNameThatPrefixesAnotherNameIsAmbiguous() {
+        val resolver =
+            resolver(
+                contact("Mo Khan", "mobile" to "415-555-0106"),
+                contact("Mom", "mobile" to "415-555-0123"),
+            )
+
+        // The recognizer hears "text Mom" as TEXT MO once a Mo is boosted: ask, never pick Mo.
+        assertEquals(
+            setOf("Mo Khan (mobile)", "Mom (mobile)"),
+            (resolver.resolve("mo") as ContactResolution.Ambiguous).choices.toSet(),
+        )
+        assertEquals(number("4155550123", "Mom (mobile)"), resolver.resolve("mom"))
+        // A prefix alone still finds nobody: "mo" never opens "Mom" by itself.
+        assertEquals(ContactResolution.NotFound, resolver(contact("Mom", "mobile" to "415-555-0123")).resolve("mo"))
+    }
+
+    @Test
+    fun aNumberMapsBackToTheOneContactThatOwnsIt() {
+        val resolver =
+            ContactResolver {
+                listOf(
+                    ContactEntry("Mom", numbers = listOf(ContactNumber("+1 (415) 555-0123", "mobile")), key = "mom"),
+                    ContactEntry("Dad", numbers = listOf(ContactNumber("415-555-0111", "home")), key = "dad"),
+                    ContactEntry("Shared A", numbers = listOf(ContactNumber("415-555-0199", "home")), key = "a"),
+                    ContactEntry("Shared B", numbers = listOf(ContactNumber("4155550199", "home")), key = "b"),
+                )
+            }
+
+        assertEquals("mom", resolver.contactKeyFor("+14155550123"))
+        assertEquals("dad", resolver.contactKeyFor("4155550111"))
+        assertEquals("a number two contacts share counts for neither", null, resolver.contactKeyFor("4155550199"))
+        assertEquals(null, resolver.contactKeyFor("4155550000"))
+    }
 }

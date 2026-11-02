@@ -10,18 +10,15 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.util.Log
-import com.k2fsa.sherpa.onnx.EndpointConfig
-import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.doyledit.sotto.voice.bias.SpeechBias
+import com.doyledit.sotto.voice.bias.SpeechBiasSource
 import com.k2fsa.sherpa.onnx.OfflinePunctuation
 import com.k2fsa.sherpa.onnx.OfflinePunctuationConfig
 import com.k2fsa.sherpa.onnx.OfflinePunctuationModelConfig
-import com.k2fsa.sherpa.onnx.OnlineModelConfig
 import com.k2fsa.sherpa.onnx.OnlinePunctuation
 import com.k2fsa.sherpa.onnx.OnlinePunctuationConfig
 import com.k2fsa.sherpa.onnx.OnlinePunctuationModelConfig
 import com.k2fsa.sherpa.onnx.OnlineRecognizer
-import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
-import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +33,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.sqrt
 
 /** Live dictation state: the growing partial text, mic level for the waveform, outcome. */
@@ -64,10 +62,20 @@ data class DictationState(
  * from assets (no unpacking). Partials stream as you speak; on [stop] the recognizer is
  * drained and the final text lands in the composer for review (not auto-sent). [cancel]
  * discards the session.
+ *
+ * Each capture is biased toward commands and contact names (issue #450): [bias] supplies the
+ * hotword phrases its stream is created with (rebuilt per capture, so a contact change needs no
+ * model reload) and the slot-only name correction applied to the final text before it is
+ * punctuated. Partials are shown uncorrected. See [SttDecoding] for the decoder settings.
+ *
+ * Arguments:
+ *     appContext: The application context.
+ *     bias: Where each capture's hotwords and name correction come from.
  */
 @Suppress("TooManyFunctions") // one cohesive engine: capture + decode + punctuate + lifecycle
 class OnDeviceDictation(
     private val appContext: Context,
+    private val bias: SpeechBiasSource = SpeechBiasSource.NONE,
 ) : DictationEngine {
     private val _state = MutableStateFlow(DictationState())
     override val state: StateFlow<DictationState> = _state.asStateFlow()
@@ -75,6 +83,9 @@ class OnDeviceDictation(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     @Volatile private var recognizer: OnlineRecognizer? = null
+
+    /** How [recognizer] decodes; read before handing a stream any hotwords. */
+    @Volatile private var decoding: SttDecoding = SttDecoding.GREEDY
 
     @Volatile private var punctuation: OfflinePunctuation? = null
 
@@ -99,7 +110,7 @@ class OnDeviceDictation(
         Log.i(TAG, "loading engines…")
         scope.launch {
             recognizer =
-                runCatching { buildRecognizer(appContext.assets) }
+                runCatching { buildRecognizer(appContext.assets).also { decoding = it.second }.first }
                     .onFailure { error ->
                         Log.e(TAG, "recognizer load failed", error)
                         _state.update {
@@ -255,7 +266,10 @@ class OnDeviceDictation(
         // latency to the decode path.
         val rawPartials = Channel<String>(Channel.CONFLATED)
         val punctJob = scope.launch { punctuateLoop(punct, case, rawPartials) }
-        val stream = recognizer.createStream()
+        // Built per capture, before any audio is decoded (frames queue in the channel meanwhile),
+        // so the stream's hotwords follow the contact book as it is now.
+        val bias = currentBias()
+        val stream = recognizer.createStream(decoding.streamHotwords(bias.hotwords))
         var committed = ""
         try {
             for (samples in frames) {
@@ -280,7 +294,7 @@ class OnDeviceDictation(
             // worker before emitting the final so a late partial cannot overwrite it.
             stream.inputFinished()
             while (recognizer.isReady(stream)) recognizer.decode(stream)
-            val rawFull = join(committed, recognizer.getResult(stream).text)
+            val rawFull = bias.correct(join(committed, recognizer.getResult(stream).text))
             rawPartials.close()
             punctJob.join()
             val full = punctuate(punct, case, rawFull).trim()
@@ -300,6 +314,14 @@ class OnDeviceDictation(
             stream.release()
         }
     }
+
+    /** This capture's bias, read off the main thread; any failure means no bias, never no dictation. */
+    private suspend fun currentBias(): SpeechBias =
+        withContext(Dispatchers.IO) {
+            runCatching { bias.current() }
+                .onFailure { Log.w(TAG, "speech bias unavailable", it) }
+                .getOrDefault(SpeechBias.NONE)
+        }
 
     /** Punctuate the newest raw partial and publish it, skipping any stale intermediates. */
     private suspend fun punctuateLoop(
@@ -341,28 +363,20 @@ private const val PCM16_FULL_SCALE = 32_768f
 private const val NOISE_FLOOR = 0.012f
 private const val LEVEL_GAIN = 7f
 
-/** The large LibriSpeech + GigaSpeech English streaming zipformer (int8), read from assets. */
-private fun buildRecognizer(assets: AssetManager): OnlineRecognizer {
-    val encoder = "$STT_DIR/encoder-epoch-99-avg-1.int8.onnx"
-    val decoder = "$STT_DIR/decoder-epoch-99-avg-1.int8.onnx"
-    val joiner = "$STT_DIR/joiner-epoch-99-avg-1.int8.onnx"
-    val tokens = "$STT_DIR/tokens.txt"
-    requireAssets(assets, encoder, decoder, joiner, tokens)
-    val model =
-        OnlineModelConfig(
-            transducer = OnlineTransducerModelConfig(encoder = encoder, decoder = decoder, joiner = joiner),
-            tokens = tokens,
-            numThreads = 4,
-            modelType = "zipformer",
-        )
-    val config =
-        OnlineRecognizerConfig(
-            featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
-            modelConfig = model,
-            endpointConfig = EndpointConfig(),
-            enableEndpoint = true,
-        )
-    return OnlineRecognizer(assets, config)
+/**
+ * The large LibriSpeech + GigaSpeech English streaming zipformer (int8), read from assets, and how
+ * it decodes: modified beam search with hotwords when the model's `bpe.vocab` is bundled, greedy
+ * search otherwise (see [SttDecoding]).
+ */
+private fun buildRecognizer(assets: AssetManager): Pair<OnlineRecognizer, SttDecoding> {
+    val config = sttRecognizerConfig(STT_DIR, SAMPLE_RATE, SttDecoding.GREEDY)
+    val transducer = config.modelConfig.transducer
+    requireAssets(assets, transducer.encoder, transducer.decoder, transducer.joiner, config.modelConfig.tokens)
+    val vocab = "$STT_DIR/bpe.vocab"
+    val hasVocab = runCatching { assets.open(vocab).close() }.isSuccess
+    if (!hasVocab) Log.w(TAG, "no $vocab: greedy decoding, no command or contact hotwords")
+    val decoding = SttDecoding.forVocab(vocab.takeIf { hasVocab })
+    return OnlineRecognizer(assets, sttRecognizerConfig(STT_DIR, SAMPLE_RATE, decoding)) to decoding
 }
 
 /** The CT-Transformer punctuation model (int8, zh-en), read from assets. */
