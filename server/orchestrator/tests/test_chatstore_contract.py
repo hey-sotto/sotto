@@ -18,6 +18,7 @@ in-memory backend is allowed to skip, via the factory's ``durable`` flag.
 from __future__ import annotations
 
 import os
+import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
@@ -888,3 +889,466 @@ def test_delete_tool_policy_removes_only_that_row(store: ChatStore) -> None:
     assert store.get_tool_policy("send_sms", "project", "P") is None
     assert store.get_tool_policy("send_sms", "global", None) is not None
     assert store.delete_tool_policy("send_sms", "project", "P") is False
+
+
+# --- Chat organization: origin, flags, last activity, project notes ---------------
+#
+# The per-chat state behind voice commands, pins, sharing and project notes (the
+# chat organization plan, Task 1). Every guarantee below holds on every backend.
+
+
+def _chat_flags(store: ChatStore, chat_id: str) -> tuple[bool, bool, bool]:
+    """Read a chat's ``(pinned, hidden, shared)`` back from the store."""
+    chat = store.get_chat(chat_id)
+    assert chat is not None
+    return chat.pinned, chat.hidden, chat.shared
+
+
+def test_new_chat_defaults(store: ChatStore) -> None:
+    """A new chat is an app chat with every flag off and no turns yet."""
+    project = store.create_project("P")
+    chat = store.create_chat(project.id, title="t")
+
+    for read in (chat, store.get_chat(chat.id)):
+        assert read is not None
+        assert read.origin == "app"
+        assert (read.pinned, read.hidden, read.shared) == (False, False, False)
+        assert read.last_activity_at == read.created_at
+        assert read.user_turns == 0
+        assert read.notes_block is None
+        assert read.notes_session_at is None
+        assert read.notes_watermark is None
+
+
+def test_wake_chat_created_hidden(store: ChatStore) -> None:
+    """A wake-word chat can be created hidden, and keeps its origin."""
+    project = store.create_project("P")
+    chat = store.create_chat(project.id, origin="wake", hidden=True)
+
+    reread = store.get_chat(chat.id)
+    assert reread is not None
+    assert reread.hidden is True
+    assert reread.origin == "wake"
+
+
+def test_create_chat_rejects_an_unknown_origin(store: ChatStore) -> None:
+    """Only "app" and "wake" are origins."""
+    with pytest.raises(ValueError, match="origin"):
+        store.create_chat(origin="radio")
+
+
+def test_update_chat_partial_fields(store: ChatStore) -> None:
+    """Only the named fields change; an unknown chat gives None."""
+    project = store.create_project("P")
+    chat = store.create_chat(project.id)
+    store.update_chat(chat.id, shared=True)
+
+    updated = store.update_chat(chat.id, pinned=True)
+
+    assert updated is not None
+    assert (updated.pinned, updated.hidden, updated.shared) == (True, False, True)
+    assert _chat_flags(store, chat.id) == (True, False, True)
+    assert store.update_chat("ghost", pinned=True) is None
+
+
+def test_update_chat_to_an_unknown_project_raises(store: ChatStore) -> None:
+    """A move names a project that must exist."""
+    chat = store.create_chat()
+    with pytest.raises(KeyError, match="unknown project: ghost"):
+        store.update_chat(chat.id, project_id="ghost")
+
+
+def test_move_chat_resets_shared_and_deletes_notes(store: ChatStore) -> None:
+    """A moved chat becomes private, and its notes leave the old project."""
+    old = store.create_project("Old")
+    new = store.create_project("New")
+    chat = store.create_chat(old.id)
+    store.update_chat(chat.id, shared=True)
+    store.add_note(old.id, chat.id, "the launch is in May")
+    tombstoned = store.add_note(old.id, chat.id, "a deleted note")
+    store.tombstone_note(tombstoned.id)
+    store.set_notes_watermark(chat.id, 5.0)
+    store.set_notes_session(chat.id, block="## Project notes\n- old", at=4.0)
+
+    moved = store.update_chat(chat.id, project_id=new.id)
+
+    assert moved is not None
+    assert moved.project_id == new.id
+    assert moved.shared is False
+    assert store.list_notes(old.id, include_deleted=True) == []
+    assert store.list_notes(new.id, include_deleted=True) == []
+    reread = store.get_chat(chat.id)
+    assert reread is not None
+    assert reread.shared is False
+    assert reread.notes_watermark is None
+    # The frozen block came from the old project, so the next turn starts afresh.
+    assert reread.notes_block is None
+    assert reread.notes_session_at is None
+
+
+def test_move_chat_out_of_its_project(store: ChatStore) -> None:
+    """``project_id=None`` moves a chat out of its project, which also unshares it."""
+    project = store.create_project("P")
+    chat = store.create_chat(project.id)
+    store.update_chat(chat.id, shared=True)
+
+    moved = store.update_chat(chat.id, project_id=None)
+
+    assert moved is not None
+    assert moved.project_id is None
+    assert moved.shared is False
+
+
+def test_update_chat_to_the_same_project_is_not_a_move(store: ChatStore) -> None:
+    """Naming the chat's current project keeps its sharing and notes."""
+    project = store.create_project("P")
+    chat = store.create_chat(project.id)
+    store.update_chat(chat.id, shared=True)
+    store.add_note(project.id, chat.id, "kept")
+
+    same = store.update_chat(chat.id, project_id=project.id)
+
+    assert same is not None
+    assert same.shared is True
+    assert [n.content for n in store.list_notes(project.id)] == ["kept"]
+
+
+def test_make_private_deletes_notes(store: ChatStore) -> None:
+    """Making a shared chat private removes its notes, tombstones included."""
+    project = store.create_project("P")
+    chat = store.create_chat(project.id)
+    store.update_chat(chat.id, shared=True)
+    store.add_note(project.id, chat.id, "a fact")
+    store.set_notes_watermark(chat.id, 3.0)
+
+    store.update_chat(chat.id, shared=False)
+
+    assert store.list_notes(project.id, include_deleted=True) == []
+    reread = store.get_chat(chat.id)
+    assert reread is not None
+    assert reread.notes_watermark is None
+
+
+def test_record_turn_promotes_on_app_turn(store: ChatStore) -> None:
+    """An app turn on a hidden chat promotes it at once and counts the turn."""
+    chat = store.create_chat(origin="wake", hidden=True)
+    at = chat.created_at + 10.0
+
+    recorded = store.record_turn(
+        chat.id, at=at, promote_if_app_turn=True, promote_after_user_turns=3
+    )
+
+    assert recorded.hidden is False
+    assert recorded.user_turns == 1
+    assert recorded.last_activity_at == at
+    reread = store.get_chat(chat.id)
+    assert reread is not None
+    assert (reread.hidden, reread.user_turns, reread.last_activity_at) == (False, 1, at)
+
+
+def test_record_turn_promotes_after_three_user_turns(store: ChatStore) -> None:
+    """Wake turns one and two keep the chat hidden; turn three promotes it."""
+    chat = store.create_chat(origin="wake", hidden=True)
+
+    def wake_turn(n: int) -> bool:
+        recorded = store.record_turn(
+            chat.id,
+            at=chat.created_at + n,
+            promote_if_app_turn=False,
+            promote_after_user_turns=3,
+        )
+        assert recorded.user_turns == n
+        return recorded.hidden
+
+    assert wake_turn(1) is True
+    assert wake_turn(2) is True
+    assert wake_turn(3) is False
+    reread = store.get_chat(chat.id)
+    assert reread is not None
+    assert reread.hidden is False
+
+
+def test_record_turn_never_moves_last_activity_back(store: ChatStore) -> None:
+    """A turn recorded with an older time does not rewind the chat's activity."""
+    chat = store.create_chat()
+    later = chat.created_at + 20.0
+    store.record_turn(chat.id, at=later, promote_if_app_turn=True, promote_after_user_turns=3)
+
+    recorded = store.record_turn(
+        chat.id, at=chat.created_at + 5.0, promote_if_app_turn=True, promote_after_user_turns=3
+    )
+
+    assert recorded.last_activity_at == later
+    assert recorded.user_turns == 2
+
+
+def test_record_turn_on_an_unknown_chat_raises(store: ChatStore) -> None:
+    """Recording a turn needs the chat to exist."""
+    with pytest.raises(KeyError, match="unknown chat: ghost"):
+        store.record_turn("ghost", at=1.0, promote_if_app_turn=True, promote_after_user_turns=3)
+
+
+def test_list_chats_orders_by_last_activity(store: ChatStore) -> None:
+    """An older chat with a new turn moves to the front; the cursor pages across ties."""
+    older = store.create_chat()
+    newer = store.create_chat()
+    assert store.list_chats().items[0].id == newer.id
+
+    store.record_turn(
+        older.id, at=newer.created_at + 10.0, promote_if_app_turn=True, promote_after_user_turns=3
+    )
+    assert [c.id for c in store.list_chats().items][:2] == [older.id, newer.id]
+
+    # Five chats sharing one activity time page in id order with no gap or repeat.
+    tied_at = newer.created_at + 100.0
+    tied = [store.create_chat() for _ in range(5)]
+    for chat in tied:
+        store.record_turn(chat.id, at=tied_at, promote_if_app_turn=True, promote_after_user_turns=3)
+    expected = [c.id for c in store.list_chats(limit=50).items]
+    assert expected[:5] == sorted((c.id for c in tied), reverse=True)
+
+    seen: list[str] = []
+    cursor: str | None = None
+    while True:
+        page = store.list_chats(limit=2, cursor=cursor)
+        seen.extend(c.id for c in page.items)
+        if page.next_cursor is None:
+            break
+        cursor = page.next_cursor
+    assert seen == expected
+
+
+def test_list_chats_hidden_filter(store: ChatStore) -> None:
+    """``hidden`` filters to hidden or listed chats; UNSET lists both."""
+    project = store.create_project("P")
+    listed = store.create_chat(project.id)
+    hidden = store.create_chat(project.id, origin="wake", hidden=True)
+
+    assert {c.id for c in store.list_chats().items} == {listed.id, hidden.id}
+    assert {c.id for c in store.list_chats(hidden=True).items} == {hidden.id}
+    assert {c.id for c in store.list_chats(hidden=False).items} == {listed.id}
+    assert {c.id for c in store.list_chats(project.id, hidden=False).items} == {listed.id}
+    assert store.list_chats(None, hidden=True).items == []
+
+
+def test_notes_crud_and_tombstone(store: ChatStore) -> None:
+    """Notes list oldest first; a tombstone hides unless ``include_deleted``."""
+    project = store.create_project("P")
+    chat = store.create_chat(project.id)
+    first = store.add_note(project.id, chat.id, "first")
+    second = store.add_note(project.id, chat.id, "second")
+
+    assert first.project_id == project.id
+    assert first.chat_id == chat.id
+    assert (first.owner_edited, first.deleted) == (False, False)
+    assert first.created_at == first.updated_at
+    assert [n.id for n in store.list_notes(project.id)] == [first.id, second.id]
+
+    assert store.tombstone_note(first.id) is True
+    assert store.tombstone_note(first.id) is False
+    assert store.tombstone_note("ghost") is False
+
+    assert [n.id for n in store.list_notes(project.id)] == [second.id]
+    with_deleted = store.list_notes(project.id, include_deleted=True)
+    assert [n.id for n in with_deleted] == [first.id, second.id]
+    # A tombstone keeps its words so a later extraction can refuse to rewrite them.
+    assert with_deleted[0].deleted is True
+    assert with_deleted[0].content == "first"
+
+
+def test_add_note_validates_its_owners(store: ChatStore) -> None:
+    """A note needs a real project, and a real chat when it names one."""
+    project = store.create_project("P")
+    with pytest.raises(KeyError, match="unknown project: ghost"):
+        store.add_note("ghost", None, "x")
+    with pytest.raises(KeyError, match="unknown chat: ghost"):
+        store.add_note(project.id, "ghost", "x")
+    loose = store.add_note(project.id, None, "the owner wrote this")
+    assert loose.chat_id is None
+
+
+def test_edit_marks_owner_edited(store: ChatStore) -> None:
+    """An edit replaces the text and marks the note as the owner's."""
+    project = store.create_project("P")
+    chat = store.create_chat(project.id)
+    note = store.add_note(project.id, chat.id, "draft")
+    created_at = note.created_at
+
+    edited = store.edit_note(note.id, "final words")
+
+    assert edited is not None
+    assert edited.content == "final words"
+    assert edited.owner_edited is True
+    assert edited.created_at == created_at
+    assert edited.updated_at >= created_at
+    (reread,) = store.list_notes(project.id)
+    assert (reread.content, reread.owner_edited) == ("final words", True)
+    assert store.edit_note("ghost", "x") is None
+    store.tombstone_note(note.id)
+    assert store.edit_note(note.id, "revived") is None
+
+
+def test_replace_chat_notes_keeps_owner_edited_and_tombstones(store: ChatStore) -> None:
+    """A replace drops only the extractor's own unkept notes, then adds the new ones."""
+    project = store.create_project("P")
+    chat = store.create_chat(project.id)
+    other = store.create_chat(project.id)
+    kept = store.add_note(project.id, chat.id, "kept")
+    dropped = store.add_note(project.id, chat.id, "dropped")
+    edited = store.add_note(project.id, chat.id, "edited")
+    store.edit_note(edited.id, "the owner's words")
+    tomb = store.add_note(project.id, chat.id, "deleted by the owner")
+    store.tombstone_note(tomb.id)
+    others = store.add_note(project.id, other.id, "another chat's note")
+
+    added = store.replace_chat_notes(chat.id, keep_ids={kept.id}, add=["new one", "new two"])
+
+    assert [n.content for n in added] == ["new one", "new two"]
+    assert all(n.chat_id == chat.id and n.project_id == project.id for n in added)
+    live = {n.id: n.content for n in store.list_notes(project.id)}
+    assert dropped.id not in live
+    assert live[kept.id] == "kept"
+    assert live[edited.id] == "the owner's words"
+    assert live[others.id] == "another chat's note"
+    assert {added[0].id, added[1].id} <= set(live)
+    assert tomb.id in {n.id for n in store.list_notes(project.id, include_deleted=True)}
+
+
+def test_replace_chat_notes_on_an_unknown_chat_raises(store: ChatStore) -> None:
+    """A replace for a chat deleted meanwhile writes nothing."""
+    project = store.create_project("P")
+    with pytest.raises(KeyError, match="unknown chat: ghost"):
+        store.replace_chat_notes("ghost", keep_ids=set(), add=["orphan"])
+    assert store.list_notes(project.id, include_deleted=True) == []
+
+
+def test_delete_chat_notes_clears_notes_tombstones_and_watermark(store: ChatStore) -> None:
+    """Deleting a chat's notes resets its extraction so a later pass starts over."""
+    project = store.create_project("P")
+    chat = store.create_chat(project.id)
+    other = store.create_chat(project.id)
+    store.add_note(project.id, chat.id, "a")
+    tomb = store.add_note(project.id, chat.id, "b")
+    store.tombstone_note(tomb.id)
+    survivor = store.add_note(project.id, other.id, "c")
+    store.set_notes_watermark(chat.id, 7.0)
+
+    store.delete_chat_notes(chat.id)
+
+    assert [n.id for n in store.list_notes(project.id, include_deleted=True)] == [survivor.id]
+    reread = store.get_chat(chat.id)
+    assert reread is not None
+    assert reread.notes_watermark is None
+
+
+def test_notes_session_and_watermark_round_trip(store: ChatStore) -> None:
+    """The frozen notes block, its session start and the watermark read back."""
+    chat = store.create_chat()
+
+    store.set_notes_session(chat.id, block="## Project notes\n- a", at=12.5)
+    store.set_notes_watermark(chat.id, 11.0)
+
+    reread = store.get_chat(chat.id)
+    assert reread is not None
+    assert reread.notes_block == "## Project notes\n- a"
+    assert reread.notes_session_at == 12.5
+    assert reread.notes_watermark == 11.0
+
+    store.set_notes_session(chat.id, block=None, at=13.0)
+    reread = store.get_chat(chat.id)
+    assert reread is not None
+    assert (reread.notes_block, reread.notes_session_at) == (None, 13.0)
+    with pytest.raises(KeyError, match="unknown chat: ghost"):
+        store.set_notes_session("ghost", block=None, at=1.0)
+    with pytest.raises(KeyError, match="unknown chat: ghost"):
+        store.set_notes_watermark("ghost", 1.0)
+
+
+def test_delete_chat_removes_notes(store: ChatStore) -> None:
+    """Deleting a chat deletes the notes it wrote, tombstones included."""
+    project = store.create_project("P")
+    chat = store.create_chat(project.id)
+    other = store.create_chat(project.id)
+    store.add_note(project.id, chat.id, "gone")
+    tomb = store.add_note(project.id, chat.id, "gone too")
+    store.tombstone_note(tomb.id)
+    kept = store.add_note(project.id, other.id, "kept")
+
+    store.delete_chat(chat.id)
+
+    assert [n.id for n in store.list_notes(project.id, include_deleted=True)] == [kept.id]
+
+
+def test_delete_project_removes_notes(store: ChatStore) -> None:
+    """Deleting a project deletes every note in it, chat-less ones included."""
+    drop = store.create_project("Drop")
+    keep = store.create_project("Keep")
+    chat = store.create_chat(drop.id)
+    store.add_note(drop.id, chat.id, "from a chat")
+    store.add_note(drop.id, None, "the owner's")
+    kept = store.add_note(keep.id, None, "elsewhere")
+
+    store.delete_project(drop.id)
+
+    assert store.list_notes(drop.id, include_deleted=True) == []
+    assert [n.id for n in store.list_notes(keep.id)] == [kept.id]
+
+
+def _patch_all_flags(
+    store: ChatStore,
+    chat_id: str,
+    value: bool,
+    barrier: threading.Barrier,
+    results: dict[bool, tuple[bool, bool, bool]],
+    errors: list[BaseException],
+) -> None:
+    """Set every flag of a chat to ``value`` once both threads are ready."""
+    try:
+        barrier.wait()
+        updated = store.update_chat(chat_id, pinned=value, hidden=value, shared=value)
+        assert updated is not None
+        results[value] = (updated.pinned, updated.hidden, updated.shared)
+    except BaseException as exc:  # surfaced to the main thread by the caller
+        errors.append(exc)
+
+
+def test_concurrent_patch_last_write_wins(store: ChatStore) -> None:
+    """Two devices patching one chat at once both succeed; one write wins whole."""
+    project = store.create_project("P")
+    for _ in range(10):
+        chat = store.create_chat(project.id)
+        barrier = threading.Barrier(2)
+        results: dict[bool, tuple[bool, bool, bool]] = {}
+        errors: list[BaseException] = []
+        threads = [
+            threading.Thread(
+                target=_patch_all_flags, args=(store, chat.id, value, barrier, results, errors)
+            )
+            for value in (True, False)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert errors == []
+        assert results == {True: (True, True, True), False: (False, False, False)}
+        assert _chat_flags(store, chat.id) in set(results.values())
+
+
+def test_notes_and_frozen_block_round_trip_under_encryption(encrypted_store: ChatStore) -> None:
+    """Sealed note text and a sealed notes block open back to the same words."""
+    project = encrypted_store.create_project("P")
+    chat = encrypted_store.create_chat(project.id)
+    note = encrypted_store.add_note(project.id, chat.id, "the launch is in May")
+    encrypted_store.edit_note(note.id, "the launch moved to June")
+    encrypted_store.replace_chat_notes(chat.id, keep_ids={note.id}, add=["budget is fixed"])
+    encrypted_store.set_notes_session(chat.id, block="## Project notes\n- June", at=3.0)
+
+    assert [n.content for n in encrypted_store.list_notes(project.id)] == [
+        "the launch moved to June",
+        "budget is fixed",
+    ]
+    reread = encrypted_store.get_chat(chat.id)
+    assert reread is not None
+    assert reread.notes_block == "## Project notes\n- June"

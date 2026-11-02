@@ -31,6 +31,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -88,10 +89,77 @@ class Chat(Base):
     # of that message. Plaintext ``TEXT`` otherwise.
     title: Mapped[str | None] = mapped_column(EncryptedText, nullable=True)
     created_at: Mapped[float] = mapped_column(Float, nullable=False)
+    # Where the chat started: ``app`` (typed, or voice mode in the app) or ``wake``
+    # (the "Hey Sotto" overlay). A wake chat starts hidden until it becomes a
+    # conversation (chat organization, voice commands).
+    origin: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'app'"))
+    hidden: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
+    pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
+    # Whether the chat feeds its project's notes. Off by default: a chat in a
+    # project starts private.
+    shared: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
+    # The chat list's sort key: the newest recorded turn, else the creation time.
+    # The ORM default copies ``created_at`` so every insert path fills it. The
+    # constant server default exists only so the migration could add the column NOT
+    # NULL to a populated SQLite table without rebuilding it; the migration then
+    # backfills it from ``created_at``.
+    last_activity_at: Mapped[float] = mapped_column(
+        Float,
+        nullable=False,
+        default=lambda context: context.get_current_parameters()["created_at"],
+        server_default=text("0"),
+    )
+    user_turns: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    # The project notes block this chat's session started with, frozen so a note
+    # written mid-session never changes the system message (prompt cache). It holds
+    # note text, so it is sealed at rest like a message.
+    notes_block: Mapped[str | None] = mapped_column(EncryptedText, nullable=True)
+    notes_session_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # The ``created_at`` of the newest message note extraction has read.
+    notes_watermark: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     __table_args__ = (
-        # Filtered, most-recent-first chat list query (spec section 4.5).
-        Index(None, "project_id", "created_at", "id"),
+        # Filtered, most-recent-activity-first chat list query (spec section 4.5).
+        Index(None, "project_id", "last_activity_at", "id"),
+        # The hidden (voice commands) and listed (recents) chat lists.
+        Index(None, "hidden", "last_activity_at", "id"),
+    )
+
+
+class ProjectNote(Base):
+    """One short note a shared chat contributed to its project.
+
+    The notes are written by background extraction from a shared chat, or edited
+    by the owner, and rendered into the project's system text. ``chat_id`` is the
+    chat the note came from (null for a note with no source chat). A note the
+    owner deleted stays as a tombstone (``deleted``) that keeps its text, so a
+    later extraction cannot write the same note back. ``owner_edited`` marks a
+    note extraction and the cap merge must never rewrite.
+    """
+
+    __tablename__ = "project_notes"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("projects.id"),
+        nullable=False,
+    )
+    chat_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("chats.id"),
+        nullable=True,
+    )
+    # Note text is sealed at rest when store encryption is on, like messages.
+    content: Mapped[str] = mapped_column(EncryptedText, nullable=False)
+    created_at: Mapped[float] = mapped_column(Float, nullable=False)
+    updated_at: Mapped[float] = mapped_column(Float, nullable=False)
+    owner_edited: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
+    deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
+
+    __table_args__ = (
+        # A project's notes, oldest first.
+        Index(None, "project_id", "created_at"),
     )
 
 

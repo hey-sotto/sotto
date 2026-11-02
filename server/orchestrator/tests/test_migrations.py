@@ -66,8 +66,116 @@ def test_sync_records_has_an_entity_seq_index(tmp_path, monkeypatch: pytest.Monk
     command.upgrade(config, "head")
     assert _sync_record_indexes(db_url)["ix_sync_records_entity"] == ["entity", "seq"]
 
-    command.downgrade(config, "-1")
+    # Down to the revision before the one that adds it, not "-1": later
+    # revisions stack on top of it.
+    command.downgrade(config, "b8c9d0e1f2a3")
     assert "ix_sync_records_entity" not in _sync_record_indexes(db_url)
+
+
+def _seed_chat_with_message(db_url: str) -> None:
+    """Insert a project, a chat created at 42.0, and one message in it."""
+    engine = make_engine(db_url)
+    with engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                "INSERT INTO projects (id, name, instructions, tool_overrides, memory_overrides,"
+                " created_at) VALUES ('p1', 'Work', NULL, '{}', '{}', 1.0)"
+            )
+        )
+        connection.execute(
+            sa.text(
+                "INSERT INTO chats (id, project_id, title, created_at)"
+                " VALUES ('c1', 'p1', 'Launch', 42.0)"
+            )
+        )
+        connection.execute(
+            sa.text(
+                "INSERT INTO messages (id, chat_id, role, content, created_at)"
+                " VALUES ('m1', 'c1', 'user', 'hi', 43.0)"
+            )
+        )
+    engine.dispose()
+
+
+def test_chat_organization_backfills_existing_chats(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An existing chat gets the defaults and its creation time as last activity."""
+    db_url = f"sqlite+pysqlite:///{tmp_path / 'chat_org.db'}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    config = make_alembic_config(db_url)
+    command.upgrade(config, "c2d3e4f5a6b7")
+    _seed_chat_with_message(db_url)
+
+    command.upgrade(config, "head")
+
+    engine = make_engine(db_url)
+    try:
+        with engine.connect() as connection:
+            row = connection.execute(
+                sa.text(
+                    "SELECT origin, hidden, pinned, shared, last_activity_at, user_turns,"
+                    " notes_block, notes_session_at, notes_watermark FROM chats"
+                )
+            ).one()
+            message_count = connection.execute(sa.text("SELECT COUNT(*) FROM messages")).scalar()
+        inspector = sa.inspect(engine)
+        chat_indexes = {
+            str(index["name"]): list(index["column_names"])
+            for index in inspector.get_indexes("chats")
+        }
+        note_indexes = {
+            str(index["name"]): list(index["column_names"])
+            for index in inspector.get_indexes("project_notes")
+        }
+        nullable = {
+            str(column["name"]): column["nullable"] for column in inspector.get_columns("chats")
+        }
+    finally:
+        engine.dispose()
+    assert tuple(row) == ("app", 0, 0, 0, 42.0, 0, None, None, None)
+    assert message_count == 1
+    assert chat_indexes == {
+        "ix_chats_project_id": ["project_id", "last_activity_at", "id"],
+        "ix_chats_hidden": ["hidden", "last_activity_at", "id"],
+    }
+    assert note_indexes == {"ix_project_notes_project_id": ["project_id", "created_at"]}
+    assert nullable["last_activity_at"] is False
+
+
+def test_chat_organization_downgrades_with_rows(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Downgrading keeps the chat and its message and restores the old index."""
+    db_url = f"sqlite+pysqlite:///{tmp_path / 'chat_org_down.db'}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    config = make_alembic_config(db_url)
+    command.upgrade(config, "c2d3e4f5a6b7")
+    _seed_chat_with_message(db_url)
+    command.upgrade(config, "head")
+    engine = make_engine(db_url)
+    with engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                "INSERT INTO project_notes (id, project_id, chat_id, content, created_at,"
+                " updated_at, owner_edited, deleted) VALUES ('n1', 'p1', 'c1', 'x', 1.0, 1.0,"
+                " 0, 0)"
+            )
+        )
+    engine.dispose()
+
+    command.downgrade(config, "c2d3e4f5a6b7")
+
+    engine = make_engine(db_url)
+    try:
+        inspector = sa.inspect(engine)
+        assert "project_notes" not in inspector.get_table_names()
+        assert {
+            str(i["name"]): list(i["column_names"]) for i in inspector.get_indexes("chats")
+        } == {"ix_chats_project_id": ["project_id", "created_at", "id"]}
+        with engine.connect() as connection:
+            assert connection.execute(sa.text("SELECT id FROM chats")).scalars().all() == ["c1"]
+            assert connection.execute(sa.text("SELECT id FROM messages")).scalars().all() == ["m1"]
+    finally:
+        engine.dispose()
 
 
 def test_sqlite_engine_enables_foreign_keys(tmp_path) -> None:

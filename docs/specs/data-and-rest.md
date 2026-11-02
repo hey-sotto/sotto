@@ -142,7 +142,7 @@ List endpoints return a `Page` envelope:
 Cursor rules:
 
 - The cursor is **opaque** to clients. Clients pass it back unchanged in the `cursor` query parameter to fetch the next page and never parse it.
-- Server-side the cursor encodes the last item's `(created_at, id)` pair (base64url of a small JSON object). Tie-breaking on equal `created_at` is by `id` ascending, so ordering is total and stable.
+- Server-side the cursor encodes the last item's `(sort timestamp, id)` pair (base64url of a small JSON object). The sort timestamp is `last_activity_at` for chats and `created_at` for every other list. Ties on the timestamp break by `id`, so ordering is total and stable.
 - A cursor that does not decode, or does not match the endpoint it is used on, yields `400`.
 
 ## 4. REST endpoints
@@ -237,7 +237,7 @@ Response `201 Created`, the Chat object (Section 3.2).
 
 ### 4.5 GET /v1/chats
 
-Lists chats, **most recent first** (`created_at` descending, `id` descending tie-break). Query parameters:
+Lists chats, **most recently active first** (`last_activity_at` descending, `id` descending tie-break). A chat's `last_activity_at` is its newest recorded turn, or its `created_at` before the first one. Query parameters:
 
 - `project_id` optional filter. When present and non-empty, returns only chats in that project. The literal value `none` (i.e. `?project_id=none`) returns only project-less chats. When the parameter is absent, all chats are returned regardless of project.
 - `limit`, `cursor` as usual.
@@ -497,7 +497,7 @@ Every backend must satisfy all of the following. These map one-to-one onto the c
 3. **Get semantics.** `get_project` / `get_chat` return the stored object for a known id and `None` for an unknown id. They never raise.
 4. **Create-then-get round trip.** An object returned by a `create_*` call is byte-for-byte equal (field by field) to the object later returned by the matching `get_*` and to the entry that appears in the matching `list_*`.
 5. **Foreign keys.** `create_chat(project_id=p)` with unknown `p` raises `KeyError("unknown project: p")`, as do `update_project(p, ...)` and `delete_project(p)`. `append_message`, `list_messages`, `delete_chat`, and `rename_chat` on an unknown chat raise `KeyError("unknown chat: c")`.
-6. **List ordering.** `list_projects` and `list_chats` return most-recent-first (`created_at` desc, `id` desc). `list_messages` returns chronological (`created_at` asc, `id` asc).
+6. **List ordering.** `list_projects` returns most-recent-first (`created_at` desc, `id` desc). `list_chats` returns most-recently-active-first (`last_activity_at` desc, `id` desc). `list_messages` returns chronological (`created_at` asc, `id` asc).
 7. **List filtering.** `list_chats(UNSET)` returns all chats; `list_chats(None)` returns only project-less chats; `list_chats(p)` returns only chats whose `project_id == p`.
 8. **Pagination.** With N items and `limit=k`, the first call returns the first `k` items and a non-null `next_cursor` when `N > k`; following the cursor returns the next `k`; the final page returns `next_cursor = null`. Concatenating pages reproduces the full ordered list with no duplicates and no gaps. An item created after paging began may appear or not; the contract only guarantees no duplicates and no gaps among items present before paging began.
 9. **Empty results.** Listing an empty store, or an empty chat, returns `{ items: [], next_cursor: null }`, never an error.
@@ -586,7 +586,7 @@ The schema uses only SQLAlchemy types that map cleanly onto both SQLite and Post
 | `created_at` | `Float` (or `Numeric`) | `REAL` | `DOUBLE PRECISION` |
 | `memory_overrides` (and the legacy, unread `tool_overrides`) | `JSON` | `TEXT` (JSON1) | `JSONB` is allowed; portable default is `JSON` |
 
-Tables: `projects`, `chats` (`project_id` nullable foreign key to `projects.id`), `messages` (`chat_id` foreign key to `chats.id`, indexed). Add an index on `messages(chat_id, created_at, id)` for the chronological list query and on `chats(project_id, created_at, id)` for the filtered chat list.
+Tables: `projects`, `chats` (`project_id` nullable foreign key to `projects.id`), `messages` (`chat_id` foreign key to `chats.id`, indexed). Add an index on `messages(chat_id, created_at, id)` for the chronological list query and on `chats(project_id, last_activity_at, id)` and `chats(hidden, last_activity_at, id)` for the filtered chat lists.
 
 A SQLAlchemy `MetaData(naming_convention=...)` is set on the declarative `Base` so that primary keys, foreign keys, unique constraints, and indexes get **identical, deterministic names on both dialects**. This keeps Alembic autogenerate from producing spurious diffs across backends. Use the standard convention from the Alembic docs:
 

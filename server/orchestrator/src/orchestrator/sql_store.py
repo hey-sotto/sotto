@@ -24,7 +24,21 @@ import time
 import uuid
 from collections.abc import Sequence
 
-from sqlalchemy import Select, Text, delete, func, or_, select, tuple_, type_coerce, update
+from sqlalchemy import (
+    Float,
+    Select,
+    Text,
+    case,
+    delete,
+    false,
+    func,
+    literal,
+    or_,
+    select,
+    tuple_,
+    type_coerce,
+    update,
+)
 from sqlalchemy.orm import Session, sessionmaker
 
 from orchestrator.db import make_engine, resolve_database_url, run_migrations, to_sync_url
@@ -32,11 +46,14 @@ from orchestrator.memory_policy import MemoryOverrides
 from orchestrator.models import Chat as ChatRow
 from orchestrator.models import Message as MessageRow
 from orchestrator.models import Project as ProjectRow
+from orchestrator.models import ProjectNote as ProjectNoteRow
 from orchestrator.models import ToolPolicy as ToolPolicyRow
 from orchestrator.store import (
+    _DROP_NOTES,
     UNSET,
     Chat,
     ChatId,
+    ChatOrigin,
     ChatStore,
     ConfirmPolicy,
     InMemoryChatStore,
@@ -44,9 +61,12 @@ from orchestrator.store import (
     Page,
     Project,
     ProjectId,
+    ProjectNote,
     ResolvedToolPolicy,
     ToolPolicy,
     ToolScope,
+    _chat_update_values,
+    _check_origin,
     _Unset,
     decode_cursor,
     encode_cursor,
@@ -193,7 +213,10 @@ class SqlChatStore(ChatStore):
                 .scalars()
                 .all()
             )
+            # Notes first: they reference both the project and its chats.
+            session.execute(delete(ProjectNoteRow).where(ProjectNoteRow.project_id == project_id))
             if chat_ids:
+                session.execute(delete(ProjectNoteRow).where(ProjectNoteRow.chat_id.in_(chat_ids)))
                 session.execute(delete(MessageRow).where(MessageRow.chat_id.in_(chat_ids)))
                 session.execute(
                     delete(ToolPolicyRow).where(
@@ -216,13 +239,19 @@ class SqlChatStore(ChatStore):
         self,
         project_id: ProjectId | None = None,
         title: str | None = None,
+        *,
+        origin: ChatOrigin = "app",
+        hidden: bool = False,
     ) -> Chat:
         """Create and persist a new chat. See ChatStore.create_chat."""
+        _check_origin(origin)
         chat = Chat(
             id=str(uuid.uuid4()),
             project_id=project_id,
             title=title,
             created_at=time.time(),
+            origin=origin,
+            hidden=hidden,
         )
         with self._session_factory.begin() as session:
             if project_id is not None and session.get(ProjectRow, project_id) is None:
@@ -233,6 +262,12 @@ class SqlChatStore(ChatStore):
                     project_id=chat.project_id,
                     title=chat.title,
                     created_at=chat.created_at,
+                    origin=chat.origin,
+                    hidden=chat.hidden,
+                    pinned=chat.pinned,
+                    shared=chat.shared,
+                    last_activity_at=chat.last_activity_at,
+                    user_turns=chat.user_turns,
                 )
             )
         return chat
@@ -246,30 +281,145 @@ class SqlChatStore(ChatStore):
     def list_chats(
         self,
         project_id: ProjectId | None | _Unset = UNSET,
+        *,
+        hidden: bool | _Unset = UNSET,
         limit: int = 50,
         cursor: str | None = None,
     ) -> Page[Chat]:
-        """List chats, most recent first. See ChatStore.list_chats."""
-        stmt = select(ChatRow).order_by(ChatRow.created_at.desc(), ChatRow.id.desc())
+        """List chats, most recently active first. See ChatStore.list_chats."""
+        stmt = select(ChatRow).order_by(ChatRow.last_activity_at.desc(), ChatRow.id.desc())
         if not isinstance(project_id, _Unset):
             stmt = stmt.where(ChatRow.project_id == project_id)
-        stmt = _apply_cursor(stmt, ChatRow, cursor, descending=True)
+        if not isinstance(hidden, _Unset):
+            stmt = stmt.where(ChatRow.hidden == hidden)
+        stmt = _apply_cursor(stmt, ChatRow, cursor, descending=True, sort_attr="last_activity_at")
         with self._session_factory() as session:
             rows = session.execute(stmt.limit(limit + 1)).scalars().all()
-        return _page([_to_chat(r) for r in rows], limit)
+        return _page([_to_chat(r) for r in rows], limit, sort_attr="last_activity_at")
+
+    def update_chat(
+        self,
+        chat_id: ChatId,
+        *,
+        pinned: bool | _Unset = UNSET,
+        hidden: bool | _Unset = UNSET,
+        shared: bool | _Unset = UNSET,
+        project_id: ProjectId | None | _Unset = UNSET,
+    ) -> Chat | None:
+        """Change a chat's flags or move it. See ChatStore.update_chat.
+
+        Every named field goes out in one ``UPDATE`` (an ORM attribute write would
+        skip the fields that already match what this session read, which lets two
+        concurrent updates interleave), and the chat is read back inside the same
+        transaction, so the returned chat is exactly what this call committed. On
+        Postgres the first read locks the row, so a concurrent move cannot slip in
+        between the move check and the write.
+        """
+        with self._session_factory.begin() as session:
+            row = session.get(ChatRow, chat_id, with_for_update=True)
+            if row is None:
+                return None
+            if (
+                not isinstance(project_id, _Unset)
+                and project_id is not None
+                and session.get(ProjectRow, project_id) is None
+            ):
+                raise KeyError(f"unknown project: {project_id}")
+            values = _chat_update_values(_to_chat(row), pinned, hidden, shared, project_id)
+            if values.pop(_DROP_NOTES, False):
+                session.execute(delete(ProjectNoteRow).where(ProjectNoteRow.chat_id == chat_id))
+            if values:
+                session.execute(
+                    update(ChatRow)
+                    .where(ChatRow.id == chat_id)
+                    .values(**values)
+                    .execution_options(synchronize_session=False)
+                )
+                session.refresh(row)
+            return _to_chat(row)
+
+    def record_turn(
+        self,
+        chat_id: ChatId,
+        *,
+        at: float,
+        promote_if_app_turn: bool,
+        promote_after_user_turns: int,
+    ) -> Chat:
+        """Count a user turn on a chat. See ChatStore.record_turn.
+
+        The count, the activity time and the promotion are computed in the
+        ``UPDATE`` itself (the right-hand side reads the row's values before the
+        write), so two turns recorded at once both count.
+        """
+        at_value = literal(at, Float)
+        hidden = (
+            false()
+            if promote_if_app_turn
+            else case(
+                (ChatRow.user_turns + 1 >= promote_after_user_turns, false()),
+                else_=ChatRow.hidden,
+            )
+        )
+        with self._session_factory.begin() as session:
+            result = session.execute(
+                update(ChatRow)
+                .where(ChatRow.id == chat_id)
+                .values(
+                    user_turns=ChatRow.user_turns + 1,
+                    last_activity_at=case(
+                        (ChatRow.last_activity_at < at_value, at_value),
+                        else_=ChatRow.last_activity_at,
+                    ),
+                    hidden=hidden,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                raise KeyError(f"unknown chat: {chat_id}")
+            row = session.get(ChatRow, chat_id)
+            return _to_chat(row)
+
+    def set_notes_session(self, chat_id: ChatId, *, block: str | None, at: float) -> None:
+        """Freeze a notes block on a chat. See ChatStore.set_notes_session."""
+        self._update_chat_columns(chat_id, notes_block=block, notes_session_at=at)
+
+    def set_notes_watermark(self, chat_id: ChatId, at: float) -> None:
+        """Record extraction progress. See ChatStore.set_notes_watermark."""
+        self._update_chat_columns(chat_id, notes_watermark=at)
+
+    def _update_chat_columns(self, chat_id: ChatId, **values: object) -> None:
+        """Write columns of one chat, raising KeyError when it does not exist.
+
+        Arguments:
+            chat_id: Identifier of the chat.
+            **values: Column names and their new values.
+
+        Raises:
+            KeyError: If the chat does not exist.
+        """
+        with self._session_factory.begin() as session:
+            result = session.execute(
+                update(ChatRow)
+                .where(ChatRow.id == chat_id)
+                .values(**values)
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                raise KeyError(f"unknown chat: {chat_id}")
 
     def delete_chat(self, chat_id: ChatId) -> None:
         """Delete a chat and everything scoped to it. See ChatStore.delete_chat.
 
-        The messages and chat-scoped tool policies are removed in Python-driven
-        statements rather than relying on a database cascade, so the behavior is
-        identical on SQLite (which does not enforce the foreign key by default)
-        and Postgres.
+        The notes, messages and chat-scoped tool policies are removed in
+        Python-driven statements rather than relying on a database cascade, so the
+        behavior is identical on SQLite and Postgres.
         """
         with self._session_factory.begin() as session:
             chat = session.get(ChatRow, chat_id)
             if chat is None:
                 raise KeyError(f"unknown chat: {chat_id}")
+            session.execute(delete(ProjectNoteRow).where(ProjectNoteRow.chat_id == chat_id))
             session.execute(delete(MessageRow).where(MessageRow.chat_id == chat_id))
             session.execute(
                 delete(ToolPolicyRow).where(
@@ -359,6 +509,91 @@ class SqlChatStore(ChatStore):
             stmt = _apply_cursor(stmt, MessageRow, cursor, descending=False)
             rows = session.execute(stmt.limit(limit + 1)).scalars().all()
         return _page([_to_message(r) for r in rows], limit)
+
+    # --- Project notes -----------------------------------------------------
+
+    def add_note(self, project_id: ProjectId, chat_id: ChatId | None, content: str) -> ProjectNote:
+        """Add a note to a project. See ChatStore.add_note."""
+        with self._session_factory.begin() as session:
+            if session.get(ProjectRow, project_id) is None:
+                raise KeyError(f"unknown project: {project_id}")
+            if chat_id is not None and session.get(ChatRow, chat_id) is None:
+                raise KeyError(f"unknown chat: {chat_id}")
+            return _insert_note(session, project_id, chat_id, content)
+
+    def list_notes(
+        self, project_id: ProjectId, *, include_deleted: bool = False
+    ) -> list[ProjectNote]:
+        """List a project's notes, oldest first. See ChatStore.list_notes."""
+        stmt = (
+            select(ProjectNoteRow)
+            .where(ProjectNoteRow.project_id == project_id)
+            .order_by(ProjectNoteRow.created_at.asc(), ProjectNoteRow.id.asc())
+        )
+        if not include_deleted:
+            stmt = stmt.where(ProjectNoteRow.deleted == false())
+        with self._session_factory() as session:
+            rows = session.execute(stmt).scalars().all()
+        return [_to_note(r) for r in rows]
+
+    def edit_note(self, note_id: str, content: str) -> ProjectNote | None:
+        """Replace a note's text as the owner. See ChatStore.edit_note."""
+        with self._session_factory.begin() as session:
+            row = session.get(ProjectNoteRow, note_id)
+            if row is None or row.deleted:
+                return None
+            row.content = content
+            row.owner_edited = True
+            row.updated_at = max(row.updated_at, time.time())
+            return _to_note(row)
+
+    def tombstone_note(self, note_id: str) -> bool:
+        """Delete a note, keeping a tombstone. See ChatStore.tombstone_note."""
+        with self._session_factory.begin() as session:
+            row = session.get(ProjectNoteRow, note_id)
+            if row is None or row.deleted:
+                return False
+            row.deleted = True
+            row.updated_at = max(row.updated_at, time.time())
+            return True
+
+    def replace_chat_notes(
+        self, chat_id: ChatId, keep_ids: set[str], add: list[str]
+    ) -> list[ProjectNote]:
+        """Swap a chat's extracted notes. See ChatStore.replace_chat_notes.
+
+        The chat row is read (and, on Postgres, locked) first, so a chat deleted
+        before the replace writes nothing. Only ids and flags are compared in SQL,
+        never the sealed note text.
+        """
+        with self._session_factory.begin() as session:
+            chat = session.get(ChatRow, chat_id, with_for_update=True)
+            if chat is None:
+                raise KeyError(f"unknown chat: {chat_id}")
+            if chat.project_id is None:
+                raise ValueError(f"chat {chat_id} is in no project")
+            session.execute(
+                delete(ProjectNoteRow).where(
+                    ProjectNoteRow.chat_id == chat_id,
+                    ProjectNoteRow.owner_edited == false(),
+                    ProjectNoteRow.deleted == false(),
+                    ProjectNoteRow.id.not_in(list(keep_ids)),
+                )
+            )
+            return [_insert_note(session, chat.project_id, chat_id, content) for content in add]
+
+    def delete_chat_notes(self, chat_id: ChatId) -> None:
+        """Remove a chat's notes and reset its watermark. See ChatStore.delete_chat_notes."""
+        with self._session_factory.begin() as session:
+            result = session.execute(
+                update(ChatRow)
+                .where(ChatRow.id == chat_id)
+                .values(notes_watermark=None)
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                raise KeyError(f"unknown chat: {chat_id}")
+            session.execute(delete(ProjectNoteRow).where(ProjectNoteRow.chat_id == chat_id))
 
     # --- Tool policy -------------------------------------------------------
 
@@ -557,10 +792,17 @@ def _tool_policy_by_key(
     return session.execute(stmt).scalar_one_or_none()  # type: ignore[attr-defined]
 
 
-def _apply_cursor(stmt: Select, row_type: type, cursor: str | None, *, descending: bool) -> Select:
+def _apply_cursor(
+    stmt: Select,
+    row_type: type,
+    cursor: str | None,
+    *,
+    descending: bool,
+    sort_attr: str = "created_at",
+) -> Select:
     """Add a keyset ``WHERE`` to a statement from an opaque cursor.
 
-    The cursor encodes the previous page's last ``(created_at, id)``. A row-value
+    The cursor encodes the previous page's last ``(timestamp, id)``. A row-value
     comparison selects rows strictly after it in the statement's order, which is
     portable across SQLite and Postgres.
 
@@ -569,19 +811,21 @@ def _apply_cursor(stmt: Select, row_type: type, cursor: str | None, *, descendin
         row_type: The mapped row class being queried.
         cursor: The opaque cursor, or None for the first page.
         descending: Whether the ordering is descending.
+        sort_attr: The timestamp column the statement sorts by, ``created_at``
+            unless the listing sorts by another (chats use ``last_activity_at``).
 
     Returns:
         The statement with the cursor predicate applied.
     """
     if cursor is None:
         return stmt
-    created_at, item_id = decode_cursor(cursor)
-    key = tuple_(row_type.created_at, row_type.id)
-    bound = tuple_(created_at, item_id)
+    sort_at, item_id = decode_cursor(cursor)
+    key = tuple_(getattr(row_type, sort_attr), row_type.id)
+    bound = tuple_(sort_at, item_id)
     return stmt.where(key < bound if descending else key > bound)
 
 
-def _page[T](rows: list[T], limit: int) -> Page[T]:
+def _page[T](rows: list[T], limit: int, *, sort_attr: str = "created_at") -> Page[T]:
     """Trim an over-fetched row list to a page and mint the next cursor.
 
     The query fetches ``limit + 1`` rows; the extra row, if present, signals more
@@ -590,6 +834,8 @@ def _page[T](rows: list[T], limit: int) -> Page[T]:
     Arguments:
         rows: Up to ``limit + 1`` ordered result objects.
         limit: The requested page size.
+        sort_attr: The timestamp attribute the listing sorts by, matching the one
+            given to :func:`_apply_cursor`.
 
     Returns:
         A page of at most ``limit`` rows, with a next_cursor when more remain.
@@ -599,8 +845,46 @@ def _page[T](rows: list[T], limit: int) -> Page[T]:
     next_cursor = None
     if has_more and window:
         last = window[-1]
-        next_cursor = encode_cursor(last.created_at, last.id)  # type: ignore[attr-defined]
+        next_cursor = encode_cursor(getattr(last, sort_attr), last.id)  # type: ignore[attr-defined]
     return Page(items=window, next_cursor=next_cursor)
+
+
+def _insert_note(
+    session: Session, project_id: ProjectId, chat_id: ChatId | None, content: str
+) -> ProjectNote:
+    """Add a new live note inside the caller's transaction.
+
+    Arguments:
+        session: The open transactional session.
+        project_id: The project the note belongs to.
+        chat_id: The chat the note came from, or None.
+        content: The note text.
+
+    Returns:
+        The new note.
+    """
+    now = time.time()
+    note = ProjectNote(
+        id=str(uuid.uuid4()),
+        project_id=project_id,
+        chat_id=chat_id,
+        content=content,
+        created_at=now,
+        updated_at=now,
+    )
+    session.add(
+        ProjectNoteRow(
+            id=note.id,
+            project_id=note.project_id,
+            chat_id=note.chat_id,
+            content=note.content,
+            created_at=note.created_at,
+            updated_at=note.updated_at,
+            owner_edited=note.owner_edited,
+            deleted=note.deleted,
+        )
+    )
+    return note
 
 
 def _to_project(row: ProjectRow) -> Project:
@@ -621,6 +905,29 @@ def _to_chat(row: ChatRow) -> Chat:
         project_id=row.project_id,
         title=row.title,
         created_at=row.created_at,
+        origin=row.origin,  # type: ignore[arg-type]
+        hidden=bool(row.hidden),
+        pinned=bool(row.pinned),
+        shared=bool(row.shared),
+        last_activity_at=row.last_activity_at,
+        user_turns=row.user_turns,
+        notes_block=row.notes_block,
+        notes_session_at=row.notes_session_at,
+        notes_watermark=row.notes_watermark,
+    )
+
+
+def _to_note(row: ProjectNoteRow) -> ProjectNote:
+    """Map a project note row to its dataclass."""
+    return ProjectNote(
+        id=row.id,
+        project_id=row.project_id,
+        chat_id=row.chat_id,
+        content=row.content,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+        owner_edited=bool(row.owner_edited),
+        deleted=bool(row.deleted),
     )
 
 
