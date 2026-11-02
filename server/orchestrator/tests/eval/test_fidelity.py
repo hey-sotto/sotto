@@ -30,7 +30,7 @@ def test_build_request_marks_a_voice_task_spoken_with_the_shared_system_message(
     assert voice.messages[0].role == "system"
     assert voice.messages[0].content == text.messages[0].content
     assert voice.messages[-1].content.endswith(
-        "Reply will be spoken: plain speech, a sentence or two.]"
+        "Reply will be spoken: plain speech, a sentence or two unless asked for more.]"
     )
 
 
@@ -57,7 +57,7 @@ def test_seeded_user_messages_carry_the_pinned_note_whatever_ran_before():
     assert first.messages[1].content == again.messages[1].content
     assert first.messages[1].content == (
         "hello\n\n[Sotto: Friday, 2026-08-21, 14:30 PDT. "
-        "Reply will be spoken: plain speech, a sentence or two.]"
+        "Reply will be spoken: plain speech, a sentence or two unless asked for more.]"
     )
 
 
@@ -86,7 +86,7 @@ def test_build_request_folds_disabled_tool_into_off_catalog():
     req = build_request(task, model="m")
     system = req.messages[0].content
     assert "## Tools that exist but are OFF" in system
-    assert "disabled; tell the user to enable it in the SOTTO app" in system
+    assert "disabled; tell the user to enable it in the Sotto app" in system
 
 
 def test_build_request_matches_prompt_assembler_byte_for_byte():

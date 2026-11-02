@@ -285,7 +285,7 @@ The single system `ModelMessage` carries blocks 1 through 6 as labeled sections;
           [Sotto: <the note it was first sent with>]
 ...
 [user]    <latest user message>
-          [Sotto: <weekday>, <date>, <HH:MM> <zone>. Reply will be spoken: plain speech, a sentence or two.]
+          [Sotto: <weekday>, <date>, <HH:MM> <zone>. Reply will be spoken: plain speech, a sentence or two unless asked for more.]
 ```
 
 The notes block is static per model, never per turn: it is read from a shipped file keyed by the backend tag, so it is byte-identical across turns for a given model and does not break the prefix cache the way a changing value in the system message would (section 7.3). The notes are tuned offline on a separate tuning taskset and accepted once on the scored suite, so a model that gains nothing from them ships without a file.
@@ -308,11 +308,12 @@ paragraphs joined by one newline):
 > Each user message ends with a bracketed note added by the Sotto app, not typed by the user. It gives the time the message was sent and whether your reply will be spoken or shown on screen. Follow the note on the latest message. Use its time when the question needs it, but never quote the note or talk about it. If the reply will be spoken, it is read aloud: use plain conversational sentences only, with no markdown, code fences, bullet characters, tables, or emoji, and keep it to a sentence or two unless the user asks for more. If the reply will be shown on screen, give enough detail to be genuinely useful and use Markdown when it helps the reader: short headings, bold for emphasis, tables, bulleted or numbered lists, and fenced code blocks with a language tag.
 
 The turn note (`render_turn_note`) follows each user message's content after a blank line.
-The spoken form repeats the brevity rule, next to where the reply is generated, at a cost
-of a few tokens per user message and none to the system message:
+The spoken form repeats the brevity rule, with the persona's exception for a user who asks
+for more, next to where the reply is generated, at a cost of a few tokens per user message
+and none to the system message:
 
 ```
-[Sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be spoken: plain speech, a sentence or two.]
+[Sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be spoken: plain speech, a sentence or two unless asked for more.]
 [Sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be shown on screen.]
 ```
 

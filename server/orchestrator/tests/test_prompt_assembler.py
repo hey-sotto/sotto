@@ -92,7 +92,7 @@ def test_a_voice_turn_note_says_spoken_and_a_text_turn_note_says_shown() -> None
     text, _ = PromptAssembler().build(_ctx(voice=False, now=_NOW))
     assert voice[-1].content == (
         "hi\n\n[Sotto: Friday, 2026-08-21, 14:30 PDT. "
-        "Reply will be spoken: plain speech, a sentence or two.]"
+        "Reply will be spoken: plain speech, a sentence or two unless asked for more.]"
     )
     assert text[-1].content == (
         "hi\n\n[Sotto: Friday, 2026-08-21, 14:30 PDT. Reply will be shown on screen.]"
@@ -173,7 +173,7 @@ def test_catalog_tools_say_calling_is_off_when_dispatch_is_off() -> None:
     off_hint = _system_text(_ctx(disabled_tools=disabled, dispatch_enabled=False))
 
     assert (
-        "set_timer: Set a timer. (disabled; tell the user to enable it in the SOTTO app)" in on_hint
+        "set_timer: Set a timer. (disabled; tell the user to enable it in the Sotto app)" in on_hint
     )
     assert "Tool calling is off on this Mac" in off_hint
     assert "set_timer: Set a timer. (unavailable; tool calling is off on this Mac)" in off_hint
@@ -250,8 +250,9 @@ def test_with_no_now_the_note_carries_only_the_delivery_mode() -> None:
     text, _ = PromptAssembler().build(_ctx(now=None))
     assert "## Current context" not in text[0].content
     assert voice[0].content == text[0].content
-    assert (
-        voice[-1].content == "hi\n\n[Sotto: Reply will be spoken: plain speech, a sentence or two.]"
+    assert voice[-1].content == (
+        "hi\n\n[Sotto: Reply will be spoken: plain speech, a sentence or two unless asked for "
+        "more.]"
     )
     assert text[-1].content == "hi\n\n[Sotto: Reply will be shown on screen.]"
 
@@ -302,7 +303,7 @@ def test_a_follow_up_renders_the_earlier_user_message_byte_identically() -> None
     assert turn2[2].content == "Nothing."
     assert turn2[3].content == (
         "and tomorrow?\n\n[Sotto: Friday, 2026-08-21, 15:35 PDT. "
-        "Reply will be spoken: plain speech, a sentence or two.]"
+        "Reply will be spoken: plain speech, a sentence or two unless asked for more.]"
     )
 
 

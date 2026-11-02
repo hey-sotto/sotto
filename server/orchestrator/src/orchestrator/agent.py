@@ -133,7 +133,7 @@ def render_context_block() -> str:
 
 # The spoken note repeats the brevity rule next to where the reply is generated. It
 # costs a few tokens per user message and leaves the system message untouched.
-_SPOKEN_DELIVERY = "Reply will be spoken: plain speech, a sentence or two."
+_SPOKEN_DELIVERY = "Reply will be spoken: plain speech, a sentence or two unless asked for more."
 _SHOWN_DELIVERY = "Reply will be shown on screen."
 
 
@@ -148,7 +148,7 @@ def render_turn_note(now: datetime | None, *, voice: bool) -> str:
     Returns:
         The note, for example
         ``[Sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be spoken: plain speech, a
-        sentence or two.]`` or, with no ``now``,
+        sentence or two unless asked for more.]`` or, with no ``now``,
         ``[Sotto: Reply will be shown on screen.]``.
     """
     delivery = _SPOKEN_DELIVERY if voice else _SHOWN_DELIVERY
@@ -363,7 +363,7 @@ class PromptAssembler:
             hint = (
                 "(unavailable; tool calling is off on this Mac)"
                 if not ctx.dispatch_enabled
-                else "(disabled; tell the user to enable it in the SOTTO app)"
+                else "(disabled; tell the user to enable it in the Sotto app)"
             )
             for tool in sorted(ctx.disabled_tools, key=lambda t: t.name):
                 lines.append(f"- {tool.name}: {tool.description} {hint}")
