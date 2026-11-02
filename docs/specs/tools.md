@@ -954,7 +954,11 @@ the orchestrator registry.
   punctuation, and emoji: "jose" finds "José García" and "mom" finds "Mom Smith", but "dan"
   never finds "Daniela". Every word of the query must be at least 2 characters (punctuation
   splits "D'Angelo" and "J. Smith" into one-letter words, which never match), so a fragment
-  cannot text the wrong person or list the address book. A full name still matches exactly. No match is `bad_arguments`; more than one number is
+  cannot text the wrong person or list the address book. A full name still matches exactly. A
+  one-word name that matched is widened, never created (issue #450): it also offers every
+  contact whose first name sounds the same (equal Metaphone, at most one letter apart, so "jon"
+  offers both Johns and "sarah" offers Sara), and every one-word name it is a prefix of ("mo"
+  offers Mom as well as Mo Khan), so the owner is asked instead of one being picked. No match is `bad_arguments`; more than one number is
   `ambiguous` (section 3.6). Resolution happens
   before the owner is asked to confirm, so the confirmation names the real recipient and an
   ambiguous or unknown name is refused without a card. Needs `READ_CONTACTS` (the `contacts`

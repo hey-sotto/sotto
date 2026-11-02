@@ -6,6 +6,9 @@ package com.doyledit.sotto.tools
 import android.Manifest
 import android.content.Context
 import android.provider.ContactsContract
+import android.util.Log
+import com.doyledit.sotto.voice.bias.Phonetics
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
@@ -30,11 +33,19 @@ data class ContactNumber(val number: String, val label: String)
  *     displayName: The name the address book shows.
  *     nicknames: Every nickname the contact has.
  *     numbers: Every phone number on the contact.
+ *     key: The contact's lookup key, which keys Sotto's own [ContactHistory]. Empty when unknown.
+ *     starred: Whether the owner starred the contact (a favorite).
+ *     pinned: The contact's pinned position among favorites, 1 first; 0 or less when unpinned.
+ *     namedInRelation: Whether a relation row (mother, spouse, ...) names this contact.
  */
 data class ContactEntry(
     val displayName: String,
     val nicknames: List<String> = emptyList(),
     val numbers: List<ContactNumber> = emptyList(),
+    val key: String = "",
+    val starred: Boolean = false,
+    val pinned: Int = 0,
+    val namedInRelation: Boolean = false,
 )
 
 /** Where the resolver reads contacts from. The device implementation is [ContentResolverContactSource]. */
@@ -77,6 +88,11 @@ sealed interface ContactResolution {
  * punctuation, and emoji, so `mom`, `Mom `, and a contact saved as `Mom ❤️` are the same name,
  * and `jose` finds `José`.
  *
+ * A one-word name that matched is widened before it is answered (issue #450): it also offers
+ * contacts whose first name sounds the same (`jon` offers both Johns) and one-word names it is a
+ * prefix of (`mo` offers Mom), because the recognizer can spell either way. Widening never
+ * creates a match on its own.
+ *
  * A name that fits more than one number is [ContactResolution.Ambiguous], whether the numbers
  * belong to one contact or to several. The resolver never picks one: texting or calling the
  * wrong person is the failure this exists to prevent.
@@ -116,11 +132,55 @@ class ContactResolver(private val source: ContactSource) {
                 words.isNotEmpty() && names(candidates[index]).any { startsWithWords(it, words) }
             }
         return when {
-            byName.isNotEmpty() -> fromNumbers(numbers.filter { it.owner in byName })
+            byName.isNotEmpty() -> fromNumbers(numbers.filter { it.owner in widen(byName, words, candidates) })
             byLabel.isNotEmpty() -> fromNumbers(byLabel)
-            byWords.isNotEmpty() -> fromNumbers(numbers.filter { it.owner in byWords })
+            byWords.isNotEmpty() -> fromNumbers(numbers.filter { it.owner in widen(byWords, words, candidates) })
             else -> ContactResolution.NotFound
         }
+    }
+
+    /**
+     * [matched] plus the contacts a one-word name could just as well have meant (issue #450), so
+     * the owner is asked rather than one of them being picked: every contact whose first name
+     * sounds the same (`jon` also offers both Johns, `sarah` also offers Sara), and every
+     * one-word name it is a prefix of (`mo` also offers Mom, since the recognizer hears "text
+     * Mom" as `TEXT MO` when a Mo is boosted). This only ever widens a match the tiers already
+     * made; it never creates one, or `sera` would find Sara.
+     */
+    private fun widen(
+        matched: List<Int>,
+        words: List<String>,
+        candidates: List<ContactEntry>,
+    ): Set<Int> {
+        val word = words.singleOrNull() ?: return matched.toSet()
+        val alike =
+            candidates.indices.filter { index ->
+                names(candidates[index]).any { name ->
+                    val first = name.substringBefore(' ')
+                    Phonetics.homophone(first, word) || (' ' !in name && name != word && name.startsWith(word))
+                }
+            }
+        return matched.toSet() + alike
+    }
+
+    /**
+     * The lookup key of the one contact that owns [number], or null when none or several do, or
+     * the owner has no key. Used to count a text or call that already ran toward
+     * [ContactHistory], so the prepared number (not the spoken name) is what it is matched on.
+     *
+     * Arguments:
+     *     number: A dialable number, in any formatting.
+     */
+    fun contactKeyFor(number: String): String? {
+        val wanted = significantDigits(number)
+        if (wanted.length < MIN_DIGITS) return null
+        return source
+            .all()
+            .filter { contact -> contact.numbers.any { significantDigits(it.number) == wanted } }
+            .map { it.key }
+            .distinct()
+            .singleOrNull()
+            ?.takeIf(String::isNotEmpty)
     }
 
     /**
@@ -228,6 +288,12 @@ class ContactResolver(private val source: ContactSource) {
             return NUMBER_SHAPE.matches(text) && text.count(Char::isDigit) >= MIN_DIGITS
         }
 
+        /** The trailing digits two stored copies of one number share. */
+        private fun significantDigits(raw: String): String {
+            val digits = normalizeNumber(raw).filter(Char::isDigit)
+            return digits.takeLast(SIGNIFICANT_DIGITS)
+        }
+
         /** Strip a number to its dialable form: digits, with a leading `+` kept. */
         fun normalizeNumber(raw: String): String {
             val text = raw.trim()
@@ -263,9 +329,15 @@ class ContentResolverContactSource(context: Context) : ContactSource {
     private val resources = context.applicationContext.resources
 
     override fun all(): List<ContactEntry> {
-        val nicknames = nicknames()
+        val nicknames = dataNames(ContactsContract.CommonDataKinds.Nickname.CONTENT_ITEM_TYPE)
+        val relationNames =
+            dataNames(ContactsContract.CommonDataKinds.Relation.CONTENT_ITEM_TYPE)
+                .values
+                .flatten()
+                .map(ContactResolver::foldName)
+                .toSet()
         val numbers = linkedMapOf<Long, MutableList<ContactNumber>>()
-        val names = mutableMapOf<Long, String>()
+        val details = mutableMapOf<Long, Details>()
         val projection =
             arrayOf(
                 ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
@@ -273,6 +345,9 @@ class ContentResolverContactSource(context: Context) : ContactSource {
                 ContactsContract.CommonDataKinds.Phone.NUMBER,
                 ContactsContract.CommonDataKinds.Phone.TYPE,
                 ContactsContract.CommonDataKinds.Phone.LABEL,
+                ContactsContract.CommonDataKinds.Phone.LOOKUP_KEY,
+                ContactsContract.CommonDataKinds.Phone.STARRED,
+                ContactsContract.CommonDataKinds.Phone.PINNED,
             )
         val phoneUri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
         // A fixed order, so which copy of a duplicated number is read first does not vary.
@@ -282,7 +357,13 @@ class ContentResolverContactSource(context: Context) : ContactSource {
                 val id = cursor.getLong(0)
                 val number = cursor.getString(2).orEmpty()
                 if (number.isBlank()) continue
-                names[id] = cursor.getString(1).orEmpty()
+                details[id] =
+                    Details(
+                        name = cursor.getString(1).orEmpty(),
+                        key = cursor.getString(5).orEmpty(),
+                        starred = cursor.getInt(6) != 0,
+                        pinned = cursor.getInt(7),
+                    )
                 val kind =
                     ContactsContract.CommonDataKinds.Phone
                         .getTypeLabel(resources, cursor.getInt(3), cursor.getString(4))
@@ -291,21 +372,43 @@ class ContentResolverContactSource(context: Context) : ContactSource {
                 numbers.getOrPut(id) { mutableListOf() }.add(ContactNumber(number, kind))
             }
         }
-        return numbers.map { (id, list) -> ContactEntry(names[id].orEmpty(), nicknames[id].orEmpty(), list) }
+        return numbers.map { (id, list) ->
+            val detail = details[id] ?: Details()
+            ContactEntry(
+                displayName = detail.name,
+                nicknames = nicknames[id].orEmpty(),
+                numbers = list,
+                key = detail.key,
+                starred = detail.starred,
+                pinned = detail.pinned,
+                namedInRelation = ContactResolver.foldName(detail.name).let { it.isNotEmpty() && it in relationNames },
+            )
+        }
     }
 
-    private fun nicknames(): Map<Long, List<String>> {
+    private data class Details(
+        val name: String = "",
+        val key: String = "",
+        val starred: Boolean = false,
+        val pinned: Int = 0,
+    )
+
+    /**
+     * The non-blank names in every data row of [mimeType], by contact. Nickname and relation rows
+     * both keep their name in `DATA1`.
+     */
+    private fun dataNames(mimeType: String): Map<Long, List<String>> {
         val found = mutableMapOf<Long, MutableList<String>>()
         resolver.query(
             ContactsContract.Data.CONTENT_URI,
-            arrayOf(ContactsContract.Data.CONTACT_ID, ContactsContract.CommonDataKinds.Nickname.NAME),
+            arrayOf(ContactsContract.Data.CONTACT_ID, ContactsContract.Data.DATA1),
             "${ContactsContract.Data.MIMETYPE} = ?",
-            arrayOf(ContactsContract.CommonDataKinds.Nickname.CONTENT_ITEM_TYPE),
+            arrayOf(mimeType),
             null,
         )?.use { cursor ->
             while (cursor.moveToNext()) {
-                val nickname = cursor.getString(1).orEmpty()
-                if (nickname.isNotBlank()) found.getOrPut(cursor.getLong(0)) { mutableListOf() }.add(nickname)
+                val name = cursor.getString(1).orEmpty()
+                if (name.isNotBlank()) found.getOrPut(cursor.getLong(0)) { mutableListOf() }.add(name)
             }
         }
         return found
@@ -380,6 +483,31 @@ internal class RecipientResolver(
                 val resolved = JsonObject(obj + ("to" to JsonPrimitive(recipient.number)))
                 ToolPreparation.Ready(resolved, recipient.describe())
             }
+        }
+    }
+
+    /**
+     * Count a text or call to [number] that has just run toward [history], when the number
+     * belongs to exactly one contact (issue #450). Best-effort: it needs contacts access, and a
+     * failure here never changes the outcome of the action that already ran.
+     *
+     * Arguments:
+     *     number: The number the action reached.
+     *     history: Where the use is counted.
+     */
+    suspend fun recordUse(
+        number: String,
+        history: ContactHistory,
+    ) {
+        if (history === ContactHistory.NONE || !permissions.isGranted(READ_CONTACTS_PERMISSION)) return
+        try {
+            withContext(Dispatchers.IO) { contacts.contactKeyFor(number)?.let(history::record) }
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (
+            @Suppress("TooGenericExceptionCaught") failure: Exception,
+        ) {
+            Log.w("SottoContacts", "could not count a contact use", failure)
         }
     }
 

@@ -4,6 +4,7 @@
 package com.doyledit.sotto.voice
 
 import android.content.Context
+import com.doyledit.sotto.voice.bias.ContactSpeechBiasSource
 
 /**
  * The process-wide warm speech engine (issue #388 follow-up). Loading the streaming STT model is
@@ -28,7 +29,11 @@ object VoiceEngines {
     fun dictation(context: Context): OnDeviceDictation {
         dictation?.let { return it }
         return synchronized(this) {
-            dictation ?: OnDeviceDictation(context.applicationContext).also { dictation = it }
+            dictation
+                ?: OnDeviceDictation(
+                    context.applicationContext,
+                    ContactSpeechBiasSource.forContext(context),
+                ).also { dictation = it }
         }
     }
 

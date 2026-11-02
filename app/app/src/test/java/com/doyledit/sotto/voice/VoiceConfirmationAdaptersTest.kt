@@ -67,8 +67,11 @@ class VoiceConfirmationAdaptersTest {
             if (recorderOpen && !signalled) heard = text.substringAfterLast(". ")
         }
 
-        override fun start(handsFree: Boolean) {
-            events += "start"
+        override fun start(
+            handsFree: Boolean,
+            contactBias: Boolean,
+        ) {
+            events += if (contactBias) "start" else "start unbiased"
             signalled = false
             if (recorderOpen) {
                 // OnDeviceDictation.beginCapture returns early while a capture runs, and that
@@ -148,7 +151,8 @@ class VoiceConfirmationAdaptersTest {
                     // And again before listening, so a fresh capture always starts.
                     "cancel",
                     "released",
-                    "start",
+                    // A yes or no needs no contact names, so the capture skips the contact book.
+                    "start unbiased",
                     // The chime once the mic is hot, then the mic closed after the answer.
                     "chime",
                     "cancel",
@@ -166,9 +170,12 @@ class VoiceConfirmationAdaptersTest {
             var startedAt = -1L
             val timed =
                 object : DictationEngine by dictation {
-                    override fun start(handsFree: Boolean) {
+                    override fun start(
+                        handsFree: Boolean,
+                        contactBias: Boolean,
+                    ) {
                         startedAt = testScheduler.currentTime
-                        dictation.start(handsFree)
+                        dictation.start(handsFree, contactBias)
                     }
                 }
             val subject =
@@ -205,8 +212,11 @@ class VoiceConfirmationAdaptersTest {
             val dictation = FakeDictation(backgroundScope, answers = emptyList(), events = events)
             val failing =
                 object : DictationEngine by dictation {
-                    override fun start(handsFree: Boolean) {
-                        dictation.start(handsFree)
+                    override fun start(
+                        handsFree: Boolean,
+                        contactBias: Boolean,
+                    ) {
+                        dictation.start(handsFree, contactBias)
                         dictation.state.value = DictationState(error = "Microphone permission needed")
                     }
                 }

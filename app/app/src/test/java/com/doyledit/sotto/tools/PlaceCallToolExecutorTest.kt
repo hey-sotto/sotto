@@ -41,6 +41,7 @@ class PlaceCallToolExecutorTest {
         placer: CallPlacer = RecordingPlacer(),
         contacts: List<ContactEntry> = emptyList(),
         contactsGranted: Boolean = true,
+        history: ContactHistory = ContactHistory.NONE,
     ): PlaceCallToolExecutor =
         PlaceCallToolExecutor(
             permissions = { permission ->
@@ -49,6 +50,7 @@ class PlaceCallToolExecutorTest {
             },
             caller = placer,
             contacts = ContactResolver { contacts },
+            history = history,
         )
 
     @Test
@@ -165,5 +167,28 @@ class PlaceCallToolExecutorTest {
                     as ToolPreparation.Rejected
 
             assertEquals("ambiguous", rejected.failure.code)
+        }
+
+    @Test
+    fun aPlacedCallCountsTowardTheContactHistory() =
+        runBlocking {
+            val history = RecordingContactHistory()
+
+            executor(contacts = listOf(mom.copy(key = "mom-key")), history = history)
+                .execute("place_call", buildJsonObject { put("to", "4155550123") })
+
+            assertEquals(listOf("mom-key"), history.recorded)
+        }
+
+    @Test
+    fun aCallThatFailedCountsNothing() =
+        runBlocking {
+            val history = RecordingContactHistory()
+            val placer = RecordingPlacer().apply { throwOn = IllegalStateException("blocked") }
+
+            executor(placer = placer, contacts = listOf(mom.copy(key = "mom-key")), history = history)
+                .execute("place_call", buildJsonObject { put("to", "Mom") })
+
+            assertTrue(history.recorded.isEmpty())
         }
 }

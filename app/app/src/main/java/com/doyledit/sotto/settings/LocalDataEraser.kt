@@ -6,6 +6,7 @@ package com.doyledit.sotto.settings
 import android.content.Context
 import com.doyledit.sotto.storekey.AndroidStoreKeyVault
 import com.doyledit.sotto.sync.SyncGraph
+import com.doyledit.sotto.tools.ContactHistoryStore
 import com.doyledit.sotto.transport.LocalSocketConnector
 import com.doyledit.sotto.transport.MacPeerStore
 import com.doyledit.sotto.transport.SidecarHost
@@ -114,6 +115,9 @@ class LocalDataEraser(
                 VoicePreferencesStore.FILE,
                 OnboardingCompletionStore.FILE,
                 BlockedGrantStore.FILE,
+                // Sotto's own count of whom it texted or called (issue #450), which ranks the
+                // contact names the recognizer is biased toward.
+                ContactHistoryStore.FILE,
             )
 
         /** The eraser over this app's real stores. */

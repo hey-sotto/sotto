@@ -528,7 +528,38 @@ the **phone edge** and in **packaging**:
   the post-pin first-token latency) are `test:hardware` and unverified.
 - Voice: on-device STT/TTS on the phone is the canonical architecture (sherpa-onnx); the
   Mac fused `/v1/voice/turn` path is an optional, unused server fallback (spec ratified in
-  #242). The live loop now streams TTS and supports barge-in (#241): a `StreamingSpeechSegmenter`
+  #242). The dictation recognizer is **biased toward commands and contact names** (#450,
+  audio.md section 11): greedy decoding heard "text Mom" as "textman", so it now runs
+  `modified_beam_search` (8 paths, hotword score 2.0) and each capture creates its stream with
+  `createStream(hotwords)` rebuilt from the contact book (`ContactSpeechBiasSource`, no model
+  reload): `SET A TIMER`/`SET AN ALARM`/`REMIND ME` plus `TEXT`/`CALL`/`SEND A MESSAGE TO` each
+  selected contact's **full** name (`HotwordPhrases`). Never add first-name phrases (sherpa ends a
+  match at a complete phrase, so `TEXT JANE` switches `TEXT JANE DOE` off) and never boost a bare
+  name. Contacts come from `READ_CONTACTS` only (never call log or SMS): all of them up to 50,
+  otherwise starred by pin, then nickname/relation, then Sotto's own local count of executed
+  texts and calls (`ContactHistoryStore`, cleared by Erase everything), capped at 50
+  (`HotwordContactSelector`). The final transcript then gets a strict slot-only name correction
+  against the whole book (`TranscriptNameCorrector`: after an exact command, 0.34 Metaphone+spelling
+  threshold, 3-letter minimum, pronouns untouched, abstains on a
+  rival naming someone else). Only the slot's **first word** is ever rewritten, and only to a
+  one-word name or a first name (`TEXT TOMMY HOW` becomes `TEXT TOM HOW`). Two-word span
+  correction was **removed**: it turned "TEXT BEN CAN YOU" with two Bens into one Ben nobody
+  named, so `CALL JOHN SMYTH` stays as heard. Do not bring it back. A slot whose first word is a
+  saved first name is never corrected (the resolver asks). A fused first word like
+  `TEXTMAN` is scored whole against `TEXT<name>` and abstains when Dad is in the book too, by
+  design; a fused `CALL` also needs the remainder alone within 0.34, or Callahan becomes a call.
+  A failed correction keeps the raw text, and confirmation (yes/no) captures start with
+  `contactBias = false`, so they read no contacts. `ContactHistoryStore` instances share one lock
+  and never evict the contact just recorded. `ContactResolver` widens a
+  one-word match with same-sounding first names and with names it prefixes (`mo` asks between Mo
+  and Mom). Three sherpa 1.13.3 gotchas, enforced in `SttDecoding`: hotwords must be **uppercase**
+  (lowercase is silently ignored, accents are folded), `modelingUnit` must be `"bpe"` (the `""`
+  default calls `SHERPA_ONNX_EXIT` on the first hotword and kills the app), and **no hotwords
+  under greedy search** (null encoder). The `stt-en/bpe.vocab` that beam search needs is generated
+  by `fetch-sherpa-models.sh` from the model's Apache-2.0 `bpe.model` with pinned hashes (not
+  `case-en/bpe.vocab`, a different vocabulary); without it the phone falls back to greedy with no
+  hotwords. Real-voice accuracy on the owner's phone and the extra decode cost are `test:hardware`.
+  The live loop now streams TTS and supports barge-in (#241): a `StreamingSpeechSegmenter`
   hands each completed sentence of the streaming reply to `OnDeviceTts.startStreaming`/`submit`
   as the model generates, so the first words are audible before the reply finishes (the
   design's latency trick), and `VoiceModeScreen` keeps the mic live during Speaking so a

@@ -4,6 +4,7 @@
 package com.doyledit.sotto.settings
 
 import com.doyledit.sotto.storekey.AndroidStoreKeyVault
+import com.doyledit.sotto.tools.ContactHistoryStore
 import com.doyledit.sotto.tools.ToolPolicyStore
 import com.doyledit.sotto.ui.onboarding.OnboardingCompletionStore
 import com.doyledit.sotto.ui.tools.BlockedGrantStore
@@ -168,6 +169,7 @@ class LocalDataEraserTest {
                 VoicePreferencesStore.FILE,
                 OnboardingCompletionStore.FILE,
                 BlockedGrantStore.FILE,
+                ContactHistoryStore.FILE,
             ),
             LocalDataEraser.PREFERENCE_FILES,
         )
@@ -184,4 +186,19 @@ class LocalDataEraserTest {
             ToolPolicyStore.FILE_NAME in LocalDataEraser.ERASABLE_FILES,
         )
     }
+
+    @Test
+    fun eraseEverythingEmptiesTheContactHistory() =
+        runBlocking {
+            // The history (whom Sotto texted or called) is a preference file with no cache, so the
+            // erase's clear of that file is what empties it.
+            filesDir = tmp.newFolder("files")
+            val historyPrefs = FakePreferenceBackend()
+            val history = ContactHistoryStore(historyPrefs)
+            history.record("mom")
+
+            LocalDataEraser(filesDir = filesDir, preferences = listOf(historyPrefs)).eraseEverything()
+
+            assertTrue(history.uses().isEmpty())
+        }
 }

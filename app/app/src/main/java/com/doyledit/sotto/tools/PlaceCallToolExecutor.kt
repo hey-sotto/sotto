@@ -48,11 +48,14 @@ fun interface CallPlacer {
  *     caller: The call-placement seam.
  *     contacts: Resolves a contact name in `to` to a number. The default knows no contacts, so a
  *         name is refused; a number never needs it.
+ *     history: Counts each call that was actually placed to a contact, which ranks the names
+ *         the speech recognizer is biased toward (issue #450). The default counts nothing.
  */
 class PlaceCallToolExecutor(
     private val permissions: RuntimePermissionState,
     private val caller: CallPlacer,
     contacts: ContactResolver = ContactResolver { emptyList() },
+    private val history: ContactHistory = ContactHistory.NONE,
 ) : DeviceToolExecutor {
     private val recipients = RecipientResolver(contacts, permissions)
 
@@ -78,7 +81,10 @@ class PlaceCallToolExecutor(
             else ->
                 when (val recipient = recipients.resolve(to)) {
                     is Recipient.Rejected -> recipient.failure
-                    is Recipient.Resolved -> placeCall(recipient.number)
+                    is Recipient.Resolved ->
+                        placeCall(recipient.number).also { outcome ->
+                            if (outcome is ToolOutcome.Ok) recipients.recordUse(recipient.number, history)
+                        }
                 }
         }
     }
@@ -116,6 +122,7 @@ class PlaceCallToolExecutor(
                     app.startActivity(intent)
                 },
                 contacts = ContactResolver(ContentResolverContactSource(app)),
+                history = ContactHistoryStore.forContext(app),
             )
         }
     }
