@@ -29,6 +29,8 @@ class FallbackChatCompletionsClientTest {
         override fun stream(
             messages: List<ChatMessage>,
             voice: Boolean,
+            turnId: String?,
+            binding: ChatBinding?,
         ): Flow<StreamEvent> =
             flow {
                 calls += 1
@@ -49,6 +51,8 @@ class FallbackChatCompletionsClientTest {
         override fun stream(
             messages: List<ChatMessage>,
             voice: Boolean,
+            turnId: String?,
+            binding: ChatBinding?,
         ): Flow<StreamEvent> =
             flow {
                 calls += 1

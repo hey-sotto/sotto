@@ -39,9 +39,12 @@ class OnDeviceChatCompletionsClient(
 ) : LocalCompletions {
     override fun isReady(): Boolean = llm.isReady()
 
+    // The phone's own model never reaches the Mac, so the turn id and chat binding are ignored.
     override fun stream(
         messages: List<ChatMessage>,
         voice: Boolean,
+        turnId: String?,
+        binding: ChatBinding?,
     ): Flow<StreamEvent> =
         flow {
             if (!llm.isReady()) {

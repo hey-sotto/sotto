@@ -8,7 +8,6 @@ import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -73,41 +72,16 @@ class TunnelingChatsClientTest {
         runBlocking {
             val page =
                 """{"items":[""" +
-                    """{"id":"c1","project_id":null,"title":"Groceries","created_at":2.0},""" +
+                    """{"id":"c1","project_id":"p-default","title":"Groceries","created_at":2.0},""" +
                     """{"id":"c2","project_id":null,"title":null,"created_at":1.0}""" +
                     """],"next_cursor":null}"""
             val (chats, connector) = client(server(response("200 OK", page)))
 
             val result = chats.list()
 
-            assertEquals(listOf(Chat("c1", "Groceries", 2.0), Chat("c2", null, 1.0)), result)
+            // The project rides along so opening a chat can address it under its project (#444).
+            assertEquals(listOf(Chat("c1", "Groceries", 2.0, "p-default"), Chat("c2", null, 1.0)), result)
             assertTrue(connector.lastRequest(), connector.lastRequest().contains("GET /v1/chats?limit=200 HTTP/1.1"))
-        }
-
-    @Test
-    fun createSendsTitleAndReturnsTheServerChat() =
-        runBlocking {
-            val created = """{"id":"new1","project_id":null,"title":"Trip","created_at":9.0}"""
-            val (chats, connector) = client(server(response("201 Created", created)))
-
-            val result = chats.create("Trip")
-
-            assertEquals(Chat("new1", "Trip", 9.0), result)
-            val request = connector.lastRequest()
-            assertTrue(request, request.contains("POST /v1/chats HTTP/1.1"))
-            assertTrue(request, request.contains("\"title\":\"Trip\""))
-        }
-
-    @Test
-    fun createOmitsABlankTitleAsNull() =
-        runBlocking {
-            val created = """{"id":"new2","project_id":null,"title":null,"created_at":3.0}"""
-            val (chats, connector) = client(server(response("201 Created", created)))
-
-            val result = chats.create("   ")
-
-            assertNull(result.title)
-            assertTrue(connector.lastRequest(), connector.lastRequest().contains("\"title\":null"))
         }
 
     @Test
@@ -162,6 +136,79 @@ class TunnelingChatsClientTest {
                 connector.lastRequest().contains("GET /v1/chats/c1/messages?limit=200 HTTP/1.1"),
             )
         }
+
+    @Test
+    fun messagesFollowTheCursorToTheNewestMessages() =
+        runBlocking {
+            // A long chat spans several oldest-first pages; reopening it must reach the latest
+            // exchange, which is the context the next turn needs (#444).
+            val first =
+                """{"items":[{"id":"m1","chat_id":"c1","role":"user","content":"oldest","created_at":1.0}],""" +
+                    """"next_cursor":"eyJ0IjoxLjB9+/="}"""
+            val last =
+                """{"items":[{"id":"m2","chat_id":"c1","role":"assistant","content":"newest","created_at":2.0}],""" +
+                    """"next_cursor":null}"""
+            val (chats, connector) = client(server(response("200 OK", first)), server(response("200 OK", last)))
+
+            val result = chats.messages("c1")
+
+            assertEquals(listOf(ChatMessage(Role.User, "oldest"), ChatMessage(Role.Assistant, "newest")), result)
+            val second = connector.requests[1].toByteArray().decodeToString()
+            val expected = "GET /v1/chats/c1/messages?limit=200&cursor=eyJ0IjoxLjB9%2B%2F%3D HTTP/1.1"
+            assertTrue(second, second.contains(expected))
+        }
+
+    @Test
+    fun messagesThrowWhenALaterPageFails() {
+        val first =
+            """{"items":[{"id":"m1","chat_id":"c1","role":"user","content":"hi","created_at":1.0}],""" +
+                """"next_cursor":"next"}"""
+        val (chats, _) = client(server(response("200 OK", first)), server(response("500 Internal Server Error", "{}")))
+
+        assertThrows(IllegalStateException::class.java) { runBlocking { chats.messages("c1") } }
+    }
+
+    private fun messagePage(
+        from: Int,
+        count: Int,
+        next: String?,
+    ): String {
+        val items =
+            (from until from + count).joinToString(",") {
+                """{"id":"m$it","chat_id":"c1","role":"user","content":"msg $it","created_at":$it.0}"""
+            }
+        val cursor = next?.let { "\"$it\"" } ?: "null"
+        return """{"items":[$items],"next_cursor":$cursor}"""
+    }
+
+    @Test
+    fun aLongChatKeepsOnlyItsNewestMessages() =
+        runBlocking {
+            // Paging runs to the end, keeping a sliding window of the newest 200, so the
+            // transcript always ends at the latest exchange and stays bounded.
+            val (chats, _) =
+                client(
+                    server(response("200 OK", messagePage(from = 0, count = 150, next = "p2"))),
+                    server(response("200 OK", messagePage(from = 150, count = 100, next = null))),
+                )
+
+            val result = chats.messages("c1")
+
+            assertEquals(200, result.size)
+            assertEquals(ChatMessage(Role.User, "msg 50"), result.first())
+            assertEquals(ChatMessage(Role.User, "msg 249"), result.last())
+        }
+
+    @Test
+    fun aListThatNeverEndsFailsTheLoadInsteadOfReturningAPartialTranscript() {
+        // A server that keeps handing back a cursor trips the runaway guard. Returning what was
+        // read would bind the chat to a transcript that is missing its newest messages.
+        val endless = Array(3) { server(response("200 OK", messagePage(from = it, count = 1, next = "again"))) }
+        val connector = FakeConnector(*endless)
+        val chats = TunnelingChatsClient(connector, MacPeer(MAC), maxMessagePages = 3)
+
+        assertThrows(IllegalStateException::class.java) { runBlocking { chats.messages("c1") } }
+    }
 
     @Test
     fun listThrowsWhenTheTunnelCannotOpen() {

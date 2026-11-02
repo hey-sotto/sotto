@@ -8,6 +8,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** How long a chat opened from the drawer may take to load before it counts as failed. */
+internal const val CHAT_LOAD_TIMEOUT_MS: Long = 15_000L
 
 /**
  * The drawer's chat-management logic (issue #227), split out of [ConversationViewModel]
@@ -20,9 +24,10 @@ import kotlinx.coroutines.launch
  *     chatsClient: The transport-backed source of the canonical chat list.
  *     state: The ViewModel's state holder, shared so recents and the transcript stay one
  *         source of truth.
- *     scope: The ViewModel's coroutine scope; every call launches on it.
- *     cancelStream: Tears down any in-flight completion turn (create, delete-of-open, and
- *         select each abandon the current turn).
+ *     scope: The ViewModel's coroutine scope; every call that reaches the Mac launches on it.
+ *     cancelStream: Leaves the current conversation: tears down any in-flight turn and drops
+ *         a failed turn's retry. Called only when the open chat actually changes (New chat,
+ *         opening a different chat, deleting the open chat).
  *     onFailure: Surfaces a transport failure as a user-visible error.
  */
 internal class ChatManager(
@@ -33,8 +38,8 @@ internal class ChatManager(
     private val onFailure: (Throwable) -> Unit,
 ) {
     // Ordering for list reads. A read answers with the list as it was when the Mac
-    // served it, so it must not land over a newer read, or over a create, rename, or
-    // delete that this manager applied after the read began (that would bring a deleted
+    // served it, so it must not land over a newer read, or over a rename or delete that
+    // this manager applied after the read began (that would bring a deleted
     // chat back or revert a rename). Every access runs on the scope's main dispatcher.
     private var readsStarted = 0
     private var newestReadApplied = 0
@@ -85,37 +90,23 @@ internal class ChatManager(
         }
     }
 
-    /** Apply a create, rename, or delete the Mac confirmed, invalidating reads in flight. */
+    /** Apply a rename or delete the Mac confirmed, invalidating reads in flight. */
     private fun applyChange(reduce: (ConversationUiState) -> ConversationUiState) {
         changesApplied++
         state.update(reduce)
     }
 
-    /** Create a real, empty chat on the Mac and open it, clearing the transcript at once. */
-    fun create() {
+    /**
+     * Start a new conversation bound to no chat. Nothing is created on the Mac: the first
+     * send creates the chat and the Mac titles it (issue #444), so New chat leaves no empty
+     * row in the drawer.
+     */
+    fun startNew() {
         cancelStream()
-        val priorSelection = state.value.selectedChatId
-        state.update { it.copy(messages = emptyList(), input = "", error = null, isStreaming = false) }
-        scope.launch {
-            runCatching { chatsClient.create() }
-                // The create round-trip is async: if the user opened a specific chat while
-                // it was in flight, adopt the new chat into the recents but do not yank the
-                // selection or transcript away from where they navigated. Only open it when
-                // the selection is still where create() left it.
-                .onSuccess { chat ->
-                    applyChange {
-                        if (it.selectedChatId == priorSelection) {
-                            reduceChatCreated(it, chat)
-                        } else {
-                            reduceChatRecorded(it, chat)
-                        }
-                    }
-                }
-                .onFailure { onFailure(it) }
-        }
+        state.update(::reduceNewChat)
     }
 
-    /** Delete a chat on the Mac; if it was the open chat, fall back to an empty New chat. */
+    /** Delete a chat on the Mac; if it was the open chat, fall back to an unbound New chat. */
     fun delete(id: String) {
         scope.launch {
             runCatching { chatsClient.delete(id) }
@@ -139,21 +130,32 @@ internal class ChatManager(
         }
     }
 
-    /** Open an existing chat, loading its transcript from the Mac. */
+    /**
+     * Open an existing chat, loading its transcript from the Mac, and bind the conversation
+     * to it so the next send appends to that chat (issue #444). Sending waits for the load,
+     * and a failed load leaves an unbound conversation with an error.
+     */
     fun select(id: String) {
         if (id == state.value.selectedChatId) return
         cancelStream()
-        state.update { it.copy(selectedChatId = id, error = null, isStreaming = false) }
+        state.update { reduceChatSelected(it, id) }
         scope.launch {
-            runCatching { chatsClient.messages(id) }
-                // Only apply the transcript while its chat is still selected: a slow load
-                // for a chat the user has since switched away from (or a fresh New chat)
-                // must not clobber the visible transcript. This mirrors reduceHistoryLoaded
-                // on the project path.
+            // Each outcome applies only while this chat is still the one loading: a slow load
+            // for a chat the user has since left (another chat, a New chat) must not touch the
+            // conversation now on screen.
+            // A load past its deadline fails like any other: a hung one would block sending, and
+            // keep voice mode's mic closed, for good. withTimeoutOrNull rather than withTimeout,
+            // since the latter's expiry is a CancellationException and would be rethrown.
+            runCatching { withTimeoutOrNull(CHAT_LOAD_TIMEOUT_MS) { chatsClient.messages(id) } }
                 .onSuccess { messages ->
-                    state.update { if (it.selectedChatId == id) it.copy(messages = messages) else it }
+                    state.update {
+                        if (messages == null) reduceChatLoadFailed(it, id) else reduceChatLoaded(it, id, messages)
+                    }
                 }
-                .onFailure { onFailure(it) }
+                .onFailure { failure ->
+                    if (failure is CancellationException) throw failure
+                    state.update { reduceChatLoadFailed(it, id) }
+                }
         }
     }
 

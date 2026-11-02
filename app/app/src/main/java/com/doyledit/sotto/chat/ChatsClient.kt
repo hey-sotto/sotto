@@ -5,8 +5,9 @@ package com.doyledit.sotto.chat
 
 /**
  * Manages the canonical chat list on the Mac orchestrator (docs/specs/data-and-rest.md
- * sections 4.4 to 4.9) over the iroh sidecar: list, create, rename, delete, and load a
- * chat's messages.
+ * sections 4.4 to 4.9) over the iroh sidecar: list, rename, delete, and load a chat's
+ * messages. There is no create: a chat is created by the first turn sent without a chat id,
+ * which the conversation then binds to (docs/specs/api.md 7.3, issue #444).
  *
  * The [ConversationViewModel] depends only on this narrow interface, not on the
  * transport. The production implementation ([TunnelingChatsClient]) dials the Mac over
@@ -23,14 +24,6 @@ interface ChatsClient {
      * @return the chats, or an empty list when none exist.
      */
     suspend fun list(): List<Chat>
-
-    /**
-     * Creates a new, empty chat on the Mac.
-     *
-     * @param title an optional title; a null or blank title leaves the chat unnamed.
-     * @return the created chat, with its server-assigned id.
-     */
-    suspend fun create(title: String? = null): Chat
 
     /**
      * Renames a chat, setting or clearing its title.

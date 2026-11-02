@@ -34,6 +34,10 @@ import java.io.OutputStream
  * and `tunnel.open` control handshake (NDJSON, transport spec 2.2/2.5) to dial the
  * Mac by [macNodeId], then writes an HTTP POST to `/v1/chat/completions` over the
  * now-raw passthrough and decodes the streamed SSE response with [ChatStreamParser].
+ * The request carries the conversation's chat binding as the routing headers, and the
+ * routing ids the Mac echoes in the response head arrive first as a [StreamEvent.Routed]
+ * (docs/specs/api.md 7.1 and 7.4, issue #444); [completionRequest] and [readResponseHead]
+ * hold that framing.
  * The sidecar delivers the response as HTTP/1.1 chunked, whose chunk-size lines the
  * parser ignores (they are not `data:` frames), so no explicit de-chunking is needed
  * for the small one-frame-per-chunk events the orchestrator emits.
@@ -51,12 +55,8 @@ class TunnelingChatCompletionsClient(
     override fun stream(
         messages: List<ChatMessage>,
         voice: Boolean,
-    ): Flow<StreamEvent> = stream(messages, voice, null)
-
-    override fun stream(
-        messages: List<ChatMessage>,
-        voice: Boolean,
         turnId: String?,
+        binding: ChatBinding?,
     ): Flow<StreamEvent> =
         flow {
             connector.open().use { connection ->
@@ -72,7 +72,7 @@ class TunnelingChatCompletionsClient(
                     return@use
                 }
 
-                output.write(httpRequest(messages, voice, turnId).toByteArray())
+                output.write(completionRequest(json, model, messages, voice, turnId, binding).toByteArray())
                 output.flush()
                 streamHttpResponse(reader)
             }
@@ -81,7 +81,8 @@ class TunnelingChatCompletionsClient(
             .flowOn(ioDispatcher)
 
     private suspend fun FlowCollector<StreamEvent>.streamHttpResponse(reader: BufferedReader) {
-        val code = readHttpStatus(reader)
+        val head = readResponseHead(reader)
+        val code = head.status
         if (code == null) {
             // No status line at all: the tunnel opened but nothing on the far side answered
             // (the orchestrator is stopped), which is an unreachable Mac, not a Mac error.
@@ -89,29 +90,17 @@ class TunnelingChatCompletionsClient(
             return
         }
         if (code !in HTTP_OK_MIN..HTTP_OK_MAX) {
-            // Read the error body so a locked Mac (503 orchestrator_locked, api.md 9) is
-            // surfaced as its own code. That lets the unlocking decorator retry only a
-            // genuinely locked turn, rather than probing readiness on every HTTP error. The
-            // substring match is robust to chunk framing (the token is not split in a small
-            // single-chunk body), the same tolerance the readiness probe uses.
-            val body = reader.readText()
-            val failureCode =
-                if (code == HTTP_LOCKED && body.contains(ORCHESTRATOR_LOCKED)) ORCHESTRATOR_LOCKED else MAC_HTTP_ERROR
-            emit(StreamEvent.Failed("the server returned HTTP $code", failureCode))
+            // Read the error body so a locked Mac and a chat the Mac no longer has surface as
+            // their own codes ([httpFailure]); every other status is a plain HTTP error.
+            emit(httpFailure(code, reader.readText()))
             return
         }
+        // The echoed ids come first, ahead of any content, so the conversation binds to the
+        // chat this turn landed in even if the stream dies later (issue #444).
+        head.routed()?.let { emit(it) }
         if (!emitSseEvents(reader)) {
             emit(StreamEvent.Failed("the stream ended before completion", MAC_UNREACHABLE))
         }
-    }
-
-    /** Read the status line and drain response headers; return the status code, or null. */
-    private fun readHttpStatus(reader: BufferedReader): Int? {
-        val code = reader.readLine()?.split(" ")?.getOrNull(1)?.toIntOrNull()
-        do {
-            val header = reader.readLine()
-        } while (!header.isNullOrEmpty())
-        return code
     }
 
     /**
@@ -183,31 +172,6 @@ class TunnelingChatCompletionsClient(
                 },
         )
 
-    private fun httpRequest(
-        messages: List<ChatMessage>,
-        voice: Boolean,
-        turnId: String?,
-    ): String {
-        val body =
-            json.encodeToString(
-                ChatCompletionRequest.serializer(),
-                ChatCompletionRequest(model, messages.map { it.toWire() }),
-            )
-        return buildString {
-            append("POST /v1/chat/completions HTTP/1.1\r\n")
-            append("Host: sotto\r\n")
-            append("Content-Type: application/json\r\n")
-            append("Accept: text/event-stream\r\n")
-            if (voice) append("X-Sotto-Voice: true\r\n")
-            // Only a well-formed id: the Mac refuses anything else with a 400, and a value that is
-            // not plain text must never reach the header block.
-            turnId?.takeIf(TURN_ID_FORMAT::matches)?.let { append("X-Sotto-Turn-Id: $it\r\n") }
-            append("Content-Length: ${body.toByteArray().size}\r\n")
-            append("Connection: close\r\n\r\n")
-            append(body)
-        }
-    }
-
     companion object {
         /** The `X-Sotto-Turn-Id` format the Mac accepts (api.md); anything else is not sent. */
         val TURN_ID_FORMAT: Regex = Regex("^[0-9A-Za-z-]{8,64}$")
@@ -231,6 +195,14 @@ class TunnelingChatCompletionsClient(
         const val ORCHESTRATOR_LOCKED = "orchestrator_locked"
 
         /**
+         * The failure code for a turn whose bound chat the Mac no longer has: a `404` with
+         * `chat_not_found` or `project_not_found` (api.md 7.3 rule 4), because the chat was
+         * deleted on the Mac, its project was, or the phone now talks to another Mac (issue
+         * #444). The conversation unbinds and gives the message back rather than resending it.
+         */
+        const val CHAT_GONE = "chat_gone"
+
+        /**
          * The one model alias the Mac serves; it answers with whichever model is in use
          * and names it in each chunk's `model`.
          */
@@ -240,7 +212,6 @@ class TunnelingChatCompletionsClient(
         private const val PROTOCOL_VERSION = 1
         private const val HTTP_OK_MIN = 200
         private const val HTTP_OK_MAX = 299
-        private const val HTTP_LOCKED = 503
         private val DEFAULT_JSON =
             Json {
                 ignoreUnknownKeys = true
@@ -249,26 +220,5 @@ class TunnelingChatCompletionsClient(
     }
 }
 
-/** A transcript message as the completion request carries it. */
-private fun ChatMessage.toWire() =
-    WireMessage(
-        role =
-            when (role) {
-                Role.User -> "user"
-                Role.Assistant -> "assistant"
-            },
-        content = content,
-    )
-
 @Serializable
 private data class ControlRequest(val id: String, val method: String, val params: JsonObject)
-
-@Serializable
-private data class ChatCompletionRequest(
-    val model: String,
-    val messages: List<WireMessage>,
-    val stream: Boolean = true,
-)
-
-@Serializable
-private data class WireMessage(val role: String, val content: String)
