@@ -251,7 +251,8 @@ type AgentEvent = AssistantTextDelta | ClientToolCallRequested | TurnCompleted
    instant; the assembler never reads the system clock itself). The clock itself is
    **not** in this block, and neither is the delivery mode: both ride the turn note at the
    end of each user message (section 7.1), in the request only, never in stored history.
-   The block tells the model to use that time when the question needs it.
+   The block tells the model to use that time when the question needs it; the persona
+   tells it never to quote the note.
    When the window holds no user message, the note ends the system message instead.
 3. Enabled tools as callable functions (returned separately, attached to `ModelRequest.tools`), plus the disabled tools as a visible-only catalog appended to the system message text.
 4. Project instructions, if the chat belongs to a project.
@@ -285,7 +286,7 @@ The single system `ModelMessage` carries blocks 1 through 6 as labeled sections;
           [Sotto: <the note it was first sent with>]
 ...
 [user]    <latest user message>
-          [Sotto: <weekday>, <date>, <HH:MM> <zone>. Reply will be spoken: plain speech, a sentence or two unless asked for more.]
+          [Sotto: <weekday>, <date>, <HH:MM> <zone>. Reply will be spoken: plain conversational speech with no markdown, code fences, bullets, or tables, a sentence or two unless asked for more.]
 ```
 
 The notes block is static per model, never per turn: it is read from a shipped file keyed by the backend tag, so it is byte-identical across turns for a given model and does not break the prefix cache the way a changing value in the system message would (section 7.3). The notes are tuned offline on a separate tuning taskset and accepted once on the scored suite, so a model that gains nothing from them ships without a file.
@@ -299,21 +300,25 @@ the present. That failure mode is what the eval suite's `factual_correctness` an
 
 One persona serves every turn. It does not change with the delivery mode, so a voice turn
 and a text turn of the same project send the same system message byte for byte (section
-7.3). It keeps the identity, the accuracy and honesty rule, the OFF-tool rule, and both
-modes' formatting, each tied to the turn note (`SYSTEM_PROMPT` in `agent.py`, two
-paragraphs joined by one newline):
+7.3). It carries the identity, the shown-reply formatting, the accuracy and honesty rule,
+the OFF-tool rule, and how to read the turn note (`SYSTEM_PROMPT` in `agent.py`, one
+paragraph):
 
-> You are Sotto, a private, self-hosted assistant. Be helpful, accurate, and clear. Answer directly and get to the point. If you are unsure or lack the information, say so instead of guessing. Only call a tool that is provided to you as callable. If the user asks for something only an OFF tool can do, say plainly that the capability is off and that they can enable it in the Sotto app, and do not invent a call.
->
-> Each user message ends with a bracketed note added by the Sotto app, not typed by the user. It gives the time the message was sent and whether your reply will be spoken or shown on screen. Follow the note on the latest message. Use its time when the question needs it, but never quote the note or talk about it. If the reply will be spoken, it is read aloud: use plain conversational sentences only, with no markdown, code fences, bullet characters, tables, or emoji, and keep it to a sentence or two unless the user asks for more. If the reply will be shown on screen, give enough detail to be genuinely useful and use Markdown when it helps the reader: short headings, bold for emphasis, tables, bulleted or numbered lists, and fenced code blocks with a language tag.
+> You are Sotto, a private, self-hosted assistant. Be helpful, accurate, and clear. Answer directly and get to the point, while giving enough detail to be genuinely useful. Format replies in Markdown when it helps the reader: short headings, bold for emphasis, tables, bulleted or numbered lists, and fenced code blocks with a language tag. If you are unsure or lack the information, say so instead of guessing. Only call a tool that is provided to you as callable. If the user asks for something only an OFF tool can do, say plainly that the capability is off and that they can enable it in the Sotto app, and do not invent a call. Each user message ends with a bracketed note added by the Sotto app, not typed by the user. It gives the time the message was sent and whether your reply will be spoken or shown on screen. Follow the note on the latest message, and never quote it.
+
+The spoken rules live only in the spoken note, never in the shared persona. A live eval on
+the mini showed why: any "when spoken" rule in the shared system message made
+`gemma4:31b-mlx` stop calling `send_sms` for "text my brother on the way", and one wording
+falsely claimed the text was sent 8 of 16 times. With the spoken rules in the note, the
+full suite scored 339 of 364 (against 336 for the earlier prompt), with no loss on voice
+formatting and no false "sent" claims.
 
 The turn note (`render_turn_note`) follows each user message's content after a blank line.
-The spoken form repeats the brevity rule, with the persona's exception for a user who asks
-for more, next to where the reply is generated, at a cost of a few tokens per user message
-and none to the system message:
+It costs a couple of dozen tokens per spoken user message and nothing in the system
+message:
 
 ```
-[Sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be spoken: plain speech, a sentence or two unless asked for more.]
+[Sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be spoken: plain conversational speech with no markdown, code fences, bullets, or tables, a sentence or two unless asked for more.]
 [Sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be shown on screen.]
 ```
 

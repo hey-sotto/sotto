@@ -71,23 +71,20 @@ _AUDIT_RISK: dict[RiskTier, str] = {"low": "low", "med": "medium", "high": "high
 # by prefix, and the ~1,100 tokens of tool declarations follow the system text, so a
 # persona that differed by mode would keep two copies of everything after it and the
 # two would evict each other. The mode rides the note at the end of each user message
-# instead (render_turn_note), and the persona says how to read it.
+# instead (render_turn_note), and the persona says how to read it. The persona carries
+# the shown-reply guidance only; the spoken rules live in the spoken note.
 SYSTEM_PROMPT = (
     "You are Sotto, a private, self-hosted assistant. Be helpful, accurate, and clear. "
-    "Answer directly and get to the point. If you are unsure or lack the information, say "
-    "so instead of guessing. Only call a tool that is provided to you as callable. If the "
-    "user asks for something only an OFF tool can do, say plainly that the capability is "
-    "off and that they can enable it in the Sotto app, and do not invent a call.\n"
-    "Each user message ends with a bracketed note added by the Sotto app, not typed by "
-    "the user. It gives the time the message was sent and whether your reply will be "
-    "spoken or shown on screen. Follow the note on the latest message. Use its time when "
-    "the question needs it, but never quote the note or talk about it. If the reply will "
-    "be spoken, it is read aloud: use plain conversational sentences only, with no "
-    "markdown, code fences, bullet characters, tables, or emoji, and keep it to a "
-    "sentence or two unless the user asks for more. If the reply will be shown on "
-    "screen, give enough detail to be genuinely useful and use Markdown when it helps the "
-    "reader: short headings, bold for emphasis, tables, bulleted or numbered lists, and "
-    "fenced code blocks with a language tag."
+    "Answer directly and get to the point, while giving enough detail to be genuinely "
+    "useful. Format replies in Markdown when it helps the reader: short headings, bold for "
+    "emphasis, tables, bulleted or numbered lists, and fenced code blocks with a language "
+    "tag. If you are unsure or lack the information, say so instead of guessing. Only call "
+    "a tool that is provided to you as callable. If the user asks for something only an "
+    "OFF tool can do, say plainly that the capability is off and that they can enable it "
+    "in the Sotto app, and do not invent a call. Each user message ends with a bracketed "
+    "note added by the Sotto app, not typed by the user. It gives the time the message "
+    "was sent and whether your reply will be spoken or shown on screen. Follow the note "
+    "on the latest message, and never quote it."
 )
 
 
@@ -118,7 +115,7 @@ def render_context_block() -> str:
     return (
         "## Current context\n"
         "The current local date and time is in the note at the end of the latest user "
-        "message. Use it when the question needs it.\n"
+        "message. Use that time when the question needs it.\n"
         "You have no live access to the internet, the owner's accounts, or external "
         "services except through the tools provided this turn. If asked for something "
         "only knowable live (current prices, unread messages, today's news), say you "
@@ -131,9 +128,14 @@ def render_context_block() -> str:
     )
 
 
-# The spoken note repeats the brevity rule next to where the reply is generated. It
-# costs a few tokens per user message and leaves the system message untouched.
-_SPOKEN_DELIVERY = "Reply will be spoken: plain speech, a sentence or two unless asked for more."
+# The spoken rules live only in the spoken note, never in the shared persona: any
+# "when spoken" rule in the system message made the model stop calling tools
+# (agent-loop.md 7.1). They cost a couple of dozen tokens per spoken user message and
+# leave the system message untouched.
+_SPOKEN_DELIVERY = (
+    "Reply will be spoken: plain conversational speech with no markdown, code fences, "
+    "bullets, or tables, a sentence or two unless asked for more."
+)
 _SHOWN_DELIVERY = "Reply will be shown on screen."
 
 
@@ -147,8 +149,8 @@ def render_turn_note(now: datetime | None, *, voice: bool) -> str:
 
     Returns:
         The note, for example
-        ``[Sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be spoken: plain speech, a
-        sentence or two unless asked for more.]`` or, with no ``now``,
+        ``[Sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be shown on screen.]`` or,
+        with no ``now``,
         ``[Sotto: Reply will be shown on screen.]``.
     """
     delivery = _SPOKEN_DELIVERY if voice else _SHOWN_DELIVERY

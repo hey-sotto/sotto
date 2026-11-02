@@ -30,7 +30,8 @@ def test_build_request_marks_a_voice_task_spoken_with_the_shared_system_message(
     assert voice.messages[0].role == "system"
     assert voice.messages[0].content == text.messages[0].content
     assert voice.messages[-1].content.endswith(
-        "Reply will be spoken: plain speech, a sentence or two unless asked for more.]"
+        "Reply will be spoken: plain conversational speech with no markdown, code fences, "
+        "bullets, or tables, a sentence or two unless asked for more.]"
     )
 
 
@@ -57,7 +58,8 @@ def test_seeded_user_messages_carry_the_pinned_note_whatever_ran_before():
     assert first.messages[1].content == again.messages[1].content
     assert first.messages[1].content == (
         "hello\n\n[Sotto: Friday, 2026-08-21, 14:30 PDT. "
-        "Reply will be spoken: plain speech, a sentence or two unless asked for more.]"
+        "Reply will be spoken: plain conversational speech with no markdown, code fences, "
+        "bullets, or tables, a sentence or two unless asked for more.]"
     )
 
 

@@ -247,9 +247,10 @@ def test_core_prompt_has_the_persona_the_context_block_and_both_notes():
     text = render_core_prompt()
     assert "## Persona" in text
     assert "## Current context" in text
-    assert "read aloud" in text
     assert (
-        "Reply will be spoken: plain speech, a sentence or two unless asked for more.]" in text
+        "Reply will be spoken: plain conversational speech with no markdown, code fences, "
+        "bullets, or tables, a sentence or two unless asked for more.]"
+        in text
         and "Reply will be shown on screen.]" in text
     )
 

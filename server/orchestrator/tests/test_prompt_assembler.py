@@ -63,27 +63,35 @@ def test_voice_and_text_turns_share_one_system_message() -> None:
     assert voice[0].content == text[0].content
 
 
-def test_the_persona_carries_both_formats_keyed_to_the_delivery_note() -> None:
-    """The shared persona explains the note and keeps both modes' formatting rules,
-    each tied to the note rather than chosen by the mode."""
-    assert "Your reply will be read aloud" not in SYSTEM_PROMPT
-    assert "ends with a bracketed note added by the Sotto app" in SYSTEM_PROMPT
-    assert "Markdown" in SYSTEM_PROMPT  # the shown-on-screen rule
-    assert "no markdown" in SYSTEM_PROMPT  # the spoken rule
-    assert "sentence or two" in SYSTEM_PROMPT
-    assert "OFF tool" in SYSTEM_PROMPT  # the OFF-tool rule
-    assert "say so instead of guessing" in SYSTEM_PROMPT  # honesty
-
-
-def test_the_persona_reads_the_note_consistently() -> None:
-    """Each note carries its own message's time, the latest one decides delivery, its
-    time may be used but the note never quoted, and the name has one spelling."""
-    assert "the time the message was sent" in SYSTEM_PROMPT
-    assert "Follow the note on the latest message" in SYSTEM_PROMPT
-    assert "Use its time when the question needs it" in SYSTEM_PROMPT
-    assert "never quote the note or talk about it" in SYSTEM_PROMPT
-    assert "SOTTO" not in SYSTEM_PROMPT
+def test_the_persona_is_the_shown_persona_and_leaves_spoken_rules_to_the_note() -> None:
+    """The shared persona keeps the identity, the Markdown guidance, honesty and the
+    OFF-tool rule, and says nothing about spoken replies: any "when spoken" rule in it
+    made the model stop calling tools (agent-loop.md 7.1). The spoken rules ride the
+    note instead."""
     assert "You are Sotto" in SYSTEM_PROMPT
+    assert "SOTTO" not in SYSTEM_PROMPT
+    assert "\n" not in SYSTEM_PROMPT  # one paragraph
+    assert "Format replies in Markdown when it helps the reader" in SYSTEM_PROMPT
+    assert "OFF tool" in SYSTEM_PROMPT
+    assert "say so instead of guessing" in SYSTEM_PROMPT
+    for spoken_rule in ("read aloud", "no markdown", "sentence or two", "If the reply will be"):
+        assert spoken_rule not in SYSTEM_PROMPT
+
+
+def test_the_persona_reads_the_note() -> None:
+    """Each note carries its own message's time, the latest one decides delivery, and the
+    note is never quoted."""
+    assert "ends with a bracketed note added by the Sotto app" in SYSTEM_PROMPT
+    assert "the time the message was sent" in SYSTEM_PROMPT
+    assert SYSTEM_PROMPT.endswith("Follow the note on the latest message, and never quote it.")
+
+
+def test_the_spoken_note_carries_the_spoken_rules() -> None:
+    voice, _ = PromptAssembler().build(_ctx(voice=True, now=_NOW))
+    assert voice[-1].content.endswith(
+        "Reply will be spoken: plain conversational speech with no markdown, code fences, "
+        "bullets, or tables, a sentence or two unless asked for more.]"
+    )
 
 
 def test_a_voice_turn_note_says_spoken_and_a_text_turn_note_says_shown() -> None:
@@ -92,7 +100,8 @@ def test_a_voice_turn_note_says_spoken_and_a_text_turn_note_says_shown() -> None
     text, _ = PromptAssembler().build(_ctx(voice=False, now=_NOW))
     assert voice[-1].content == (
         "hi\n\n[Sotto: Friday, 2026-08-21, 14:30 PDT. "
-        "Reply will be spoken: plain speech, a sentence or two unless asked for more.]"
+        "Reply will be spoken: plain conversational speech with no markdown, code fences, "
+        "bullets, or tables, a sentence or two unless asked for more.]"
     )
     assert text[-1].content == (
         "hi\n\n[Sotto: Friday, 2026-08-21, 14:30 PDT. Reply will be shown on screen.]"
@@ -251,8 +260,8 @@ def test_with_no_now_the_note_carries_only_the_delivery_mode() -> None:
     assert "## Current context" not in text[0].content
     assert voice[0].content == text[0].content
     assert voice[-1].content == (
-        "hi\n\n[Sotto: Reply will be spoken: plain speech, a sentence or two unless asked for "
-        "more.]"
+        "hi\n\n[Sotto: Reply will be spoken: plain conversational speech with no markdown, "
+        "code fences, bullets, or tables, a sentence or two unless asked for more.]"
     )
     assert text[-1].content == "hi\n\n[Sotto: Reply will be shown on screen.]"
 
@@ -303,7 +312,8 @@ def test_a_follow_up_renders_the_earlier_user_message_byte_identically() -> None
     assert turn2[2].content == "Nothing."
     assert turn2[3].content == (
         "and tomorrow?\n\n[Sotto: Friday, 2026-08-21, 15:35 PDT. "
-        "Reply will be spoken: plain speech, a sentence or two unless asked for more.]"
+        "Reply will be spoken: plain conversational speech with no markdown, code fences, "
+        "bullets, or tables, a sentence or two unless asked for more.]"
     )
 
 
