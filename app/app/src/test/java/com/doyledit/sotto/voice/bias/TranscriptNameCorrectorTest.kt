@@ -133,6 +133,36 @@ class TranscriptNameCorrectorTest {
     }
 
     @Test
+    fun aNearSpellingOfAFirstNameBecomesTheFirstNameAlone() {
+        // Only the first word changes, to a saved first name: no surname is added and no word of
+        // the message is eaten, so the resolver still asks when two people share the name.
+        val cases =
+            listOf(
+                Triple("TEXT BENN CAN YOU GRAB MILK", listOf("Ben Kane", "Ben Lee"), "TEXT BEN CAN YOU GRAB MILK"),
+                Triple("TEXT TOMMY HOW ARE YOU", listOf("Tom Howe", "Tom Baker"), "TEXT TOM HOW ARE YOU"),
+                Triple("TEXT JOHNNY NEED YOU HOME", listOf("John Reed", "John Smith"), "TEXT JOHN NEED YOU HOME"),
+                Triple("TEXT MICK WILL YOU", listOf("Mike Williams"), "TEXT MIKE WILL YOU"),
+                Triple("CALL DANNY BE THERE SOON", listOf("Dan Bee"), "CALL DAN BE THERE SOON"),
+            )
+        for ((transcript, names, expected) in cases) {
+            assertEquals(transcript, expected, corrected(transcript, names.map { contact(it) }))
+        }
+    }
+
+    @Test
+    fun aNameSavedAsHeardIsLeftForTheResolver() {
+        assertUnchanged("TEXT TOMMY HOW ARE YOU", listOf(contact("Tom Howe"), contact("Tommy Lee")))
+    }
+
+    @Test
+    fun aTwoWordSpanIsNeverRewritten() {
+        // Only the first word may change; a misheard surname stays as heard.
+        assertEquals("TEXT ZOE MARTEN", corrected("TEXT ZOEY MARTEN"))
+        assertUnchanged("TEXT ZOE MARTEN")
+        assertUnchanged("CALL JOHN SMYTH")
+    }
+
+    @Test
     fun aSingleBenFollowedByTheMessageIsLeftForTheResolver() {
         assertUnchanged("TEXT BEN CAN YOU GRAB MILK", listOf(contact("Ben Kane")))
     }

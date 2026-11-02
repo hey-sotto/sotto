@@ -540,10 +540,12 @@ the **phone edge** and in **packaging**:
   texts and calls (`ContactHistoryStore`, cleared by Erase everything), capped at 50
   (`HotwordContactSelector`). The final transcript then gets a strict slot-only name correction
   against the whole book (`TranscriptNameCorrector`: after an exact command, 0.34 Metaphone+spelling
-  threshold, 3-letter minimum, k-word span only to a k-word name, pronouns untouched, abstains on a
-  rival naming someone else). A slot whose first word is a saved first name is **never** corrected
-  (the resolver asks), because the two-word span turned "TEXT BEN CAN YOU" with two Bens into one
-  Ben nobody named; the cost is that `CALL JOHN SMYTH` stays as heard. A fused first word like
+  threshold, 3-letter minimum, pronouns untouched, abstains on a
+  rival naming someone else). Only the slot's **first word** is ever rewritten, and only to a
+  one-word name or a first name (`TEXT TOMMY HOW` becomes `TEXT TOM HOW`). Two-word span
+  correction was **removed**: it turned "TEXT BEN CAN YOU" with two Bens into one Ben nobody
+  named, so `CALL JOHN SMYTH` stays as heard. Do not bring it back. A slot whose first word is a
+  saved first name is never corrected (the resolver asks). A fused first word like
   `TEXTMAN` is scored whole against `TEXT<name>` and abstains when Dad is in the book too, by
   design; a fused `CALL` also needs the remainder alone within 0.34, or Callahan becomes a call.
   A failed correction keeps the raw text, and confirmation (yes/no) captures start with

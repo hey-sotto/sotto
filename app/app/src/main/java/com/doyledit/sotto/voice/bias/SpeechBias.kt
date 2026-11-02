@@ -58,6 +58,23 @@ fun interface SpeechBiasSource {
 }
 
 /**
+ * The bias for one capture from this source. A capture that only wants a yes or no
+ * ([contactBias] false) gets [SpeechBias.NONE] without the source being asked, so it reads no
+ * contact book. Any failure in the source also means no bias, never no dictation.
+ *
+ * Arguments:
+ *     contactBias: Whether the capture is biased toward commands and contact names.
+ */
+fun SpeechBiasSource.forCapture(contactBias: Boolean): SpeechBias =
+    if (!contactBias) {
+        SpeechBias.NONE
+    } else {
+        runCatching { current() }
+            .onFailure { Log.w("SottoSpeechBias", "speech bias unavailable", it) }
+            .getOrDefault(SpeechBias.NONE)
+    }
+
+/**
  * The device [SpeechBiasSource]: rebuilt for every capture, so a contact added or starred since
  * the last one counts at once with no model reload. With `READ_CONTACTS` it boosts the command
  * phrases plus the names of up to [HotwordContactSelector.CAP] selected contacts and corrects

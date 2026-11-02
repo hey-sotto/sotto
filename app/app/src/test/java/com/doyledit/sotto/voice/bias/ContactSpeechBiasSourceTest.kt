@@ -66,4 +66,23 @@ class ContactSpeechBiasSourceTest {
 
         assertTrue("TEXT DAD" in source.current().phrases)
     }
+
+    @Test
+    fun aYesOrNoCaptureNeverAsksTheSourceAndIsUnbiased() {
+        var asked = 0
+        val source = SpeechBiasSource { asked++.let { SpeechBias(listOf("TEXT MOM")) } }
+
+        assertEquals(SpeechBias.NONE, source.forCapture(contactBias = false))
+        assertEquals("the contact book is not read for a yes or no", 0, asked)
+
+        assertEquals(listOf("TEXT MOM"), source.forCapture(contactBias = true).phrases)
+        assertEquals(1, asked)
+    }
+
+    @Test
+    fun aFailingSourceMeansNoBiasNotNoDictation() {
+        val failing = SpeechBiasSource { error("provider crashed") }
+
+        assertEquals(SpeechBias.NONE, failing.forCapture(contactBias = true))
+    }
 }

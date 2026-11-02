@@ -12,6 +12,7 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.util.Log
 import com.doyledit.sotto.voice.bias.SpeechBias
 import com.doyledit.sotto.voice.bias.SpeechBiasSource
+import com.doyledit.sotto.voice.bias.forCapture
 import com.k2fsa.sherpa.onnx.OfflinePunctuation
 import com.k2fsa.sherpa.onnx.OfflinePunctuationConfig
 import com.k2fsa.sherpa.onnx.OfflinePunctuationModelConfig
@@ -329,18 +330,10 @@ class OnDeviceDictation(
     }
 
     /** This capture's bias, read off the main thread; any failure means no bias, never no dictation. */
-    private suspend fun currentBias(): SpeechBias =
-        if (!contactBias) {
-            // A yes or no to a confirmation needs no commands and no contact book.
-            SpeechBias.NONE
-        } else {
-            withContext(Dispatchers.IO) { buildBias() }
-        }
-
-    private fun buildBias(): SpeechBias =
-        runCatching { bias.current() }
-            .onFailure { Log.w(TAG, "speech bias unavailable", it) }
-            .getOrDefault(SpeechBias.NONE)
+    private suspend fun currentBias(): SpeechBias {
+        val biased = contactBias
+        return withContext(Dispatchers.IO) { bias.forCapture(biased) }
+    }
 
     /** Punctuate the newest raw partial and publish it, skipping any stale intermediates. */
     private suspend fun punctuateLoop(
