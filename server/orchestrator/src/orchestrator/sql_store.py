@@ -39,6 +39,7 @@ from sqlalchemy import (
     type_coerce,
     update,
 )
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from orchestrator.db import make_engine, resolve_database_url, run_migrations, to_sync_url
@@ -66,7 +67,9 @@ from orchestrator.store import (
     ToolPolicy,
     ToolScope,
     _chat_update_values,
+    _check_notes_write,
     _check_origin,
+    _feeds_notes,
     _Unset,
     decode_cursor,
     encode_cursor,
@@ -203,13 +206,19 @@ class SqlChatStore(ChatStore):
         Postgres. It also runs in one transaction, in child-before-parent order, so
         a Postgres foreign key is never left dangling mid-delete and a failure
         rolls the whole cascade back rather than half-deleting a project.
+
+        The project's chat rows are locked first (on Postgres; SQLite has no row
+        locks), so a note extraction holding one of them finishes before the
+        cascade deletes its notes, instead of committing notes under the cascade.
         """
         with self._session_factory.begin() as session:
             row = session.get(ProjectRow, project_id)
             if row is None:
                 raise KeyError(f"unknown project: {project_id}")
             chat_ids = (
-                session.execute(select(ChatRow.id).where(ChatRow.project_id == project_id))
+                session.execute(
+                    select(ChatRow.id).where(ChatRow.project_id == project_id).with_for_update()
+                )
                 .scalars()
                 .all()
             )
@@ -325,9 +334,17 @@ class SqlChatStore(ChatStore):
                 and session.get(ProjectRow, project_id) is None
             ):
                 raise KeyError(f"unknown project: {project_id}")
-            values = _chat_update_values(_to_chat(row), pinned, hidden, shared, project_id)
+            current = _to_chat(row)
+            values = _chat_update_values(
+                current,
+                pinned,
+                hidden,
+                shared,
+                project_id,
+                has_live_notes=_has_live_notes(session, chat_id),
+            )
             if values.pop(_DROP_NOTES, False):
-                session.execute(delete(ProjectNoteRow).where(ProjectNoteRow.chat_id == chat_id))
+                _drop_chat_notes(session, chat_id, current.project_id)
             if values:
                 session.execute(
                     update(ChatRow)
@@ -413,13 +430,18 @@ class SqlChatStore(ChatStore):
 
         The notes, messages and chat-scoped tool policies are removed in
         Python-driven statements rather than relying on a database cascade, so the
-        behavior is identical on SQLite and Postgres.
+        behavior is identical on SQLite and Postgres. The chat row is locked first
+        (on Postgres), so a note extraction holding it finishes before its notes
+        are deleted, instead of committing notes under the delete.
         """
         with self._session_factory.begin() as session:
-            chat = session.get(ChatRow, chat_id)
+            chat = session.get(ChatRow, chat_id, with_for_update=True)
             if chat is None:
                 raise KeyError(f"unknown chat: {chat_id}")
-            session.execute(delete(ProjectNoteRow).where(ProjectNoteRow.chat_id == chat_id))
+            if _feeds_notes(_to_chat(chat), _has_live_notes(session, chat_id)):
+                _drop_chat_notes(session, chat_id, chat.project_id)
+            else:
+                session.execute(delete(ProjectNoteRow).where(ProjectNoteRow.chat_id == chat_id))
             session.execute(delete(MessageRow).where(MessageRow.chat_id == chat_id))
             session.execute(
                 delete(ToolPolicyRow).where(
@@ -545,6 +567,7 @@ class SqlChatStore(ChatStore):
             row.content = content
             row.owner_edited = True
             row.updated_at = max(row.updated_at, time.time())
+            _clear_frozen_blocks(session, row.project_id)
             return _to_note(row)
 
     def tombstone_note(self, note_id: str) -> bool:
@@ -555,45 +578,65 @@ class SqlChatStore(ChatStore):
                 return False
             row.deleted = True
             row.updated_at = max(row.updated_at, time.time())
+            _clear_frozen_blocks(session, row.project_id)
             return True
 
     def replace_chat_notes(
-        self, chat_id: ChatId, keep_ids: set[str], add: list[str]
+        self,
+        chat_id: ChatId,
+        keep_ids: set[str],
+        add: list[str],
+        *,
+        expected_project_id: ProjectId,
     ) -> list[ProjectNote]:
         """Swap a chat's extracted notes. See ChatStore.replace_chat_notes.
 
-        The chat row is read (and, on Postgres, locked) first, so a chat deleted
-        before the replace writes nothing. Only ids and flags are compared in SQL,
-        never the sealed note text.
+        The chat row is read (and, on Postgres, locked against the delete paths,
+        which lock it too) in the writing transaction, so the shared and project
+        checks hold at the write. SQLite takes no lock on that read, so a delete
+        can still commit between it and the writes; the notes' foreign key then
+        refuses the insert, and that is reported as the chat being gone. Only ids
+        and flags are compared in SQL, never the sealed note text.
         """
-        with self._session_factory.begin() as session:
-            chat = session.get(ChatRow, chat_id, with_for_update=True)
-            if chat is None:
-                raise KeyError(f"unknown chat: {chat_id}")
-            if chat.project_id is None:
-                raise ValueError(f"chat {chat_id} is in no project")
-            session.execute(
-                delete(ProjectNoteRow).where(
-                    ProjectNoteRow.chat_id == chat_id,
-                    ProjectNoteRow.owner_edited == false(),
-                    ProjectNoteRow.deleted == false(),
-                    ProjectNoteRow.id.not_in(list(keep_ids)),
+        try:
+            with self._session_factory.begin() as session:
+                chat = session.get(ChatRow, chat_id, with_for_update=True)
+                if chat is None:
+                    raise KeyError(f"unknown chat: {chat_id}")
+                _check_notes_write(_to_chat(chat), expected_project_id)
+                session.execute(
+                    delete(ProjectNoteRow).where(
+                        ProjectNoteRow.chat_id == chat_id,
+                        ProjectNoteRow.owner_edited == false(),
+                        ProjectNoteRow.deleted == false(),
+                        ProjectNoteRow.id.not_in(list(keep_ids)),
+                    )
                 )
-            )
-            return [_insert_note(session, chat.project_id, chat_id, content) for content in add]
+                added = [
+                    _insert_note(session, expected_project_id, chat_id, content) for content in add
+                ]
+        except IntegrityError as exc:
+            if self.get_chat(chat_id) is None:
+                raise KeyError(f"unknown chat: {chat_id}") from exc
+            raise
+        return added
 
     def delete_chat_notes(self, chat_id: ChatId) -> None:
         """Remove a chat's notes and reset its watermark. See ChatStore.delete_chat_notes."""
         with self._session_factory.begin() as session:
-            result = session.execute(
+            chat = session.get(ChatRow, chat_id, with_for_update=True)
+            if chat is None:
+                raise KeyError(f"unknown chat: {chat_id}")
+            if _feeds_notes(_to_chat(chat), _has_live_notes(session, chat_id)):
+                _drop_chat_notes(session, chat_id, chat.project_id)
+            else:
+                session.execute(delete(ProjectNoteRow).where(ProjectNoteRow.chat_id == chat_id))
+            session.execute(
                 update(ChatRow)
                 .where(ChatRow.id == chat_id)
                 .values(notes_watermark=None)
                 .execution_options(synchronize_session=False)
             )
-            if result.rowcount != 1:
-                raise KeyError(f"unknown chat: {chat_id}")
-            session.execute(delete(ProjectNoteRow).where(ProjectNoteRow.chat_id == chat_id))
 
     # --- Tool policy -------------------------------------------------------
 
@@ -847,6 +890,52 @@ def _page[T](rows: list[T], limit: int, *, sort_attr: str = "created_at") -> Pag
         last = window[-1]
         next_cursor = encode_cursor(getattr(last, sort_attr), last.id)  # type: ignore[attr-defined]
     return Page(items=window, next_cursor=next_cursor)
+
+
+def _has_live_notes(session: Session, chat_id: ChatId) -> bool:
+    """Whether a chat has any note that is not a tombstone, read in the session.
+
+    Arguments:
+        session: The open transactional session.
+        chat_id: Identifier of the chat.
+
+    Returns:
+        True when at least one live note names the chat.
+    """
+    stmt = (
+        select(ProjectNoteRow.id)
+        .where(ProjectNoteRow.chat_id == chat_id, ProjectNoteRow.deleted == false())
+        .limit(1)
+    )
+    return session.execute(stmt).first() is not None
+
+
+def _clear_frozen_blocks(session: Session, project_id: ProjectId) -> None:
+    """Clear the frozen notes block and session of every chat in a project.
+
+    Arguments:
+        session: The open transactional session.
+        project_id: The project whose chats re-read the notes on their next turn.
+    """
+    session.execute(
+        update(ChatRow)
+        .where(ChatRow.project_id == project_id)
+        .values(notes_block=None, notes_session_at=None)
+        .execution_options(synchronize_session=False)
+    )
+
+
+def _drop_chat_notes(session: Session, chat_id: ChatId, project_id: ProjectId | None) -> None:
+    """Delete a chat's notes and tombstones and clear its project's frozen blocks.
+
+    Arguments:
+        session: The open transactional session.
+        chat_id: The chat whose notes go.
+        project_id: The chat's project before any move in this transaction.
+    """
+    session.execute(delete(ProjectNoteRow).where(ProjectNoteRow.chat_id == chat_id))
+    if project_id is not None:
+        _clear_frozen_blocks(session, project_id)
 
 
 def _insert_note(

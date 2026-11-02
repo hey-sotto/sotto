@@ -33,6 +33,7 @@ from orchestrator.store import (
     ChatStore,
     InMemoryChatStore,
     Message,
+    NotesWriteRefused,
 )
 
 
@@ -1200,8 +1201,11 @@ def test_replace_chat_notes_keeps_owner_edited_and_tombstones(store: ChatStore) 
     tomb = store.add_note(project.id, chat.id, "deleted by the owner")
     store.tombstone_note(tomb.id)
     others = store.add_note(project.id, other.id, "another chat's note")
+    store.update_chat(chat.id, shared=True)
 
-    added = store.replace_chat_notes(chat.id, keep_ids={kept.id}, add=["new one", "new two"])
+    added = store.replace_chat_notes(
+        chat.id, keep_ids={kept.id}, add=["new one", "new two"], expected_project_id=project.id
+    )
 
     assert [n.content for n in added] == ["new one", "new two"]
     assert all(n.chat_id == chat.id and n.project_id == project.id for n in added)
@@ -1214,12 +1218,312 @@ def test_replace_chat_notes_keeps_owner_edited_and_tombstones(store: ChatStore) 
     assert tomb.id in {n.id for n in store.list_notes(project.id, include_deleted=True)}
 
 
+def test_replace_chat_notes_with_an_empty_keep_set(store: ChatStore) -> None:
+    """An empty keep set drops every extracted note but keeps edits and tombstones."""
+    project = store.create_project("P")
+    chat = store.create_chat(project.id)
+    store.update_chat(chat.id, shared=True)
+    store.add_note(project.id, chat.id, "a")
+    store.add_note(project.id, chat.id, "b")
+    edited = store.add_note(project.id, chat.id, "c")
+    store.edit_note(edited.id, "the owner's c")
+    tomb = store.add_note(project.id, chat.id, "d")
+    store.tombstone_note(tomb.id)
+
+    added = store.replace_chat_notes(
+        chat.id, keep_ids=set(), add=["fresh"], expected_project_id=project.id
+    )
+
+    live = [(n.id, n.content) for n in store.list_notes(project.id)]
+    assert live == [(edited.id, "the owner's c"), (added[0].id, "fresh")]
+    assert tomb.id in {n.id for n in store.list_notes(project.id, include_deleted=True)}
+
+
 def test_replace_chat_notes_on_an_unknown_chat_raises(store: ChatStore) -> None:
     """A replace for a chat deleted meanwhile writes nothing."""
     project = store.create_project("P")
     with pytest.raises(KeyError, match="unknown chat: ghost"):
-        store.replace_chat_notes("ghost", keep_ids=set(), add=["orphan"])
+        store.replace_chat_notes(
+            "ghost", keep_ids=set(), add=["orphan"], expected_project_id=project.id
+        )
     assert store.list_notes(project.id, include_deleted=True) == []
+
+
+def test_replace_chat_notes_refused_after_the_chat_is_made_private(store: ChatStore) -> None:
+    """An extraction that finishes after the owner unshared the chat writes nothing."""
+    project = store.create_project("P")
+    chat = store.create_chat(project.id)
+    store.update_chat(chat.id, shared=True)
+    store.update_chat(chat.id, shared=False)
+
+    with pytest.raises(NotesWriteRefused):
+        store.replace_chat_notes(
+            chat.id, keep_ids=set(), add=["leak"], expected_project_id=project.id
+        )
+
+    assert store.list_notes(project.id, include_deleted=True) == []
+
+
+def test_replace_chat_notes_refused_after_the_chat_moved(store: ChatStore) -> None:
+    """An extraction of the old project's conversation never lands in the new project."""
+    old = store.create_project("Old")
+    new = store.create_project("New")
+    chat = store.create_chat(old.id)
+    store.update_chat(chat.id, shared=True)
+    store.update_chat(chat.id, project_id=new.id)
+    # Shared again in its new project: the old extraction is still refused.
+    store.update_chat(chat.id, shared=True)
+
+    with pytest.raises(NotesWriteRefused):
+        store.replace_chat_notes(chat.id, keep_ids=set(), add=["leak"], expected_project_id=old.id)
+
+    assert store.list_notes(old.id, include_deleted=True) == []
+    assert store.list_notes(new.id, include_deleted=True) == []
+
+
+def test_notes_write_refused_is_a_value_error() -> None:
+    """Callers that map ValueError to a 4xx cover the refusal too."""
+    assert issubclass(NotesWriteRefused, ValueError)
+
+
+def _run_on_statement(
+    store: ChatStore, marker: str, action: Callable[[], None]
+) -> Callable[[], None]:
+    """Run ``action`` once, just before this thread's first statement containing ``marker``.
+
+    Only statements issued from the calling thread trigger it, so the action's own
+    statements (run on another thread) never re-enter it.
+
+    Arguments:
+        store: A SQL-backed store.
+        marker: Text the triggering SQL statement contains.
+        action: What to run before that statement executes.
+
+    Returns:
+        A callable that removes the hook.
+    """
+    from sqlalchemy import event
+
+    engine = store._engine  # type: ignore[attr-defined]
+    owner = threading.get_ident()
+    fired: list[bool] = []
+
+    def hook(*args: object) -> None:
+        statement = str(args[2])
+        if fired or threading.get_ident() != owner or marker not in statement:
+            return
+        fired.append(True)
+        action()
+
+    event.listen(engine, "before_cursor_execute", hook)
+    return lambda: event.remove(engine, "before_cursor_execute", hook)
+
+
+def _run_in_thread(target: Callable[[], None], errors: list[BaseException]) -> threading.Thread:
+    """Start ``target`` on a thread, collecting any exception into ``errors``."""
+
+    def run() -> None:
+        try:
+            target()
+        except BaseException as exc:  # surfaced to the main thread by the caller
+            errors.append(exc)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    return thread
+
+
+def test_delete_wins_a_race_with_replace_chat_notes(store: ChatStore) -> None:
+    """A chat deleted while an extraction is about to write gets KeyError and no rows.
+
+    The delete runs to completion at the last moment the replace has not locked the
+    chat yet: on SQLite that is just before the replace's first write (its read takes
+    no lock, so the insert then meets the foreign key); on Postgres it is just before
+    the replace's locking read.
+    """
+    project = store.create_project("P")
+    chat = store.create_chat(project.id)
+    store.update_chat(chat.id, shared=True)
+    store.add_note(project.id, chat.id, "before")
+
+    if isinstance(store, InMemoryChatStore):
+        store.delete_chat(chat.id)
+    else:
+        dialect = store._engine.dialect.name  # type: ignore[attr-defined]
+        marker = "DELETE FROM project_notes" if dialect == "sqlite" else "FOR UPDATE"
+        errors: list[BaseException] = []
+
+        def delete_now() -> None:
+            thread = _run_in_thread(lambda: store.delete_chat(chat.id), errors)
+            thread.join(timeout=30)
+            assert not thread.is_alive()
+
+        remove = _run_on_statement(store, marker, delete_now)
+        try:
+            with pytest.raises(KeyError, match=f"unknown chat: {chat.id}"):
+                store.replace_chat_notes(
+                    chat.id, keep_ids=set(), add=["orphan"], expected_project_id=project.id
+                )
+        finally:
+            remove()
+        assert errors == []
+
+    with pytest.raises(KeyError, match=f"unknown chat: {chat.id}"):
+        store.replace_chat_notes(
+            chat.id, keep_ids=set(), add=["orphan"], expected_project_id=project.id
+        )
+    assert store.get_chat(chat.id) is None
+    assert store.list_notes(project.id, include_deleted=True) == []
+
+
+def test_delete_waits_for_a_replace_holding_the_chat(store: ChatStore) -> None:
+    """On Postgres a delete that starts mid-replace waits for it, then removes everything.
+
+    The replace has locked the chat row; the delete must block on that lock rather
+    than run ahead and then trip the foreign key on the notes the replace commits.
+    """
+    if isinstance(store, InMemoryChatStore) or (
+        store._engine.dialect.name != "postgresql"  # type: ignore[attr-defined]
+    ):
+        pytest.skip("only Postgres holds a row lock across the replace")
+    project = store.create_project("P")
+    chat = store.create_chat(project.id)
+    store.update_chat(chat.id, shared=True)
+    errors: list[BaseException] = []
+    deleters: list[threading.Thread] = []
+
+    def start_delete() -> None:
+        thread = _run_in_thread(lambda: store.delete_chat(chat.id), errors)
+        deleters.append(thread)
+        thread.join(timeout=0.5)
+        assert thread.is_alive(), "the delete did not wait for the replace's lock"
+
+    remove = _run_on_statement(store, "DELETE FROM project_notes", start_delete)
+    try:
+        added = store.replace_chat_notes(
+            chat.id, keep_ids=set(), add=["written"], expected_project_id=project.id
+        )
+    finally:
+        remove()
+    (deleter,) = deleters
+    deleter.join(timeout=30)
+
+    assert [n.content for n in added] == ["written"]
+    assert errors == []
+    assert store.get_chat(chat.id) is None
+    assert store.list_notes(project.id, include_deleted=True) == []
+
+
+# --- A removed note leaves every frozen notes block in its project ---------------
+
+
+@dataclass(slots=True)
+class _Siblings:
+    """A project with a shared chat that has a note, and frozen blocks around it.
+
+    Arguments:
+        project_id: The project under test.
+        chat_id: The shared chat that wrote ``note_id``.
+        note_id: A live note from ``chat_id``.
+        sibling_id: Another chat in the project with a frozen notes block.
+        elsewhere_id: A chat in another project with a frozen notes block.
+        other_project_id: The other project.
+    """
+
+    project_id: str
+    chat_id: str
+    note_id: str
+    sibling_id: str
+    elsewhere_id: str
+    other_project_id: str
+
+
+def _siblings(store: ChatStore) -> _Siblings:
+    """Build the :class:`_Siblings` layout, every frozen block set."""
+    project = store.create_project("P")
+    other = store.create_project("Other")
+    chat = store.create_chat(project.id)
+    store.update_chat(chat.id, shared=True)
+    note = store.add_note(project.id, chat.id, "the launch is in May")
+    sibling = store.create_chat(project.id)
+    elsewhere = store.create_chat(other.id)
+    for chat_id in (chat.id, sibling.id, elsewhere.id):
+        store.set_notes_session(chat_id, block="## Project notes\n- the launch is in May", at=5.0)
+    return _Siblings(project.id, chat.id, note.id, sibling.id, elsewhere.id, other.id)
+
+
+def _frozen(store: ChatStore, chat_id: str) -> tuple[str | None, float | None]:
+    """Read a chat's ``(notes_block, notes_session_at)``."""
+    chat = store.get_chat(chat_id)
+    assert chat is not None
+    return chat.notes_block, chat.notes_session_at
+
+
+def _assert_sibling_cleared(store: ChatStore, layout: _Siblings) -> None:
+    """The sibling's block is cleared; the other project's chat keeps its own."""
+    assert _frozen(store, layout.sibling_id) == (None, None)
+    assert _frozen(store, layout.elsewhere_id) == ("## Project notes\n- the launch is in May", 5.0)
+
+
+def test_make_private_clears_sibling_frozen_blocks(store: ChatStore) -> None:
+    """Unsharing a chat clears every frozen block in its project."""
+    layout = _siblings(store)
+    store.update_chat(layout.chat_id, shared=False)
+    _assert_sibling_cleared(store, layout)
+    assert _frozen(store, layout.chat_id) == (None, None)
+
+
+def test_move_clears_sibling_frozen_blocks_in_the_old_project(store: ChatStore) -> None:
+    """Moving a shared chat out clears every frozen block it left behind."""
+    layout = _siblings(store)
+    store.update_chat(layout.chat_id, project_id=layout.other_project_id)
+    _assert_sibling_cleared(store, layout)
+
+
+def test_delete_chat_clears_sibling_frozen_blocks(store: ChatStore) -> None:
+    """Deleting a shared chat clears every frozen block in its project."""
+    layout = _siblings(store)
+    store.delete_chat(layout.chat_id)
+    _assert_sibling_cleared(store, layout)
+
+
+def test_tombstone_clears_sibling_frozen_blocks(store: ChatStore) -> None:
+    """The owner deleting a note clears every frozen block in its project."""
+    layout = _siblings(store)
+    store.tombstone_note(layout.note_id)
+    _assert_sibling_cleared(store, layout)
+    assert _frozen(store, layout.chat_id) == (None, None)
+
+
+def test_owner_edit_clears_sibling_frozen_blocks(store: ChatStore) -> None:
+    """The owner editing a note clears every frozen block in its project."""
+    layout = _siblings(store)
+    store.edit_note(layout.note_id, "the launch moved to June")
+    _assert_sibling_cleared(store, layout)
+    assert _frozen(store, layout.chat_id) == (None, None)
+
+
+def test_extraction_add_keeps_sibling_frozen_blocks(store: ChatStore) -> None:
+    """An extraction replace leaves every frozen block alone (cache rule)."""
+    layout = _siblings(store)
+    store.replace_chat_notes(
+        layout.chat_id,
+        keep_ids={layout.note_id},
+        add=["the budget is fixed"],
+        expected_project_id=layout.project_id,
+    )
+    block = ("## Project notes\n- the launch is in May", 5.0)
+    assert _frozen(store, layout.chat_id) == block
+    assert _frozen(store, layout.sibling_id) == block
+    assert _frozen(store, layout.elsewhere_id) == block
+
+
+def test_deleting_a_private_chat_keeps_sibling_frozen_blocks(store: ChatStore) -> None:
+    """A chat that never fed the notes removes nothing, so no block is cleared."""
+    layout = _siblings(store)
+    private = store.create_chat(layout.project_id)
+    store.delete_chat(private.id)
+    assert _frozen(store, layout.sibling_id) == ("## Project notes\n- the launch is in May", 5.0)
 
 
 def test_delete_chat_notes_clears_notes_tombstones_and_watermark(store: ChatStore) -> None:
@@ -1342,7 +1646,10 @@ def test_notes_and_frozen_block_round_trip_under_encryption(encrypted_store: Cha
     chat = encrypted_store.create_chat(project.id)
     note = encrypted_store.add_note(project.id, chat.id, "the launch is in May")
     encrypted_store.edit_note(note.id, "the launch moved to June")
-    encrypted_store.replace_chat_notes(chat.id, keep_ids={note.id}, add=["budget is fixed"])
+    encrypted_store.update_chat(chat.id, shared=True)
+    encrypted_store.replace_chat_notes(
+        chat.id, keep_ids={note.id}, add=["budget is fixed"], expected_project_id=project.id
+    )
     encrypted_store.set_notes_session(chat.id, block="## Project notes\n- June", at=3.0)
 
     assert [n.content for n in encrypted_store.list_notes(project.id)] == [
