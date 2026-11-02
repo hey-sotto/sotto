@@ -240,7 +240,8 @@ the **phone edge** and in **packaging**:
   rendered messages, so a long chat ends at its newest exchange and stays bounded; a list that
   runs past 500 pages throws as a runaway guard rather than returning the older half. A failed
   load, or one still unanswered after `CHAT_LOAD_TIMEOUT_MS` (15 s), falls back to an unbound,
-  empty conversation with "Could not load that chat". A project-bucket
+  empty conversation with "Could not load that chat" (the deadline cannot yet interrupt a socket
+  read that is blocked on a half-open link, #448, so there it bounds only the time between pages). A project-bucket
   history load never replaces an open chat's transcript, and selecting a project unbinds. A
   bound chat the Mac no longer has (deleted there, its project deleted, or another Mac) answers
   `404 chat_not_found` or `project_not_found`, which the tunneling client reports as `chat_gone`:
