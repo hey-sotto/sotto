@@ -102,12 +102,39 @@ class TranscriptNameCorrectorTest {
     fun aNearSpellingAfterAnExactCommandIsCorrected() {
         assertEquals("TEXT MOM I'LL BE LATE", corrected("TEXT MUM I'LL BE LATE"))
         assertEquals("CALL MOM", corrected("CALL MA'AM"))
-        assertEquals("CALL JOHN SMITH", corrected("CALL JOHN SMYTH"))
-        assertEquals("CALL JOHN SMITH", corrected("CALL JON SMITH"))
-        assertEquals("TEXT JANE DOE", corrected("TEXT JANE DOUGH"))
-        assertEquals("SEND A MESSAGE TO SARAH LEE", corrected("SEND A MESSAGE TO SARA LEE"))
         assertEquals("CALL MOHAMMED", corrected("CALL MOHAMED"))
         assertEquals("TEXT ZOE MARTIN", corrected("TEXT ZOEY MARTIN"))
+    }
+
+    @Test
+    fun aSlotOpeningWithASavedFirstNameIsLeftForTheResolver() {
+        // The first word already names someone, so the resolver decides (and asks when the first
+        // name is shared). Correcting the surname here is given up on purpose: it comes back as
+        // not found, which is safe, where a guess could pick a person nobody named.
+        assertUnchanged("CALL JOHN SMYTH")
+        assertUnchanged("CALL JON SMITH")
+        assertUnchanged("TEXT JANE DOUGH")
+        assertUnchanged("SEND A MESSAGE TO SARA LEE")
+    }
+
+    @Test
+    fun aSharedFirstNameFollowedByTheMessageNeverBecomesOnePerson() {
+        // Each of these turned the first message word into a surname nobody said, picking one of
+        // two people silently and eating a word of the message.
+        val cases =
+            listOf(
+                "TEXT BEN CAN YOU GRAB MILK" to listOf("Ben Kane", "Ben Lee"),
+                "CALL MIKE WILL YOU" to listOf("Mike Williams", "Mike Davis"),
+                "TEXT TOM HOW ARE YOU" to listOf("Tom Howe", "Tom Baker"),
+                "TEXT JOHN NEED YOU HOME" to listOf("John Reed", "John Smith"),
+                "TEXT DAN BE THERE SOON" to listOf("Dan Bee", "Dan Ortiz"),
+            )
+        for ((transcript, names) in cases) assertUnchanged(transcript, names.map { contact(it) })
+    }
+
+    @Test
+    fun aSingleBenFollowedByTheMessageIsLeftForTheResolver() {
+        assertUnchanged("TEXT BEN CAN YOU GRAB MILK", listOf(contact("Ben Kane")))
     }
 
     @Test
@@ -137,6 +164,27 @@ class TranscriptNameCorrectorTest {
         assertUnchanged("TEXT HER THAT I'M HERE", withNames)
         assertUnchanged("CALL HOME", withNames)
         assertUnchanged("TEXT THEM I'M LATE", listOf(contact("Thea")))
+        val people = listOf(contact("Hiss"), contact("Theyo"), contact("Eve Ryan"), contact("Simon"), contact("Anya"))
+        for (
+        pronoun in
+        listOf(
+            "HIS", "HERS", "THEY", "THEIR", "HIMSELF", "HERSELF", "EVERYONE", "EVERYBODY", "SOMEONE", "ANYONE",
+        )
+        ) {
+            assertUnchanged("CALL $pronoun BACK", people)
+            assertUnchanged("TEXT $pronoun THAT I'M LATE", people)
+        }
+    }
+
+    @Test
+    fun aFusedCallNeedsTheNameItselfToBeClose() {
+        // A surname that starts with "Call" shares four letters with every CALL<name>, so the
+        // whole-token score alone would turn it into a call command.
+        assertUnchanged("CALLAHAN SAID HE'D BE LATE", listOf(contact("Anna"), contact("Mom")))
+        assertUnchanged("CALLAHAN SAID HE'D BE LATE", listOf(contact("Anna Smith"), contact("Mom")))
+        assertUnchanged("CALLAWAY GOLF IS ON SALE", listOf(contact("Amy"), contact("Dad")))
+        assertUnchanged("CALLAWAY GOLF IS ON SALE", listOf(contact("Amy")))
+        assertEquals("CALL MOM", corrected("CALLMUM", listOf(contact("Mom"))))
     }
 
     @Test

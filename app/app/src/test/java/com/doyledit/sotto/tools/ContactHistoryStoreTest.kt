@@ -73,4 +73,40 @@ class ContactHistoryStoreTest {
 
         assertTrue("nothing is cached in memory", store.uses().isEmpty())
     }
+
+    @Test
+    fun aNewContactIsNeverEvictedTheMomentItIsRecorded() {
+        repeat(ContactHistoryStore.MAX_ENTRIES) {
+            clock++
+            store.record("regular $it")
+            store.record("regular $it")
+        }
+
+        store.record("newcomer")
+
+        val uses = store.uses()
+        assertEquals(ContactHistoryStore.MAX_ENTRIES, uses.size)
+        assertEquals(ContactUse(1, clock), uses["newcomer"])
+        assertTrue("the least used, then oldest, entry made room", "regular 0" !in uses)
+    }
+
+    @Test
+    fun separateStoresOverOneFileNeverLoseACount() {
+        // The SMS executor, the call executor and the speech bias each build their own store over
+        // the same file, so the lock has to be shared, not per instance.
+        val stores = List(4) { ContactHistoryStore(prefs) }
+        val threads =
+            stores.map { subject ->
+                Thread { repeat(RECORDS_PER_THREAD) { subject.record("mom") } }
+            }
+
+        threads.forEach(Thread::start)
+        threads.forEach(Thread::join)
+
+        assertEquals(stores.size * RECORDS_PER_THREAD, store.uses().getValue("mom").count)
+    }
+
+    private companion object {
+        const val RECORDS_PER_THREAD = 250
+    }
 }

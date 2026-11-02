@@ -5,6 +5,7 @@ package com.doyledit.sotto.voice.bias
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.doyledit.sotto.tools.ContactHistory
 import com.doyledit.sotto.tools.ContactHistoryStore
@@ -73,6 +74,7 @@ class ContactSpeechBiasSource(
     private val permissions: RuntimePermissionState,
 ) : SpeechBiasSource {
     override fun current(): SpeechBias {
+        val started = System.nanoTime()
         // A revoked grant or a provider failure must never cost the owner dictation itself.
         val book =
             if (permissions.isGranted(RecipientResolver.READ_CONTACTS_PERMISSION)) {
@@ -82,10 +84,18 @@ class ContactSpeechBiasSource(
             }
         if (book == null) return SpeechBias.COMMANDS_ONLY
         val selected = HotwordContactSelector.select(book, runCatching { history.uses() }.getOrDefault(emptyMap()))
-        return SpeechBias(HotwordPhrases.build(selected), TranscriptNameCorrector(book))
+        val bias = SpeechBias(HotwordPhrases.build(selected), TranscriptNameCorrector(book))
+        // How long the per-capture contact read takes on a real book, for the on-device pass.
+        // Counts and a duration only: never a name.
+        val millis = (System.nanoTime() - started) / NANOS_PER_MILLI
+        Log.i(TAG, "speech bias built in ${millis}ms: ${book.size} contacts, ${selected.size} boosted")
+        return bias
     }
 
     companion object {
+        private const val TAG = "SottoSpeechBias"
+        private const val NANOS_PER_MILLI = 1_000_000L
+
         /** The source over this app's contact book and history. */
         fun forContext(context: Context): ContactSpeechBiasSource {
             val app = context.applicationContext

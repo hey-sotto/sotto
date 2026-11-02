@@ -52,7 +52,10 @@ interface ContactHistory {
 /**
  * The [ContactHistory] over one preference file. Nothing is cached in memory, so the data
  * eraser clearing the file through [PreferenceBackend.clear] is enough to empty it. It keeps at
- * most [MAX_ENTRIES] contacts, dropping the least used (then the least recent) beyond that.
+ * most [MAX_ENTRIES] contacts: the one just recorded always stays, and the least used (then the
+ * least recent) of the others make room, so a new contact can always get in. Every instance
+ * shares one lock, since the SMS executor, the call executor and the speech bias each build their
+ * own store over the same file and a read-modify-write per instance would lose counts.
  *
  * Arguments:
  *     prefs: The preference file holding the history.
@@ -63,7 +66,7 @@ class ContactHistoryStore(
     private val now: () -> Long = System::currentTimeMillis,
 ) : ContactHistory {
     override fun uses(): Map<String, ContactUse> =
-        synchronized(this) {
+        synchronized(LOCK) {
             val stored = prefs.string(KEY) ?: return emptyMap()
             // A file this build cannot read is treated as empty rather than failing a capture.
             try {
@@ -77,18 +80,18 @@ class ContactHistoryStore(
 
     override fun record(contactKey: String) {
         if (contactKey.isBlank()) return
-        synchronized(this) {
-            val current = uses().toMutableMap()
-            val previous = current[contactKey]
-            current[contactKey] = ContactUse((previous?.count ?: 0) + 1, now())
+        synchronized(LOCK) {
+            val others = uses().toMutableMap()
+            val previous = others.remove(contactKey)
+            val recorded = ContactUse((previous?.count ?: 0) + 1, now())
             val kept =
-                current.entries
+                others.entries
                     .sortedWith(
                         compareByDescending<Map.Entry<String, ContactUse>> { it.value.count }
                             .thenByDescending { it.value.lastUsedMillis },
                     )
-                    .take(MAX_ENTRIES)
-                    .associate { it.key to it.value }
+                    .take(MAX_ENTRIES - 1)
+                    .associate { it.key to it.value } + (contactKey to recorded)
             prefs.putString(KEY, JSON.encodeToString(kept))
         }
     }
@@ -101,6 +104,9 @@ class ContactHistoryStore(
         const val MAX_ENTRIES: Int = 200
 
         private const val KEY = "uses"
+
+        /** One lock for every instance: they all read and rewrite the same file. */
+        private val LOCK = Any()
         private val JSON = Json { ignoreUnknownKeys = true }
 
         /** The store over this app's `SharedPreferences`. */

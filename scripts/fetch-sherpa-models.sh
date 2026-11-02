@@ -32,7 +32,8 @@ cp "$S"/encoder-epoch-99-avg-1.int8.onnx "$S"/decoder-epoch-99-avg-1.int8.onnx \
 # that does not match tokens.txt. Do not reuse case-en/bpe.vocab: that is the truecasing
 # model's vocabulary, not this one. Without the file the app falls back to greedy decoding with
 # no hotwords, so a missing tokenizer is reported at the end rather than aborting the rest.
-STT_BPE_MODEL_URL="https://huggingface.co/marcoyang/icefall-libri-giga-pruned-transducer-stateless7-streaming-2023-04-04/resolve/main/data/lang_bpe_500/bpe.model"
+# Pinned to a repository commit, not main, so the URL itself cannot drift.
+STT_BPE_MODEL_URL="https://huggingface.co/marcoyang/icefall-libri-giga-pruned-transducer-stateless7-streaming-2023-04-04/resolve/df8a1ee67abb67244b87d8011ec64ba46c6e97c0/data/lang_bpe_500/bpe.model"
 STT_BPE_MODEL_SHA256="c53433de083c4a6ad12d034550ef22de68cec62c4f58932a7b6b8b2f1e743fa5"
 STT_BPE_VOCAB_SHA256="f191a4935f668fa8cd8e607bcd378404f948321cd3134a5ea13d324ba921673d"
 sha256_of() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
@@ -43,20 +44,23 @@ if [ "$(sha256_of "$TMP/stt-bpe.model")" != "$STT_BPE_MODEL_SHA256" ]; then
   exit 1
 fi
 rm -f "$ASSETS/stt-en/bpe.vocab"
-if (cd "$TMP" && uv run --quiet --no-project --with sentencepiece==0.2.2 python -I -c "
+# The interpreter is pinned too, so a newer default Python with no sentencepiece 0.2.2 wheel does
+# not fall into a source build. Errors stay on stderr so a failure says why.
+if (cd "$TMP" && uv run --quiet --no-project --python 3.12 --with sentencepiece==0.2.2 python -I -c "
 import sentencepiece as spm
 sp = spm.SentencePieceProcessor()
 sp.load('stt-bpe.model')
 with open('stt-bpe.vocab', 'w', encoding='utf-8') as out:
     for i in range(sp.get_piece_size()):
         out.write(f'{sp.id_to_piece(i)}\t{sp.get_score(i)}\n')
-") 2>/dev/null; then
+"); then
   if [ "$(sha256_of "$TMP/stt-bpe.vocab")" != "$STT_BPE_VOCAB_SHA256" ]; then
     echo "error: the generated stt-en/bpe.vocab does not match its pinned sha256 ($STT_BPE_VOCAB_SHA256)." >&2
     exit 1
   fi
   cp "$TMP/stt-bpe.vocab" "$ASSETS/stt-en/bpe.vocab"
 else
+  echo "  (could not generate stt-en/bpe.vocab; see the error above)" >&2
   STT_VOCAB_MISSING=1
 fi
 

@@ -14,7 +14,9 @@ import com.doyledit.sotto.tools.ContactEntry
  *   or when its first word fuses `TEXT` or `CALL` with a name (`TEXTMAN`). A fused word later in
  *   a sentence, or an ordinary word such as `TEXTBOOK`, is never touched.
  * - A pronoun or a filler word in the slot is left alone, so "call me when you land" stays.
- * - A slot that already names a contact exactly is left alone, so the resolver decides.
+ * - A slot whose first word is exactly the first word of a saved name or nickname is left alone,
+ *   so the resolver decides (and asks when the name is shared). A shared first name followed by
+ *   the message ("BEN CAN YOU") must never become one specific person.
  * - A two-word span maps only to a two-word name and a one-word span only to a one-word name
  *   (a one-word contact, a nickname, or a first name), so it never adds a last name the
  *   transcript did not have, and "call John" with two Johns is still asked about.
@@ -25,7 +27,9 @@ import com.doyledit.sotto.tools.ContactEntry
  *
  * A fused first word is scored whole against the command plus each one-word name (`TEXTMAN`
  * against `TEXTMOM`), because splitting it first throws away most of the evidence: `MAN` alone
- * is 0.58 from `MOM`, the whole word 0.23.
+ * is 0.58 from `MOM`, the whole word 0.23. A fused `CALL` must also have the rest of the word
+ * alone within [THRESHOLD] of the name, so a surname such as Callahan or Callaway never becomes
+ * a call command.
  *
  * A wrong rewrite is still caught before anything happens: `send_sms` and `place_call` read the
  * resolved contact back for confirmation. Thresholds and the distance are the ones measured in
@@ -41,16 +45,16 @@ class TranscriptNameCorrector(contacts: List<ContactEntry>) {
     }
 
     private val candidates: List<Candidate>
-    private val exactNames: Set<List<String>>
+    private val firstWords: Set<String>
 
     init {
         val people = linkedMapOf<List<String>, MutableSet<Int>>()
-        val exact = mutableSetOf<List<String>>()
+        val first = mutableSetOf<String>()
         contacts.forEachIndexed { index, contact ->
             if (contact.numbers.isEmpty()) return@forEachIndexed
             for (raw in listOf(contact.displayName) + contact.nicknames) {
                 val words = HotwordPhrases.normalize(raw)?.split(' ') ?: continue
-                exact += words
+                first += words.first()
                 // The name as saved (one or two words), and the first name of a longer one, since
                 // the resolver opens "JOHN SMITH" from "JOHN" too.
                 if (words.size <= 2) people.getOrPut(words) { mutableSetOf() } += index
@@ -58,7 +62,7 @@ class TranscriptNameCorrector(contacts: List<ContactEntry>) {
             }
         }
         candidates = people.map { (words, owners) -> Candidate(words, owners) }
-        exactNames = exact
+        firstWords = first
     }
 
     /**
@@ -110,11 +114,14 @@ class TranscriptNameCorrector(contacts: List<ContactEntry>) {
     }
 
     /**
-     * Whether the resolver would already find someone in [slot]: it opens with a whole saved name
-     * (trailing words are the message), or the whole slot opens a saved name ("JOHN").
+     * Whether [slot] is the resolver's to decide: its first word is exactly the first word of a
+     * saved name or nickname. The resolver then finds that person, or asks between everyone who
+     * shares the name. Fuzzy-matching the two-word span instead would turn a shared first name
+     * plus the first word of the message ("BEN CAN" with two Bens) into one specific person
+     * nobody named, eat a word of the message, and send an unspoken surname to the Mac. The price
+     * is that a misheard surname after a real first name ("JOHN SMYTH") is left as heard.
      */
-    private fun alreadyNamed(slot: List<String>): Boolean =
-        exactNames.any { name -> slot.take(name.size) == name || name.take(slot.size) == slot }
+    private fun alreadyNamed(slot: List<String>): Boolean = slot.first() in firstWords
 
     /** A fused first word (`TEXTMAN`) split and corrected, or null to leave the transcript. */
     private fun correctFused(words: List<String>): List<String>? {
@@ -128,7 +135,13 @@ class TranscriptNameCorrector(contacts: List<ContactEntry>) {
             } else {
                 Pick.NoneClose
             }
-        return (pick as? Pick.Found)?.let { listOf(command) + it.candidate.words + words.drop(1) }
+        val name = (pick as? Pick.Found)?.candidate
+        // A surname that starts with "Call" (Callahan, Callaway) shares four letters with every
+        // CALL<name>, so a fused CALL also needs the rest of the word alone to be close to the
+        // name. TEXT keeps the whole-token score, which is what recovers TEXTMAN: MAN alone is
+        // 0.58 from MOM.
+        val accepted = name?.takeIf { command != CALL || Phonetics.distance(rest, it.joined) <= THRESHOLD + EPSILON }
+        return accepted?.let { listOf(command) + it.words + words.drop(1) }
     }
 
     /** What [pick] made of a span. */
@@ -195,13 +208,15 @@ class TranscriptNameCorrector(contacts: List<ContactEntry>) {
         private val COMMANDS =
             listOf(listOf("SEND", "A", "MESSAGE", "TO"), listOf("TEXT"), listOf("CALL"))
 
-        private val FUSED_COMMANDS = listOf("TEXT", "CALL")
+        private const val CALL = "CALL"
+        private val FUSED_COMMANDS = listOf("TEXT", CALL)
 
         /** Pronouns and filler that open a slot without naming anyone. */
         private val PROTECTED =
             setOf(
-                "ME", "MYSELF", "HIM", "HER", "US", "THEM", "YOU", "IT", "BACK", "THE", "A", "AN",
-                "MY", "YOUR", "TO", "HOME", "WORK", "NOW", "LATER",
+                "ME", "MYSELF", "HIM", "HIMSELF", "HIS", "HER", "HERS", "HERSELF", "US", "THEY",
+                "THEM", "THEIR", "YOU", "IT", "BACK", "THE", "A", "AN", "MY", "YOUR", "TO",
+                "EVERYONE", "EVERYBODY", "SOMEONE", "ANYONE", "HOME", "WORK", "NOW", "LATER",
             )
 
         /** English words that start with TEXT or CALL, which a fused first word must not be. */

@@ -99,6 +99,9 @@ class OnDeviceDictation(
      * voice mode can segment utterances without a manual confirm. */
     @Volatile private var autoEndpoint = false
 
+    /** Whether the capture being started is biased toward contact names (false for a yes or no). */
+    @Volatile private var contactBias = true
+
     @Volatile private var captureJob: Job? = null
 
     private var startRequested = false
@@ -135,10 +138,14 @@ class OnDeviceDictation(
      * [handsFree] mode the utterance finalizes on its own when the speaker pauses;
      * otherwise it finalizes on [stop] (the composer's confirm).
      */
-    override fun start(handsFree: Boolean) {
+    override fun start(
+        handsFree: Boolean,
+        contactBias: Boolean,
+    ) {
         startRequested = true
         discard = false
         autoEndpoint = handsFree
+        this.contactBias = contactBias
         _state.value = DictationState(isListening = true)
         Log.i(TAG, "start(handsFree=$handsFree) recognizerReady=${recognizer != null}")
         if (recognizer != null) beginCapture()
@@ -294,7 +301,13 @@ class OnDeviceDictation(
             // worker before emitting the final so a late partial cannot overwrite it.
             stream.inputFinished()
             while (recognizer.isReady(stream)) recognizer.decode(stream)
-            val rawFull = bias.correct(join(committed, recognizer.getResult(stream).text))
+            val heard = join(committed, recognizer.getResult(stream).text)
+            // The correction is the last step before the transcript is used, so a failure in it
+            // must cost the owner the correction only, never the transcript.
+            val rawFull =
+                runCatching { bias.correct(heard) }
+                    .onFailure { Log.w(TAG, "name correction failed", it) }
+                    .getOrDefault(heard)
             rawPartials.close()
             punctJob.join()
             val full = punctuate(punct, case, rawFull).trim()
@@ -317,11 +330,17 @@ class OnDeviceDictation(
 
     /** This capture's bias, read off the main thread; any failure means no bias, never no dictation. */
     private suspend fun currentBias(): SpeechBias =
-        withContext(Dispatchers.IO) {
-            runCatching { bias.current() }
-                .onFailure { Log.w(TAG, "speech bias unavailable", it) }
-                .getOrDefault(SpeechBias.NONE)
+        if (!contactBias) {
+            // A yes or no to a confirmation needs no commands and no contact book.
+            SpeechBias.NONE
+        } else {
+            withContext(Dispatchers.IO) { buildBias() }
         }
+
+    private fun buildBias(): SpeechBias =
+        runCatching { bias.current() }
+            .onFailure { Log.w(TAG, "speech bias unavailable", it) }
+            .getOrDefault(SpeechBias.NONE)
 
     /** Punctuate the newest raw partial and publish it, skipping any stale intermediates. */
     private suspend fun punctuateLoop(

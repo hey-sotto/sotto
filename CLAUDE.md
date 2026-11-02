@@ -541,8 +541,14 @@ the **phone edge** and in **packaging**:
   (`HotwordContactSelector`). The final transcript then gets a strict slot-only name correction
   against the whole book (`TranscriptNameCorrector`: after an exact command, 0.34 Metaphone+spelling
   threshold, 3-letter minimum, k-word span only to a k-word name, pronouns untouched, abstains on a
-  rival naming someone else; a fused first word like `TEXTMAN` is scored whole against
-  `TEXT<name>`, and abstains when Dad is in the book too, by design), and `ContactResolver` widens a
+  rival naming someone else). A slot whose first word is a saved first name is **never** corrected
+  (the resolver asks), because the two-word span turned "TEXT BEN CAN YOU" with two Bens into one
+  Ben nobody named; the cost is that `CALL JOHN SMYTH` stays as heard. A fused first word like
+  `TEXTMAN` is scored whole against `TEXT<name>` and abstains when Dad is in the book too, by
+  design; a fused `CALL` also needs the remainder alone within 0.34, or Callahan becomes a call.
+  A failed correction keeps the raw text, and confirmation (yes/no) captures start with
+  `contactBias = false`, so they read no contacts. `ContactHistoryStore` instances share one lock
+  and never evict the contact just recorded. `ContactResolver` widens a
   one-word match with same-sounding first names and with names it prefixes (`mo` asks between Mo
   and Mom). Three sherpa 1.13.3 gotchas, enforced in `SttDecoding`: hotwords must be **uppercase**
   (lowercase is silently ignored, accents are folded), `modelingUnit` must be `"bpe"` (the `""`
