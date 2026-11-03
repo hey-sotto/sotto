@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
@@ -34,6 +35,7 @@ from orchestrator.store import (
     InMemoryChatStore,
     Message,
     NotesWriteRefused,
+    StoreBusy,
 )
 
 
@@ -1414,6 +1416,61 @@ def test_delete_waits_for_a_replace_holding_the_chat(store: ChatStore) -> None:
     assert store.list_notes(project.id, include_deleted=True) == []
 
 
+def test_create_chat_racing_delete_project_raises_key_error(store: ChatStore) -> None:
+    """A project deleted while a chat is being created in it is an unknown project.
+
+    The delete runs to completion just before the create inserts the chat row, after
+    the create already found the project. The insert then meets the foreign key, and
+    that is reported as the KeyError an unknown project gets, not as a raw
+    IntegrityError (which the REST layer would answer with a 500).
+    """
+    project = store.create_project("P")
+
+    if isinstance(store, InMemoryChatStore):
+        store.delete_project(project.id)
+    else:
+        errors: list[BaseException] = []
+
+        def delete_now() -> None:
+            thread = _run_in_thread(lambda: store.delete_project(project.id), errors)
+            thread.join(timeout=30)
+            assert not thread.is_alive()
+
+        remove = _run_on_statement(store, "INSERT INTO chats", delete_now)
+        try:
+            with pytest.raises(KeyError, match=f"unknown project: {project.id}"):
+                store.create_chat(project.id)
+        finally:
+            remove()
+        assert errors == []
+
+    with pytest.raises(KeyError, match=f"unknown project: {project.id}"):
+        store.create_chat(project.id)
+    assert store.list_chats().items == []
+
+
+def test_lock_chat_gives_up_with_store_busy(
+    store: ChatStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chat that keeps moving while it is locked raises StoreBusy, a RuntimeError.
+
+    With no attempts left the lock gives up at once, which is what five moves in a
+    row would come to; the REST layer answers it with a 503 and Retry-After.
+    """
+    if isinstance(store, InMemoryChatStore):
+        pytest.skip("the in-memory store takes one lock and never retries")
+    from orchestrator import sql_store
+
+    project = store.create_project("P")
+    chat = store.create_chat(project.id)
+    monkeypatch.setattr(sql_store, "_LOCK_ATTEMPTS", 0)
+
+    with pytest.raises(StoreBusy, match=f"chat {chat.id} kept moving"):
+        store.delete_chat(chat.id)
+    assert issubclass(StoreBusy, RuntimeError)
+    assert store.get_chat(chat.id) is not None
+
+
 # --- Lock order: the project row first, on every notes path ------------------------
 #
 # Each race below runs one call on this thread and, just before a chosen statement
@@ -1431,11 +1488,51 @@ def _require_postgres(store: ChatStore) -> None:
         pytest.skip("only Postgres holds row locks across these calls")
 
 
+# How long :func:`_wait_for_lock_waiter` polls for the second call to block.
+_LOCK_WAIT_TIMEOUT_S = 10.0
+
+
+def _wait_for_lock_waiter(store: ChatStore, thread: threading.Thread) -> bool:
+    """Poll Postgres until some backend waits on a lock, or ``thread`` has finished.
+
+    Each read runs in its own transaction, since ``pg_stat_activity`` is a snapshot
+    that holds for the rest of the transaction that first read it.
+
+    Arguments:
+        store: The Postgres-backed store.
+        thread: The thread running the call expected to block.
+
+    Returns:
+        True once a backend in this database is waiting on a lock; False when the
+        thread finished first or nothing blocked within the timeout.
+    """
+    from sqlalchemy import text
+
+    engine = store._engine  # type: ignore[attr-defined]
+    query = text(
+        "SELECT count(*) FROM pg_stat_activity "
+        "WHERE wait_event_type = 'Lock' AND datname = current_database()"
+    )
+    deadline = time.monotonic() + _LOCK_WAIT_TIMEOUT_S
+    with engine.connect() as connection:
+        while time.monotonic() < deadline:
+            waiting = connection.execute(query).scalar_one()
+            connection.rollback()
+            if waiting:
+                return True
+            if not thread.is_alive():
+                return False
+            time.sleep(0.01)
+    return False
+
+
 def _race(
     store: ChatStore,
     first: Callable[[], object],
     marker: str,
     second: Callable[[], object],
+    *,
+    wait_for_lock: bool = False,
 ) -> tuple[object, object, list[BaseException]]:
     """Run ``first`` here and start ``second`` just before ``first`` runs ``marker``.
 
@@ -1444,6 +1541,9 @@ def _race(
         first: The call that runs on this thread.
         marker: Text of the statement of ``first`` before which ``second`` starts.
         second: The call that runs on a second thread.
+        wait_for_lock: Whether to hold ``first`` until ``second`` is seen waiting on
+            a lock in ``pg_stat_activity`` (asserted, up to 10 s), rather than for a
+            fixed 0.5 s. Use it when the test needs ``second`` to have blocked.
 
     Returns:
         The result of ``first``, the result of ``second`` (None when it raised),
@@ -1456,7 +1556,10 @@ def _race(
     def start_second() -> None:
         thread = _run_in_thread(lambda: outcome.__setitem__("second", second()), errors)
         threads.append(thread)
-        thread.join(timeout=0.5)
+        if wait_for_lock:
+            assert _wait_for_lock_waiter(store, thread), "the second call never blocked"
+        else:
+            thread.join(timeout=0.5)
 
     remove = _run_on_statement(store, marker, start_second)
     try:
@@ -1645,6 +1748,7 @@ def test_delete_chat_racing_a_move_relocks_the_new_project(store: ChatStore) -> 
             lambda: store.update_chat(layout.chat_a, project_id=new.id),
             "DELETE FROM project_notes",
             lambda: store.delete_chat(layout.chat_a),
+            wait_for_lock=True,
         )
     finally:
         event.remove(engine, "rollback_savepoint", count_rollback)

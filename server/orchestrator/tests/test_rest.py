@@ -20,7 +20,7 @@ import pytest
 from orchestrator.main import app
 from orchestrator.memory import InMemoryMemoryStore, Memory, MemoryScope, MemoryStore
 from orchestrator.sql_store import build_store
-from orchestrator.store import ChatStore, Message
+from orchestrator.store import ChatStore, Message, NotesWriteRefused, StoreBusy
 from orchestrator.tools import TOOL_REGISTRY
 
 
@@ -677,6 +677,91 @@ async def test_rename_chat_extra_field_is_422(client: httpx.AsyncClient) -> None
     response = await client.patch(f"/v1/chats/{chat['id']}", json={"surprise": "nope"})
 
     assert response.status_code == 422
+
+
+# --- Store refusals in the error envelope ------------------------------------
+
+
+async def test_notes_write_refused_is_409(
+    client: httpx.AsyncClient, isolated_store: ChatStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A notes write the store refused answers 409 ``notes_write_refused``."""
+    chat = (await client.post("/v1/chats", json={})).json()
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise NotesWriteRefused(f"chat {chat['id']} is not shared")
+
+    monkeypatch.setattr(isolated_store, "update_chat", refuse)
+
+    response = await client.patch(f"/v1/chats/{chat['id']}", json={"pinned": True})
+
+    assert response.status_code == 409
+    error = _error(response.json())
+    assert error["type"] == "invalid_request_error"
+    assert error["code"] == "notes_write_refused"
+    assert error["message"] == f"chat {chat['id']} is not shared"
+
+
+async def test_unknown_chat_origin_is_400(
+    client: httpx.AsyncClient, isolated_store: ChatStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chat created with an origin the store does not know answers 400."""
+    real = isolated_store.create_chat
+
+    def create_with_bad_origin(*args: object, **kwargs: object) -> object:
+        return real(*args, origin="radio", **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(isolated_store, "create_chat", create_with_bad_origin)
+
+    response = await client.post("/v1/chats", json={})
+
+    assert response.status_code == 400
+    error = _error(response.json())
+    assert error["type"] == "invalid_request_error"
+    assert error["code"] == "invalid_origin"
+    assert error["param"] == "origin"
+    assert error["message"] == "unknown chat origin: 'radio'"
+
+
+async def test_store_busy_is_503_with_retry_after(
+    client: httpx.AsyncClient, isolated_store: ChatStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chat that kept moving while the store locked it answers 503 ``busy_retry``."""
+    chat = (await client.post("/v1/chats", json={})).json()
+
+    def busy(*_args: object, **_kwargs: object) -> None:
+        raise StoreBusy(f"chat {chat['id']} kept moving while it was being locked")
+
+    monkeypatch.setattr(isolated_store, "delete_chat", busy)
+
+    response = await client.delete(f"/v1/chats/{chat['id']}")
+
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "1"
+    error = _error(response.json())
+    assert error["type"] == "service_unavailable"
+    assert error["code"] == "busy_retry"
+
+
+async def test_create_chat_racing_project_delete_is_404(
+    client: httpx.AsyncClient, isolated_store: ChatStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A project deleted while a chat is created in it answers the unknown-project 404."""
+    project = (await client.post("/v1/projects", json={"name": "Doomed"})).json()
+    real = isolated_store.create_chat
+
+    def create_after_delete(*args: object, **kwargs: object) -> object:
+        isolated_store.delete_project(project["id"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(isolated_store, "create_chat", create_after_delete)
+
+    response = await client.post("/v1/chats", json={"project_id": project["id"]})
+
+    assert response.status_code == 404
+    error = _error(response.json())
+    assert error["param"] == "project_id"
+    assert error["message"] == f"unknown project: {project['id']}"
 
 
 # --- Messages --------------------------------------------------------------

@@ -59,6 +59,8 @@ Consequences for the HTTP contract:
 | `GET` | `/v1/tools/policy` | Each tool's stored row and effective enablement at `scope=global` or `scope=project&scope_id=<id>` (tools.md 4.4); `effective` is false for every tool while tool dispatch is off. |
 | `PUT` | `/v1/tools/policy` | Write one tool toggle (tools.md 4.4). With phone sync configured, a global or project write goes through the sync change log stamped with the Mac's endpoint id, and answers `503` `sync_starting` (nothing written) while the sidecar has not reported that id within 5 s; a chat-scope write, and any write without sync, goes straight to the policy store. |
 
+The management surface for projects, chats, messages, and project notes is specified in `data-and-rest.md` section 4. Two parts of it matter to a turn here. A chat carries its organization state alongside its id and title: `origin` (`app`, or `wake` for a chat the "Hey Sotto" overlay started), `hidden` (a voice chat kept out of the chat list until it is promoted), `pinned`, `shared` (the chat feeds its project's notes), `last_activity_at` (the chat list's sort key), and `user_turns`; `PATCH /v1/chats/{id}` pins, keeps, shares, and moves a chat, and naming the default project (the one whose `is_default` is true) moves a chat out of its project. And notes are a project resource: `GET /v1/projects/{id}/notes` lists a project's notes with the size of the notes block every chat in the project carries (`tokens_used` against a 600-token `token_cap`), and `PATCH` / `DELETE /v1/notes/{id}` let the owner edit or remove one. `POST /v1/chats/{id}/warm` asks the Mac to warm a chat's prompt when the owner opens it (`202`, no body).
+
 All request and response bodies are UTF-8 JSON unless the response is an SSE stream (section 8). The base path is `/v1` to mirror OpenAI.
 
 ## 5. Request: `POST /v1/chat/completions`
@@ -378,10 +380,13 @@ All errors (streamed or not) use the OpenAI error envelope. This replaces FastAP
 | 400 | `invalid_request_error` | `id_conflict` | Header and body id disagree (7.3). |
 | 400 | `invalid_request_error` | `invalid_stream_options` | Malformed `stream_options`. |
 | 400 | `invalid_request_error` | `invalid_turn_id` | A non-blank `X-Sotto-Turn-Id` is not 8 to 64 letters, digits, or hyphens (7.7). A blank one is treated as absent. |
+| 400 | `invalid_request_error` | `invalid_origin` | A chat origin other than `app` or `wake` reached the store. |
 | 400 | `invalid_request_error` | `model_not_chat_capable` | A model switch named an installed model that cannot chat, such as an embedding model (section 6.1). |
 | 404 | `not_found` | `model_not_found` | A completion's `model` is not `"sotto"`, or a model-management tag is unknown to the backend (section 6). |
 | 404 | `not_found` | `project_not_found` | Unknown `project_id`. |
 | 404 | `not_found` | `chat_not_found` | Unknown `chat_id` under the project. |
+| 409 | `invalid_request_error` | `chat_not_in_project` | `PATCH /v1/chats/{id}` asked to share a chat that is not in a project other than the default one (`data-and-rest.md` 4.8). |
+| 409 | `invalid_request_error` | `notes_write_refused` | A project-notes write lost to the owner making the chat private or moving it meanwhile; nothing was written. |
 | 409 | `invalid_request_error` | `stale_tool_policy` | A stamped `PUT /v1/tools/policy` lost to a newer delete of that toggle, so there is no row to return (tools.md 4.4). |
 | 422 | `invalid_request_error` | `schema_validation` | Body fails schema validation. |
 | 429 | `rate_limit_error` | `backend_busy` | Backend at capacity. |
@@ -389,6 +394,7 @@ All errors (streamed or not) use the OpenAI error envelope. This replaces FastAP
 | 500 | `server_error` | `model_prefs_unwritable` | A model switch could not be saved; the model in use is unchanged (section 6.1). |
 | 502 | `upstream_error` | `model_backend_unavailable` | LLM backend (Ollama or MLX) unreachable or errored. |
 | 503 | `service_unavailable` | `orchestrator_locked` | The orchestrator is locked (a panic lock, or for a synced tool write, an encrypted store whose key has not arrived). |
+| 503 | `service_unavailable` | `busy_retry` | The store gave up locking a chat that kept moving to other projects while it tried; nothing was written. Carries `Retry-After: 1`. Retry. |
 | 503 | `service_unavailable` | `sync_starting` | A tool switch (`PUT /v1/tools/policy`, a project's `tool_overrides`, a project delete) arrived with phone sync configured before the sidecar reported the Mac's endpoint id (waited 5 s); nothing was written. Retry. |
 
 > Note: FastAPI request-body validation defaults to `422` with its own shape. To honor this contract, the orchestrator MUST install an exception handler that re-wraps `RequestValidationError` and `HTTPException` into the envelope above. The chosen status for body-schema failures is `422` with `type` `invalid_request_error` and `code` `schema_validation`; the explicit empty-messages guard returns `400` `messages_empty`.

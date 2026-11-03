@@ -265,23 +265,68 @@ class ChatCreate(BaseModel):
 class ChatUpdate(BaseModel):
     """Request body for PATCH /v1/chats/{chat_id} (data-and-rest.md section 4.8).
 
-    Renames a chat. Only the title is mutable; ``project_id`` and ``created_at``
-    are immutable once the chat exists.
+    A partial update keyed on presence, like :class:`ProjectUpdate`: only the keys
+    present in the body change, read from ``model_fields_set``. The one exception
+    is an empty body ``{}``, which still clears the title as it always has, so a
+    client that clears a title by omitting it keeps working.
 
     Arguments:
-        title: The new title, 0..200 chars after trim. A null (or omitted) title
-            clears the chat's title.
+        title: The new title, 0..200 chars after trim, or null to clear it.
+        pinned: Whether the chat is pinned.
+        hidden: Only ``false``: promotes a hidden voice chat into the chat list
+            ("Keep"). A client can never hide a chat.
+        shared: Whether the chat feeds its project's notes. Only a chat in a
+            project other than the default one can be shared.
+        project_id: The project to move the chat to. The default project's id, or
+            null, moves the chat out of its project (into the default project).
     """
 
     model_config = ConfigDict(extra="forbid")
 
     title: str | None = Field(default=None, max_length=200)
+    pinned: bool | None = None
+    hidden: Literal[False] | None = None
+    shared: bool | None = None
+    project_id: str | None = None
 
     @field_validator("title", mode="before")
     @classmethod
     def _strip(cls, value: str | None) -> str | None:
         """Trim surrounding whitespace before length validation."""
         return _trim(value)
+
+    @field_validator("pinned", "hidden", "shared")
+    @classmethod
+    def _reject_null_flag(cls, value: bool | None) -> bool | None:
+        """Reject an explicit null flag; an omitted flag is never validated.
+
+        Raises:
+            ValueError: When the flag was sent as null.
+        """
+        if value is None:
+            raise ValueError("a flag may be true or false, not null")
+        return value
+
+
+class NoteUpdate(BaseModel):
+    """Request body for PATCH /v1/notes/{note_id} (data-and-rest.md section 4.14).
+
+    A note is one line: runs of whitespace, newlines included, collapse to one
+    space, and the ends are trimmed before the length check.
+
+    Arguments:
+        content: The note's new text, 1..500 chars.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    content: str = Field(min_length=1, max_length=500)
+
+    @field_validator("content", mode="before")
+    @classmethod
+    def _one_line(cls, value: object) -> object:
+        """Collapse whitespace runs to single spaces and trim the ends."""
+        return " ".join(value.split()) if isinstance(value, str) else value
 
 
 class ToolPolicySet(BaseModel):
@@ -527,6 +572,8 @@ class ProjectOut(BaseModel):
         memory_overrides: Per-project memory sharing controls, holding only the
             knobs the project has set (memory.md section 5).
         created_at: Unix timestamp (seconds) when the project was created.
+        is_default: Whether this is the implicit default project. Its chats are
+            "not in a project", and the apps never show it as a project.
     """
 
     id: str
@@ -535,6 +582,7 @@ class ProjectOut(BaseModel):
     tool_overrides: dict[str, bool]
     memory_overrides: dict[str, object]
     created_at: float
+    is_default: bool
 
 
 class ChatOut(BaseModel):
@@ -548,12 +596,67 @@ class ChatOut(BaseModel):
         project_id: Owning project, or null for a project-less chat.
         title: Chat title, or null.
         created_at: Unix timestamp (seconds) when the chat was created.
+        origin: Where the chat started: ``app``, or ``wake`` for the "Hey Sotto"
+            overlay.
+        hidden: Whether the chat is a hidden voice chat, kept out of the chat list.
+        pinned: Whether the owner pinned the chat.
+        shared: Whether the chat feeds its project's notes.
+        last_activity_at: Unix timestamp of the chat's newest turn, or its
+            ``created_at`` before the first one. Chat lists sort on it.
+        user_turns: How many user turns the chat has recorded.
     """
 
     id: str
     project_id: str | None
     title: str | None
     created_at: float
+    origin: str
+    hidden: bool
+    pinned: bool
+    shared: bool
+    last_activity_at: float
+    user_turns: int
+
+
+class NoteOut(BaseModel):
+    """Response body for one project note (data-and-rest.md section 3.5).
+
+    Arguments:
+        id: Server-generated uuid.
+        project_id: The project the note belongs to.
+        chat_id: The chat the note came from, or null.
+        chat_title: That chat's title, or null when it has none or there is no chat.
+        content: The note text.
+        created_at: Unix timestamp (seconds) when the note was written.
+        updated_at: Unix timestamp (seconds) of the note's last change.
+        owner_edited: Whether the owner edited the note. Extraction never rewrites
+            such a note.
+    """
+
+    id: str
+    project_id: str
+    chat_id: str | None
+    chat_title: str | None
+    content: str
+    created_at: float
+    updated_at: float
+    owner_edited: bool
+
+
+class NotesOut(BaseModel):
+    """Response body for GET /v1/projects/{project_id}/notes (section 4.13).
+
+    Arguments:
+        notes: The project's live notes, oldest first. A client groups them by
+            ``chat_id``.
+        tokens_used: The estimated size of the notes block every chat in the
+            project carries.
+        token_cap: The size the block is held under.
+    """
+
+    notes: list[NoteOut]
+    tokens_used: int
+    token_cap: int
 
 
 class MessageOut(BaseModel):

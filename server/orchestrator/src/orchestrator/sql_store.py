@@ -74,6 +74,7 @@ from orchestrator.store import (
     ProjectId,
     ProjectNote,
     ResolvedToolPolicy,
+    StoreBusy,
     ToolPolicy,
     ToolScope,
     _chat_update_values,
@@ -266,7 +267,12 @@ class SqlChatStore(ChatStore):
         origin: ChatOrigin = "app",
         hidden: bool = False,
     ) -> Chat:
-        """Create and persist a new chat. See ChatStore.create_chat."""
+        """Create and persist a new chat. See ChatStore.create_chat.
+
+        The project is checked before the insert without a lock, so a project
+        deleted in between makes the insert meet the foreign key; that is reported
+        as the unknown project it now is.
+        """
         _check_origin(origin)
         chat = Chat(
             id=str(uuid.uuid4()),
@@ -276,23 +282,28 @@ class SqlChatStore(ChatStore):
             origin=origin,
             hidden=hidden,
         )
-        with self._session_factory.begin() as session:
-            if project_id is not None and session.get(ProjectRow, project_id) is None:
-                raise KeyError(f"unknown project: {project_id}")
-            session.add(
-                ChatRow(
-                    id=chat.id,
-                    project_id=chat.project_id,
-                    title=chat.title,
-                    created_at=chat.created_at,
-                    origin=chat.origin,
-                    hidden=chat.hidden,
-                    pinned=chat.pinned,
-                    shared=chat.shared,
-                    last_activity_at=chat.last_activity_at,
-                    user_turns=chat.user_turns,
+        try:
+            with self._session_factory.begin() as session:
+                if project_id is not None and session.get(ProjectRow, project_id) is None:
+                    raise KeyError(f"unknown project: {project_id}")
+                session.add(
+                    ChatRow(
+                        id=chat.id,
+                        project_id=chat.project_id,
+                        title=chat.title,
+                        created_at=chat.created_at,
+                        origin=chat.origin,
+                        hidden=chat.hidden,
+                        pinned=chat.pinned,
+                        shared=chat.shared,
+                        last_activity_at=chat.last_activity_at,
+                        user_turns=chat.user_turns,
+                    )
                 )
-            )
+        except IntegrityError as exc:
+            if project_id is not None and self.get_project(project_id) is None:
+                raise KeyError(f"unknown project: {project_id}") from exc
+            raise
         return chat
 
     def get_chat(self, chat_id: ChatId) -> Chat | None:
@@ -972,7 +983,7 @@ def _lock_chat(
         The locked chat row, or None when the chat does not exist.
 
     Raises:
-        RuntimeError: If the chat moved on every attempt.
+        StoreBusy: If the chat moved on every attempt.
     """
     use_savepoint = session.get_bind().dialect.name == "postgresql"
     for _ in range(_LOCK_ATTEMPTS):
@@ -989,7 +1000,7 @@ def _lock_chat(
             return row
         if savepoint is not None:
             savepoint.rollback()
-    raise RuntimeError(f"chat {chat_id} kept moving while it was being locked")
+    raise StoreBusy(f"chat {chat_id} kept moving while it was being locked")
 
 
 def _lock_note(session: Session, note_id: str) -> ProjectNoteRow | None:

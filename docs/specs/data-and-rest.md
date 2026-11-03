@@ -70,7 +70,8 @@ These are the canonical JSON objects returned by the API. The Pydantic response 
   "instructions": "Be concise. Default to checklists.",
   "tool_overrides": { "web_search": true, "send_sms": false },
   "memory_overrides": { "enabled": true, "top_k": 3 },
-  "created_at": 1751049600.0
+  "created_at": 1751049600.0,
+  "is_default": false
 }
 ```
 
@@ -82,6 +83,7 @@ These are the canonical JSON objects returned by the API. The Pydantic response 
 | `tool_overrides` | object (string to bool) | Per-project tool enable/disable overrides. Defaults to `{}`. Keys are tool ids; values are booleans. A derived read: it is the project's `scope='project'` rows in `tool_policy` (tools.md 4.2), not a stored field. Every key must be a registered tool (an unknown name is a `422` `unknown_tool`, the code `PUT /v1/tools/policy` uses). A phone tool can only be set to `false` here (see 4.11). |
 | `memory_overrides` | object | Per-project memory sharing controls (memory.md section 5). Defaults to `{}`, which inherits every deployment memory default. Holds only the knobs the project has set, from `enabled`, `top_k`, `min_similarity`, `token_budget`, and `auto_capture`; an out-of-range value is rejected at the store boundary. |
 | `created_at` | number | Unix seconds. |
+| `is_default` | boolean | `true` for the implicit default project that a turn naming no project lands in (`api.md` section 7.3). A chat in it is "not in a project", and the apps never show it as a project. Reading it never creates the default project: before the first such turn there may be none, and every project reads `false`. |
 
 ### 3.2 Chat
 
@@ -90,7 +92,13 @@ These are the canonical JSON objects returned by the API. The Pydantic response 
   "id": "2f6a0b44-9e21-4c77-8a0e-13ab44ce77d2",
   "project_id": "9b2d7c1e-4a3f-4e2b-bf17-0c2a5d8e9f10",
   "title": "What's left before the launch?",
-  "created_at": 1751049605.5
+  "created_at": 1751049605.5,
+  "origin": "app",
+  "hidden": false,
+  "pinned": false,
+  "shared": false,
+  "last_activity_at": 1751049912.0,
+  "user_turns": 4
 }
 ```
 
@@ -100,6 +108,12 @@ These are the canonical JSON objects returned by the API. The Pydantic response 
 | `project_id` | string (uuid) or null | The owning project, or `null` for a project-less chat (the design doc's "Recent, no project"). |
 | `title` | string or null | Defaults to `null` for a chat created through `POST /v1/chats`. A chat is auto-titled by the completion turn that stores its first message, whether that turn created the chat or named an existing untitled, empty one (#396): it starts with a stand-in, the first six words of the user's first message on one line (capped at 60 characters), and once the reply is done the same model writes a title of at most five words that replaces the stand-in unless the chat was renamed meanwhile, so a rename always wins. See `api.md` section 7.6. Only the first turn of a chat titles it. |
 | `created_at` | number | Unix seconds. |
+| `origin` | string | Where the chat started: `app`, or `wake` for a chat the "Hey Sotto" overlay started. |
+| `hidden` | boolean | `true` for a voice chat kept out of the chat list (the drawer's "Voice commands" row). A wake chat starts hidden and is promoted, permanently, by a turn from the app, by its third user turn, or by the owner's "Keep" (`PATCH` with `"hidden": false`). Reading it never promotes it. |
+| `pinned` | boolean | Whether the owner pinned the chat. A pinned chat in a project shows in both places. |
+| `shared` | boolean | Whether the chat feeds its project's notes. Off for every new chat. Only a chat in a project other than the default one can be shared. |
+| `last_activity_at` | number | Unix seconds of the chat's newest turn, or its `created_at` before the first. Chat lists sort on it. |
+| `user_turns` | integer | How many user turns the chat has recorded. |
 
 The chat object **does not embed its messages**. Messages are fetched through the messages endpoint (Section 4.7) so chat list and chat get stay bounded in size.
 
@@ -145,6 +159,36 @@ Cursor rules:
 - Server-side the cursor encodes the last item's `(sort timestamp, id)` pair (base64url of a small JSON object). The sort timestamp is `last_activity_at` for chats and `created_at` for every other list. Ties on the timestamp break by `id`, so ordering is total and stable.
 - A cursor that does not decode, or does not match the endpoint it is used on, yields `400`.
 
+### 3.5 Project note
+
+A shared chat contributes short notes to its project. Every chat in the project, shared or private, carries the project's live notes as one block in its system message (`## Project notes`, one `- <note>` line per note, oldest first).
+
+```json
+{
+  "id": "5e0c2a61-8d7b-4b0e-9a54-1f7c3e9d2b80",
+  "project_id": "9b2d7c1e-4a3f-4e2b-bf17-0c2a5d8e9f10",
+  "chat_id": "2f6a0b44-9e21-4c77-8a0e-13ab44ce77d2",
+  "chat_title": "What's left before the launch?",
+  "content": "The launch moved to June.",
+  "created_at": 1751050200.0,
+  "updated_at": 1751050200.0,
+  "owner_edited": false
+}
+```
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | string (uuid) | Server-generated. |
+| `project_id` | string (uuid) | The project the note belongs to. |
+| `chat_id` | string (uuid) or null | The chat the note came from, or `null` for a note with no source chat. |
+| `chat_title` | string or null | That chat's title, read at request time; `null` when the chat has none or there is no chat. |
+| `content` | string | The note text, one line. Sealed at rest under store encryption, like messages. |
+| `created_at` | number | Unix seconds. |
+| `updated_at` | number | Unix seconds of the last change. |
+| `owner_edited` | boolean | Whether the owner edited the note. Extraction never rewrites, merges, or retires such a note. |
+
+A deleted note is a tombstone the store keeps (with its text) so a later extraction cannot write it back; it is never returned.
+
 ## 4. REST endpoints
 
 All paths are under the `/v1` prefix to sit beside the existing `/v1/chat/completions`. All list endpoints accept `limit` (integer, default `50`, min `1`, max `200`) and `cursor` (opaque string) query parameters.
@@ -157,11 +201,17 @@ Summary:
 | `GET` | `/v1/projects` | List projects. |
 | `GET` | `/v1/projects/{project_id}` | Get one project. |
 | `PATCH` | `/v1/projects/{project_id}` | Update a project's mutable fields. |
-| `DELETE` | `/v1/projects/{project_id}` | Delete a project, detaching its chats. |
+| `DELETE` | `/v1/projects/{project_id}` | Delete a project and everything in it. |
+| `GET` | `/v1/projects/{project_id}/notes` | List a project's notes and the size of its notes block. |
 | `POST` | `/v1/chats` | Create a chat (optionally in a project). |
-| `GET` | `/v1/chats` | List chats, optionally filtered by `project_id`. |
+| `GET` | `/v1/chats` | List chats, optionally filtered by `project_id` and `hidden`. |
 | `GET` | `/v1/chats/{chat_id}` | Get one chat's metadata. |
+| `PATCH` | `/v1/chats/{chat_id}` | Rename, pin, keep, share, or move a chat. |
+| `DELETE` | `/v1/chats/{chat_id}` | Delete a chat and its messages and notes. |
 | `GET` | `/v1/chats/{chat_id}/messages` | List a chat's messages. |
+| `POST` | `/v1/chats/{chat_id}/warm` | Ask the Mac to warm the chat's prompt. |
+| `PATCH` | `/v1/notes/{note_id}` | Edit a note as the owner. |
+| `DELETE` | `/v1/notes/{note_id}` | Delete a note. |
 
 Appending a message is **not** a standalone public endpoint in this revision. Messages are appended as a side effect of `POST /v1/chat/completions` running against a `chat_id` (Section 6). The `append_message` store method (Section 5) exists for that internal path and for tests. If a direct write endpoint is needed later it will be `POST /v1/chats/{chat_id}/messages` with the message create shape; it is reserved here so the path is not reused for anything else.
 
@@ -240,6 +290,7 @@ Response `201 Created`, the Chat object (Section 3.2).
 Lists chats, **most recently active first** (`last_activity_at` descending, `id` descending tie-break). A chat's `last_activity_at` is its newest recorded turn, or its `created_at` before the first one. Query parameters:
 
 - `project_id` optional filter. When present and non-empty, returns only chats in that project. The literal value `none` (i.e. `?project_id=none`) returns only project-less chats. When the parameter is absent, all chats are returned regardless of project.
+- `hidden` optional filter, `true` or `false`. `true` returns only hidden voice chats (the drawer's "Voice commands"); `false` returns the chat list without them. Absent returns both. It narrows a `project_id` filter rather than replacing it. Any other value is a `422`.
 - `limit`, `cursor` as usual.
 
 Response `200 OK`, a `Page` of Chat objects.
@@ -272,21 +323,36 @@ Response `200 OK`, a `Page` of Message objects.
 
 ### 4.8 PATCH /v1/chats/{chat_id}
 
-Renames a chat. Only the `title` is mutable; `id`, `project_id`, and `created_at` are immutable once the chat exists. Body:
+Renames, pins, keeps, shares, or moves a chat. `id`, `origin`, `created_at`, `last_activity_at`, and `user_turns` are not writable. Body (every key optional):
 
 ```json
-{ "title": "Launch checklist" }
+{
+  "title": "Launch checklist",
+  "pinned": true,
+  "hidden": false,
+  "shared": true,
+  "project_id": "9b2d7c1e-4a3f-4e2b-bf17-0c2a5d8e9f10"
+}
 ```
 
-- `title` optional, 0..200 chars after trim. A null (or omitted) `title` clears the chat's title. Unknown body fields are rejected with `422` (`extra="forbid"`).
+**Only the keys present in the body change**, the same presence rule as 4.11:
 
-**This endpoint keys on nullness, not presence, and 4.11 does not.** A chat has exactly one mutable field, so `PATCH /v1/chats/{id}` with an empty body `{}` is a *clear*, not a no-op. The project endpoint has four, so it had to distinguish "leave alone" from "clear" and reads presence instead (4.11). Do not generalize one rule to the other: a client that sends `{}` here expecting the project endpoint's no-op will wipe the title. The divergence is deliberate and stays until there is a reason to break the chat endpoint's existing behavior.
+- `title`: 0..200 chars after trim, or `null` to clear it. A rename always wins over the auto-title pending on a new chat (`api.md` section 7.6).
+- `pinned`: `true` or `false`.
+- `hidden`: only `false`, which promotes a hidden voice chat into the chat list ("Keep"). A client can never hide a chat, so `true` is a `422`.
+- `shared`: `true` or `false`. Only a chat in a project other than the default one can be shared: `true` on any other chat is a `409` `chat_not_in_project` with nothing changed. When the same body moves the chat, the project it moves into is the one checked. Making a shared chat private deletes the notes it wrote, and every chat in its project drops the notes block it froze, so no chat keeps showing them.
+- `project_id`: moves the chat. Naming the default project (see `is_default`, 3.1), or sending `null`, moves the chat out of its project and into the default one, never into no project, since a turn resolves a chat under its project and a project-less chat could not take one. An unknown project is a `404`. A move makes the chat private and deletes its notes from the old project (a `shared` in the same body wins over that reset); naming the chat's current project is not a move and changes nothing.
+- A flag sent as `null` is a `422`. Unknown body fields are a `422` (`extra="forbid"`).
+
+The flags and the move are written in one store call, so two devices patching one chat at once both get a `200` and the last write wins whole. A `title` in the same body is a second write after it.
+
+**An empty body clears the title.** Before the other fields existed this endpoint keyed on nullness, and an omitted `title` was a clear; the Mac app's rename still clears a title by sending `{}`. So `{}` keeps that meaning, while any body with at least one key follows the presence rule. Drop the exception once every client clears with an explicit `"title": null`.
 
 Response `200 OK`, the updated Chat object (Section 3.2), or `404` if no such chat (detail `unknown chat: <id>`).
 
 ### 4.9 DELETE /v1/chats/{chat_id}
 
-Deletes a chat, its messages, and any chat-scoped tool policies. Idempotent only in effect: a second delete of the same id is a `404`, since the chat no longer exists.
+Deletes a chat, its messages, the notes it wrote (tombstones included), and any chat-scoped tool policies. When the chat fed its project's notes, every other chat in the project drops the notes block it froze, so its next turn reads the notes without this chat's. Idempotent only in effect: a second delete of the same id is a `404`, since the chat no longer exists.
 
 Response `204 No Content` with an empty body, or `404` if no such chat (detail `unknown chat: <id>`).
 
@@ -305,10 +371,14 @@ The API uses standard HTTP status codes and the **single OpenAI-style error enve
 | Status | When | `type` / `code` |
 | --- | --- | --- |
 | `400 Bad Request` | Bad `cursor`, bad `limit`, or other semantic request error raised by handler code. | `invalid_request_error` / `invalid_cursor`, `invalid_limit` |
-| `404 Not Found` | Unknown project or chat in a path or referenced by `project_id`. | `not_found` / `not_found` |
+| `400 Bad Request` | A chat origin other than `app` or `wake` reached the store. | `invalid_request_error` / `invalid_origin` |
+| `404 Not Found` | Unknown project, chat, or note in a path or referenced by `project_id`, or a note already deleted. A project deleted while a chat was being created in it is the same unknown project. | `not_found` / `not_found` |
+| `409 Conflict` | `shared: true` on a chat that is not in a project (4.8). | `invalid_request_error` / `chat_not_in_project` |
+| `409 Conflict` | A notes write lost to the owner changing the chat meanwhile (made private, moved). | `invalid_request_error` / `notes_write_refused` |
 | `422 Unprocessable Entity` | Request body fails Pydantic validation (missing `name`, wrong type, extra field). | `invalid_request_error` / `schema_validation` |
+| `503 Service Unavailable` | The store gave up locking a chat that kept moving to other projects while it tried. Nothing was written; it carries `Retry-After: 1`. | `service_unavailable` / `busy_retry` |
 
-The `404` messages mirror the `KeyError` messages the store raises (`unknown project: <id>`, `unknown chat: <id>`), so the handler can translate `KeyError` to `404` mechanically.
+The `404` messages mirror the `KeyError` messages the store raises (`unknown project: <id>`, `unknown chat: <id>`), so the handler can translate `KeyError` to `404` mechanically. A missing note reads `unknown note: <id>` with `param` `note_id`. The `400`, `409` `notes_write_refused`, and `503` rows come from typed store refusals (`InvalidChatOrigin`, `NotesWriteRefused`, `StoreBusy`) that one app-wide handler translates, so they read the same from every route.
 
 A `422` validation error carries the same envelope, with the first offending body field in `param` and `code` set to `schema_validation`:
 
@@ -318,7 +388,7 @@ A `422` validation error carries the same envelope, with the first offending bod
 
 Clients read `error.type` and `error.code` to branch; the structured per-field array of FastAPI's default validation body is not returned.
 
-Sections 4.11 and 4.12 were added after 4.10 and keep their trailing numbers rather than being inserted after 4.3, so every existing reference to 4.4 through 4.10 stays valid. The error table above applies to them like every other endpoint in this section.
+Sections 4.11 through 4.16 were added after 4.10 and keep their trailing numbers rather than being inserted after 4.3, so every existing reference to 4.4 through 4.10 stays valid. The error table above applies to them like every other endpoint in this section.
 
 ### 4.11 PATCH /v1/projects/{project_id}
 
@@ -345,7 +415,7 @@ Updates a project's mutable fields. `id` and `created_at` are immutable. Body (e
 
 - `name`, when present, is 1..200 chars after trim, as on create.
 - Unknown body fields are rejected with `422` (`extra="forbid"`).
-- An empty body (`{}`) is valid and is a no-op that returns the project unchanged. Note that the same body against `PATCH /v1/chats/{id}` is **not** a no-op: that endpoint keys on nullness and clears the title (Section 4.8). The two rules differ on purpose; neither generalizes to the other.
+- An empty body (`{}`) is valid and is a no-op that returns the project unchanged. Note that the same body against `PATCH /v1/chats/{id}` is **not** a no-op: it still clears the chat's title, a kept legacy meaning (Section 4.8).
 
 Response `200 OK`, the updated Project object (Section 3.1), or `404` if no such project (detail `unknown project: <id>`). An out-of-range or wrong-typed `memory_overrides` knob is a `422` carrying that knob's stable code (memory.md section 5), exactly as on create.
 
@@ -370,6 +440,45 @@ With phone sync configured, the route first checks the project exists (`404` oth
 The memory cascade is composed at the HTTP layer rather than inside `ChatStore`: memories live in their own store (memory.md section 6), and the chat store has no handle on it. The store contract in Section 5 therefore covers the chats, messages, and tool policies, and the route adds the memory sweep.
 
 Because the two stores share no transaction, the cascade is **not atomic across them**. The chat-store half is (one transaction, child before parent, all or nothing); the memory sweep that follows it is not. A fault partway through the sweep answers `500` with the project and its chats already gone and some of its memories surviving. Those survivors are unreachable through project-scoped recall, since the project they name no longer resolves, and the Memory management surface (memory.md section 7) is where they are forgotten. Retrying the delete answers `404`, not a resumed sweep. This is a known limitation of the current two-store layering, not a guarantee.
+
+### 4.13 GET /v1/projects/{project_id}/notes
+
+Lists a project's live notes and sizes its notes block. Not paged: the block is capped, so the list stays short.
+
+```json
+{
+  "notes": [ /* Project note objects (Section 3.5), oldest first */ ],
+  "tokens_used": 41,
+  "token_cap": 600
+}
+```
+
+- `notes` excludes tombstones. A client groups them by `chat_id` (a heading per source chat, from `chat_title`).
+- `tokens_used` is the estimated size of the rendered notes block every chat in the project carries: its characters over four, rounded up, and `0` with no notes.
+- `token_cap` is the size the block is held under (600). Extraction merges or retires its own older notes to stay under it, never an owner-edited one.
+
+Response `200 OK`, or `404` if no such project (detail `unknown project: <id>`).
+
+### 4.14 PATCH /v1/notes/{note_id}
+
+Replaces a note's text as the owner. Body: `{ "content": "Budget is fixed at 10k." }`.
+
+- `content` is required, one line: whitespace runs (newlines included) collapse to one space and the ends are trimmed, then it must be 1..500 chars, else `422`.
+- The note becomes `owner_edited`, so extraction never rewrites it, and every chat in the project drops the notes block it froze so its next turn reads the edit.
+
+Response `200 OK`, the updated Project note (Section 3.5), or `404` if no such note or it was deleted (detail `unknown note: <id>`).
+
+### 4.15 DELETE /v1/notes/{note_id}
+
+Deletes a note. The store keeps it as a tombstone, with its text, so a later extraction cannot write the same note back; it leaves the notes list at once, and every chat in the project drops the notes block it froze. A second delete is a `404`.
+
+Response `204 No Content` with an empty body, or `404` if no such note or it was already deleted (detail `unknown note: <id>`).
+
+### 4.16 POST /v1/chats/{chat_id}/warm
+
+Asks the Mac to warm the prompt the chat's next turn will use, so its first turn does not pay for a cold prompt read. A client calls it, fire and forget, when the owner opens a chat. It takes no body and answers at once; the warm runs in the background and always yields to a live turn. (Until the background pre-warm lands, it warms nothing.)
+
+Response `202 Accepted` with an empty body, or `404` if no such chat (detail `unknown chat: <id>`).
 
 ## 5. The `ChatStore` contract
 
@@ -433,22 +542,57 @@ class ChatStore(ABC):
         self,
         project_id: ProjectId | None = None,
         title: str | None = None,
+        *,
+        origin: ChatOrigin = "app",
+        hidden: bool = False,
     ) -> Chat: ...
-    # Raises KeyError if project_id is given and does not exist.
+    # Raises KeyError if project_id is given and does not exist, including a
+    # project deleted while the chat is being created (the SQL backend maps the
+    # foreign-key failure to it). Raises InvalidChatOrigin (a ValueError) for an
+    # origin other than "app" or "wake".
 
     def get_chat(self, chat_id: ChatId) -> Chat | None: ...
 
     def list_chats(
         self,
         project_id: ProjectId | None | _Unset = UNSET,
+        *,
+        hidden: bool | _Unset = UNSET,
         limit: int = 50,
         cursor: str | None = None,
     ) -> Page[Chat]: ...
     # UNSET -> all chats. None -> only project-less chats. A value -> that project.
+    # hidden: UNSET -> both, True -> hidden chats only, False -> listed chats only.
+
+    def update_chat(
+        self,
+        chat_id: ChatId,
+        *,
+        pinned: bool | _Unset = UNSET,
+        hidden: bool | _Unset = UNSET,
+        shared: bool | _Unset = UNSET,
+        project_id: ProjectId | None | _Unset = UNSET,
+    ) -> Chat | None: ...
+    # Writes every named field in one statement; the last writer wins whole.
+    # A move (another project, None included) makes the chat private and clears
+    # its watermark and frozen notes block; a move, or a shared chat turning
+    # private, deletes its notes and clears the frozen blocks in the old project.
+    # Returns None for an unknown chat; raises KeyError for an unknown project.
+
+    def record_turn(
+        self, chat_id: ChatId, *, at: float, promote_if_app_turn: bool,
+        promote_after_user_turns: int,
+    ) -> Chat: ...
+    # Counts a user turn, moves last_activity_at up to `at`, and promotes a
+    # hidden chat on an app turn or at the turn count. Raises KeyError.
+
+    def set_notes_session(self, chat_id: ChatId, *, block: str | None, at: float) -> None: ...
+    def set_notes_watermark(self, chat_id: ChatId, at: float) -> None: ...
+    # The frozen notes block of a chat's session, and extraction's progress.
 
     def delete_chat(self, chat_id: ChatId) -> None: ...
-    # Deletes the chat, its messages, and its chat-scoped tool policies.
-    # Raises KeyError if the chat does not exist.
+    # Deletes the chat, its messages, its notes, and its chat-scoped tool
+    # policies. Raises KeyError if the chat does not exist.
 
     def rename_chat(self, chat_id: ChatId, title: str | None) -> Chat: ...
     # Sets the chat title (None clears it), returns the stored chat.
@@ -467,7 +611,25 @@ class ChatStore(ABC):
         self, chat_id: ChatId, limit: int = 50, cursor: str | None = None
     ) -> Page[Message]: ...
     # Raises KeyError if the chat does not exist.
+
+    # Project notes
+    def add_note(self, project_id: ProjectId, chat_id: ChatId | None, content: str) -> ProjectNote: ...
+    def list_notes(self, project_id: ProjectId, *, include_deleted: bool = False) -> list[ProjectNote]: ...
+    def edit_note(self, note_id: str, content: str) -> ProjectNote | None: ...
+    # Marks the note owner_edited; None for an unknown note or a tombstone.
+    def tombstone_note(self, note_id: str) -> bool: ...
+    # False for an unknown note or one already deleted.
+    def replace_chat_notes(
+        self, chat_id: ChatId, keep_ids: set[str], add: list[str], *,
+        expected_project_id: ProjectId,
+    ) -> list[ProjectNote]: ...
+    # Extraction's swap. Raises NotesWriteRefused (a ValueError) when the chat
+    # is no longer shared or no longer in expected_project_id, KeyError when it
+    # is gone; either way nothing is written.
+    def delete_chat_notes(self, chat_id: ChatId) -> None: ...
 ```
+
+The SQL backend takes its row locks in one order, the project row first and then chat and note rows, on every path that touches notes or frozen notes blocks (the `sql_store` module docstring lists them). When a chat moves to another project between reading its project and locking it, the lock is retried; after five moves in a row it raises `StoreBusy` (a `RuntimeError`), which the REST layer answers with a `503` `busy_retry` (4.10).
 
 `Page[T]` is a small generic dataclass `{ items: list[T], next_cursor: str | None }`, serialized to the envelope in Section 3.4. The cursor encoding lives in one shared helper so every backend produces identical opaque cursors and a cursor minted by one backend decodes in any other.
 
@@ -586,7 +748,7 @@ The schema uses only SQLAlchemy types that map cleanly onto both SQLite and Post
 | `created_at` | `Float` (or `Numeric`) | `REAL` | `DOUBLE PRECISION` |
 | `memory_overrides` (and the legacy, unread `tool_overrides`) | `JSON` | `TEXT` (JSON1) | `JSONB` is allowed; portable default is `JSON` |
 
-Tables: `projects`, `chats` (`project_id` nullable foreign key to `projects.id`), `messages` (`chat_id` foreign key to `chats.id`, indexed). Add an index on `messages(chat_id, created_at, id)` for the chronological list query and on `chats(project_id, last_activity_at, id)` and `chats(hidden, last_activity_at, id)` for the filtered chat lists.
+Tables: `projects`, `chats` (`project_id` nullable foreign key to `projects.id`), `messages` (`chat_id` foreign key to `chats.id`, indexed), `project_notes` (`project_id` foreign key to `projects.id`, `chat_id` nullable foreign key to `chats.id`, `content` sealed under store encryption, `created_at`, `updated_at`, `owner_edited`, `deleted`, indexed on `(project_id, created_at)`). Besides its id, project, title, and `created_at`, a chat row carries `origin` (`Text`, default `app`), `hidden`, `pinned`, and `shared` (`Boolean`, default false), `last_activity_at` (`Float`, not null, backfilled from `created_at`), `user_turns` (`Integer`, default 0), `notes_block` (sealed text, nullable), and `notes_session_at` and `notes_watermark` (`Float`, nullable). Add an index on `messages(chat_id, created_at, id)` for the chronological list query and on `chats(project_id, last_activity_at, id)` and `chats(hidden, last_activity_at, id)` for the filtered chat lists.
 
 A SQLAlchemy `MetaData(naming_convention=...)` is set on the declarative `Base` so that primary keys, foreign keys, unique constraints, and indexes get **identical, deterministic names on both dialects**. This keeps Alembic autogenerate from producing spurious diffs across backends. Use the standard convention from the Alembic docs:
 

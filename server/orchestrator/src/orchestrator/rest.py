@@ -28,6 +28,7 @@ from orchestrator.chat_titles import pending_titles
 from orchestrator.config import load_tools_config
 from orchestrator.errors import APIError
 from orchestrator.memory_policy import MemoryOverrideError, MemoryOverrides
+from orchestrator.project_notes import NOTES_TOKEN_CAP, estimate_tokens, render_notes_block
 from orchestrator.schemas import (
     ChatCreate,
     ChatOut,
@@ -35,6 +36,9 @@ from orchestrator.schemas import (
     EffectiveToolPolicy,
     EffectiveToolPolicyEntry,
     MessageOut,
+    NoteOut,
+    NotesOut,
+    NoteUpdate,
     Page,
     ProjectCreate,
     ProjectOut,
@@ -51,7 +55,9 @@ from orchestrator.store import (
     ChatStore,
     Message,
     Project,
+    ProjectNote,
     ToolPolicy,
+    _Unset,
     validate_tool_policy,
 )
 from orchestrator.store import (
@@ -290,7 +296,25 @@ def _tool_overrides(raw: dict[str, bool] | None) -> dict[str, bool]:
     return overrides
 
 
-def _project_out(project: Project, tool_overrides: dict[str, bool] | None = None) -> ProjectOut:
+def _default_project_id() -> str | None:
+    """Return the default project's id, never creating the project.
+
+    Resolved lazily from :mod:`orchestrator.main`, like the store.
+
+    Returns:
+        The default project's id, or None when there is none yet.
+    """
+    from orchestrator import main
+
+    return main.default_project_id()
+
+
+def _project_out(
+    project: Project,
+    tool_overrides: dict[str, bool] | None = None,
+    *,
+    default_id: str | None | _Unset = UNSET,
+) -> ProjectOut:
     """Render a stored project as its response model.
 
     The tool overrides are derived from the project's policy rows, not stored on
@@ -300,9 +324,13 @@ def _project_out(project: Project, tool_overrides: dict[str, bool] | None = None
         project: The stored project.
         tool_overrides: The project's override map when the caller already read it
             (a listing reads a whole page at once), else read here.
+        default_id: The default project's id when the caller already resolved it
+            (a listing resolves it once), else resolved here.
     """
     if tool_overrides is None:
         tool_overrides = get_store().project_tool_overrides(project.id)
+    if isinstance(default_id, _Unset):
+        default_id = _default_project_id()
     return ProjectOut(
         id=project.id,
         name=project.name,
@@ -310,6 +338,7 @@ def _project_out(project: Project, tool_overrides: dict[str, bool] | None = None
         tool_overrides=tool_overrides,
         memory_overrides=project.memory_overrides.to_dict(),
         created_at=project.created_at,
+        is_default=project.id == default_id,
     )
 
 
@@ -320,6 +349,31 @@ def _chat_out(chat: Chat) -> ChatOut:
         project_id=chat.project_id,
         title=chat.title,
         created_at=chat.created_at,
+        origin=chat.origin,
+        hidden=chat.hidden,
+        pinned=chat.pinned,
+        shared=chat.shared,
+        last_activity_at=chat.last_activity_at,
+        user_turns=chat.user_turns,
+    )
+
+
+def _note_out(note: ProjectNote, chat_title: str | None) -> NoteOut:
+    """Render a stored note as its response model.
+
+    Arguments:
+        note: The stored note.
+        chat_title: The title of the chat the note came from, or None.
+    """
+    return NoteOut(
+        id=note.id,
+        project_id=note.project_id,
+        chat_id=note.chat_id,
+        chat_title=chat_title,
+        content=note.content,
+        created_at=note.created_at,
+        updated_at=note.updated_at,
+        owner_edited=note.owner_edited,
     )
 
 
@@ -458,7 +512,10 @@ def list_projects(
         raise _bad_cursor(exc) from exc
     # One read for the whole page, not one query per project.
     overrides = get_store().project_tool_overrides_many([p.id for p in page.items])
-    return _page(page, lambda project: _project_out(project, overrides[project.id]))
+    default_id = _default_project_id()
+    return _page(
+        page, lambda project: _project_out(project, overrides[project.id], default_id=default_id)
+    )
 
 
 @router.get("/projects/{project_id}")
@@ -643,14 +700,17 @@ def create_chat(body: ChatCreate) -> ChatOut:
 @router.get("/chats")
 def list_chats(
     project_id: str | None = Query(default=None),
+    hidden: bool | None = Query(default=None),
     limit: int = Query(default=50),
     cursor: str | None = Query(default=None),
 ) -> Page[ChatOut]:
-    """List chats, most recent first, optionally filtered (data-and-rest.md 4.5).
+    """List chats, most recently active first, optionally filtered (data-and-rest.md 4.5).
 
     Arguments:
         project_id: Absent for all chats, the literal ``none`` for project-less
             chats only, or a project id to scope to that project.
+        hidden: Absent for every chat, ``true`` for hidden voice chats only, or
+            ``false`` for the chat list without them.
         limit: Page size, 1..200.
         cursor: Opaque cursor from a previous page, or None for the first.
 
@@ -671,8 +731,11 @@ def list_chats(
         project_filter = None
     else:
         project_filter = project_id
+    hidden_filter: bool | _Unset = UNSET if hidden is None else hidden
     try:
-        page = get_store().list_chats(project_filter, limit=limit, cursor=cursor)
+        page = get_store().list_chats(
+            project_filter, hidden=hidden_filter, limit=limit, cursor=cursor
+        )
     except ValueError as exc:
         raise _bad_cursor(exc) from exc
     return _page(page, _chat_out)
@@ -693,40 +756,149 @@ def get_chat(chat_id: str) -> ChatOut:
     """
     chat = get_store().get_chat(chat_id)
     if chat is None:
-        raise APIError(
-            status_code=404,
-            message=f"unknown chat: {chat_id}",
-            type_="not_found",
-            param="chat_id",
-            code="not_found",
-        )
+        raise _unknown_chat(chat_id)
     return _chat_out(chat)
 
 
+def _unknown_chat(chat_id: str) -> APIError:
+    """Build the 404 for a chat that does not exist.
+
+    Arguments:
+        chat_id: The chat id that was not found.
+
+    Returns:
+        The 404 APIError naming ``chat_id``.
+    """
+    return _not_found(KeyError(f"unknown chat: {chat_id}"), param="chat_id")
+
+
+def _move_target(project_id: str | None) -> str:
+    """Resolve where a PATCH that names ``project_id`` moves a chat.
+
+    Null means "out of its project", the same as naming the default project: the
+    chat lands in the default project rather than in no project, because a turn
+    resolves a chat under its project and a project-less chat could not take one.
+
+    Arguments:
+        project_id: The ``project_id`` the body named, or None.
+
+    Returns:
+        The project id to move the chat to.
+    """
+    if project_id is not None:
+        return project_id
+    from orchestrator import main
+
+    return main._default_project().id
+
+
+def _check_can_share(store: ChatStore, chat_id: str, target: str | _Unset) -> None:
+    """Refuse to share a chat that is not in a project.
+
+    A chat in the default project, or in none, has no project to feed, so sharing
+    it is a 409. When the same PATCH moves the chat, the project it moves into is
+    the one checked.
+
+    Arguments:
+        store: The chat store.
+        chat_id: The chat being shared.
+        target: The project the same PATCH moves the chat to, or UNSET.
+
+    Raises:
+        APIError: 404 when the chat does not exist, or 409 ``chat_not_in_project``.
+    """
+    if isinstance(target, _Unset):
+        chat = store.get_chat(chat_id)
+        if chat is None:
+            raise _unknown_chat(chat_id)
+        project_id = chat.project_id
+    else:
+        project_id = target
+    if project_id is None or project_id == _default_project_id():
+        raise APIError(
+            status_code=409,
+            message="only a chat in a project can be shared; move it into one first",
+            type_="invalid_request_error",
+            param="shared",
+            code="chat_not_in_project",
+        )
+
+
 @router.patch("/chats/{chat_id}")
-def rename_chat(chat_id: str, body: ChatUpdate) -> ChatOut:
-    """Rename a chat, setting or clearing its title (data-and-rest.md section 4.8).
+def update_chat(chat_id: str, body: ChatUpdate) -> ChatOut:
+    """Rename, pin, keep, share, or move a chat (data-and-rest.md section 4.8).
+
+    Only the keys present in the body change, read from ``model_fields_set``. An
+    empty body clears the title, as it did before the other fields existed. The
+    flags and the move are written in one store call, so a concurrent PATCH never
+    interleaves with them; a title in the same body is a second write.
 
     Arguments:
         chat_id: The chat id from the path.
-        body: The validated update payload; only ``title`` is mutable.
+        body: The validated partial update.
 
     Returns:
         The updated chat metadata.
 
     Raises:
+        APIError: 404 when no such chat or no such target project exists, 409
+            ``chat_not_in_project`` when ``shared: true`` names a chat that is
+            not, or will not be, in a project other than the default one.
+    """
+    present = body.model_fields_set
+    store = get_store()
+    # A flag is never null once validated, so None means the key was absent.
+    pinned: bool | _Unset = UNSET if body.pinned is None else body.pinned
+    hidden: bool | _Unset = UNSET if body.hidden is None else body.hidden
+    shared: bool | _Unset = UNSET if body.shared is None else body.shared
+    target: str | _Unset = _move_target(body.project_id) if "project_id" in present else UNSET
+    if shared is True:
+        _check_can_share(store, chat_id, target)
+    chat: Chat | None = None
+    if present - {"title"}:
+        try:
+            chat = store.update_chat(
+                chat_id, pinned=pinned, hidden=hidden, shared=shared, project_id=target
+            )
+        except KeyError as exc:
+            raise _not_found(exc, param="project_id") from exc
+        if chat is None:
+            raise _unknown_chat(chat_id)
+    if "title" in present or not present:
+        # A rename (a clear included) always beats the auto-title pending on a new
+        # chat, even one to exactly the stand-in's words, which the stored title
+        # cannot show (#396). The write and the mark are one step against the title
+        # write.
+        with pending_titles.writing():
+            try:
+                chat = store.rename_chat(chat_id, body.title)
+            except KeyError as exc:
+                raise _not_found(exc, param="chat_id") from exc
+            pending_titles.mark_renamed(chat_id)
+    assert chat is not None  # an empty body renames, so some write ran
+    return _chat_out(chat)
+
+
+@router.post("/chats/{chat_id}/warm", status_code=status.HTTP_202_ACCEPTED)
+def warm_chat(chat_id: str) -> Response:
+    """Ask the Mac to warm the prompt a chat's next turn will use (section 4.16).
+
+    A client calls it when the owner opens a chat, so the first turn does not pay
+    for a cold prompt read. It answers at once; the warm itself, when there is one,
+    runs in the background. For now nothing is warmed.
+
+    Arguments:
+        chat_id: The chat id from the path.
+
+    Returns:
+        An empty 202 response.
+
+    Raises:
         APIError: 404 when no such chat exists.
     """
-    # A rename (a clear included) always beats the auto-title pending on a new chat,
-    # even one to exactly the stand-in's words, which the stored title cannot show
-    # (#396). The write and the mark are one step against the title write.
-    with pending_titles.writing():
-        try:
-            chat = get_store().rename_chat(chat_id, body.title)
-        except KeyError as exc:
-            raise _not_found(exc, param="chat_id") from exc
-        pending_titles.mark_renamed(chat_id)
-    return _chat_out(chat)
+    if get_store().get_chat(chat_id) is None:
+        raise _unknown_chat(chat_id)
+    return Response(status_code=status.HTTP_202_ACCEPTED)
 
 
 @router.delete("/chats/{chat_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -776,6 +948,108 @@ def list_messages(
     except ValueError as exc:
         raise _bad_cursor(exc) from exc
     return _page(page, _message_out)
+
+
+# --- Project notes ---------------------------------------------------------
+
+
+def _unknown_note(note_id: str) -> APIError:
+    """Build the 404 for a note that does not exist or was deleted.
+
+    Arguments:
+        note_id: The note id that was not found.
+
+    Returns:
+        The 404 APIError naming ``note_id``.
+    """
+    return _not_found(KeyError(f"unknown note: {note_id}"), param="note_id")
+
+
+def _chat_title(store: ChatStore, chat_id: str | None) -> str | None:
+    """Read the title of the chat a note came from.
+
+    Arguments:
+        store: The chat store.
+        chat_id: The note's chat, or None.
+
+    Returns:
+        The chat's title, or None when it has none, or there is no such chat.
+    """
+    if chat_id is None:
+        return None
+    chat = store.get_chat(chat_id)
+    return chat.title if chat is not None else None
+
+
+@router.get("/projects/{project_id}/notes")
+def list_project_notes(project_id: str) -> NotesOut:
+    """List a project's live notes and the size of its notes block (section 4.13).
+
+    Arguments:
+        project_id: The project id from the path.
+
+    Returns:
+        The notes, oldest first, each with its chat's title, plus the estimated
+        tokens the rendered block uses and the cap it is held under.
+
+    Raises:
+        APIError: 404 when no such project exists.
+    """
+    store = get_store()
+    if store.get_project(project_id) is None:
+        raise _not_found(KeyError(f"unknown project: {project_id}"), param="project_id")
+    notes = store.list_notes(project_id)
+    titles = {chat_id: _chat_title(store, chat_id) for chat_id in {n.chat_id for n in notes}}
+    block = render_notes_block(notes)
+    return NotesOut(
+        notes=[_note_out(note, titles[note.chat_id]) for note in notes],
+        tokens_used=estimate_tokens(block or ""),
+        token_cap=NOTES_TOKEN_CAP,
+    )
+
+
+@router.patch("/notes/{note_id}")
+def edit_note(note_id: str, body: NoteUpdate) -> NoteOut:
+    """Replace a note's text as the owner (data-and-rest.md section 4.14).
+
+    The note is marked ``owner_edited``, so extraction never rewrites it.
+
+    Arguments:
+        note_id: The note id from the path.
+        body: The validated new text.
+
+    Returns:
+        The edited note.
+
+    Raises:
+        APIError: 404 when no such note exists or it was deleted.
+    """
+    store = get_store()
+    note = store.edit_note(note_id, body.content)
+    if note is None:
+        raise _unknown_note(note_id)
+    return _note_out(note, _chat_title(store, note.chat_id))
+
+
+@router.delete("/notes/{note_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_note(note_id: str) -> Response:
+    """Delete a note (data-and-rest.md section 4.15).
+
+    The note becomes a tombstone that keeps its text, so a later extraction
+    cannot write the same note back. It no longer appears in the notes list.
+
+    Arguments:
+        note_id: The note id from the path.
+
+    Returns:
+        An empty 204 response.
+
+    Raises:
+        APIError: 404 when no such note exists or it was already deleted.
+    """
+    if not get_store().tombstone_note(note_id):
+        raise _unknown_note(note_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 # --- Tool policy -----------------------------------------------------------

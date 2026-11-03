@@ -1084,6 +1084,26 @@ def _default_project() -> Project:
         return project
 
 
+def default_project_id() -> str | None:
+    """Return the default project's id without creating the project.
+
+    The REST layer flags the default project (``is_default``) and treats its chats
+    as "not in a project". Reading a listing must not mint a project, so unlike
+    :func:`_default_project` this only finds one: the cached id when there is one,
+    else the stored default, which it then caches.
+
+    Returns:
+        The default project's id, or None when the store has none yet.
+    """
+    global _default_project_id
+    with _default_project_lock:
+        if _default_project_id is None:
+            found = _oldest_default_project()
+            if found is not None:
+                _default_project_id = found.id
+        return _default_project_id
+
+
 def _oldest_default_project() -> Project | None:
     """Find the oldest project named as the default, across every page of projects.
 

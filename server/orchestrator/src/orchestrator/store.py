@@ -62,6 +62,23 @@ class NotesWriteRefused(ValueError):
     """
 
 
+class InvalidChatOrigin(ValueError):
+    """A chat was created with an origin other than ``app`` or ``wake``.
+
+    Raised by :meth:`ChatStore.create_chat`. A subclass of ``ValueError`` so a
+    caller mapping value errors to a client error covers it.
+    """
+
+
+class StoreBusy(RuntimeError):
+    """The store gave up taking its locks because the rows kept changing under it.
+
+    Raised by the SQL store when a chat moved to another project on every attempt
+    to lock it. Nothing was written, and the same call is expected to succeed when
+    retried a moment later.
+    """
+
+
 @dataclass(slots=True)
 class Message:
     """A single chat message.
@@ -582,8 +599,9 @@ class ChatStore(ABC):
             The newly created chat.
 
         Raises:
-            KeyError: If project_id is given and does not exist.
-            ValueError: If origin is neither ``app`` nor ``wake``.
+            KeyError: If project_id is given and does not exist, including a
+                project deleted while the chat was being created.
+            InvalidChatOrigin: If origin is neither ``app`` nor ``wake``.
         """
 
     @abstractmethod
@@ -1075,10 +1093,10 @@ def _check_origin(origin: str) -> None:
         origin: The claimed chat origin.
 
     Raises:
-        ValueError: If the origin is unknown.
+        InvalidChatOrigin: If the origin is unknown.
     """
     if origin not in CHAT_ORIGINS:
-        raise ValueError(f"unknown chat origin: {origin!r}")
+        raise InvalidChatOrigin(f"unknown chat origin: {origin!r}")
 
 
 def _chat_update_values(

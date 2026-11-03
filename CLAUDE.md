@@ -303,6 +303,27 @@ the **phone edge** and in **packaging**:
   Only the first turn titles a chat. A test that counts a fake model's calls must expect the
   extra title call on a turn that titles its chat (`chat_titles.is_title_request` filters it).
   The fused `/v1/voice/turn` fallback does not title its chats.
+  **Chat organization (server half, in progress on `feat/chat-organization`).** A chat now
+  carries `origin` (`app` / `wake`), `hidden`, `pinned`, `shared`, `last_activity_at` (the list
+  sort key, newest activity first) and `user_turns`, and a project carries short notes (the
+  `project_notes` table, sealed like messages) that shared chats feed. The REST layer
+  (data-and-rest.md 3.5, 4.8, 4.13-4.16) exposes them: `PATCH /v1/chats/{id}` keys on presence
+  (pin, keep with `"hidden": false` only, share, move), except that an empty body still clears
+  the title, because the Mac's `ChatRenameBody` clears by omitting the key; drop that exception
+  once the Mac sends `"title": null`. Naming the default project (or `null`) moves a chat out of
+  its project into the default one, never into no project, since a project-less chat cannot take
+  a turn. Sharing a chat outside a real project is a `409` `chat_not_in_project`.
+  `ProjectOut.is_default` comes from `main.default_project_id()`, which finds the default without
+  creating it, so a listing never mints one. `GET /v1/chats` takes `hidden=true|false`, and
+  `GET /v1/projects/{id}/notes`, `PATCH` / `DELETE /v1/notes/{id}` manage notes (the meter is
+  `project_notes.estimate_tokens` over `render_notes_block`, against `NOTES_TOKEN_CAP` 600).
+  `POST /v1/chats/{id}/warm` answers `202` and warms nothing yet. Three typed store refusals are
+  translated app-wide in `errors.install_error_handlers`, so no route catches them:
+  `NotesWriteRefused` is a `409` `notes_write_refused`, `InvalidChatOrigin` a `400`
+  `invalid_origin`, and `StoreBusy` (a `_lock_chat` that saw the chat move five times) a `503`
+  `busy_retry` with `Retry-After: 1`. A new store path must keep the SQL store's lock order
+  (project row first; the `sql_store` module docstring). Still open: the turn path does not yet
+  record turns, promote, or carry notes, and neither app shows any of it.
 - Link status: the chat plane's offline banner and send-gating are real (#291), and the
   navigation drawer's footer now reflects the real link too: `DrawerFooter` took a hardcoded
   `"Connected"` string with an always-lit amber dot, which lied whenever the phone was
