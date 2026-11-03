@@ -1414,6 +1414,250 @@ def test_delete_waits_for_a_replace_holding_the_chat(store: ChatStore) -> None:
     assert store.list_notes(project.id, include_deleted=True) == []
 
 
+# --- Lock order: the project row first, on every notes path ------------------------
+#
+# Each race below runs one call on this thread and, just before a chosen statement
+# (when it already holds its locks), starts the other call on a second thread and
+# gives it time to block. With one lock order (the project row, then chat and note
+# rows) the second call waits and then runs; with two orders Postgres aborts one of
+# them with a deadlock. SQLite takes no row locks, so these are Postgres-only.
+
+
+def _require_postgres(store: ChatStore) -> None:
+    """Skip unless the store is the Postgres backend."""
+    if isinstance(store, InMemoryChatStore) or (
+        store._engine.dialect.name != "postgresql"  # type: ignore[attr-defined]
+    ):
+        pytest.skip("only Postgres holds row locks across these calls")
+
+
+def _race(
+    store: ChatStore,
+    first: Callable[[], object],
+    marker: str,
+    second: Callable[[], object],
+) -> tuple[object, object, list[BaseException]]:
+    """Run ``first`` here and start ``second`` just before ``first`` runs ``marker``.
+
+    Arguments:
+        store: A SQL-backed store.
+        first: The call that runs on this thread.
+        marker: Text of the statement of ``first`` before which ``second`` starts.
+        second: The call that runs on a second thread.
+
+    Returns:
+        The result of ``first``, the result of ``second`` (None when it raised),
+        and the exceptions ``second`` raised.
+    """
+    outcome: dict[str, object] = {}
+    errors: list[BaseException] = []
+    threads: list[threading.Thread] = []
+
+    def start_second() -> None:
+        thread = _run_in_thread(lambda: outcome.__setitem__("second", second()), errors)
+        threads.append(thread)
+        thread.join(timeout=0.5)
+
+    remove = _run_on_statement(store, marker, start_second)
+    try:
+        result = first()
+    finally:
+        remove()
+    assert threads, f"no statement containing {marker!r} ran"
+    (thread,) = threads
+    thread.join(timeout=30)
+    assert not thread.is_alive()
+    return result, outcome.get("second"), errors
+
+
+@dataclass(slots=True)
+class _Shared:
+    """A project with two shared chats, a note from each, and a frozen sibling block.
+
+    Arguments:
+        project_id: The project.
+        chat_a: A shared chat.
+        chat_b: Another shared chat.
+        note_a: A live note from ``chat_a``.
+        note_b: A live note from ``chat_b``.
+        sibling_id: A private chat in the project with a frozen notes block.
+    """
+
+    project_id: str
+    chat_a: str
+    chat_b: str
+    note_a: str
+    note_b: str
+    sibling_id: str
+
+
+def _shared_project(store: ChatStore) -> _Shared:
+    """Build the :class:`_Shared` layout."""
+    project = store.create_project("P")
+    chat_a = store.create_chat(project.id)
+    chat_b = store.create_chat(project.id)
+    store.update_chat(chat_a.id, shared=True)
+    store.update_chat(chat_b.id, shared=True)
+    note_a = store.add_note(project.id, chat_a.id, "from a")
+    note_b = store.add_note(project.id, chat_b.id, "from b")
+    sibling = store.create_chat(project.id)
+    store.set_notes_session(sibling.id, block="## Project notes\n- from a\n- from b", at=5.0)
+    return _Shared(project.id, chat_a.id, chat_b.id, note_a.id, note_b.id, sibling.id)
+
+
+@pytest.mark.parametrize("first", ["replace", "tombstone"])
+def test_tombstone_racing_replace_does_not_deadlock(store: ChatStore, first: str) -> None:
+    """The owner deleting a note the chat's extraction is retiring: both finish.
+
+    The replace keeps nothing, so its delete wants the very note row the tombstone
+    writes, which is the cycle two lock orders would form.
+    """
+    _require_postgres(store)
+    layout = _shared_project(store)
+
+    def replace() -> object:
+        return store.replace_chat_notes(
+            layout.chat_a, keep_ids=set(), add=["fresh"], expected_project_id=layout.project_id
+        )
+
+    def tombstone() -> object:
+        return store.tombstone_note(layout.note_a)
+
+    notes: dict[str, bool]
+    if first == "replace":
+        _, tombstoned, errors = _race(store, replace, "DELETE FROM project_notes", tombstone)
+        # The extraction retired the note first, so there is nothing left to delete.
+        assert tombstoned is False
+        expected = {"from b": False, "fresh": False}
+    else:
+        tombstoned, _, errors = _race(store, tombstone, "SET notes_block", replace)
+        # The tombstone landed first, and a replace never removes a tombstone.
+        assert tombstoned is True
+        expected = {"from a": True, "from b": False, "fresh": False}
+
+    assert errors == []
+    notes = {
+        n.content: n.deleted for n in store.list_notes(layout.project_id, include_deleted=True)
+    }
+    assert notes == expected
+
+
+@pytest.mark.parametrize("first", ["a", "b"])
+def test_two_make_private_calls_do_not_deadlock(store: ChatStore, first: str) -> None:
+    """Two chats of one project made private at once, in either order: both finish."""
+    _require_postgres(store)
+    layout = _shared_project(store)
+    one, other = (layout.chat_a, layout.chat_b) if first == "a" else (layout.chat_b, layout.chat_a)
+
+    _, _, errors = _race(
+        store,
+        lambda: store.update_chat(one, shared=False),
+        "SET notes_block",
+        lambda: store.update_chat(other, shared=False),
+    )
+
+    assert errors == []
+    assert _chat_flags(store, layout.chat_a)[2] is False
+    assert _chat_flags(store, layout.chat_b)[2] is False
+    assert store.list_notes(layout.project_id, include_deleted=True) == []
+    assert _frozen(store, layout.sibling_id) == (None, None)
+
+
+@pytest.mark.parametrize("first", ["delete", "tombstone"])
+def test_delete_chat_racing_tombstone_does_not_deadlock(store: ChatStore, first: str) -> None:
+    """Deleting a chat while the owner deletes one of its notes: both finish."""
+    _require_postgres(store)
+    layout = _shared_project(store)
+
+    def delete_chat() -> object:
+        store.delete_chat(layout.chat_a)
+        return None
+
+    def tombstone() -> object:
+        return store.tombstone_note(layout.note_a)
+
+    if first == "delete":
+        _, tombstoned, errors = _race(store, delete_chat, "DELETE FROM project_notes", tombstone)
+        assert tombstoned is False  # the note went with its chat first
+    else:
+        tombstoned, _, errors = _race(store, tombstone, "SET notes_block", delete_chat)
+        assert tombstoned is True
+
+    assert errors == []
+    assert store.get_chat(layout.chat_a) is None
+    notes = store.list_notes(layout.project_id, include_deleted=True)
+    assert [n.id for n in notes] == [layout.note_b]
+    assert _frozen(store, layout.sibling_id) == (None, None)
+
+
+@pytest.mark.parametrize("first", ["replace", "delete_project"])
+def test_delete_project_racing_replace(store: ChatStore, first: str) -> None:
+    """Deleting a project while one of its chats' extraction writes: no orphan, no 500."""
+    _require_postgres(store)
+    layout = _shared_project(store)
+
+    def replace() -> object:
+        return store.replace_chat_notes(
+            layout.chat_a, keep_ids=set(), add=["fresh"], expected_project_id=layout.project_id
+        )
+
+    def delete_project() -> object:
+        store.delete_project(layout.project_id)
+        return None
+
+    if first == "replace":
+        added, _, errors = _race(store, replace, "DELETE FROM project_notes", delete_project)
+        assert errors == []
+        assert [n.content for n in added] == ["fresh"]  # type: ignore[attr-defined]
+    else:
+        _, _, errors = _race(store, delete_project, "DELETE FROM project_notes", replace)
+        assert len(errors) == 1
+        assert isinstance(errors[0], KeyError)
+
+    assert store.get_project(layout.project_id) is None
+    assert store.get_chat(layout.chat_a) is None
+    assert store.list_notes(layout.project_id, include_deleted=True) == []
+
+
+def test_delete_chat_racing_a_move_relocks_the_new_project(store: ChatStore) -> None:
+    """A delete that read the chat's old project re-locks once the move commits.
+
+    The delete reads the chat's project (the old one) before the move commits, then
+    waits on that project's lock. When it gets the lock the chat is in the new
+    project, so it rolls back to its savepoint, dropping the wrong lock, and locks
+    the new project instead.
+    """
+    _require_postgres(store)
+    from sqlalchemy import event
+
+    layout = _shared_project(store)
+    new = store.create_project("New")
+    engine = store._engine  # type: ignore[attr-defined]
+    rollbacks: list[str] = []
+
+    def count_rollback(*_args: object) -> None:
+        rollbacks.append("savepoint")
+
+    event.listen(engine, "rollback_savepoint", count_rollback)
+    try:
+        moved, _, errors = _race(
+            store,
+            lambda: store.update_chat(layout.chat_a, project_id=new.id),
+            "DELETE FROM project_notes",
+            lambda: store.delete_chat(layout.chat_a),
+        )
+    finally:
+        event.remove(engine, "rollback_savepoint", count_rollback)
+
+    assert errors == []
+    assert moved is not None
+    assert rollbacks == ["savepoint"]
+    assert store.get_chat(layout.chat_a) is None
+    assert [n.id for n in store.list_notes(layout.project_id, include_deleted=True)] == [
+        layout.note_b
+    ]
+
+
 # --- A removed note leaves every frozen notes block in its project ---------------
 
 
