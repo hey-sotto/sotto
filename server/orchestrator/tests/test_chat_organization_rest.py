@@ -3,14 +3,12 @@
 
 """REST tests for chat organization: pins, hidden voice chats, sharing, moves, notes.
 
-These drive the HTTP layer (data-and-rest.md sections 3 and 4) over the Task 1
-store, against both the in-memory and the SQLite backend through the fixtures
-``test_rest`` already defines. The store's own rules (what a move clears, the
-lock order) are pinned by the store contract suite; these pin the REST shapes,
-the presence-keyed PATCH, and the error envelope.
+These drive the HTTP layer (data-and-rest.md sections 3 and 4) over the chat
+store, against both the in-memory and the SQLite backend through the REST
+fixtures in conftest.py. The store's own rules (what a move clears, the lock
+order, the atomic share check) are pinned by the store contract suite; these pin
+the REST shapes, the presence-keyed PATCH, and the error envelope.
 """
-
-# ruff: noqa: F811
 
 from __future__ import annotations
 
@@ -21,66 +19,17 @@ import pytest
 
 from orchestrator import main
 from orchestrator.project_notes import NOTES_TOKEN_CAP, estimate_tokens, render_notes_block
-from orchestrator.store import ChatStore, ProjectNote
+from orchestrator.store import ChatStore
 
-# The fixtures are shared with test_rest so both files run against the same
-# fresh store per test and backend. Every test then takes one as a parameter,
-# which ruff reads as redefining the import, hence the file-wide F811 waiver.
-from test_rest import client, isolated_memory_store, isolated_store  # noqa: F401
+# Every test runs against a fresh store per backend and a fresh memory store (the
+# REST fixtures in conftest.py).
+pytestmark = pytest.mark.usefixtures("isolated_store", "isolated_memory_store")
 
 
 def _error(body: dict) -> dict:
     """Return the error envelope from a response body, asserting its shape."""
     assert "error" in body, body
     return body["error"]
-
-
-def _note(
-    content: str, *, created_at: float, deleted: bool = False, note_id: str = ""
-) -> ProjectNote:
-    """Build a ProjectNote for the renderer tests."""
-    return ProjectNote(
-        id=note_id or content,
-        project_id="p",
-        chat_id=None,
-        content=content,
-        created_at=created_at,
-        updated_at=created_at,
-        deleted=deleted,
-    )
-
-
-# --- project_notes helpers ----------------------------------------------------
-
-
-def test_estimate_tokens_rounds_up_a_quarter_of_the_characters() -> None:
-    """Characters over four, rounded up; nothing costs nothing."""
-    assert estimate_tokens("") == 0
-    assert estimate_tokens("abc") == 1
-    assert estimate_tokens("abcd") == 1
-    assert estimate_tokens("abcde") == 2
-
-
-def test_render_notes_block_lists_live_notes_oldest_first() -> None:
-    """The block is a heading and one bullet per live note, oldest first."""
-    notes = [
-        _note("second", created_at=2.0),
-        _note("gone", created_at=1.5, deleted=True),
-        _note("first", created_at=1.0),
-    ]
-
-    assert render_notes_block(notes) == "## Project notes\n- first\n- second"
-
-
-def test_render_notes_block_is_none_without_live_notes() -> None:
-    """No notes, or only tombstones, render no block at all."""
-    assert render_notes_block([]) is None
-    assert render_notes_block([_note("gone", created_at=1.0, deleted=True)]) is None
-
-
-def test_notes_token_cap() -> None:
-    """The cap the meter reports is 600 tokens."""
-    assert NOTES_TOKEN_CAP == 600
 
 
 # --- Chat fields -----------------------------------------------------------------
@@ -197,7 +146,7 @@ async def test_patch_shared_requires_non_default_project(
     isolated_store: ChatStore,
 ) -> None:
     """Only a chat in a real project can be shared: 409 for the default or none."""
-    default = main._default_project()
+    default = main.default_project()
     in_default = isolated_store.create_chat(default.id)
     loose = await _chat(client)
 
@@ -247,7 +196,7 @@ async def test_patch_move_out_and_share_in_one_call_is_409(
     """Moving a chat to the default project and sharing it at once is refused whole."""
     project = await _project(client)
     chat = await _chat(client, project["id"])
-    default = main._default_project()
+    default = main.default_project()
 
     response = await client.patch(
         f"/v1/chats/{chat['id']}", json={"project_id": default.id, "shared": True}
@@ -284,7 +233,7 @@ async def test_patch_move_to_the_default_project_takes_it_out(
     """Naming the default project moves a chat out of its project."""
     project = await _project(client)
     chat = await _chat(client, project["id"])
-    default = main._default_project()
+    default = main.default_project()
 
     response = await client.patch(f"/v1/chats/{chat['id']}", json={"project_id": default.id})
 
@@ -304,7 +253,7 @@ async def test_patch_move_to_null_takes_it_out_too(client: httpx.AsyncClient) ->
     response = await client.patch(f"/v1/chats/{chat['id']}", json={"project_id": None})
 
     assert response.status_code == 200
-    assert response.json()["project_id"] == main._default_project().id
+    assert response.json()["project_id"] == main.default_project().id
 
 
 async def test_patch_move_to_an_unknown_project_is_404(client: httpx.AsyncClient) -> None:
@@ -388,11 +337,13 @@ async def test_list_chats_hidden_filter_combines_with_project(
     assert [c["id"] for c in response.json()["items"]] == [inside.id]
 
 
-async def test_list_chats_bad_hidden_is_422(client: httpx.AsyncClient) -> None:
-    """A hidden value that is not a boolean fails validation."""
-    response = await client.get("/v1/chats", params={"hidden": "sometimes"})
+@pytest.mark.parametrize("value", ["sometimes", "1", "0", "yes", "no", "on", "off", "True", ""])
+async def test_list_chats_bad_hidden_is_422(client: httpx.AsyncClient, value: str) -> None:
+    """Only the literals true and false filter; any other value fails validation."""
+    response = await client.get("/v1/chats", params={"hidden": value})
 
     assert response.status_code == 422
+    assert _error(response.json())["code"] == "schema_validation"
 
 
 # --- Projects --------------------------------------------------------------------
@@ -400,7 +351,7 @@ async def test_list_chats_bad_hidden_is_422(client: httpx.AsyncClient) -> None:
 
 async def test_project_out_is_default_flag(client: httpx.AsyncClient) -> None:
     """Exactly the default project carries is_default, in a listing and a get."""
-    default = main._default_project()
+    default = main.default_project()
     other = await _project(client)
 
     listed = {p["id"]: p["is_default"] for p in (await client.get("/v1/projects")).json()["items"]}

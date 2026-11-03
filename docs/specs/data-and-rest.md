@@ -161,7 +161,7 @@ Cursor rules:
 
 ### 3.5 Project note
 
-A shared chat contributes short notes to its project. Every chat in the project, shared or private, carries the project's live notes as one block in its system message (`## Project notes`, one `- <note>` line per note, oldest first).
+A shared chat contributes short notes to its project. Every chat in the project, shared or private, carries the project's live notes as one block in its system message (`## Project notes`, one `- <note>` line per note, oldest first). (Until the notes block lands in the prompt and the background extraction lands, no chat carries the block and nothing writes notes on its own: the notes this section describes are stored, listed, edited, and deleted, but a turn does not see them yet. The `owner_edited` and tombstone rules below are what extraction will honor once it lands.)
 
 ```json
 {
@@ -290,7 +290,7 @@ Response `201 Created`, the Chat object (Section 3.2).
 Lists chats, **most recently active first** (`last_activity_at` descending, `id` descending tie-break). A chat's `last_activity_at` is its newest recorded turn, or its `created_at` before the first one. Query parameters:
 
 - `project_id` optional filter. When present and non-empty, returns only chats in that project. The literal value `none` (i.e. `?project_id=none`) returns only project-less chats. When the parameter is absent, all chats are returned regardless of project.
-- `hidden` optional filter, `true` or `false`. `true` returns only hidden voice chats (the drawer's "Voice commands"); `false` returns the chat list without them. Absent returns both. It narrows a `project_id` filter rather than replacing it. Any other value is a `422`.
+- `hidden` optional filter, exactly the literal `true` or `false`. `true` returns only hidden voice chats (the drawer's "Voice commands"); `false` returns the chat list without them. Absent returns both. It narrows a `project_id` filter rather than replacing it. Any other value (including `1`, `yes`, or `True`) is a `422`.
 - `limit`, `cursor` as usual.
 
 Response `200 OK`, a `Page` of Chat objects.
@@ -340,7 +340,7 @@ Renames, pins, keeps, shares, or moves a chat. `id`, `origin`, `created_at`, `la
 - `title`: 0..200 chars after trim, or `null` to clear it. A rename always wins over the auto-title pending on a new chat (`api.md` section 7.6).
 - `pinned`: `true` or `false`.
 - `hidden`: only `false`, which promotes a hidden voice chat into the chat list ("Keep"). A client can never hide a chat, so `true` is a `422`.
-- `shared`: `true` or `false`. Only a chat in a project other than the default one can be shared: `true` on any other chat is a `409` `chat_not_in_project` with nothing changed. When the same body moves the chat, the project it moves into is the one checked. Making a shared chat private deletes the notes it wrote, and every chat in its project drops the notes block it froze, so no chat keeps showing them.
+- `shared`: `true` or `false`. Only a chat in a project other than the default one can be shared: `true` on any other chat is a `409` `chat_not_in_project` with nothing changed, the rest of the body included. When the same body moves the chat, the project it moves into is the one checked. The store makes the check on the chat row it has locked for the write (`ChatNotInProject`), so a move into the default project that another device commits first is always seen, and a shared chat never ends up in the default project. Making a shared chat private deletes the notes it wrote, and every chat in its project drops the notes block it froze, so no chat keeps showing them.
 - `project_id`: moves the chat. Naming the default project (see `is_default`, 3.1), or sending `null`, moves the chat out of its project and into the default one, never into no project, since a turn resolves a chat under its project and a project-less chat could not take one. An unknown project is a `404`. A move makes the chat private and deletes its notes from the old project (a `shared` in the same body wins over that reset); naming the chat's current project is not a move and changes nothing.
 - A flag sent as `null` is a `422`. Unknown body fields are a `422` (`extra="forbid"`).
 
@@ -378,7 +378,7 @@ The API uses standard HTTP status codes and the **single OpenAI-style error enve
 | `422 Unprocessable Entity` | Request body fails Pydantic validation (missing `name`, wrong type, extra field). | `invalid_request_error` / `schema_validation` |
 | `503 Service Unavailable` | The store gave up locking a chat that kept moving to other projects while it tried. Nothing was written; it carries `Retry-After: 1`. | `service_unavailable` / `busy_retry` |
 
-The `404` messages mirror the `KeyError` messages the store raises (`unknown project: <id>`, `unknown chat: <id>`), so the handler can translate `KeyError` to `404` mechanically. A missing note reads `unknown note: <id>` with `param` `note_id`. The `400`, `409` `notes_write_refused`, and `503` rows come from typed store refusals (`InvalidChatOrigin`, `NotesWriteRefused`, `StoreBusy`) that one app-wide handler translates, so they read the same from every route.
+The `404` messages mirror the `KeyError` messages the store raises (`unknown project: <id>`, `unknown chat: <id>`), so the handler can translate `KeyError` to `404` mechanically. A missing note reads `unknown note: <id>` with `param` `note_id`. The `400`, both `409`, and `503` rows come from typed store refusals (`InvalidChatOrigin`, `ChatNotInProject`, `NotesWriteRefused`, `StoreBusy`) that one app-wide handler translates, so they read the same from every route.
 
 A `422` validation error carries the same envelope, with the first offending body field in `param` and `code` set to `schema_validation`:
 
@@ -455,7 +455,7 @@ Lists a project's live notes and sizes its notes block. Not paged: the block is 
 
 - `notes` excludes tombstones. A client groups them by `chat_id` (a heading per source chat, from `chat_title`).
 - `tokens_used` is the estimated size of the rendered notes block every chat in the project carries: its characters over four, rounded up, and `0` with no notes.
-- `token_cap` is the size the block is held under (600). Extraction merges or retires its own older notes to stay under it, never an owner-edited one.
+- `token_cap` is the size the block is held under (600). Extraction merges or retires its own older notes to stay under it, never an owner-edited one. (Until the background extraction lands, nothing enforces the cap: the meter only reports it.)
 
 Response `200 OK`, or `404` if no such project (detail `unknown project: <id>`).
 
@@ -464,7 +464,7 @@ Response `200 OK`, or `404` if no such project (detail `unknown project: <id>`).
 Replaces a note's text as the owner. Body: `{ "content": "Budget is fixed at 10k." }`.
 
 - `content` is required, one line: whitespace runs (newlines included) collapse to one space and the ends are trimmed, then it must be 1..500 chars, else `422`.
-- The note becomes `owner_edited`, so extraction never rewrites it, and every chat in the project drops the notes block it froze so its next turn reads the edit.
+- The note becomes `owner_edited`, so extraction never rewrites it, and every chat in the project drops the notes block it froze so its next turn reads the edit. (Until the notes block lands in the prompt and the background extraction lands, no turn reads notes and nothing rewrites them, so the edit is only stored.)
 
 Response `200 OK`, the updated Project note (Section 3.5), or `404` if no such note or it was deleted (detail `unknown note: <id>`).
 
@@ -512,10 +512,10 @@ class ChatStore(ABC):
     def update_project(
         self,
         project_id: ProjectId,
-        name: str | _Unset = UNSET,
-        instructions: str | None | _Unset = UNSET,
-        tool_overrides: dict[str, bool] | _Unset = UNSET,
-        memory_overrides: MemoryOverrides | _Unset = UNSET,
+        name: str | Unset = UNSET,
+        instructions: str | None | Unset = UNSET,
+        tool_overrides: dict[str, bool] | Unset = UNSET,
+        memory_overrides: MemoryOverrides | Unset = UNSET,
     ) -> Project: ...
     # Every field defaults to UNSET (leave unchanged), so an explicit None can
     # clear `instructions` without being confused with omitting it.
@@ -555,9 +555,9 @@ class ChatStore(ABC):
 
     def list_chats(
         self,
-        project_id: ProjectId | None | _Unset = UNSET,
+        project_id: ProjectId | None | Unset = UNSET,
         *,
-        hidden: bool | _Unset = UNSET,
+        hidden: bool | Unset = UNSET,
         limit: int = 50,
         cursor: str | None = None,
     ) -> Page[Chat]: ...
@@ -568,12 +568,16 @@ class ChatStore(ABC):
         self,
         chat_id: ChatId,
         *,
-        pinned: bool | _Unset = UNSET,
-        hidden: bool | _Unset = UNSET,
-        shared: bool | _Unset = UNSET,
-        project_id: ProjectId | None | _Unset = UNSET,
+        pinned: bool | Unset = UNSET,
+        hidden: bool | Unset = UNSET,
+        shared: bool | Unset = UNSET,
+        project_id: ProjectId | None | Unset = UNSET,
+        default_project_id: ProjectId | None = None,
     ) -> Chat | None: ...
     # Writes every named field in one statement; the last writer wins whole.
+    # shared=True on a chat that ends up in no project or in default_project_id
+    # raises ChatNotInProject (a ValueError) from inside the locked transaction,
+    # writing nothing.
     # A move (another project, None included) makes the chat private and clears
     # its watermark and frozen notes block; a move, or a shared chat turning
     # private, deletes its notes and clears the frozen blocks in the old project.
@@ -633,7 +637,7 @@ The SQL backend takes its row locks in one order, the project row first and then
 
 `Page[T]` is a small generic dataclass `{ items: list[T], next_cursor: str | None }`, serialized to the envelope in Section 3.4. The cursor encoding lives in one shared helper so every backend produces identical opaque cursors and a cursor minted by one backend decodes in any other.
 
-The `_Unset`/`UNSET` sentinel distinguishes "no project filter" from "filter to project-less chats", because `None` is a meaningful filter value here.
+The `Unset`/`UNSET` sentinel (a public type and its one instance in `store.py`) distinguishes "no project filter" from "filter to project-less chats", because `None` is a meaningful filter value here.
 
 ### 5.2 Delta from baseline `store.py`
 

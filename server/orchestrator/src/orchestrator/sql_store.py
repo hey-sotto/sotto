@@ -77,11 +77,11 @@ from orchestrator.store import (
     StoreBusy,
     ToolPolicy,
     ToolScope,
+    Unset,
     _chat_update_values,
     _check_notes_write,
     _check_origin,
     _feeds_notes,
-    _Unset,
     decode_cursor,
     encode_cursor,
     resolve_enablement,
@@ -163,23 +163,23 @@ class SqlChatStore(ChatStore):
     def update_project(
         self,
         project_id: ProjectId,
-        name: str | _Unset = UNSET,
-        instructions: str | None | _Unset = UNSET,
-        tool_overrides: dict[str, bool] | _Unset = UNSET,
-        memory_overrides: MemoryOverrides | _Unset = UNSET,
+        name: str | Unset = UNSET,
+        instructions: str | None | Unset = UNSET,
+        tool_overrides: dict[str, bool] | Unset = UNSET,
+        memory_overrides: MemoryOverrides | Unset = UNSET,
     ) -> Project:
         """Update a project's mutable fields. See ChatStore.update_project."""
         with self._session_factory.begin() as session:
             row = session.get(ProjectRow, project_id)
             if row is None:
                 raise KeyError(f"unknown project: {project_id}")
-            if not isinstance(name, _Unset):
+            if not isinstance(name, Unset):
                 row.name = name
-            if not isinstance(instructions, _Unset):
+            if not isinstance(instructions, Unset):
                 row.instructions = instructions
-            if not isinstance(tool_overrides, _Unset):
+            if not isinstance(tool_overrides, Unset):
                 _replace_project_overrides(session, project_id, tool_overrides)
-            if not isinstance(memory_overrides, _Unset):
+            if not isinstance(memory_overrides, Unset):
                 row.memory_overrides = memory_overrides.to_dict()
             return _to_project(row)
 
@@ -314,17 +314,17 @@ class SqlChatStore(ChatStore):
 
     def list_chats(
         self,
-        project_id: ProjectId | None | _Unset = UNSET,
+        project_id: ProjectId | None | Unset = UNSET,
         *,
-        hidden: bool | _Unset = UNSET,
+        hidden: bool | Unset = UNSET,
         limit: int = 50,
         cursor: str | None = None,
     ) -> Page[Chat]:
         """List chats, most recently active first. See ChatStore.list_chats."""
         stmt = select(ChatRow).order_by(ChatRow.last_activity_at.desc(), ChatRow.id.desc())
-        if not isinstance(project_id, _Unset):
+        if not isinstance(project_id, Unset):
             stmt = stmt.where(ChatRow.project_id == project_id)
-        if not isinstance(hidden, _Unset):
+        if not isinstance(hidden, Unset):
             stmt = stmt.where(ChatRow.hidden == hidden)
         stmt = _apply_cursor(stmt, ChatRow, cursor, descending=True, sort_attr="last_activity_at")
         with self._session_factory() as session:
@@ -335,10 +335,11 @@ class SqlChatStore(ChatStore):
         self,
         chat_id: ChatId,
         *,
-        pinned: bool | _Unset = UNSET,
-        hidden: bool | _Unset = UNSET,
-        shared: bool | _Unset = UNSET,
-        project_id: ProjectId | None | _Unset = UNSET,
+        pinned: bool | Unset = UNSET,
+        hidden: bool | Unset = UNSET,
+        shared: bool | Unset = UNSET,
+        project_id: ProjectId | None | Unset = UNSET,
+        default_project_id: ProjectId | None = None,
     ) -> Chat | None:
         """Change a chat's flags or move it. See ChatStore.update_chat.
 
@@ -349,10 +350,12 @@ class SqlChatStore(ChatStore):
         Postgres the first read locks the row, so a concurrent move cannot slip in
         between the move check and the write. A change to ``shared`` or the project
         can remove notes and clear frozen blocks, so it first locks the chat's
-        project and any target project (the module's lock order).
+        project and any target project (the module's lock order). The share check
+        (``ChatNotInProject``) reads that locked row, so a move into the default
+        project committed by another request first is always seen.
         """
         with self._session_factory.begin() as session:
-            if isinstance(shared, _Unset) and isinstance(project_id, _Unset):
+            if isinstance(shared, Unset) and isinstance(project_id, Unset):
                 row = session.get(ChatRow, chat_id, with_for_update=True)
             else:
                 target = project_id if isinstance(project_id, str) else None
@@ -360,7 +363,7 @@ class SqlChatStore(ChatStore):
             if row is None:
                 return None
             if (
-                not isinstance(project_id, _Unset)
+                not isinstance(project_id, Unset)
                 and project_id is not None
                 and session.get(ProjectRow, project_id) is None
             ):
@@ -373,6 +376,7 @@ class SqlChatStore(ChatStore):
                 shared,
                 project_id,
                 has_live_notes=_has_live_notes(session, chat_id),
+                default_project_id=default_project_id,
             )
             if values.pop(_DROP_NOTES, False):
                 _drop_chat_notes(session, chat_id, current.project_id)

@@ -37,7 +37,7 @@ from orchestrator.db import make_engine, resolve_database_url, run_migrations, t
 from orchestrator.models import PermissionGrant as PermissionGrantRow
 from orchestrator.models import ToolInvocation as ToolInvocationRow
 from orchestrator.sql_store import _apply_cursor, _page
-from orchestrator.store import UNSET, ChatId, Page, _Unset
+from orchestrator.store import UNSET, ChatId, Page, Unset
 
 # Database backends the SqlAuditLog supports, keyed by the URL scheme prefix. The
 # same set the chat store accepts; the audit tables share the one schema.
@@ -87,7 +87,7 @@ class SqlAuditLog(AuditLog):
 
     def list_invocations(
         self,
-        chat_id: ChatId | None | _Unset = UNSET,
+        chat_id: ChatId | None | Unset = UNSET,
         limit: int = 50,
         cursor: str | None = None,
     ) -> Page[ToolInvocation]:
@@ -95,7 +95,7 @@ class SqlAuditLog(AuditLog):
         stmt = select(ToolInvocationRow).order_by(
             ToolInvocationRow.created_at.desc(), ToolInvocationRow.id.desc()
         )
-        if not isinstance(chat_id, _Unset):
+        if not isinstance(chat_id, Unset):
             stmt = stmt.where(ToolInvocationRow.chat_id == chat_id)
         stmt = _apply_cursor(stmt, ToolInvocationRow, cursor, descending=True)
         with self._session_factory() as session:

@@ -24,7 +24,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
-from orchestrator.store import InvalidChatOrigin, NotesWriteRefused, StoreBusy
+from orchestrator.store import ChatNotInProject, InvalidChatOrigin, NotesWriteRefused, StoreBusy
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +113,8 @@ def store_refusal(exc: Exception) -> APIError | None:
     The chat store raises a few typed refusals that are the client's to act on
     rather than server faults (data-and-rest.md section 4.10):
 
+    - :class:`~orchestrator.store.ChatNotInProject`: a share of a chat that is
+      not in a project other than the default one, ``409`` ``chat_not_in_project``.
     - :class:`~orchestrator.store.NotesWriteRefused`: a notes write lost to the
       owner changing the chat meanwhile, ``409`` ``notes_write_refused``.
     - :class:`~orchestrator.store.InvalidChatOrigin`: a chat origin other than
@@ -126,6 +128,14 @@ def store_refusal(exc: Exception) -> APIError | None:
     Returns:
         The APIError to answer with, or None when ``exc`` is not a store refusal.
     """
+    if isinstance(exc, ChatNotInProject):
+        return APIError(
+            status_code=409,
+            message="only a chat in a project can be shared; move it into one first",
+            type_="invalid_request_error",
+            param="shared",
+            code="chat_not_in_project",
+        )
     if isinstance(exc, NotesWriteRefused):
         return APIError(
             status_code=409,
@@ -177,7 +187,7 @@ def install_error_handlers(app: FastAPI) -> None:
             raise exc
         return error.as_response()
 
-    for refusal in (NotesWriteRefused, InvalidChatOrigin, StoreBusy):
+    for refusal in (ChatNotInProject, NotesWriteRefused, InvalidChatOrigin, StoreBusy):
         app.add_exception_handler(refusal, _handle_store_refusal)
 
     @app.exception_handler(RequestValidationError)

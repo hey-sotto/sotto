@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
+from typing import Literal
 
 from fastapi import APIRouter, Query, Response, status
 
@@ -57,7 +58,7 @@ from orchestrator.store import (
     Project,
     ProjectNote,
     ToolPolicy,
-    _Unset,
+    Unset,
     validate_tool_policy,
 )
 from orchestrator.store import (
@@ -313,7 +314,7 @@ def _project_out(
     project: Project,
     tool_overrides: dict[str, bool] | None = None,
     *,
-    default_id: str | None | _Unset = UNSET,
+    default_id: str | None | Unset = UNSET,
 ) -> ProjectOut:
     """Render a stored project as its response model.
 
@@ -329,7 +330,7 @@ def _project_out(
     """
     if tool_overrides is None:
         tool_overrides = get_store().project_tool_overrides(project.id)
-    if isinstance(default_id, _Unset):
+    if isinstance(default_id, Unset):
         default_id = _default_project_id()
     return ProjectOut(
         id=project.id,
@@ -700,7 +701,7 @@ def create_chat(body: ChatCreate) -> ChatOut:
 @router.get("/chats")
 def list_chats(
     project_id: str | None = Query(default=None),
-    hidden: bool | None = Query(default=None),
+    hidden: Literal["true", "false"] | None = Query(default=None),
     limit: int = Query(default=50),
     cursor: str | None = Query(default=None),
 ) -> Page[ChatOut]:
@@ -731,7 +732,7 @@ def list_chats(
         project_filter = None
     else:
         project_filter = project_id
-    hidden_filter: bool | _Unset = UNSET if hidden is None else hidden
+    hidden_filter: bool | Unset = UNSET if hidden is None else hidden == "true"
     try:
         page = get_store().list_chats(
             project_filter, hidden=hidden_filter, limit=limit, cursor=cursor
@@ -789,39 +790,7 @@ def _move_target(project_id: str | None) -> str:
         return project_id
     from orchestrator import main
 
-    return main._default_project().id
-
-
-def _check_can_share(store: ChatStore, chat_id: str, target: str | _Unset) -> None:
-    """Refuse to share a chat that is not in a project.
-
-    A chat in the default project, or in none, has no project to feed, so sharing
-    it is a 409. When the same PATCH moves the chat, the project it moves into is
-    the one checked.
-
-    Arguments:
-        store: The chat store.
-        chat_id: The chat being shared.
-        target: The project the same PATCH moves the chat to, or UNSET.
-
-    Raises:
-        APIError: 404 when the chat does not exist, or 409 ``chat_not_in_project``.
-    """
-    if isinstance(target, _Unset):
-        chat = store.get_chat(chat_id)
-        if chat is None:
-            raise _unknown_chat(chat_id)
-        project_id = chat.project_id
-    else:
-        project_id = target
-    if project_id is None or project_id == _default_project_id():
-        raise APIError(
-            status_code=409,
-            message="only a chat in a project can be shared; move it into one first",
-            type_="invalid_request_error",
-            param="shared",
-            code="chat_not_in_project",
-        )
+    return main.default_project().id
 
 
 @router.patch("/chats/{chat_id}")
@@ -848,17 +817,22 @@ def update_chat(chat_id: str, body: ChatUpdate) -> ChatOut:
     present = body.model_fields_set
     store = get_store()
     # A flag is never null once validated, so None means the key was absent.
-    pinned: bool | _Unset = UNSET if body.pinned is None else body.pinned
-    hidden: bool | _Unset = UNSET if body.hidden is None else body.hidden
-    shared: bool | _Unset = UNSET if body.shared is None else body.shared
-    target: str | _Unset = _move_target(body.project_id) if "project_id" in present else UNSET
-    if shared is True:
-        _check_can_share(store, chat_id, target)
+    pinned: bool | Unset = UNSET if body.pinned is None else body.pinned
+    hidden: bool | Unset = UNSET if body.hidden is None else body.hidden
+    shared: bool | Unset = UNSET if body.shared is None else body.shared
+    target: str | Unset = _move_target(body.project_id) if "project_id" in present else UNSET
     chat: Chat | None = None
     if present - {"title"}:
         try:
             chat = store.update_chat(
-                chat_id, pinned=pinned, hidden=hidden, shared=shared, project_id=target
+                chat_id,
+                pinned=pinned,
+                hidden=hidden,
+                shared=shared,
+                project_id=target,
+                # The store refuses a share outside a real project inside its
+                # locked transaction (ChatNotInProject, answered 409 app-wide).
+                default_project_id=_default_project_id() if shared is True else None,
             )
         except KeyError as exc:
             raise _not_found(exc, param="project_id") from exc

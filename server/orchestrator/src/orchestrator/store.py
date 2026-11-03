@@ -62,6 +62,16 @@ class NotesWriteRefused(ValueError):
     """
 
 
+class ChatNotInProject(ValueError):
+    """A chat was to be shared while it is not in a project other than the default.
+
+    Raised by :meth:`ChatStore.update_chat` from inside its locked transaction, so
+    a move into the default project that commits first is always seen. Nothing is
+    written. A subclass of ``ValueError`` so a caller mapping value errors to a
+    client error covers it.
+    """
+
+
 class InvalidChatOrigin(ValueError):
     """A chat was created with an origin other than ``app`` or ``wake``.
 
@@ -373,7 +383,7 @@ class Page[T]:
     next_cursor: str | None = None
 
 
-class _Unset:
+class Unset:
     """Sentinel type distinguishing an omitted filter from an explicit None."""
 
     __slots__ = ()
@@ -385,7 +395,7 @@ class _Unset:
 
 # Singleton sentinel: ``list_chats(UNSET)`` means "no project filter" whereas
 # ``list_chats(None)`` means "only chats with no project".
-UNSET = _Unset()
+UNSET = Unset()
 
 
 def encode_cursor(sort_at: float, item_id: str) -> str:
@@ -491,10 +501,10 @@ class ChatStore(ABC):
     def update_project(
         self,
         project_id: ProjectId,
-        name: str | _Unset = UNSET,
-        instructions: str | None | _Unset = UNSET,
-        tool_overrides: dict[str, bool] | _Unset = UNSET,
-        memory_overrides: MemoryOverrides | _Unset = UNSET,
+        name: str | Unset = UNSET,
+        instructions: str | None | Unset = UNSET,
+        tool_overrides: dict[str, bool] | Unset = UNSET,
+        memory_overrides: MemoryOverrides | Unset = UNSET,
     ) -> Project:
         """Update a project's mutable fields, leaving the unnamed ones alone.
 
@@ -618,9 +628,9 @@ class ChatStore(ABC):
     @abstractmethod
     def list_chats(
         self,
-        project_id: ProjectId | None | _Unset = UNSET,
+        project_id: ProjectId | None | Unset = UNSET,
         *,
-        hidden: bool | _Unset = UNSET,
+        hidden: bool | Unset = UNSET,
         limit: int = 50,
         cursor: str | None = None,
     ) -> Page[Chat]:
@@ -644,10 +654,11 @@ class ChatStore(ABC):
         self,
         chat_id: ChatId,
         *,
-        pinned: bool | _Unset = UNSET,
-        hidden: bool | _Unset = UNSET,
-        shared: bool | _Unset = UNSET,
-        project_id: ProjectId | None | _Unset = UNSET,
+        pinned: bool | Unset = UNSET,
+        hidden: bool | Unset = UNSET,
+        shared: bool | Unset = UNSET,
+        project_id: ProjectId | None | Unset = UNSET,
+        default_project_id: ProjectId | None = None,
     ) -> Chat | None:
         """Change a chat's flags or move it, leaving the unnamed fields alone.
 
@@ -670,12 +681,18 @@ class ChatStore(ABC):
             shared: New shared state, or UNSET.
             project_id: The project to move the chat to, None to move it out of
                 any project, or UNSET to leave it where it is.
+            default_project_id: The implicit default project, whose chats are not
+                in a project. The store does not know it by itself.
 
         Returns:
             The updated chat, or None when the chat does not exist.
 
         Raises:
             KeyError: If project_id names a project that does not exist.
+            ChatNotInProject: If ``shared`` is True and the chat, after any move in
+                the same call, is in no project or in ``default_project_id``. The
+                check reads the chat inside the writing transaction (locked, where
+                the backend can), and nothing is written.
         """
 
     @abstractmethod
@@ -1101,12 +1118,13 @@ def _check_origin(origin: str) -> None:
 
 def _chat_update_values(
     chat: Chat,
-    pinned: bool | _Unset,
-    hidden: bool | _Unset,
-    shared: bool | _Unset,
-    project_id: ProjectId | None | _Unset,
+    pinned: bool | Unset,
+    hidden: bool | Unset,
+    shared: bool | Unset,
+    project_id: ProjectId | None | Unset,
     *,
     has_live_notes: bool,
+    default_project_id: ProjectId | None = None,
 ) -> dict[str, object]:
     """Work out the column values one :meth:`ChatStore.update_chat` call writes.
 
@@ -1124,23 +1142,32 @@ def _chat_update_values(
         shared: New shared state, or UNSET.
         project_id: Target project (None for out of any project), or UNSET.
         has_live_notes: Whether the chat has any note that is not a tombstone.
+        default_project_id: The implicit default project, or None.
 
     Returns:
         The attribute names and values to write, plus ``_DROP_NOTES: True`` when
         the notes go.
+
+    Raises:
+        ChatNotInProject: If ``shared`` is True and the chat ends up in no project
+            or in the default one.
     """
     values: dict[str, object] = {}
-    if not isinstance(pinned, _Unset):
+    if not isinstance(pinned, Unset):
         values["pinned"] = pinned
-    if not isinstance(hidden, _Unset):
+    if not isinstance(hidden, Unset):
         values["hidden"] = hidden
-    moved = not isinstance(project_id, _Unset) and project_id != chat.project_id
+    moved = not isinstance(project_id, Unset) and project_id != chat.project_id
+    if shared is True:
+        landing = project_id if moved else chat.project_id
+        if landing is None or landing == default_project_id:
+            raise ChatNotInProject(f"chat {chat.id} is not in a project, so it cannot be shared")
     if moved:
         values["project_id"] = project_id
         values["shared"] = False
         values["notes_block"] = None
         values["notes_session_at"] = None
-    if not isinstance(shared, _Unset):
+    if not isinstance(shared, Unset):
         values["shared"] = shared
     if moved or (chat.shared and values.get("shared") is False):
         values["notes_watermark"] = None
@@ -1238,22 +1265,22 @@ class InMemoryChatStore(ChatStore):
     def update_project(
         self,
         project_id: ProjectId,
-        name: str | _Unset = UNSET,
-        instructions: str | None | _Unset = UNSET,
-        tool_overrides: dict[str, bool] | _Unset = UNSET,
-        memory_overrides: MemoryOverrides | _Unset = UNSET,
+        name: str | Unset = UNSET,
+        instructions: str | None | Unset = UNSET,
+        tool_overrides: dict[str, bool] | Unset = UNSET,
+        memory_overrides: MemoryOverrides | Unset = UNSET,
     ) -> Project:
         """Update a project's mutable fields. See ChatStore.update_project."""
         project = self._projects.get(project_id)
         if project is None:
             raise KeyError(f"unknown project: {project_id}")
-        if not isinstance(name, _Unset):
+        if not isinstance(name, Unset):
             project.name = name
-        if not isinstance(instructions, _Unset):
+        if not isinstance(instructions, Unset):
             project.instructions = instructions
-        if not isinstance(tool_overrides, _Unset):
+        if not isinstance(tool_overrides, Unset):
             self._replace_project_overrides(project_id, tool_overrides)
-        if not isinstance(memory_overrides, _Unset):
+        if not isinstance(memory_overrides, Unset):
             project.memory_overrides = memory_overrides
         return project
 
@@ -1342,17 +1369,17 @@ class InMemoryChatStore(ChatStore):
 
     def list_chats(
         self,
-        project_id: ProjectId | None | _Unset = UNSET,
+        project_id: ProjectId | None | Unset = UNSET,
         *,
-        hidden: bool | _Unset = UNSET,
+        hidden: bool | Unset = UNSET,
         limit: int = 50,
         cursor: str | None = None,
     ) -> Page[Chat]:
         """List chats, most recently active first. See ChatStore.list_chats."""
         chats = list(self._chats.values())
-        if not isinstance(project_id, _Unset):
+        if not isinstance(project_id, Unset):
             chats = [c for c in chats if c.project_id == project_id]
-        if not isinstance(hidden, _Unset):
+        if not isinstance(hidden, Unset):
             chats = [c for c in chats if c.hidden == hidden]
         rows = sorted(chats, key=lambda c: (c.last_activity_at, c.id), reverse=True)
         return _paginate(rows, lambda c: (c.last_activity_at, c.id), limit, cursor, descending=True)
@@ -1361,10 +1388,11 @@ class InMemoryChatStore(ChatStore):
         self,
         chat_id: ChatId,
         *,
-        pinned: bool | _Unset = UNSET,
-        hidden: bool | _Unset = UNSET,
-        shared: bool | _Unset = UNSET,
-        project_id: ProjectId | None | _Unset = UNSET,
+        pinned: bool | Unset = UNSET,
+        hidden: bool | Unset = UNSET,
+        shared: bool | Unset = UNSET,
+        project_id: ProjectId | None | Unset = UNSET,
+        default_project_id: ProjectId | None = None,
     ) -> Chat | None:
         """Change a chat's flags or move it. See ChatStore.update_chat.
 
@@ -1376,7 +1404,7 @@ class InMemoryChatStore(ChatStore):
             if chat is None:
                 return None
             if (
-                not isinstance(project_id, _Unset)
+                not isinstance(project_id, Unset)
                 and project_id is not None
                 and project_id not in self._projects
             ):
@@ -1388,6 +1416,7 @@ class InMemoryChatStore(ChatStore):
                 shared,
                 project_id,
                 has_live_notes=self._has_live_notes(chat_id),
+                default_project_id=default_project_id,
             )
             if values.pop(_DROP_NOTES, False):
                 self._drop_chat_notes(chat)

@@ -31,6 +31,7 @@ from orchestrator.memory_policy import MemoryOverrides
 from orchestrator.sql_store import build_store
 from orchestrator.store import (
     UNSET,
+    ChatNotInProject,
     ChatStore,
     InMemoryChatStore,
     Message,
@@ -1014,6 +1015,73 @@ def test_update_chat_to_the_same_project_is_not_a_move(store: ChatStore) -> None
     assert same is not None
     assert same.shared is True
     assert [n.content for n in store.list_notes(project.id)] == ["kept"]
+
+
+def test_share_is_refused_outside_a_real_project(store: ChatStore) -> None:
+    """Sharing a chat in the default project, or in none, raises and writes nothing.
+
+    The check runs against the project the chat ends up in, so a move into the
+    default project in the same call is refused whole, the move included.
+    """
+    default = store.create_project("default")
+    real = store.create_project("P")
+    in_default = store.create_chat(default.id)
+    loose = store.create_chat()
+    leaving = store.create_chat(real.id)
+
+    for chat_id in (in_default.id, loose.id):
+        with pytest.raises(ChatNotInProject):
+            store.update_chat(chat_id, shared=True, pinned=True, default_project_id=default.id)
+        unchanged = store.get_chat(chat_id)
+        assert unchanged is not None
+        assert (unchanged.shared, unchanged.pinned) == (False, False)
+    with pytest.raises(ChatNotInProject):
+        store.update_chat(
+            leaving.id, project_id=default.id, shared=True, default_project_id=default.id
+        )
+    stayed = store.get_chat(leaving.id)
+    assert stayed is not None
+    assert (stayed.project_id, stayed.shared) == (real.id, False)
+
+    shared = store.update_chat(leaving.id, shared=True, default_project_id=default.id)
+    assert shared is not None
+    assert shared.shared is True
+    assert issubclass(ChatNotInProject, ValueError)
+
+
+@pytest.mark.parametrize("first", ["move", "share"])
+def test_share_racing_a_move_to_the_default_project_never_ends_shared(
+    store: ChatStore, first: str
+) -> None:
+    """A share and a move into the default project at once never leave a shared default chat.
+
+    Whichever commits first, the check runs on the locked row: a share that waited
+    for the move sees the chat in the default project and is refused, and a move
+    that waited for the share makes the chat private as every move does.
+    """
+    _require_postgres(store)
+    default = store.create_project("default")
+    project = store.create_project("P")
+    chat = store.create_chat(project.id)
+
+    def move() -> object:
+        return store.update_chat(chat.id, project_id=default.id)
+
+    def share() -> object:
+        return store.update_chat(chat.id, shared=True, default_project_id=default.id)
+
+    calls = {"move": move, "share": share}
+    second = "share" if first == "move" else "move"
+    _, _, errors = _race(store, calls[first], "UPDATE chats", calls[second], wait_for_lock=True)
+
+    final = store.get_chat(chat.id)
+    assert final is not None
+    assert final.project_id == default.id
+    assert final.shared is False
+    if first == "move":
+        assert [type(e) for e in errors] == [ChatNotInProject]
+    else:
+        assert errors == []
 
 
 def test_make_private_deletes_notes(store: ChatStore) -> None:

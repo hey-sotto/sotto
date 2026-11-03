@@ -346,7 +346,7 @@ def _anchor_context() -> TurnContext:
         A turn context with the default project's instructions and tool exposure and
         the current time; its history is empty.
     """
-    project = _default_project()
+    project = default_project()
     ctx = TurnContext(
         chat_id=None,
         project_id=project.id,
@@ -1060,7 +1060,7 @@ _DEFAULT_LOOKUP_PAGE_SIZE = 200
 _default_project_lock = threading.Lock()
 
 
-def _default_project() -> Project:
+def default_project() -> Project:
     """Return the default project, reusing the stored one across restarts.
 
     A stock OpenAI SDK client that knows nothing about SOTTO projects sends no
@@ -1089,7 +1089,7 @@ def default_project_id() -> str | None:
 
     The REST layer flags the default project (``is_default``) and treats its chats
     as "not in a project". Reading a listing must not mint a project, so unlike
-    :func:`_default_project` this only finds one: the cached id when there is one,
+    :func:`default_project` this only finds one: the cached id when there is one,
     else the stored default, which it then caches.
 
     Returns:
@@ -1194,7 +1194,7 @@ def _resolve_project(project_id: str | None) -> Project:
         APIError: 404 ``project_not_found`` for an unknown project.
     """
     if project_id is None:
-        return _default_project()
+        return default_project()
     resolved = store.get_project(project_id)
     if resolved is None:
         raise APIError(

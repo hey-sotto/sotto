@@ -71,7 +71,7 @@ def test_default_project_reuses_existing_after_restart(fresh_store: InMemoryChat
     _backdate(fresh_store, newer.id, 2_000.0)
     before = _project_count(fresh_store)
 
-    resolved = main._default_project()
+    resolved = main.default_project()
 
     assert resolved.id == older.id
     assert _project_count(fresh_store) == before
@@ -83,7 +83,7 @@ def test_default_project_created_when_absent(fresh_store: InMemoryChatStore) -> 
     Arguments:
         fresh_store: The empty store the app is pointed at.
     """
-    created = main._default_project()
+    created = main.default_project()
 
     assert created.name == main.DEFAULT_PROJECT_NAME
     assert fresh_store.get_project(created.id) is not None
@@ -120,7 +120,7 @@ def test_default_project_finds_oldest_across_pages(
 
     monkeypatch.setattr(fresh_store, "list_projects", counting_list_projects)
 
-    assert main._default_project().id == oldest.id
+    assert main.default_project().id == oldest.id
     assert len(page_reads) > 1
     assert page_reads[0] is None
     assert all(cursor is not None for cursor in page_reads[1:])
@@ -153,7 +153,7 @@ def test_default_project_concurrent_first_turns_create_one(
     resolved: list[str] = []
 
     def resolve() -> None:
-        resolved.append(main._default_project().id)
+        resolved.append(main.default_project().id)
 
     threads = [threading.Thread(target=resolve) for _ in range(2)]
     for thread in threads:
@@ -172,8 +172,8 @@ def test_default_project_is_cached_in_process(fresh_store: InMemoryChatStore) ->
     Arguments:
         fresh_store: The empty store the app is pointed at.
     """
-    first = main._default_project()
-    second = main._default_project()
+    first = main.default_project()
+    second = main.default_project()
 
     assert first.id == second.id
     assert _project_count(fresh_store) == 1

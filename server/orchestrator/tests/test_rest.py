@@ -12,68 +12,17 @@ reconciliation.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator
-
 import httpx
 import pytest
 
-from orchestrator.main import app
-from orchestrator.memory import InMemoryMemoryStore, Memory, MemoryScope, MemoryStore
-from orchestrator.sql_store import build_store
+from orchestrator.memory import Memory, MemoryScope, MemoryStore
 from orchestrator.store import ChatStore, Message, NotesWriteRefused, StoreBusy
 from orchestrator.tools import TOOL_REGISTRY
 
-
-@pytest.fixture
-async def client() -> AsyncIterator[httpx.AsyncClient]:
-    """Yield an ASGI-backed HTTP client bound to the app.
-
-    Returns:
-        An httpx AsyncClient routed through the FastAPI app via ASGITransport.
-    """
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac
-
-
-@pytest.fixture(params=["memory", "sqlite"], autouse=True)
-def isolated_store(
-    request: pytest.FixtureRequest,
-    tmp_path_factory: pytest.TempPathFactory,
-    monkeypatch: pytest.MonkeyPatch,
-) -> Iterator[ChatStore]:
-    """Swap the process store for a fresh, isolated one per test.
-
-    Runs every REST test against both backends: the in-memory store and a
-    migrated on-disk SQLite store, so the HTTP layer is exercised end to end
-    against SQLite (the acceptance criterion) and not just the dict backend.
-
-    Returns:
-        The fresh store backing the app for this test.
-    """
-    if request.param == "memory":
-        fresh: ChatStore = build_store("memory")
-    else:
-        db = tmp_path_factory.mktemp("rest") / "rest.db"
-        fresh = build_store(f"sqlite+pysqlite:///{db}")
-    monkeypatch.setattr("orchestrator.main.store", fresh)
-    monkeypatch.setattr("orchestrator.main._default_project_id", None)
-    yield fresh
-
-
-@pytest.fixture(autouse=True)
-def isolated_memory_store(monkeypatch: pytest.MonkeyPatch) -> Iterator[MemoryStore]:
-    """Swap the process memory store for a fresh, isolated one per test.
-
-    The project delete cascades into it (data-and-rest.md section 4.12), so these
-    tests must not see whatever the process-wide store happens to hold.
-
-    Returns:
-        The fresh memory store backing the app for this test.
-    """
-    fresh: MemoryStore = InMemoryMemoryStore()
-    monkeypatch.setattr("orchestrator.main.memory_store", fresh)
-    yield fresh
+# The fixtures (``client``, ``isolated_store``, ``isolated_memory_store``) live in
+# conftest.py, shared with test_chat_organization_rest.py. Every test here runs
+# against a fresh store per backend and a fresh memory store.
+pytestmark = pytest.mark.usefixtures("isolated_store", "isolated_memory_store")
 
 
 def _error(body: dict) -> dict:

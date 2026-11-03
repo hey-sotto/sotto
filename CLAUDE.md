@@ -312,18 +312,26 @@ the **phone edge** and in **packaging**:
   the title, because the Mac's `ChatRenameBody` clears by omitting the key; drop that exception
   once the Mac sends `"title": null`. Naming the default project (or `null`) moves a chat out of
   its project into the default one, never into no project, since a project-less chat cannot take
-  a turn. Sharing a chat outside a real project is a `409` `chat_not_in_project`.
-  `ProjectOut.is_default` comes from `main.default_project_id()`, which finds the default without
-  creating it, so a listing never mints one. `GET /v1/chats` takes `hidden=true|false`, and
-  `GET /v1/projects/{id}/notes`, `PATCH` / `DELETE /v1/notes/{id}` manage notes (the meter is
-  `project_notes.estimate_tokens` over `render_notes_block`, against `NOTES_TOKEN_CAP` 600).
-  `POST /v1/chats/{id}/warm` answers `202` and warms nothing yet. Three typed store refusals are
-  translated app-wide in `errors.install_error_handlers`, so no route catches them:
-  `NotesWriteRefused` is a `409` `notes_write_refused`, `InvalidChatOrigin` a `400`
-  `invalid_origin`, and `StoreBusy` (a `_lock_chat` that saw the chat move five times) a `503`
-  `busy_retry` with `Retry-After: 1`. A new store path must keep the SQL store's lock order
-  (project row first; the `sql_store` module docstring). Still open: the turn path does not yet
-  record turns, promote, or carry notes, and neither app shows any of it.
+  a turn. Sharing a chat outside a real project is a `409` `chat_not_in_project`, checked by the
+  store on the locked row (`update_chat(..., default_project_id=)` raises `ChatNotInProject`),
+  so a racing move into the default project can never leave a shared default chat. The store
+  does not know the default project; the route passes its id. `ProjectOut.is_default` comes from
+  `main.default_project_id()`, which finds the default without creating it, so a listing never
+  mints one (`main.default_project()` is the one that creates it). `GET /v1/chats` takes
+  `hidden=true|false` (only those literals), and `GET /v1/projects/{id}/notes`, `PATCH` /
+  `DELETE /v1/notes/{id}` manage notes (the meter is `project_notes.estimate_tokens` over
+  `render_notes_block`, against `NOTES_TOKEN_CAP` 600). `POST /v1/chats/{id}/warm` answers
+  `202` and warms nothing yet. Four typed store refusals are translated app-wide in
+  `errors.install_error_handlers`, so no route catches them: `ChatNotInProject` is a `409`
+  `chat_not_in_project`, `NotesWriteRefused` a `409` `notes_write_refused`,
+  `InvalidChatOrigin` a `400` `invalid_origin`, and `StoreBusy` (a `_lock_chat` that saw the
+  chat move five times) a `503` `busy_retry` with `Retry-After: 1`. A new store path must keep
+  the SQL store's lock order (project row first; the `sql_store` module docstring). The store's
+  sentinel type is the public `store.Unset`. The REST test fixtures (`client`,
+  `isolated_store`, `isolated_memory_store`) live in `tests/conftest.py`, not autouse: a module
+  opts in with `pytest.mark.usefixtures`. Still open: the turn path does not yet record turns,
+  promote, or carry notes (the specs mark that "until it lands"), and neither app shows any of
+  it.
 - Link status: the chat plane's offline banner and send-gating are real (#291), and the
   navigation drawer's footer now reflects the real link too: `DrawerFooter` took a hardcoded
   `"Connected"` string with an always-lit amber dot, which lied whenever the phone was
