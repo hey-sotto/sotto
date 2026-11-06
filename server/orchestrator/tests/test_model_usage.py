@@ -210,3 +210,13 @@ async def test_a_voice_turn_holds_its_model(probe: _UsageProbe, http: httpx.Asyn
     assert "event: done" in drive.text
     assert probe.holds == [1]
     assert model_usage.in_use(_TAG) == 0
+
+
+async def test_a_lease_runs_its_release_hook_once() -> None:
+    """The release hook fires on the first release only, after the claim is back."""
+    usage = ModelUsage()
+    seen: list[int] = []
+    lease = usage.acquire("m:1", on_release=lambda: seen.append(usage.in_use("m:1")))
+    lease.release()
+    lease.release()
+    assert seen == [0]

@@ -588,7 +588,12 @@ def test_a_forbidden_memory_is_never_injected_into_the_prompt(corpus: Corpus) ->
 
 
 def _assemble_prompt(project_id: ProjectId | None, user_text: str, memories: list[str]) -> str:
-    """Assemble a turn's system prompt from recalled memory text (spec section 6)."""
+    """Assemble a turn's prompt from recalled memory text (spec section 6).
+
+    Recall hits ride the latest user message's note, so this returns the system
+    message and that note, leaving out the user's own words (a leak query repeats a
+    memory's text), for a leak check to search.
+    """
     context = TurnContext(
         chat_id="c",
         project_id=project_id,
@@ -598,4 +603,6 @@ def _assemble_prompt(project_id: ProjectId | None, user_text: str, memories: lis
         memories=memories,
     )
     messages, _ = PromptAssembler().build(context)
-    return messages[0].content
+    latest = messages[-1].content or ""
+    assert latest.startswith(user_text)
+    return f"{messages[0].content}\n\n{latest.removeprefix(user_text)}"

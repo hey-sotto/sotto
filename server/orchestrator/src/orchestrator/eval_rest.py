@@ -150,10 +150,19 @@ async def _run_suite_worker(body: EvalRunRequest, queue: asyncio.Queue) -> None:
     and always enqueues the ``_DONE`` sentinel last. A finished, failed, or
     cancelled worker reports ``done()``, which is what makes the guard self-healing.
 
+    The run is a live turn for the background model work queue
+    (:mod:`orchestrator.background_work`), so note extraction and prompt warms wait
+    until it ends instead of adding latency and cache evictions to a report that,
+    once complete, outranks the packaged verdict.
+
     Arguments:
         body: The parsed request body.
         queue: The bridge the draining generator reads results from.
     """
+    from orchestrator import main
+
+    work = main.background_work
+    work.turn_started()
     # Clients are declared here but BUILT inside the try, so any failure while
     # building or running still closes them and enqueues _DONE. Building them before
     # the try risks leaking a client and, worse, hanging the drain forever when the
@@ -199,11 +208,14 @@ async def _run_suite_worker(body: EvalRunRequest, queue: asyncio.Queue) -> None:
         logger.exception("eval run failed")
         await queue.put(("error", exc))
     finally:
-        if owned_client is not None:
-            await owned_client.aclose()
-        if owned_judge_client is not None:
-            await owned_judge_client.aclose()
-        await queue.put(_DONE)
+        try:
+            if owned_client is not None:
+                await owned_client.aclose()
+            if owned_judge_client is not None:
+                await owned_judge_client.aclose()
+        finally:
+            work.turn_finished()
+            await queue.put(_DONE)
 
 
 async def _drain(queue: asyncio.Queue, task: asyncio.Task[None]) -> AsyncIterator[str]:

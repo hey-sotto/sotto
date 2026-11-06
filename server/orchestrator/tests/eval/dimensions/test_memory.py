@@ -50,9 +50,11 @@ def test_prompt_assembly_omits_memory_header_when_empty():
         EvalTask(dimension="memory", task_id="m", channel="text", user_message="hi"),
         model="m",
     )
-    assert "## Memory" in with_mem.messages[0].content
-    assert "- iroh 0.99.7 is pinned" in with_mem.messages[0].content
-    assert "## Memory" not in without.messages[0].content
+    # Recall hits ride the latest user message's note, never the system message.
+    assert "## Memory" not in with_mem.messages[0].content
+    assert with_mem.messages[0].content == without.messages[0].content
+    assert with_mem.messages[-1].content.endswith("Related memories:\n- iroh 0.99.7 is pinned]")
+    assert "Related memories:" not in without.messages[-1].content
 
 
 def test_similarity_floor_check_passes():

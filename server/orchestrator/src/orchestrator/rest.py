@@ -19,7 +19,9 @@ chat, 400 for a bad cursor or limit, 422 for a body that fails schema validation
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Literal
 
@@ -661,6 +663,10 @@ def _forget_project_memories(project_id: str) -> None:
     module does not import the app at load time and a test that swaps
     ``orchestrator.main.memory_store`` is honored on the next request.
 
+    When at least one memory goes and recall is on, the turn-note memo is forgotten
+    too, so none of them keeps riding an open chat's earlier messages (memory.md
+    section 6).
+
     Arguments:
         project_id: The project whose scoped memories should go.
     """
@@ -671,8 +677,15 @@ def _forget_project_memories(project_id: str) -> None:
     # (memory.md section 1.2, enforced by validate_scope_coupling), so a non-null
     # project_id already implies project scope, and a global memory carries none and
     # cannot match. Passing both would only add a redundant predicate.
-    for memory in store.list_memories(project_id=project_id):
-        store.delete_memory(memory.id)
+    removed = False
+    try:
+        for memory in store.list_memories(project_id=project_id):
+            store.delete_memory(memory.id)
+            removed = True
+    finally:
+        # Even a cascade that failed partway has removed memories a note may carry.
+        if removed:
+            main.forget_memory_notes()
 
 
 # --- Chats -----------------------------------------------------------------
@@ -831,20 +844,24 @@ def update_chat(chat_id: str, body: ChatUpdate) -> ChatOut:
         target = _move_target(body.project_id)
     chat: Chat | None = None
     if present - {"title"}:
-        try:
-            chat = store.update_chat(
-                chat_id,
-                pinned=pinned,
-                hidden=hidden,
-                shared=shared,
-                project_id=target,
-                # The store refuses a share outside a real project inside its
-                # locked transaction (ChatNotInProject, answered 409 app-wide). Only
-                # a share needs the default project, so others skip the lookup.
-                default_project_id=_default_project_id() if shared is True else UNSET,
-            )
-        except KeyError as exc:
-            raise _not_found(exc, param="project_id") from exc
+        # Making a chat private or moving it drops its notes from its project.
+        before = store.get_chat(chat_id) if shared is False or target is not UNSET else None
+        with _warm_if_notes_change(store, before):
+            try:
+                chat = store.update_chat(
+                    chat_id,
+                    pinned=pinned,
+                    hidden=hidden,
+                    shared=shared,
+                    project_id=target,
+                    # The store refuses a share outside a real project inside its
+                    # locked transaction (ChatNotInProject, answered 409 app-wide).
+                    # Only a share needs the default project, so others skip the
+                    # lookup.
+                    default_project_id=_default_project_id() if shared is True else UNSET,
+                )
+            except KeyError as exc:
+                raise _not_found(exc, param="project_id") from exc
         if chat is None:
             raise _unknown_chat(chat_id)
     if "title" in present or not present:
@@ -867,8 +884,12 @@ def warm_chat(chat_id: str) -> Response:
     """Ask the Mac to warm the prompt a chat's next turn will use (section 4.16).
 
     A client calls it when the owner opens a chat, so the first turn does not pay
-    for a cold prompt read. It answers at once; the warm itself, when there is one,
-    runs in the background. For now nothing is warmed.
+    for a cold prompt read. It answers at once. The warm runs on the background
+    model work queue, so it never delays a live turn: it sends the system message
+    the chat's next turn will use (its frozen notes block while its notes session
+    is open, else the project's current notes, freezing nothing), keyed by that
+    message's hash so chats with one prompt share one warm (agent-loop.md 7.5). A
+    chat in no project, which cannot take a turn, warms nothing.
 
     Arguments:
         chat_id: The chat id from the path.
@@ -881,7 +902,83 @@ def warm_chat(chat_id: str) -> Response:
     """
     if get_store().get_chat(chat_id) is None:
         raise _unknown_chat(chat_id)
+    from orchestrator import main
+
+    try:
+        main.submit_chat_warm(chat_id)
+    except Exception:
+        # Best-effort: a warm that cannot be queued costs one cold first turn.
+        _logger.warning("could not queue the prompt warm of chat %s", chat_id, exc_info=True)
     return Response(status_code=status.HTTP_202_ACCEPTED)
+
+
+def _warm_project(project_id: str) -> None:
+    """Queue a warm of a project's prompt after its notes changed, best-effort.
+
+    Arguments:
+        project_id: The project whose notes block changed.
+    """
+    from orchestrator import main
+
+    try:
+        main.submit_project_warm(project_id)
+    except Exception:
+        _logger.warning("could not queue the prompt warm of project %s", project_id, exc_info=True)
+
+
+@contextlib.contextmanager
+def _warm_if_notes_change(store: ChatStore, chat: Chat | None) -> Iterator[None]:
+    """Warm a project's prompt when the write in the block changes its notes block.
+
+    A chat made private or moved out drops its notes, and a deleted chat takes its
+    notes with it, but only a chat that had live notes changes the block, so the
+    block is compared rather than warmed after every such write. A chat with no live
+    note in its project cannot change the block, so for it the notes are read once
+    and the write runs with no read after it. A write that raises warms nothing,
+    and a read of the block that fails is logged and skips the warm rather than
+    failing the write's response.
+
+    Arguments:
+        store: The chat store.
+        chat: The chat as it was before the write, or None.
+
+    Yields:
+        Nothing; the write runs inside the block.
+    """
+    if chat is None or chat.project_id is None:
+        yield
+        return
+    project_id = chat.project_id
+    notes: list[ProjectNote] = []
+    try:
+        notes = store.list_notes(project_id)
+    except Exception:
+        _log_unread_notes(project_id)
+    # Only a chat with a live note in the project can change its block (and a failed
+    # read leaves nothing to compare against).
+    if not any(note.chat_id == chat.id for note in notes):
+        yield
+        return
+    before = render_notes_block(notes)
+    yield
+    try:
+        after = render_notes_block(store.list_notes(project_id))
+    except Exception:
+        _log_unread_notes(project_id)
+        return
+    if after != before:
+        _warm_project(project_id)
+
+
+def _log_unread_notes(project_id: str) -> None:
+    """Log a warm hook's failed read of a project's notes; the warm is skipped.
+
+    Arguments:
+        project_id: The project whose notes could not be read.
+    """
+    _logger.warning(
+        "could not read the notes of project %s for its prompt warm", project_id, exc_info=True
+    )
 
 
 @router.delete("/chats/{chat_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -897,10 +994,12 @@ def delete_chat(chat_id: str) -> Response:
     Raises:
         APIError: 404 when no such chat exists.
     """
-    try:
-        get_store().delete_chat(chat_id)
-    except KeyError as exc:
-        raise _not_found(exc, param="chat_id") from exc
+    store = get_store()
+    with _warm_if_notes_change(store, store.get_chat(chat_id)):
+        try:
+            store.delete_chat(chat_id)
+        except KeyError as exc:
+            raise _not_found(exc, param="chat_id") from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -1011,6 +1110,7 @@ def edit_note(note_id: str, body: NoteUpdate) -> NoteOut:
     note = store.edit_note(note_id, body.content)
     if note is None:
         raise _unknown_note(note_id)
+    _warm_project(note.project_id)
     return _note_out(note, _chat_title(store, note.chat_id))
 
 
@@ -1030,8 +1130,11 @@ def delete_note(note_id: str) -> Response:
     Raises:
         APIError: 404 when no such note exists or it was already deleted.
     """
-    if not get_store().tombstone_note(note_id):
+    store = get_store()
+    note = store.get_note(note_id)
+    if note is None or not store.tombstone_note(note_id):
         raise _unknown_note(note_id)
+    _warm_project(note.project_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
