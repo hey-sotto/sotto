@@ -5,12 +5,15 @@ package com.doyledit.sotto.ui.a11y
 
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 
 // The thin Compose side of the accessibility pass: the three things a screen reader needs from a
 // layout that a visual design does not have to state. What a node is called ([readsAs]), whether
@@ -30,14 +33,22 @@ import androidx.compose.ui.semantics.semantics
  *     heading: True to also mark the node a heading. Passed here rather than chained with
  *         [sottoHeading] because a `semantics` block chained onto a cleared subtree falls
  *         inside the clear and is dropped.
+ *     role: What kind of control the node is (a button), announced after the phrase. Set here
+ *         for the same reason as [heading].
+ *     state: The node's current state ("Expanded"), from [SpokenText]. Kept apart from the
+ *         phrase so a screen reader announces it again when it changes.
  */
 fun Modifier.readsAs(
     description: String,
     heading: Boolean = false,
+    role: Role? = null,
+    state: String? = null,
 ): Modifier =
     clearAndSetSemantics {
         contentDescription = description
         if (heading) heading()
+        if (role != null) this.role = role
+        if (state != null) stateDescription = state
     }
 
 /** Hide a purely decorative node (an animation, a dot, a spacer glyph) from a screen reader. */
@@ -74,3 +85,13 @@ fun Modifier.announces(
  * next item can be interleaved with. Grouping states that they are one thing.
  */
 fun Modifier.traversalGroup(): Modifier = semantics { isTraversalGroup = true }
+
+/**
+ * Name a control without clearing it: the control keeps its own role and click action, and a
+ * screen reader says [description] in place of its visible text. Used where the visible word
+ * ("Edit") is the same on every row and the spoken one must say which row it acts on.
+ *
+ * Arguments:
+ *     description: The phrase to speak, normally from [SpokenText].
+ */
+fun Modifier.labelled(description: String): Modifier = semantics { contentDescription = description }

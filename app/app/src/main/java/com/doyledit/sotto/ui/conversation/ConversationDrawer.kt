@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.ui.conversation
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.filled.Settings
@@ -26,27 +28,43 @@ import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.doyledit.sotto.chat.Chat
+import com.doyledit.sotto.projects.ProjectInfo
 import com.doyledit.sotto.transport.LinkStatus
 import com.doyledit.sotto.ui.a11y.SpokenText
 import com.doyledit.sotto.ui.a11y.readsAs
 
 /**
- * The navigation drawer behind the ☰, laid out like the Claude app: the SOTTO wordmark,
- * a prominent New chat action, the core areas (tools and permissions), then the recent
- * conversations (real chats owned by the Mac), with the Mac link status and settings
- * pinned in a footer. Each recent row manages its own chat (open, rename, delete).
+ * The navigation drawer behind the menu button, laid out like the Claude app: the SOTTO
+ * wordmark, a prominent New chat action, the core areas (tools and permissions), then the
+ * chats owned by the Mac in three sections (Pinned, Projects with a collapsible group per
+ * project, and Recents), the Voice commands row that opens the hidden voice chats, and a
+ * footer with the Mac link status and settings. Each chat row manages its own chat through
+ * its menu. The sections come from the pure [drawerSections] presenter.
+ *
+ * A failed drawer action ([actionError]) shows at the top of the list with its Retry and
+ * Dismiss, since the conversation's own banner sits behind the drawer's scrim while it is open.
+ * The parameters are the state's own fields, not the whole state, so a streamed reply (which
+ * changes none of them) does not recompose the drawer.
  */
+@Suppress("LongParameterList") // the drawer's state fields; passing the whole state recomposes it per token
 @Composable
 fun ConversationDrawer(
     chats: List<Chat>,
+    projects: List<ProjectInfo>,
     selectedChatId: String?,
     linkStatus: LinkStatus,
     actions: DrawerActions,
+    actionError: String? = null,
 ) {
+    val sections = remember(chats, projects) { drawerSections(chats, projects) }
     ModalDrawerSheet {
         Column(modifier = Modifier.fillMaxHeight().padding(12.dp)) {
             DrawerHeader()
@@ -61,21 +79,31 @@ fun ConversationDrawer(
                     ),
                 onClick = actions.onNewChat,
             )
+            NewProjectItem(onCreate = actions.onNewProject)
             NavigationDrawerItem(
                 icon = { Icon(Icons.Filled.Tune, contentDescription = null) },
                 label = { Text("Tools & permissions") },
                 selected = false,
-                onClick = actions.onOpenTools,
+                onClick = actions.navigation.onOpenTools,
             )
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-            RecentsList(
-                chats = chats,
+            actionError?.let { message ->
+                ErrorBanner(
+                    message = message,
+                    onRetry = actions.onRetryAction,
+                    onDismiss = actions.onDismissActionError,
+                )
+            }
+            ChatSections(
+                sections = sections,
+                projects = projects,
                 selectedChatId = selectedChatId,
                 actions = actions,
                 modifier = Modifier.weight(1f),
             )
+            VoiceCommandsRow(count = sections.voiceCount, onOpen = actions.navigation.onOpenVoiceCommands)
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-            DrawerFooter(linkStatus = linkStatus, onOpenSettings = actions.onOpenSettings)
+            DrawerFooter(linkStatus = linkStatus, onOpenSettings = actions.navigation.onOpenSettings)
         }
     }
 }
@@ -93,43 +121,109 @@ private fun DrawerHeader() {
     )
 }
 
-/** The recent conversations: the real chats owned by the Mac, most recent first. */
+/** The scrolling chat list: Pinned, then Projects, then Recents. */
 @Composable
-private fun RecentsList(
-    chats: List<Chat>,
+private fun ChatSections(
+    sections: DrawerSections,
+    projects: List<ProjectInfo>,
     selectedChatId: String?,
     actions: DrawerActions,
     modifier: Modifier = Modifier,
 ) {
+    // A chat listed under its project's group is indented and shows its pin there. Every call
+    // site keys its rows by chat ([key]): a row's menu and dialogs (a Delete confirm, a Rename
+    // draft, the Move picker) are its own remembered state, so without the key a re-read that
+    // reorders the list (the drawer opening, a pin, a turn ending) would leave them on the row
+    // now at that position, and confirming would act on a different chat.
+    val row: @Composable (Chat, Boolean) -> Unit = { chat, inGroup ->
+        ChatRow(
+            chat = chat,
+            selected = chat.id == selectedChatId,
+            menu = chatMenu(chat, projects),
+            onSelect = { actions.onSelectChat(chat.id) },
+            onAction = { actions.onChatAction(chat.id, it) },
+            indent = if (inGroup) PROJECT_CHAT_INDENT else 0.dp,
+            tags = chatRowTags(chat, projects, inProjectGroup = inGroup),
+        )
+    }
     Column(modifier = modifier.verticalScroll(rememberScrollState())) {
+        if (sections.pinned.isNotEmpty()) {
+            SectionHeader("PINNED", spoken = "Pinned")
+            for (chat in sections.pinned) key(chat.id) { row(chat, false) }
+        }
+        if (sections.projects.isNotEmpty()) {
+            SectionHeader("PROJECTS", spoken = "Projects")
+            ProjectGroups(sections.projects, selectedChatId, onOpenProject = actions.navigation.onOpenProject) { chat ->
+                row(chat, true)
+            }
+        }
         // Spoken as a word, not as an initialism: TalkBack reads an all-caps token letter by
         // letter ("R E C E N T S"), which the visual smallcaps styling does not intend.
+        SectionHeader("RECENTS", spoken = "Recents")
+        if (sections.recents.isEmpty()) {
+            val empty = sections.pinned.isEmpty() && sections.projects.all { it.chats.isEmpty() }
+            EmptyLine(if (empty) "No chats yet. Start one with New chat." else "No other chats.")
+        }
+        for (chat in sections.recents) key(chat.id) { row(chat, false) }
+    }
+}
+
+@Composable
+private fun SectionHeader(
+    label: String,
+    spoken: String,
+) {
+    Text(
+        label,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier =
+            Modifier
+                .padding(start = 16.dp, top = 8.dp, bottom = 8.dp)
+                .readsAs(spoken, heading = true),
+    )
+}
+
+@Composable
+internal fun EmptyLine(
+    text: String,
+    indent: Dp = 0.dp,
+) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 16.dp + indent, end = 16.dp, top = 8.dp, bottom = 8.dp),
+    )
+}
+
+/** The collapsed row that opens the hidden voice chats: its name, their count, a chevron. */
+@Composable
+private fun VoiceCommandsRow(
+    count: Int,
+    onOpen: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clickable(role = Role.Button, onClick = onOpen)
+                .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)
+                .readsAs(SpokenText.voiceCommands(count), role = Role.Button),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("Voice commands", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
         Text(
-            "RECENTS",
-            style = MaterialTheme.typography.labelMedium,
+            count.toString(),
+            style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier =
-                Modifier
-                    .padding(start = 16.dp, top = 4.dp, bottom = 8.dp)
-                    .readsAs("Recents", heading = true),
         )
-        if (chats.isEmpty()) {
-            Text(
-                "No chats yet. Start one with New chat.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-        }
-        for (chat in chats) {
-            ChatRow(
-                title = chat.title,
-                selected = chat.id == selectedChatId,
-                onSelect = { actions.onSelectChat(chat.id) },
-                onDelete = { actions.onDeleteChat(chat.id) },
-                onRename = { actions.onRenameChat(chat.id, it) },
-            )
-        }
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

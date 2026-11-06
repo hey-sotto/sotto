@@ -14,11 +14,16 @@ package com.doyledit.sotto.chat
  * neither id, and the Mac creates and titles a chat on its first turn, then echoes the ids
  * (api.md 7.4) for the conversation to adopt.
  *
- * @property chatId the chat every turn of this conversation appends to.
+ * A binding with a project and no chat is a new chat started inside a project ("New chat in
+ * this project"): its first turn sends only the project, so the Mac creates the chat there, and
+ * the conversation adopts the echoed chat like any new one.
+ *
+ * @property chatId the chat every turn of this conversation appends to, or null before the
+ *     first turn of a new chat in [projectId].
  * @property projectId the project that owns the chat, or null for a chat the Mac listed with
  *     no project.
  */
 data class ChatBinding(
-    val chatId: String,
+    val chatId: String?,
     val projectId: String?,
 )

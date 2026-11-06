@@ -26,7 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,7 +36,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -65,6 +63,8 @@ import com.doyledit.sotto.chat.ConversationUiState
 import com.doyledit.sotto.chat.ConversationViewModel
 import com.doyledit.sotto.chat.Role
 import com.doyledit.sotto.transport.LinkStatus
+import com.doyledit.sotto.ui.ApplyTo
+import com.doyledit.sotto.ui.ConversationHandoff
 import com.doyledit.sotto.ui.a11y.SpokenText
 import com.doyledit.sotto.ui.a11y.readsAs
 import com.doyledit.sotto.ui.a11y.traversalGroup
@@ -100,15 +100,16 @@ private fun rememberOverlayActive(): Boolean {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConversationScreen(
-    onOpenTools: () -> Unit,
-    onOpenSettings: () -> Unit,
+    navigation: DrawerNavigation,
+    handoff: ConversationHandoff,
     modifier: Modifier = Modifier,
     viewModel: ConversationViewModel =
         viewModel(factory = ConversationViewModel.transportFactory(LocalContext.current)),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { viewModel.onIntent(ConversationIntent.LoadWorkspace) }
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    handoff.ApplyTo(viewModel::onIntent)
+    val drawer = rememberConversationDrawer(viewModel, navigation)
     val scope = rememberCoroutineScope()
     val session = rememberVoiceSession()
     val overlayActive = rememberOverlayActive()
@@ -121,21 +122,14 @@ fun ConversationScreen(
     CompositionLocalProvider(LocalChatTextScale provides zoom.scale) {
         Box(modifier = modifier.fillMaxSize()) {
             ModalNavigationDrawer(
-                drawerState = drawerState,
-                drawerContent = {
-                    ConversationDrawer(
-                        chats = state.chats,
-                        selectedChatId = state.selectedChatId,
-                        linkStatus = state.linkStatus,
-                        actions = drawerActions(scope, drawerState, viewModel, onOpenTools, onOpenSettings),
-                    )
-                },
+                drawerState = drawer.state,
+                drawerContent = { ConversationDrawer(state, drawer) },
             ) {
                 Scaffold(
                     topBar = {
                         ConversationTopBar(
                             title = activeChatTitle(state),
-                            onOpenDrawer = { scope.launch { drawerState.open() } },
+                            onOpenDrawer = { scope.launch { drawer.state.open() } },
                         )
                     },
                 ) { innerPadding ->
@@ -145,6 +139,7 @@ fun ConversationScreen(
                         voice = voice,
                         onEnterVoiceMode = enterVoiceMode,
                         showConfirmationCard = session.active,
+                        showActionError = !drawer.showing,
                         // Pad by the scaffold insets, mark them consumed, then imePadding adds only
                         // the keyboard above them, so the composer sits flush above the keyboard
                         // without double-counting the navigation bar.
@@ -153,6 +148,7 @@ fun ConversationScreen(
                     )
                 }
             }
+            state.notesRemoval?.let { removal -> NotesRemovalDialog(removal, viewModel::onIntent) }
             val engine = session.tts
             if (!session.active && engine != null) {
                 VoiceModeScreen(
@@ -232,7 +228,13 @@ private fun rememberVoiceSession(): VoiceSession {
 private fun activeChatTitle(state: ConversationUiState): String =
     state.chats.firstOrNull { it.id == state.selectedChatId }?.title?.ifBlank { null } ?: "New chat"
 
-@Suppress("LongParameterList") // the card flag is defaulted; the rest is the screen's state and intents
+/**
+ * The conversation's body: the transcript, its banners, and the composer.
+ *
+ * @param showActionError whether a failed drawer action's banner shows here; false while the
+ *     drawer is open, which shows it itself (this one would sit behind the drawer's scrim).
+ */
+@Suppress("LongParameterList") // the two flags are defaulted; the rest is the screen's state and intents
 @Composable
 fun ConversationContent(
     state: ConversationUiState,
@@ -241,6 +243,7 @@ fun ConversationContent(
     onEnterVoiceMode: () -> Unit,
     modifier: Modifier = Modifier,
     showConfirmationCard: Boolean = true,
+    showActionError: Boolean = true,
 ) {
     // A tap outside the text field and keyboard dismisses the keyboard, the usual pattern.
     val focusManager = LocalFocusManager.current
@@ -272,12 +275,23 @@ fun ConversationContent(
                 )
             }
         }
+        // A failed drawer action has its own banner: its Retry runs that action again, never a
+        // turn, so it can sit beside a failed turn's banner without either taking the other's.
+        state.actionError?.takeIf { showActionError }?.let { message ->
+            ErrorBanner(
+                message = message,
+                onRetry = { onIntent(ConversationIntent.RetryAction) },
+                onDismiss = { onIntent(ConversationIntent.DismissActionError) },
+            )
+        }
         // A high-risk tool asked for in a typed turn waits on its card, just above the composer.
         // The card reads the process-wide tool loop, not this screen's state: the background
         // tool loop is what suspends on the tap.
         // In-app voice mode draws the card itself over this screen, so it is not composed here
         // as well while voice mode is up: a hidden copy underneath would still reach TalkBack.
         if (showConfirmationCard) ToolConfirmationHost()
+        // A conversation started inside a project says so until its first turn binds it.
+        newChatInProjectHint(state)?.let { NewChatInProjectLine(it) }
         TranscriptPreview(voice)
         Composer(
             input = state.input,

@@ -72,7 +72,7 @@ class ConversationChatThreadViewModelTest {
     ) : ChatsClient {
         val deleted = mutableListOf<String>()
 
-        override suspend fun list(): List<Chat> = listing
+        override suspend fun list(hidden: HiddenFilter): List<Chat> = listing
 
         override suspend fun rename(
             id: String,
@@ -85,6 +85,16 @@ class ConversationChatThreadViewModelTest {
         }
 
         override suspend fun messages(id: String): List<ChatMessage> = transcripts[id].orEmpty()
+
+        override suspend fun update(
+            id: String,
+            pinned: Boolean?,
+            hidden: Boolean?,
+            shared: Boolean?,
+            projectId: String?,
+        ): Chat = error("unused in this test")
+
+        override suspend fun warm(id: String) = Unit
     }
 
     private fun reply(

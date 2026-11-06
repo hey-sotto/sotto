@@ -10,7 +10,7 @@ package com.doyledit.sotto.chat
  * [TunnelingChatsClient] changes nothing upstream.
  */
 object StubChatsClient : ChatsClient {
-    override suspend fun list(): List<Chat> = emptyList()
+    override suspend fun list(hidden: HiddenFilter): List<Chat> = emptyList()
 
     override suspend fun rename(
         id: String,
@@ -20,4 +20,21 @@ object StubChatsClient : ChatsClient {
     override suspend fun delete(id: String) = Unit
 
     override suspend fun messages(id: String): List<ChatMessage> = emptyList()
+
+    override suspend fun update(
+        id: String,
+        pinned: Boolean?,
+        hidden: Boolean?,
+        shared: Boolean?,
+        projectId: String?,
+    ): Chat =
+        Chat(
+            id = id,
+            projectId = projectId,
+            pinned = pinned ?: false,
+            hidden = hidden ?: false,
+            shared = shared ?: false,
+        )
+
+    override suspend fun warm(id: String) = Unit
 }

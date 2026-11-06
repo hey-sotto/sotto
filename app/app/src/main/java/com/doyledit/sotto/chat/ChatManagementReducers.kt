@@ -13,6 +13,26 @@ package com.doyledit.sotto.chat
 const val CHAT_GONE_NOTICE: String =
     "That chat is no longer on your Mac. Your message wasn't sent; send it again to start a new chat."
 
+/**
+ * What the conversation says when the first turn of a new chat started inside a project finds
+ * that project gone from the Mac: there was no chat yet, so it is the project that is missing.
+ */
+const val PROJECT_GONE_NOTICE: String =
+    "That project is no longer on your Mac. Your message wasn't sent; send it again to start a new chat."
+
+/**
+ * Whether [error] says the turn's chat or project is gone. Neither is retried: the message is
+ * already back in the composer, and sending it again starts a new chat.
+ */
+fun isGoneNotice(error: String?): Boolean = error == CHAT_GONE_NOTICE || error == PROJECT_GONE_NOTICE
+
+/**
+ * What the conversation says when a chat cannot be moved to "No project" because the Mac named
+ * no default project. A move never sends a null project (it would mean something else on an
+ * older Mac), so nothing is sent.
+ */
+const val MOVE_NO_DEFAULT: String = "Could not move that chat: your Mac did not list its default project."
+
 /** What the conversation says when a chat opened from the drawer could not be loaded. */
 const val CHAT_LOAD_FAILED: String = "Could not load that chat"
 
@@ -35,17 +55,24 @@ fun reduceChatsLoaded(
  * creates the chat, the Mac titles it, and the conversation adopts its ids (issue #444), so
  * New chat never leaves an empty row behind.
  *
+ * A new chat started inside a project keeps that project, so its first send names it and the
+ * Mac creates the chat there.
+ *
  * @param state the current state.
+ * @param projectId the project the new chat starts in, or null for no project.
  * @return the next state.
  */
-fun reduceNewChat(state: ConversationUiState): ConversationUiState =
+fun reduceNewChat(
+    state: ConversationUiState,
+    projectId: String? = null,
+): ConversationUiState =
     state.copy(
         messages = emptyList(),
         input = "",
         error = null,
         isStreaming = false,
         selectedChatId = null,
-        selectedChatProjectId = null,
+        selectedChatProjectId = projectId,
         loadingChatId = null,
     )
 
@@ -57,15 +84,18 @@ fun reduceNewChat(state: ConversationUiState): ConversationUiState =
  *
  * @param state the current state.
  * @param id the chat to open.
+ * @param projectId the chat's project when the caller knows it (a project screen's note group);
+ *     otherwise the project the drawer's listing names is used.
  * @return the next state.
  */
 fun reduceChatSelected(
     state: ConversationUiState,
     id: String,
+    projectId: String? = null,
 ): ConversationUiState =
     state.copy(
         selectedChatId = id,
-        selectedChatProjectId = state.chats.firstOrNull { it.id == id }?.projectId,
+        selectedChatProjectId = projectId ?: state.chats.firstOrNull { it.id == id }?.projectId,
         loadingChatId = id,
         messages = emptyList(),
         error = null,
@@ -155,3 +185,21 @@ fun reduceChatRenamed(
     state: ConversationUiState,
     chat: Chat,
 ): ConversationUiState = state.copy(chats = state.chats.map { if (it.id == chat.id) chat else it })
+
+/**
+ * Applies a pin, keep, share or move the Mac confirmed to the matching chat. When it is the
+ * open chat and it moved, the binding follows it into its new project, so the next turn names
+ * the project the chat now lives in.
+ *
+ * @param state the current state.
+ * @param chat the changed chat as the Mac returned it.
+ * @return the next state.
+ */
+fun reduceChatUpdated(
+    state: ConversationUiState,
+    chat: Chat,
+): ConversationUiState {
+    val chats = state.chats.map { if (it.id == chat.id) chat else it }
+    val projectId = if (state.selectedChatId == chat.id) chat.projectId else state.selectedChatProjectId
+    return state.copy(chats = chats, selectedChatProjectId = projectId)
+}

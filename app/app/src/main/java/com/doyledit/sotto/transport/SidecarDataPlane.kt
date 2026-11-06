@@ -149,13 +149,7 @@ class SidecarDataPlane(
          * @param path the request path.
          * @return the full HTTP/1.1 request text.
          */
-        fun get(path: String): String =
-            buildString {
-                append("GET $path HTTP/1.1\r\n")
-                append("Host: sotto\r\n")
-                append("Accept: application/json\r\n")
-                append("Connection: close\r\n\r\n")
-            }
+        fun get(path: String): String = request("GET", path, null)
 
         /**
          * Build a `POST` request carrying a JSON body.
@@ -167,7 +161,7 @@ class SidecarDataPlane(
         fun post(
             path: String,
             body: String,
-        ): String = withBody("POST", path, body)
+        ): String = request("POST", path, body)
 
         /**
          * Build a `PUT` request carrying a JSON body.
@@ -179,20 +173,33 @@ class SidecarDataPlane(
         fun put(
             path: String,
             body: String,
-        ): String = withBody("PUT", path, body)
+        ): String = request("PUT", path, body)
 
-        private fun withBody(
+        /**
+         * Build any request: a JSON body when [body] is given (PATCH, DELETE and the rest),
+         * none otherwise. `Connection: close` bounds the reply so a reader that drains to
+         * end-of-stream terminates.
+         *
+         * @param method the HTTP method.
+         * @param path the request path.
+         * @param body the JSON body, or null for a bodiless request.
+         * @return the full HTTP/1.1 request text.
+         */
+        fun request(
             method: String,
             path: String,
-            body: String,
+            body: String?,
         ): String =
             buildString {
                 append("$method $path HTTP/1.1\r\n")
                 append("Host: sotto\r\n")
-                append("Content-Type: application/json\r\n")
-                append("Content-Length: ${body.toByteArray().size}\r\n")
+                append("Accept: application/json\r\n")
+                if (body != null) {
+                    append("Content-Type: application/json\r\n")
+                    append("Content-Length: ${body.toByteArray().size}\r\n")
+                }
                 append("Connection: close\r\n\r\n")
-                append(body)
+                if (body != null) append(body)
             }
     }
 }

@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.ui.a11y
 
+import com.doyledit.sotto.projects.normalizedNote
 import com.doyledit.sotto.tools.control.Risk
 import com.doyledit.sotto.transport.LinkStatus
 
@@ -30,6 +31,9 @@ object SpokenText {
      *     content: The turn's text.
      */
     fun userTurn(content: String): String = "You said: $content"
+
+    /** What a screen's back arrow is called. */
+    const val BACK: String = "Back"
 
     /** What the pre-first-token placeholder says, in place of its randomly chosen word. */
     const val THINKING: String = "Sotto is thinking"
@@ -89,6 +93,144 @@ object SpokenText {
      *     tier: The badge's visible text, for example "26B".
      */
     fun modelBadge(tier: String): String = "Model, $tier"
+
+    /**
+     * Reads the drawer's Voice commands row: its name and how many hidden voice chats it holds.
+     * The row is a button, which the screen reader says after this.
+     *
+     * Arguments:
+     *     count: How many hidden voice chats there are.
+     */
+    fun voiceCommands(count: Int): String = "Voice commands, ${chatCount(count)}"
+
+    /**
+     * Reads a project's header in the drawer: its name and how many chats it holds. Whether it
+     * is open is its state ([expansion]), announced on its own.
+     *
+     * Arguments:
+     *     name: The project's name.
+     *     count: How many chats it lists.
+     */
+    fun projectGroup(
+        name: String,
+        count: Int,
+    ): String = "Project $name, ${chatCount(count)}"
+
+    /**
+     * The state of something that shows or hides its contents, such as a project's chats.
+     *
+     * Arguments:
+     *     expanded: Whether its contents are showing.
+     */
+    fun expansion(expanded: Boolean): String = if (expanded) "Expanded" else "Collapsed"
+
+    private fun chatCount(count: Int): String =
+        when (count) {
+            0 -> "no chats"
+            1 -> "1 chat"
+            else -> "$count chats"
+        }
+
+    /** The words of a project screen: its notes, their groups and actions, its chats, its meter. */
+    object Project {
+        /** What the project screen's delete button is called. */
+        const val DELETE: String = "Delete project"
+
+        /**
+         * Reads the line a new chat started inside a project shows until its first turn.
+         *
+         * Arguments:
+         *     name: The project's name, or null when the phone does not know it yet.
+         */
+        fun newChatIn(name: String?): String {
+            if (name == null) return "New chat in a project"
+            return "New chat in project $name"
+        }
+
+        /**
+         * Names the drawer button that opens a project's own screen (beside its header, which
+         * only shows or hides its chats).
+         *
+         * Arguments:
+         *     name: The project's name.
+         */
+        fun open(name: String): String = "Open project $name"
+
+        /**
+         * Reads one project note, which a sighted reader knows only by its teal dot.
+         *
+         * Arguments:
+         *     content: The note's text.
+         */
+        fun note(content: String): String = "Note: $content"
+
+        /**
+         * Names a note's Edit or Delete button with the note's opening words, so a screen reader
+         * can tell one row's action from the next. A long note is cut at a word within
+         * [NOTE_ACTION_CHARS] characters and marked as cut.
+         *
+         * Arguments:
+         *     action: The visible action, "Edit" or "Delete".
+         *     content: The note's text.
+         */
+        fun noteAction(
+            action: String,
+            content: String,
+        ): String {
+            val text = normalizedNote(content)
+            if (text.length <= NOTE_ACTION_CHARS) return "$action note: $text"
+            val cut = text.take(NOTE_ACTION_CHARS)
+            val atWord =
+                if (text[NOTE_ACTION_CHARS].isWhitespace()) cut else cut.substringBeforeLast(' ', cut)
+            return "$action note: ${atWord.trimEnd()}..."
+        }
+
+        /**
+         * Reads a note group's heading: where its notes came from, how many there are, and when.
+         *
+         * Arguments:
+         *     title: The group's heading ([com.doyledit.sotto.ui.projects.noteGroupTitle]).
+         *     summary: Its count and date ([com.doyledit.sotto.ui.projects.noteGroupSummary]).
+         */
+        fun noteGroup(
+            title: String,
+            summary: String,
+        ): String = "Notes from $title, $summary"
+
+        /**
+         * What double-tapping a note group's heading does: TalkBack says "Double tap to open the
+         * chat" after the heading.
+         */
+        const val OPEN_CHAT: String = "open the chat"
+
+        /**
+         * Reads a chat on a project screen with its tag: a shared chat feeds the project's notes, a
+         * private one is only filed there.
+         *
+         * Arguments:
+         *     title: The chat's title.
+         *     shared: Whether it is shared.
+         */
+        fun chat(
+            title: String,
+            shared: Boolean,
+        ): String = if (shared) "$title, shared, feeds the project notes" else "$title, private"
+
+        /**
+         * Reads the notes meter once, as a sentence, in place of its bar.
+         *
+         * Arguments:
+         *     tokensUsed: The notes block's estimated size.
+         *     tokenCap: The cap it is held under.
+         */
+        fun notesMeter(
+            tokensUsed: Int,
+            tokenCap: Int,
+        ): String = "Project notes use $tokensUsed of $tokenCap tokens"
+
+        /** How many characters of a note its Edit and Delete labels carry. */
+        private const val NOTE_ACTION_CHARS = 40
+    }
 
     /**
      * Reads a short code one character at a time.

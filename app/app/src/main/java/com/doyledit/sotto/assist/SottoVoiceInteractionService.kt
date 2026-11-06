@@ -14,6 +14,7 @@ import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.doyledit.sotto.chat.ChatOrigin
 import com.doyledit.sotto.chat.ConversationViewModel
 import com.doyledit.sotto.settings.AppPreferencesStore
 import com.doyledit.sotto.ui.conversation.VoiceOverlay
@@ -128,8 +129,13 @@ class SottoVoiceInteractionSession(
                     VoiceOverlay(
                         // Resolves against the host's ViewModelStore, so the overlay's engine is
                         // scoped to this one invocation and cleared with it. The factory is the
-                        // production transport wiring, the same one the activity uses.
-                        viewModel = viewModel(factory = ConversationViewModel.transportFactory(appContext)),
+                        // production transport wiring, the same one the activity uses, marked as
+                        // the wake origin: every turn of this session sends X-Sotto-Origin: wake,
+                        // so the chat it starts waits under Voice commands until it is kept.
+                        viewModel =
+                            viewModel(
+                                factory = ConversationViewModel.transportFactory(appContext, origin = ChatOrigin.WAKE),
+                            ),
                         dictation = dictationEngine,
                         tts = ttsEngine,
                         onExit = { dismiss() },

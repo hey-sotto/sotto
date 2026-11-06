@@ -82,6 +82,34 @@ class UnpairedChatCompletionsClientTest {
     }
 
     @Test
+    fun theStubEchoesAnUpdateAndAcceptsAWarm() =
+        runBlocking {
+            val updated = StubChatsClient.update("c1", pinned = true, shared = true, projectId = "p1")
+
+            assertEquals(Chat("c1", projectId = "p1", pinned = true, shared = true), updated)
+            assertEquals(Unit, StubChatsClient.warm("c1"))
+        }
+
+    @Test
+    fun theStubListsNothingForAnyHiddenFilter() =
+        runBlocking {
+            HiddenFilter.entries.forEach { assertEquals(emptyList<Chat>(), StubChatsClient.list(it)) }
+        }
+
+    @Test
+    fun pairingAwareClientForwardsUpdateAndWarmToItsDelegate() =
+        runBlocking {
+            val chats = PairingAwareChatsClient(SOCKET) { null }
+
+            // Unpaired, the delegate is the stub, whose echo shows every argument arrived intact.
+            val updated = chats.update("c1", pinned = false, hidden = false, shared = true, projectId = "p9")
+
+            assertEquals(Chat("c1", projectId = "p9", pinned = false, hidden = false, shared = true), updated)
+            assertEquals(Unit, chats.warm("c1"))
+            assertEquals(emptyList<Chat>(), chats.list(HiddenFilter.ONLY))
+        }
+
+    @Test
     fun streamsThroughTheUnpairedClientWhileUnpaired() =
         runBlocking {
             val events =
