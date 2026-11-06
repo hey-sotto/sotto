@@ -26,6 +26,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from notes_block import notes_block
 from orchestrator import agent, main, voice
 from orchestrator.audio import get_stt_client, get_tts_client
 from orchestrator.config import MemoryRetrievalConfig
@@ -373,11 +374,11 @@ async def test_voice_turn_carries_the_project_notes_block(
     model = scripted["model"]
     assert (model.calls[0].messages[0].content or "").endswith(
         "## Project instructions\nPlan the beds.\n\n"
-        "## Project notes\n- The tomatoes go in the north bed."
+        + notes_block("The tomatoes go in the north bed.")
     )
     after = fresh.get_chat(chat.id)
     assert after is not None
-    assert after.notes_block == "## Project notes\n- The tomatoes go in the north bed."
+    assert after.notes_block == notes_block("The tomatoes go in the north bed.")
 
 
 async def test_voice_turn_without_recall_still_answers(

@@ -610,6 +610,7 @@ async def _run_extraction(chat_id: str) -> None:
             model=tag,
             default_project_id=default_id,
             on_notes_changed=submit_project_warm,
+            clock=_wall_clock,
         )
     finally:
         lease.release()

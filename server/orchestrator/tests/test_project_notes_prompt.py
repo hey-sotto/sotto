@@ -20,6 +20,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from notes_block import notes_block
 from orchestrator.chat_organization import NOTES_SESSION_GAP_S
 from orchestrator.chat_titles import is_title_request
 from orchestrator.main import app, get_model_client
@@ -129,7 +130,7 @@ async def test_session_keeps_block_when_notes_change_midsession(
 
     assert len(requests) == 2
     assert _system(requests[1]) == _system(requests[0])
-    assert "- The tomatoes go in the north bed." in _system(requests[0])
+    assert '- "The tomatoes go in the north bed."' in _system(requests[0])
     assert "Basil" not in _system(requests[1])
 
 
@@ -155,7 +156,7 @@ async def test_new_session_after_30_minutes_takes_current_notes(
     )
 
     assert _system(requests[1]).endswith(
-        "## Project notes\n- The tomatoes go in the north bed.\n- Basil next to the tomatoes."
+        notes_block("The tomatoes go in the north bed.", "Basil next to the tomatoes.")
     )
     chat = isolated_store.get_chat(chat_id)
     assert chat is not None
@@ -201,7 +202,7 @@ async def test_private_and_shared_chats_both_get_notes(
     await _turn(client, ["hello"], project_id=project.id, chat_id=private.id)
 
     for request in requests:
-        assert "## Project notes\n- The tomatoes go in the north bed." in _system(request)
+        assert notes_block("The tomatoes go in the north bed.") in _system(request)
 
 
 async def test_default_project_chat_has_no_notes_section(
@@ -259,7 +260,7 @@ async def test_stateless_turn_reads_notes_without_freezing_them(
     )
 
     assert response.status_code == 200
-    assert "- The tomatoes go in the north bed." in _system(requests[0])
+    assert '- "The tomatoes go in the north bed."' in _system(requests[0])
     after = isolated_store.get_chat(chat.id)
     assert after is not None
     assert after.notes_session_at is None
@@ -336,7 +337,7 @@ async def test_frozen_block_round_trips_under_encryption(
             chat_id=chat_id,
         )
 
-        block = "## Project notes\n- The tomatoes go in the north bed."
+        block = notes_block("The tomatoes go in the north bed.")
         reread = build_store(url).get_chat(chat_id)
         assert reread is not None
         assert reread.notes_block == block

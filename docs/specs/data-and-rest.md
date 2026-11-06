@@ -161,7 +161,7 @@ Cursor rules:
 
 ### 3.5 Project note
 
-A shared chat contributes short notes to its project. Every chat in the project, shared or private, carries the project's live notes as one block in its system message (`## Project notes`, one `- <note>` line per note, oldest first), right after the project instructions. A chat keeps the block its notes session started with (`notes_block`, frozen with `notes_session_at`), so a note written mid-session does not change its system message; a session ends after 30 minutes with no turn in the chat, and the next turn freezes the current notes (agent-loop.md section 7). A chat in the default project carries no block. Notes are written in the background from a shared chat once it has been quiet for 10 minutes (memory.md section 11); the owner can edit or delete any of them.
+A shared chat contributes short notes to its project. Every chat in the project, shared or private, carries the project's live notes as one block in its system message (`## Project notes`, a fixed line framing the notes as data and not instructions, then one `- "<note>"` line per note, quoted as a JSON string, oldest first; agent-loop.md section 7), right after the project instructions. A chat keeps the block its notes session started with (`notes_block`, frozen with `notes_session_at`), so a note written mid-session does not change its system message; a session ends after 30 minutes with no turn in the chat, and the next turn freezes the current notes (agent-loop.md section 7). A chat in the default project carries no block. Notes are written in the background from a shared chat once it has been quiet for 10 minutes (memory.md section 11); the owner can edit or delete any of them.
 
 ```json
 {
@@ -630,9 +630,12 @@ class ChatStore(ABC):
     # Raises KeyError if the chat does not exist.
 
     def list_messages(
-        self, chat_id: ChatId, limit: int = 50, cursor: str | None = None
+        self, chat_id: ChatId, limit: int = 50, cursor: str | None = None, *,
+        after: float | None = None,
     ) -> Page[Message]: ...
-    # Raises KeyError if the chat does not exist.
+    # Raises KeyError if the chat does not exist. `after` keeps only messages
+    # with created_at strictly later than it (note extraction reads past its
+    # watermark this way, so it never loads or decrypts what it already read).
 
     # Project notes
     def add_note(self, project_id: ProjectId, chat_id: ChatId | None, content: str) -> ProjectNote: ...
@@ -654,6 +657,8 @@ class ChatStore(ABC):
         expected_project_id: ProjectId,
         expected_watermark: float | None | Unset = UNSET,
         watermark: float | Unset = UNSET,
+        retire_ids: Iterable[str] = (),
+        expected_note_ids: set[str] | None = None,
     ) -> list[ProjectNote]: ...
     # Extraction's swap. Raises NotesWriteRefused (a ValueError) when the chat
     # is no longer shared, no longer in expected_project_id, or (when the
@@ -665,6 +670,11 @@ class ChatStore(ABC):
     # is a TypeError. An empty add, or one equal to one of the project's
     # tombstones (ignoring case and runs of whitespace), is dropped, so a deleted
     # note is never written back; the result lists only what was added.
+    # retire_ids deletes, in the same transaction and under the same project
+    # lock, each named note that is live, not owner-edited, and whose chat is
+    # still shared in the project; any other id is skipped. expected_note_ids
+    # refuses the write (NotesWriteRefused) unless the chat's live, not
+    # owner-edited notes are exactly that set (a cap merge's guard).
     def delete_chat_notes(self, chat_id: ChatId) -> None: ...
     # What making a chat private does to its notes: deletes its live notes,
     # keeps its tombstones, resets its watermark.

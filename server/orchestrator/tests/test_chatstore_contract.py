@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+from notes_block import notes_block
 from orchestrator import crypto
 from orchestrator.db import to_sync_url
 from orchestrator.memory_policy import MemoryOverrides
@@ -1004,7 +1005,7 @@ def test_move_chat_resets_shared_and_deletes_notes(store: ChatStore) -> None:
         expected_watermark=None,
         watermark=5.0,
     )
-    assert store.start_notes_session(chat.id, at=4.0) == "## Project notes\n- the launch is in May"
+    assert store.start_notes_session(chat.id, at=4.0) == notes_block("the launch is in May")
 
     moved = store.update_chat(chat.id, project_id=new.id, default_project_id=None)
 
@@ -1776,7 +1777,7 @@ def _shared_project(store: ChatStore) -> _Shared:
     note_a = store.add_note(project.id, chat_a.id, "from a")
     note_b = store.add_note(project.id, chat_b.id, "from b")
     sibling = store.create_chat(project.id)
-    assert store.start_notes_session(sibling.id, at=5.0) == "## Project notes\n- from a\n- from b"
+    assert store.start_notes_session(sibling.id, at=5.0) == notes_block("from a", "from b")
     return _Shared(project.id, chat_a.id, chat_b.id, note_a.id, note_b.id, sibling.id)
 
 
@@ -1983,7 +1984,7 @@ def _frozen(store: ChatStore, chat_id: str) -> tuple[str | None, float | None]:
 def _assert_sibling_cleared(store: ChatStore, layout: _Siblings) -> None:
     """The sibling's block is cleared; the other project's chat keeps its own."""
     assert _frozen(store, layout.sibling_id) == (None, None)
-    assert _frozen(store, layout.elsewhere_id) == ("## Project notes\n- the launch is in May", 5.0)
+    assert _frozen(store, layout.elsewhere_id) == (notes_block("the launch is in May"), 5.0)
 
 
 def test_make_private_clears_sibling_frozen_blocks(store: ChatStore) -> None:
@@ -2033,7 +2034,7 @@ def test_extraction_add_keeps_sibling_frozen_blocks(store: ChatStore) -> None:
         add=["the budget is fixed"],
         expected_project_id=layout.project_id,
     )
-    block = ("## Project notes\n- the launch is in May", 5.0)
+    block = (notes_block("the launch is in May"), 5.0)
     assert _frozen(store, layout.chat_id) == block
     assert _frozen(store, layout.sibling_id) == block
     assert _frozen(store, layout.elsewhere_id) == block
@@ -2044,7 +2045,7 @@ def test_deleting_a_private_chat_keeps_sibling_frozen_blocks(store: ChatStore) -
     layout = _siblings(store)
     private = store.create_chat(layout.project_id)
     store.delete_chat(private.id)
-    assert _frozen(store, layout.sibling_id) == ("## Project notes\n- the launch is in May", 5.0)
+    assert _frozen(store, layout.sibling_id) == (notes_block("the launch is in May"), 5.0)
 
 
 def test_delete_chat_notes_keeps_tombstones_and_clears_watermark(store: ChatStore) -> None:
@@ -2084,7 +2085,7 @@ def test_notes_session_and_watermark_round_trip(store: ChatStore) -> None:
     store.update_chat(chat.id, shared=True, default_project_id=None)
     note = store.add_note(project.id, chat.id, "a")
 
-    assert store.start_notes_session(chat.id, at=12.5) == "## Project notes\n- a"
+    assert store.start_notes_session(chat.id, at=12.5) == notes_block("a")
     store.replace_chat_notes(
         chat.id,
         keep_ids={note.id},
@@ -2096,7 +2097,7 @@ def test_notes_session_and_watermark_round_trip(store: ChatStore) -> None:
 
     reread = store.get_chat(chat.id)
     assert reread is not None
-    assert reread.notes_block == "## Project notes\n- a"
+    assert reread.notes_block == notes_block("a")
     assert reread.notes_session_at == 12.5
     assert reread.notes_watermark == 11.0
 
@@ -2120,7 +2121,7 @@ def test_start_notes_session_reads_the_chat_project_only(store: ChatStore) -> No
     store.tombstone_note(gone.id)
     store.add_note(other.id, None, "another project's note")
 
-    assert store.start_notes_session(chat.id, at=1.0) == "## Project notes\n- first"
+    assert store.start_notes_session(chat.id, at=1.0) == notes_block("first")
     assert store.start_notes_session(loose.id, at=1.0) is None
 
 
@@ -2138,9 +2139,7 @@ def test_start_notes_session_after_a_move_reads_the_new_project(store: ChatStore
 
     store.update_chat(chat.id, project_id=new.id, default_project_id=None)
 
-    assert (
-        store.start_notes_session(chat.id, at=2.0) == "## Project notes\n- the new project's note"
-    )
+    assert store.start_notes_session(chat.id, at=2.0) == notes_block("the new project's note")
 
 
 def test_replace_chat_notes_moves_the_watermark_only_from_where_it_started(
@@ -2353,7 +2352,7 @@ def test_notes_and_frozen_block_round_trip_under_encryption(encrypted_store: Cha
         chat.id, keep_ids={note.id}, add=["budget is fixed"], expected_project_id=project.id
     )
     block = encrypted_store.start_notes_session(chat.id, at=3.0)
-    assert block == "## Project notes\n- the launch moved to June\n- budget is fixed"
+    assert block == notes_block("the launch moved to June", "budget is fixed")
 
     assert [n.content for n in encrypted_store.list_notes(project.id)] == [
         "the launch moved to June",
@@ -2383,7 +2382,7 @@ def test_list_chats_leaves_the_frozen_block_out(store: ChatStore) -> None:
     assert store.rename_chat(chat.id, "June").notes_block is None
     reread = store.get_chat(chat.id)
     assert reread is not None
-    assert reread.notes_block == "## Project notes\n- June"
+    assert reread.notes_block == notes_block("June")
 
 
 def test_listing_untitled_chats_needs_no_key_for_their_frozen_blocks(
@@ -2494,7 +2493,7 @@ def test_core_update_writes_are_sealed_at_rest(
         chat.id, keep_ids={note.id}, add=["the secret extraction"], expected_project_id=project.id
     )
     assert encrypted_store.start_notes_session(chat.id, at=2.0) == (
-        "## Project notes\n- the secret edit\n- the secret extraction"
+        notes_block("the secret edit", "the secret extraction")
     )
     assert factory.url is not None
 

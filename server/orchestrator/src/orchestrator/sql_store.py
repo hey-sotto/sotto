@@ -91,6 +91,7 @@ from orchestrator.store import (
     _check_notes_write,
     _check_origin,
     _feeds_notes,
+    check_expected_notes,
     decode_cursor,
     drop_tombstoned,
     encode_cursor,
@@ -577,7 +578,12 @@ class SqlChatStore(ChatStore):
         return message
 
     def list_messages(
-        self, chat_id: ChatId, limit: int = 50, cursor: str | None = None
+        self,
+        chat_id: ChatId,
+        limit: int = 50,
+        cursor: str | None = None,
+        *,
+        after: float | None = None,
     ) -> Page[Message]:
         """List a chat's messages chronologically. See ChatStore.list_messages."""
         stmt = (
@@ -585,6 +591,10 @@ class SqlChatStore(ChatStore):
             .where(MessageRow.chat_id == chat_id)
             .order_by(MessageRow.created_at.asc(), MessageRow.id.asc())
         )
+        if after is not None:
+            # A plain float column, so the bound is compared in SQL and the
+            # messages before it are never loaded or decrypted.
+            stmt = stmt.where(MessageRow.created_at > after)
         with self._session_factory() as session:
             if session.get(ChatRow, chat_id) is None:
                 raise KeyError(f"unknown chat: {chat_id}")
@@ -677,6 +687,8 @@ class SqlChatStore(ChatStore):
         expected_project_id: ProjectId,
         expected_watermark: float | None | Unset = UNSET,
         watermark: float | Unset = UNSET,
+        retire_ids: Iterable[str] = (),
+        expected_note_ids: set[str] | None = None,
     ) -> list[ProjectNote]:
         """Swap a chat's extracted notes. See ChatStore.replace_chat_notes.
 
@@ -688,10 +700,13 @@ class SqlChatStore(ChatStore):
         and flags are compared in SQL, never the sealed note text: the project's
         tombstones are opened here, in the locked transaction, to refuse an add
         that would write a deleted note back, and only when there is something to
-        add.
+        add. A retired note's chat is checked in the same locked transaction: the
+        project lock holds off a change to its sharing or its project, since
+        ``update_chat`` takes that lock to change either.
         """
         require_watermark_pair(expected_watermark, watermark)
         candidates = notes_to_add(add)
+        retire = sorted(set(retire_ids))
         try:
             with self._session_factory.begin() as session:
                 _lock_projects(session, [expected_project_id])
@@ -699,6 +714,36 @@ class SqlChatStore(ChatStore):
                 if chat is None:
                     raise KeyError(f"unknown chat: {chat_id}")
                 _check_notes_write(_to_chat(chat), expected_project_id, expected_watermark)
+                if expected_note_ids is not None:
+                    own = session.execute(
+                        select(ProjectNoteRow.id).where(
+                            ProjectNoteRow.chat_id == chat_id,
+                            ProjectNoteRow.owner_edited == false(),
+                            ProjectNoteRow.deleted == false(),
+                        )
+                    )
+                    check_expected_notes(chat_id, set(own.scalars().all()), expected_note_ids)
+                if retire:
+                    retired = (
+                        session.execute(
+                            select(ProjectNoteRow.id)
+                            .join(ChatRow, ChatRow.id == ProjectNoteRow.chat_id)
+                            .where(
+                                ProjectNoteRow.id.in_(retire),
+                                ProjectNoteRow.project_id == expected_project_id,
+                                ProjectNoteRow.owner_edited == false(),
+                                ProjectNoteRow.deleted == false(),
+                                ChatRow.shared == true(),
+                                ChatRow.project_id == expected_project_id,
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    if retired:
+                        session.execute(
+                            delete(ProjectNoteRow).where(ProjectNoteRow.id.in_(list(retired)))
+                        )
                 session.execute(
                     delete(ProjectNoteRow).where(
                         ProjectNoteRow.chat_id == chat_id,

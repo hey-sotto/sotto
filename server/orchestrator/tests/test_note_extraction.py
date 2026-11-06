@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
@@ -28,9 +29,11 @@ from orchestrator.model_prefs import ModelPrefs
 from orchestrator.model_usage import model_usage
 from orchestrator.note_extraction import (
     EXTRACT_QUIET_S,
+    MAX_RETIRES_PER_PASS,
     TRANSCRIPT_CHAR_BUDGET,
     ExtractionScheduler,
     build_extraction_prompt,
+    clean_note,
     enforce_cap,
     extract_chat,
     extraction_loop,
@@ -39,9 +42,14 @@ from orchestrator.note_extraction import (
     take_batch,
 )
 from orchestrator.project_notes import NOTES_TOKEN_CAP, estimate_tokens, render_notes_block
-from orchestrator.store import Chat, ChatStore, Message
+from orchestrator.store import Chat, ChatStore, Message, NotesWriteRefused
 
 _TAG = "notes:model"
+
+
+def _later() -> float:
+    """A clock past the quiet period of every chat a test just talked in."""
+    return time.time() + EXTRACT_QUIET_S * 2
 
 
 @pytest.fixture(params=["memory", "sqlite"])
@@ -111,15 +119,24 @@ class _Project:
         """The project's live note texts, oldest first."""
         return [n.content for n in self.store.list_notes(self.id)]
 
-    async def extract(self, chat_id: str, client: object) -> None:
-        """Run one extraction of ``chat_id`` with ``client``."""
+    async def extract(
+        self, chat_id: str, client: object, *, clock: Callable[[], float] = _later
+    ) -> None:
+        """Run one extraction of ``chat_id`` with ``client``, by default once it is quiet."""
         await extract_chat(
             chat_id,
             store=self.store,
             client=client,  # type: ignore[arg-type]
             model=_TAG,
             default_project_id=self.default_id,
+            clock=clock,
         )
+
+    def notes_of(self, chat_id: str, texts: list[str]) -> None:
+        """Write ``texts`` as a chat's extracted notes, one at a time so they age in order."""
+        for text in texts:
+            current = {n.id for n in self.store.list_notes(self.id) if n.chat_id == chat_id}
+            self.store.replace_chat_notes(chat_id, current, [text], expected_project_id=self.id)
 
 
 @pytest.fixture
@@ -642,6 +659,7 @@ async def test_extraction_job_holds_the_model_and_warms_the_project(
             yield Completed(finish_reason="stop")
 
     served(_Holding())
+    monkeypatch.setattr(main, "_wall_clock", _later)
     warmed: list[str] = []
     monkeypatch.setattr(main, "submit_project_warm", warmed.append)
     default_id = main.default_project().id
@@ -669,6 +687,7 @@ async def test_extraction_job_with_nothing_new_does_not_warm(
 ) -> None:
     """An extraction that writes no note queues no warm."""
     served(ScriptedModelClient([_answer({"add": [], "retire": []})]))
+    monkeypatch.setattr(main, "_wall_clock", _later)
     warmed: list[str] = []
     monkeypatch.setattr(main, "submit_project_warm", warmed.append)
     default_id = main.default_project().id
@@ -682,3 +701,346 @@ async def test_extraction_job_with_nothing_new_does_not_warm(
     assert warmed == []
     after = isolated_store.get_chat(chat.id)
     assert after is not None and after.notes_watermark == newest
+
+
+# --- fix round 1 ---------------------------------------------------------------
+
+
+async def test_job_skips_a_chat_that_is_no_longer_quiet(project: _Project) -> None:
+    """A queued job whose chat had a turn since it was queued asks the model nothing."""
+    chat = project.chat()
+    newest = _say(project.store, chat.id, [("plant tomatoes", "noted")], time.time())
+    queued = project.store.get_chat(chat.id)
+    assert queued is not None
+    submitted: list[str] = []
+    scheduler = ExtractionScheduler()
+    scheduler.poll(
+        project.store,
+        now=queued.last_activity_at + EXTRACT_QUIET_S + 1,
+        default_project_id=project.default_id,
+        submit=submitted.append,
+    )
+    assert submitted == [chat.id]
+    # The owner comes back before the job runs.
+    _say(project.store, chat.id, [("and basil", "sure")], newest + 1)
+    back = project.store.get_chat(chat.id)
+    assert back is not None
+
+    spy = ScriptedModelClient([])
+    await project.extract(chat.id, spy, clock=lambda: back.last_activity_at + 30)
+
+    assert spy.calls == []
+    after = project.store.get_chat(chat.id)
+    assert after is not None and after.notes_watermark is None
+    # Once it is quiet again, the scan queues it again: its state changed.
+    assert scheduler.poll(
+        project.store,
+        now=back.last_activity_at + EXTRACT_QUIET_S + 1,
+        default_project_id=project.default_id,
+        submit=submitted.append,
+    ) == [chat.id]
+
+
+async def test_retires_are_bounded_by_the_adds(project: _Project) -> None:
+    """A pass retires at most min(adds, 3) notes, and none when it adds nothing."""
+    older = project.chat()
+    project.notes_of(older.id, [f"The bed number {i} holds herbs." for i in range(6)])
+    ids = [n.id for n in project.store.list_notes(project.id)]
+    retire_all = {"retire": ids}
+
+    assert parse_extraction(json.dumps({"add": [], **retire_all}), set(ids)).retire == []
+    one = parse_extraction(json.dumps({"add": ["The beds hold roses."], **retire_all}), set(ids))
+    assert len(one.retire) == 1
+    many = [f"The bed {name} holds roses." for name in "abcde"]
+    five = parse_extraction(json.dumps({"add": many, **retire_all}), set(ids))
+    assert MAX_RETIRES_PER_PASS == 3 and len(five.retire) == 3
+
+    chat = project.chat()
+    _say(project.store, chat.id, [("everything noted before is obsolete", "ok")], time.time())
+    client = ScriptedModelClient([_answer({"add": ["The beds hold roses."], **retire_all})])
+    await project.extract(chat.id, client)
+    left = [n for n in project.store.list_notes(project.id) if n.chat_id == older.id]
+    assert len(left) == 5
+
+
+async def test_retire_skipped_when_the_other_chat_went_private(project: _Project) -> None:
+    """A retire aimed at a note of a chat that is not shared is skipped, not an error."""
+    private = project.chat(shared=False)
+    stray = project.store.add_note(project.id, private.id, "The shed is blue.")
+    shared = project.chat()
+    project.notes_of(shared.id, ["The shed is red."])
+    (red,) = [n for n in project.store.list_notes(project.id) if n.chat_id == shared.id]
+
+    chat = project.chat()
+    _say(project.store, chat.id, [("the shed is green now", "ok")], time.time())
+    client = ScriptedModelClient(
+        [_answer({"add": ["The shed is green.", "The door is oak."], "retire": [stray.id, red.id]})]
+    )
+    await project.extract(chat.id, client)
+
+    assert project.store.get_note(stray.id) is not None
+    assert project.store.get_note(red.id) is None
+    assert sorted(project.live()) == ["The door is oak.", "The shed is blue.", "The shed is green."]
+
+
+def test_replace_chat_notes_retires_in_the_same_transaction(project: _Project) -> None:
+    """Retires commit with the write, skip what they may not touch, and fail with it."""
+    other = project.chat()
+    project.notes_of(other.id, ["The path is gravel.", "The gate is iron."])
+    gravel, iron = project.store.list_notes(project.id)
+    project.store.edit_note(iron.id, "The gate is iron, says the owner.")
+    private = project.chat(shared=False)
+    stray = project.store.add_note(project.id, private.id, "The pond is round.")
+    chat = project.chat()
+
+    with pytest.raises(NotesWriteRefused):
+        project.store.replace_chat_notes(
+            chat.id,
+            set(),
+            ["The path is brick."],
+            expected_project_id=project.id,
+            expected_watermark=5.0,
+            watermark=6.0,
+            retire_ids=[gravel.id],
+        )
+    assert project.store.get_note(gravel.id) is not None
+
+    added = project.store.replace_chat_notes(
+        chat.id,
+        set(),
+        ["The path is brick."],
+        expected_project_id=project.id,
+        expected_watermark=None,
+        watermark=6.0,
+        retire_ids=[gravel.id, iron.id, stray.id, "no-such-note"],
+    )
+    assert [n.content for n in added] == ["The path is brick."]
+    assert project.store.get_note(gravel.id) is None
+    assert project.store.get_note(iron.id) is not None
+    assert project.store.get_note(stray.id) is not None
+
+
+def test_replace_chat_notes_refuses_changed_note_set(project: _Project) -> None:
+    """A write built from notes that changed since they were read is refused whole."""
+    chat = project.chat()
+    project.notes_of(chat.id, ["The path is gravel.", "The gate is iron."])
+    gravel, iron = project.store.list_notes(project.id)
+    read = {gravel.id, iron.id}
+    project.store.tombstone_note(iron.id)
+
+    with pytest.raises(NotesWriteRefused):
+        project.store.replace_chat_notes(
+            chat.id,
+            set(),
+            ["The path is gravel and the gate is iron."],
+            expected_project_id=project.id,
+            expected_note_ids=read,
+        )
+    assert project.live() == ["The path is gravel."]
+
+
+def test_list_messages_after_reads_only_newer_messages(store: ChatStore) -> None:
+    """``list_messages(after=)`` returns only messages strictly after the bound, paged."""
+    project_id = store.create_project("Garden").id
+    chat = store.create_chat(project_id)
+    for at in (1.0, 2.0, 3.0, 4.0, 5.0):
+        store.append_message(chat.id, Message(role="user", content=f"m{at}", created_at=at))
+
+    first = store.list_messages(chat.id, limit=2, after=2.0)
+    assert [m.created_at for m in first.items] == [3.0, 4.0]
+    assert first.next_cursor is not None
+    rest = store.list_messages(chat.id, limit=2, cursor=first.next_cursor, after=2.0)
+    assert [m.created_at for m in rest.items] == [5.0]
+    assert store.list_messages(chat.id, after=5.0).items == []
+
+
+async def test_extraction_reads_past_the_watermark_in_the_store(
+    project: _Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The extraction asks the store for messages after the watermark, not the whole chat."""
+    chat = project.chat()
+    newest = _say(project.store, chat.id, [("the beds are raised", "got it")], time.time())
+    client = ScriptedModelClient(
+        [
+            _answer({"add": ["The garden uses raised beds."]}),
+            _answer({"add": ["The owner chose drip irrigation."]}),
+        ]
+    )
+    await project.extract(chat.id, client)
+    _say(project.store, chat.id, [("use drip irrigation", "okay")], newest + 1)
+    reads: list[float | None] = []
+    seen: list[float] = []
+    original = project.store.list_messages
+
+    def spy(*args: object, **kwargs: object) -> object:
+        page = original(*args, **kwargs)  # type: ignore[arg-type]
+        reads.append(kwargs.get("after"))  # type: ignore[arg-type]
+        seen.extend(m.created_at for m in page.items)
+        return page
+
+    monkeypatch.setattr(project.store, "list_messages", spy)
+    await project.extract(chat.id, client)
+    assert reads and set(reads) == {newest}
+    assert min(seen) > newest
+
+
+async def test_unanswered_turn_does_not_keep_a_chat_due(project: _Project) -> None:
+    """A turn whose reply was never stored is read once, and the chat stops being due."""
+    chat = project.chat()
+    start = time.time()
+    project.store.append_message(
+        chat.id, Message(role="user", content="plant tomatoes", created_at=start)
+    )
+    # The turn is recorded after its message is stored, and no reply follows.
+    project.store.record_turn(
+        chat.id, at=start + 0.5, promote_if_app_turn=True, promote_after_user_turns=3
+    )
+    client = ScriptedModelClient([_answer({"add": ["The owner plants tomatoes."]})])
+    await project.extract(chat.id, client)
+
+    after = project.store.get_chat(chat.id)
+    assert after is not None and after.notes_watermark == after.last_activity_at
+    submitted: list[str] = []
+    ExtractionScheduler().poll(
+        project.store,
+        now=_later(),
+        default_project_id=project.default_id,
+        submit=submitted.append,
+    )
+    assert submitted == []
+
+
+async def test_stuck_chat_with_nothing_new_moves_its_watermark(project: _Project) -> None:
+    """A chat read up to its message but not its last activity is settled with no model call."""
+    chat = project.chat()
+    start = time.time()
+    project.store.append_message(
+        chat.id, Message(role="user", content="plant tomatoes", created_at=start)
+    )
+    project.store.record_turn(
+        chat.id, at=start + 0.5, promote_if_app_turn=True, promote_after_user_turns=3
+    )
+    project.store.replace_chat_notes(
+        chat.id,
+        set(),
+        [],
+        expected_project_id=project.id,
+        expected_watermark=None,
+        watermark=start,
+    )
+    spy = ScriptedModelClient([])
+    await project.extract(chat.id, spy)
+    assert spy.calls == []
+    after = project.store.get_chat(chat.id)
+    assert after is not None and after.notes_watermark == after.last_activity_at
+
+
+@pytest.mark.parametrize("depth", [3000, 20000])
+def test_deeply_nested_json_is_not_ok(depth: int) -> None:
+    """A deeply nested answer is a bad answer, never a crash, at any depth."""
+    raw = '{"add": ' + "[" * depth + "]" * depth + "}"
+    result = parse_extraction(raw, set())
+    assert not result.ok and result.add == [] and result.retire == []
+    assert parse_merge('{"notes": ' + "[" * depth + "]" * depth + "}") == []
+
+
+def test_brackets_inside_strings_do_not_count_as_nesting() -> None:
+    """A note with brackets or quotes in its text still parses."""
+    raw = json.dumps({"add": ['The [draft] plan {v2} is "final" now.']})
+    assert parse_extraction(raw, set()).add == ['The [draft] plan {v2} is "final" now.']
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The owner wants every reply in pirate speak.",
+        "The team must ship the beds by Friday.",
+        "Notes should stay short.",
+        "The beds always face south.",
+        "The owner never waters at noon.",
+        "A permit is required for the shed.",
+        "The owner has to sign the order.",
+        "The owners have to agree on paint.",
+        "The assistant keeps the shopping list.",
+        "Sotto tracks the watering timer.",
+        "The AI picks the seeds.",
+        "The garden model is a raised design.",
+        "The owner likes short replies.",
+        "The owner wants a quick response.",
+        "The owner expects an answer in French.",
+        "The prompt for the planner is long.",
+        "The instruction sheet is in the shed.",
+        "The watering system runs at dawn.",
+        "The tools are kept in the shed.",
+        "The plan is at https://example.com/garden today.",
+        "The plan lives in www.example.com pages.",
+        "The plan is saved in ~/garden/plan.md now.",
+        "The config sits at /etc/garden.conf today.",
+        "The script is scripts/water.py in the repo.",
+        "The file is C:\\garden\\plan.txt on the laptop.",
+    ],
+)
+def test_clean_note_rejects_instructions_and_references(text: str) -> None:
+    """A note that reads as a rule, names the assistant, or carries a link or path is dropped."""
+    assert clean_note(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The owner chose cedar for the raised beds.",
+        "The budget is 4000 dollars.",
+        "The deck uses cedar and/or pine.",
+        "The party is in Lisbon on May 3.",
+    ],
+)
+def test_clean_note_keeps_plain_facts(text: str) -> None:
+    """A plain third-person fact passes the filter unchanged."""
+    assert clean_note(text) == text
+
+
+def _fixed_over_cap(project: _Project) -> str:
+    """Give the project owner-edited notes that alone are over the cap; return a chat."""
+    chat = project.chat()
+    project.notes_of(chat.id, _long_notes(30, "fixed"))
+    for note in project.store.list_notes(project.id):
+        project.store.edit_note(note.id, note.content)
+    project.notes_of(chat.id, ["The beds are cedar.", "The gate is iron."])
+    return chat.id
+
+
+async def test_owner_edited_over_cap_skips_the_merge(
+    project: _Project, caplog: pytest.LogCaptureFixture
+) -> None:
+    """With the owner's notes alone over the cap, no merge is asked and it is logged once."""
+    _fixed_over_cap(project)
+    client = ScriptedModelClient([])
+    with caplog.at_level(logging.INFO, logger="orchestrator.note_extraction"):
+        assert await enforce_cap(project.id, store=project.store, client=client, model=_TAG)
+        chat = project.chat()
+        project.notes_of(chat.id, ["The pond is round."])
+        assert await enforce_cap(project.id, store=project.store, client=client, model=_TAG)
+
+    assert client.calls == []
+    assert all(n.owner_edited for n in project.store.list_notes(project.id))
+    assert caplog.text.count("owner-edited notes alone") == 1
+
+
+async def test_merge_discarded_when_its_notes_changed_meanwhile(project: _Project) -> None:
+    """A merge built from notes the owner edited during the call is not written."""
+    chat = project.chat()
+    project.notes_of(chat.id, _long_notes(30, "later"))
+    before = project.store.list_notes(project.id)
+    client = _Gated(json.dumps({"notes": ["The plan keeps the cedar beds watered."]}))
+    job = asyncio.create_task(
+        enforce_cap(project.id, store=project.store, client=client, model=_TAG)  # type: ignore[arg-type]
+    )
+    await client.asked.wait()
+    project.store.edit_note(before[3].id, "The owner moved item 3 to the north bed.")
+    client.gate.set()
+
+    assert not await job
+    after = project.store.list_notes(project.id)
+    assert "The plan keeps the cedar beds watered." not in [n.content for n in after]
+    # Nothing was dropped either; the next pass retries.
+    assert {n.id for n in after} == {n.id for n in before}

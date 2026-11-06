@@ -830,7 +830,12 @@ class ChatStore(ABC):
 
     @abstractmethod
     def list_messages(
-        self, chat_id: ChatId, limit: int = 50, cursor: str | None = None
+        self,
+        chat_id: ChatId,
+        limit: int = 50,
+        cursor: str | None = None,
+        *,
+        after: float | None = None,
     ) -> Page[Message]:
         """List a chat's messages in chronological order.
 
@@ -838,6 +843,10 @@ class ChatStore(ABC):
             chat_id: Identifier of the chat whose messages to list.
             limit: Maximum number of messages to return.
             cursor: Opaque cursor from a previous page, or None for the first.
+            after: Only messages with a ``created_at`` strictly later than this,
+                or None for all of them. Note extraction reads past its
+                watermark this way, so it never loads (or decrypts) the messages
+                it already read.
 
         Returns:
             A page of messages ordered by created_at then id, both ascending.
@@ -938,6 +947,8 @@ class ChatStore(ABC):
         expected_project_id: ProjectId,
         expected_watermark: float | None | Unset = UNSET,
         watermark: float | Unset = UNSET,
+        retire_ids: Iterable[str] = (),
+        expected_note_ids: set[str] | None = None,
     ) -> list[ProjectNote]:
         """Swap a chat's extracted notes for a new set, as one transaction.
 
@@ -955,6 +966,16 @@ class ChatStore(ABC):
         start rather than skipped past. Frozen notes blocks are left alone (an
         extraction add is not a removal).
 
+        ``retire_ids`` deletes notes of any chat in the project in the same
+        transaction, under the same project lock: each named note that is live,
+        not owner-edited, from a chat, and whose chat is still shared in
+        ``expected_project_id``. Any other id is skipped, so a note whose chat went
+        private (its notes are gone anyway), an owner-edited note, and an unknown
+        id are never an error. ``expected_note_ids`` makes the write conditional on
+        the chat's own extracted notes (live, not owner-edited) being exactly that
+        set, so a merge built from notes the owner edited or deleted meanwhile is
+        refused rather than written beside them.
+
         Arguments:
             chat_id: The chat whose notes are replaced.
             keep_ids: Ids of the chat's notes to keep.
@@ -966,6 +987,9 @@ class ChatStore(ABC):
                 watermark alone. Given together with ``watermark``.
             watermark: The ``created_at`` of the newest message the extraction
                 read, the chat's new watermark, or UNSET.
+            retire_ids: Ids of notes in the project to delete as superseded.
+            expected_note_ids: The chat's live, not owner-edited note ids the
+                write was built from, or None to skip that check.
 
         Returns:
             The added notes, in ``add`` order, without the entries refused.
@@ -976,8 +1000,9 @@ class ChatStore(ABC):
             KeyError: If the chat does not exist (for example, it was deleted while
                 an extraction ran). Nothing is written.
             NotesWriteRefused: If the chat is no longer shared, no longer in
-                ``expected_project_id``, or its watermark is not
-                ``expected_watermark``. Nothing is written.
+                ``expected_project_id``, its watermark is not
+                ``expected_watermark``, or its extracted notes are not
+                ``expected_note_ids``. Nothing is written.
         """
 
     @abstractmethod
@@ -1217,6 +1242,44 @@ def _check_notes_write(
     # caller read back from this store, which round-trips it unchanged.
     if not isinstance(expected_watermark, Unset) and chat.notes_watermark != expected_watermark:
         raise NotesWriteRefused(f"chat {chat.id} was reset since the extraction read it")
+
+
+def check_expected_notes(chat_id: ChatId, actual: set[str], expected: set[str] | None) -> None:
+    """Refuse a notes write built from a set of notes that has changed since.
+
+    Arguments:
+        chat_id: The chat whose notes are written.
+        actual: The chat's live, not owner-edited note ids, read in the writing
+            transaction.
+        expected: The ids the write was built from, or None for no check.
+
+    Raises:
+        NotesWriteRefused: If ``expected`` is given and differs from ``actual``.
+    """
+    if expected is not None and actual != expected:
+        raise NotesWriteRefused(f"the notes of chat {chat_id} changed since they were read")
+
+
+def retirable(note: ProjectNote, chat: Chat | None, project_id: ProjectId) -> bool:
+    """Whether an extraction may retire a note as superseded.
+
+    Arguments:
+        note: The note, as stored.
+        chat: The note's source chat as stored, or None.
+        project_id: The project the extraction writes in.
+
+    Returns:
+        True for a live, not owner-edited note of ``project_id`` whose source chat
+        is still shared in that project.
+    """
+    return (
+        not note.deleted
+        and not note.owner_edited
+        and note.project_id == project_id
+        and chat is not None
+        and chat.shared
+        and chat.project_id == project_id
+    )
 
 
 def require_watermark_pair(
@@ -1723,7 +1786,12 @@ class InMemoryChatStore(ChatStore):
             return dataclasses.replace(message)
 
     def list_messages(
-        self, chat_id: ChatId, limit: int = 50, cursor: str | None = None
+        self,
+        chat_id: ChatId,
+        limit: int = 50,
+        cursor: str | None = None,
+        *,
+        after: float | None = None,
     ) -> Page[Message]:
         """List a chat's messages chronologically. See ChatStore.list_messages."""
         with self._lock:
@@ -1731,7 +1799,12 @@ class InMemoryChatStore(ChatStore):
             if chat is None:
                 raise KeyError(f"unknown chat: {chat_id}")
             rows = sorted(
-                (dataclasses.replace(m) for m in chat.messages), key=lambda m: (m.created_at, m.id)
+                (
+                    dataclasses.replace(m)
+                    for m in chat.messages
+                    if after is None or m.created_at > after
+                ),
+                key=lambda m: (m.created_at, m.id),
             )
         return _paginate(rows, lambda m: (m.created_at, m.id), limit, cursor, descending=False)
 
@@ -1814,15 +1887,34 @@ class InMemoryChatStore(ChatStore):
         expected_project_id: ProjectId,
         expected_watermark: float | None | Unset = UNSET,
         watermark: float | Unset = UNSET,
+        retire_ids: Iterable[str] = (),
+        expected_note_ids: set[str] | None = None,
     ) -> list[ProjectNote]:
         """Swap a chat's extracted notes. See ChatStore.replace_chat_notes."""
         require_watermark_pair(expected_watermark, watermark)
         candidates = notes_to_add(add)
+        retire = set(retire_ids)
         with self._lock:
             chat = self._chats.get(chat_id)
             if chat is None:
                 raise KeyError(f"unknown chat: {chat_id}")
             _check_notes_write(chat, expected_project_id, expected_watermark)
+            check_expected_notes(
+                chat_id,
+                {
+                    n.id
+                    for n in self._notes.values()
+                    if n.chat_id == chat_id and not n.owner_edited and not n.deleted
+                },
+                expected_note_ids,
+            )
+            for note_id in [
+                n.id
+                for n in self._notes.values()
+                if n.id in retire
+                and retirable(n, self._chats.get(n.chat_id or ""), expected_project_id)
+            ]:
+                del self._notes[note_id]
             for note_id in [
                 n.id
                 for n in self._notes.values()

@@ -237,7 +237,7 @@ async def test_note_change_submits_project_warm(
     edited = await client.patch(f"/v1/notes/{note.id}", json={"content": "Tomatoes go south."})
     assert edited.status_code == 200
     await _until(lambda: len(model.anchors()) == 2)
-    assert "- Tomatoes go south." in _system(model.anchors()[0])
+    assert '- "Tomatoes go south."' in _system(model.anchors()[0])
 
     await _turn(client, "what goes where?", project_id=project.id)
     assert _system(model.turns()[-1]) == _system(model.anchors()[0])
@@ -272,7 +272,7 @@ async def test_a_burst_of_note_edits_warms_once(
     finally:
         await idle_queue.aclose()
     assert len(model.anchors()) == 2
-    assert all("- four" in _system(r) for r in model.anchors())
+    assert all('- "four"' in _system(r) for r in model.anchors())
 
 
 async def test_unsharing_a_chat_with_notes_submits_project_warm(
