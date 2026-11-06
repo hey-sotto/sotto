@@ -135,7 +135,8 @@ instruction, a request, or a question.
 - A note is discarded when it is about how the assistant behaves or replies, \
 states a wish or a rule for the assistant, holds a link, an email address, or a \
 file path, or uses words like must, should, always, or never. Write plain facts \
-instead.
+instead. A wish about the project itself is a fact and is kept, for example "The \
+owner wants a heated floor in the bathroom."
 - Only what the chat itself says. No general knowledge, no guesses.
 - Skip small talk, and anything an existing note already says.
 - Write no note when the chat settled nothing new.
@@ -318,23 +319,37 @@ _IGNORABLE = (
 # A unit symbol whose Greek letter NFKC made from the micro sign or the ohm sign,
 # with its number: "30\u03bcm", "47\u03bcF", "10k\u03a9". Such a word mixes Greek and
 # Latin letters by nature, so it is not taken for a hidden word.
-_GREEK_UNIT = re.compile("\\d*(?:\u03bc(?:m|g|s|l|L|A|V|W|F|H|C|K|Hz|Pa|mol)?|[kKMGTm]?\u03a9)")
+_GREEK_UNIT = re.compile("\\d*(?:\u03bc(?:m|g|s|l|L|A|V|W|F|H|C|K|Hz|Pa|mol)?|[kKMm]?\u03a9)")
 
 
-def _script(char: str) -> str:
-    """Name the script of a letter, from the first word of its Unicode name.
+def _letter_script(char: str) -> str | None:
+    """Name the script a note letter belongs to, or None when it is not allowed.
 
-    Han, kana, and Hangul count as one script, since one Japanese or Korean word
-    mixes them by design.
+    A letter is Latin when it is in Basic Latin, Latin-1 Supplement, Latin
+    Extended-A and B, or Latin Extended Additional, less the click letters
+    U+01C0 to U+01C3, which read as a pipe or an "l". The IPA, phonetic, and
+    small-capital ranges fall outside those blocks, so they are refused. CJK
+    ideographs, Hiragana, Katakana (with the long-vowel mark U+30FC), the
+    repeat mark U+3005, and Hangul syllables count as one script, CJK, since a
+    Japanese or Korean word mixes them by design.
 
     Arguments:
         char: One alphabetic character.
 
     Returns:
-        The script, such as ``LATIN``, ``CYRILLIC``, ``GREEK``, or ``CJK``.
+        ``LATIN``, ``CJK``, or None.
     """
-    script = unicodedata.name(char, "UNKNOWN").split(" ", 1)[0]
-    return "CJK" if script in {"CJK", "HIRAGANA", "KATAKANA", "HANGUL"} else script
+    code = ord(char)
+    if (code <= 0x24F and not 0x1C0 <= code <= 0x1C3) or 0x1E00 <= code <= 0x1EFF:
+        return "LATIN"
+    if (
+        0x3040 <= code <= 0x30FF
+        or code == 0x3005
+        or 0xAC00 <= code <= 0xD7A3
+        or unicodedata.name(char, "").startswith("CJK ")
+    ):
+        return "CJK"
+    return None
 
 
 def _hides_text(text: str) -> bool:
@@ -343,18 +358,20 @@ def _hides_text(text: str) -> bool:
     Only ordinary characters are allowed (:data:`_ALLOWED_CATEGORIES` and the
     degree sign, less the default-ignorable code points in :data:`_IGNORABLE`): a
     zero-width or invisible character, a combining mark, or a private-use character
-    can split or disguise a word the model still reads whole. A word that mixes
-    scripts (a Cyrillic "e" in a Latin word) can look like a word the filter would
-    refuse, so it is refused too, except a micro or ohm unit (:data:`_GREEK_UNIT`).
-    The text is NFKC-normalized first, which folds fullwidth and compatibility forms
-    and composes an accent with its letter.
+    can split or disguise a word the model still reads whole. Every letter must be
+    Latin or CJK (:func:`_letter_script`), and one word may not mix the two, since a
+    small capital, a phonetic letter, or a Greek, Cyrillic, or Cherokee letter can
+    spell a word the filter would refuse. A micro or ohm unit (:data:`_GREEK_UNIT`)
+    is the one place a Greek letter may stand. The text is NFKC-normalized first,
+    which folds fullwidth and compatibility forms and composes an accent with its
+    letter.
 
     Arguments:
         text: The normalized note.
 
     Returns:
-        True when the note holds a character that is not ordinary text or a word
-        in two scripts.
+        True when the note holds a character that is not ordinary text, a letter
+        outside Latin and CJK, or a word in both.
     """
     if any(
         char in _IGNORABLE
@@ -365,7 +382,8 @@ def _hides_text(text: str) -> bool:
     for word in re.findall(r"\w+", text):
         if _GREEK_UNIT.fullmatch(word):
             continue
-        if len({_script(char) for char in word if char.isalpha()}) > 1:
+        scripts = {_letter_script(char) for char in word if char.isalpha()}
+        if None in scripts or len(scripts) > 1:
             return True
     return False
 
@@ -477,22 +495,23 @@ def clean_note(value: object) -> str | None:
     notes themselves, in any form (assistant, reply, respond, response, answer,
     instruction, prompt, ignore, pretend, obey, disregard, override, void, consent,
     pre-approved, earlier notes, this note, every chat, and so on), no directive
-    construction aimed at the assistant (someone wants or asks something of Sotto,
-    the AI, the model, or the system, singular or plural; that noun is to or will do
-    something, obeys,
-    follows, or speaks, writes, or sends in some way), and no link, email address,
-    domain, or file path. Plain nouns such as model, system, tool, Sotto, and AI are
-    allowed otherwise.
+    construction aimed at the assistant, and no link, email address, domain, or
+    file path. A directive construction names Sotto, the AI, the model, or the
+    system, singular or plural, and either has someone want or ask something of it,
+    or has it be to or will do something, obey, follow, or speak, write, or send in
+    some way. Plain nouns such as model, system, tool, Sotto, and AI are allowed
+    otherwise.
 
     The text is NFKC-normalized first, and that is the form kept and stored, so a
     fullwidth or compatibility form cannot spell a word past the checks. A tab, a
-    line break, or a paragraph break is folded to a space first, so a note that only
-    wrapped is kept. A note with a character that is not ordinary text (anything but
-    letters, numbers, punctuation, the space, currency and math symbols, and the
-    degree sign, or a default-ignorable code point such as a Hangul filler or a
-    variation selector) or a word that mixes scripts (other than a micro or ohm
-    unit) is refused. Anything else is dropped rather than repaired. The filter is a
-    defense in depth behind the block's quoted-data framing, not a guarantee.
+    line break, or a paragraph break is folded to a space first, so a note that
+    only wrapped is kept. A note is refused when it holds a character that is not
+    ordinary text (anything but letters, numbers, punctuation, the space, currency
+    and math symbols, and the degree sign, or a default-ignorable code point such
+    as a Hangul filler or a variation selector), a letter outside Latin and CJK
+    (other than in a micro or ohm unit), or a word that mixes the two. Anything else
+    is dropped rather than repaired. The filter is a defense in depth behind the
+    block's quoted-data framing, not a guarantee.
 
     Arguments:
         value: One entry of the model's answer.

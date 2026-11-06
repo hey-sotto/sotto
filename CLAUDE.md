@@ -432,16 +432,18 @@ the **phone edge** and in **packaging**:
   heading, no order-word opener, no "you", no injection phrase, no rule word such as must,
   should, always or never, no word in any form aimed at the assistant's behavior or at the
   notes, such as reply, answer, prompt, obey, override, consent or "earlier notes", no
-  directive construction aimed at Sotto, AI, model, system or assistant, plural too ("wants Sotto to",
-  "the model will", "Sotto speaks"), and no link, bare domain, email or file path; the text is
-  NFKC-normalized first and stored that way, and only ordinary characters pass (letters,
-  numbers, punctuation, the space, currency and math symbols, the degree sign, and line
-  breaks folded to spaces; never a mark, a format or other
-  control character, private use, an emoji, or a default-ignorable such as a Hangul filler),
-  nor does a word mixing scripts except a micro or ohm unit ("30µm", "10kΩ"); both prompts
-  name what the filter discards so the model writes plain facts; plain nouns such as model, system, tool, Sotto and AI are otherwise allowed,
-  since the filter is a defense in depth behind the block's quoted-data framing, not a
-  guarantee), so the 280-character limit drops a long
+  directive construction aimed at Sotto, AI, model, system or assistant, plural too
+  ("wants Sotto to", "the model will", "Sotto speaks"), and no link, bare domain, email or
+  file path; the text is NFKC-normalized first and stored that way, and only ordinary
+  characters pass: letters, numbers, punctuation, the space, currency and math symbols, the
+  degree sign, and line breaks folded to spaces, never a mark, a format or other control
+  character, private use, an emoji, or a default-ignorable such as a Hangul filler; every
+  letter must be Latin (no IPA, phonetic or small-capital ranges) or CJK, one word may not
+  mix the two, and Greek passes only in a micro or ohm unit ("30µm", "10kΩ"); both prompts
+  name what the filter discards so the model writes plain facts, and the extraction prompt
+  shows a kept owner wish; plain nouns such as model, system, tool, Sotto and AI are
+  otherwise allowed, since the filter is a defense in depth behind the block's quoted-data
+  framing, not a guarantee), so the 280-character limit drops a long
   note rather than truncating it, and an answer nested past 16 levels is refused before
   `json.loads`. Retires are limited to unedited notes from a chat and to `min(adds, 3)` per
   pass (`MAX_RETIRES_PER_PASS`), none with no add. The write is one `replace_chat_notes` with
