@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.38.0] - 2026-11-06
+
+### Changed
+
+- feat(orchestrator): chat pins, hidden wake-word chats, sharing and project notes storage (#453) (@doyled-it)
+
 ## [0.37.0] - 2026-11-02
 
 ### Changed
