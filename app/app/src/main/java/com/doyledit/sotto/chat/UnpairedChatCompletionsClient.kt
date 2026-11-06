@@ -79,6 +79,11 @@ class PairingAwareChatsClient(
 
     override suspend fun list(hidden: HiddenFilter): List<Chat> = delegate().list(hidden)
 
+    override suspend fun listInProject(
+        projectId: String,
+        hidden: HiddenFilter,
+    ): List<Chat> = delegate().listInProject(projectId, hidden)
+
     override suspend fun rename(
         id: String,
         title: String?,

@@ -7,6 +7,7 @@ import com.doyledit.sotto.projects.NoteInfo
 import com.doyledit.sotto.projects.NotesView
 import com.doyledit.sotto.projects.ProjectInfo
 import com.doyledit.sotto.projects.ProjectsRestClient
+import com.doyledit.sotto.projects.RestHttpException
 import com.doyledit.sotto.projects.StubProjectsClient
 import com.doyledit.sotto.session.InMemorySessionStateRepository
 import com.doyledit.sotto.transport.StubLinkStatusSource
@@ -22,6 +23,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -70,6 +72,7 @@ class ConversationChatOrganizationViewModelTest {
         val updates = mutableListOf<Update>()
         val warmed = mutableListOf<String>()
         val listFilters = mutableListOf<HiddenFilter>()
+        var failUpdates = false
 
         override suspend fun list(hidden: HiddenFilter): List<Chat> {
             listFilters += hidden
@@ -93,6 +96,7 @@ class ConversationChatOrganizationViewModelTest {
             projectId: String?,
         ): Chat {
             updates += Update(id, pinned, hidden, shared, projectId)
+            if (failUpdates) error("the Mac rejected the chat change (HTTP 500)")
             val index = store.indexOfFirst { it.id == id }
             val old = store[index]
             val new =
@@ -142,7 +146,15 @@ class ConversationChatOrganizationViewModelTest {
 
         override suspend fun delete(id: String) = error("unused")
 
-        override suspend fun notes(id: String): NotesView = error("unused")
+        var notes: List<NoteInfo> = emptyList()
+        var notesFailure: Throwable? = null
+        val notesRead = mutableListOf<String>()
+
+        override suspend fun notes(id: String): NotesView {
+            notesRead += id
+            notesFailure?.let { throw it }
+            return NotesView(notes)
+        }
 
         override suspend fun editNote(
             id: String,
@@ -231,7 +243,9 @@ class ConversationChatOrganizationViewModelTest {
             advanceUntilIdle()
 
             assertTrue(fake.updates.isEmpty())
-            assertEquals(MOVE_NO_DEFAULT, vm.state.value.error)
+            // A drawer action's failure, not the turn's: its Retry is the move, never a turn.
+            assertEquals(MOVE_NO_DEFAULT, vm.state.value.actionError)
+            assertNull(vm.state.value.error)
         }
 
     @Test
@@ -383,8 +397,17 @@ class ConversationChatOrganizationViewModelTest {
             vm.onIntent(ConversationIntent.CreateProject("Trips"))
             advanceUntilIdle()
 
-            assertEquals("the Mac rejected the project create (HTTP 500)", vm.state.value.error)
+            assertEquals(ChatChange.CREATE_PROJECT.failure, vm.state.value.actionError)
+            assertNull(vm.state.value.error)
             assertEquals(1, rest.lists)
+
+            // Retry runs the create again, and its success closes the banner.
+            rest.failCreate = false
+            vm.onIntent(ConversationIntent.RetryAction)
+            advanceUntilIdle()
+
+            assertEquals(listOf("Trips"), rest.created)
+            assertNull(vm.state.value.actionError)
         }
 
     @Test
@@ -516,5 +539,277 @@ class ConversationChatOrganizationViewModelTest {
 
             assertEquals(projects, vm.state.value.drawerProjects)
             assertNull(vm.state.value.error)
+        }
+
+    /** Fails every turn on the Mac, counting the turns sent. */
+    private class FailingCompletions(private val failure: StreamEvent.Failed) : ChatCompletionsClient {
+        val bindings = mutableListOf<ChatBinding?>()
+
+        override fun stream(
+            messages: List<ChatMessage>,
+            voice: Boolean,
+            turnId: String?,
+            binding: ChatBinding?,
+        ): Flow<StreamEvent> {
+            bindings += binding
+            return flowOf(failure)
+        }
+    }
+
+    @Test
+    fun aFailedPinShowsItsOwnMessageAndRetryRunsThePinNotTheTurn() =
+        runTest(dispatcher) {
+            val fake = FakeChatsClient(listOf(Chat("c1")))
+            val completions = FailingCompletions(StreamEvent.Failed("the server returned HTTP 500", null))
+            val vm = viewModel(fake, client = completions)
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+            vm.onIntent(ConversationIntent.InputChanged("Hello"))
+            vm.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+            fake.failUpdates = true
+
+            vm.onIntent(ConversationIntent.PinChat("c1", pinned = true))
+            advanceUntilIdle()
+
+            assertEquals(ChatChange.PIN.failure, vm.state.value.actionError)
+            // The failed turn keeps its own error and its own Retry.
+            assertEquals("the server returned HTTP 500", vm.state.value.error)
+
+            fake.failUpdates = false
+            vm.onIntent(ConversationIntent.RetryAction)
+            advanceUntilIdle()
+
+            assertEquals(List(2) { Update("c1", pinned = true) }, fake.updates)
+            assertEquals("the turn is never resent by the action's Retry", 1, completions.bindings.size)
+            assertNull(vm.state.value.actionError)
+            assertTrue(vm.state.value.chats.single().pinned)
+        }
+
+    @Test
+    fun aFailedRenameOrDeleteIsAnActionFailureWithItsOwnRetry() =
+        runTest(dispatcher) {
+            val fake =
+                object : ChatsClient by FakeChatsClient(listOf(Chat("c1", "Old"))) {
+                    var renames = 0
+
+                    override suspend fun rename(
+                        id: String,
+                        title: String?,
+                    ): Chat {
+                        renames++
+                        if (renames == 1) error("the Mac rejected the chat rename (HTTP 500)")
+                        return Chat(id, title)
+                    }
+                }
+            val vm = viewModel(fake)
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+
+            vm.onIntent(ConversationIntent.RenameChat("c1", "New"))
+            advanceUntilIdle()
+            assertEquals(ChatChange.RENAME.failure, vm.state.value.actionError)
+            assertNull(vm.state.value.error)
+
+            vm.onIntent(ConversationIntent.RetryAction)
+            advanceUntilIdle()
+            assertEquals(2, fake.renames)
+            assertEquals("New", vm.state.value.chats.single().title)
+            assertNull(vm.state.value.actionError)
+        }
+
+    @Test
+    fun dismissClosesTheActionBannerAndRunsNothing() =
+        runTest(dispatcher) {
+            val fake = FakeChatsClient(listOf(Chat("c1"))).apply { failUpdates = true }
+            val vm = viewModel(fake)
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+            vm.onIntent(ConversationIntent.PinChat("c1", pinned = true))
+            advanceUntilIdle()
+
+            vm.onIntent(ConversationIntent.DismissActionError)
+            vm.onIntent(ConversationIntent.RetryAction)
+            advanceUntilIdle()
+
+            assertNull(vm.state.value.actionError)
+            assertEquals(1, fake.updates.size)
+        }
+
+    private val sharedChat = Chat("c1", "Launch", projectId = "p-work", shared = true)
+
+    private fun notesFrom(vararg chatIds: String) =
+        chatIds.mapIndexed { index, chatId -> NoteInfo("n$index", chatId = chatId, content = "Fact $index.") }
+
+    @Test
+    fun makePrivateOnASharedChatWithNotesAsksFirst() =
+        runTest(dispatcher) {
+            val fake = FakeChatsClient(listOf(sharedChat))
+            val rest = FakeProjectsRestClient(projects).apply { notes = notesFrom("c1", "c1", "c2") }
+            val vm = viewModel(fake, rest)
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+
+            vm.onIntent(ConversationIntent.SetShared("c1", shared = false))
+            advanceUntilIdle()
+
+            assertTrue("nothing changes before the owner says yes", fake.updates.isEmpty())
+            val removal = vm.state.value.notesRemoval
+            assertEquals(NotesRemoval(ConversationIntent.SetShared("c1", false), "Work", 2), removal)
+            assertEquals(
+                "This removes 2 notes from Work, including any you edited. This cannot be undone.",
+                removal?.message,
+            )
+            assertEquals("Make private", removal?.confirmLabel)
+
+            vm.onIntent(ConversationIntent.ConfirmNotesRemoval)
+            advanceUntilIdle()
+
+            assertEquals(listOf(Update("c1", shared = false)), fake.updates)
+            assertNull(vm.state.value.notesRemoval)
+        }
+
+    @Test
+    fun moveOfASharedChatWithNotesAsksAndCancelChangesNothing() =
+        runTest(dispatcher) {
+            val fake = FakeChatsClient(listOf(sharedChat))
+            val rest = FakeProjectsRestClient(projects).apply { notes = notesFrom("c1") }
+            val vm = viewModel(fake, rest)
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+
+            vm.onIntent(ConversationIntent.MoveChat("c1", projectId = null))
+            advanceUntilIdle()
+            assertEquals("Move this chat?", vm.state.value.notesRemoval?.title)
+            assertEquals(
+                "This removes 1 note from Work, including any you edited. This cannot be undone.",
+                vm.state.value.notesRemoval?.message,
+            )
+
+            vm.onIntent(ConversationIntent.CancelNotesRemoval)
+            advanceUntilIdle()
+
+            assertTrue(fake.updates.isEmpty())
+            assertNull(vm.state.value.notesRemoval)
+        }
+
+    @Test
+    fun sharedChatsWithoutNotesAndPrivateChatsChangeAtOnce() =
+        runTest(dispatcher) {
+            val fake = FakeChatsClient(listOf(sharedChat, Chat("c2", projectId = "p-work")))
+            val rest = FakeProjectsRestClient(projects).apply { notes = notesFrom("c3") }
+            val vm = viewModel(fake, rest)
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+
+            vm.onIntent(ConversationIntent.SetShared("c1", shared = false))
+            advanceUntilIdle()
+            vm.onIntent(ConversationIntent.MoveChat("c2", projectId = null))
+            advanceUntilIdle()
+
+            assertEquals(listOf(Update("c1", shared = false), Update("c2", projectId = "default-id")), fake.updates)
+            // A private chat has no live notes, so its notes are never read.
+            assertEquals(listOf("p-work"), rest.notesRead)
+            assertNull(vm.state.value.notesRemoval)
+        }
+
+    @Test
+    fun notesThatCannotBeCountedStillAsk() =
+        runTest(dispatcher) {
+            val fake = FakeChatsClient(listOf(sharedChat))
+            val rest = FakeProjectsRestClient(projects).apply { notesFailure = IllegalStateException("tunnel down") }
+            val vm = viewModel(fake, rest)
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+
+            vm.onIntent(ConversationIntent.SetShared("c1", shared = false))
+            advanceUntilIdle()
+
+            assertTrue(fake.updates.isEmpty())
+            assertEquals(
+                "This removes the notes this chat wrote from Work, including any you edited. This cannot be undone.",
+                vm.state.value.notesRemoval?.message,
+            )
+        }
+
+    @Test
+    fun aMacWithoutNotesChangesAtOnce() =
+        runTest(dispatcher) {
+            val fake = FakeChatsClient(listOf(sharedChat))
+            val rest =
+                FakeProjectsRestClient(projects).apply {
+                    notesFailure = RestHttpException(404, null, null, "Not Found")
+                }
+            val vm = viewModel(fake, rest)
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+
+            vm.onIntent(ConversationIntent.SetShared("c1", shared = false))
+            advanceUntilIdle()
+
+            assertEquals(listOf(Update("c1", shared = false)), fake.updates)
+        }
+
+    @Test
+    fun anUnpairedPhoneHasNoDrawerProjectsAndNoError() =
+        runTest(dispatcher) {
+            val vm =
+                ConversationViewModel(
+                    client = idleChatClient,
+                    projectsClient = StubProjectsClient,
+                    linkStatusSource = StubLinkStatusSource,
+                    sessionStore = InMemorySessionStateRepository(),
+                    chatsClient = FakeChatsClient(emptyList()),
+                )
+
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+
+            assertTrue(vm.state.value.drawerProjects.isEmpty())
+            assertNull(vm.state.value.error)
+        }
+
+    @Test
+    fun theFirstTurnIntoADeletedProjectSaysTheProjectIsGone() =
+        runTest(dispatcher) {
+            val completions =
+                FailingCompletions(StreamEvent.Failed(CHAT_GONE_NOTICE, TunnelingChatCompletionsClient.CHAT_GONE))
+            val rest = FakeProjectsRestClient(projects)
+            val vm = viewModel(FakeChatsClient(emptyList()), rest, client = completions)
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+            val listsBefore = rest.lists
+
+            vm.onIntent(ConversationIntent.NewChatInProject("p-work"))
+            vm.onIntent(ConversationIntent.InputChanged("Book the ferry"))
+            vm.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+
+            val state = vm.state.value
+            assertEquals(PROJECT_GONE_NOTICE, state.error)
+            assertFalse(state.canRetry)
+            // A plain New chat now, with the message back in the composer.
+            assertNull(state.binding)
+            assertEquals("Book the ferry", state.input)
+            assertTrue(state.messages.isEmpty())
+            assertTrue("the drawer reads its projects again", rest.lists > listsBefore)
+        }
+
+    @Test
+    fun aBoundChatGoneStillSaysTheChatIsGone() =
+        runTest(dispatcher) {
+            val completions =
+                FailingCompletions(StreamEvent.Failed(CHAT_GONE_NOTICE, TunnelingChatCompletionsClient.CHAT_GONE))
+            val vm = viewModel(FakeChatsClient(listOf(Chat("c1", projectId = "p-work"))), client = completions)
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+            vm.onIntent(ConversationIntent.SelectChat("c1"))
+            advanceUntilIdle()
+
+            vm.onIntent(ConversationIntent.InputChanged("Hello"))
+            vm.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+
+            assertEquals(CHAT_GONE_NOTICE, vm.state.value.error)
         }
 }

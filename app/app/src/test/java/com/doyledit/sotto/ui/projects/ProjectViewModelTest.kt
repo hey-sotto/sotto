@@ -18,6 +18,7 @@ import com.doyledit.sotto.projects.ProjectInfo
 import com.doyledit.sotto.projects.ProjectsRestClient
 import com.doyledit.sotto.projects.RestHttpException
 import com.doyledit.sotto.projects.StubProjectsClient
+import com.doyledit.sotto.projects.StubProjectsRestClient
 import com.doyledit.sotto.session.InMemorySessionStateRepository
 import com.doyledit.sotto.transport.StubLinkStatusSource
 import kotlinx.coroutines.Dispatchers
@@ -34,11 +35,13 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.IOException
 
 /**
  * Unit tests for [ProjectViewModel]: the project screen reads the project, its chats and its
@@ -72,8 +75,12 @@ class ProjectViewModelTest {
         var notesFailure: Throwable? = null
         var editFailure: Throwable? = null
         var projectFailure: Throwable? = null
+        var listFailure: Throwable? = null
 
-        override suspend fun list(): List<ProjectInfo> = projects.toList()
+        override suspend fun list(): List<ProjectInfo> {
+            listFailure?.let { throw it }
+            return projects.toList()
+        }
 
         override suspend fun create(name: String): ProjectInfo = error("unused")
 
@@ -132,7 +139,20 @@ class ProjectViewModelTest {
     }
 
     private class FakeChats(private val chats: List<Chat>) : ChatsClient {
-        override suspend fun list(hidden: HiddenFilter): List<Chat> = chats
+        val reads = mutableListOf<String>()
+
+        override suspend fun list(hidden: HiddenFilter): List<Chat> {
+            reads += "all ${hidden.wire}"
+            return chats
+        }
+
+        override suspend fun listInProject(
+            projectId: String,
+            hidden: HiddenFilter,
+        ): List<Chat> {
+            reads += "project $projectId ${hidden.wire}"
+            return chats.filter { it.projectId == projectId }
+        }
 
         override suspend fun rename(
             id: String,
@@ -162,8 +182,11 @@ class ProjectViewModelTest {
             Chat("c4", "Voice", projectId = "p1", hidden = true, lastActivityAt = 8.0),
         )
 
-    private fun TestScope.loaded(projects: FakeProjects = FakeProjects()): Pair<ProjectViewModel, List<ProjectEffect>> {
-        val vm = ProjectViewModel("p1", projects, FakeChats(chats))
+    private fun TestScope.loaded(
+        projects: ProjectsRestClient = FakeProjects(),
+        chatsClient: FakeChats = FakeChats(chats),
+    ): Pair<ProjectViewModel, List<ProjectEffect>> {
+        val vm = ProjectViewModel("p1", projects, chatsClient)
         val effects = mutableListOf<ProjectEffect>()
         // Unconfined, so each effect is collected the moment it is sent (advanceUntilIdle does
         // not wait on background work).
@@ -361,6 +384,79 @@ class ProjectViewModelTest {
             assertEquals(OLDER_MAC_NOTICE, vm.state.value.notesNotice)
             assertNull(vm.state.value.error)
             assertNull(vm.state.value.meter)
+        }
+
+    @Test
+    fun theScreenReadsOnlyItsOwnProjectsChats() =
+        runTest(dispatcher) {
+            val chatsClient = FakeChats(chats)
+            loaded(chatsClient = chatsClient)
+
+            // One filtered read (hidden chats too, for the delete count), never every chat.
+            assertEquals(listOf("project p1 any"), chatsClient.reads)
+        }
+
+    @Test
+    fun anUnpairedPhoneStaysAndSaysToPair() =
+        runTest(dispatcher) {
+            val (vm, effects) = loaded(StubProjectsRestClient)
+
+            assertTrue("no Mac is not a deleted project", effects.isEmpty())
+            assertEquals(PROJECT_NOT_PAIRED, vm.state.value.error)
+            assertTrue(vm.state.value.loadFailed)
+            assertNull(vm.state.value.project)
+        }
+
+    @Test
+    fun anUnreachableMacStaysAndSaysToReconnect() =
+        runTest(dispatcher) {
+            val projects = FakeProjects().apply { listFailure = IOException("broken pipe") }
+            val (vm, effects) = loaded(projects)
+
+            assertTrue(effects.isEmpty())
+            assertEquals(PROJECT_UNREACHABLE, vm.state.value.error)
+            assertTrue(vm.state.value.loadFailed)
+        }
+
+    @Test
+    fun aListingTheMacRefusedSaysWhatItAnswered() =
+        runTest(dispatcher) {
+            val projects =
+                FakeProjects().apply {
+                    listFailure = IllegalStateException("the Mac returned HTTP 500 listing projects")
+                }
+            val (vm, effects) = loaded(projects)
+
+            assertTrue(effects.isEmpty())
+            assertEquals("the Mac returned HTTP 500 listing projects", vm.state.value.error)
+        }
+
+    @Test
+    fun retryAfterAFailedLoadReadsTheProjectAgain() =
+        runTest(dispatcher) {
+            val projects = FakeProjects().apply { listFailure = IOException("broken pipe") }
+            val (vm, _) = loaded(projects)
+
+            projects.listFailure = null
+            vm.onIntent(ProjectIntent.Load)
+            advanceUntilIdle()
+
+            assertEquals("Trips", vm.state.value.project?.name)
+            assertNull(vm.state.value.error)
+            assertFalse(vm.state.value.loadFailed)
+        }
+
+    @Test
+    fun aFailedChangeOffersNoRetry() =
+        runTest(dispatcher) {
+            val projects = FakeProjects().apply { projectFailure = IllegalStateException("the Mac rejected it") }
+            val (vm, _) = loaded(projects)
+
+            vm.onIntent(ProjectIntent.Rename("Trips 2"))
+            advanceUntilIdle()
+
+            assertEquals("the Mac rejected it", vm.state.value.error)
+            assertFalse(vm.state.value.loadFailed)
         }
 
     @Test

@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.chat
 
+import com.doyledit.sotto.projects.MacNotPairedException
 import com.doyledit.sotto.projects.ProjectInfo
 import com.doyledit.sotto.projects.ProjectsRestClient
 import kotlinx.coroutines.CancellationException
@@ -22,6 +23,10 @@ import kotlinx.coroutines.launch
  * marks the default project: the drawer never shows it as a project, and a move to "No
  * project" names its id (a move never sends a null project).
  *
+ * Make private and Move on a shared chat that has notes ask first ([NotesRemoval]), since the
+ * Mac removes the notes that chat wrote the moment it stops feeding the project. A failed change
+ * goes to the [ChatManager]'s failures, whose Retry runs that change again.
+ *
  * Arguments:
  *     projectsClient: The Mac's project listing, resolved against the pairing state.
  *     chatManager: Applies each change and re-reads the list.
@@ -34,13 +39,38 @@ internal class ChatOrganizer(
     private val state: MutableStateFlow<ConversationUiState>,
     private val scope: CoroutineScope,
 ) {
+    // Make private and Move on a shared chat that wrote notes ask the owner first.
+    private val notesCheck = NotesRemovalCheck(projectsClient, state, scope)
+
     /** Apply one organization intent. */
     fun onIntent(intent: ConversationIntent.Organize) {
         when (intent) {
             is ConversationIntent.PinChat -> pin(intent.id, intent.pinned)
-            is ConversationIntent.KeepChat -> chatManager.update(intent.id, hidden = false)
+            is ConversationIntent.KeepChat -> chatManager.update(ChatChange.KEEP, intent.id, hidden = false)
+            is ConversationIntent.MoveChat -> notesCheck.askOrApply(intent.id, intent, ::apply)
+            is ConversationIntent.SetShared ->
+                if (intent.shared) apply(intent) else notesCheck.askOrApply(intent.id, intent, ::apply)
+            ConversationIntent.ConfirmNotesRemoval -> {
+                val pending = state.value.notesRemoval ?: return
+                state.update { it.copy(notesRemoval = null) }
+                apply(pending.intent)
+            }
+            ConversationIntent.CancelNotesRemoval -> state.update { it.copy(notesRemoval = null) }
+            is ConversationIntent.ActionBanner -> chatManager.failures.onIntent(intent)
+        }
+    }
+
+    /** Make a move or a share change, with no question asked. */
+    private fun apply(intent: ConversationIntent.Organize) {
+        when (intent) {
             is ConversationIntent.MoveChat -> move(intent.id, intent.projectId)
-            is ConversationIntent.SetShared -> chatManager.update(intent.id, shared = intent.shared)
+            is ConversationIntent.SetShared ->
+                chatManager.update(
+                    if (intent.shared) ChatChange.SHARE else ChatChange.MAKE_PRIVATE,
+                    intent.id,
+                    shared = intent.shared,
+                )
+            else -> onIntent(intent)
         }
     }
 
@@ -82,10 +112,13 @@ internal class ChatOrganizer(
         if (trimmed.isEmpty()) return
         scope.launch {
             runCatching { projectsClient.create(trimmed) }
-                .onSuccess { readProjects() }
+                .onSuccess {
+                    chatManager.failures.succeeded(ChatChange.CREATE_PROJECT, trimmed)
+                    readProjects()
+                }
                 .onFailure { failure ->
-                    if (failure is CancellationException) throw failure
-                    state.update { it.copy(error = failure.message ?: CREATE_FAILED) }
+                    val again = { create(trimmed) }
+                    chatManager.failures.failed(failure, ChatChange.CREATE_PROJECT, trimmed, again)
                 }
         }
     }
@@ -107,7 +140,12 @@ internal class ChatOrganizer(
         // Pinning a hidden voice chat keeps it too: Pinned lists only chats that are not
         // hidden, so a pinned hidden chat would show nowhere.
         val hidden = state.value.chats.firstOrNull { it.id == id }?.hidden == true
-        chatManager.update(id, pinned = pinned, hidden = if (pinned && hidden) false else null)
+        chatManager.update(
+            if (pinned) ChatChange.PIN else ChatChange.UNPIN,
+            id,
+            pinned = pinned,
+            hidden = if (pinned && hidden) false else null,
+        )
     }
 
     private fun move(
@@ -115,7 +153,7 @@ internal class ChatOrganizer(
         projectId: String?,
     ) {
         if (projectId != null) {
-            chatManager.update(id, projectId = projectId)
+            chatManager.update(ChatChange.MOVE, id, projectId = projectId)
             return
         }
         // "No project" is the default project, named by its real id. When the projects have not
@@ -127,23 +165,31 @@ internal class ChatOrganizer(
                     defaultProjectId(state.value.drawerProjects)
                 }
             if (defaultId == null) {
-                state.update { it.copy(error = MOVE_NO_DEFAULT) }
+                val again = { move(id, null) }
+                chatManager.failures.failed(null, ChatChange.MOVE, id, again, message = MOVE_NO_DEFAULT)
             } else {
-                chatManager.update(id, projectId = defaultId)
+                chatManager.update(ChatChange.MOVE, id, projectId = defaultId)
             }
         }
     }
 
-    private fun defaultProjectId(projects: List<ProjectInfo>): String? = projects.firstOrNull { it.isDefault }?.id
-
-    /** Read the projects into the state. A failed read is dropped and the state keeps its list. */
+    /**
+     * Read the projects into the state. A failed read is dropped and the state keeps its list;
+     * an unpaired phone has no projects at all, so its list is emptied.
+     */
     private suspend fun readProjects() {
+        val list: suspend () -> List<ProjectInfo> = {
+            try {
+                projectsClient.list()
+            } catch (ignored: MacNotPairedException) {
+                emptyList()
+            }
+        }
         runCatching {
-            reads.read({ projectsClient.list() }) { projects -> state.update { it.copy(drawerProjects = projects) } }
+            reads.read(list) { projects -> state.update { it.copy(drawerProjects = projects) } }
         }.onFailure { if (it is CancellationException) throw it }
     }
-
-    private companion object {
-        const val CREATE_FAILED = "Could not create that project on your Mac."
-    }
 }
+
+/** The default project's id, which a move to "No project" names, or null when none is listed. */
+private fun defaultProjectId(projects: List<ProjectInfo>): String? = projects.firstOrNull { it.isDefault }?.id

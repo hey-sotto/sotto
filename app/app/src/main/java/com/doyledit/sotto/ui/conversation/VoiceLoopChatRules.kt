@@ -5,6 +5,7 @@ package com.doyledit.sotto.ui.conversation
 
 import com.doyledit.sotto.chat.CHAT_GONE_NOTICE
 import com.doyledit.sotto.chat.ConversationUiState
+import com.doyledit.sotto.chat.PROJECT_GONE_NOTICE
 import com.doyledit.sotto.transport.LinkStatus
 
 // The voice loop's rules for the conversation's chat (issue #444), pulled out of
@@ -22,6 +23,9 @@ internal const val SPOKEN_NOT_SENT = "I couldn't send that. Try again in a momen
 
 /** Said when the chat a spoken turn went to is gone from the Mac. */
 internal const val SPOKEN_CHAT_GONE = "That chat is gone from your Mac. Say it again to start a new one."
+
+/** Said when the project a new spoken chat was started in is gone from the Mac. */
+internal const val SPOKEN_PROJECT_GONE = "That project is gone from your Mac. Say it again to start a new chat."
 
 /**
  * Whether hands-free may keep the mic open now. It stays closed while an opened chat loads, so
@@ -83,13 +87,19 @@ internal fun refusedSpokenTurn(state: ConversationUiState): String? =
     }
 
 /**
- * What to say when a spoken turn failed, or null to stay silent as before. Only a chat gone from
- * the Mac is spoken: the words the owner said are not sent, and voice mode shows no banner.
+ * What to say when a spoken turn failed, or null to stay silent as before. Only a chat or project
+ * gone from the Mac is spoken: the words the owner said are not sent, and voice mode shows no
+ * banner.
  *
  * Arguments:
  *     error: The conversation's error after the turn.
  */
-internal fun spokenFailure(error: String?): String? = SPOKEN_CHAT_GONE.takeIf { error == CHAT_GONE_NOTICE }
+internal fun spokenFailure(error: String?): String? =
+    when (error) {
+        CHAT_GONE_NOTICE -> SPOKEN_CHAT_GONE
+        PROJECT_GONE_NOTICE -> SPOKEN_PROJECT_GONE
+        else -> null
+    }
 
 /**
  * Whether the speech that just finished reopens the mic in push-to-talk for one spoken answer:

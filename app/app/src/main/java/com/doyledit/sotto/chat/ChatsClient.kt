@@ -29,6 +29,20 @@ interface ChatsClient {
     suspend fun list(hidden: HiddenFilter = HiddenFilter.ANY): List<Chat>
 
     /**
+     * Lists one project's chats, most recently active first, following every page. The Mac
+     * filters by `project_id` (data-and-rest.md 4.5), so only that project's chats travel; this
+     * default reads every chat and filters here, for a client without the filter.
+     *
+     * @param projectId the project whose chats to list (a real project id, never "none").
+     * @param hidden which hidden voice chats to include.
+     * @return the project's chats, or an empty list when it has none.
+     */
+    suspend fun listInProject(
+        projectId: String,
+        hidden: HiddenFilter = HiddenFilter.ANY,
+    ): List<Chat> = list(hidden).filter { it.projectId == projectId }
+
+    /**
      * Renames a chat, setting or clearing its title.
      *
      * @param id the chat to rename.

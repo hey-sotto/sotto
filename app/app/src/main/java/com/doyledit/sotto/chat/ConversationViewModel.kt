@@ -276,6 +276,8 @@ class ConversationViewModel(
             }
         if (!progress.sawDone && _state.value.error == null) failTurn(history)
         if (progress.changedChats(boundNow = _state.value.selectedChatId != null)) chatManager.refresh()
+        // A new chat's project gone from the Mac: the drawer drops it too.
+        if (_state.value.error == PROJECT_GONE_NOTICE) chatOrganizer.loadProjects()
     }
 
     private fun failTurn(history: List<ChatMessage>) {

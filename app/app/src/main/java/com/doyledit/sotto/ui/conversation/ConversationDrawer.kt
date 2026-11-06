@@ -33,10 +33,8 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +42,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.doyledit.sotto.chat.Chat
+import com.doyledit.sotto.chat.ConversationUiState
 import com.doyledit.sotto.projects.ProjectInfo
 import com.doyledit.sotto.transport.LinkStatus
 import com.doyledit.sotto.ui.a11y.SpokenText
@@ -104,6 +103,13 @@ fun ConversationDrawer(
     }
 }
 
+/** The drawer for the conversation's [state]: its chats, projects, open chat and link. */
+@Composable
+fun ConversationDrawer(
+    state: ConversationUiState,
+    actions: DrawerActions,
+) = ConversationDrawer(state.chats, state.drawerProjects, state.selectedChatId, state.linkStatus, actions)
+
 /**
  * The conversation's closed drawer state, which reports each time the drawer starts to open,
  * by the menu button or by a swipe alike, so the drawer can re-read what it shows. Watching the
@@ -149,40 +155,27 @@ private fun ChatSections(
     actions: DrawerActions,
     modifier: Modifier = Modifier,
 ) {
-    // Each project starts collapsed unless it holds the open chat; the owner's taps then win.
-    val expanded = remember { mutableStateMapOf<String, Boolean>() }
-    val row: @Composable (Chat, Dp) -> Unit = { chat, indent ->
+    // A chat listed under its project's group is indented and shows its pin there.
+    val row: @Composable (Chat, Boolean) -> Unit = { chat, inGroup ->
         ChatRow(
             chat = chat,
             selected = chat.id == selectedChatId,
             menu = chatMenu(chat, projects),
             onSelect = { actions.onSelectChat(chat.id) },
             onAction = { actions.onChatAction(chat.id, it) },
-            indent = indent,
+            indent = if (inGroup) PROJECT_CHAT_INDENT else 0.dp,
+            tags = chatRowTags(chat, projects, inProjectGroup = inGroup),
         )
     }
     Column(modifier = modifier.verticalScroll(rememberScrollState())) {
         if (sections.pinned.isNotEmpty()) {
             SectionHeader("PINNED", spoken = "Pinned")
-            for (chat in sections.pinned) row(chat, 0.dp)
+            for (chat in sections.pinned) row(chat, false)
         }
         if (sections.projects.isNotEmpty()) {
             SectionHeader("PROJECTS", spoken = "Projects")
-            for (group in sections.projects) {
-                val id = group.project.id
-                val open = expanded[id] ?: group.chats.any { it.id == selectedChatId }
-                ProjectHeader(
-                    group = group,
-                    expanded = open,
-                    onToggle = { expanded[id] = !open },
-                    onOpen = { actions.navigation.onOpenProject(id) },
-                )
-                if (open) {
-                    if (group.chats.isEmpty()) {
-                        EmptyLine("No chats in this project yet.", indent = 24.dp)
-                    }
-                    for (chat in group.chats) row(chat, 24.dp)
-                }
+            ProjectGroups(sections.projects, selectedChatId, onOpenProject = actions.navigation.onOpenProject) { chat ->
+                row(chat, true)
             }
         }
         // Spoken as a word, not as an initialism: TalkBack reads an all-caps token letter by
@@ -192,7 +185,7 @@ private fun ChatSections(
             val empty = sections.pinned.isEmpty() && sections.projects.all { it.chats.isEmpty() }
             EmptyLine(if (empty) "No chats yet. Start one with New chat." else "No other chats.")
         }
-        for (chat in sections.recents) row(chat, 0.dp)
+        for (chat in sections.recents) row(chat, false)
     }
 }
 
@@ -213,7 +206,7 @@ private fun SectionHeader(
 }
 
 @Composable
-private fun EmptyLine(
+internal fun EmptyLine(
     text: String,
     indent: Dp = 0.dp,
 ) {

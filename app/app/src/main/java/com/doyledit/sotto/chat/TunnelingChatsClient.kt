@@ -50,8 +50,27 @@ class TunnelingChatsClient(
      * Lists every chat, following `next_cursor` until it ends or [maxChatPages] pages have
      * been read (data-and-rest.md 4.5). Pages run most recently active first.
      */
-    override suspend fun list(hidden: HiddenFilter): List<Chat> =
-        exchange.drainPages("/v1/chats?limit=$PAGE_LIMIT&hidden=${hidden.wire}", "chats", maxChatPages) { body ->
+    override suspend fun list(hidden: HiddenFilter): List<Chat> {
+        val path = "/v1/chats?limit=$PAGE_LIMIT&hidden=${hidden.wire}"
+        return drainChats(path)
+    }
+
+    /**
+     * Lists one project's chats with the Mac's `project_id` filter (data-and-rest.md 4.5), so a
+     * project screen reads only its own chats rather than every chat the owner has.
+     */
+    override suspend fun listInProject(
+        projectId: String,
+        hidden: HiddenFilter,
+    ): List<Chat> {
+        val project = URLEncoder.encode(projectId, Charsets.UTF_8.name())
+        return drainChats("/v1/chats?limit=$PAGE_LIMIT&hidden=${hidden.wire}&project_id=$project")
+            // A Mac that ignores the filter answers every chat; the list stays this project's.
+            .filter { it.projectId == projectId }
+    }
+
+    private suspend fun drainChats(path: String): List<Chat> =
+        exchange.drainPages(path, "chats", maxChatPages) { body ->
             val page = json.decodeFromString(ChatPage.serializer(), body)
             RestPage(page.items.map { it.toChat() }, page.nextCursor)
         }

@@ -117,6 +117,24 @@ class TunnelingChatsClientTest {
         }
 
     @Test
+    fun listInProjectSendsTheProjectFilter() =
+        runBlocking {
+            // An older Mac that ignores the filter answers every chat; only the project's stay.
+            val page =
+                """{"items":[""" +
+                    """{"id":"c1","project_id":"p 1","created_at":2.0},""" +
+                    """{"id":"c2","project_id":"p2","created_at":1.0}""" +
+                    """],"next_cursor":null}"""
+            val (chats, connector) = client(server(response("200 OK", page)))
+
+            val result = chats.listInProject("p 1")
+
+            assertEquals(listOf("c1"), result.map { it.id })
+            val request = connector.lastRequest()
+            assertTrue(request, request.contains("GET /v1/chats?limit=200&hidden=any&project_id=p+1 HTTP/1.1"))
+        }
+
+    @Test
     fun listSendsTheHiddenFilterLiteral() =
         runBlocking {
             val empty = response("200 OK", """{"items":[],"next_cursor":null}""")

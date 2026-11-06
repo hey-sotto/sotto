@@ -17,8 +17,9 @@ internal const val CHAT_LOAD_TIMEOUT_MS: Long = 15_000L
  * The drawer's chat-management logic (issue #227), split out of [ConversationViewModel]
  * so the ViewModel stays focused on the streaming turn. It talks to the Mac through
  * [ChatsClient] and folds each result into the shared [state] with the pure reducers in
- * [ChatManagementReducers]; a failure is handed to [onFailure] (the ViewModel's load-error
- * surface) rather than crashing the scope.
+ * [ChatManagementReducers]; a failed list read is handed to [onFailure] (the ViewModel's
+ * load-error surface), and a failed change (rename, delete, pin, keep, share, move) to
+ * [failures], whose Retry runs that change again, rather than crashing the scope.
  *
  * Arguments:
  *     chatsClient: The transport-backed source of the canonical chat list.
@@ -28,7 +29,8 @@ internal const val CHAT_LOAD_TIMEOUT_MS: Long = 15_000L
  *     cancelStream: Leaves the current conversation: tears down any in-flight turn and drops
  *         a failed turn's retry. Called only when the open chat actually changes (New chat,
  *         opening a different chat, deleting the open chat).
- *     onFailure: Surfaces a transport failure as a user-visible error.
+ *     onFailure: Surfaces a failed list read as a user-visible error.
+ *     failures: Records a failed change, with its own message and Retry.
  */
 internal class ChatManager(
     private val chatsClient: ChatsClient,
@@ -36,6 +38,7 @@ internal class ChatManager(
     private val scope: CoroutineScope,
     private val cancelStream: () -> Unit,
     private val onFailure: (Throwable) -> Unit,
+    val failures: ChatActionFailures = ChatActionFailures(state),
 ) {
     // Every list read and every confirmed change goes through one ordering, so a stale read
     // never lands over a newer read or over a change applied after it began.
@@ -100,8 +103,9 @@ internal class ChatManager(
                 .onSuccess {
                     if (state.value.selectedChatId == id) cancelStream()
                     applyChange { reduceChatDeleted(it, id) }
+                    failures.succeeded(ChatChange.DELETE, id)
                 }
-                .onFailure { onFailure(it) }
+                .onFailure { failures.failed(it, ChatChange.DELETE, id, again = { delete(id) }) }
         }
     }
 
@@ -112,8 +116,11 @@ internal class ChatManager(
     ) {
         scope.launch {
             runCatching { chatsClient.rename(id, title) }
-                .onSuccess { chat -> applyChange { reduceChatRenamed(it, chat) } }
-                .onFailure { onFailure(it) }
+                .onSuccess { chat ->
+                    applyChange { reduceChatRenamed(it, chat) }
+                    failures.succeeded(ChatChange.RENAME, id)
+                }
+                .onFailure { failures.failed(it, ChatChange.RENAME, id, again = { rename(id, title) }) }
         }
     }
 
@@ -123,13 +130,16 @@ internal class ChatManager(
      * move other state the phone does not model (a move makes a shared chat private).
      *
      * Arguments:
+     *     change: Which change this is, for its failure message and Retry.
      *     id: The chat to change.
      *     pinned: Pin or unpin it.
      *     hidden: Only `false`: keep a hidden voice chat in the list.
      *     shared: Make it shared or private.
      *     projectId: The project to move it into; always a real project id.
      */
+    @Suppress("LongParameterList") // one optional field per PATCH key, plus what the change is
     fun update(
+        change: ChatChange,
         id: String,
         pinned: Boolean? = null,
         hidden: Boolean? = null,
@@ -142,9 +152,13 @@ internal class ChatManager(
             }
                 .onSuccess { chat ->
                     applyChange { reduceChatUpdated(it, chat) }
+                    failures.succeeded(change, id)
                     readChatsQuietly()
                 }
-                .onFailure { onFailure(it) }
+                .onFailure { failure ->
+                    val again = { update(change, id, pinned, hidden, shared, projectId) }
+                    failures.failed(failure, change, id, again)
+                }
         }
     }
 

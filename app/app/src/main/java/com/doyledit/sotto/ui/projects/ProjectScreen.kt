@@ -130,7 +130,13 @@ private fun ProjectContent(
     ) {
         state.error?.let { error ->
             item {
-                Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                    // A read that failed (no Mac, no answer) can be tried again from here.
+                    if (state.loadFailed) {
+                        TextButton(onClick = { onIntent(ProjectIntent.Load) }) { Text("Retry") }
+                    }
+                }
             }
         }
         state.project?.let { project ->

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,6 +50,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.doyledit.sotto.chat.Chat
+import com.doyledit.sotto.chat.ConversationIntent
+import com.doyledit.sotto.chat.NotesRemoval
 
 /**
  * One chat row: tap to open the chat, long-press or tap the three-dot overflow for its menu.
@@ -66,8 +69,10 @@ import com.doyledit.sotto.chat.Chat
  * @param indent extra start padding, for a chat listed under its project.
  * @param titleLines how many lines the title may wrap to: one in the drawer, two in the Voice
  *     commands list, where a voice command's title is its first words.
+ * @param tags what the row shows beside its title: a pin glyph under its project, and a chat in
+ *     a project's Shared or Private tag ([chatRowTags]).
  */
-@Suppress("LongParameterList") // the last three are defaulted; the rest is the row's data and callbacks
+@Suppress("LongParameterList") // the last four are defaulted; the rest is the row's data and callbacks
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatRow(
@@ -79,6 +84,7 @@ fun ChatRow(
     modifier: Modifier = Modifier,
     indent: Dp = 0.dp,
     titleLines: Int = 1,
+    tags: ChatRowTags = ChatRowTags(pinned = false, sharing = null),
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Surface(
@@ -103,6 +109,7 @@ fun ChatRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).padding(start = 16.dp + indent, top = 10.dp, bottom = 10.dp),
             )
+            ChatRowTagsLine(tags, shared = chat.shared)
             ChatRowOverflow(
                 title = chat.title,
                 menu = menu,
@@ -111,6 +118,31 @@ fun ChatRow(
                 onAction = onAction,
             )
         }
+    }
+}
+
+/** The pin glyph and the Shared or Private tag beside a row's title, when it has them. */
+@Composable
+private fun ChatRowTagsLine(
+    tags: ChatRowTags,
+    shared: Boolean,
+) {
+    if (tags.pinned) {
+        Icon(
+            Icons.Filled.PushPin,
+            contentDescription = "Pinned",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 8.dp).size(16.dp),
+        )
+    }
+    tags.sharing?.let { label ->
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            // Shared is teal (it feeds the project's notes), private is muted, as on the project screen.
+            color = if (shared) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 8.dp),
+        )
     }
 }
 
@@ -313,5 +345,29 @@ private fun MoveChatDialog(
         },
         confirmButton = {},
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/**
+ * Asks before a Make private or Move that removes a shared chat's notes from its project
+ * ([NotesRemoval]): the Mac drops them the moment the chat stops feeding the project, the ones
+ * the owner edited too.
+ */
+@Composable
+internal fun NotesRemovalDialog(
+    removal: NotesRemoval,
+    onIntent: (ConversationIntent) -> Unit,
+) {
+    val cancel = { onIntent(ConversationIntent.CancelNotesRemoval) }
+    AlertDialog(
+        onDismissRequest = cancel,
+        title = { Text(removal.title) },
+        text = { Text(removal.message) },
+        confirmButton = {
+            TextButton(onClick = { onIntent(ConversationIntent.ConfirmNotesRemoval) }) {
+                Text(removal.confirmLabel, color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton(onClick = cancel) { Text("Cancel") } },
     )
 }

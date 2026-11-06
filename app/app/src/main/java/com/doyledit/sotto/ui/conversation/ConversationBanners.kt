@@ -22,11 +22,15 @@ import com.doyledit.sotto.ui.a11y.SpokenText
 import com.doyledit.sotto.ui.a11y.announces
 import com.doyledit.sotto.ui.a11y.decorative
 
-/** An error banner shown above the composer when a turn fails, with Retry when [onRetry] is set. */
+/**
+ * An error banner shown above the composer when a turn or a drawer action fails, with Retry when
+ * [onRetry] is set and Dismiss when [onDismiss] is set.
+ */
 @Composable
 internal fun ErrorBanner(
     message: String,
     onRetry: (() -> Unit)?,
+    onDismiss: (() -> Unit)? = null,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.errorContainer,
@@ -47,6 +51,7 @@ internal fun ErrorBanner(
             )
             // A failure with nothing to retry (a chat gone from the Mac) shows no button.
             onRetry?.let { retry -> TextButton(onClick = retry) { Text(text = "Retry") } }
+            onDismiss?.let { dismiss -> TextButton(onClick = dismiss) { Text(text = "Dismiss") } }
         }
     }
 }

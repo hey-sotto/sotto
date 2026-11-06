@@ -124,13 +124,7 @@ fun ConversationScreen(
             ModalNavigationDrawer(
                 drawerState = drawerState,
                 drawerContent = {
-                    ConversationDrawer(
-                        chats = state.chats,
-                        projects = state.drawerProjects,
-                        selectedChatId = state.selectedChatId,
-                        linkStatus = state.linkStatus,
-                        actions = drawerActions(scope, drawerState, viewModel, navigation),
-                    )
+                    ConversationDrawer(state, drawerActions(scope, drawerState, viewModel, navigation))
                 },
             ) {
                 Scaffold(
@@ -155,6 +149,7 @@ fun ConversationScreen(
                     )
                 }
             }
+            state.notesRemoval?.let { removal -> NotesRemovalDialog(removal, viewModel::onIntent) }
             val engine = session.tts
             if (!session.active && engine != null) {
                 VoiceModeScreen(
@@ -273,6 +268,15 @@ fun ConversationContent(
                     onRetry = { onIntent(ConversationIntent.Retry) }.takeIf { state.canRetry },
                 )
             }
+        }
+        // A failed drawer action has its own banner: its Retry runs that action again, never a
+        // turn, so it can sit beside a failed turn's banner without either taking the other's.
+        state.actionError?.let { message ->
+            ErrorBanner(
+                message = message,
+                onRetry = { onIntent(ConversationIntent.RetryAction) },
+                onDismiss = { onIntent(ConversationIntent.DismissActionError) },
+            )
         }
         // A high-risk tool asked for in a typed turn waits on its card, just above the composer.
         // The card reads the process-wide tool loop, not this screen's state: the background

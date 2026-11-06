@@ -20,6 +20,18 @@ sealed interface ConversationIntent {
     /** Retry the last turn (or load) after a failure, without retyping. */
     data object Retry : ConversationIntent
 
+    /**
+     * What the owner does with a failed drawer action's banner ([ConversationUiState.actionError]).
+     * [ChatOrganizer] routes it with the other drawer actions.
+     */
+    sealed interface ActionBanner : Organize
+
+    /** Run the drawer action that failed (a pin, move, rename...) again; never a turn. */
+    data object RetryAction : ActionBanner
+
+    /** Close a failed drawer action's banner without running it again. */
+    data object DismissActionError : ActionBanner
+
     /** Re-check the link to the Mac now, rather than waiting out the reconnect backoff. */
     data object Reconnect : ConversationIntent
 
@@ -100,4 +112,10 @@ sealed interface ConversationIntent {
 
     /** Make a chat in a project shared (it feeds the project's notes) or private. */
     data class SetShared(val id: String, val shared: Boolean) : Organize
+
+    /** The owner said yes to the pending [ConversationUiState.notesRemoval]: make that change. */
+    data object ConfirmNotesRemoval : Organize
+
+    /** The owner said no to the pending [ConversationUiState.notesRemoval]: change nothing. */
+    data object CancelNotesRemoval : Organize
 }

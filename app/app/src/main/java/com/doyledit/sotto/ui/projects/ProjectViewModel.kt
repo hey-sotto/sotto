@@ -15,6 +15,7 @@ import com.doyledit.sotto.chat.Chat
 import com.doyledit.sotto.chat.ChatsClient
 import com.doyledit.sotto.chat.HiddenFilter
 import com.doyledit.sotto.chat.PairingAwareChatsClient
+import com.doyledit.sotto.projects.MacNotPairedException
 import com.doyledit.sotto.projects.NotesView
 import com.doyledit.sotto.projects.PairingAwareProjectsRestClient
 import com.doyledit.sotto.projects.ProjectInfo
@@ -35,6 +36,12 @@ import kotlinx.coroutines.launch
 
 /** The most characters a project name may hold (data-and-rest.md 3.1). */
 const val PROJECT_NAME_LIMIT: Int = 200
+
+/** What the project screen says when the phone is not paired with a Mac. */
+const val PROJECT_NOT_PAIRED: String = "This phone is not paired with a Mac. Pair in Settings, then try again."
+
+/** What the project screen says when its Mac cannot be reached. */
+const val PROJECT_UNREACHABLE: String = "Could not reach your Mac. Check the connection, then try again."
 
 /** What the notes section says when the Mac predates project notes (a bare 404 on the route). */
 const val OLDER_MAC_NOTICE: String =
@@ -70,6 +77,8 @@ data class NoteEdit(
  * @property notesLoaded true once the notes were read, which is when the meter shows.
  * @property notesNotice a quiet notice in place of the notes (an older Mac), or null.
  * @property error a failure to show, cleared by the next successful action.
+ * @property loadFailed true when the last read of the project failed, so the screen offers
+ *     Retry (a failed change says why and needs none: the owner just does it again).
  * @property noteEdit the note edit dialog, or null when it is closed.
  */
 data class ProjectUiState(
@@ -83,6 +92,7 @@ data class ProjectUiState(
     val notesLoaded: Boolean = false,
     val notesNotice: String? = null,
     val error: String? = null,
+    val loadFailed: Boolean = false,
     val noteEdit: NoteEdit? = null,
 ) {
     /** The meter line, or null before the notes are read (or on a Mac without notes). */
@@ -92,7 +102,7 @@ data class ProjectUiState(
 
 /** What the project screen asks of its ViewModel. */
 sealed interface ProjectIntent {
-    /** Read the project, its chats and its notes. */
+    /** Read the project, its chats and its notes (on show, and from Retry after a failed read). */
     data object Load : ProjectIntent
 
     /** Rename the project (trimmed; a blank name is refused). */
@@ -149,7 +159,8 @@ sealed interface ProjectEffect {
  *
  * A notes read that answers the contract's 404 for an unknown project means the project was
  * deleted elsewhere, so the screen leaves ([ProjectEffect.Gone]); a bare 404 is a Mac older than
- * notes, which shows as a quiet notice rather than an error.
+ * notes, which shows as a quiet notice rather than an error. Only a Mac that answered can say a
+ * project is gone: an unpaired phone or an unreachable Mac says so and stays, with Retry.
  *
  * @property projectId the project this screen shows.
  * @property projectsClient the Mac's project and notes REST surface.
@@ -170,7 +181,7 @@ class ProjectViewModel(
 
     fun onIntent(intent: ProjectIntent) {
         when (intent) {
-            ProjectIntent.Load -> launchCatching { load() }
+            ProjectIntent.Load -> load()
             is ProjectIntent.Rename -> rename(intent.name)
             is ProjectIntent.SetInstructions ->
                 change { projectsClient.setInstructions(projectId, intent.text.trim().ifEmpty { null }) }
@@ -195,16 +206,32 @@ class ProjectViewModel(
         }
     }
 
-    private suspend fun load() {
+    private fun load() {
+        _state.update { it.copy(loading = true, loadFailed = false, error = null) }
+        viewModelScope.launch {
+            runCatching { read() }.onFailure { failure ->
+                if (failure is CancellationException) throw failure
+                if (failure is RestHttpException && failure.isUnknownProject) {
+                    _effects.trySend(ProjectEffect.Gone(projectId))
+                    return@onFailure
+                }
+                _state.update { it.copy(loading = false, loadFailed = true, error = projectLoadFailure(failure)) }
+            }
+        }
+    }
+
+    private suspend fun read() {
+        // A listing the Mac answered without this project: deleted elsewhere since the drawer
+        // listed it. An unpaired phone has no listing at all (it throws), so it never lands here.
         val project = projectsClient.list().firstOrNull { it.id == projectId }
         if (project == null) {
-            // Deleted elsewhere since the drawer listed it.
             _effects.send(ProjectEffect.Gone(projectId))
             return
         }
-        // One read with hidden chats too: the list shows only the listed ones, while the delete
-        // dialog counts every chat the cascade would remove.
-        val inProject = chatsClient.list(HiddenFilter.ANY).filter { it.projectId == projectId }
+        // One read of this project's chats (the Mac filters by project_id), hidden chats too:
+        // the list shows only the listed ones, while the delete dialog counts every chat the
+        // cascade would remove.
+        val inProject = chatsClient.listInProject(projectId, HiddenFilter.ANY)
         val chats = inProject.filterNot { it.hidden }.sortedByDescending { it.lastActivityAt }
         _state.update {
             it.copy(
@@ -336,5 +363,27 @@ class ProjectViewModel(
                     )
                 }
             }
+    }
+}
+
+/** How a listing that the Mac answered with a non-2xx status begins (PagedRest). */
+private const val MAC_ANSWERED = "the Mac returned HTTP"
+
+/**
+ * What a failed read of the project says: no Mac, a Mac that refused (in its own words), or a
+ * Mac that could not be reached (a transport fault, a tunnel that would not open).
+ *
+ * Arguments:
+ *     failure: Why the read failed.
+ *
+ * Returns: The sentence the screen shows above Retry.
+ */
+private fun projectLoadFailure(failure: Throwable): String {
+    val refused = failure.message?.takeIf { it.startsWith(MAC_ANSWERED) }
+    return when {
+        failure is MacNotPairedException -> PROJECT_NOT_PAIRED
+        failure is RestHttpException -> failure.message ?: PROJECT_UNREACHABLE
+        refused != null -> refused
+        else -> PROJECT_UNREACHABLE
     }
 }

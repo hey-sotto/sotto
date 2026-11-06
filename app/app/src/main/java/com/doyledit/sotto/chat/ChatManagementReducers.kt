@@ -14,6 +14,19 @@ const val CHAT_GONE_NOTICE: String =
     "That chat is no longer on your Mac. Your message wasn't sent; send it again to start a new chat."
 
 /**
+ * What the conversation says when the first turn of a new chat started inside a project finds
+ * that project gone from the Mac: there was no chat yet, so it is the project that is missing.
+ */
+const val PROJECT_GONE_NOTICE: String =
+    "That project is no longer on your Mac. Your message wasn't sent; send it again to start a new chat."
+
+/**
+ * Whether [error] says the turn's chat or project is gone. Neither is retried: the message is
+ * already back in the composer, and sending it again starts a new chat.
+ */
+fun isGoneNotice(error: String?): Boolean = error == CHAT_GONE_NOTICE || error == PROJECT_GONE_NOTICE
+
+/**
  * What the conversation says when a chat cannot be moved to "No project" because the Mac named
  * no default project. A move never sends a null project (it would mean something else on an
  * older Mac), so nothing is sent.

@@ -97,12 +97,13 @@ private fun VoiceCommandList(
     LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {
         state.error?.let { error ->
             item {
-                Text(
-                    error,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                )
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                    // A list that could not be read can be tried again without leaving the screen.
+                    if (state.loadFailed) {
+                        TextButton(onClick = { onIntent(VoiceCommandsIntent.Load) }) { Text("Retry") }
+                    }
+                }
             }
         }
         if (state.chats.isEmpty() && state.error == null) {

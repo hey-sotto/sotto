@@ -3,9 +3,13 @@
 
 package com.doyledit.sotto.projects
 
-/** A [ProjectsRestClient] for an unpaired phone: nothing to list, and nothing to change. */
+/**
+ * A [ProjectsRestClient] for an unpaired phone. Every call fails with [MacNotPairedException],
+ * the listing too: an empty listing would read as "every project was deleted", which is not
+ * what an unpaired phone knows.
+ */
 object StubProjectsRestClient : ProjectsRestClient {
-    override suspend fun list(): List<ProjectInfo> = emptyList()
+    override suspend fun list(): List<ProjectInfo> = unpaired()
 
     override suspend fun create(name: String): ProjectInfo = unpaired()
 
@@ -21,7 +25,7 @@ object StubProjectsRestClient : ProjectsRestClient {
 
     override suspend fun delete(id: String) = unpaired()
 
-    override suspend fun notes(id: String): NotesView = NotesView()
+    override suspend fun notes(id: String): NotesView = unpaired()
 
     override suspend fun editNote(
         id: String,
@@ -30,5 +34,5 @@ object StubProjectsRestClient : ProjectsRestClient {
 
     override suspend fun deleteNote(id: String) = unpaired()
 
-    private fun unpaired(): Nothing = error("pair with your Mac to manage projects")
+    private fun unpaired(): Nothing = throw MacNotPairedException()
 }

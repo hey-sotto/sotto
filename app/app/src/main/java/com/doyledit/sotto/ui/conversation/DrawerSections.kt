@@ -5,12 +5,14 @@ package com.doyledit.sotto.ui.conversation
 
 import com.doyledit.sotto.chat.Chat
 import com.doyledit.sotto.projects.ProjectInfo
+import com.doyledit.sotto.projects.shownProjects
 
 /**
  * The drawer's chat list, split into its sections. Pure data, built by [drawerSections].
  *
  * @property pinned the pinned chats that are not hidden, wherever they live.
- * @property projects one group per real project (never the default project).
+ * @property projects one group per real project (never the default project, nor a leftover copy
+ *     of it: [ProjectInfo.isLeftoverDefault]).
  * @property recents the chats in no project that are neither pinned nor hidden.
  * @property voiceCount how many hidden voice chats the Voice commands row holds.
  */
@@ -32,8 +34,9 @@ data class ProjectGroup(
 
 /**
  * Splits the chat list into the drawer's sections. A chat whose project is the default
- * project, is null, or is a project the phone does not know (the projects read failed or has
- * not landed) is "not in a project" and belongs to Recents, so the drawer never drops a chat.
+ * project, a leftover copy of it, is null, or is a project the phone does not know (the projects
+ * read failed or has not landed) is "not in a project" and belongs to Recents, so the drawer
+ * never drops a chat.
  * Hidden voice chats appear in no section; they are only counted for the Voice commands row.
  * Every list is newest activity first; projects are ordered by their newest chat, and a
  * project with no chats keeps the Mac's listing order after the rest.
@@ -48,7 +51,7 @@ fun drawerSections(
     chats: List<Chat>,
     projects: List<ProjectInfo>,
 ): DrawerSections {
-    val realProjects = projects.filterNot { it.isDefault }
+    val realProjects = shownProjects(projects)
     val realIds = realProjects.mapTo(HashSet()) { it.id }
     val visible = chats.filterNot { it.hidden }.sortedByDescending { it.lastActivityAt }
     val groups =
@@ -143,6 +146,9 @@ const val NO_PROJECT_LABEL: String = "No project"
 
 /**
  * The move picker's choices: "No project" first, then every real project in the Mac's order.
+ * "No project" is the chat's current place when it has no project, or its project is the default
+ * or a leftover copy of it. A chat in a project the phone does not know (the projects read
+ * failed or has not landed) has no current place: nothing is marked, rather than a guess.
  *
  * Arguments:
  *     chat: The chat being moved.
@@ -154,14 +160,47 @@ fun moveTargets(
     chat: Chat,
     projects: List<ProjectInfo>,
 ): List<MoveTarget> {
-    val inProject = inRealProject(chat, projects)
-    return listOf(MoveTarget(null, NO_PROJECT_LABEL, current = !inProject)) +
-        projects
-            .filterNot { it.isDefault }
-            .map { MoveTarget(it.id, it.name, current = it.id == chat.projectId) }
+    val inNoProject = chat.projectId == null || projects.any { it.id == chat.projectId && !it.isShownAsProject }
+    return listOf(MoveTarget(null, NO_PROJECT_LABEL, current = inNoProject)) +
+        shownProjects(projects).map { MoveTarget(it.id, it.name, current = it.id == chat.projectId) }
 }
 
 private fun inRealProject(
     chat: Chat,
     projects: List<ProjectInfo>,
-): Boolean = projects.any { !it.isDefault && it.id == chat.projectId }
+): Boolean = projects.any { it.isShownAsProject && it.id == chat.projectId }
+
+/**
+ * What a chat's row shows beside its title.
+ *
+ * @property pinned show a pin glyph: the chat is pinned and listed under its project (the
+ *     Pinned section says so already).
+ * @property sharing "Shared" or "Private" for a chat in a real project, else null.
+ */
+data class ChatRowTags(
+    val pinned: Boolean,
+    val sharing: String?,
+)
+
+/**
+ * The tags for one chat's row.
+ *
+ * Arguments:
+ *     chat: The chat whose row is drawn.
+ *     projects: The Mac's projects, with the default project marked.
+ *     inProjectGroup: Whether the row is listed under its project's group.
+ *
+ * Returns: What the row shows beside its title.
+ */
+fun chatRowTags(
+    chat: Chat,
+    projects: List<ProjectInfo>,
+    inProjectGroup: Boolean,
+): ChatRowTags =
+    ChatRowTags(
+        pinned = chat.pinned && inProjectGroup,
+        sharing = if (inRealProject(chat, projects)) sharingLabel(chat.shared) else null,
+    )
+
+/** What a chat in a project is tagged: shared (it feeds the project's notes) or private. */
+fun sharingLabel(shared: Boolean): String = if (shared) "Shared" else "Private"

@@ -23,12 +23,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.doyledit.sotto.chat.Chat
 import com.doyledit.sotto.ui.a11y.SpokenText
 import com.doyledit.sotto.ui.a11y.readsAs
 import com.doyledit.sotto.ui.projects.ProjectNameDialog
@@ -108,5 +110,39 @@ internal fun NewProjectItem(onCreate: (String) -> Unit) {
             },
             onDismiss = { naming = false },
         )
+    }
+}
+
+/** How far a chat listed under its project is indented. */
+internal val PROJECT_CHAT_INDENT = 24.dp
+
+/**
+ * One collapsible group per project: its header, then (when open) its chats. Each project starts
+ * collapsed unless it holds the open chat; the owner's taps then win, and survive a rotation.
+ */
+@Composable
+internal fun ProjectGroups(
+    groups: List<ProjectGroup>,
+    selectedChatId: String?,
+    onOpenProject: (String) -> Unit,
+    row: @Composable (Chat) -> Unit,
+) {
+    // A HashMap is saveable as it is, so the owner's choices outlive a configuration change.
+    var expanded by rememberSaveable { mutableStateOf(HashMap<String, Boolean>()) }
+    for (group in groups) {
+        val id = group.project.id
+        val open = expanded[id] ?: group.chats.any { it.id == selectedChatId }
+        ProjectHeader(
+            group = group,
+            expanded = open,
+            onToggle = { expanded = HashMap(expanded).apply { put(id, !open) } },
+            onOpen = { onOpenProject(id) },
+        )
+        if (open) {
+            if (group.chats.isEmpty()) {
+                EmptyLine("No chats in this project yet.", indent = PROJECT_CHAT_INDENT)
+            }
+            for (chat in group.chats) row(chat)
+        }
     }
 }

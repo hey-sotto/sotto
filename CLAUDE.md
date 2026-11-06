@@ -501,36 +501,67 @@ the **phone edge** and in **packaging**:
   must come from it. **On the phone**, the
   drawer lists Pinned, Projects (a collapsible group per project, whose info button opens the
   project screen) and Recents, then a "Voice commands" row (with a count) that opens the hidden
-  wake chats (Keep, Pin, Delete; reading one never promotes it). It reads chats with
+  wake chats (Keep, Pin, Delete; reading one never promotes it). Pin on a hidden chat also
+  keeps it (one PATCH with `pinned` true and `hidden` false), since Pinned lists only chats
+  that are not hidden. It reads chats with
   `hidden=any` and projects from the REST `ProjectsRestClient` (only REST marks the default
   project; the sync mirror has no project rows), through ordered reads that keep the last good
-  list on a failed read, and opening the drawer re-reads both. "New project" (a name dialog)
+  list on a failed read, and opening the drawer re-reads both. A project named exactly
+  `default` (trimmed, case-sensitive) with no instructions that is not `is_default` is a
+  leftover copy from an old restart (`ProjectInfo.isLeftoverDefault`, `shownProjects`): it is
+  never shown as a project (not in the drawer, the move picker, or the menu's sharing), and its
+  chats count as "No project"; nothing changes on the Mac, and a move to "No project" still
+  names the real default's id. A project chat's row carries a Shared or Private tag, and a
+  pinned one shows a pin glyph inside its project group (`chatRowTags`); each group's
+  expanded state survives a rotation (`rememberSaveable`). The move picker marks nothing as
+  current for a chat whose project the phone does not know (a failed projects read). Opening a
+  chat asks the Mac to warm its prompt (`ChatsClient.warm`, fire and forget, never thrown; it
+  queues the PR 2 pre-warm). Make private and Move on a shared chat that wrote notes ask first
+  (`NotesRemovalCheck`, `ConversationUiState.notesRemoval`: "This removes N notes from
+  <project>, including any you edited"), counting its notes from the project's notes read; a
+  failed count still asks, without a number, and a notes `404` (no notes route) does not ask.
+  A failed drawer action (pin, keep, move, share, rename, delete, a new project) is
+  `ConversationUiState.actionError`, kept apart from the turn's `error`: its banner names the
+  action (`ChatChange`) and its Retry runs that action again (`ChatActionFailures`), never a
+  turn, with a Dismiss beside it. "New project" (a name dialog)
   and the project screen (`Route.Project`, `ProjectViewModel`) give rename, instructions, a
   confirmed delete (the chats go too), "New chat in this project", the notes and the chats
   with Shared or Private tags; every project change re-reads the drawer's projects through
-  `ChatOrganizer`'s ordered reads. A new chat in a project is an unbound conversation whose
+  `ChatOrganizer`'s ordered reads. The project screen reads its chats with the Mac's
+  `project_id` filter (`ChatsClient.listInProject`, hidden ones included for the delete
+  count). Only a Mac that answered can say a project is gone: an unpaired phone
+  (`StubProjectsRestClient` throws `MacNotPairedException` for every call, the listing too,
+  and the drawer treats that as no projects) or an unreachable Mac shows a pair or reconnect
+  message and stays, and the project and Voice commands screens offer Retry after a failed
+  read. A new chat in a project is an unbound conversation whose
   binding is `ChatBinding(chatId = null, projectId)`, so its first turn sends only
   `X-Sotto-Project-Id` and the Mac creates the chat there; until that turn binds it, a muted
   "New chat in <project>" line sits above the composer. The notes show grouped by source
   chat (`groupNotes`: groups by newest note, notes newest first, the id descending on ties,
   the Mac's rule), each heading with its chat's name, count and date, and tapping the name
   opens the chat bound under the project; each note has a teal dot centered on its first line
-  (its top padding is (line height minus dot size) / 2, from the text style) and confirmed Edit
-  and Delete, the edit keeping its text on a failed save and refusing a blank note or more
-  than 500 code points before sending. The meter reads "Notes use N of 600 tokens". A `404`
+  (its top padding is (line height minus dot size) / 2, from the text style), an Edit that
+  opens a dialog and a confirmed Delete, the edit keeping its text on a failed save and
+  refusing a blank note or more than 500 code points before sending. The meter reads "Notes use N of 600 tokens". A `404`
   from any project call (notes, rename, instructions, delete) whose envelope `code` is
-  `not_found` with `param` `project_id` means the project is gone (an older Mac's generic 404
+  `not_found` with `param` `project_id` or a message starting "unknown project"
+  (`RestHttpException.isUnknownProject`) means the project is gone (an older Mac's generic 404
   has `type` `not_found` but a null `code`, so key on the code, never the type):
   the screen leaves and the conversation re-reads its lists and resets a conversation that was
   in it (`ConversationIntent.ProjectDeleted`); a `404` without it is an older Mac, shown as a
-  quiet notice. The project screen reaches the conversation through a `ConversationHandoff`
+  quiet notice. The first turn of a new chat in a project that is gone from the Mac (a `404`
+  `project_not_found` with no chat bound yet) says so (`PROJECT_GONE_NOTICE`, spoken in voice
+  mode as `SPOKEN_PROJECT_GONE`), not the chat-gone notice: the conversation becomes a plain
+  New chat, the message goes back in the composer, the banner has no Retry, and the drawer
+  re-reads its projects. The project screen reaches the conversation through a `ConversationHandoff`
   (one per nav host, never global), which the conversation drains when it is back on screen.
   Only the wake overlay's `ConversationViewModel` (`transportFactory(appContext, origin =
   ChatOrigin.WAKE)`) sends `X-Sotto-Origin: wake`, threaded as a constructor value through
   `PairingAwareChatCompletionsClient` to `TunnelingChatCompletionsClient.origin` and
   `completionRequest`; in-app voice mode and typed turns send none. `test:manual` on a device:
   the dot sits on the middle of a note's first line at the smallest and largest font scales
-  and on a wrapped note, and two wakes make two hidden chats under Voice commands. Still open: the Mac app's half lands in its own PR (PR 4). Also
+  and on a wrapped note, and two wakes make two hidden chats under Voice commands. Still open:
+  the Mac app's half lands in its own PR (PR 4). Also
   open, and to settle **before memory recall is enabled on the mini**: recall hits now ride
   the turn note as `Related memories:`, but the persona (`agent.SYSTEM_PROMPT`) still says
   the note gives only the time and the delivery mode and must never be quoted, and the

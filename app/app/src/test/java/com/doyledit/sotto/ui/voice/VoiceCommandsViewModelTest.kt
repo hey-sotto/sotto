@@ -19,6 +19,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -51,9 +52,12 @@ class VoiceCommandsViewModelTest {
         val deleted = mutableListOf<String>()
         val listFilters = mutableListOf<HiddenFilter>()
         var messagesById: Map<String, List<ChatMessage>> = emptyMap()
+        var listFailure: Throwable? = null
+        var deleteFailure: Throwable? = null
 
         override suspend fun list(hidden: HiddenFilter): List<Chat> {
             listFilters += hidden
+            listFailure?.let { throw it }
             return when (hidden) {
                 HiddenFilter.ONLY -> store.filter { it.hidden }
                 HiddenFilter.EXCLUDE -> store.filterNot { it.hidden }
@@ -67,6 +71,7 @@ class VoiceCommandsViewModelTest {
         ): Chat = error("unused in this test")
 
         override suspend fun delete(id: String) {
+            deleteFailure?.let { throw it }
             deleted += id
             store.removeAll { it.id == id }
         }
@@ -236,4 +241,40 @@ class VoiceCommandsViewModelTest {
         assertEquals(VoiceCommandsIntent.Delete("c"), voiceCommandIntent("c", ChatAction.Delete))
         assertNull(voiceCommandIntent("c", ChatAction.Rename("x")))
     }
+
+    @Test
+    fun aFailedLoadOffersRetryWhichReadsAgain() =
+        runTest(dispatcher) {
+            val fake = FakeChatsClient(listOf(older)).apply { listFailure = IllegalStateException("tunnel down") }
+            val vm = VoiceCommandsViewModel(fake)
+            vm.onIntent(VoiceCommandsIntent.Load)
+            advanceUntilIdle()
+
+            assertEquals("tunnel down", vm.state.value.error)
+            assertTrue(vm.state.value.loadFailed)
+
+            fake.listFailure = null
+            vm.onIntent(VoiceCommandsIntent.Load)
+            advanceUntilIdle()
+
+            assertEquals(listOf("older"), vm.state.value.chats.map { it.id })
+            assertNull(vm.state.value.error)
+            assertFalse(vm.state.value.loadFailed)
+        }
+
+    @Test
+    fun aFailedChangeOffersNoRetry() =
+        runTest(dispatcher) {
+            val fake = FakeChatsClient(listOf(older))
+            val vm = VoiceCommandsViewModel(fake)
+            vm.onIntent(VoiceCommandsIntent.Load)
+            advanceUntilIdle()
+            fake.deleteFailure = IllegalStateException("the Mac rejected the chat delete (HTTP 500)")
+
+            vm.onIntent(VoiceCommandsIntent.Delete("older"))
+            advanceUntilIdle()
+
+            assertEquals("the Mac rejected the chat delete (HTTP 500)", vm.state.value.error)
+            assertFalse(vm.state.value.loadFailed)
+        }
 }

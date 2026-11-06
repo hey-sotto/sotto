@@ -342,7 +342,7 @@ Realized as `test:ci` in `app/app/src/test/java/com/doyledit/sotto/chat/`. `Gold
 
 `test:manual` (milestone acceptance): a person runs the real app against a real Mac over iroh, selects a project, types a message, and watches the reply render token-by-token in the Compose UI. A clean chatbot before it ever hears you.
 
-`test:manual` (chat organization, phone): on the project screen, each note's teal dot sits on the middle of the note's first line at the smallest and the largest system font scale, and on a note that wraps to several lines; saying "Hey Sotto" twice makes two separate hidden chats under the drawer's Voice commands row, neither in Recents; "New chat in this project" files its first turn's chat under that project.
+`test:manual` (chat organization, phone): on the project screen, each note's teal dot sits on the middle of the note's first line at the smallest and the largest system font scale, and on a note that wraps to several lines; saying "Hey Sotto" twice makes two separate hidden chats under the drawer's Voice commands row, neither in Recents; "New chat in this project" files its first turn's chat under that project. Make private or Move on a shared chat that wrote notes asks first, naming how many notes leave the project, and Cancel changes nothing; a project group stays expanded or collapsed across a rotation; a duplicate project named "default" left by an old restart shows nowhere as a project, its chats under Recents.
 
 ### Phase 3: voice loop: spoken-in to spoken-out
 

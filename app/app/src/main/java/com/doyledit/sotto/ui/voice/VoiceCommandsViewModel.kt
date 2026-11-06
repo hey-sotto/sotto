@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
  * @property chats the hidden voice chats, newest activity first.
  * @property loading true until the first read lands.
  * @property error a human-readable failure, cleared by the next successful action.
+ * @property loadFailed true when the last read of the list failed, so the screen offers Retry.
  * @property openChat the voice command being read, or null on the list.
  * @property transcript the open voice command's messages, oldest first.
  * @property transcriptLoading true while the open voice command's messages load.
@@ -40,6 +41,7 @@ data class VoiceCommandsUiState(
     val chats: List<Chat> = emptyList(),
     val loading: Boolean = true,
     val error: String? = null,
+    val loadFailed: Boolean = false,
     val openChat: Chat? = null,
     val transcript: List<ChatMessage> = emptyList(),
     val transcriptLoading: Boolean = false,
@@ -48,7 +50,7 @@ data class VoiceCommandsUiState(
 
 /** What the Voice commands screen asks of its ViewModel. */
 sealed interface VoiceCommandsIntent {
-    /** Read the hidden voice chats from the Mac. */
+    /** Read the hidden voice chats from the Mac (on show, and from Retry after a failed read). */
     data object Load : VoiceCommandsIntent
 
     /** Keep a voice command: it moves into the drawer's list for good. */
@@ -86,7 +88,10 @@ class VoiceCommandsViewModel(
 
     fun onIntent(intent: VoiceCommandsIntent) {
         when (intent) {
-            VoiceCommandsIntent.Load -> launchCatching { read() }
+            VoiceCommandsIntent.Load -> {
+                _state.update { it.copy(loading = it.chats.isEmpty(), loadFailed = false, error = null) }
+                launchCatching(loadFailed = true) { read() }
+            }
             is VoiceCommandsIntent.Keep -> change(intent.id) { chatsClient.update(intent.id, hidden = false) }
             // Pinned lists only chats that are not hidden, so a pin keeps the chat too.
             is VoiceCommandsIntent.Pin ->
@@ -108,7 +113,7 @@ class VoiceCommandsViewModel(
     private suspend fun read() {
         reads.read({ chatsClient.list(HiddenFilter.ONLY) }) { chats ->
             val hidden = chats.filter { it.hidden }.sortedByDescending { it.lastActivityAt }
-            _state.update { it.copy(chats = hidden, loading = false, error = null) }
+            _state.update { it.copy(chats = hidden, loading = false, error = null, loadFailed = false) }
         }
     }
 
@@ -157,12 +162,21 @@ class VoiceCommandsViewModel(
         }
     }
 
-    private fun launchCatching(block: suspend () -> Unit) {
+    /** Run [block], showing its failure; a failed read ([loadFailed]) also offers Retry. */
+    private fun launchCatching(
+        loadFailed: Boolean = false,
+        block: suspend () -> Unit,
+    ) {
         viewModelScope.launch {
             runCatching { block() }.onFailure { failure ->
                 if (failure is CancellationException) throw failure
                 _state.update {
-                    it.copy(loading = false, transcriptLoading = false, error = failure.message ?: LOAD_FAILED)
+                    it.copy(
+                        loading = false,
+                        transcriptLoading = false,
+                        error = failure.message ?: LOAD_FAILED,
+                        loadFailed = loadFailed,
+                    )
                 }
             }
         }
