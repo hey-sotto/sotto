@@ -905,10 +905,9 @@ class ChatStore(ABC):
         """Delete a note, keeping it as a tombstone with its text.
 
         Every chat in the note's project loses its frozen notes block in the same
-        transaction, so no chat keeps showing the deleted note. A project keeps its
-        :data:`TOMBSTONE_CAP` newest tombstones (by deletion time): past that, the
-        oldest are removed in the same transaction, which bounds both the table and
-        the tombstones every extraction write opens.
+        transaction, so no chat keeps showing the deleted note. The tombstone is
+        kept until its chat is deleted or moved, or its project is deleted; it is
+        never pruned, so a note the owner deleted cannot be written back.
 
         Arguments:
             note_id: Identifier of the note.
@@ -1105,9 +1104,6 @@ class ChatStore(ABC):
 # What a chat's notes lose: everything it wrote (a move), or its live notes only,
 # keeping the tombstones so a deleted note stays deleted (made private).
 type NotesDrop = Literal["all", "live"]
-
-TOMBSTONE_CAP = 200
-"""How many tombstones a project keeps. Deleting a note past it prunes the oldest."""
 
 
 def note_match_key(text: str) -> str:
@@ -1789,13 +1785,6 @@ class InMemoryChatStore(ChatStore):
                 return False
             note.deleted = True
             note.updated_at = max(note.updated_at, time.time())
-            tombstones = sorted(
-                (n for n in self._notes.values() if n.project_id == note.project_id and n.deleted),
-                key=lambda n: (n.updated_at, n.id),
-                reverse=True,
-            )
-            for pruned in tombstones[TOMBSTONE_CAP:]:
-                del self._notes[pruned.id]
             self._clear_frozen_blocks(note.project_id)
             return True
 

@@ -187,7 +187,7 @@ A shared chat contributes short notes to its project. Every chat in the project,
 | `updated_at` | number | Unix seconds of the last change. |
 | `owner_edited` | boolean | Whether the owner edited the note. Extraction never rewrites, merges, or retires such a note. |
 
-A deleted note is a tombstone the store keeps (with its text) so a later extraction cannot write it back: the store refuses an extraction add that matches a tombstone in the project, ignoring case and runs of whitespace. It is never returned. Making the chat private keeps its tombstones; deleting or moving the chat (shared or private), or deleting the project, removes them. A project keeps its 200 newest tombstones: deleting a note beyond that prunes the oldest, which bounds the table and the tombstones every extraction write opens, at the cost that a note deleted that long ago could be written back.
+A deleted note is a tombstone the store keeps (with its text) so a later extraction cannot write it back: the store refuses an extraction add that matches a tombstone in the project, ignoring case and runs of whitespace. It is never returned. Making the chat private keeps its tombstones; deleting or moving the chat (shared or private), or deleting the project, removes them. Tombstones are kept until their chat is deleted or moved, or their project is deleted; none is ever pruned, so a note the owner deleted is never written back.
 
 ## 4. REST endpoints
 
@@ -640,8 +640,8 @@ class ChatStore(ABC):
     def edit_note(self, note_id: str, content: str) -> ProjectNote | None: ...
     # Marks the note owner_edited; None for an unknown note or a tombstone.
     def tombstone_note(self, note_id: str) -> bool: ...
-    # False for an unknown note or one already deleted. Keeps the project's
-    # TOMBSTONE_CAP (200) newest tombstones and prunes the older ones.
+    # False for an unknown note or one already deleted. The tombstone is kept
+    # until its chat is deleted or moved, or its project is deleted.
     def replace_chat_notes(
         self, chat_id: ChatId, keep_ids: set[str], add: list[str], *,
         expected_project_id: ProjectId,

@@ -2229,24 +2229,24 @@ def test_notes_are_stored_on_one_line(store: ChatStore) -> None:
     assert [n.content for n in store.list_notes(project.id)] == ["budget is fixed", "two lines"]
 
 
-def test_tombstones_past_the_cap_are_pruned_oldest_first(
-    store: ChatStore, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A project keeps only its newest tombstones, so their number stays bounded."""
-    monkeypatch.setattr("orchestrator.store.TOMBSTONE_CAP", 2)
-    monkeypatch.setattr("orchestrator.sql_store.TOMBSTONE_CAP", 2)
+def test_every_tombstone_is_kept(store: ChatStore) -> None:
+    """No tombstone is pruned, however many a project holds, so a deleted note stays deleted."""
     project = store.create_project("P")
-    other = store.create_project("Other")
-    kept_elsewhere = store.add_note(other.id, None, "another project's tombstone")
-    store.tombstone_note(kept_elsewhere.id)
-    notes = [store.add_note(project.id, None, f"note {i}") for i in range(3)]
+    notes = [store.add_note(project.id, None, f"note {i}") for i in range(250)]
     for note in notes:
-        time.sleep(0.01)
         store.tombstone_note(note.id)
 
     remaining = store.list_notes(project.id, include_deleted=True)
-    assert sorted(n.id for n in remaining) == sorted(n.id for n in notes[1:])
-    assert [n.id for n in store.list_notes(other.id, include_deleted=True)] == [kept_elsewhere.id]
+    assert sorted(n.id for n in remaining) == sorted(n.id for n in notes)
+    assert store.list_notes(project.id) == []
+    chat = store.create_chat(project.id)
+    store.update_chat(chat.id, shared=True, default_project_id=None)
+    assert (
+        store.replace_chat_notes(
+            chat.id, keep_ids=set(), add=["note 0", "NOTE   249"], expected_project_id=project.id
+        )
+        == []
+    )
 
 
 def test_delete_chat_removes_notes(store: ChatStore) -> None:

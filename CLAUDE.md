@@ -334,8 +334,8 @@ the **phone edge** and in **packaging**:
   live notes but keeps its tombstones, and `replace_chat_notes` drops an add that matches a
   project tombstone (`store.note_match_key`: case and whitespace folded), so a re-shared
   chat cannot write a deleted note back; tombstones go with a chat delete, any move (a private
-  chat's too), or a project delete, and a project keeps only its `store.TOMBSTONE_CAP` (200)
-  newest, so they stay bounded. `add_note` refuses (`ValueError`) a chat outside the note's
+  chat's too), or a project delete, and are never pruned by count, so a note the owner deleted
+  is never written back. `add_note` refuses (`ValueError`) a chat outside the note's
   project. Every note write stores one line (`project_notes.one_line`), so an extracted note can
   never open a heading in a system message. A session's frozen block is rendered by the store
   itself (`start_notes_session`, notes read and frozen in one locked transaction), never passed

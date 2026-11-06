@@ -69,7 +69,6 @@ from orchestrator.models import ProjectNote as ProjectNoteRow
 from orchestrator.models import ToolPolicy as ToolPolicyRow
 from orchestrator.project_notes import render_notes_block
 from orchestrator.store import (
-    TOMBSTONE_CAP,
     UNSET,
     Chat,
     ChatId,
@@ -660,22 +659,6 @@ class SqlChatStore(ChatStore):
                 return False
             row.deleted = True
             row.updated_at = max(row.updated_at, time.time())
-            session.flush()
-            pruned = (
-                session.execute(
-                    select(ProjectNoteRow.id)
-                    .where(
-                        ProjectNoteRow.project_id == row.project_id,
-                        ProjectNoteRow.deleted == true(),
-                    )
-                    .order_by(ProjectNoteRow.updated_at.desc(), ProjectNoteRow.id.desc())
-                    .offset(TOMBSTONE_CAP)
-                )
-                .scalars()
-                .all()
-            )
-            if pruned:
-                session.execute(delete(ProjectNoteRow).where(ProjectNoteRow.id.in_(pruned)))
             _clear_frozen_blocks(session, row.project_id)
             return True
 
