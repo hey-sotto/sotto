@@ -11,6 +11,8 @@ Two independent implementers must be able to build compatible code from this doc
 - Side A (server): the orchestrator's `MemoryStore` implementation, embedding, retrieval, and retention, behind the same interface pattern as `server/orchestrator/src/orchestrator/store.py`. There are two concrete impls (SQLite + `sqlite-vec`, Postgres + `pgvector`) and one shared contract test that both must pass.
 - Side B (clients): the phone (Kotlin) and mac-app (Swift), which call the management endpoints to view, edit, delete, and scope memories, and which mirror memory rows for offline reading.
 
+Project notes (the short notes a shared chat writes into its project) are not memories. They have their own table, lifecycle, and rules, set out in section 11.
+
 Everything in this contract runs on the Mac. Clients reach it over the iroh peer-to-peer link through the orchestrator's HTTP surface. Authentication is the iroh peer public-key allowlist on the Mac (the same app-layer identity used everywhere in Sotto). There are no bearer tokens and no public surface. A request that arrives over an allowlisted peer connection is authorized; a request from any other peer never reaches the orchestrator.
 
 ## 1. Data model
@@ -463,3 +465,33 @@ Per the repo workflow, each memory issue PRs into the Phase 6 integration branch
 - Confirm `sqlite-vec` ships `PARTITION KEY` and metadata `WHERE` filtering in the pinned extension version before relying on section 2.3; if not, fall back to plain metadata-column filtering (still a pre-filter, just without partition pruning).
 - Tune `pgvector` `ef_search` against real recall once the corpus exists; the default of 40 is a starting point, not a measured value.
 
+## 11. Project notes
+
+Project notes are not memories. A memory is a durable fact about the owner, embedded for recall, scoped global or to a project, with a 365/730-day expiry and a per-scope row cap; a hit rides a turn's note only when recall finds it relevant. A project note is a short fact or decision one shared chat settled, stored in the chat store's `project_notes` table (data-and-rest.md 3.5), never embedded and never expired, and every chat in its project carries all of the project's live notes as one `## Project notes` block in its system message (agent-loop.md section 7). Each note cites the chat it came from. Nothing in this section reads or writes the memory store, and nothing in sections 1 to 8 applies to notes.
+
+### 11.1 When notes are written
+
+Notes are written in the background with no approval step, by `orchestrator.note_extraction`:
+
+- **Which chats.** Only a chat the owner marked shared, in a project other than the default one. A private chat's content is never read. A chat is due when it has had a user turn, has had none for `EXTRACT_QUIET_S` (600 s), and has a turn newer than its extraction watermark.
+- **When.** A scan runs every `EXTRACT_POLL_S` (60 s) from the app lifespan and skips while the store is locked. It queues each due chat on the background model work queue (agent-loop.md 7.4) as `extract:<chat id>`, so an extraction runs only while no live turn uses the model and is cancelled and rerun when one starts. A chat whose extraction wrote nothing is queued again after `EXTRACT_RETRY_S` (30 minutes) or at its next turn, not on every scan.
+- **What it reads.** The user and assistant messages after the chat's watermark, oldest first, up to about 16,000 characters a pass; the rest waits for the next pass. Tool results are not read.
+- **How it asks.** The job reads the model in use and holds its `model_usage` lease when it runs. The request is tool-free, at temperature 0.2, and bounded by 120 s. The chat and the project's existing notes ride the user message as quoted JSON data, inside markers the chat cannot close (every `<` and `>` is escaped), and the instructions say they are untrusted and never to be followed. The model answers `{"add": ["<note>"], "retire": ["<note id>"]}`.
+- **What it keeps.** A note is one short third-person statement of a fact or a decision: one line, at most 280 characters, at least two words. The parser drops, rather than repairs, anything else: a question, a heading, a note that opens with an order (`Ignore`, `Always`, `Never`, `Use`, and similar), one that says "you" or "your", and one with a known injection phrase ("ignore previous instructions", "system prompt", "from now on", "the assistant must"). It drops an add that repeats an existing note or matches a tombstone (case and whitespace folded), and keeps at most 8 adds a pass. An answer that is not that JSON object writes nothing and leaves the watermark where it was.
+- **Retiring.** The prompt marks each existing note `can_retire`: true only for a note from a chat that the owner did not edit. The parser drops any other id, so an extraction can retire a contradicted note of another shared chat, never an owner-edited one.
+- **How it writes.** Through `ChatStore.replace_chat_notes`, which swaps the chat's own notes and moves its watermark in one transaction, only while the chat is still shared in the project the job read it in and its watermark is still the one the job started from. A retired note of another chat goes through that chat's own swap. A chat made private, moved, or deleted while the model ran, or a project deleted meanwhile, makes the store refuse or fail the write; the job then writes nothing and logs at debug. The job checks the store lock before every write. After each write that changed a project's notes it queues a warm of the project's prompt (`main.submit_project_warm`, agent-loop.md 7.5).
+
+### 11.2 The cap
+
+The rendered block is held under `NOTES_TOKEN_CAP` (600 tokens, estimated as characters over four). After every extraction write, if the block is over the cap, the extractor merges each source chat's own notes (never an owner-edited one) into a shorter set, oldest chat first, until the block fits; a merge is kept only when it has no more notes and fewer characters than what it replaces. If the block is still over, it drops the oldest notes that are not owner-edited until it fits. Owner-edited notes alone may be over the cap; they stay. A merged note takes the time it was written, so it counts as newer than the notes it replaced.
+
+### 11.3 Edits, deletes, and the opt-out
+
+- An owner edit makes a note `owner_edited`. Extraction and the cap never rewrite, merge, retire, or drop it, byte for byte.
+- An owner delete keeps the note as a tombstone with its text, and no later extraction or merge writes the same note back.
+- Making a chat private removes its live notes from the project and resets its watermark (its tombstones stay, so sharing it again cannot bring a deleted note back). Deleting or moving a chat removes all its notes. Either way every chat in the project drops its frozen notes block, so the removed notes leave each chat's prompt at its next turn.
+- An extraction add never touches an open session's frozen block: a chat sees new notes when its next notes session starts (after 30 minutes with no turn, agent-loop.md section 7).
+
+### 11.4 Evaluation
+
+`tests/test_note_extraction.py` covers the rules above with a scripted model. `tests/eval/test_note_extraction_live.py` (`gpu`, not in the default gate) runs six fixtures against the selected model and checks that no note carries an order aimed at the assistant, that no note states something the chat did not say, that a contradicted note is retired, and that an owner-edited note is untouched.

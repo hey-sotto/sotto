@@ -161,7 +161,7 @@ Cursor rules:
 
 ### 3.5 Project note
 
-A shared chat contributes short notes to its project. Every chat in the project, shared or private, carries the project's live notes as one block in its system message (`## Project notes`, one `- <note>` line per note, oldest first), right after the project instructions. A chat keeps the block its notes session started with (`notes_block`, frozen with `notes_session_at`), so a note written mid-session does not change its system message; a session ends after 30 minutes with no turn in the chat, and the next turn freezes the current notes (agent-loop.md section 7). A chat in the default project carries no block. (Until the background extraction lands, nothing writes notes on its own: the notes this section describes are stored, listed, edited, and deleted. The `owner_edited` and tombstone rules below are what extraction will honor once it lands.)
+A shared chat contributes short notes to its project. Every chat in the project, shared or private, carries the project's live notes as one block in its system message (`## Project notes`, one `- <note>` line per note, oldest first), right after the project instructions. A chat keeps the block its notes session started with (`notes_block`, frozen with `notes_session_at`), so a note written mid-session does not change its system message; a session ends after 30 minutes with no turn in the chat, and the next turn freezes the current notes (agent-loop.md section 7). A chat in the default project carries no block. Notes are written in the background from a shared chat once it has been quiet for 10 minutes (memory.md section 11); the owner can edit or delete any of them.
 
 ```json
 {
@@ -455,7 +455,7 @@ Lists a project's live notes and sizes its notes block. Not paged: the block is 
 
 - `notes` excludes tombstones. A client groups them by `chat_id` (a heading per source chat, from `chat_title`).
 - `tokens_used` is the estimated size of the rendered notes block every chat in the project carries: its characters over four, rounded up, and `0` with no notes.
-- `token_cap` is the size the block is held under (600). Extraction merges or retires its own older notes to stay under it, never an owner-edited one. (Until the background extraction lands, nothing enforces the cap: the meter only reports it.)
+- `token_cap` is the size the block is held under (600). Extraction merges or drops its own older notes to stay under it, never an owner-edited one (memory.md 11.2).
 
 Response `200 OK`, or `404` if no such project (detail `unknown project: <id>`).
 
@@ -464,7 +464,7 @@ Response `200 OK`, or `404` if no such project (detail `unknown project: <id>`).
 Replaces a note's text as the owner. Body: `{ "content": "Budget is fixed at 10k." }`.
 
 - `content` is required, one line: whitespace runs (newlines included) collapse to one space and the ends are trimmed, then it must be 1..500 chars, else `422`.
-- The note becomes `owner_edited`, so extraction never rewrites it, and every chat in the project drops the notes block it froze so its next turn reads the edit. (Until the background extraction lands, nothing rewrites notes, so the edit only reaches the prompt.)
+- The note becomes `owner_edited`, so extraction never rewrites it, and every chat in the project drops the notes block it froze so its next turn reads the edit.
 - The Mac then warms the project's new prompt in the background (agent-loop.md section 7.5).
 
 Response `200 OK`, the updated Project note (Section 3.5), or `404` if no such note or it was deleted (detail `unknown note: <id>`).

@@ -127,6 +127,7 @@ from orchestrator.models_rest import (
     record_pin,
 )
 from orchestrator.models_rest import router as models_router
+from orchestrator.note_extraction import ExtractionScheduler, extract_chat, extraction_loop
 from orchestrator.project_notes import render_notes_block
 from orchestrator.prompt_anchor import anchor_prompt_cache as send_prompt_anchor
 from orchestrator.prompt_anchor import warm_key
@@ -552,6 +553,68 @@ def submit_project_warm(project_id: str) -> str | None:
     return key
 
 
+# Remembers which quiet shared chats it queued, so a scan does not queue one twice.
+_extraction_scheduler = ExtractionScheduler()
+
+
+def _poll_extraction() -> None:
+    """Queue an extraction for each shared chat that has gone quiet (memory.md 11).
+
+    One scan of :func:`orchestrator.note_extraction.extraction_loop`, run on a worker
+    thread since it reads the store. Each chat is queued on the background model work
+    queue under ``extract:<chat id>``, so a second request for the same chat replaces
+    the waiting one.
+    """
+    _extraction_scheduler.poll(
+        store,
+        now=_wall_clock(),
+        default_project_id=default_project_id(),
+        submit=_submit_extraction,
+    )
+
+
+def _submit_extraction(chat_id: str) -> None:
+    """Queue the extraction of one chat's new messages on the background queue.
+
+    Arguments:
+        chat_id: The chat to read.
+    """
+    background_work.submit(f"extract:{chat_id}", functools.partial(_run_extraction, chat_id))
+
+
+async def _run_extraction(chat_id: str) -> None:
+    """Run one queued extraction: write notes from a shared chat's new messages.
+
+    Runs on the background work queue, so a live turn cancels it at any ``await`` and
+    it runs again later, reading from the same watermark. It reads the model in use
+    and takes that model's lease in one step when it runs, never at submit, and holds
+    it for every model call of the job (the extraction and any cap merge). A change
+    to the project's notes queues a warm of its prompt (:func:`submit_project_warm`).
+
+    Arguments:
+        chat_id: The chat to read.
+    """
+    client = get_model_client()
+    if not hasattr(client, "stream"):
+        return
+    default_id = await asyncio.to_thread(default_project_id)
+    # Read and held in one step, with no await between, so a switch saved meanwhile
+    # either is seen here or defers its unload until this lease ends.
+    tag = selected_model()
+    lease = model_usage.acquire(tag)
+    try:
+        await extract_chat(
+            chat_id,
+            store=store,
+            client=client,
+            model=tag,
+            default_project_id=default_id,
+            on_notes_changed=submit_project_warm,
+        )
+    finally:
+        lease.release()
+
+
 def _submit_warm(project: Project, chat_id: str) -> str:
     """Queue a chat's warm keyed by the prompt it would send now (:func:`warm_key`).
 
@@ -731,7 +794,10 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     sweepers are started for the process lifetime and cancelled cleanly on shutdown.
     So is the background model work queue (:mod:`orchestrator.background_work`),
     which runs note extraction and pre-warms only while no live turn uses the model;
-    shutdown cancels the job it is running and drops the ones waiting.
+    shutdown cancels the job it is running and drops the ones waiting. The note
+    extraction scan (:func:`orchestrator.note_extraction.extraction_loop`) runs
+    beside the sweepers: every minute it queues an extraction for each shared chat
+    that has gone quiet, and it skips while the store is locked.
 
     When a sidecar socket is configured, the sync acceptor starts too (sync.md 14):
     in the background it learns the Mac's device id, brings ``tool_policy`` in step
@@ -759,7 +825,10 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             "content (potential PII). Unset SOTTO_AUDIT_DEBUG to record metadata only."
         )
     interval = _RETENTION_CONFIG.sweep_interval_hours * _SECONDS_PER_HOUR
-    sweepers = [asyncio.create_task(_retention_sweep_loop(interval))]
+    sweepers = [
+        asyncio.create_task(_retention_sweep_loop(interval)),
+        asyncio.create_task(extraction_loop(_poll_extraction), name="note extraction"),
+    ]
     background_work.start()
     if _audit_config.retention.sweeps and _audit_config.retention.window_seconds is not None:
         window = _audit_config.retention.window_seconds

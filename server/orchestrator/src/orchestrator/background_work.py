@@ -98,7 +98,7 @@ class _Running:
     stopped_for: str | None = field(default=None)
 
 
-def _store_locked() -> bool:
+def store_locked() -> bool:
     """Whether the stores cannot be read: a panic lock, or encryption on with no key.
 
     Returns:
@@ -343,7 +343,7 @@ class BackgroundModelWork:
         """
         if not self._pending or self._live:
             return None
-        if _store_locked():
+        if store_locked():
             # Nothing announces an unlock here, so look again after a grace.
             self._saw_lock = True
             return self.idle_grace_s

@@ -303,8 +303,8 @@ the **phone edge** and in **packaging**:
   Only the first turn titles a chat. A test that counts a fake model's calls must expect the
   extra title call on a turn that titles its chat (`chat_titles.is_title_request` filters it).
   The fused `/v1/voice/turn` fallback does not title its chats.
-  **Chat organization: server state and REST landed (PR 1); prompt and pre-warm landed
-  (PR 2); extraction and both apps open.** A chat now carries `origin` (`app` / `wake`), `hidden`, `pinned`,
+  **Chat organization: server state and REST landed (PR 1); prompt, pre-warm and note
+  extraction landed (PR 2); both apps open.** A chat now carries `origin` (`app` / `wake`), `hidden`, `pinned`,
   `shared`, `last_activity_at` (the list sort key, newest activity first) and `user_turns`,
   and a project carries short notes (the `project_notes` table, sealed like messages) that
   shared chats feed. The migration backfills `last_activity_at` from each chat's newest
@@ -416,8 +416,28 @@ the **phone edge** and in **packaging**:
   `_ANCHOR_TIMEOUT_S`. The hooks are in the REST layer, not the store, because a store
   callback would fire for every store a test builds while the warm reads `main.store`; so
   **extraction (which writes through the store) must call `main.submit_project_warm` itself
-  after a write that changed a project's notes**. Still
-  open: extraction, and neither app shows any of it. Also
+  after a write that changed a project's notes**. Note extraction is the second job
+  (`note_extraction`, memory.md section 11): a lifespan scan (`extraction_loop`, every
+  `EXTRACT_POLL_S` 60 s, skipped while locked) queues `extract:<chat id>` for each shared
+  chat in a non-default project that has had no turn for `EXTRACT_QUIET_S` (600 s) and has a
+  turn past its watermark (`ExtractionScheduler`, which queues one chat state once and retries
+  an unchanged one only after 30 minutes). The job (`main._run_extraction`) reads
+  `selected_model()` and holds its lease when it runs, reads the messages after the
+  watermark (about 16,000 characters a pass), and asks for `{"add", "retire"}` JSON with the
+  chat quoted as escaped JSON data the instructions call untrusted; every model call is
+  tool-free, temperature 0.2, bounded by 120 s. `parse_extraction` keeps only short
+  third-person statements (`clean_note`: one line, 2 words to 280 characters, no question, no
+  heading, no order-word opener, no "you", no known injection phrase), so the 280-character
+  limit drops a long note rather than truncating it. Retire ids are limited to notes from a
+  chat that the owner did not edit. The write is `replace_chat_notes` with the watermark pair;
+  a `NotesWriteRefused` or `KeyError` (chat private, moved, or deleted mid-call) is a debug log
+  and no write, and a bad answer writes nothing (watermark kept). `enforce_cap` then merges
+  each source chat's own notes, then drops the oldest unedited ones, until the block is under
+  `NOTES_TOKEN_CAP`; owner-edited notes are never touched. The warm callback runs inside the
+  same worker-thread call as each changing write, so a job preempted after its write still
+  warms, and a rerun with nothing new still holds the cap. The live eval
+  (`tests/eval/test_note_extraction_live.py`, `gpu`, six fixtures) has not been run on the mini
+  yet; PR 2's results must come from it. Still open: neither app shows any of it. Also
   open, and to settle **before memory recall is enabled on the mini**: recall hits now ride
   the turn note as `Related memories:`, but the persona (`agent.SYSTEM_PROMPT`) still says
   the note gives only the time and the delivery mode and must never be quoted, and the
