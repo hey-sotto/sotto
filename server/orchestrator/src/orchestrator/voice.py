@@ -725,8 +725,10 @@ async def _drive_turn(
         main.store.append_message(chat_id, Message(role="user", content=transcript.text))
         main.store.append_message(chat_id, Message(role="assistant", content=assistant_text))
         # The fused path is the app's own voice mode, never the wake overlay, so the
-        # turn counts as an app turn (api.md 7.8): it promotes a hidden chat.
-        main.record_user_turn(chat_id, origin="app")
+        # turn counts as an app turn (api.md 7.8): it promotes a hidden chat. An empty
+        # transcript is no user turn, as on the completion path, so it counts nothing.
+        if transcript.text:
+            main.record_user_turn(chat_id, origin="app")
 
         yield _sse_event(
             "done",

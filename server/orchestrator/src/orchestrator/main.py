@@ -1257,20 +1257,29 @@ def resolve_project_chat(
         the caller can thread its instructions into the turn
         without a second store lookup.
 
+    A project deleted between its lookup and the chat's creation is a 404 when the
+    client named it. When the client named none, the deleted project was the
+    default one, an id the client never saw, so the default is resolved once more
+    (which recreates it) and the chat is created there.
+
     Raises:
-        APIError: 404 ``project_not_found`` for an unknown project, including one
-            deleted between its lookup and the chat's creation, or 404
+        APIError: 404 ``project_not_found`` for an unknown project, including a
+            named one deleted between its lookup and the chat's creation, or 404
             ``chat_not_found`` for an unknown chat under the resolved project.
     """
     project = _resolve_project(project_id)
 
     if chat_id is None:
         try:
-            chat_id = store.create_chat(
-                project.id, title=new_chat_title, origin=origin, hidden=origin == WAKE_ORIGIN
-            ).id
+            chat_id = _create_turn_chat(project, new_chat_title, origin)
         except KeyError as exc:
-            raise _project_not_found(project.id) from exc
+            if project_id is not None:
+                raise _project_not_found(project.id) from exc
+            project = _resolve_project(None)
+            try:
+                chat_id = _create_turn_chat(project, new_chat_title, origin)
+            except KeyError as again:
+                raise _project_not_found(project.id) from again
     else:
         chat = store.get_chat(chat_id)
         if chat is None or chat.project_id != project.id:
@@ -1283,6 +1292,25 @@ def resolve_project_chat(
             )
 
     return project, chat_id
+
+
+def _create_turn_chat(project: Project, title: str | None, origin: ChatOrigin) -> str:
+    """Create the chat a turn starts, hidden when the wake overlay sent the turn.
+
+    Arguments:
+        project: The project the chat belongs to.
+        title: The title it starts with, or None.
+        origin: Where the turn came from (api.md 7.8).
+
+    Returns:
+        The new chat's id.
+
+    Raises:
+        KeyError: If the project was deleted since it was resolved.
+    """
+    return store.create_chat(
+        project.id, title=title, origin=origin, hidden=origin == WAKE_ORIGIN
+    ).id
 
 
 # A phone-chosen turn id (api.md 7.7): a ULID or a hyphenated UUID fits.
@@ -1321,7 +1349,7 @@ def _check_turn_id(value: str | None) -> str | None:
     return value
 
 
-def _check_origin(value: str | None) -> ChatOrigin:
+def _origin_from_header(value: str | None) -> ChatOrigin:
     """Return where a turn came from, from its ``X-Sotto-Origin`` header (api.md 7.8).
 
     Only the phone's wake overlay sends the header, with the value ``wake``. A chat
@@ -1944,7 +1972,7 @@ async def chat_completions(
         )
     # Refused before any routing side effect, so a bad id never leaves a chat behind.
     turn_id = _check_turn_id(x_sotto_turn_id)
-    origin = _check_origin(x_sotto_origin)
+    origin = _origin_from_header(x_sotto_origin)
 
     history = [ModelMessage(role=m.role, content=m.content) for m in request.messages]
     # A client whose reply is spoken (the app's on-device voice mode) sets X-Sotto-Voice,

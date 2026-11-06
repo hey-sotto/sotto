@@ -195,7 +195,7 @@ client.chat.completions.create(
 3. If neither is present:
    - `project_id` defaults to the server's configured default project (so a stock client with no Sotto awareness still works).
    - `chat_id` absent means "start a new chat." The server creates a chat via `ChatStore.create_chat(project_id)` and MUST return the new id to the client.
-4. A `project_id` that does not exist MUST return `404 not_found`, `code` `project_not_found`, including a project deleted between its lookup and the creation of the turn's new chat. A `chat_id` that does not exist under the resolved project MUST return `404 not_found`, `code` `chat_not_found`.
+4. A `project_id` that does not exist MUST return `404 not_found`, `code` `project_not_found`, including a named project deleted between its lookup and the creation of the turn's new chat. When the request named no project and the default project is deleted in that window, the server resolves the default once more (recreating it) and creates the chat there, rather than answering a 404 about an id the client never sent. A `chat_id` that does not exist under the resolved project MUST return `404 not_found`, `code` `chat_not_found`.
 
 ### 7.4 Echoing ids back to the client
 
@@ -266,9 +266,9 @@ Most "Hey Sotto" requests are one-off commands ("set a timer"), and listing each
 
 - **Value.** `wake` is the only accepted value, matched exactly after trimming surrounding whitespace. Any other non-blank value (`app` included, and `Wake`) is a `400` `invalid_request_error` with `code` `invalid_origin` and `param` `X-Sotto-Origin`, returned before any side effect: no chat or project is created and no message is written.
 - **Absent.** A missing, blank, or whitespace-only header means the turn came from the app. The chat it creates is an ordinary listed chat with `origin` `app`.
-- **A chat it creates** (no `chat_id`, `store` not `false`) has `origin` `wake` and `hidden` `true`: it appears only under the drawer's "Voice commands" row (`GET /v1/chats?hidden=true`, `data-and-rest.md` 4.5), not in the chat list. A chat the turn names keeps its own origin.
+- **A chat it creates** (no `chat_id`, `store` not `false`) has `origin` `wake` and `hidden` `true`: the apps show it under the drawer's "Voice commands" row (`GET /v1/chats?hidden=true`, `data-and-rest.md` 4.5), not in the chat list. The visible chat list is `GET /v1/chats?hidden=false`, and that filter is the client's to send: an unfiltered `GET /v1/chats` includes hidden chats too. A chat the turn names keeps its own origin, so a wake turn on a listed app chat leaves it listed.
 
-**Every recorded turn counts.** When a turn stores its user message (anything but `store: false`, which records nothing, 7.5), the server counts it on the chat (`user_turns`) and moves the chat's `last_activity_at` to now, so the chat list (ordered by last activity) puts it first. The fused `POST /v1/voice/turn` does the same when it stores its transcript, as an app turn.
+**Every recorded turn counts.** When a turn stores its user message (anything but `store: false`, which records nothing, 7.5), the server counts it on the chat (`user_turns`) and moves the chat's `last_activity_at` to now, so the chat list (ordered by last activity) puts it first. The fused `POST /v1/voice/turn` does the same when it stores a non-empty transcript, as an app turn; an empty transcript, like a request with no user text, counts nothing.
 
 **Promotion.** A hidden chat moves into the chat list, permanently (`hidden` becomes `false`), when:
 

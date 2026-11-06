@@ -236,3 +236,68 @@ async def test_project_deleted_while_creating_chat_404s(
     assert error["code"] == "project_not_found"
     assert error["param"] == "project_id"
     assert isolated_store.list_chats().items == []
+
+
+async def test_wake_turn_on_listed_app_chat_keeps_it_listed(
+    client: httpx.AsyncClient, isolated_store: ChatStore
+) -> None:
+    """A wake turn that names an existing app chat never hides it or changes its origin."""
+    first = await _turn(client)
+    chat_id = first.headers["x-sotto-chat-id"]
+
+    second = await _turn(
+        client, origin="wake", chat_id=chat_id, project_id=first.headers["x-sotto-project-id"]
+    )
+
+    assert second.status_code == 200
+    chat = isolated_store.get_chat(chat_id)
+    assert chat is not None
+    assert (chat.origin, chat.hidden, chat.user_turns) == ("app", False, 2)
+
+
+async def test_padded_wake_origin_is_accepted(
+    client: httpx.AsyncClient, isolated_store: ChatStore
+) -> None:
+    """The value is matched after trimming surrounding whitespace (api.md 7.8)."""
+    response = await _turn(client, origin=" wake ")
+
+    assert response.status_code == 200
+    chat = isolated_store.get_chat(response.headers["x-sotto-chat-id"])
+    assert chat is not None
+    assert (chat.origin, chat.hidden) == ("wake", True)
+
+
+async def test_default_project_deleted_while_creating_chat_retries(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A turn that named no project never 404s on a default project deleted meanwhile.
+
+    The client sent no project id, so a 404 would name an id it never saw. The turn
+    resolves a fresh default project once and creates its chat there.
+    """
+    from orchestrator import main
+
+    stale = main.default_project()
+    create_chat = isolated_store.create_chat
+    calls: list[str | None] = []
+
+    def delete_first_then_create(*args: object, **kwargs: object) -> object:
+        calls.append(args[0] if args else kwargs.get("project_id"))  # type: ignore[arg-type]
+        if len(calls) == 1:
+            isolated_store.delete_project(stale.id)
+        return create_chat(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(isolated_store, "create_chat", delete_first_then_create)
+
+    response = await _turn(client, origin="wake")
+
+    assert response.status_code == 200
+    fresh = response.headers["x-sotto-project-id"]
+    assert fresh != stale.id
+    assert calls == [stale.id, fresh]
+    assert isolated_store.get_project(stale.id) is None
+    chat = isolated_store.get_chat(response.headers["x-sotto-chat-id"])
+    assert chat is not None
+    assert (chat.project_id, chat.origin, chat.hidden) == (fresh, "wake", True)

@@ -335,10 +335,12 @@ the **phone edge** and in **packaging**:
   stored user message (not `store: false`) calls `main.record_user_turn`, which counts the turn,
   moves `last_activity_at` to now, and promotes a hidden chat on any turn without the header or
   on its third turn (`chat_organization.PROMOTE_AFTER_USER_TURNS`). The fused `/v1/voice/turn`
-  records an app turn too. `update_chat`'s `default_project_id` defaults to `UNSET`, and a call
+  records an app turn too, unless its transcript is empty. Hiding needs the client's filter:
+  an unfiltered `GET /v1/chats` includes hidden chats, so the apps list `hidden=false`. `update_chat`'s `default_project_id` defaults to `UNSET`, and a call
   with `shared=True` that leaves it out raises `TypeError` (a guessed None would let a
-  default-project chat be shared), so every share must pass it. A project deleted between a
-  turn's lookup and its chat creation is a `404` `project_not_found` on both turn paths, and a
+  default-project chat be shared), so every share must pass it. A named project deleted between
+  a turn's lookup and its chat creation is a `404` `project_not_found` on both turn paths (a
+  deleted default project, which the client never named, is resolved once more instead), and a
   `PATCH` move on an unknown chat 404s before it can create the default project. Still open: the
   turn path does not carry notes (the specs mark that "until it lands"), and neither app shows
   any of it.

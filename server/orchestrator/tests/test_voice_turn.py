@@ -480,3 +480,31 @@ async def test_voice_turn_project_deleted_while_creating_chat_404s(
     assert audio.content == b""
     assert turn_id not in voice_mod._registry._turns
     assert fresh.list_chats().items == []
+
+
+@pytest.mark.parametrize("scripted", [{"transcript": ""}], indirect=True)
+async def test_voice_turn_with_empty_transcript_counts_nothing(
+    client: httpx.AsyncClient,
+    scripted: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An empty transcript is no user turn, so it neither counts nor promotes a chat.
+
+    The completion path skips a user message with no content the same way.
+    """
+    fresh = build_store("memory")
+    monkeypatch.setattr("orchestrator.main.store", fresh)
+    monkeypatch.setattr("orchestrator.main._default_project_id", None)
+    project = main.default_project()
+    wake = fresh.create_chat(project.id, origin="wake", hidden=True)
+    started = wake.last_activity_at
+
+    post, _audio, _events = await run_turn(
+        client, "voice-empty", query=f"&project_id={project.id}&chat_id={wake.id}"
+    )
+
+    assert post.status_code == 200
+    chat = fresh.get_chat(wake.id)
+    assert chat is not None
+    assert (chat.hidden, chat.user_turns) == (True, 0)
+    assert chat.last_activity_at == started
