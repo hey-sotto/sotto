@@ -67,7 +67,11 @@ from orchestrator.audio import router as audio_router
 from orchestrator.audio_contract import PEER_HEADER
 from orchestrator.audit import AuditLog, MetadataScrubbingAuditLog
 from orchestrator.audit_rest import router as audit_router
-from orchestrator.chat_organization import PROMOTE_AFTER_USER_TURNS, WAKE_ORIGIN
+from orchestrator.chat_organization import (
+    PROMOTE_AFTER_USER_TURNS,
+    WAKE_ORIGIN,
+    needs_notes_session,
+)
 from orchestrator.chat_titles import (
     PendingTitle,
     fallback_title,
@@ -121,6 +125,7 @@ from orchestrator.models_rest import (
     record_pin,
 )
 from orchestrator.models_rest import router as models_router
+from orchestrator.project_notes import render_notes_block
 from orchestrator.prompt_anchor import anchor_prompt_cache as send_prompt_anchor
 from orchestrator.rest import router as rest_router
 from orchestrator.schemas import (
@@ -355,6 +360,9 @@ def _anchor_context() -> TurnContext:
         enabled_tools=[],
         disabled_tools=[],
         project_instructions=project.instructions,
+        # A chat in the default project is in no project, so it never carries notes
+        # (session_notes_block), and neither does the anchor.
+        project_notes=None,
         now=current_turn_now(),
     )
     apply_turn_tools(
@@ -1683,6 +1691,57 @@ def _persist_user_message(
         record_user_turn(chat_id, origin=origin)
 
 
+def _wall_clock() -> float:
+    """Return the turn path's wall-clock time, as a Unix timestamp.
+
+    The one clock behind a chat's recorded activity and its notes sessions, so the
+    gap that ends a session is measured on the same clock that stamped the last
+    turn. Tests replace it to move time.
+
+    Returns:
+        The current Unix time in seconds.
+    """
+    return time.time()
+
+
+def session_notes_block(project_id: str | None, chat_id: str | None, *, record: bool) -> str | None:
+    """Return the project notes block a turn's system message carries (agent-loop.md 7).
+
+    A chat keeps the block its notes session started with, so its system message
+    stays byte-identical while notes change. A turn that starts a new session
+    (:func:`~orchestrator.chat_organization.needs_notes_session`) renders the current
+    notes and freezes them on the chat (:meth:`ChatStore.start_notes_session`, under
+    the project lock). Call it before the turn's user message is recorded.
+
+    A turn that records nothing (``store: false``) freezes nothing: it uses the
+    chat's block while its session is still open, else the current notes. So does a
+    turn with no chat. A chat in the default project, which is in no project,
+    carries no notes.
+
+    Arguments:
+        project_id: The turn's resolved project, or None.
+        chat_id: The turn's resolved chat, or None for a chatless turn.
+        record: Whether the turn is recorded on its chat.
+
+    Returns:
+        The notes block, or None when there are no live notes to show, the turn is
+        in the default project, or the chat was deleted while its session started.
+    """
+    if project_id is None or project_id == default_project_id():
+        return None
+    now = _wall_clock()
+    chat = store.get_chat(chat_id) if chat_id is not None else None
+    if chat is not None and not needs_notes_session(chat, now):
+        return chat.notes_block
+    if chat is None or not record:
+        return render_notes_block(store.list_notes(project_id))
+    try:
+        return store.start_notes_session(chat.id, at=now)
+    except KeyError:
+        # Deleted since it was read; storing the turn's message fails on it next.
+        return None
+
+
 def record_user_turn(chat_id: str, *, origin: ChatOrigin) -> None:
     """Count a stored user turn on its chat, which may promote a hidden chat.
 
@@ -1701,7 +1760,7 @@ def record_user_turn(chat_id: str, *, origin: ChatOrigin) -> None:
     """
     store.record_turn(
         chat_id,
-        at=time.time(),
+        at=_wall_clock(),
         promote_if_app_turn=origin != WAKE_ORIGIN,
         promote_after_user_turns=PROMOTE_AFTER_USER_TURNS,
     )
@@ -2272,10 +2331,15 @@ async def _run_routed_turn(
         web_search_configured=load_tools_config().searxng_url is not None,
         dispatch_enabled=_tool_dispatcher is not None,
     )
+    # Read before the user message is recorded below, which moves the chat's last
+    # activity to now and would hide the gap that ends a notes session.
+    ctx.project_notes = session_notes_block(project_id, chat_id, record=request.store is not False)
 
-    # Inject the turn's relevant global memories so a Work fact never surfaces in a
+    # Recall the turn's relevant global memories so a Work fact never surfaces in a
     # Home chat: the scope pre-filter lives in the retriever's index (memory.md
-    # section 2). Off by default, so this is a no-op until a deployment opts in.
+    # section 2). They ride the latest user message's note, not the system message
+    # (agent-loop.md 7.1). Off by default, so this is a no-op until a deployment
+    # opts in.
     ctx.memories = await _recall_memories(ctx, project.memory_overrides)
 
     # Persist the incoming user turn before generation so a barge-in still records

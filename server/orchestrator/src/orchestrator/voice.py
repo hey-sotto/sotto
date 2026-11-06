@@ -620,6 +620,9 @@ async def _drive_turn(
             enabled_tools=[],
             disabled_tools=[],
             project_instructions=project_instructions,
+            # Read before the turn is recorded on the chat (after the reply), the
+            # same session rule a text turn follows (agent-loop.md 7).
+            project_notes=main.session_notes_block(project_id, chat_id, record=True),
             voice=True,
             now=current_turn_now(),
         )
@@ -634,9 +637,10 @@ async def _drive_turn(
             web_search_configured=load_tools_config().searxng_url is not None,
             dispatch_enabled=main._tool_dispatcher is not None,
         )
-        # Inject the turn's relevant global memories, symmetric with the text path
+        # Recall the turn's relevant global memories, symmetric with the text path
         # (main._recall_memories): best-effort, scope-filtered, and off by default,
         # so a voice turn recalls exactly what a text turn in the same project would.
+        # They ride the transcript's turn note, not the system message.
         ctx.memories = await main._recall_memories(ctx, memory_overrides)
         # The reply holds the model it read until generation ends, so a switch
         # meanwhile defers unloading it (see orchestrator.model_usage). The hold is

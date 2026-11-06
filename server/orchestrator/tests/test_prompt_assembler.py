@@ -108,16 +108,69 @@ def test_a_voice_turn_note_says_spoken_and_a_text_turn_note_says_shown() -> None
     )
 
 
-def test_project_memory_and_rag_render_in_the_system_message() -> None:
-    """Memories and RAG chunks reach the system message."""
+def test_rag_renders_in_the_system_message_and_memories_do_not() -> None:
+    """RAG chunks reach the system message; recalled memories ride the turn note."""
     text = _system_text(
         _ctx(
             memories=["The user prefers metric units."],
             rag_chunks=[RagChunk(text="Launch is on Friday.", source="notes.md")],
         )
     )
-    assert "The user prefers metric units." in text
+    assert "The user prefers metric units." not in text
     assert "Launch is on Friday." in text
+
+
+def test_recall_hits_ride_the_latest_turn_note() -> None:
+    """The system message has no ``## Memory`` section, and the latest user message
+    ends with the turn's recall hits inside its note (agent-loop.md 7.1)."""
+    history = [
+        _user("what units do I like?"),
+        ModelMessage(role="assistant", content="Metric."),
+        _user("and for the recipe?"),
+    ]
+    memories = ["The user prefers metric units.", "Bakes on Sundays."]
+    messages, _ = PromptAssembler().build(_ctx(now=_NOW, history=history, memories=memories))
+    assert "## Memory" not in messages[0].content
+    assert "metric units" not in messages[0].content
+    assert messages[-1].content == (
+        "and for the recipe?\n\n[Sotto: Friday, 2026-08-21, 14:30 PDT. "
+        "Reply will be shown on screen.\n"
+        "Related memories:\n"
+        "- The user prefers metric units.\n"
+        "- Bakes on Sundays.]"
+    )
+    # The hits were recalled for the latest message, so an earlier one does not repeat them.
+    assert messages[1].content == "what units do I like?" + _TEXT_NOTE
+
+
+def test_recall_hits_keep_the_system_message_identical() -> None:
+    """A turn with hits and one without share one system message (the prompt cache)."""
+    with_hits, _ = PromptAssembler().build(_ctx(now=_NOW, memories=["Bakes on Sundays."]))
+    without, _ = PromptAssembler().build(_ctx(now=_NOW))
+    assert with_hits[0].content == without[0].content
+
+
+def test_a_recall_hit_is_kept_on_one_line() -> None:
+    """A memory's own line breaks are folded, so it cannot open a line in the note."""
+    messages, _ = PromptAssembler().build(_ctx(memories=["Likes\n## tea   and\ncake"]))
+    assert messages[-1].content.endswith("Related memories:\n- Likes ## tea and cake]")
+
+
+def test_notes_block_follows_project_instructions() -> None:
+    """The project notes block sits right after the project instructions."""
+    notes = "## Project notes\n- The tomatoes go in the north bed."
+    ctx = _ctx(
+        project_instructions="Plan the beds.",
+        project_notes=notes,
+        rag_chunks=[RagChunk(text="Launch is on Friday.", source="notes.md")],
+    )
+    text = _system_text(ctx)
+    assert "## Project instructions\nPlan the beds.\n\n" + notes + "\n\n## Retrieved" in text
+
+
+def test_no_project_notes_adds_nothing() -> None:
+    """A turn with no notes block is exactly the prompt it was without the feature."""
+    assert _system_text(_ctx(project_notes=None)) == SYSTEM_PROMPT
 
 
 def test_history_follows_the_system_message_in_order() -> None:
@@ -190,11 +243,12 @@ def test_catalog_tools_say_calling_is_off_when_dispatch_is_off() -> None:
 
 
 def test_sections_render_in_inside_out_order() -> None:
-    """Tools, then project instructions, then memory, then RAG (section 7)."""
+    """Tools, then project instructions, then project notes, then RAG (section 7)."""
     ctx = _ctx(
         enabled_tools=[ToolSpec("get_time", "Tell the time.", _PARAMS, "server")],
         disabled_tools=[ToolSpec("send_sms", "Send a text.", _PARAMS, "client", enabled=False)],
         project_instructions="Stay on topic.",
+        project_notes="## Project notes\n- Launch moved to Monday.",
         memories=["The user prefers metric units."],
         rag_chunks=[RagChunk(text="Launch is on Friday.", source="notes.md")],
     )
@@ -203,11 +257,11 @@ def test_sections_render_in_inside_out_order() -> None:
         text.index("## Tools you can call"),
         text.index("## Tools that exist but are OFF"),
         text.index("## Project instructions"),
-        text.index("## Memory"),
+        text.index("## Project notes"),
         text.index("## Retrieved context"),
     ]
     assert order == sorted(order)
-    assert "The user prefers metric units." in text
+    assert "## Memory" not in text
     assert "Launch is on Friday." in text
 
 

@@ -271,7 +271,7 @@ def test_scope_filter_hides_other_projects_and_no_project_sees_only_global() -> 
 
 
 def test_recall_texts_feed_the_assembled_prompt() -> None:
-    """Recalled memory text injects into the system prompt (spec section 6)."""
+    """Recalled memory text rides the latest user message's note (spec section 6)."""
     store, index = InMemoryMemoryStore(), InMemoryVectorIndex()
     _seed(store, index, content="Prefers 24-hour time.", similarity=0.90)
     retriever = _retriever(store, index, _QueryEmbedder())
@@ -287,7 +287,8 @@ def test_recall_texts_feed_the_assembled_prompt() -> None:
     )
     messages, _ = PromptAssembler().build(ctx)
 
-    assert "Prefers 24-hour time." in messages[0].content
+    assert "Prefers 24-hour time." not in messages[0].content
+    assert messages[-1].content.endswith("Related memories:\n- Prefers 24-hour time.]")
 
 
 def test_load_memory_retrieval_config_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -359,11 +360,12 @@ def test_recall_config_override_can_disable_a_project() -> None:
 async def test_chat_completion_injects_recalled_memory_into_the_model_prompt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A completion turn injects recalled memory into the model's system prompt.
+    """A completion turn injects recalled memory into the model's prompt.
 
     Exercises the request-path wiring end to end: with the process retriever seeded
-    and enabled, the memory text reaches the assembled system message the backend
-    receives (memory.md section 6). The backend is the scripted double, so the turn
+    and enabled, the memory text reaches the latest user message's note in the
+    request the backend receives, and stays out of the system message (memory.md
+    section 6). The backend is the scripted double, so the turn
     stays GPU-free and records the request it was handed.
     """
     from orchestrator.main import app, get_model_client
@@ -394,8 +396,9 @@ async def test_chat_completion_injects_recalled_memory_into_the_model_prompt(
         app.dependency_overrides.pop(get_model_client, None)
 
     assert response.status_code == 200
-    system_prompt = backend.calls[0].messages[0].content
-    assert "Prefers 24-hour time." in system_prompt
+    sent = backend.calls[0].messages
+    assert "Prefers 24-hour time." not in sent[0].content
+    assert sent[-1].content.endswith("Related memories:\n- Prefers 24-hour time.]")
 
 
 async def test_project_memory_override_suppresses_recall_in_the_request_path(
@@ -439,5 +442,6 @@ async def test_project_memory_override_suppresses_recall_in_the_request_path(
         app.dependency_overrides.pop(get_model_client, None)
 
     assert response.status_code == 200
-    system_prompt = backend.calls[0].messages[0].content
-    assert "Prefers 24-hour time." not in system_prompt
+    sent = backend.calls[0].messages
+    assert all("Prefers 24-hour time." not in (message.content or "") for message in sent)
+    assert "Related memories:" not in (sent[-1].content or "")

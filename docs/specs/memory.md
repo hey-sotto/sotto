@@ -329,7 +329,15 @@ class MemoryStore(ABC):
 
 `MemoryHit` carries `memory: Memory` and `similarity: float`. Marking rows as "used" happens when they are actually injected into a prompt, not merely retrieved; the agent loop calls a `mark_used(ids)` (or `retrieve(..., mark_used=True)`) after the budget cut so a row dropped by the budget does not get credited.
 
-Prompt assembly order is fixed by the design (`docs/index.html`, section 13): system prompt, enabled tools (callable) plus disabled tools (visible catalog), project instructions, then global memories, then RAG chunks, then the recent message window. Injected memories render as a plain bulleted block under a stable header, e.g. `Things to remember:`; no markdown leaks into spoken output because the speech path strips it upstream, but keep memory text plain regardless.
+Recalled memories are **not** in the system message. The system message holds what is stable across a chat session (persona, tools, project instructions, the session's project notes block, RAG chunks), and recall hits change from turn to turn, so a `## Memory` section there made the model runner re-read the whole prompt and history on every turn with recall on (about 100 s with 6K tokens of history on the mini; agent-loop.md 7.3). Instead the hits recalled for the latest user message ride that message's turn note (agent-loop.md 7.1), before its closing bracket, as a `Related memories:` line and one `- {memory}` line each, every memory folded onto one line:
+
+```
+[Sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be shown on screen.
+Related memories:
+- Prefers 24-hour time.]
+```
+
+The note is memoized with the message (`turn_notes.TurnNoteMemo`), hits included, so an earlier user message renders the same bytes on every later turn of its chat and the runner's cached prefix runs through it. An earlier message the memo misses gets this turn's note without the hits (they were recalled for the latest message). Keep memory text plain: no markdown leaks into spoken output because the speech path strips it upstream, but the note is plain text regardless.
 
 ### Migrations
 
@@ -408,12 +416,15 @@ Each `data` entry carries exactly the fields the confirm `POST /v1/memories` nee
 
 ### Example: retrieval inside a turn (server-internal, illustrative)
 
-A chat in project `Work` asks "when can I push the release?". The orchestrator embeds the query, runs the scope-filtered KNN, and injects:
+A chat in project `Work` asks "when can I push the release?". The orchestrator embeds the query, runs the scope-filtered KNN, and injects the hits into that message's turn note:
 
 ```
-Things to remember:
+when can I push the release?
+
+[Sotto: Tuesday, 2026-11-03, 15:10 PST. Reply will be shown on screen.
+Related memories:
 - Deploy window for the Work project is Tuesdays after 6pm.
-- Prefers 24-hour time.
+- Prefers 24-hour time.]
 ```
 
 The first hit is the project memory above (high similarity, allowed because `project_id` matches). The second is a global preference. A `Home` project's "deploy" memory, if one existed, is never a candidate because the scope pre-filter excluded it before the top-k cut.

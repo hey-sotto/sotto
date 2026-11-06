@@ -12,7 +12,7 @@ In scope:
 
 - The `ModelClient` protocol and its mockable boundary (no GPU, no network in CI).
 - The agent loop that replaces `run_agent_turn`, including streaming token output and the tool-call dispatch loop.
-- Inside-out prompt assembly: system, enabled tools plus disabled catalog, project instructions, memories, RAG chunks, recent window.
+- Inside-out prompt assembly: system, enabled tools plus disabled catalog, project instructions, the session's project notes, RAG chunks, recent window (recalled memories ride the latest user message's note).
 - Model selection: every turn runs on the one selected server model (#418). The phone's on-device E4B fallback is the app's concern.
 - The deterministic scripted fake model used by tests on both sides of the contract.
 - The OpenAI-compatible streaming wire format the loop emits, including how client-executed tool calls round-trip.
@@ -197,7 +197,8 @@ class TurnContext:
     enabled_tools: list[ToolSpec]        # callable; passed to the model as functions
     disabled_tools: list[ToolSpec]       # catalog-only; folded into the system prompt
     project_instructions: str | None = None
-    memories: list[str] = field(default_factory=list)     # future; empty until the memory release
+    project_notes: str | None = None     # the session's frozen "## Project notes" block (section 7)
+    memories: list[str] = field(default_factory=list)     # recall hits; ride the turn note (section 7.1)
     rag_chunks: list["RagChunk"] = field(default_factory=list)
     max_tool_iterations: int = 8         # guards the server-side inner loop
     now: datetime | None = None          # tz-aware turn instant for the current-context block (section 7)
@@ -256,9 +257,11 @@ type AgentEvent = AssistantTextDelta | ClientToolCallRequested | TurnCompleted
    When the window holds no user message, the note ends the system message instead.
 3. Enabled tools as callable functions (returned separately, attached to `ModelRequest.tools`), plus the disabled tools as a visible-only catalog appended to the system message text.
 4. Project instructions, if the chat belongs to a project.
-5. Global memories, if any (future; empty list until that release).
+5. The project notes block (`ctx.project_notes`), frozen for the chat's session (below). Absent for a chat in the default project, which is in no project, and for a project with no live notes.
 6. Retrieved RAG chunks from project files or past chats.
 7. The recent message window (the sliding window over `ctx.history`).
+
+Recalled global memories are not a system section: they change from turn to turn, so they ride the latest user message's turn note (section 7.1; memory.md section 6).
 
 The single system `ModelMessage` carries blocks 1 through 6 as labeled sections; block 7 becomes the trailing `user`/`assistant`/`tool` messages. Concretely:
 
@@ -277,8 +280,8 @@ The single system `ModelMessage` carries blocks 1 through 6 as labeled sections;
           - place_call: start a phone call (disabled; ...)
           ## Project instructions
           <ctx.project_instructions>
-          ## Memory
-          <each ctx.memories item as a bullet>      # omitted when empty
+          ## Project notes                          # omitted when there are no notes
+          - <each live note, oldest first, on one line>
           ## Retrieved context
           [1] <rag chunk text>  (source: <file/chat ref>)
           [2] ...
@@ -286,8 +289,12 @@ The single system `ModelMessage` carries blocks 1 through 6 as labeled sections;
           [Sotto: <the note it was first sent with>]
 ...
 [user]    <latest user message>
-          [Sotto: <weekday>, <date>, <HH:MM> <zone>. Reply will be spoken: plain conversational speech with no markdown, code fences, bullets, or tables, a sentence or two unless asked for more.]
+          [Sotto: <weekday>, <date>, <HH:MM> <zone>. Reply will be spoken: plain conversational speech with no markdown, code fences, bullets, or tables, a sentence or two unless asked for more.
+          Related memories:                         # omitted when recall found nothing
+          - <each ctx.memories item>]
 ```
+
+**The notes block is frozen per session.** A project's notes change while its chats are open (extraction adds them in the background), and a changed system message re-reads the whole prompt (section 7.3). So a chat keeps the block its notes session started with. The turn path reads the chat before the turn is recorded on it (recording moves its last activity to now) and starts a new session when the chat has none yet, or when its last turn is more than 30 minutes ago (`chat_organization.needs_notes_session`, `NOTES_SESSION_GAP_S = 1800`). Starting one renders the project's live notes and freezes the block on the chat row in one transaction under the project lock (`ChatStore.start_notes_session`); otherwise the turn uses the chat's frozen `notes_block`, which only `ChatStore.get_chat` reads. The block is sealed at rest like a message, and since it lives on the chat row, a restart does not change it mid-session. The store clears a project's frozen blocks when the owner edits or deletes a note, or when a chat that fed the notes moves out, so those changes reach every chat on its next turn. A text turn and a voice turn follow the same rule. A `store: false` turn records nothing, so it freezes nothing: it uses its chat's block while that session is open, else the current notes. The prompt-cache anchor (section 7.3) covers the default project, which never carries notes.
 
 The notes block is static per model, never per turn: it is read from a shipped file keyed by the backend tag, so it is byte-identical across turns for a given model and does not break the prefix cache the way a changing value in the system message would (section 7.3). The notes are tuned offline on a separate tuning taskset and accepted once on the scored suite, so a model that gains nothing from them ships without a file.
 
@@ -325,16 +332,28 @@ message:
 With no `ctx.now` (a library caller or a test), the note carries only the delivery mode,
 for example `[Sotto: Reply will be shown on screen.]`.
 
-The latest user message always gets a fresh note from this turn's time and mode. An
-earlier user message keeps the note it was first sent with, so it renders to the same
-bytes on every later turn of its chat. History arrives from the client without notes, so
+The memories recalled for the latest user message (`ctx.memories`, memory.md section 6)
+ride its note too, before the closing bracket: a `Related memories:` line, then one
+`- {memory}` line per hit, each memory folded onto one line so it cannot open a line of
+its own:
+
+```
+[Sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be shown on screen.
+Related memories:
+- Prefers 24-hour time.]
+```
+
+The latest user message always gets a fresh note from this turn's time, mode, and recall
+hits. An earlier user message keeps the note it was first sent with, hits included, so it
+renders to the same bytes on every later turn of its chat. History arrives from the client without notes, so
 the production assembler remembers them in process: a bounded LRU memo
 (`turn_notes.TurnNoteMemo`, 4,096 entries, lock-guarded) keyed on the server-resolved
 `ctx.chat_id`, the message's position in the history, and a SHA-256 of its content. The
 latest message's note is written to the memo and never read from it, so the model never
 sees a stale "now". A turn with no chat id (`store: false`) uses no memo. An earlier
 message the memo misses (after a restart, or a client that edits its history) gets this
-turn's note, and that note is then remembered, so the miss costs one cold turn and the
+turn's note without the hits (they were recalled for the latest message), and that note
+is then remembered, so the miss costs one cold turn and the
 message renders the same from then on. A panic lock (`panic.lock()`) clears the memo,
 since it holds hashes of user messages. The eval's assemblers carry no memo, so a seeded
 history renders the same whatever ran before it.
@@ -359,9 +378,10 @@ mini's ~78 tokens/s. So:
 
 - The system message is byte-identical across modes and turns. Anything that differs
   inside it, even one word of persona, splits the whole tool block into separate cache
-  copies that evict each other.
-- Per-turn values (the time, the delivery mode) go at the end of the user message, after
-  the user's own words.
+  copies that evict each other. The project notes block is frozen per session for this
+  reason (section 7).
+- Per-turn values (the time, the delivery mode, the recall hits) go at the end of the user
+  message, after the user's own words.
 - An earlier user message is never rewritten (section 7.1), so a follow-up's prompt only
   grows and departs from the cached one after the previous turn.
 
