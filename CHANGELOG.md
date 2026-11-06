@@ -12,6 +12,12 @@ or `version:patch` merges into `main`.
 <!-- Do not remove or edit the marker line. -->
 <!-- new-release-below -->
 
+## [0.41.0] - 2026-11-06
+
+### Changed
+
+- feat(mac-app): pins, voice commands and project notes (#456) (@doyled-it)
+
 ## [0.40.0] - 2026-11-06
 
 ### Changed
