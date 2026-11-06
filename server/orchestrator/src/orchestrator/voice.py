@@ -644,12 +644,15 @@ async def _drive_turn(
         ctx.memories = await main._recall_memories(ctx, memory_overrides)
         # The reply holds the model it read until generation ends, so a switch
         # meanwhile defers unloading it (see orchestrator.model_usage). The hold is
-        # taken in the same step as the read, with no await between them.
+        # taken in the same step as the read, with no await between them. It is a
+        # live turn for as long as it holds the model, so background model work
+        # (note extraction, pre-warms) stops and waits (orchestrator.background_work).
         model = main.selected_model()
 
         worker = asyncio.create_task(synth_worker())
         async with (
             model_usage.hold(model),
+            main.background_work.live_turn(),
             aclosing(
                 run_agent_turn(
                     ctx,

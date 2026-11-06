@@ -332,3 +332,29 @@ async def test_a_sweep_that_removes_no_memory_keeps_the_turn_note_memo(
     await _sweep_once(store)
 
     assert len(_DEFAULT_TURN_NOTES) == 1
+
+
+async def test_a_sweep_that_raises_clears_the_turn_note_memo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A sweep that fails may already have committed soft-deletes, so the memo goes too."""
+    from orchestrator.agent import _DEFAULT_TURN_NOTES
+
+    class _CommittedThenFailed(InMemoryMemoryStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+
+        def sweep_retention(
+            self, now: float, config: RetentionConfig | None = None
+        ) -> RetentionReport:
+            self.calls += 1
+            raise RuntimeError("cap eviction failed after the expiry pass committed")
+
+    store = _CommittedThenFailed()
+    monkeypatch.setattr(main, "memory_store", store)
+    _remember_a_note()
+
+    await _sweep_once(store)  # type: ignore[arg-type]
+
+    assert len(_DEFAULT_TURN_NOTES) == 0

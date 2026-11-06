@@ -418,6 +418,31 @@ and `prompt_eval_duration` of 3 s or more is logged at warning as a cold prompt,
 values and the model tag. The duration test is needed because the MLX runner reports the
 whole prompt as `prompt_eval_count` even on a cache hit.
 
+### 7.4 Background model work yields to live turns
+
+Sotto serves one model, and Ollama answers one request at a time, so work the owner is not
+waiting on (note extraction, a project's prompt pre-warm) must never delay a live turn. That
+work goes through one queue (`background_work.background_work`, started and closed by the
+app lifespan):
+
+- One worker runs one job at a time, and only while no live turn uses the model, and only
+  after `IDLE_GRACE_S` (2 s) has passed since the last live turn ended.
+- A live turn marks itself where it takes the model lease and ends where it releases it: a
+  text turn calls `turn_started()` and passes `turn_finished` as the lease's `on_release`, so
+  a buffered return, a streamed reply's last byte, and a failure all end it once; a voice
+  turn enters `live_turn()` beside its `model_usage.hold`.
+- A turn that starts while a job runs cancels the job and puts it back at the front of the
+  queue (a newer job under the same key, if one arrived meanwhile, takes its place there).
+  A job must therefore be safe to cancel at any `await` and safe to run again.
+- Jobs are keyed (`submit(key, job)`); a waiting job under the same key is replaced in
+  place, so a burst of requests for the same work runs it once.
+- Nothing starts while the store is locked (a panic, or store encryption on with no key);
+  waiting jobs run after the unlock. A failed job is logged with its key and the worker
+  goes on. Shutdown cancels the running job and drops the waiting ones.
+- A job holds the model lease (`model_usage`) like any turn, so a model switch waits for
+  it, but it is not a live turn and never calls `turn_started`. The startup and switch
+  anchors (section 7.3) do not go through the queue.
+
 ## 8. The tool-call dispatch loop
 
 There are two nested behaviors. The inner loop is entirely inside the orchestrator and resolves server tools. The outer loop spans the network for client tools.

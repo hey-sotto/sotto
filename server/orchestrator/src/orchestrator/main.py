@@ -68,6 +68,7 @@ from orchestrator.audio import router as audio_router
 from orchestrator.audio_contract import PEER_HEADER
 from orchestrator.audit import AuditLog, MetadataScrubbingAuditLog
 from orchestrator.audit_rest import router as audit_router
+from orchestrator.background_work import background_work
 from orchestrator.chat_organization import (
     PROMOTE_AFTER_USER_TURNS,
     WAKE_ORIGIN,
@@ -198,6 +199,8 @@ async def _retention_sweep_loop(interval_seconds: float) -> None:
     forgets the turn-note memo, so the memory stops riding the earlier messages of
     open chats (memory.md section 6). Purging tombstones alone changes nothing a
     note carries, since those memories already left recall when they were tombstoned.
+    A sweep that raises forgets the memo too, since it may have committed an expiry
+    or an eviction before it failed.
 
     Arguments:
         interval_seconds: Seconds between sweeps.
@@ -209,16 +212,19 @@ async def _retention_sweep_loop(interval_seconds: float) -> None:
         # mount point a reconnect could recreate a fresh empty DB (issue #312).
         if panic.is_locked():
             continue
+        removed = True
         try:
             report = await run_in_threadpool(
                 memory_store.sweep_retention, time.time(), _RETENTION_CONFIG
             )
-            if report.soft_deleted or report.cap_evicted:
-                forget_turn_notes()
+            removed = bool(report.soft_deleted or report.cap_evicted)
         except asyncio.CancelledError:
             raise
         except Exception:  # a sweep failure must not kill the periodic task
             logger.warning("memory retention sweep failed, will retry next cycle", exc_info=True)
+        finally:
+            if removed:
+                forget_turn_notes()
 
 
 def _log_eval_data() -> None:
@@ -553,6 +559,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     enforced. When a finite audit retention window is configured, a
     second sweeper enforces it so expired audit rows do not accumulate. Both
     sweepers are started for the process lifetime and cancelled cleanly on shutdown.
+    So is the background model work queue (:mod:`orchestrator.background_work`),
+    which runs note extraction and pre-warms only while no live turn uses the model;
+    shutdown cancels the job it is running and drops the ones waiting.
 
     When a sidecar socket is configured, the sync acceptor starts too (sync.md 14):
     in the background it learns the Mac's device id, brings ``tool_policy`` in step
@@ -581,6 +590,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         )
     interval = _RETENTION_CONFIG.sweep_interval_hours * _SECONDS_PER_HOUR
     sweepers = [asyncio.create_task(_retention_sweep_loop(interval))]
+    background_work.start()
     if _audit_config.retention.sweeps and _audit_config.retention.window_seconds is not None:
         window = _audit_config.retention.window_seconds
         sweepers.append(
@@ -602,6 +612,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         if acceptor is not None:
             await _shutdown_step("the sync acceptor", acceptor.aclose())
         await _shutdown_step("the sync hub", sync_hub.aclose())
+        await _shutdown_step("the background model work", background_work.aclose())
         background = [*sweepers, pin] if pin is not None else sweepers
         for task in background:
             task.cancel()
@@ -2107,8 +2118,13 @@ async def chat_completions(
     # reported model all name the same tag even if the pick changes mid-turn. The turn
     # holds that tag until it ends, so a switch meanwhile defers unloading it; the hold
     # is taken in the same step as the read, so no switch can land between the two.
+    #
+    # Taking the lease also makes this a live turn: background model work (note
+    # extraction, pre-warms) stops and waits until the lease is given back, however
+    # the turn ends (the buffered return, the streamed last byte, or a failure).
     model = selected_model()
-    lease = model_usage.acquire(model)
+    background_work.turn_started()
+    lease = model_usage.acquire(model, on_release=background_work.turn_finished)
     try:
         return await _complete_on_model(
             request,
