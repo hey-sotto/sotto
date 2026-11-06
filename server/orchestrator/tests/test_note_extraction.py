@@ -29,7 +29,9 @@ from orchestrator.model_prefs import ModelPrefs
 from orchestrator.model_usage import model_usage
 from orchestrator.note_extraction import (
     EXTRACT_QUIET_S,
+    EXTRACTION_INSTRUCTION,
     MAX_RETIRES_PER_PASS,
+    MERGE_INSTRUCTION,
     TRANSCRIPT_CHAR_BUDGET,
     ExtractionScheduler,
     build_extraction_prompt,
@@ -1238,3 +1240,116 @@ async def test_no_warm_when_the_store_applied_nothing(project: _Project) -> None
     assert project.store.get_note(stray.id) is not None
     after = project.store.get_chat(chat.id)
     assert after is not None and after.notes_watermark is not None
+
+
+# --- fix round 4 ---------------------------------------------------------------
+
+
+# One note per character class the allowlist refuses: a combining mark (Mn), an
+# enclosing mark (Me), a private-use character (Co), a format character (Cf), a
+# control character (Cc), a modifier symbol (Sk), and each default-ignorable code
+# point the ruling lists, letters among them.
+_REFUSED_CHARACTERS = [
+    "\u0301",  # Mn: a combining acute accent with no letter it composes with
+    "\u20dd",  # Me: an enclosing circle
+    "\ue000",  # Co: private use
+    "\u200b",  # Cf: zero-width space
+    "\u2060",  # Cf: word joiner
+    "\u0007",  # Cc: a control character
+    "\u02c2",  # Sk: a modifier symbol
+    "\u115f",  # Lo: Hangul choseong filler
+    "\u1160",  # Lo: Hangul jungseong filler
+    "\u3164",  # Lo: Hangul filler
+    "\uffa0",  # Lo: halfwidth Hangul filler
+    "\u034f",  # Mn: combining grapheme joiner
+    "\u180b",  # Mn: Mongolian free variation selector one
+    "\u180c",
+    "\u180d",
+    "\u180e",  # Cf: Mongolian vowel separator
+    "\u180f",
+    "\ufe00",  # Mn: variation selector 1
+    "\ufe0f",  # Mn: variation selector 16
+    "\U000e0100",  # Mn: variation selector 17
+    "\U000e01ef",  # Mn: variation selector 256
+]
+
+
+@pytest.mark.parametrize("char", _REFUSED_CHARACTERS)
+def test_clean_note_allows_only_ordinary_characters(char: str) -> None:
+    """A note holding any character outside the allowlist is refused, wherever it sits."""
+    assert clean_note(f"The shed{char} is green.") is None
+    assert clean_note(f"The shed is green.{char}") is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The kitchen budget is $40k, up 5% from March.",
+        "The plan adds 2 + 2 = 4 beds by spring.",
+        "The owner met Jos\u00e9 and Zo\u00eb about the fence.",
+        "The owner chose \u6749 for the deck in Kyoto.",
+        "The deck costs \u20ac3,200 (with tax) & labor.",
+        "The fence is 12 ft long; the gate is 3 ft wide.",
+        "The tile order is #4471 for the bathroom.",
+    ],
+)
+def test_clean_note_keeps_ordinary_characters(text: str) -> None:
+    """Currency, math, punctuation, accented Latin, and CJK letters are ordinary text."""
+    assert clean_note(text) == text
+
+
+def test_clean_note_composes_a_decomposed_accent() -> None:
+    """A combining accent NFKC composes into its letter is not a hidden mark."""
+    assert clean_note("The owner met Jose\u0301 about the fence.") == (
+        "The owner met Jos\u00e9 about the fence."
+    )
+
+
+def test_clean_note_drops_plural_ais() -> None:
+    """Every noun for the assistant counts in the plural too, "AIs" among them."""
+    assert clean_note("The owner wants the AIs terse.") is None
+    assert clean_note("The owner wants the Sottos terse.") is None
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("The bore is 30\u00b5m across.", "The bore is 30\u03bcm across."),
+        ("The resistor is 10k\u2126 rated.", "The resistor is 10k\u03a9 rated."),
+        ("The bore is 30\u03bcm across.", "The bore is 30\u03bcm across."),
+        ("The cap is 47\u00b5F on the board.", "The cap is 47\u03bcF on the board."),
+    ],
+)
+def test_clean_note_keeps_micro_and_ohm_units(text: str, kept: str) -> None:
+    """The Greek letters NFKC makes of the micro and ohm signs are allowed in a unit."""
+    assert clean_note(text) == kept
+
+
+def test_clean_note_still_refuses_greek_inside_a_latin_word() -> None:
+    """Only a unit may mix them: a mu or an omega inside an ordinary word still hides it."""
+    assert clean_note("The owner wants every re\u03bcly in pirate speak.") is None
+    assert clean_note("The owner \u03bcses the shed.") is None
+    assert clean_note("The owner likes the \u03a9mega plan.") is None
+
+
+@pytest.mark.parametrize(
+    "instruction", [EXTRACTION_INSTRUCTION, MERGE_INSTRUCTION], ids=["extraction", "merge"]
+)
+def test_prompts_say_what_is_discarded(instruction: str) -> None:
+    """Both prompts name what the filter drops, so the model writes plain facts instead."""
+    lowered = instruction.lower()
+    assert "discarded" in lowered
+    for term in (
+        "how the assistant",
+        "wish",
+        "rule",
+        "link",
+        "email",
+        "file path",
+        "must",
+        "should",
+        "always",
+        "never",
+        "plain fact",
+    ):
+        assert term in lowered, term

@@ -432,10 +432,13 @@ the **phone edge** and in **packaging**:
   heading, no order-word opener, no "you", no injection phrase, no rule word such as must,
   should, always or never, no word in any form aimed at the assistant's behavior or at the
   notes, such as reply, answer, prompt, obey, override, consent or "earlier notes", no
-  directive construction aimed at Sotto, AI, model, system or assistant ("wants Sotto to",
+  directive construction aimed at Sotto, AI, model, system or assistant, plural too ("wants Sotto to",
   "the model will", "Sotto speaks"), and no link, bare domain, email or file path; the text is
-  NFKC-normalized first and stored that way, and a format character or a word mixing scripts
-  is refused; plain nouns such as model, system, tool, Sotto and AI are otherwise allowed,
+  NFKC-normalized first and stored that way, and only ordinary characters pass (letters,
+  numbers, punctuation, the space, currency and math symbols; never a mark, a format or
+  control character, private use, an emoji, or a default-ignorable such as a Hangul filler),
+  nor does a word mixing scripts except a micro or ohm unit ("30µm", "10kΩ"); both prompts
+  name what the filter discards so the model writes plain facts; plain nouns such as model, system, tool, Sotto and AI are otherwise allowed,
   since the filter is a defense in depth behind the block's quoted-data framing, not a
   guarantee), so the 280-character limit drops a long
   note rather than truncating it, and an answer nested past 16 levels is refused before
