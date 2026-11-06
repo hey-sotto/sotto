@@ -488,9 +488,10 @@ the **phone edge** and in **packaging**:
   prompt and the new model has none of them cached; a dropped warm would leave the opened
   chat cold. A chat warm is a `main._ChatWarm` (project and chat), not a partial, so it can
   be keyed again; one for the default project's new-chat prompt is skipped, since the switch
-  anchors it. How many project prompts
-  survive an extraction plus its re-anchor on the mini is still to be measured at deploy and
-  recorded in agent-loop.md 7.5. The warm callback runs inside the same
+  anchors it. On the mini about five
+  prompt families stay warm at once (a snapshot survived four other prompts and went cold on
+  the fifth, measured 2026-11-06, agent-loop.md 7.5), so an extraction plus its re-warms
+  leaves room for about two other project prompts. The warm callback runs inside the same
   worker-thread call as each changing write, so a job preempted after its write still warms,
   and a rerun with nothing new still holds the cap. The rendered block now frames its notes as
   data: under `## Project notes` comes `project_notes.NOTES_FRAMING` ("These are facts recorded

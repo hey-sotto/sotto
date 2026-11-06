@@ -543,9 +543,12 @@ since the switch anchors that prompt itself (section 7.3), and neither is one wh
 project is gone. The re-anchor and a project's `warm-project:` job carry no model in their
 keys and stay queued.
 
-How many project prompts survive an extraction plus its re-anchor on the mini (the runner
-keeps at most 8 GiB of snapshots, section 7.3) has not been measured yet. It is to be
-measured at deploy and recorded here.
+Measured on the mini (2026-11-06, Ollama 0.32.5, `gemma4:31b-mlx`, prompts of about 1,330
+tokens): a prompt's snapshot survived four other distinct prompts (its re-read took 0.00 s)
+and was evicted by the fifth (16.4 s cold). So about five prompt families stay warm at once.
+An extraction or cap merge spends one of them, and the re-anchor and the re-warm of the
+chat that ran the last turn take two more, which leaves room for about two other project
+prompts before the oldest is read cold again.
 
 ## 8. The tool-call dispatch loop
 
