@@ -301,3 +301,80 @@ async def test_default_project_deleted_while_creating_chat_retries(
     chat = isolated_store.get_chat(response.headers["x-sotto-chat-id"])
     assert chat is not None
     assert (chat.project_id, chat.origin, chat.hidden) == (fresh, "wake", True)
+
+
+# --- A chat moved under a stale binding (api.md 7.3 rule 4) -------------------
+
+
+async def test_moved_chat_named_under_its_old_project_follows_the_chat(
+    client: httpx.AsyncClient, isolated_store: ChatStore
+) -> None:
+    """A chat moved elsewhere keeps working: the turn runs in its new project and says so."""
+    old = isolated_store.create_project("Old")
+    new = isolated_store.create_project("New")
+    chat = isolated_store.create_chat(old.id)
+    isolated_store.update_chat(chat.id, project_id=new.id)
+
+    response = await _turn(client, chat_id=chat.id, project_id=old.id, text="still here?")
+
+    assert response.status_code == 200
+    assert response.headers["x-sotto-project-id"] == new.id
+    assert response.headers["x-sotto-chat-id"] == chat.id
+    body = response.json()
+    assert (body["project_id"], body["chat_id"]) == (new.id, chat.id)
+    first_message = isolated_store.list_messages(chat.id).items[0]
+    assert (first_message.role, first_message.content) == ("user", "still here?")
+    assert [c.id for c in isolated_store.list_chats(old.id).items] == []
+
+
+async def test_moved_chat_streamed_turn_echoes_the_new_project(
+    client: httpx.AsyncClient, isolated_store: ChatStore
+) -> None:
+    """The streamed turn echoes the chat's real project in its headers too."""
+    old = isolated_store.create_project("Old")
+    new = isolated_store.create_project("New")
+    chat = isolated_store.create_chat(old.id)
+    isolated_store.update_chat(chat.id, project_id=new.id)
+
+    response = await client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "sotto",
+            "stream": True,
+            "messages": [{"role": "user", "content": "still here?"}],
+        },
+        headers={"X-Sotto-Project-Id": old.id, "X-Sotto-Chat-Id": chat.id},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["x-sotto-project-id"] == new.id
+    assert response.headers["x-sotto-chat-id"] == chat.id
+
+
+async def test_moved_chat_whose_old_project_is_gone_still_follows_the_chat(
+    client: httpx.AsyncClient, isolated_store: ChatStore
+) -> None:
+    """The chat wins even when the project the client still names was deleted."""
+    old = isolated_store.create_project("Old")
+    new = isolated_store.create_project("New")
+    chat = isolated_store.create_chat(old.id)
+    isolated_store.update_chat(chat.id, project_id=new.id)
+    isolated_store.delete_project(old.id)
+
+    response = await _turn(client, chat_id=chat.id, project_id=old.id)
+
+    assert response.status_code == 200
+    assert response.headers["x-sotto-project-id"] == new.id
+
+
+async def test_unknown_chat_named_under_a_project_is_still_404(
+    client: httpx.AsyncClient, isolated_store: ChatStore
+) -> None:
+    """Following a moved chat never invents one: an unknown chat id is still a 404."""
+    project = isolated_store.create_project("Home")
+
+    response = await _turn(client, chat_id="chat_missing", project_id=project.id)
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "chat_not_found"
+    assert isolated_store.list_chats().items == []

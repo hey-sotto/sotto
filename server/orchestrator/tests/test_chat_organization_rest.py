@@ -319,22 +319,27 @@ async def test_list_chats_hidden_filter_and_order(
     client: httpx.AsyncClient,
     isolated_store: ChatStore,
 ) -> None:
-    """hidden=true lists the voice commands, hidden=false the rest, newest activity first."""
+    """No filter and hidden=false list the chat list, true the voice commands, any both."""
     older = isolated_store.create_chat()
     newer = isolated_store.create_chat()
     voice = isolated_store.create_chat(origin="wake", hidden=True)
     isolated_store.record_turn(
         older.id, at=newer.created_at + 10, promote_if_app_turn=True, promote_after_user_turns=3
     )
+    isolated_store.record_turn(
+        voice.id, at=newer.created_at + 5, promote_if_app_turn=False, promote_after_user_turns=3
+    )
 
     listed = (await client.get("/v1/chats", params={"hidden": "false"})).json()
     hidden = (await client.get("/v1/chats", params={"hidden": "true"})).json()
-    everything = (await client.get("/v1/chats")).json()
+    unfiltered = (await client.get("/v1/chats")).json()
+    everything = (await client.get("/v1/chats", params={"hidden": "any"})).json()
 
     assert [c["id"] for c in listed["items"]] == [older.id, newer.id]
     assert [c["id"] for c in hidden["items"]] == [voice.id]
-    assert {c["id"] for c in everything["items"]} == {older.id, newer.id, voice.id}
-    assert everything["items"][0]["id"] == older.id
+    # An old client that sends no filter never sees the voice commands.
+    assert [c["id"] for c in unfiltered["items"]] == [older.id, newer.id]
+    assert [c["id"] for c in everything["items"]] == [older.id, voice.id, newer.id]
 
 
 async def test_list_chats_hidden_filter_combines_with_project(
@@ -351,9 +356,11 @@ async def test_list_chats_hidden_filter_combines_with_project(
     assert [c["id"] for c in response.json()["items"]] == [inside.id]
 
 
-@pytest.mark.parametrize("value", ["sometimes", "1", "0", "yes", "no", "on", "off", "True", ""])
+@pytest.mark.parametrize(
+    "value", ["sometimes", "1", "0", "yes", "no", "on", "off", "True", "Any", "all", ""]
+)
 async def test_list_chats_bad_hidden_is_422(client: httpx.AsyncClient, value: str) -> None:
-    """Only the literals true and false filter; any other value fails validation."""
+    """Only the literals true, false and any filter; any other value fails validation."""
     response = await client.get("/v1/chats", params={"hidden": value})
 
     assert response.status_code == 422
@@ -402,6 +409,46 @@ async def test_listing_projects_never_creates_the_default(
     listed = (await client.get("/v1/projects")).json()["items"]
 
     assert [(p["id"], p["is_default"]) for p in listed] == [(other["id"], False)]
+
+
+async def test_deleted_cached_default_is_not_trusted(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cached default deleted since is re-resolved, so the next default is flagged.
+
+    Earlier restarts can leave two projects named as the default. When the oldest
+    one goes, the other must read as the default at once, and a chat in it must
+    not be shareable.
+    """
+    monkeypatch.setattr("orchestrator.main._default_project_id", None)
+    oldest = isolated_store.create_project(main.DEFAULT_PROJECT_NAME)
+    assert main.default_project_id() == oldest.id
+    survivor = isolated_store.create_project(main.DEFAULT_PROJECT_NAME)
+    chat = isolated_store.create_chat(survivor.id)
+    isolated_store.delete_project(oldest.id)
+
+    assert main.default_project_id() == survivor.id
+    listed = (await client.get("/v1/projects")).json()["items"]
+    assert [(p["id"], p["is_default"]) for p in listed] == [(survivor.id, True)]
+    shared = await client.patch(f"/v1/chats/{chat.id}", json={"shared": True})
+    assert shared.status_code == 409
+    assert _error(shared.json())["code"] == "chat_not_in_project"
+
+
+async def test_deleted_cached_default_with_no_other_reads_as_none(
+    isolated_store: ChatStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the only default gone, there is no default, and none is created."""
+    monkeypatch.setattr("orchestrator.main._default_project_id", None)
+    only = isolated_store.create_project(main.DEFAULT_PROJECT_NAME)
+    assert main.default_project_id() == only.id
+    isolated_store.delete_project(only.id)
+
+    assert main.default_project_id() is None
+    assert isolated_store.list_projects().items == []
 
 
 # --- Notes -----------------------------------------------------------------------

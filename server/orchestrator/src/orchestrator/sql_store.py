@@ -45,12 +45,13 @@ from sqlalchemy import (
     literal,
     or_,
     select,
+    true,
     tuple_,
     type_coerce,
     update,
 )
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session, sessionmaker, undefer
 
 from orchestrator.db import make_engine, resolve_database_url, run_migrations, to_sync_url
 from orchestrator.memory_policy import MemoryOverrides
@@ -69,6 +70,7 @@ from orchestrator.store import (
     ConfirmPolicy,
     InMemoryChatStore,
     Message,
+    NotesDrop,
     Page,
     Project,
     ProjectId,
@@ -79,10 +81,12 @@ from orchestrator.store import (
     ToolScope,
     Unset,
     _chat_update_values,
+    _check_note_chat,
     _check_notes_write,
     _check_origin,
     _feeds_notes,
     decode_cursor,
+    drop_tombstoned,
     encode_cursor,
     require_default_project_id,
     resolve_enablement,
@@ -308,10 +312,14 @@ class SqlChatStore(ChatStore):
         return chat
 
     def get_chat(self, chat_id: ChatId) -> Chat | None:
-        """Fetch a chat by identifier. See ChatStore.get_chat."""
+        """Fetch a chat by identifier. See ChatStore.get_chat.
+
+        The one read that opens the chat's frozen notes block, a deferred column
+        every other read leaves on disk.
+        """
         with self._session_factory() as session:
-            row = session.get(ChatRow, chat_id)
-            return _to_chat(row) if row is not None else None
+            row = session.get(ChatRow, chat_id, options=[undefer(ChatRow.notes_block)])
+            return _to_chat(row, with_notes_block=True) if row is not None else None
 
     def list_chats(
         self,
@@ -380,8 +388,9 @@ class SqlChatStore(ChatStore):
                 has_live_notes=_has_live_notes(session, chat_id),
                 default_project_id=default_id,
             )
-            if values.pop(_DROP_NOTES, False):
-                _drop_chat_notes(session, chat_id, current.project_id)
+            drop: NotesDrop | None = values.pop(_DROP_NOTES, None)  # type: ignore[assignment]
+            if drop is not None:
+                _drop_chat_notes(session, chat_id, current.project_id, drop)
             if values:
                 session.execute(
                     update(ChatRow)
@@ -477,9 +486,9 @@ class SqlChatStore(ChatStore):
             if chat is None:
                 raise KeyError(f"unknown chat: {chat_id}")
             if _feeds_notes(_to_chat(chat), _has_live_notes(session, chat_id)):
-                _drop_chat_notes(session, chat_id, chat.project_id)
+                _drop_chat_notes(session, chat_id, chat.project_id, "all")
             else:
-                session.execute(delete(ProjectNoteRow).where(ProjectNoteRow.chat_id == chat_id))
+                _delete_notes_of(session, chat_id, "all")
             session.execute(delete(MessageRow).where(MessageRow.chat_id == chat_id))
             session.execute(
                 delete(ToolPolicyRow).where(
@@ -581,8 +590,13 @@ class SqlChatStore(ChatStore):
             _lock_projects(session, [project_id])
             if session.get(ProjectRow, project_id) is None:
                 raise KeyError(f"unknown project: {project_id}")
-            if chat_id is not None and session.get(ChatRow, chat_id) is None:
-                raise KeyError(f"unknown chat: {chat_id}")
+            if chat_id is not None:
+                chat = session.get(ChatRow, chat_id)
+                if chat is None:
+                    raise KeyError(f"unknown chat: {chat_id}")
+                # The project lock holds off a move into or out of it, so this
+                # check stands until the insert commits.
+                _check_note_chat(_to_chat(chat), project_id)
             return _insert_note(session, project_id, chat_id, content)
 
     def list_notes(
@@ -644,7 +658,9 @@ class SqlChatStore(ChatStore):
         checks hold at the write. SQLite takes no lock on that read, so a delete
         can still commit between it and the writes; the notes' foreign key then
         refuses the insert, and that is reported as the chat being gone. Only ids
-        and flags are compared in SQL, never the sealed note text.
+        and flags are compared in SQL, never the sealed note text: the project's
+        tombstones are opened here, in the locked transaction, to refuse an add
+        that would write a deleted note back.
         """
         try:
             with self._session_factory.begin() as session:
@@ -661,8 +677,19 @@ class SqlChatStore(ChatStore):
                         ProjectNoteRow.id.not_in(list(keep_ids)),
                     )
                 )
+                tombstones = (
+                    session.execute(
+                        select(ProjectNoteRow.content).where(
+                            ProjectNoteRow.project_id == expected_project_id,
+                            ProjectNoteRow.deleted == true(),
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
                 added = [
-                    _insert_note(session, expected_project_id, chat_id, content) for content in add
+                    _insert_note(session, expected_project_id, chat_id, content)
+                    for content in drop_tombstoned(add, tombstones)
                 ]
         except IntegrityError as exc:
             if self.get_chat(chat_id) is None:
@@ -671,18 +698,19 @@ class SqlChatStore(ChatStore):
         return added
 
     def delete_chat_notes(self, chat_id: ChatId) -> None:
-        """Remove a chat's notes and reset its watermark. See ChatStore.delete_chat_notes.
+        """Remove a chat's live notes and reset its watermark. See ChatStore.delete_chat_notes.
 
-        Locks the chat's project, then the chat, the module's lock order.
+        Locks the chat's project, then the chat, the module's lock order. The
+        chat's tombstones stay.
         """
         with self._session_factory.begin() as session:
             chat = _lock_chat(session, chat_id)
             if chat is None:
                 raise KeyError(f"unknown chat: {chat_id}")
             if _feeds_notes(_to_chat(chat), _has_live_notes(session, chat_id)):
-                _drop_chat_notes(session, chat_id, chat.project_id)
+                _drop_chat_notes(session, chat_id, chat.project_id, "live")
             else:
-                session.execute(delete(ProjectNoteRow).where(ProjectNoteRow.chat_id == chat_id))
+                _delete_notes_of(session, chat_id, "live")
             session.execute(
                 update(ChatRow)
                 .where(ChatRow.id == chat_id)
@@ -1064,15 +1092,32 @@ def _clear_frozen_blocks(session: Session, project_id: ProjectId) -> None:
     )
 
 
-def _drop_chat_notes(session: Session, chat_id: ChatId, project_id: ProjectId | None) -> None:
-    """Delete a chat's notes and tombstones and clear its project's frozen blocks.
+def _delete_notes_of(session: Session, chat_id: ChatId, drop: NotesDrop) -> None:
+    """Delete a chat's notes: every row it wrote, or only its live ones.
+
+    Arguments:
+        session: The open transactional session.
+        chat_id: The chat whose notes go.
+        drop: ``"all"`` to delete its tombstones too, ``"live"`` to keep them.
+    """
+    stmt = delete(ProjectNoteRow).where(ProjectNoteRow.chat_id == chat_id)
+    if drop == "live":
+        stmt = stmt.where(ProjectNoteRow.deleted == false())
+    session.execute(stmt)
+
+
+def _drop_chat_notes(
+    session: Session, chat_id: ChatId, project_id: ProjectId | None, drop: NotesDrop
+) -> None:
+    """Delete a chat's notes and clear its project's frozen blocks.
 
     Arguments:
         session: The open transactional session.
         chat_id: The chat whose notes go.
         project_id: The chat's project before any move in this transaction.
+        drop: ``"all"`` to delete its tombstones too, ``"live"`` to keep them.
     """
-    session.execute(delete(ProjectNoteRow).where(ProjectNoteRow.chat_id == chat_id))
+    _delete_notes_of(session, chat_id, drop)
     if project_id is not None:
         _clear_frozen_blocks(session, project_id)
 
@@ -1126,8 +1171,17 @@ def _to_project(row: ProjectRow) -> Project:
     )
 
 
-def _to_chat(row: ChatRow) -> Chat:
-    """Map a chat row to its dataclass (messages are not embedded)."""
+def _to_chat(row: ChatRow, *, with_notes_block: bool = False) -> Chat:
+    """Map a chat row to its dataclass (messages are not embedded).
+
+    Arguments:
+        row: The chat row.
+        with_notes_block: Whether to read the frozen notes block, which the caller
+            must have undeferred. Otherwise the block is None and never opened.
+
+    Returns:
+        The chat.
+    """
     return Chat(
         id=row.id,
         project_id=row.project_id,
@@ -1139,7 +1193,7 @@ def _to_chat(row: ChatRow) -> Chat:
         shared=bool(row.shared),
         last_activity_at=row.last_activity_at,
         user_turns=row.user_turns,
-        notes_block=row.notes_block,
+        notes_block=row.notes_block if with_notes_block else None,
         notes_session_at=row.notes_session_at,
         notes_watermark=row.notes_watermark,
     )

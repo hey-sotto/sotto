@@ -10,7 +10,12 @@ the session-frozen ``notes_block`` (sealed under store encryption, so plain
 ``TEXT`` in the DDL) with its ``notes_session_at``, and the extraction
 ``notes_watermark``. The server defaults backfill existing rows during the ALTER.
 ``last_activity_at`` is added NOT NULL with a constant ``0`` server default, then
-backfilled from ``created_at``, so every existing chat keeps its place in the list.
+backfilled from the chat's newest message (its ``created_at`` when it has none),
+so a conversation continued after it started sorts by when it was last used.
+``user_turns`` is backfilled with the count of the chat's user messages. Both read
+only ``messages.created_at`` and ``messages.role``, which are plain columns even
+under store encryption, so the backfill is one portable ``UPDATE`` that opens no
+sealed value.
 
 Every ``chats`` change runs with ``recreate="never"``, so SQLite applies it with a
 native ``ALTER TABLE`` instead of rebuilding the table. A rebuild drops ``chats``,
@@ -71,7 +76,16 @@ def upgrade() -> None:
         batch_op.add_column(sa.Column("notes_session_at", sa.Float(), nullable=True))
         batch_op.add_column(sa.Column("notes_watermark", sa.Float(), nullable=True))
 
-    op.execute(sa.text("UPDATE chats SET last_activity_at = created_at"))
+    op.execute(
+        sa.text(
+            "UPDATE chats SET"
+            " last_activity_at = COALESCE("
+            "(SELECT MAX(m.created_at) FROM messages m WHERE m.chat_id = chats.id),"
+            " created_at),"
+            " user_turns = ("
+            "SELECT COUNT(*) FROM messages m WHERE m.chat_id = chats.id AND m.role = 'user')"
+        )
+    )
 
     with op.batch_alter_table("chats", schema=None, recreate="never") as batch_op:
         batch_op.drop_index(batch_op.f("ix_chats_project_id"))

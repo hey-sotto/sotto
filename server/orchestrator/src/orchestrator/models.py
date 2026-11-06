@@ -102,7 +102,7 @@ class Chat(Base):
     # The ORM default copies ``created_at`` so every insert path fills it. The
     # constant server default exists only so the migration could add the column NOT
     # NULL to a populated SQLite table without rebuilding it; the migration then
-    # backfills it from ``created_at``.
+    # backfills it from the chat's newest message, else ``created_at``.
     last_activity_at: Mapped[float] = mapped_column(
         Float,
         nullable=False,
@@ -112,8 +112,12 @@ class Chat(Base):
     user_turns: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     # The project notes block this chat's session started with, frozen so a note
     # written mid-session never changes the system message (prompt cache). It holds
-    # note text, so it is sealed at rest like a message.
-    notes_block: Mapped[str | None] = mapped_column(EncryptedText, nullable=True)
+    # note text, so it is sealed at rest like a message. Deferred, like
+    # ``sync_records.fields``: decryption happens when a column is loaded, and only
+    # the turn path wants the block, so a listing never opens a page of sealed
+    # blocks it does not show, and a locked store still lists untitled chats.
+    # ``SqlChatStore.get_chat`` undefers it.
+    notes_block: Mapped[str | None] = mapped_column(EncryptedText, nullable=True, deferred=True)
     notes_session_at: Mapped[float | None] = mapped_column(Float, nullable=True)
     # The ``created_at`` of the newest message note extraction has read.
     notes_watermark: Mapped[float | None] = mapped_column(Float, nullable=True)

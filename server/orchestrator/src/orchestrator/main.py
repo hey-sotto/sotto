@@ -1090,14 +1090,18 @@ def default_project_id() -> str | None:
 
     The REST layer flags the default project (``is_default``) and treats its chats
     as "not in a project". Reading a listing must not mint a project, so unlike
-    :func:`default_project` this only finds one: the cached id when there is one,
-    else the stored default, which it then caches.
+    :func:`default_project` this only finds one: the cached id while that project
+    still exists, else the stored default, which it then caches. A cached project
+    deleted since (the Mac's Projects pane can delete it) is never trusted, so a
+    remaining duplicate default is flagged, and refused a share, at once.
 
     Returns:
-        The default project's id, or None when the store has none yet.
+        The default project's id, or None when the store has none.
     """
     global _default_project_id
     with _default_project_lock:
+        if _default_project_id is not None and store.get_project(_default_project_id) is None:
+            _default_project_id = None
         if _default_project_id is None:
             found = _oldest_default_project()
             if found is not None:
@@ -1142,9 +1146,10 @@ def _resolve_routing(
     ``id_conflict``. An absent project falls back to the configured default
     project; an absent chat creates a new one via ``ChatStore.create_chat``, unless
     the request opted out of persistence with ``store: false`` (api.md 7.5), in
-    which case no chat is created and the resolved chat is None. An unknown project
-    or an unknown chat under the resolved project is a 404 either way: a bad id is a
-    client bug whether or not the turn will be recorded.
+    which case no chat is created and the resolved chat is None. A named chat that
+    exists resolves to its own project, even when the request named another one
+    (the chat was moved). An unknown project or an unknown chat is a 404 either
+    way: a bad id is a client bug whether or not the turn will be recorded.
 
     Arguments:
         request: The parsed request body, carrying optional ``project_id`` /
@@ -1166,7 +1171,7 @@ def _resolve_routing(
     Raises:
         APIError: 400 ``id_conflict`` on a header/body disagreement, 404
             ``project_not_found`` for an unknown project, or 404 ``chat_not_found``
-            for an unknown chat under the resolved project.
+            for an unknown chat.
     """
     project_id = _pick_id(project_header, request.project_id, field="project_id")
     chat_id = _pick_id(chat_header, request.chat_id, field="chat_id")
@@ -1237,8 +1242,11 @@ def resolve_project_chat(
     Shared by the chat surface (after ``_resolve_routing`` reconciles the header and
     body channels) and the voice turn (whose only id channel is the query string).
     An absent project falls back to the configured default; an absent chat creates a
-    new one via ``ChatStore.create_chat``. An unknown project, or an unknown chat
-    under the resolved project, is a 404.
+    new one via ``ChatStore.create_chat``. An unknown project, or an unknown chat, is
+    a 404. A named chat that exists resolves to the project it is in now, whatever
+    project the request named: a chat moved on another device keeps working for a
+    client still bound to its old project, and the echoed project id rebinds it
+    (api.md 7.3 rule 4).
 
     A chat always comes back, created if needed. The one caller that must not create
     one (the ``store: false`` completion) short-circuits in ``_resolve_routing``
@@ -1265,33 +1273,60 @@ def resolve_project_chat(
     Raises:
         APIError: 404 ``project_not_found`` for an unknown project, including a
             named one deleted between its lookup and the chat's creation, or 404
-            ``chat_not_found`` for an unknown chat under the resolved project.
+            ``chat_not_found`` for an unknown chat.
     """
-    project = _resolve_project(project_id)
+    if chat_id is not None:
+        return _named_chat_project(project_id, chat_id), chat_id
 
-    if chat_id is None:
+    project = _resolve_project(project_id)
+    try:
+        chat_id = _create_turn_chat(project, new_chat_title, origin)
+    except KeyError as exc:
+        if project_id is not None:
+            raise _project_not_found(project.id) from exc
+        project = _resolve_project(None)
         try:
             chat_id = _create_turn_chat(project, new_chat_title, origin)
-        except KeyError as exc:
-            if project_id is not None:
-                raise _project_not_found(project.id) from exc
-            project = _resolve_project(None)
-            try:
-                chat_id = _create_turn_chat(project, new_chat_title, origin)
-            except KeyError as again:
-                raise _project_not_found(project.id) from again
-    else:
-        chat = store.get_chat(chat_id)
-        if chat is None or chat.project_id != project.id:
-            raise APIError(
-                status_code=404,
-                message=f"chat '{chat_id}' does not exist under project '{project.id}'",
-                type_="not_found",
-                param="chat_id",
-                code="chat_not_found",
-            )
-
+        except KeyError as again:
+            raise _project_not_found(project.id) from again
     return project, chat_id
+
+
+def _named_chat_project(project_id: str | None, chat_id: str) -> Project:
+    """Resolve the project of a chat the request named (api.md 7.3 rule 4).
+
+    The chat wins over the named project: a chat that exists runs in the project it
+    is in now, so a client whose binding still names the project the chat was moved
+    out of keeps the conversation going. A chat that does not exist, or that is in
+    no project, is a 404 ``chat_not_found``; a named project is still checked
+    first in that case, so an unknown project keeps its own 404.
+
+    Arguments:
+        project_id: The project the request named, or None.
+        chat_id: The chat the request named.
+
+    Returns:
+        The project the chat is in.
+
+    Raises:
+        APIError: 404 ``project_not_found`` when the chat cannot be resolved and
+            the named project does not exist, else 404 ``chat_not_found`` when the
+            chat does not exist or is in no project.
+    """
+    chat = store.get_chat(chat_id)
+    if chat is not None and chat.project_id is not None:
+        project = store.get_project(chat.project_id)
+        if project is not None:
+            return project
+    if project_id is not None:
+        _resolve_project(project_id)
+    raise APIError(
+        status_code=404,
+        message=f"chat '{chat_id}' does not exist",
+        type_="not_found",
+        param="chat_id",
+        code="chat_not_found",
+    )
 
 
 def _create_turn_chat(project: Project, title: str | None, origin: ChatOrigin) -> str:

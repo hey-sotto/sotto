@@ -187,7 +187,7 @@ A shared chat contributes short notes to its project. Every chat in the project,
 | `updated_at` | number | Unix seconds of the last change. |
 | `owner_edited` | boolean | Whether the owner edited the note. Extraction never rewrites, merges, or retires such a note. |
 
-A deleted note is a tombstone the store keeps (with its text) so a later extraction cannot write it back; it is never returned.
+A deleted note is a tombstone the store keeps (with its text) so a later extraction cannot write it back: the store refuses an extraction add that matches a tombstone in the project, ignoring case and runs of whitespace. It is never returned. Making the chat private keeps its tombstones; deleting or moving the chat, or deleting the project, removes them.
 
 ## 4. REST endpoints
 
@@ -290,7 +290,7 @@ Response `201 Created`, the Chat object (Section 3.2).
 Lists chats, **most recently active first** (`last_activity_at` descending, `id` descending tie-break). A chat's `last_activity_at` is its newest recorded turn, or its `created_at` before the first one. Query parameters:
 
 - `project_id` optional filter. When present and non-empty, returns only chats in that project. The literal value `none` (i.e. `?project_id=none`) returns only project-less chats. When the parameter is absent, all chats are returned regardless of project.
-- `hidden` optional filter, exactly the literal `true` or `false`. `true` returns only hidden voice chats (the drawer's "Voice commands"); `false` returns the chat list without them. Absent returns both. It narrows a `project_id` filter rather than replacing it. Any other value (including `1`, `yes`, or `True`) is a `422`.
+- `hidden` optional filter, exactly the literal `true`, `false`, or `any`. Absent, or `false`, returns the chat list without hidden voice chats, so a client that predates voice chats never lists every voice command. `true` returns only hidden voice chats (the drawer's "Voice commands"); `any` returns both. It narrows a `project_id` filter rather than replacing it. Any other value (including `1`, `yes`, `True`, or `Any`) is a `422`.
 - `limit`, `cursor` as usual.
 
 Response `200 OK`, a `Page` of Chat objects.
@@ -340,8 +340,8 @@ Renames, pins, keeps, shares, or moves a chat. `id`, `origin`, `created_at`, `la
 - `title`: 0..200 chars after trim, or `null` to clear it. A rename always wins over the auto-title pending on a new chat (`api.md` section 7.6).
 - `pinned`: `true` or `false`.
 - `hidden`: only `false`, which promotes a hidden voice chat into the chat list ("Keep"). A client can never hide a chat, so `true` is a `422`.
-- `shared`: `true` or `false`. Only a chat in a project other than the default one can be shared: `true` on any other chat is a `409` `chat_not_in_project` with nothing changed, the rest of the body included. When the same body moves the chat, the project it moves into is the one checked. The store makes the check on the chat row it has locked for the write (`ChatNotInProject`), so a move into the default project that another device commits first is always seen, and a shared chat never ends up in the default project. Making a shared chat private deletes the notes it wrote, and every chat in its project drops the notes block it froze, so no chat keeps showing them.
-- `project_id`: moves the chat. Naming the default project (see `is_default`, 3.1), or sending `null`, moves the chat out of its project and into the default one, never into no project, since a turn resolves a chat under its project and a project-less chat could not take one. An unknown project is a `404`. An unknown chat is a `404` checked before the default project is resolved, so a move on a missing chat never creates the default project. A move makes the chat private and deletes its notes from the old project (a `shared` in the same body wins over that reset); naming the chat's current project is not a move and changes nothing.
+- `shared`: `true` or `false`. Only a chat in a project other than the default one can be shared: `true` on any other chat is a `409` `chat_not_in_project` with nothing changed, the rest of the body included. When the same body moves the chat, the project it moves into is the one checked. The store makes the check on the chat row it has locked for the write (`ChatNotInProject`), so a move into the default project that another device commits first is always seen, and a shared chat never ends up in the default project. Making a shared chat private deletes the live notes it wrote, and every chat in its project drops the notes block it froze, so no chat keeps showing them. The chat's tombstones (3.5) stay, so if the chat is shared again a note the owner deleted cannot be written back; they go only when the chat is deleted or moved, or its project is deleted.
+- `project_id`: moves the chat. Naming the default project (see `is_default`, 3.1), or sending `null`, moves the chat out of its project and into the default one, never into no project, since a turn resolves a chat under its project and a project-less chat could not take one. An unknown project is a `404`. An unknown chat is a `404` checked before the default project is resolved, so a move on a missing chat never creates the default project. A move makes the chat private and deletes its notes from the old project, tombstones included (a `shared` in the same body wins over that reset); naming the chat's current project is not a move and changes nothing. A conversation still bound to the old project keeps working: its next turn resolves to the chat's new project and echoes it (`api.md` section 7.3 rule 4).
 - A flag sent as `null` is a `422`. Unknown body fields are a `422` (`extra="forbid"`).
 
 The flags and the move are written in one store call, so two devices patching one chat at once both get a `200` and the last write wins whole. A `title` in the same body is a second write after it.
@@ -552,6 +552,9 @@ class ChatStore(ABC):
     # origin other than "app" or "wake".
 
     def get_chat(self, chat_id: ChatId) -> Chat | None: ...
+    # The one read that carries notes_block. Every other Chat a store returns (a
+    # listing, a write's result) has notes_block None; the SQL backend defers
+    # the column, so a listing never opens a sealed block.
 
     def list_chats(
         self,
@@ -583,8 +586,9 @@ class ChatStore(ABC):
     # raises ChatNotInProject (a ValueError) from inside the locked transaction,
     # writing nothing.
     # A move (another project, None included) makes the chat private and clears
-    # its watermark and frozen notes block; a move, or a shared chat turning
-    # private, deletes its notes and clears the frozen blocks in the old project.
+    # its watermark and frozen notes block; a move deletes its notes (tombstones
+    # included), a shared chat turning private deletes its live notes and keeps
+    # its tombstones, and either clears the frozen blocks in the old project.
     # Returns None for an unknown chat; raises KeyError for an unknown project.
 
     def record_turn(
@@ -599,8 +603,8 @@ class ChatStore(ABC):
     # The frozen notes block of a chat's session, and extraction's progress.
 
     def delete_chat(self, chat_id: ChatId) -> None: ...
-    # Deletes the chat, its messages, its notes, and its chat-scoped tool
-    # policies. Raises KeyError if the chat does not exist.
+    # Deletes the chat, its messages, its notes (tombstones included), and its
+    # chat-scoped tool policies. Raises KeyError if the chat does not exist.
 
     def rename_chat(self, chat_id: ChatId, title: str | None) -> Chat: ...
     # Sets the chat title (None clears it), returns the stored chat.
@@ -622,6 +626,8 @@ class ChatStore(ABC):
 
     # Project notes
     def add_note(self, project_id: ProjectId, chat_id: ChatId | None, content: str) -> ProjectNote: ...
+    # KeyError for an unknown project or chat; ValueError when the chat is not
+    # in the project, so a note never cites another project's chat.
     def list_notes(self, project_id: ProjectId, *, include_deleted: bool = False) -> list[ProjectNote]: ...
     def edit_note(self, note_id: str, content: str) -> ProjectNote | None: ...
     # Marks the note owner_edited; None for an unknown note or a tombstone.
@@ -633,8 +639,12 @@ class ChatStore(ABC):
     ) -> list[ProjectNote]: ...
     # Extraction's swap. Raises NotesWriteRefused (a ValueError) when the chat
     # is no longer shared or no longer in expected_project_id, KeyError when it
-    # is gone; either way nothing is written.
+    # is gone; either way nothing is written. An add equal to one of the
+    # project's tombstones (ignoring case and runs of whitespace) is dropped, so
+    # a deleted note is never written back; the result lists only what was added.
     def delete_chat_notes(self, chat_id: ChatId) -> None: ...
+    # What making a chat private does to its notes: deletes its live notes,
+    # keeps its tombstones, resets its watermark.
 ```
 
 The SQL backend takes its row locks in one order, the project row first and then chat and note rows, on every path that touches notes or frozen notes blocks (the `sql_store` module docstring lists them). When a chat moves to another project between reading its project and locking it, the lock is retried; after five moves in a row it raises `StoreBusy` (a `RuntimeError`), which the REST layer answers with a `503` `busy_retry` (4.10).
@@ -719,6 +729,7 @@ The completions endpoint is the only writer of messages in this revision. The st
 - The user message is persisted before generation so that an interrupted turn (barge-in) still records what the user said. The assistant message is persisted once, with final content, when generation finishes.
 - Storing the user message also records the turn (`record_turn`): it counts toward `user_turns`, moves `last_activity_at` to now, and may promote a hidden wake chat into the chat list (`api.md` section 7.8). A turn sent with `X-Sotto-Origin: wake` creates its chat hidden. The fused voice turn records its turn as an app turn when it stores a non-empty transcript.
 - The turn that stores a chat's first message titles it (`api.md` section 7.6), whether it created the chat or named an existing untitled, empty one: the chat gets a stand-in title before the reply, and the model's short title replaces it after the reply, before the stream's `[DONE]` (or before the non-streamed response returns), unless the chat was renamed meanwhile.
+- A turn that names a chat runs in the project the chat is in now, even when it names another project (the chat was moved since the client bound it), and echoes that project's id; only a chat that does not exist is a `404` (`api.md` section 7.3 rule 4).
 - A client that lets the server create the chat MUST persist the echoed id and send it on the next turn, or every turn starts a fresh single-turn chat and the recents list fills with orphans. The Android client binds that id per conversation (issue #444): it adopts the echoed chat and project ids, sends both on every later turn, and creates no chat of its own through `POST /v1/chats`.
 
 This means the messages returned by `GET /v1/chats/{chat_id}/messages` are the durable record assembled by completions, and the phone's offline Room cache (design doc section 10) reconciles against exactly this list.
@@ -757,7 +768,7 @@ The schema uses only SQLAlchemy types that map cleanly onto both SQLite and Post
 | `created_at` | `Float` (or `Numeric`) | `REAL` | `DOUBLE PRECISION` |
 | `memory_overrides` (and the legacy, unread `tool_overrides`) | `JSON` | `TEXT` (JSON1) | `JSONB` is allowed; portable default is `JSON` |
 
-Tables: `projects`, `chats` (`project_id` nullable foreign key to `projects.id`), `messages` (`chat_id` foreign key to `chats.id`, indexed), `project_notes` (`project_id` foreign key to `projects.id`, `chat_id` nullable foreign key to `chats.id`, `content` sealed under store encryption, `created_at`, `updated_at`, `owner_edited`, `deleted`, indexed on `(project_id, created_at)`). Besides its id, project, title, and `created_at`, a chat row carries `origin` (`Text`, default `app`), `hidden`, `pinned`, and `shared` (`Boolean`, default false), `last_activity_at` (`Float`, not null, backfilled from `created_at`), `user_turns` (`Integer`, default 0), `notes_block` (sealed text, nullable), and `notes_session_at` and `notes_watermark` (`Float`, nullable). Add an index on `messages(chat_id, created_at, id)` for the chronological list query and on `chats(project_id, last_activity_at, id)` and `chats(hidden, last_activity_at, id)` for the filtered chat lists.
+Tables: `projects`, `chats` (`project_id` nullable foreign key to `projects.id`), `messages` (`chat_id` foreign key to `chats.id`, indexed), `project_notes` (`project_id` foreign key to `projects.id`, `chat_id` nullable foreign key to `chats.id`, `content` sealed under store encryption, `created_at`, `updated_at`, `owner_edited`, `deleted`, indexed on `(project_id, created_at)`). Besides its id, project, title, and `created_at`, a chat row carries `origin` (`Text`, default `app`), `hidden`, `pinned`, and `shared` (`Boolean`, default false), `last_activity_at` (`Float`, not null, backfilled from the chat's newest message, or `created_at` for a chat with none), `user_turns` (`Integer`, default 0, backfilled with the count of the chat's `user` messages), `notes_block` (sealed text, nullable), and `notes_session_at` and `notes_watermark` (`Float`, nullable). Add an index on `messages(chat_id, created_at, id)` for the chronological list query and on `chats(project_id, last_activity_at, id)` and `chats(hidden, last_activity_at, id)` for the filtered chat lists.
 
 A SQLAlchemy `MetaData(naming_convention=...)` is set on the declarative `Base` so that primary keys, foreign keys, unique constraints, and indexes get **identical, deterministic names on both dialects**. This keeps Alembic autogenerate from producing spurious diffs across backends. Use the standard convention from the Alembic docs:
 

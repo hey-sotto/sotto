@@ -22,6 +22,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 
@@ -48,10 +49,13 @@ class _Factory:
         open: Callable returning a ChatStore pointed at the same target. Calling
             it twice against a durable backend reopens the same database.
         durable: Whether the backend persists across reopen.
+        url: The durable backend's synchronous database URL, for reading raw
+            column values; None for the in-memory backend.
     """
 
     open: Callable[[], ChatStore]
     durable: bool
+    url: str | None = None
 
 
 def _reset_postgres(sync_url: str) -> None:
@@ -99,12 +103,12 @@ def factory(request: pytest.FixtureRequest, tmp_path) -> Iterator[_Factory]:
 
     if request.param == "sqlite":
         db_url = f"sqlite+pysqlite:///{tmp_path / 'contract.db'}"
-        yield _Factory(open=lambda: build_store(db_url), durable=True)
+        yield _Factory(open=lambda: build_store(db_url), durable=True, url=db_url)
         return
 
     pg_url = _require_pg_url()
     _reset_postgres(to_sync_url(pg_url))
-    yield _Factory(open=lambda: build_store(pg_url), durable=True)
+    yield _Factory(open=lambda: build_store(pg_url), durable=True, url=to_sync_url(pg_url))
 
 
 @pytest.fixture
@@ -1105,20 +1109,53 @@ def test_share_racing_a_move_to_the_default_project_never_ends_shared(
         assert errors == []
 
 
-def test_make_private_deletes_notes(store: ChatStore) -> None:
-    """Making a shared chat private removes its notes, tombstones included."""
+def test_make_private_deletes_live_notes_but_keeps_tombstones(store: ChatStore) -> None:
+    """Making a shared chat private removes its live notes; its tombstones stay."""
     project = store.create_project("P")
     chat = store.create_chat(project.id)
     store.update_chat(chat.id, shared=True, default_project_id=None)
     store.add_note(project.id, chat.id, "a fact")
+    tombstone = store.add_note(project.id, chat.id, "a deleted fact")
+    store.tombstone_note(tombstone.id)
     store.set_notes_watermark(chat.id, 3.0)
 
     store.update_chat(chat.id, shared=False, default_project_id=None)
 
-    assert store.list_notes(project.id, include_deleted=True) == []
+    remaining = store.list_notes(project.id, include_deleted=True)
+    assert [(n.id, n.deleted, n.content) for n in remaining] == [
+        (tombstone.id, True, "a deleted fact")
+    ]
     reread = store.get_chat(chat.id)
     assert reread is not None
     assert reread.notes_watermark is None
+
+
+def test_reshare_cannot_write_a_deleted_note_back(store: ChatStore) -> None:
+    """A note the owner deleted stays deleted through a private and shared round trip.
+
+    The tombstone survives the chat being made private, so when the chat is shared
+    again an extraction that proposes the same words (in any case or spacing) does
+    not bring the note back.
+    """
+    project = store.create_project("P")
+    chat = store.create_chat(project.id)
+    store.update_chat(chat.id, shared=True, default_project_id=None)
+    deleted = store.add_note(project.id, chat.id, "The launch is in May")
+    store.tombstone_note(deleted.id)
+    store.update_chat(chat.id, shared=False, default_project_id=None)
+    store.update_chat(chat.id, shared=True, default_project_id=None)
+
+    added = store.replace_chat_notes(
+        chat.id,
+        keep_ids=set(),
+        add=["the launch  is in may", "The budget is fixed"],
+        expected_project_id=project.id,
+    )
+
+    assert [n.content for n in added] == ["The budget is fixed"]
+    assert [n.content for n in store.list_notes(project.id)] == ["The budget is fixed"]
+    tombstones = [n for n in store.list_notes(project.id, include_deleted=True) if n.deleted]
+    assert [n.id for n in tombstones] == [deleted.id]
 
 
 def test_record_turn_promotes_on_app_turn(store: ChatStore) -> None:
@@ -1257,6 +1294,20 @@ def test_add_note_validates_its_owners(store: ChatStore) -> None:
         store.add_note(project.id, "ghost", "x")
     loose = store.add_note(project.id, None, "the owner wrote this")
     assert loose.chat_id is None
+
+
+def test_add_note_refuses_a_chat_from_another_project(store: ChatStore) -> None:
+    """A note cites a chat of its own project only, so notes never cross projects."""
+    project = store.create_project("P")
+    other = store.create_project("Other")
+    elsewhere = store.create_chat(other.id)
+    loose = store.create_chat()
+
+    with pytest.raises(ValueError, match="not in project"):
+        store.add_note(project.id, elsewhere.id, "a fact from elsewhere")
+    with pytest.raises(ValueError, match="not in project"):
+        store.add_note(project.id, loose.id, "a fact from no project")
+    assert store.list_notes(project.id, include_deleted=True) == []
 
 
 def test_edit_marks_owner_edited(store: ChatStore) -> None:
@@ -1963,8 +2014,8 @@ def test_deleting_a_private_chat_keeps_sibling_frozen_blocks(store: ChatStore) -
     assert _frozen(store, layout.sibling_id) == ("## Project notes\n- the launch is in May", 5.0)
 
 
-def test_delete_chat_notes_clears_notes_tombstones_and_watermark(store: ChatStore) -> None:
-    """Deleting a chat's notes resets its extraction so a later pass starts over."""
+def test_delete_chat_notes_keeps_tombstones_and_clears_watermark(store: ChatStore) -> None:
+    """Deleting a chat's notes resets its extraction, but its tombstones stay."""
     project = store.create_project("P")
     chat = store.create_chat(project.id)
     other = store.create_chat(project.id)
@@ -1976,7 +2027,10 @@ def test_delete_chat_notes_clears_notes_tombstones_and_watermark(store: ChatStor
 
     store.delete_chat_notes(chat.id)
 
-    assert [n.id for n in store.list_notes(project.id, include_deleted=True)] == [survivor.id]
+    assert [n.id for n in store.list_notes(project.id, include_deleted=True)] == [
+        tomb.id,
+        survivor.id,
+    ]
     reread = store.get_chat(chat.id)
     assert reread is not None
     assert reread.notes_watermark is None
@@ -2098,3 +2152,123 @@ def test_notes_and_frozen_block_round_trip_under_encryption(encrypted_store: Cha
     reread = encrypted_store.get_chat(chat.id)
     assert reread is not None
     assert reread.notes_block == "## Project notes\n- June"
+
+
+def test_list_chats_leaves_the_frozen_block_out(store: ChatStore) -> None:
+    """Only ``get_chat`` reads a chat's frozen notes block; a listing never opens it."""
+    project = store.create_project("P")
+    chat = store.create_chat(project.id)
+    store.set_notes_session(chat.id, block="## Project notes\n- June", at=3.0)
+
+    listed = store.list_chats().items
+    assert [(c.id, c.notes_block, c.notes_session_at) for c in listed] == [(chat.id, None, 3.0)]
+    pinned = store.update_chat(chat.id, pinned=True)
+    assert pinned is not None
+    assert (pinned.notes_block, pinned.notes_session_at) == (None, 3.0)
+    counted = store.record_turn(
+        chat.id, at=5.0, promote_if_app_turn=True, promote_after_user_turns=3
+    )
+    assert (counted.notes_block, counted.notes_session_at) == (None, 3.0)
+    assert store.rename_chat(chat.id, "June").notes_block is None
+    reread = store.get_chat(chat.id)
+    assert reread is not None
+    assert reread.notes_block == "## Project notes\n- June"
+
+
+def test_listing_untitled_chats_needs_no_key_for_their_frozen_blocks(
+    encrypted_store: ChatStore,
+) -> None:
+    """With the key dropped, a listing still reads chats whose only sealed value is a block."""
+    project = encrypted_store.create_project("P")
+    chat = encrypted_store.create_chat(project.id)
+    encrypted_store.set_notes_session(chat.id, block="## Project notes\n- June", at=3.0)
+    crypto.lock()
+
+    assert [c.id for c in encrypted_store.list_chats().items] == [chat.id]
+
+
+def test_returned_objects_are_copies(store: ChatStore) -> None:
+    """Changing an object a write returned never changes what the store holds."""
+    project = store.create_project("P")
+    project.name = "changed"
+    chat = store.create_chat(project.id, title="Plan")
+    chat.title = "changed"
+    renamed = store.rename_chat(chat.id, "Renamed")
+    renamed.title = "changed"
+    store.update_chat(chat.id, shared=True, default_project_id=None)
+    note = store.add_note(project.id, chat.id, "first")
+    note.content = "changed"
+    edited = store.edit_note(note.id, "edited")
+    assert edited is not None
+    edited.content = "changed"
+    (added,) = store.replace_chat_notes(
+        chat.id, keep_ids={note.id}, add=["second"], expected_project_id=project.id
+    )
+    added.content = "changed"
+
+    stored_project = store.get_project(project.id)
+    stored_chat = store.get_chat(chat.id)
+    assert stored_project is not None and stored_project.name == "P"
+    assert stored_chat is not None and stored_chat.title == "Renamed"
+    assert [n.content for n in store.list_notes(project.id)] == ["edited", "second"]
+
+
+def _raw_sealed_values(url: str) -> list[str]:
+    """Read every sealed chat and note column straight from the database, unopened.
+
+    Arguments:
+        url: The store's synchronous database URL.
+
+    Returns:
+        Each non-null ``chats.title``, ``chats.notes_block`` and
+        ``project_notes.content`` value as stored.
+    """
+    import sqlalchemy as sa
+
+    engine = sa.create_engine(url)
+    try:
+        with engine.connect() as connection:
+            chats = connection.execute(sa.text("SELECT title, notes_block FROM chats")).all()
+            notes = connection.execute(sa.text("SELECT content FROM project_notes")).all()
+    finally:
+        engine.dispose()
+    return [str(value) for row in [*chats, *notes] for value in row if value is not None]
+
+
+def test_core_update_writes_are_sealed_at_rest(
+    factory: _Factory, encrypted_store: ChatStore
+) -> None:
+    """The store's Core ``UPDATE`` writes seal their values, not only the ORM inserts.
+
+    A round trip cannot show this: an unsealed value reads back unchanged. So the
+    raw column values are read past the store and checked for the plaintext.
+    """
+    project = encrypted_store.create_project("P")
+    chat = encrypted_store.create_chat(project.id, title="stand-in words")
+    assert encrypted_store.replace_chat_title(chat.id, "stand-in words", "the secret title")
+    encrypted_store.set_notes_session(chat.id, block="## Project notes\n- the secret block", at=1.0)
+    encrypted_store.update_chat(chat.id, shared=True, default_project_id=None)
+    note = encrypted_store.add_note(project.id, chat.id, "the secret note")
+    encrypted_store.edit_note(note.id, "the secret edit")
+    encrypted_store.replace_chat_notes(
+        chat.id, keep_ids={note.id}, add=["the secret extraction"], expected_project_id=project.id
+    )
+    encrypted_store.set_notes_session(chat.id, block="## Project notes\n- the secret later", at=2.0)
+    assert factory.url is not None
+
+    raw = _raw_sealed_values(factory.url)
+
+    assert len(raw) == 4
+    for value in raw:
+        assert value.startswith("sotto:enc:v1:"), value
+        assert "secret" not in value, value
+    if factory.url.startswith("sqlite"):
+        # The file itself, write-ahead log included, never held the words either.
+        encrypted_store.close()
+        path = Path(factory.url.split("///", 1)[1])
+        on_disk = b"".join(
+            candidate.read_bytes()
+            for candidate in (path, path.with_name(f"{path.name}-wal"))
+            if candidate.exists()
+        )
+        assert b"secret" not in on_disk

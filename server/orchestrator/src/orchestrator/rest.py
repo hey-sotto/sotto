@@ -701,7 +701,7 @@ def create_chat(body: ChatCreate) -> ChatOut:
 @router.get("/chats")
 def list_chats(
     project_id: str | None = Query(default=None),
-    hidden: Literal["true", "false"] | None = Query(default=None),
+    hidden: Literal["true", "false", "any"] | None = Query(default=None),
     limit: int = Query(default=50),
     cursor: str | None = Query(default=None),
 ) -> Page[ChatOut]:
@@ -710,8 +710,10 @@ def list_chats(
     Arguments:
         project_id: Absent for all chats, the literal ``none`` for project-less
             chats only, or a project id to scope to that project.
-        hidden: Absent for every chat, ``true`` for hidden voice chats only, or
-            ``false`` for the chat list without them.
+        hidden: Absent or ``false`` for the chat list without hidden voice chats,
+            ``true`` for hidden voice chats only, or ``any`` for both. Leaving
+            them out by default keeps a client that predates voice chats from
+            listing every voice command.
         limit: Page size, 1..200.
         cursor: Opaque cursor from a previous page, or None for the first.
 
@@ -732,7 +734,7 @@ def list_chats(
         project_filter = None
     else:
         project_filter = project_id
-    hidden_filter: bool | Unset = UNSET if hidden is None else hidden == "true"
+    hidden_filter: bool | Unset = UNSET if hidden == "any" else hidden == "true"
     try:
         page = get_store().list_chats(
             project_filter, hidden=hidden_filter, limit=limit, cursor=cursor
