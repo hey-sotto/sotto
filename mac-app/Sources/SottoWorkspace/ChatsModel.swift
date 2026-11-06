@@ -42,7 +42,7 @@ public final class ChatsModel: ObservableObject {
     @Published public internal(set) var chats: [Chat] = []
     /// Every project, the default one included: what tells a chat in a project from one
     /// that is not, and what a move names.
-    @Published public private(set) var projects: [Project] = []
+    @Published public internal(set) var projects: [Project] = []
     /// The open chat, or nil for a new chat that has not been sent yet.
     @Published public private(set) var selection: String?
     /// The open chat's owning project, or nil when it has none (or none is known).
@@ -68,7 +68,7 @@ public final class ChatsModel: ObservableObject {
     private var loadToken = 0
     private var localEntryCount = 0
     private var streamingReplyID: String?
-    private var hasOpenedInitialChat = false
+    var hasOpenedInitialChat = false
 
     /// The in-flight turn. Internal (not private) so a test can await it.
     private(set) var turnTask: Task<Void, Never>?
@@ -104,6 +104,11 @@ public final class ChatsModel: ObservableObject {
             phase = .loading
         }
         let listed = await refreshChats()
+        if listed {
+            // The projects are read on load (which is also every opening of the
+            // section), not after every turn: a turn does not change them.
+            await refreshProjects(quietly: false)
+        }
         // Only the phase this call set is the phase this call may clear, so a refresh
         // can never report a turn or another load as finished.
         if owned, phase == .loading {
@@ -325,25 +330,17 @@ public final class ChatsModel: ObservableObject {
 
     // MARK: - Plumbing
 
-    /// Re-reads the chat list and the projects that organize it.
+    /// Re-reads the chat list.
     ///
-    /// A failed projects read is reported but does not fail the listing: the chats are
-    /// still worth showing, and every one of them then reads as outside a project.
-    ///
-    /// - Returns: Whether the chat listing succeeded.
-    @discardableResult private func refreshChats() async -> Bool {
+    /// - Returns: Whether the listing succeeded.
+    @discardableResult func refreshChats() async -> Bool {
         do {
             chats = try await service.chats()
+            return true
         } catch {
             report(error)
             return false
         }
-        do {
-            projects = try await service.projects()
-        } catch {
-            report(error)
-        }
-        return true
     }
 
     /// A stable id for a line the server has not minted an id for yet.

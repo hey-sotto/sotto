@@ -18,9 +18,17 @@ public struct ProjectsPane: View {
     @State private var renaming: Project?
     @State private var deleting: Project?
 
+    private let onOpenChat: ((String) -> Void)?
+
     /// Creates the pane over its model.
-    public init(model: ProjectsModel) {
+    ///
+    /// - Parameters:
+    ///   - model: The pane's model.
+    ///   - onOpenChat: Opens a chat in the Chats section (a note group's title, a row of
+    ///     the project's chats), or nil when the workspace has no Chats section.
+    public init(model: ProjectsModel, onOpenChat: ((String) -> Void)? = nil) {
         self.model = model
+        self.onOpenChat = onOpenChat
     }
 
     public var body: some View {
@@ -196,7 +204,8 @@ public struct ProjectsPane: View {
             },
             onDelete: { project in
                 deleting = project
-            }
+            },
+            onOpenChat: onOpenChat
         )
     }
 }

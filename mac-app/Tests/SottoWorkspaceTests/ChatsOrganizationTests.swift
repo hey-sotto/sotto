@@ -216,4 +216,95 @@ struct ChatsOrganizationTests {
         #expect(model.voiceCommandsCount == 2)
         #expect(model.errorMessage?.contains("connection refused") == true)
     }
+
+    // MARK: - Fix round 1
+
+    @Test("a project chat opened from another section is selected with its project bound")
+    func revealOpensChatFromAnotherSection() async {
+        let service = organizedService()
+        let model = ChatsModel(service: service)
+
+        await model.reveal(chatID: "project-only")
+
+        #expect(model.selection == "project-only")
+        #expect(model.selectedProjectID == "work")
+        #expect(service.messageRequests == ["project-only"])
+
+        await model.load()
+
+        #expect(model.selection == "project-only")
+    }
+
+    @Test("a store with only unpinned project chats shows the empty state")
+    func emptyStateKeysOnSections() async {
+        let service = organizedService()
+        service.chats = [makeChat("project-only", projectID: "work", lastActivityAt: 60)]
+        let model = ChatsModel(service: service)
+
+        await model.load()
+
+        #expect(!model.chats.isEmpty)
+        #expect(!model.hasListedChats)
+    }
+
+    @Test("a failed projects read keeps the last good list")
+    func failedProjectsReadKeepsList() async {
+        let service = organizedService()
+        let model = ChatsModel(service: service)
+        await model.load()
+
+        service.projectsFailure = OrchestratorError.transport("connection refused")
+        await model.load()
+
+        #expect(model.projects.map(\.id) == ["work", "default"])
+        #expect(!model.recentChats.map(\.id).contains("project-only"))
+    }
+
+    @Test("with no projects ever read, a chat whose project is unknown shows in Recents")
+    func unknownProjectChatsShowInRecents() async {
+        let service = organizedService()
+        service.projectsFailure = OrchestratorError.transport("connection refused")
+        let model = ChatsModel(service: service)
+
+        await model.load()
+
+        #expect(model.recentChats.map(\.id).contains("project-only"))
+    }
+
+    @Test("a finished turn re-reads the chats but not the projects, and shows no projects error")
+    func turnDoesNotRereadProjects() async {
+        let service = organizedService()
+        let model = ChatsModel(service: service)
+        await model.load()
+        let projectReads = service.projectsCalls
+        let chatReads = service.chatsCalls
+        service.projectsFailure = OrchestratorError.transport("connection refused")
+        service.events = [
+            .routing(projectID: "default", chatID: "recent-default"),
+            .delta("Hi."),
+            .finished(reason: "stop"),
+        ]
+        model.draft = "hello"
+
+        model.send()
+        await model.turnTask?.value
+
+        #expect(service.chatsCalls == chatReads + 1)
+        #expect(service.projectsCalls == projectReads)
+        #expect(model.errorMessage == nil)
+    }
+
+    @Test("moving out with no default known reads the projects again, quietly")
+    func moveOutRereadsProjects() async {
+        let service = organizedService()
+        let projects = service.projects
+        service.projects = projects.filter { !$0.isDefault }
+        let model = ChatsModel(service: service)
+        await model.load()
+        service.projects = projects
+
+        await model.moveOutOfProject(chatID: "project-only")
+
+        #expect(service.updates == [ChatUpdate(id: "project-only", projectID: "default")])
+    }
 }

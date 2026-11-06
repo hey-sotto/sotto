@@ -80,7 +80,7 @@ public struct ChatsPane: View {
 
             Divider().overlay(SottoColor.slateDim.opacity(0.4))
 
-            if model.chats.isEmpty {
+            if !model.hasListedChats {
                 emptyList
             } else {
                 ScrollView {

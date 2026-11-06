@@ -148,4 +148,108 @@ struct ProjectsNotesTests {
         #expect(NoteRowMetrics.dotTopPadding(lineHeight: 4, dotSize: 6) == 0)
         #expect(NoteRowMetrics.lineHeight(forBodySize: 12) > 12)
     }
+
+    // MARK: - Fix round 1
+
+    @Test("a notes 404 for an unknown project reloads the list and closes the project")
+    func unknownProjectNotesReloads() async {
+        let service = FakeProjectsService()
+        service.projects = [makeProject("p1", name: "Work")]
+        let model = ProjectsModel(service: service)
+        await model.load()
+        let reads = service.projectsCalls
+        service.projects = []
+        service.notesFailure = OrchestratorError.api(
+            status: 404,
+            message: "unknown project: p1",
+            type: "not_found",
+            param: "project_id",
+            code: "not_found"
+        )
+
+        await model.select("p1")
+
+        #expect(service.projectsCalls == reads + 1)
+        #expect(model.selection == nil)
+        #expect(model.notesNotice == nil)
+        #expect(model.errorMessage == nil)
+    }
+
+    @Test("only a 404 without the contract's not_found code reads as an older brain")
+    func unknownProjectIsTellable() {
+        let gone = OrchestratorError.api(
+            status: 404, message: "unknown project: p1", type: "not_found", param: "project_id", code: "not_found"
+        )
+        let missingRoute = OrchestratorError.api(
+            status: 404, message: "Not Found", type: "not_found", param: nil, code: nil
+        )
+        #expect(ProjectsModel.isUnknownProject(gone))
+        #expect(!ProjectsModel.isUnknownProject(missingRoute))
+        #expect(!ProjectsModel.isUnknownProject(OrchestratorError.transport("down")))
+    }
+
+    @Test("a note over 500 characters is refused before it is sent, and the editor stays open")
+    func overLongNoteRefused() async {
+        let service = FakeProjectsService()
+        service.projects = [makeProject("p1", name: "Work")]
+        service.notes["p1"] = NotesView(notes: [makeNote("n1", chatID: "a")], tokensUsed: 5, tokenCap: 600)
+        let model = ProjectsModel(service: service)
+        await model.load()
+
+        let saved = await model.editNote(id: "n1", content: String(repeating: "a", count: 501))
+
+        #expect(!saved)
+        #expect(service.noteEdits.isEmpty)
+        #expect(model.errorMessage?.contains("500") == true)
+        #expect(await model.editNote(id: "n1", content: String(repeating: "a", count: 500)))
+    }
+
+    @Test("a failed edit reports false so the editor keeps the text")
+    func failedEditReportsFalse() async {
+        let service = FakeProjectsService()
+        service.projects = [makeProject("p1", name: "Work")]
+        service.notes["p1"] = NotesView(notes: [makeNote("n1", chatID: "a")], tokensUsed: 5, tokenCap: 600)
+        service.editNoteFailure = OrchestratorError.transport("connection refused")
+        let model = ProjectsModel(service: service)
+        await model.load()
+
+        let saved = await model.editNote(id: "n1", content: "New text.")
+
+        #expect(!saved)
+        #expect(model.errorMessage?.contains("connection refused") == true)
+    }
+
+    @Test("the note length is counted the way the server stores it")
+    func noteLengthNormalizes() {
+        #expect(ProjectsModel.normalizedNote("  a \n\n b\tc  ") == "a b c")
+        #expect(ProjectsModel.noteLength("  a \n b  ") == 3)
+        #expect(ProjectNotesSection.canSave("ok"))
+        #expect(!ProjectNotesSection.canSave("   "))
+        #expect(!ProjectNotesSection.canSave(String(repeating: "x", count: 501)))
+    }
+
+    @Test("Edit and Delete carry the note's opening words for a screen reader")
+    func noteActionsAreLabeled() {
+        let short = makeNote("n1", chatID: "a", content: "Budget is fixed.")
+        let long = makeNote("n2", chatID: "a", content: String(repeating: "word ", count: 20))
+        #expect(ProjectNotesSection.actionLabel("Edit", short) == "Edit note: Budget is fixed.")
+        let label = ProjectNotesSection.actionLabel("Delete", long)
+        #expect(label.hasPrefix("Delete note: word word"))
+        #expect(label.hasSuffix("..."))
+        #expect(label.count < 60)
+    }
+
+    @Test("the dot follows the scaled text size, and each size is measured once")
+    func dotFollowsScaledText() {
+        let base = NoteRowMetrics.lineHeight(forBodySize: 12)
+        let larger = NoteRowMetrics.lineHeight(forBodySize: 18)
+        let measured = NoteRowMetrics.measuredSizes
+        #expect(larger > base)
+        #expect(NoteRowMetrics.lineHeight(forBodySize: 18) == larger)
+        #expect(NoteRowMetrics.measuredSizes == measured)
+        #expect(
+            NoteRowMetrics.dotTopPadding(lineHeight: larger, dotSize: NoteRowMetrics.dotSize)
+                > NoteRowMetrics.dotTopPadding(lineHeight: base, dotSize: NoteRowMetrics.dotSize)
+        )
+    }
 }

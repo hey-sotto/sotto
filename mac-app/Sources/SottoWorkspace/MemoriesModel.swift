@@ -58,6 +58,24 @@ public final class MemoriesModel: ObservableObject {
         selection != nil && drafts.isDirty(contentDraft)
     }
 
+    /// The projects a scope picker offers: every project but the implicit default one,
+    /// which neither app shows as a project (`docs/specs/data-and-rest.md` section 3.1).
+    public var scopeProjects: [Project] {
+        projects.filter { !$0.isDefault }
+    }
+
+    /// The default project's id when the open memory is scoped to it, so the picker can
+    /// still show where it sits ("No project") without offering the default project as a
+    /// choice; nil otherwise.
+    public var selectedDefaultProjectScope: String? {
+        guard case let .project(id)? = selectedScope,
+              projects.contains(where: { $0.id == id && $0.isDefault })
+        else {
+            return nil
+        }
+        return id
+    }
+
     /// The name of a project, or nil when this build cannot resolve it.
     ///
     /// Nil is a real answer, not a gap to paper over: the project cascade is not atomic

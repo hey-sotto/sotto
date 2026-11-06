@@ -5,6 +5,7 @@ import AppKit
 import Foundation
 import OrchestratorClient
 import SottoDesign
+import SwiftUI
 
 /// A project's notes from one source chat, as the Projects pane lists them.
 ///
@@ -59,24 +60,49 @@ public func groupNotes(_ notes: [ProjectNote]) -> [NoteGroup] {
 ///
 /// The row aligns its dot and its text to the top, and pads the dot down by half the
 /// difference between the text's line height and the dot's size, so the dot sits on the
-/// middle of the first line however many lines the note wraps to.
+/// middle of the first line however many lines the note wraps to. The row scales its
+/// point size with Dynamic Type (`@ScaledMetric`) and renders the text in exactly the
+/// font measured here, so the dot follows the text at every size.
+@MainActor
 enum NoteRowMetrics {
-    /// The note text's point size.
+    /// The note text's point size at the default text size.
     static let bodySize: CGFloat = 12
+    /// The text style the note's size scales with, the one `SottoFont` puts 12 pt on.
+    static let textStyle: Font.TextStyle = SottoFont.textStyle(forSize: bodySize)
     /// The dot's diameter.
     static let dotSize: CGFloat = 6
 
+    /// Measured line heights, by point size, so a render does not lay out a font again.
+    private static var lineHeights: [CGFloat: CGFloat] = [:]
+
     /// The padding above the dot that centers it on a line of `lineHeight`.
-    static func dotTopPadding(lineHeight: CGFloat, dotSize: CGFloat) -> CGFloat {
+    nonisolated static func dotTopPadding(lineHeight: CGFloat, dotSize: CGFloat) -> CGFloat {
         max(0, (lineHeight - dotSize) / 2)
     }
 
-    /// The height of one laid-out line of the body font at a point size.
+    /// The font a note renders in at an already scaled point size: the bundled Hanken
+    /// Grotesk at that fixed size, so SwiftUI does not scale it a second time.
+    static func font(size: CGFloat) -> Font {
+        .custom(SottoFont.sans, fixedSize: size)
+    }
+
+    /// The height of one laid-out line of the note font at a point size.
     ///
-    /// Read from the font the text renders in (the bundled Hanken Grotesk, or the
-    /// system font when it is not registered), the way the text system lays it out.
+    /// Read from the same font the text renders in (the bundled Hanken Grotesk, or the
+    /// system font when it is not registered), the way the text system lays it out, and
+    /// cached per size.
     static func lineHeight(forBodySize size: CGFloat) -> CGFloat {
+        if let cached = lineHeights[size] {
+            return cached
+        }
         let font = NSFont(name: SottoFont.sans, size: size) ?? NSFont.systemFont(ofSize: size)
-        return NSLayoutManager().defaultLineHeight(for: font)
+        let height = NSLayoutManager().defaultLineHeight(for: font)
+        lineHeights[size] = height
+        return height
+    }
+
+    /// How many sizes have been measured, for a test to see the cache work.
+    static var measuredSizes: Int {
+        lineHeights.count
     }
 }

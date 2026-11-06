@@ -105,12 +105,54 @@ public extension ChatsModel {
 
     /// Takes a chat out of its project by moving it into the default project, which is
     /// what "no project" is on the server. A move never sends a null project.
+    ///
+    /// The default project may have been created since the projects were last read (the
+    /// first turn that names no project creates it), so a missing one is read again
+    /// before giving up.
     func moveOutOfProject(chatID: String) async {
+        if defaultProject == nil {
+            await refreshProjects(quietly: true)
+        }
         guard let defaultID = defaultProject?.id else {
             errorMessage = "The brain has no default project yet, so this chat cannot leave its project."
             return
         }
         await move(chatID: chatID, toProject: defaultID)
+    }
+
+    /// Whether any section has a chat to show. A store holding only unpinned project
+    /// chats lists nothing here, so the pane shows its empty state.
+    var hasListedChats: Bool {
+        !pinnedChats.isEmpty || !recentChats.isEmpty || voiceCommandsCount > 0
+    }
+
+    /// Opens a chat from another section (a project's note group, say).
+    ///
+    /// The list is read first when it does not hold the chat yet (the Chats section may
+    /// never have been opened), so the chat's project is known and the next turn names
+    /// it. The open chat then stays open: `load` never replaces it with the newest one.
+    func reveal(chatID: String) async {
+        if !chats.contains(where: { $0.id == chatID }) {
+            await refreshChats()
+        }
+        hasOpenedInitialChat = true
+        await select(chatID)
+    }
+
+    /// Re-reads the projects that organize the list.
+    ///
+    /// A failed read keeps the last good list; with none, every chat whose project is
+    /// unknown stays in Recents. Quietly means the failure is logged, not shown.
+    internal func refreshProjects(quietly: Bool) async {
+        do {
+            projects = try await service.projects()
+        } catch {
+            if quietly {
+                Self.logger.info("reading projects failed: \(String(describing: error))")
+            } else {
+                report(error)
+            }
+        }
     }
 
     /// The newest chat the list shows (Pinned or Recents), never a hidden one.

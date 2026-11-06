@@ -80,7 +80,7 @@ final class FakeChatsService: ChatsService, @unchecked Sendable {
 
     /// What `projects()` answers.
     var projects: [Project] = []
-    /// Fails the next `projects()` call.
+    /// Fails every `projects()` call while set.
     var projectsFailure: Error?
     /// Fails the next `updateChat` call.
     var updateFailure: Error?
@@ -97,6 +97,7 @@ final class FakeChatsService: ChatsService, @unchecked Sendable {
     private(set) var parked: AsyncThrowingStream<ChatStreamEvent, Error>.Continuation?
     private(set) var updates: [ChatUpdate] = []
     private(set) var warmed: [String] = []
+    private(set) var projectsCalls = 0
 
     func chats() async throws -> [Chat] {
         chatsCalls += 1
@@ -135,6 +136,7 @@ final class FakeChatsService: ChatsService, @unchecked Sendable {
     }
 
     func projects() async throws -> [Project] {
+        projectsCalls += 1
         if let projectsFailure {
             throw projectsFailure
         }

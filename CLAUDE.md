@@ -1258,12 +1258,24 @@ the **phone edge** and in **packaging**:
     tokens", the server's `tokens_used` / `token_cap`), then one group per source chat
     (`groupNotes`, the phone's rule: title, count, newest date; groups and notes newest
     first), each note with a teal dot centered on its first line (`NoteRowMetrics`: top
-    aligned, the dot padded down by half of line height minus dot size, the line height read
-    from the body font) and Edit and Delete. Every note edit or delete re-reads the notes so
-    the meter follows, and a brain without the notes route shows a quiet notice instead of
-    an error. Still open: a note group's chat title does not open the chat (the panes have no
-    cross-section navigation yet), and the Memory pane's scope picker still lists the default
-    project like any other.
+    aligned, the dot padded down by half of line height minus dot size; the point size
+    scales with Dynamic Type through `@ScaledMetric`, the text renders in that exact fixed
+    size, and the line height is measured from the same font and cached per size) and Edit
+    and Delete (their accessibility labels carry the note's opening words). Every note edit
+    or delete re-reads the notes so the meter follows. The edit sheet stays open until the
+    write lands, shows the error otherwise, and refuses a note over 500 characters counted
+    the server's way (whitespace runs collapsed, code points). A notes `404` with the
+    contract's `not_found` code (an unknown project, deleted elsewhere) reloads the project
+    list; only a `404` without it (a route the brain lacks) shows the "older brain" notice.
+    A note group's chat title, and each row of a project's chats, opens that chat:
+    `ProjectsPane(onOpenChat:)` switches the workspace to Chats and calls
+    `ChatsModel.reveal(chatID:)`, which reads the list first when it lacks the chat so its
+    project is bound. The Chats pane reads the projects only on load (every opening of the
+    section) and when a move out needs a default it does not know yet, never after a turn;
+    a failed read keeps the last good list (with none, a chat of an unknown project shows
+    in Recents), and its empty state keys on all three sections being empty. The Memory
+    pane's scope pickers leave the default project out (`MemoriesModel.scopeProjects`),
+    showing "No project" only for a memory already scoped to it.
 - Transport (phone edge): the two pre-1.0 shortcuts are gone (#247). The hardcoded
   `DevMacPeer` bring-up peer is deleted, `SidecarHost` seeds no `dev-seed` trust entry (the
   sidecar treats an absent `trust.json` as empty and only the SAS ceremony writes trust), and

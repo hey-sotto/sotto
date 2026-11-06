@@ -17,6 +17,8 @@ struct ProjectDetailView: View {
     @ObservedObject var model: ProjectsModel
     let onRename: (Project) -> Void
     let onDelete: (Project) -> Void
+    /// Opens one of the project's chats in the Chats section, or nil when there is none.
+    var onOpenChat: ((String) -> Void)?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -101,7 +103,7 @@ struct ProjectDetailView: View {
     private var notesSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle("Notes")
-            ProjectNotesSection(model: model)
+            ProjectNotesSection(model: model, onOpenChat: onOpenChat)
         }
     }
 
@@ -155,12 +157,26 @@ struct ProjectDetailView: View {
             } else {
                 VStack(spacing: 2) {
                     ForEach(model.chats) { chat in
-                        ChatListRow(chat: chat, isSelected: false, tag: Self.shareTag(chat))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
+                        chatRow(chat)
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func chatRow(_ chat: Chat) -> some View {
+        let row = ChatListRow(chat: chat, isSelected: false, tag: Self.shareTag(chat))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        if let onOpenChat {
+            Button { onOpenChat(chat.id) } label: { row }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens the chat")
+        } else {
+            row
         }
     }
 
