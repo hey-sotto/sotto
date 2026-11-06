@@ -536,3 +536,31 @@ async def test_a_refused_memory_write_keeps_the_turn_note_memo(
 
     assert (missing.status_code, invalid.status_code) == (404, 404)
     assert _memo_size() == 1
+
+
+async def test_deleting_a_project_with_memories_clears_the_turn_note_memo(
+    client: httpx.AsyncClient, work_project: str
+) -> None:
+    """The project delete cascades to its memories, so open chats forget them too."""
+    await client.post(
+        "/v1/memories",
+        json={"content": "Deploy on Tuesdays.", "scope": "project", "project_id": work_project},
+    )
+    _remember_a_note()
+
+    response = await client.delete(f"/v1/projects/{work_project}")
+
+    assert response.status_code == 204
+    assert _memo_size() == 0
+
+
+async def test_deleting_a_project_without_memories_keeps_the_turn_note_memo(
+    client: httpx.AsyncClient, work_project: str
+) -> None:
+    """No memory went, so no open chat needs a fresh note."""
+    _remember_a_note()
+
+    response = await client.delete(f"/v1/projects/{work_project}")
+
+    assert response.status_code == 204
+    assert _memo_size() == 1

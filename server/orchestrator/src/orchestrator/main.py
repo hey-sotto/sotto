@@ -60,6 +60,7 @@ from orchestrator.__about__ import __version__
 from orchestrator.agent import (
     _DEFAULT_ASSEMBLER,
     current_turn_now,
+    forget_turn_notes,
     run_agent_turn,
     run_agent_turn_buffered,
 )
@@ -193,6 +194,11 @@ async def _retention_sweep_loop(interval_seconds: float) -> None:
     store swapped in at runtime is honored. A sweep failure is logged and the loop
     continues; a cancel (shutdown) propagates out to stop the loop.
 
+    A sweep that takes a memory out of recall (an age expiry or a cap eviction)
+    forgets the turn-note memo, so the memory stops riding the earlier messages of
+    open chats (memory.md section 6). Purging tombstones alone changes nothing a
+    note carries, since those memories already left recall when they were tombstoned.
+
     Arguments:
         interval_seconds: Seconds between sweeps.
     """
@@ -204,7 +210,11 @@ async def _retention_sweep_loop(interval_seconds: float) -> None:
         if panic.is_locked():
             continue
         try:
-            await run_in_threadpool(memory_store.sweep_retention, time.time(), _RETENTION_CONFIG)
+            report = await run_in_threadpool(
+                memory_store.sweep_retention, time.time(), _RETENTION_CONFIG
+            )
+            if report.soft_deleted or report.cap_evicted:
+                forget_turn_notes()
         except asyncio.CancelledError:
             raise
         except Exception:  # a sweep failure must not kill the periodic task
