@@ -137,6 +137,28 @@ class TunnelingProjectsRestClientTest {
         }
 
     @Test
+    fun aNotes404CarriesTheErrorEnvelope() {
+        val envelope =
+            """{"error":{"message":"unknown project: p1","type":"not_found","param":"project_id","code":"not_found"}}"""
+        val (projects, _) =
+            client(
+                server(response("404 Not Found", envelope)),
+                server(response("404 Not Found", """{"detail":"Not Found"}""")),
+            )
+
+        val unknown = assertThrows(RestHttpException::class.java) { runBlocking { projects.notes("p1") } }
+        val missingRoute = assertThrows(RestHttpException::class.java) { runBlocking { projects.notes("p1") } }
+
+        assertEquals(404, unknown.status)
+        assertEquals("not_found", unknown.errorCode)
+        assertEquals("project_id", unknown.param)
+        assertTrue(unknown.isUnknownProject)
+        assertEquals(404, missingRoute.status)
+        assertEquals(null, missingRoute.errorCode)
+        assertEquals(false, missingRoute.isUnknownProject)
+    }
+
+    @Test
     fun editAndDeleteANote() =
         runBlocking {
             val note = """{"id":"n1","project_id":"p1","chat_id":null,"content":"Fixed at 10k.","owner_edited":true}"""

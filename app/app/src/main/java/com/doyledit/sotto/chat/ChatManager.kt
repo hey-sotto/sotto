@@ -85,11 +85,12 @@ internal class ChatManager(
     /**
      * Start a new conversation bound to no chat. Nothing is created on the Mac: the first
      * send creates the chat and the Mac titles it (issue #444), so New chat leaves no empty
-     * row in the drawer.
+     * row in the drawer. With a [projectId], the first send names that project, so the chat is
+     * created inside it.
      */
-    fun startNew() {
+    fun startNew(projectId: String? = null) {
         cancelStream()
-        state.update(::reduceNewChat)
+        state.update { reduceNewChat(it, projectId) }
     }
 
     /** Delete a chat on the Mac; if it was the open chat, fall back to an unbound New chat. */
@@ -151,12 +152,16 @@ internal class ChatManager(
      * Open an existing chat, loading its transcript from the Mac, and bind the conversation
      * to it so the next send appends to that chat (issue #444). Sending waits for the load,
      * and a failed load leaves an unbound conversation with an error. The Mac is also asked
-     * to warm the chat's prompt, fire and forget, so the first turn starts fast.
+     * to warm the chat's prompt, fire and forget, so the first turn starts fast. A known
+     * [projectId] binds the chat under it; otherwise the listing's project is used.
      */
-    fun select(id: String) {
+    fun select(
+        id: String,
+        projectId: String? = null,
+    ) {
         if (id == state.value.selectedChatId) return
         cancelStream()
-        state.update { reduceChatSelected(it, id) }
+        state.update { reduceChatSelected(it, id, projectId) }
         // warm() never throws by contract (the catch is a second line of defence); it runs on
         // its own so a slow warm never holds up the transcript load.
         scope.launch { runCatching { chatsClient.warm(id) } }

@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 SOTTO contributors
+
+package com.doyledit.sotto.projects
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/**
+ * A non-2xx answer from the Mac's REST API, carrying what its error envelope said
+ * (docs/specs/data-and-rest.md 4.10: `{"error": {"message", "type", "param", "code"}}`), so a
+ * caller can tell the contract's own refusals from a route this Mac does not have.
+ *
+ * The exception's own message is the plain sentence the app shows; the envelope's message
+ * ([detail], such as "unknown project: <id>") is kept apart, since it names ids, not things a
+ * person reads.
+ *
+ * @property status the HTTP status.
+ * @property errorCode the envelope's `code`, or null when there is none.
+ * @property param the envelope's `param`, or null when there is none.
+ * @property detail the envelope's `message`, or null when there is none.
+ */
+class RestHttpException(
+    val status: Int,
+    val errorCode: String?,
+    val param: String?,
+    val detail: String?,
+    message: String = "your Mac answered HTTP $status",
+) : IllegalStateException(message) {
+    /**
+     * Whether this is the contract's 404 for an unknown project (4.10, 4.13): the project was
+     * deleted since it was listed. A route the Mac does not have (an older Mac) answers a 404
+     * with no such code, param or message.
+     */
+    val isUnknownProject: Boolean
+        get() =
+            status == HTTP_NOT_FOUND &&
+                (errorCode == "not_found" || param == "project_id" || detail.orEmpty().startsWith("unknown project"))
+
+    internal companion object {
+        private const val HTTP_NOT_FOUND = 404
+
+        private val lenient = Json { ignoreUnknownKeys = true }
+
+        /**
+         * Build the exception for a refused request from its status and body.
+         *
+         * Arguments:
+         *     status: The HTTP status.
+         *     body: The response body, which may or may not be an error envelope.
+         *     what: What the request was, for the message when the body says nothing.
+         */
+        fun from(
+            status: Int,
+            body: String,
+            what: String,
+        ): RestHttpException {
+            val error = runCatching { lenient.decodeFromString(Envelope.serializer(), body).error }.getOrNull()
+            return RestHttpException(
+                status = status,
+                errorCode = error?.code,
+                param = error?.param,
+                detail = error?.message,
+                message = "the Mac rejected $what (HTTP $status)",
+            )
+        }
+    }
+}
+
+@Serializable
+private data class Envelope(val error: EnvelopeError? = null)
+
+@Serializable
+private data class EnvelopeError(
+    val message: String? = null,
+    val param: String? = null,
+    val code: String? = null,
+)

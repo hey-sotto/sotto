@@ -85,3 +85,13 @@ fun Modifier.announces(
  * next item can be interleaved with. Grouping states that they are one thing.
  */
 fun Modifier.traversalGroup(): Modifier = semantics { isTraversalGroup = true }
+
+/**
+ * Name a control without clearing it: the control keeps its own role and click action, and a
+ * screen reader says [description] in place of its visible text. Used where the visible word
+ * ("Edit") is the same on every row and the spoken one must say which row it acts on.
+ *
+ * Arguments:
+ *     description: The phrase to speak, normally from [SpokenText].
+ */
+fun Modifier.labelled(description: String): Modifier = semantics { contentDescription = description }

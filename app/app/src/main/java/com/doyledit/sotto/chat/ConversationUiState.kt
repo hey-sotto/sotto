@@ -33,7 +33,8 @@ import com.doyledit.sotto.transport.LinkStatus
  * [selectedChatId] and [selectedChatProjectId] are the chat on the Mac this conversation is
  * bound to ([binding]), sent with every turn so the conversation stays in one chat (issue
  * #444). Opening a chat from the drawer binds it; a new conversation starts unbound and
- * adopts the ids the Mac echoes on its first turn ([StreamEvent.Routed]). [loadingChatId]
+ * adopts the ids the Mac echoes on its first turn ([StreamEvent.Routed]). A new chat started
+ * inside a project has a [selectedChatProjectId] and no [selectedChatId] until that echo. [loadingChatId]
  * names a chat opened from the drawer whose transcript has not loaded yet: sending is blocked
  * until it has, so a turn never reaches a chat without that chat's own history.
  *
@@ -61,9 +62,18 @@ data class ConversationUiState(
     val edgeFallbackReady: Boolean = false,
     val drawerProjects: List<ProjectInfo> = emptyList(),
 ) {
-    /** The chat every turn of this conversation is sent to, or null before its first turn. */
+    /**
+     * The chat every turn of this conversation is sent to, or null before its first turn. A new
+     * chat started inside a project has no chat yet but names its project, so the first turn
+     * creates the chat there.
+     */
     val binding: ChatBinding?
-        get() = selectedChatId?.let { ChatBinding(chatId = it, projectId = selectedChatProjectId) }
+        get() =
+            if (selectedChatId == null && selectedChatProjectId == null) {
+                null
+            } else {
+                ChatBinding(chatId = selectedChatId, projectId = selectedChatProjectId)
+            }
 
     /**
      * True when there is a non-blank draft, no turn is currently streaming, no opened chat is

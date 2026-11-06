@@ -190,12 +190,13 @@ class ConversationViewModel(
             ConversationIntent.Reconnect -> linkStatusSource.recheck()
             ConversationIntent.LoadWorkspace -> loadWorkspace()
             is ConversationIntent.SelectProject -> selectProject(intent.id)
-            is ConversationIntent.SelectChat -> chatManager.select(intent.id)
+            is ConversationIntent.SelectChat -> chatManager.select(intent.id, intent.projectId)
             ConversationIntent.NewChat -> chatManager.startNew()
             is ConversationIntent.DeleteChat -> chatManager.delete(intent.id)
             is ConversationIntent.RenameChat -> chatManager.rename(intent.id, intent.title)
             is ConversationIntent.Organize -> chatOrganizer.onIntent(intent)
-            ConversationIntent.DrawerOpened -> chatOrganizer.loadProjects()
+            ConversationIntent.DrawerOpened -> chatOrganizer.refreshLists()
+            is ConversationIntent.ProjectChange -> chatOrganizer.onProjectChange(intent)
         }
     }
 
@@ -248,7 +249,7 @@ class ConversationViewModel(
         turnId: String?,
         binding: ChatBinding?,
     ) {
-        val progress = TurnProgress(startedBound = binding != null)
+        val progress = TurnProgress(startedBound = binding?.chatId != null)
         client
             .stream(history, voice, turnId, binding)
             .catch { failTurn(history) }
@@ -274,7 +275,7 @@ class ConversationViewModel(
                 _state.update { reduceStreamEvent(it, event) }
             }
         if (!progress.sawDone && _state.value.error == null) failTurn(history)
-        if (progress.changedChats(boundNow = _state.value.binding != null)) chatManager.refresh()
+        if (progress.changedChats(boundNow = _state.value.selectedChatId != null)) chatManager.refresh()
     }
 
     private fun failTurn(history: List<ChatMessage>) {
@@ -340,8 +341,16 @@ class ConversationViewModel(
          * captured here: this ViewModel lives on the navigation start destination and
          * survives the trip to the pairing screen, so a pairing done mid-session takes
          * effect on the next message rather than the next launch.
+         *
+         * [origin] says which surface the conversation's turns come from: only the wake-word
+         * overlay passes [ChatOrigin.WAKE], so its turns carry `X-Sotto-Origin: wake` and a chat
+         * it starts stays out of the chat list (api.md 7.8). In-app voice mode and typed turns
+         * share the app's ViewModel and send none.
          */
-        fun transportFactory(context: Context): ViewModelProvider.Factory =
+        fun transportFactory(
+            context: Context,
+            origin: ChatOrigin = ChatOrigin.APP,
+        ): ViewModelProvider.Factory =
             viewModelFactory {
                 initializer {
                     val store = MacPeerStore.forContext(context)
@@ -364,7 +373,12 @@ class ConversationViewModel(
                         client =
                             AlertingChatCompletionsClient(
                                 UnlockingChatCompletionsClient(
-                                    PairingAwareChatCompletionsClient(socketPath, edge, store::load),
+                                    PairingAwareChatCompletionsClient(
+                                        socketPath = socketPath,
+                                        edge = edge,
+                                        origin = origin,
+                                        macPeer = store::load,
+                                    ),
                                 ) { deliverer.ensureUnlocked() },
                                 Alerts.getInstance(context),
                             ),

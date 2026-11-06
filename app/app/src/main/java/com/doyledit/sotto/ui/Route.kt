@@ -3,6 +3,9 @@
 
 package com.doyledit.sotto.ui
 
+import android.net.Uri
+import com.doyledit.sotto.ui.projects.ProjectViewModel
+
 /** The app's navigation destinations. */
 enum class Route(val path: String) {
     Onboarding("onboarding"),
@@ -13,4 +16,11 @@ enum class Route(val path: String) {
     WakeWord("wakeword"),
     Enrollment("enrollment"),
     VoiceCommands("voice-commands"),
+    Project("project/{${ProjectViewModel.PROJECT_ID_ARG}}"),
+    ;
+
+    companion object {
+        /** The path that opens the project screen on [projectId]. */
+        fun projectPath(projectId: String): String = "project/${Uri.encode(projectId)}"
+    }
 }

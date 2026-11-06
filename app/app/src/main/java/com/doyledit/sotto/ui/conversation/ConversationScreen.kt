@@ -63,6 +63,8 @@ import com.doyledit.sotto.chat.ConversationUiState
 import com.doyledit.sotto.chat.ConversationViewModel
 import com.doyledit.sotto.chat.Role
 import com.doyledit.sotto.transport.LinkStatus
+import com.doyledit.sotto.ui.ApplyTo
+import com.doyledit.sotto.ui.ConversationHandoff
 import com.doyledit.sotto.ui.a11y.SpokenText
 import com.doyledit.sotto.ui.a11y.readsAs
 import com.doyledit.sotto.ui.a11y.traversalGroup
@@ -98,15 +100,15 @@ private fun rememberOverlayActive(): Boolean {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConversationScreen(
-    onOpenTools: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onOpenVoiceCommands: () -> Unit,
+    navigation: DrawerNavigation,
+    handoff: ConversationHandoff,
     modifier: Modifier = Modifier,
     viewModel: ConversationViewModel =
         viewModel(factory = ConversationViewModel.transportFactory(LocalContext.current)),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { viewModel.onIntent(ConversationIntent.LoadWorkspace) }
+    handoff.ApplyTo(viewModel::onIntent)
     val drawerState = rememberWatchedDrawerState { viewModel.onIntent(ConversationIntent.DrawerOpened) }
     val scope = rememberCoroutineScope()
     val session = rememberVoiceSession()
@@ -122,7 +124,6 @@ fun ConversationScreen(
             ModalNavigationDrawer(
                 drawerState = drawerState,
                 drawerContent = {
-                    val navigation = DrawerNavigation(onOpenTools, onOpenSettings, onOpenVoiceCommands)
                     ConversationDrawer(
                         chats = state.chats,
                         projects = state.drawerProjects,

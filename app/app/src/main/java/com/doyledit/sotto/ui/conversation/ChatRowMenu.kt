@@ -62,9 +62,12 @@ import com.doyledit.sotto.chat.Chat
  * @param menu the menu entries and the move picker's choices ([chatMenu]).
  * @param onSelect open this chat.
  * @param onAction apply a menu action to this chat.
+ * @param modifier the row's outer modifier (a list's own inset).
  * @param indent extra start padding, for a chat listed under its project.
+ * @param titleLines how many lines the title may wrap to: one in the drawer, two in the Voice
+ *     commands list, where a voice command's title is its first words.
  */
-@Suppress("LongParameterList") // indent is defaulted; the rest is the row's data and callbacks
+@Suppress("LongParameterList") // the last three are defaulted; the rest is the row's data and callbacks
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatRow(
@@ -73,14 +76,16 @@ fun ChatRow(
     menu: ChatMenu,
     onSelect: () -> Unit,
     onAction: (ChatAction) -> Unit,
+    modifier: Modifier = Modifier,
     indent: Dp = 0.dp,
+    titleLines: Int = 1,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Surface(
         shape = RoundedCornerShape(8.dp),
         color = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
         modifier =
-            Modifier
+            modifier
                 .fillMaxWidth()
                 .combinedClickable(onClick = onSelect, onLongClick = { menuOpen = true }),
     ) {
@@ -94,7 +99,7 @@ fun ChatRow(
                     } else {
                         MaterialTheme.colorScheme.onSurface
                     },
-                maxLines = 1,
+                maxLines = titleLines,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).padding(start = 16.dp + indent, top = 10.dp, bottom = 10.dp),
             )

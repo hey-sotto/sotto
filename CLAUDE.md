@@ -303,9 +303,9 @@ the **phone edge** and in **packaging**:
   Only the first turn titles a chat. A test that counts a fake model's calls must expect the
   extra title call on a turn that titles its chat (`chat_titles.is_title_request` filters it).
   The fused `/v1/voice/turn` fallback does not title its chats.
-  **Chat organization: server state and REST landed (PR 1); prompt, extraction, pre-warm
-  and both apps open.** A chat now carries `origin` (`app` / `wake`), `hidden`, `pinned`,
-  `shared`, `last_activity_at` (the list sort key, newest activity first) and `user_turns`,
+  **Chat organization: server state and REST landed (PR 1), and the phone shows it (PR 3);
+  prompt, extraction, pre-warm and the Mac app open.** A chat now carries `origin` (`app` /
+  `wake`), `hidden`, `pinned`, `shared`, `last_activity_at` (the list sort key, newest activity first) and `user_turns`,
   and a project carries short notes (the `project_notes` table, sealed like messages) that
   shared chats feed. The migration backfills `last_activity_at` from each chat's newest
   message (else `created_at`) and `user_turns` from its `user` messages, in one portable
@@ -369,9 +369,38 @@ the **phone edge** and in **packaging**:
   shared), so every share must pass it. A named project deleted between a turn's lookup and
   its chat creation is a `404` `project_not_found` on both turn paths (a deleted default
   project, which the client never named, is resolved once more instead), and a `PATCH` move
-  on an unknown chat 404s before it can create the default project. Still open: the turn
-  path does not carry notes (the specs mark that "until it lands"), and neither app shows
-  any of it.
+  on an unknown chat 404s before it can create the default project. **On the phone**, the
+  drawer lists Pinned, Projects (a collapsible group per project, whose info button opens the
+  project screen) and Recents, then a "Voice commands" row (with a count) that opens the hidden
+  wake chats (Keep, Pin, Delete; reading one never promotes it). It reads chats with
+  `hidden=any` and projects from the REST `ProjectsRestClient` (only REST marks the default
+  project; the sync mirror has no project rows), through ordered reads that keep the last good
+  list on a failed read, and opening the drawer re-reads both. "New project" (a name dialog)
+  and the project screen (`Route.Project`, `ProjectViewModel`) give rename, instructions, a
+  confirmed delete (the chats go too), "New chat in this project", the notes and the chats
+  with Shared or Private tags; every project change re-reads the drawer's projects through
+  `ChatOrganizer`'s ordered reads. A new chat in a project is an unbound conversation whose
+  binding is `ChatBinding(chatId = null, projectId)`, so its first turn sends only
+  `X-Sotto-Project-Id` and the Mac creates the chat there. The notes show grouped by source
+  chat (`groupNotes`: groups by newest note, notes newest first, the id descending on ties,
+  the Mac's rule), each heading with its chat's name, count and date, and tapping the name
+  opens the chat bound under the project; each note has a teal dot centered on its first line
+  (its top padding is half of the text style's line height minus the dot) and confirmed Edit
+  and Delete, the edit keeping its text on a failed save and refusing a blank note or more
+  than 500 code points before sending. The meter reads "Notes use N of 600 tokens". A notes
+  `404` carrying the contract envelope (`not_found` / `project_id`) means the project is gone:
+  the screen leaves and the conversation re-reads its lists and resets a conversation that was
+  in it (`ConversationIntent.ProjectDeleted`); a `404` without it is an older Mac, shown as a
+  quiet notice. The project screen reaches the conversation through a `ConversationHandoff`
+  (one per nav host, never global), which the conversation drains when it is back on screen.
+  Only the wake overlay's `ConversationViewModel` (`transportFactory(appContext, origin =
+  ChatOrigin.WAKE)`) sends `X-Sotto-Origin: wake`, threaded as a constructor value through
+  `PairingAwareChatCompletionsClient` to `TunnelingChatCompletionsClient.origin` and
+  `completionRequest`; in-app voice mode and typed turns send none. `test:manual` on a device:
+  the dot sits on the middle of a note's first line at the smallest and largest font scales
+  and on a wrapped note, and two wakes make two hidden chats under Voice commands. Still open:
+  the turn path does not carry notes (the specs mark that "until it lands"), and the Mac
+  app's half lands in its own PR.
 - Link status: the chat plane's offline banner and send-gating are real (#291), and the
   navigation drawer's footer now reflects the real link too: `DrawerFooter` took a hardcoded
   `"Connected"` string with an always-lit amber dot, which lied whenever the phone was

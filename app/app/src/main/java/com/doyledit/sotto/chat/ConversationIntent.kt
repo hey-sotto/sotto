@@ -29,8 +29,12 @@ sealed interface ConversationIntent {
     /** Select a project by id, or the project-less "Recent" bucket with `null`. */
     data class SelectProject(val id: String?) : ConversationIntent
 
-    /** Open an existing chat by id, loading its transcript and binding later sends to it. */
-    data class SelectChat(val id: String) : ConversationIntent
+    /**
+     * Open an existing chat by id, loading its transcript and binding later sends to it, under
+     * [projectId] when the caller knows the chat's project (a project screen's note group), else
+     * under the project the drawer's listing names.
+     */
+    data class SelectChat(val id: String, val projectId: String? = null) : ConversationIntent
 
     /**
      * Start a new conversation bound to no chat. Nothing is created on the Mac until the
@@ -45,11 +49,36 @@ sealed interface ConversationIntent {
     data class RenameChat(val id: String, val title: String) : ConversationIntent
 
     /**
-     * The drawer started to open (menu button or swipe). The drawer's projects are read again,
-     * so a project created or renamed on the Mac shows without leaving the screen; a failed
-     * read keeps the last good list.
+     * The drawer started to open (menu button or swipe). The drawer's projects and chats are
+     * read again, so a project or chat made on the Mac (or a voice command the overlay just
+     * started) shows without leaving the screen; a failed read keeps the last good list.
      */
     data object DrawerOpened : ConversationIntent
+
+    /** A change to the projects themselves, handled by [ChatOrganizer]. */
+    sealed interface ProjectChange : ConversationIntent
+
+    /** Create a project named [name] (trimmed) from the drawer, then read the projects again. */
+    data class CreateProject(val name: String) : ProjectChange
+
+    /**
+     * Start a new conversation inside a project: unbound like New chat, but its first send
+     * names [projectId], so the Mac creates the chat there.
+     */
+    data class NewChatInProject(val projectId: String) : ProjectChange
+
+    /**
+     * A project was renamed or its instructions changed on the project screen: read the
+     * projects (and chats) again through the drawer's ordered reads.
+     */
+    data object ProjectsChanged : ProjectChange
+
+    /**
+     * A project is gone (deleted on the project screen, or found missing there). The projects
+     * and chats are read again, and a conversation in that project starts over as a New chat,
+     * since its chat went with the project.
+     */
+    data class ProjectDeleted(val projectId: String) : ProjectChange
 
     /** A change to how a chat is organized (pin, keep, move, share), handled by [ChatOrganizer]. */
     sealed interface Organize : ConversationIntent

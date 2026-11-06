@@ -42,15 +42,18 @@ object UnpairedChatCompletionsClient : ChatCompletionsClient {
  *
  * @property socketPath the in-process sidecar's control socket path.
  * @property edge the on-device fallback, or null on a build without one.
+ * @property origin the surface this conversation's turns come from (the wake overlay's sends
+ *     `X-Sotto-Origin: wake`; every other surface sends none).
  * @property macPeer reads the currently paired Mac, or null when unpaired.
  */
 class PairingAwareChatCompletionsClient(
     private val socketPath: String,
     private val edge: LocalCompletions? = null,
+    private val origin: ChatOrigin = ChatOrigin.APP,
     private val macPeer: () -> MacPeer?,
 ) : ChatCompletionsClient {
     /** The client this turn streams through, for the pairing state right now. */
-    fun delegate(): ChatCompletionsClient = completionsClientFor(macPeer(), socketPath, edge)
+    fun delegate(): ChatCompletionsClient = completionsClientFor(macPeer(), socketPath, edge, origin)
 
     override fun stream(
         messages: List<ChatMessage>,
@@ -108,15 +111,22 @@ class PairingAwareChatsClient(
  * @param macPeer the paired Mac, or null when this phone has not paired.
  * @param socketPath the in-process sidecar's control socket path.
  * @param edge the on-device fallback, or null when the build has none.
+ * @param origin the surface the conversation's turns come from.
  * @return the client the conversation should stream through.
  */
 fun completionsClientFor(
     macPeer: MacPeer?,
     socketPath: String,
     edge: LocalCompletions? = null,
+    origin: ChatOrigin = ChatOrigin.APP,
 ): ChatCompletionsClient =
     macPeer?.let { peer ->
-        val tunneling = TunnelingChatCompletionsClient(connector = LocalSocketConnector(socketPath), macPeer = peer)
+        val tunneling =
+            TunnelingChatCompletionsClient(
+                connector = LocalSocketConnector(socketPath),
+                macPeer = peer,
+                origin = origin,
+            )
         edge?.let { FallbackChatCompletionsClient(tunneling, it) } ?: tunneling
     } ?: UnpairedChatCompletionsClient
 

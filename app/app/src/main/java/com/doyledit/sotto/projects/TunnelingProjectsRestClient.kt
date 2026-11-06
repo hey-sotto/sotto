@@ -6,6 +6,7 @@ package com.doyledit.sotto.projects
 import com.doyledit.sotto.chat.RestJson
 import com.doyledit.sotto.chat.RestPage
 import com.doyledit.sotto.chat.SidecarHttpExchange
+import com.doyledit.sotto.chat.SidecarResponse
 import com.doyledit.sotto.chat.drainPages
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
@@ -19,7 +20,8 @@ import kotlinx.serialization.json.put
 
 /**
  * The production [ProjectsRestClient]: one HTTP request per call through the shared
- * [SidecarHttpExchange], the same tunnel the chat clients use.
+ * [SidecarHttpExchange], the same tunnel the chat clients use. A refused request throws a
+ * [RestHttpException] carrying the Mac's error envelope.
  *
  * Arguments:
  *     connector: Opens one duplex connection to the local sidecar per call.
@@ -66,13 +68,11 @@ class TunnelingProjectsRestClient(
         )
 
     override suspend fun delete(id: String) {
-        val response = exchange.send("DELETE", "/v1/projects/$id", null)
-        check(response.ok) { "the Mac rejected the project delete (HTTP ${response.code})" }
+        exchange.send("DELETE", "/v1/projects/$id", null).requireOk("the project delete")
     }
 
     override suspend fun notes(id: String): NotesView {
-        val response = exchange.send("GET", "/v1/projects/$id/notes", null)
-        check(response.ok) { "the Mac returned HTTP ${response.code} loading project notes" }
+        val response = exchange.send("GET", "/v1/projects/$id/notes", null).requireOk("the notes read")
         val wire = json.decodeFromString(NotesWire.serializer(), response.body)
         return NotesView(wire.notes.map { it.toInfo() }, wire.tokensUsed, wire.tokenCap)
     }
@@ -82,14 +82,12 @@ class TunnelingProjectsRestClient(
         content: String,
     ): NoteInfo {
         val body = buildJsonObject { put("content", content) }.toString()
-        val response = exchange.send("PATCH", "/v1/notes/$id", body)
-        check(response.ok) { "the Mac rejected the note edit (HTTP ${response.code})" }
+        val response = exchange.send("PATCH", "/v1/notes/$id", body).requireOk("the note edit")
         return json.decodeFromString(NoteWire.serializer(), response.body).toInfo()
     }
 
     override suspend fun deleteNote(id: String) {
-        val response = exchange.send("DELETE", "/v1/notes/$id", null)
-        check(response.ok) { "the Mac rejected the note delete (HTTP ${response.code})" }
+        exchange.send("DELETE", "/v1/notes/$id", null).requireOk("the note delete")
     }
 
     private suspend fun project(
@@ -98,8 +96,7 @@ class TunnelingProjectsRestClient(
         body: String,
         what: String,
     ): ProjectInfo {
-        val response = exchange.send(method, path, body)
-        check(response.ok) { "the Mac rejected $what (HTTP ${response.code})" }
+        val response = exchange.send(method, path, body).requireOk(what)
         return json.decodeFromString(ProjectWire.serializer(), response.body).toInfo()
     }
 
@@ -109,6 +106,15 @@ class TunnelingProjectsRestClient(
         /** The cap on pages one project listing drains. */
         const val MAX_PAGES = 50
     }
+}
+
+/**
+ * This response, or a [RestHttpException] carrying its status and error envelope when the Mac
+ * refused the request, so a caller can tell an unknown project from a route this Mac lacks.
+ */
+private fun SidecarResponse.requireOk(what: String): SidecarResponse {
+    if (!ok) throw RestHttpException.from(code, body, what)
+    return this
 }
 
 private fun ProjectWire.toInfo() = ProjectInfo(id = id, name = name, instructions = instructions, isDefault = isDefault)

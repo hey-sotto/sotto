@@ -12,8 +12,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * The drawer's chat organization (pin, keep, move, share) and the project list it groups
- * chats under, split out of [ConversationViewModel] beside [ChatManager]. Every change goes
+ * The drawer's chat organization (pin, keep, move, share), the project list it groups chats
+ * under, and the phone's project changes (create, a new chat inside a project, a project renamed
+ * or deleted on the project screen), split out of [ConversationViewModel] beside [ChatManager]. Every change goes
  * through [ChatManager.update], so it shares the list's read ordering and is followed by a
  * fresh read.
  *
@@ -43,6 +44,16 @@ internal class ChatOrganizer(
         }
     }
 
+    /** Apply one change to the projects themselves. */
+    fun onProjectChange(intent: ConversationIntent.ProjectChange) {
+        when (intent) {
+            is ConversationIntent.CreateProject -> create(intent.name)
+            is ConversationIntent.NewChatInProject -> chatManager.startNew(intent.projectId)
+            ConversationIntent.ProjectsChanged -> refreshLists()
+            is ConversationIntent.ProjectDeleted -> deleted(intent.projectId)
+        }
+    }
+
     // Project reads are ordered like chat reads, so a slow read never lands over a newer one.
     private val reads = OrderedListReads()
 
@@ -53,6 +64,40 @@ internal class ChatOrganizer(
      */
     fun loadProjects() {
         scope.launch { readProjects() }
+    }
+
+    /**
+     * Read the projects and the chats again, each through its own ordered reads, quietly (the
+     * drawer opening, or a project changed on the project screen): a failed read keeps the last
+     * good list and raises no banner.
+     */
+    fun refreshLists() {
+        loadProjects()
+        chatManager.refresh()
+    }
+
+    /** Create a project on the Mac, then read the projects again so the drawer lists it. */
+    private fun create(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        scope.launch {
+            runCatching { projectsClient.create(trimmed) }
+                .onSuccess { readProjects() }
+                .onFailure { failure ->
+                    if (failure is CancellationException) throw failure
+                    state.update { it.copy(error = failure.message ?: CREATE_FAILED) }
+                }
+        }
+    }
+
+    /**
+     * A project is gone: its chats went with it on the Mac (data-and-rest.md 4.12), so a
+     * conversation in it (bound to one of its chats, or a new chat started in it) starts over as
+     * a New chat, and both lists are read again.
+     */
+    private fun deleted(projectId: String) {
+        if (state.value.selectedChatProjectId == projectId) chatManager.startNew()
+        refreshLists()
     }
 
     private fun pin(
@@ -96,5 +141,9 @@ internal class ChatOrganizer(
         runCatching {
             reads.read({ projectsClient.list() }) { projects -> state.update { it.copy(drawerProjects = projects) } }
         }.onFailure { if (it is CancellationException) throw it }
+    }
+
+    private companion object {
+        const val CREATE_FAILED = "Could not create that project on your Mac."
     }
 }

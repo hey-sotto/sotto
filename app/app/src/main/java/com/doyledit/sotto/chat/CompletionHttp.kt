@@ -17,6 +17,9 @@ private const val PROJECT_HEADER = "X-Sotto-Project-Id"
 /** The header that names the chat a turn belongs to, sent and echoed (api.md 7.1, 7.4). */
 private const val CHAT_HEADER = "X-Sotto-Chat-Id"
 
+/** The header that says a turn came from the wake-word overlay (api.md 7.8). */
+private const val ORIGIN_HEADER = "X-Sotto-Origin"
+
 /**
  * The routing id values the phone sends or adopts. The Mac's ids are UUIDs; anything that is
  * not plain visible text could break the header block, so it is neither sent nor adopted.
@@ -110,6 +113,7 @@ internal fun httpFailure(
  * @param voice true for a spoken turn.
  * @param turnId the voice surface's turn id, or null.
  * @param binding the chat the conversation is bound to, or null for a new conversation.
+ * @param origin the surface the turn came from; only the wake-word overlay sends a header.
  * @return the request head and body, ready to write to the tunnel.
  */
 @Suppress("LongParameterList") // one value per request field; grouping them adds nothing
@@ -120,6 +124,7 @@ internal fun completionRequest(
     voice: Boolean,
     turnId: String?,
     binding: ChatBinding?,
+    origin: ChatOrigin = ChatOrigin.APP,
 ): String {
     val body =
         json.encodeToString(
@@ -132,6 +137,9 @@ internal fun completionRequest(
         append("Content-Type: application/json\r\n")
         append("Accept: text/event-stream\r\n")
         if (voice) append("X-Sotto-Voice: true\r\n")
+        // Only the overlay says where the turn came from (api.md 7.8): a chat it starts stays
+        // out of the chat list. In-app voice and typed turns send nothing.
+        origin.header?.let { append("$ORIGIN_HEADER: $it\r\n") }
         // Only a well-formed id: the Mac refuses anything else with a 400, and a value that is
         // not plain text must never reach the header block.
         val sendableTurnId = turnId?.takeIf(TunnelingChatCompletionsClient.TURN_ID_FORMAT::matches)
@@ -140,7 +148,7 @@ internal fun completionRequest(
         // but not the turn (half of it would be a 404 or the wrong project).
         binding?.takeIf(::isSendable)?.let { bound ->
             bound.projectId?.let { append("$PROJECT_HEADER: $it\r\n") }
-            append("$CHAT_HEADER: ${bound.chatId}\r\n")
+            bound.chatId?.let { append("$CHAT_HEADER: $it\r\n") }
         }
         append("Content-Length: ${body.toByteArray().size}\r\n")
         append("Connection: close\r\n\r\n")
@@ -150,7 +158,7 @@ internal fun completionRequest(
 
 /** Whether every id in [binding] is safe to put in a header. */
 private fun isSendable(binding: ChatBinding): Boolean =
-    ROUTING_ID_FORMAT.matches(binding.chatId) &&
+    binding.chatId?.let(ROUTING_ID_FORMAT::matches) != false &&
         binding.projectId?.let(ROUTING_ID_FORMAT::matches) != false
 
 /** A transcript message as the completion request carries it. */

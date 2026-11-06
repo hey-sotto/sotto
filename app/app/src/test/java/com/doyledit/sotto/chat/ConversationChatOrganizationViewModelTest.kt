@@ -120,7 +120,14 @@ class ConversationChatOrganizationViewModelTest {
             return projects
         }
 
-        override suspend fun create(name: String): ProjectInfo = error("unused")
+        val created = mutableListOf<String>()
+        var failCreate = false
+
+        override suspend fun create(name: String): ProjectInfo {
+            if (failCreate) error("the Mac rejected the project create (HTTP 500)")
+            created += name
+            return ProjectInfo(id = "p-$name", name = name).also { projects = projects + it }
+        }
 
         override suspend fun rename(
             id: String,
@@ -328,6 +335,125 @@ class ConversationChatOrganizationViewModelTest {
             assertEquals(2, rest.lists)
             assertEquals(projects, vm.state.value.drawerProjects)
             assertNull("a failed drawer read is quiet", vm.state.value.error)
+        }
+
+    @Test
+    fun openingTheDrawerReReadsTheChats() =
+        runTest(dispatcher) {
+            val fake = FakeChatsClient(emptyList())
+            val vm = viewModel(fake)
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+            // A voice command made on the overlay after the workspace loaded.
+            fake.store += Chat("wake", hidden = true, origin = "wake")
+
+            vm.onIntent(ConversationIntent.DrawerOpened)
+            advanceUntilIdle()
+
+            assertEquals(2, fake.listFilters.size)
+            assertEquals(listOf("wake"), vm.state.value.chats.map { it.id })
+        }
+
+    @Test
+    fun createProjectReReadsTheProjects() =
+        runTest(dispatcher) {
+            val rest = FakeProjectsRestClient(projects)
+            val vm = viewModel(FakeChatsClient(emptyList()), rest)
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+
+            vm.onIntent(ConversationIntent.CreateProject("  Trips "))
+            advanceUntilIdle()
+
+            assertEquals(listOf("Trips"), rest.created)
+            assertEquals(2, rest.lists)
+            assertEquals(listOf("default-id", "p-work", "p-Trips"), vm.state.value.drawerProjects.map { it.id })
+        }
+
+    @Test
+    fun aFailedCreateSaysSoAndReadsNothing() =
+        runTest(dispatcher) {
+            val rest = FakeProjectsRestClient(projects).apply { failCreate = true }
+            val vm = viewModel(FakeChatsClient(emptyList()), rest)
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+
+            vm.onIntent(ConversationIntent.CreateProject("Trips"))
+            advanceUntilIdle()
+
+            assertEquals("the Mac rejected the project create (HTTP 500)", vm.state.value.error)
+            assertEquals(1, rest.lists)
+        }
+
+    @Test
+    fun aProjectChangeReReadsTheListAndKeepsTheLastGoodOneOnFailure() =
+        runTest(dispatcher) {
+            val rest = FakeProjectsRestClient(projects)
+            val fake = FakeChatsClient(emptyList())
+            val vm = viewModel(fake, rest)
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+
+            rest.projects = listOf(projects[0], ProjectInfo(id = "p-work", name = "Work 2026"))
+            vm.onIntent(ConversationIntent.ProjectsChanged)
+            advanceUntilIdle()
+            assertEquals("Work 2026", vm.state.value.drawerProjects[1].name)
+
+            rest.failReads = true
+            vm.onIntent(ConversationIntent.ProjectsChanged)
+            advanceUntilIdle()
+
+            assertEquals(3, rest.lists)
+            assertEquals("Work 2026", vm.state.value.drawerProjects[1].name)
+            assertNull("a failed re-read is quiet", vm.state.value.error)
+        }
+
+    @Test
+    fun deletingTheOpenChatsProjectStartsANewChat() =
+        runTest(dispatcher) {
+            val fake = FakeChatsClient(listOf(Chat("c1", projectId = "p-work"), Chat("c2", projectId = "default-id")))
+            val rest = FakeProjectsRestClient(projects)
+            val vm = viewModel(fake, rest)
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+            vm.onIntent(ConversationIntent.SelectChat("c1"))
+            advanceUntilIdle()
+
+            fake.store.removeAll { it.projectId == "p-work" }
+            rest.projects = listOf(projects[0])
+            vm.onIntent(ConversationIntent.ProjectDeleted("p-work"))
+            advanceUntilIdle()
+
+            assertNull(vm.state.value.binding)
+            assertEquals(listOf("c2"), vm.state.value.chats.map { it.id })
+            assertEquals(listOf("default-id"), vm.state.value.drawerProjects.map { it.id })
+        }
+
+    @Test
+    fun deletingAnotherProjectKeepsTheOpenChat() =
+        runTest(dispatcher) {
+            val fake = FakeChatsClient(listOf(Chat("c2", projectId = "default-id")))
+            val vm = viewModel(fake)
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+            vm.onIntent(ConversationIntent.SelectChat("c2"))
+            advanceUntilIdle()
+
+            vm.onIntent(ConversationIntent.ProjectDeleted("p-work"))
+            advanceUntilIdle()
+
+            assertEquals(ChatBinding("c2", "default-id"), vm.state.value.binding)
+        }
+
+    @Test
+    fun aNewChatInAProjectIsUnboundButNamesTheProject() =
+        runTest(dispatcher) {
+            val vm = viewModel(FakeChatsClient(emptyList()))
+
+            vm.onIntent(ConversationIntent.NewChatInProject("p-work"))
+
+            assertEquals(ChatBinding(chatId = null, projectId = "p-work"), vm.state.value.binding)
+            assertNull(vm.state.value.selectedChatId)
         }
 
     @Test

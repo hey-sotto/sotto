@@ -14,16 +14,23 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import androidx.navigation.NavGraphBuilder
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.doyledit.sotto.assist.AssistInvocations
 import com.doyledit.sotto.ui.conversation.ConversationScreen
+import com.doyledit.sotto.ui.conversation.DrawerNavigation
 import com.doyledit.sotto.ui.enrollment.WakeWordEnrollmentScreen
 import com.doyledit.sotto.ui.enrollment.WakeWordStatusScreen
 import com.doyledit.sotto.ui.onboarding.OnboardingCompletionStore
 import com.doyledit.sotto.ui.onboarding.OnboardingScreen
 import com.doyledit.sotto.ui.pairing.PairingScreen
+import com.doyledit.sotto.ui.projects.ProjectScreen
+import com.doyledit.sotto.ui.projects.ProjectViewModel
+import com.doyledit.sotto.ui.projects.conversationIntents
+import com.doyledit.sotto.ui.projects.leavesScreen
 import com.doyledit.sotto.ui.settings.SettingsScreen
 import com.doyledit.sotto.ui.tools.ToolsScreen
 import com.doyledit.sotto.ui.voice.VoiceCommandsScreen
@@ -45,6 +52,9 @@ fun SottoNavHost(
     startDestination: String = rememberStartDestination(),
 ) {
     val navController = rememberNavController()
+    // What the project screen leaves for the conversation (open a chat, start one in the
+    // project, read the projects again), applied when the conversation is back on screen.
+    val handoff = remember { ConversationHandoff() }
     AssistRouting(navController)
     NavHost(
         navController = navController,
@@ -70,13 +80,7 @@ fun SottoNavHost(
                 onEnroll = { navController.navigate(Route.Enrollment.path) },
             )
         }
-        composable(Route.Conversation.path) {
-            ConversationScreen(
-                onOpenTools = { navController.navigate(Route.Tools.path) },
-                onOpenSettings = { navController.navigate(Route.Settings.path) },
-                onOpenVoiceCommands = { navController.navigate(Route.VoiceCommands.path) },
-            )
-        }
+        conversationDestination(navController, handoff)
         composable(Route.Tools.path) {
             ToolsScreen(onBack = { navController.popBackStack() })
         }
@@ -110,6 +114,53 @@ fun SottoNavHost(
         }
         wakeWordDestinations(navController)
         voiceCommandsDestination(navController)
+        projectDestination(navController, handoff)
+    }
+}
+
+/**
+ * The conversation, the home screen. Its drawer reaches tools, settings, the Voice commands list
+ * and each project's screen; [handoff] carries back what a project screen asked of it.
+ */
+private fun NavGraphBuilder.conversationDestination(
+    navController: NavController,
+    handoff: ConversationHandoff,
+) {
+    composable(Route.Conversation.path) {
+        ConversationScreen(
+            navigation =
+                DrawerNavigation(
+                    onOpenTools = { navController.navigate(Route.Tools.path) },
+                    onOpenSettings = { navController.navigate(Route.Settings.path) },
+                    onOpenVoiceCommands = { navController.navigate(Route.VoiceCommands.path) },
+                    onOpenProject = { navController.navigate(Route.projectPath(it)) },
+                ),
+            handoff = handoff,
+        )
+    }
+}
+
+/**
+ * One project's screen, reached from its drawer header. What it does to the conversation
+ * (open a chat, start a chat in the project, read the projects again after a change, a project
+ * that is gone) is posted to [handoff] as the conversation's own intents; every effect but a
+ * project change also returns to the conversation, which applies them as it comes back.
+ */
+private fun NavGraphBuilder.projectDestination(
+    navController: NavController,
+    handoff: ConversationHandoff,
+) {
+    composable(
+        Route.Project.path,
+        arguments = listOf(navArgument(ProjectViewModel.PROJECT_ID_ARG) { type = NavType.StringType }),
+    ) {
+        ProjectScreen(
+            onBack = { navController.popBackStack() },
+            onEffect = { effect ->
+                conversationIntents(effect).forEach(handoff::post)
+                if (effect.leavesScreen) navController.popBackStack(Route.Conversation.path, inclusive = false)
+            },
+        )
     }
 }
 

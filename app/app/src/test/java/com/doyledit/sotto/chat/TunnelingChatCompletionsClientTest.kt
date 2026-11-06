@@ -339,6 +339,58 @@ class TunnelingChatCompletionsClientTest {
     }
 
     @Test
+    fun aNewChatInAProjectSendsOnlyTheProjectHeader() {
+        val sent = sentBy(ChatBinding(chatId = null, projectId = "p-trips"))
+
+        assertTrue(sent.contains("X-Sotto-Project-Id: p-trips\r\n"))
+        assertFalse(sent.contains("X-Sotto-Chat-Id"))
+    }
+
+    /** What a turn sends from a client built for [origin] (the default client when null). */
+    private fun sentFrom(
+        origin: ChatOrigin?,
+        voice: Boolean,
+    ): String {
+        val connector =
+            FakeConnector(server(HELLO_OK + "\n" + TUNNEL_OK + "\n", httpResponse("200 OK", "data: [DONE]\n\n")))
+        val client =
+            if (origin == null) {
+                TunnelingChatCompletionsClient(connector, MacPeer(MAC))
+            } else {
+                TunnelingChatCompletionsClient(connector, MacPeer(MAC), origin = origin)
+            }
+        runBlocking {
+            client
+                .stream(listOf(ChatMessage(Role.User, "set a timer")), voice = voice, turnId = null, binding = null)
+                .toList()
+        }
+        return connector.sent.toByteArray().decodeToString()
+    }
+
+    @Test
+    fun wakeOriginHeaderOnlyFromOverlay() {
+        // The overlay's client says the turn came from the wake word; a typed turn says nothing.
+        assertTrue(sentFrom(ChatOrigin.WAKE, voice = true).contains("X-Sotto-Origin: wake\r\n"))
+        assertFalse(sentFrom(ChatOrigin.APP, voice = false).contains("X-Sotto-Origin"))
+        assertFalse(sentFrom(null, voice = false).contains("X-Sotto-Origin"))
+        // The origin is a constructor value threaded from the factory: the pairing-aware client
+        // the overlay builds hands it to the tunneling client, and the default is the app's.
+        val overlay =
+            PairingAwareChatCompletionsClient("/tmp/sidecar.sock", null, origin = ChatOrigin.WAKE) { MacPeer(MAC) }
+        val inApp = PairingAwareChatCompletionsClient("/tmp/sidecar.sock", null) { MacPeer(MAC) }
+        assertEquals(ChatOrigin.WAKE, (overlay.delegate() as TunnelingChatCompletionsClient).origin)
+        assertEquals(ChatOrigin.APP, (inApp.delegate() as TunnelingChatCompletionsClient).origin)
+    }
+
+    @Test
+    fun inAppVoiceSendsNoOrigin() {
+        val sent = sentFrom(ChatOrigin.APP, voice = true)
+
+        assertTrue(sent.contains("X-Sotto-Voice: true\r\n"))
+        assertFalse(sent.contains("X-Sotto-Origin"))
+    }
+
+    @Test
     fun aBoundChatWithNoProjectSendsOnlyTheChatHeader() {
         val sent = sentBy(ChatBinding(chatId = "c-1", projectId = null))
 

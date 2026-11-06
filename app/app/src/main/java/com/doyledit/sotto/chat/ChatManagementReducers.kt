@@ -42,17 +42,24 @@ fun reduceChatsLoaded(
  * creates the chat, the Mac titles it, and the conversation adopts its ids (issue #444), so
  * New chat never leaves an empty row behind.
  *
+ * A new chat started inside a project keeps that project, so its first send names it and the
+ * Mac creates the chat there.
+ *
  * @param state the current state.
+ * @param projectId the project the new chat starts in, or null for no project.
  * @return the next state.
  */
-fun reduceNewChat(state: ConversationUiState): ConversationUiState =
+fun reduceNewChat(
+    state: ConversationUiState,
+    projectId: String? = null,
+): ConversationUiState =
     state.copy(
         messages = emptyList(),
         input = "",
         error = null,
         isStreaming = false,
         selectedChatId = null,
-        selectedChatProjectId = null,
+        selectedChatProjectId = projectId,
         loadingChatId = null,
     )
 
@@ -64,15 +71,18 @@ fun reduceNewChat(state: ConversationUiState): ConversationUiState =
  *
  * @param state the current state.
  * @param id the chat to open.
+ * @param projectId the chat's project when the caller knows it (a project screen's note group);
+ *     otherwise the project the drawer's listing names is used.
  * @return the next state.
  */
 fun reduceChatSelected(
     state: ConversationUiState,
     id: String,
+    projectId: String? = null,
 ): ConversationUiState =
     state.copy(
         selectedChatId = id,
-        selectedChatProjectId = state.chats.firstOrNull { it.id == id }?.projectId,
+        selectedChatProjectId = projectId ?: state.chats.firstOrNull { it.id == id }?.projectId,
         loadingChatId = id,
         messages = emptyList(),
         error = null,

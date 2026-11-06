@@ -83,8 +83,56 @@ class SpokenTextTest {
     }
 
     @Test
+    fun theOpenProjectButtonNamesItsProject() {
+        assertEquals("Open project Work", SpokenText.Project.open("Work"))
+    }
+
+    @Test
     fun expansionIsAStateOfItsOwn() {
         assertEquals("Expanded", SpokenText.expansion(true))
         assertEquals("Collapsed", SpokenText.expansion(false))
+    }
+
+    @Test
+    fun aNoteIsReadAsANote() {
+        assertEquals("Note: The launch moved to June.", SpokenText.Project.note("The launch moved to June."))
+    }
+
+    @Test
+    fun aNoteActionCarriesTheNoteSoRowsCanBeToldApart() {
+        assertEquals("Edit note: Budget is 10k.", SpokenText.Project.noteAction("Edit", "Budget is 10k."))
+        // A long note is cut at a word boundary within 40 characters, marked as cut.
+        assertEquals(
+            "Delete note: The launch moved to the second week of...",
+            SpokenText.Project.noteAction("Delete", "The launch moved to the second week of June, after the review."),
+        )
+        // Whitespace runs read as one space, the way the note is stored.
+        assertEquals("Edit note: one two", SpokenText.Project.noteAction("Edit", " one\n two "))
+    }
+
+    @Test
+    fun aNoteGroupHeadingSaysWhereTheNotesCameFrom() {
+        assertEquals(
+            "Notes from Launch plan, 3 notes, Nov 2, 2025",
+            SpokenText.Project.noteGroup("Launch plan", "3 notes, Nov 2, 2025"),
+        )
+    }
+
+    @Test
+    fun theOpenChatLinkSaysWhatItOpens() {
+        // A note group's heading is the link: TalkBack reads the heading, then "Double tap to
+        // open the chat".
+        assertEquals("open the chat", SpokenText.Project.OPEN_CHAT)
+    }
+
+    @Test
+    fun aProjectChatSaysWhetherItFeedsTheProject() {
+        assertEquals("Launch, shared, feeds the project notes", SpokenText.Project.chat("Launch", shared = true))
+        assertEquals("Side idea, private", SpokenText.Project.chat("Side idea", shared = false))
+    }
+
+    @Test
+    fun theNotesMeterIsReadOnce() {
+        assertEquals("Project notes use 41 of 600 tokens", SpokenText.Project.notesMeter(41, 600))
     }
 }

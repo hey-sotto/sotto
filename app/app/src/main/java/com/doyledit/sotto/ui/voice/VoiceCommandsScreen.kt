@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -116,14 +117,20 @@ private fun VoiceCommandList(
         }
         items(state.chats, key = { it.id }) { chat ->
             // The drawer's own row and menu (Keep, Pin, Delete; Delete is confirmed there), so
-            // a voice command is managed exactly like any other chat.
-            ChatRow(
-                chat = chat,
-                selected = false,
-                menu = VOICE_COMMAND_MENU,
-                onSelect = { onIntent(VoiceCommandsIntent.Open(chat.id)) },
-                onAction = { action -> voiceCommandIntent(chat.id, action)?.let(onIntent) },
-            )
+            // a voice command is managed exactly like any other chat. On this screen the rows sit
+            // inside the screen's inset, divided, and a title (the command's first words) may
+            // take two lines.
+            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                ChatRow(
+                    chat = chat,
+                    selected = false,
+                    menu = VOICE_COMMAND_MENU,
+                    onSelect = { onIntent(VoiceCommandsIntent.Open(chat.id)) },
+                    onAction = { action -> voiceCommandIntent(chat.id, action)?.let(onIntent) },
+                    titleLines = 2,
+                )
+                HorizontalDivider()
+            }
         }
     }
 }

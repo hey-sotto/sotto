@@ -17,8 +17,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Circle
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.DrawerState
@@ -38,11 +36,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.doyledit.sotto.chat.Chat
@@ -84,11 +82,12 @@ fun ConversationDrawer(
                     ),
                 onClick = actions.onNewChat,
             )
+            NewProjectItem(onCreate = actions.onNewProject)
             NavigationDrawerItem(
                 icon = { Icon(Icons.Filled.Tune, contentDescription = null) },
                 label = { Text("Tools & permissions") },
                 selected = false,
-                onClick = actions.onOpenTools,
+                onClick = actions.navigation.onOpenTools,
             )
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
             ChatSections(
@@ -98,9 +97,9 @@ fun ConversationDrawer(
                 actions = actions,
                 modifier = Modifier.weight(1f),
             )
-            VoiceCommandsRow(count = sections.voiceCount, onOpen = actions.onOpenVoiceCommands)
+            VoiceCommandsRow(count = sections.voiceCount, onOpen = actions.navigation.onOpenVoiceCommands)
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-            DrawerFooter(linkStatus = linkStatus, onOpenSettings = actions.onOpenSettings)
+            DrawerFooter(linkStatus = linkStatus, onOpenSettings = actions.navigation.onOpenSettings)
         }
     }
 }
@@ -172,7 +171,12 @@ private fun ChatSections(
             for (group in sections.projects) {
                 val id = group.project.id
                 val open = expanded[id] ?: group.chats.any { it.id == selectedChatId }
-                ProjectHeader(group = group, expanded = open, onToggle = { expanded[id] = !open })
+                ProjectHeader(
+                    group = group,
+                    expanded = open,
+                    onToggle = { expanded[id] = !open },
+                    onOpen = { actions.navigation.onOpenProject(id) },
+                )
                 if (open) {
                     if (group.chats.isEmpty()) {
                         EmptyLine("No chats in this project yet.", indent = 24.dp)
@@ -219,43 +223,6 @@ private fun EmptyLine(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(start = 16.dp + indent, end = 16.dp, top = 8.dp, bottom = 8.dp),
     )
-}
-
-/** A project's collapsible header: a folder, its name, and an arrow that shows the state. */
-@Composable
-private fun ProjectHeader(
-    group: ProjectGroup,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clickable(role = Role.Button, onClick = onToggle)
-                .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)
-                .readsAs(
-                    SpokenText.projectGroup(group.project.name, group.chats.size),
-                    role = Role.Button,
-                    state = SpokenText.expansion(expanded),
-                ),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Icon(Icons.Filled.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(
-            group.project.name,
-            style = MaterialTheme.typography.bodyLarge,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Icon(
-            if (expanded) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
 }
 
 /** The collapsed row that opens the hidden voice chats: its name, their count, a chevron. */

@@ -53,27 +53,42 @@ fun chatActionIntent(
         ChatAction.Delete -> ConversationIntent.DeleteChat(id)
     }
 
-/** Where the drawer can take the owner, away from the conversation. */
+/**
+ * Where the drawer can take the owner, away from the conversation.
+ *
+ * @property onOpenTools open Tools and permissions.
+ * @property onOpenSettings open Settings.
+ * @property onOpenVoiceCommands open the Voice commands list.
+ * @property onOpenProject open a project's screen by its id.
+ */
 data class DrawerNavigation(
     val onOpenTools: () -> Unit,
     val onOpenSettings: () -> Unit,
     val onOpenVoiceCommands: () -> Unit,
+    val onOpenProject: (String) -> Unit,
 )
 
-/** The drawer's navigation and chat-management callbacks. */
+/**
+ * The drawer's chat-management callbacks, and where it can navigate to.
+ *
+ * @property onSelectChat open a chat.
+ * @property onNewChat start a new chat.
+ * @property onNewProject create a project with the given name (the drawer keeps open).
+ * @property onChatAction apply a chat menu action.
+ * @property navigation leave for another screen; each closes the drawer first.
+ */
 data class DrawerActions(
     val onSelectChat: (String) -> Unit,
     val onNewChat: () -> Unit,
+    val onNewProject: (String) -> Unit,
     val onChatAction: (String, ChatAction) -> Unit,
-    val onOpenTools: () -> Unit,
-    val onOpenSettings: () -> Unit,
-    val onOpenVoiceCommands: () -> Unit,
+    val navigation: DrawerNavigation,
 )
 
 /**
  * Wires the drawer's actions to the ViewModel. Opening a chat, starting a new one, or leaving
- * for another screen closes the drawer as a side effect; a chat's menu actions leave it open
- * so the user can keep managing the list.
+ * for another screen closes the drawer as a side effect; a chat's menu actions and creating a
+ * project leave it open, so the user can keep managing the list (and sees the new project).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 fun drawerActions(
@@ -81,27 +96,24 @@ fun drawerActions(
     drawerState: DrawerState,
     viewModel: ConversationViewModel,
     navigation: DrawerNavigation,
-): DrawerActions =
-    DrawerActions(
-        onSelectChat = {
+): DrawerActions {
+    val closing: (() -> Unit) -> () -> Unit = { go ->
+        {
             scope.launch { drawerState.close() }
-            viewModel.onIntent(ConversationIntent.SelectChat(it))
-        },
-        onNewChat = {
-            scope.launch { drawerState.close() }
-            viewModel.onIntent(ConversationIntent.NewChat)
-        },
+            go()
+        }
+    }
+    return DrawerActions(
+        onSelectChat = { id -> closing { viewModel.onIntent(ConversationIntent.SelectChat(id)) }() },
+        onNewChat = closing { viewModel.onIntent(ConversationIntent.NewChat) },
+        onNewProject = { name -> viewModel.onIntent(ConversationIntent.CreateProject(name)) },
         onChatAction = { id, action -> viewModel.onIntent(chatActionIntent(id, action)) },
-        onOpenTools = {
-            scope.launch { drawerState.close() }
-            navigation.onOpenTools()
-        },
-        onOpenSettings = {
-            scope.launch { drawerState.close() }
-            navigation.onOpenSettings()
-        },
-        onOpenVoiceCommands = {
-            scope.launch { drawerState.close() }
-            navigation.onOpenVoiceCommands()
-        },
+        navigation =
+            DrawerNavigation(
+                onOpenTools = closing(navigation.onOpenTools),
+                onOpenSettings = closing(navigation.onOpenSettings),
+                onOpenVoiceCommands = closing(navigation.onOpenVoiceCommands),
+                onOpenProject = { id -> closing { navigation.onOpenProject(id) }() },
+            ),
     )
+}
