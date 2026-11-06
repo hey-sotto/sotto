@@ -473,8 +473,12 @@ the **phone edge** and in **packaging**:
   (`main.REANCHOR_KEY`, `main._run_reanchor`) in its `finally`, however it ended, since its
   prompt may have evicted the snapshot the owner needs next: that job queues low-priority
   warms, keyed by `warm_key`, of the default project's prompt (every voice command's) and of
-  the chat last opened through `POST /v1/chats/{id}/warm` (`main._last_opened_chat`) when that
-  was within `NOTES_SESSION_GAP_S`; it queues nothing while locked. How many project prompts
+  the chat used last (`main._recent_chat`, stamped by `_remember_recent_chat` when a chat is
+  opened through `POST /v1/chats/{id}/warm` and from `record_user_turn`, so every stored text
+  or voice turn counts) when that was within `NOTES_SESSION_GAP_S`; it queues nothing while
+  locked. A saved switch to another model drops every waiting `warm:` job
+  (`main.drop_warms_for_switch` over `discard_pending(where)`), since those keys name the old
+  model's prompt and would otherwise be warmed again under the new keys. How many project prompts
   survive an extraction plus its re-anchor on the mini is still to be measured at deploy and
   recorded in agent-loop.md 7.5. The warm callback runs inside the same
   worker-thread call as each changing write, so a job preempted after its write still warms,

@@ -770,6 +770,58 @@ async def test_a_switch_preempts_a_running_job(
         await queue.aclose()
 
 
+async def test_a_switch_drops_the_old_models_waiting_warms(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A saved switch drops the warms keyed to the old model; other work stays queued."""
+    from orchestrator import models_rest
+
+    queue = BackgroundModelWork()
+    monkeypatch.setattr(models_rest, "background_work", queue)
+    monkeypatch.setattr(main, "background_work", queue)
+    monkeypatch.setattr(main, "model_prefs", ModelPrefs(tmp_path / "prefs.json"))
+    monkeypatch.setenv("SOTTO_MODEL", "old:model")
+
+    class _Switching:
+        async def list_models(self) -> list[dict[str, object]]:
+            return [{"name": "next:model", "size": 1, "modified_at": "2026-01-01T00:00:00Z"}]
+
+        async def loaded_models(self) -> list[dict[str, object]]:
+            return [{"name": "next:model", "size_vram": 1, "expires_at": None}]
+
+        async def pin(self, model: str) -> None:
+            return None
+
+        async def unload(self, model: str) -> None:
+            return None
+
+    async def anchor(_client: object, _model: str) -> None:
+        return None
+
+    async def job() -> None:
+        return None
+
+    queue.submit("warm:old-chat", job)
+    queue.submit("extract:chat-1", job)
+    queue.submit("warm-project:p1", job)
+    queue.submit(main.REANCHOR_KEY, job, low_priority=True)
+    fake = _Switching()
+    app.dependency_overrides[models_rest.get_model_management_client] = lambda: fake
+    app.dependency_overrides[models_rest.get_prompt_anchor] = lambda: anchor
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post("/v1/models/active", json={"model": "next:model"})
+    finally:
+        app.dependency_overrides.pop(models_rest.get_model_management_client, None)
+        app.dependency_overrides.pop(models_rest.get_prompt_anchor, None)
+        await models_rest.wait_for_pending_anchors()
+        await models_rest.cancel_pending_releases()
+
+    assert response.status_code == 200
+    assert queue.pending_keys() == ["extract:chat-1", "warm-project:p1", main.REANCHOR_KEY]
+
+
 async def test_an_anchor_cancelled_before_it_ran_ends_its_live_mark(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -517,7 +517,7 @@ async def test_warm_with_chat_scoped_tool_policy_matches_the_next_turn(
 @pytest.fixture
 def no_opened_chat(monkeypatch: pytest.MonkeyPatch) -> None:
     """Start with no chat recorded as opened, whatever another test left behind."""
-    monkeypatch.setattr(main, "_last_opened_chat", None)
+    monkeypatch.setattr(main, "_recent_chat", None)
 
 
 def _default_key() -> str:
@@ -642,3 +642,104 @@ async def test_reanchor_queues_nothing_while_locked(
     await asyncio.sleep(0.05)
 
     assert idle_queue.pending_keys() == []
+
+
+@pytest.mark.usefixtures("no_opened_chat")
+async def test_reanchor_rewarms_the_chat_that_ran_the_last_turn(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    model: _Recorder,
+    idle_queue: BackgroundModelWork,
+) -> None:
+    """A chat the owner just talked in is the next turn's likely prompt, opened or not."""
+    main.default_project()
+    project = isolated_store.create_project("Garden", instructions="Plan the beds.")
+    isolated_store.add_note(project.id, None, "The tomatoes go in the north bed.")
+    first = await _turn(client, "what goes where?", project_id=project.id)
+    chat_id = first.headers["x-sotto-chat-id"]
+    stored = isolated_store.get_project(project.id)
+    assert stored is not None
+    chat_key = warm_key(
+        *_DEFAULT_ASSEMBLER.build_system(main.warm_context(stored, chat_id), model=_TAG)
+    )
+    idle_queue.discard_pending()
+
+    await main._run_reanchor()
+    await _until(lambda: len(idle_queue.pending_keys()) == 2)
+
+    assert idle_queue.pending_keys() == [_default_key(), chat_key]
+    # The re-warm sends exactly the prompt the chat's next turn sends.
+    assert _key_of(model.turns()[-1]) == chat_key
+
+
+@pytest.mark.usefixtures("no_opened_chat")
+async def test_a_turn_in_another_chat_replaces_the_opened_one(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    model: _Recorder,
+    idle_queue: BackgroundModelWork,
+) -> None:
+    """Only the chat used last is re-warmed: a later turn elsewhere takes its place."""
+    main.default_project()
+    project = isolated_store.create_project("Garden")
+    isolated_store.add_note(project.id, None, "The tomatoes go in the north bed.")
+    opened = isolated_store.create_chat(project.id)
+    assert (await client.post(f"/v1/chats/{opened.id}/warm")).status_code == 202
+    other = isolated_store.create_project("Kitchen", instructions="Cook.")
+    turned = await _turn(client, "what is for dinner?", project_id=other.id)
+    turned_id = turned.headers["x-sotto-chat-id"]
+
+    recent = main._recent_chat
+    assert recent is not None and recent[0] == turned_id
+
+
+@pytest.mark.usefixtures("no_opened_chat")
+async def test_a_store_false_turn_marks_no_chat(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    model: _Recorder,
+    idle_queue: BackgroundModelWork,
+) -> None:
+    """A chatless turn (``store: false``) has no chat to warm again."""
+    body = {
+        "model": "sotto",
+        "store": False,
+        "messages": [{"role": "user", "content": "what time is it?"}],
+    }
+    response = await client.post("/v1/chat/completions", json=body)
+
+    assert response.status_code == 200
+    assert main._recent_chat is None
+
+
+# --- a model switch drops the old model's waiting warms ------------------------
+
+
+async def test_a_model_switch_drops_warms_keyed_to_the_old_model(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    model: _Recorder,
+    idle_queue: BackgroundModelWork,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Warms queued under the old model's keys go, so no prompt is warmed twice.
+
+    The re-anchor (keys computed when it runs) and a project warm (keyed by the
+    project) carry no model in their key and stay.
+    """
+    main.default_project()
+    project = isolated_store.create_project("Garden")
+    isolated_store.add_note(project.id, None, "The tomatoes go in the north bed.")
+    chat = isolated_store.create_chat(project.id)
+    assert (await client.post(f"/v1/chats/{chat.id}/warm")).status_code == 202
+    await _until(lambda: len(idle_queue.pending_keys()) == 1)
+
+    async def nothing() -> None:
+        return None
+
+    idle_queue.submit(f"warm-project:{project.id}", nothing)
+    idle_queue.submit(main.REANCHOR_KEY, nothing, low_priority=True)
+
+    main.drop_warms_for_switch()
+
+    assert idle_queue.pending_keys() == [f"warm-project:{project.id}", main.REANCHOR_KEY]

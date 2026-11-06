@@ -534,8 +534,8 @@ def submit_chat_warm(chat_id: str) -> str | None:
 
     Nothing is queued for a chat that is gone, a chat in no project (its turns are
     refused, api.md 7.3), or while the store is locked. A queued warm records the chat
-    as the one opened last, so the re-anchor after background work (:func:`_run_reanchor`)
-    warms it again while it is recent.
+    as the one used last (:func:`_remember_recent_chat`), so the re-anchor after
+    background work (:func:`_run_reanchor`) warms it again while it is recent.
 
     Arguments:
         chat_id: The chat being opened.
@@ -543,7 +543,6 @@ def submit_chat_warm(chat_id: str) -> str | None:
     Returns:
         The queued job's key, or None when nothing was queued.
     """
-    global _last_opened_chat
     if _store_locked():
         return None
     chat = store.get_chat(chat_id)
@@ -553,7 +552,7 @@ def submit_chat_warm(chat_id: str) -> str | None:
     if project is None:
         return None
     key = _submit_warm(project, chat_id)
-    _last_opened_chat = (chat_id, _wall_clock())
+    _remember_recent_chat(chat_id)
     return key
 
 
@@ -589,9 +588,36 @@ _extraction_scheduler = ExtractionScheduler()
 # queued at low priority after a background job that called the model.
 REANCHOR_KEY = "reanchor"
 
-# The chat the owner opened last (``POST /v1/chats/{id}/warm``) and when, on
-# :func:`_wall_clock`. The re-anchor warms its prompt again while it is recent.
-_last_opened_chat: tuple[str, float] | None = None
+# The chat the owner used last and when, on :func:`_wall_clock`: opened through
+# ``POST /v1/chats/{id}/warm`` or given a stored turn (text or voice). The re-anchor
+# warms its prompt again while it is recent.
+_recent_chat: tuple[str, float] | None = None
+
+
+def _remember_recent_chat(chat_id: str) -> None:
+    """Record ``chat_id`` as the chat the owner used last, for the re-anchor.
+
+    Arguments:
+        chat_id: The chat just opened or just given a stored turn.
+    """
+    global _recent_chat
+    _recent_chat = (chat_id, _wall_clock())
+
+
+def drop_warms_for_switch() -> list[str]:
+    """Drop the waiting chat warms after a model switch was saved.
+
+    A chat warm is keyed by the prompt rendered for the model in use when it was
+    queued (``warm:``, :func:`warm_key`), and it runs on the model in use when it runs.
+    After a switch, a warm queued for the old model would send a prompt the new
+    model's key does not dedupe with, so the same prompt could be warmed twice. The
+    switch anchors the default prompt itself, and the re-anchor and project warms
+    carry no model in their keys (they render when they run), so they stay.
+
+    Returns:
+        The keys dropped.
+    """
+    return background_work.discard_pending(lambda key: key.startswith("warm:"))
 
 
 class _CallCountingClient:
@@ -692,7 +718,8 @@ async def _run_reanchor() -> None:
     Queued at low priority after a background job that called the model, since that
     job's prompt may have evicted their cache snapshots. It sends nothing itself: it
     queues, at low priority, a warm of the default project's prompt (the one every
-    voice command uses) and of the chat the owner opened last, when that was within
+    voice command uses) and of the chat the owner used last (opened, or given a
+    stored text or voice turn; :func:`_remember_recent_chat`), when that was within
     :data:`~orchestrator.chat_organization.NOTES_SESSION_GAP_S`. Each warm is keyed
     by its prompt (:func:`warm_key`), so it dedupes with a warm already waiting for
     the same prompt, and like every job it yields to a live turn. Nothing is queued
@@ -711,11 +738,11 @@ def _submit_reanchor_warms() -> None:
     default = store.get_project(default_id) if default_id is not None else None
     if default is not None:
         _submit_warm(default, None, low_priority=True)
-    opened = _last_opened_chat
-    if opened is None:
+    recent = _recent_chat
+    if recent is None:
         return
-    chat_id, opened_at = opened
-    if _wall_clock() - opened_at > NOTES_SESSION_GAP_S:
+    chat_id, used_at = recent
+    if _wall_clock() - used_at > NOTES_SESSION_GAP_S:
         return
     chat = store.get_chat(chat_id)
     if chat is None or chat.project_id is None:
@@ -2134,7 +2161,8 @@ def record_user_turn(chat_id: str, *, origin: ChatOrigin) -> None:
     the promotion rules in :mod:`orchestrator.chat_organization`: a turn from the
     app promotes a hidden chat at once, and a wake turn promotes it on reaching
     :data:`~orchestrator.chat_organization.PROMOTE_AFTER_USER_TURNS` turns. The
-    fused voice turn calls it too, as an app turn.
+    fused voice turn calls it too, as an app turn. The chat becomes the one the
+    re-anchor after background work warms again (:func:`_remember_recent_chat`).
 
     Arguments:
         chat_id: The chat the user message was just stored on.
@@ -2149,6 +2177,7 @@ def record_user_turn(chat_id: str, *, origin: ChatOrigin) -> None:
         promote_if_app_turn=origin != WAKE_ORIGIN,
         promote_after_user_turns=PROMOTE_AFTER_USER_TURNS,
     )
+    _remember_recent_chat(chat_id)
 
 
 def _latest_user_text(history: list[ModelMessage]) -> str | None:

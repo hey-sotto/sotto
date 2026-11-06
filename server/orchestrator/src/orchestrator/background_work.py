@@ -263,9 +263,19 @@ class BackgroundModelWork:
         self._pending[key] = _Entry(job, low_priority)
         self._notify()
 
-    def discard_pending(self) -> None:
-        """Drop every waiting job. A running job is not touched."""
-        self._pending.clear()
+    def discard_pending(self, where: Callable[[str], bool] | None = None) -> list[str]:
+        """Drop waiting jobs, every one or those whose key matches. A running job stays.
+
+        Arguments:
+            where: Picks the keys to drop, or None to drop every waiting job.
+
+        Returns:
+            The keys dropped.
+        """
+        dropped = [key for key in self._pending if where is None or where(key)]
+        for key in dropped:
+            del self._pending[key]
+        return dropped
 
     def turn_started(self) -> None:
         """Mark a live turn as using the model, cancelling the running job.

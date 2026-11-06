@@ -653,12 +653,33 @@ async def _switch_to(
                 code="model_prefs_unwritable",
             ) from exc
         record_pin(model, "loaded")
+        if model != previous:
+            _drop_old_model_warms()
         # The switch is done once the pick is saved. Turns that read `previous` before
         # the save may still be running on it, so its unload waits for them in the
         # background rather than here.
         _schedule_release(previous, model, client, selected)
         schedule_anchor(model, client, anchor)
     return ActiveModelResponse(active=model)
+
+
+def _drop_old_model_warms() -> None:
+    """Drop the chat warms queued for the model a saved switch replaced, best-effort.
+
+    Their keys name the old model's prompt, so after the switch they would warm the
+    same prompts a second time under new keys (agent-loop.md 7.5). Runs on the event
+    loop after the switch marked itself live, so a warm the switch preempted (put
+    back at the front of the queue) is dropped too.
+    """
+    from orchestrator import main
+
+    try:
+        dropped = main.drop_warms_for_switch()
+    except Exception:
+        logger.warning("could not drop the old model's queued warms", exc_info=True)
+        return
+    if dropped:
+        logger.info("dropped %d queued prompt warm(s) for the previous model", len(dropped))
 
 
 async def _refuse_if_cannot_chat(model: str, client: ModelManagementClient) -> None:

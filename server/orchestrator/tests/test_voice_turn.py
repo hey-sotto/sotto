@@ -453,6 +453,25 @@ async def test_voice_turn_records_the_turn_on_a_new_app_chat(
     assert (chat.origin, chat.hidden, chat.user_turns) == ("app", False, 1)
 
 
+async def test_voice_turn_marks_its_chat_as_the_one_to_rewarm(
+    client: httpx.AsyncClient,
+    scripted: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stored fused voice turn makes its chat the one the re-anchor warms again."""
+    fresh = build_store("memory")
+    monkeypatch.setattr("orchestrator.main.store", fresh)
+    monkeypatch.setattr("orchestrator.main._default_project_id", None)
+    monkeypatch.setattr("orchestrator.main._recent_chat", None)
+
+    _post, _audio, events = await run_turn(client, "voice-recent-chat")
+
+    done = events[-2][1]
+    assert isinstance(done, dict)
+    recent = main._recent_chat
+    assert recent is not None and recent[0] == done["chat_id"]
+
+
 async def test_voice_turn_promotes_a_hidden_chat(
     client: httpx.AsyncClient,
     scripted: dict[str, object],

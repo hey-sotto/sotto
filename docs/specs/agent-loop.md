@@ -518,10 +518,21 @@ failed, or cut off by a live turn) ends by queuing a **re-anchor** (`main.REANCH
 `main._run_reanchor`) at low priority. That job sends nothing itself. It queues, at low
 priority and keyed by `warm_key` like any chat warm, a warm of the default project's prompt
 (the one every voice command uses; the key matches a default chat's warm, so the two
-dedupe) and a warm of the chat the owner opened last (`POST /v1/chats/{id}/warm`) when that
-was within `NOTES_SESSION_GAP_S` (30 minutes). It queues nothing while the store is
+dedupe) and a warm of the chat the owner used last, when that was within
+`NOTES_SESSION_GAP_S` (30 minutes). The chat used last is the one most recently opened
+(`POST /v1/chats/{id}/warm`) or given a stored turn, text or voice
+(`main._remember_recent_chat`, called from `record_user_turn`, which both turn paths
+call; a `store: false` turn has no chat and marks none). It queues nothing while the store is
 locked, and like every job its warms yield to a live turn. Anchoring a prompt whose
 prefix is still cached costs about a second.
+
+A chat warm's key names the prompt rendered for the model in use when it was queued, while
+the warm runs on the model in use when it runs. So a saved model switch to another model
+drops every waiting `warm:` job (`main.drop_warms_for_switch`, called by the switch after
+the pick is saved, which also catches a warm the switch preempted); otherwise a re-anchor
+after the switch would queue the same prompts again under the new model's keys and both
+would run. The switch anchors the default prompt itself (section 7.3). The re-anchor and a
+project's `warm-project:` job carry no model in their keys and stay queued.
 
 How many project prompts survive an extraction plus its re-anchor on the mini (the runner
 keeps at most 8 GiB of snapshots, section 7.3) has not been measured yet. It is to be
