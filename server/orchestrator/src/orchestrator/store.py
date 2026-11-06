@@ -387,6 +387,31 @@ class Page[T]:
     next_cursor: str | None = None
 
 
+class NotesSwap(list[ProjectNote]):
+    """What one :meth:`ChatStore.replace_chat_notes` call wrote.
+
+    It is the list of notes the call added, in order, so a caller that only wants
+    the adds reads it as a list, and it carries :attr:`retired`, the ids of the
+    notes the call retired, so a caller can tell whether anything changed.
+
+    Arguments:
+        added: The notes added, in order.
+        retired: The ids of the notes retired.
+    """
+
+    def __init__(self, added: Iterable[ProjectNote] = (), retired: Iterable[str] = ()) -> None:
+        super().__init__(added)
+        self.retired: tuple[str, ...] = tuple(sorted(retired))
+
+    def changed(self) -> bool:
+        """Whether the call added or retired any note.
+
+        Returns:
+            True when at least one note was added or retired.
+        """
+        return bool(self) or bool(self.retired)
+
+
 class Unset:
     """Sentinel type distinguishing an omitted filter from an explicit None."""
 
@@ -949,7 +974,7 @@ class ChatStore(ABC):
         watermark: float | Unset = UNSET,
         retire_ids: Iterable[str] = (),
         expected_note_ids: set[str] | None = None,
-    ) -> list[ProjectNote]:
+    ) -> NotesSwap:
         """Swap a chat's extracted notes for a new set, as one transaction.
 
         Hard-deletes the chat's notes that are not owner-edited, not tombstones,
@@ -992,7 +1017,9 @@ class ChatStore(ABC):
                 write was built from, or None to skip that check.
 
         Returns:
-            The added notes, in ``add`` order, without the entries refused.
+            The added notes, in ``add`` order, without the entries refused, as a
+            :class:`NotesSwap` whose ``retired`` lists the ids of the notes it
+            retired (the retires it skipped are left out).
 
         Raises:
             TypeError: If only one of ``expected_watermark`` and ``watermark`` is
@@ -1889,7 +1916,7 @@ class InMemoryChatStore(ChatStore):
         watermark: float | Unset = UNSET,
         retire_ids: Iterable[str] = (),
         expected_note_ids: set[str] | None = None,
-    ) -> list[ProjectNote]:
+    ) -> NotesSwap:
         """Swap a chat's extracted notes. See ChatStore.replace_chat_notes."""
         require_watermark_pair(expected_watermark, watermark)
         candidates = notes_to_add(add)
@@ -1908,12 +1935,13 @@ class InMemoryChatStore(ChatStore):
                 },
                 expected_note_ids,
             )
-            for note_id in [
+            retired = [
                 n.id
                 for n in self._notes.values()
                 if n.id in retire
                 and retirable(n, self._chats.get(n.chat_id or ""), expected_project_id)
-            ]:
+            ]
+            for note_id in retired:
                 del self._notes[note_id]
             for note_id in [
                 n.id
@@ -1927,16 +1955,19 @@ class InMemoryChatStore(ChatStore):
             if not isinstance(watermark, Unset):
                 chat.notes_watermark = watermark
             if not candidates:
-                return []
+                return NotesSwap(retired=retired)
             tombstones = [
                 n.content
                 for n in self._notes.values()
                 if n.project_id == expected_project_id and n.deleted
             ]
-            return [
-                dataclasses.replace(self._insert_note(expected_project_id, chat_id, content))
-                for content in drop_tombstoned(candidates, tombstones)
-            ]
+            return NotesSwap(
+                (
+                    dataclasses.replace(self._insert_note(expected_project_id, chat_id, content))
+                    for content in drop_tombstoned(candidates, tombstones)
+                ),
+                retired,
+            )
 
     def delete_chat_notes(self, chat_id: ChatId) -> None:
         """Remove a chat's live notes and reset its watermark. See ChatStore.delete_chat_notes."""

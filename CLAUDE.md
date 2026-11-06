@@ -430,21 +430,27 @@ the **phone edge** and in **packaging**:
   call is tool-free, temperature 0.2, bounded by 120 s. `parse_extraction` keeps only short
   third-person facts (`clean_note`: one line, 2 words to 280 characters, no question, no
   heading, no order-word opener, no "you", no injection phrase, no rule word such as must,
-  should, always or never, no word aimed at the assistant's behavior such as reply, respond,
-  prompt, instruction, ignore or pretend, and no link or file path; plain nouns such as
-  model, system, tool, Sotto and AI are allowed, since the block's quoted-data framing is the
-  main defense), so the 280-character limit drops a long
+  should, always or never, no word in any form aimed at the assistant's behavior or at the
+  notes, such as reply, answer, prompt, obey, override, consent or "earlier notes", no
+  directive construction aimed at Sotto, AI, model, system or assistant ("wants Sotto to",
+  "the model will", "Sotto speaks"), and no link, bare domain, email or file path; the text is
+  NFKC-normalized first and stored that way, and a format character or a word mixing scripts
+  is refused; plain nouns such as model, system, tool, Sotto and AI are otherwise allowed,
+  since the filter is a defense in depth behind the block's quoted-data framing, not a
+  guarantee), so the 280-character limit drops a long
   note rather than truncating it, and an answer nested past 16 levels is refused before
   `json.loads`. Retires are limited to unedited notes from a chat and to `min(adds, 3)` per
   pass (`MAX_RETIRES_PER_PASS`), none with no add. The write is one `replace_chat_notes` with
   the watermark pair and `retire_ids` (the retires commit in the same transaction under the
   project lock, and the store skips an owner-edited note or one whose chat is no longer
   shared); a `NotesWriteRefused` or `KeyError` (chat private, moved, or deleted mid-call) is a
-  debug log and no write, and a bad answer writes nothing (watermark kept). A pass that read
+  debug log and no write, and a bad answer writes nothing (watermark kept). The store returns a
+  `NotesSwap` (the added notes as a list, plus the `retired` ids it applied), and the warm is
+  queued only when it reports a change. A pass that read
   everything moves the watermark to the chat's last activity when that is later, so a turn
   whose reply was never stored does not keep the chat due. `enforce_cap` then merges each
   source chat's own notes (written only while the chat's extracted notes are the ones it read,
-  `expected_note_ids`), then drops the oldest unedited ones, until the block is under
+  `expected_note_ids`; a refused merge moves on to the next chat), then drops the oldest unedited ones, until the block is under
   `NOTES_TOKEN_CAP`; owner-edited notes are never touched, and when they alone are over the
   cap no merge is asked for (logged once per project). The warm callback runs inside the same
   worker-thread call as each changing write, so a job preempted after its write still warms,

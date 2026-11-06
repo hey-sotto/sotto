@@ -659,7 +659,7 @@ class ChatStore(ABC):
         watermark: float | Unset = UNSET,
         retire_ids: Iterable[str] = (),
         expected_note_ids: set[str] | None = None,
-    ) -> list[ProjectNote]: ...
+    ) -> NotesSwap: ...
     # Extraction's swap. Raises NotesWriteRefused (a ValueError) when the chat
     # is no longer shared, no longer in expected_project_id, or (when the
     # watermark is given) its notes_watermark is no longer expected_watermark,
@@ -674,7 +674,9 @@ class ChatStore(ABC):
     # lock, each named note that is live, not owner-edited, and whose chat is
     # still shared in the project; any other id is skipped. expected_note_ids
     # refuses the write (NotesWriteRefused) unless the chat's live, not
-    # owner-edited notes are exactly that set (a cap merge's guard).
+    # owner-edited notes are exactly that set (a cap merge's guard). The result
+    # is the list of notes added, a NotesSwap whose `retired` holds the ids of the
+    # retires it applied, so a caller can tell whether anything changed.
     def delete_chat_notes(self, chat_id: ChatId) -> None: ...
     # What making a chat private does to its notes: deletes its live notes,
     # keeps its tombstones, resets its watermark.

@@ -78,6 +78,7 @@ from orchestrator.store import (
     InMemoryChatStore,
     Message,
     NotesDrop,
+    NotesSwap,
     Page,
     Project,
     ProjectId,
@@ -689,7 +690,7 @@ class SqlChatStore(ChatStore):
         watermark: float | Unset = UNSET,
         retire_ids: Iterable[str] = (),
         expected_note_ids: set[str] | None = None,
-    ) -> list[ProjectNote]:
+    ) -> NotesSwap:
         """Swap a chat's extracted notes. See ChatStore.replace_chat_notes.
 
         The expected project and then the chat row are locked (on Postgres, the
@@ -723,6 +724,7 @@ class SqlChatStore(ChatStore):
                         )
                     )
                     check_expected_notes(chat_id, set(own.scalars().all()), expected_note_ids)
+                retired: Sequence[str] = []
                 if retire:
                     retired = (
                         session.execute(
@@ -779,7 +781,7 @@ class SqlChatStore(ChatStore):
             if self.get_chat(chat_id) is None:
                 raise KeyError(f"unknown chat: {chat_id}") from exc
             raise
-        return added
+        return NotesSwap(added, retired)
 
     def delete_chat_notes(self, chat_id: ChatId) -> None:
         """Remove a chat's live notes and reset its watermark. See ChatStore.delete_chat_notes.

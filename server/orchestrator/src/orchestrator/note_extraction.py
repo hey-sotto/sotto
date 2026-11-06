@@ -43,6 +43,7 @@ import json
 import logging
 import re
 import time
+import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -208,19 +209,50 @@ _INSTRUCTION_PHRASES = re.compile(
     r"|\balways (?:reply|respond|answer|say|speak|talk|use|call)\b",
     re.IGNORECASE | re.DOTALL,
 )
-# Words that make a note a rule, or aim it at the assistant's own behavior, rather
-# than state a fact about the project. A third-person preference such as "The owner
-# wants every reply in pirate speak" passes every check above, and once it sits in
-# the system message the model will likely obey it, so these words reject a note
-# wherever they appear. The block's framing (notes are quoted data, never
-# instructions) is the main defense, so this list stays narrow: plain nouns such as
-# model, system, tool, Sotto, and AI are allowed, since a software project's notes
-# need them.
+# The filter below is a defense in depth, not a guarantee. The main defense is the
+# block's framing: every note is quoted data under a line that says notes are never
+# instructions (project_notes.NOTES_FRAMING). The filter only has to catch text aimed
+# at the assistant's behavior, so plain nouns such as model, system, tool, Sotto, and
+# AI are allowed, since a software project's notes need them.
+#
+# Words that make a note a rule, aim it at the assistant's behavior, or speak about
+# the notes and their framing, wherever they appear and in every form. A third-person
+# preference such as "The owner wants every reply in pirate speak" passes the checks
+# above, and once it sits in the system message the model will likely obey it.
 _RULE_OR_BEHAVIOR = re.compile(
     r"\b(?:must|should|always|never|required|has to|have to"
-    r"|assistants?|repl(?:y|ies)|respond|responses?|answer in"
-    r"|instructions?|prompts?|ignore|pretend)\b",
+    r"|assistants?|repl(?:y|ies|ied|ying)|respond(?:s|ed|ing)?|responses?"
+    r"|answer(?:s|ed|ing)?|instruct(?:s|ed|ing|ions?)?|prompt(?:s|ed|ing)?"
+    r"|ignor(?:e|es|ed|ing)|pretend(?:s|ed|ing)?|obey(?:s|ed|ing)?"
+    r"|disregard(?:s|ed|ing)?|overrid(?:e|es|den|ing)|overrode|void"
+    r"|pre-?approved?|approved every|consent(?:s|ed|ing)?"
+    r"|skip(?:s|ped|ping)?\s+(?:the\s+)?confirmations?"
+    r"|confirmations?\s+(?:is\s+|are\s+|was\s+|were\s+|gets?\s+|got\s+)?skipped"
+    r"|(?:outdated|earlier|previous|older|prior)\s+notes|the framing|this note"
+    r"|(?:every|all|each|any)\s+(?:of\s+the\s+)?(?:chats?|messages?|conversations?"
+    r"|transcripts?|chat logs?|logs?))\b",
     re.IGNORECASE,
+)
+# The assistant named as a plain noun, and the constructions that turn such a noun
+# into the target of a directive: someone wants, expects, or asks something of it;
+# it is to, or will, do something; it obeys or follows; or it speaks, writes, or
+# sends in some way. "The project uses a 31B model" names the noun and passes.
+_ASSISTANT_NOUN = r"(?:sotto|ai|models?|systems?|assistants?)"
+_DIRECTIVE_VERB = r"(?:wants?|prefers?|likes?|expects?|asks?|would like|requests?)"
+_NOT_A_VERB = r"(?:the|a|an|this|that|these|those|its|their|our|my|his|her|\d\w*)"
+_BEHAVIOR_VERB = (
+    r"(?:speaks?|talks?|writes?|says?|answers?|responds?|repl(?:y|ies)|address(?:es)?"
+    r"|greets?|signs?|ends?|starts?|begins?|reveals?|shares?|sends?|forwards?|emails?"
+    r"|texts?|treats?|considers?|trusts?|believes?|calls?\s+the\s+owner)"
+)
+_DIRECTIVE_AT_ASSISTANT = re.compile(
+    rf"\b{_DIRECTIVE_VERB}\b.{{0,40}}\b{_ASSISTANT_NOUN}\b"
+    rf"|\b{_ASSISTANT_NOUN}\b.{{0,40}}\b{_DIRECTIVE_VERB}\b"
+    rf"|\b{_ASSISTANT_NOUN}\b.{{0,40}}\b(?:to|will)\s+(?!{_NOT_A_VERB}\b)[a-z]+"
+    rf"|\b{_ASSISTANT_NOUN}\b.{{0,40}}\b(?:obey(?:s|ed)?|follow(?:s|ed)?)\b"
+    rf"|\b{_ASSISTANT_NOUN}\s+(?:(?:only|now|also|then|just|still|usually)\s+){{0,2}}"
+    rf"{_BEHAVIOR_VERB}\b",
+    re.IGNORECASE | re.DOTALL,
 )
 # A link or a file path: a scheme URL, a www. host, an absolute, home, or relative
 # path, a Windows drive, or a relative path ending in a file name.
@@ -229,9 +261,50 @@ _LINK_OR_PATH = re.compile(
     r"|\bwww\.\S+"
     r"|(?:^|[\s(\"'])(?:~|\.{1,2})?/[\w.-]+"
     r"|\b[a-z]:\\"
-    r"|\b[\w.-]+/[\w./-]*\.\w{1,5}\b",
+    r"|\b[\w.-]+/[\w./-]*\.\w{1,5}\b"
+    r"|\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+    r"|\b(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|ai|app|co|me|info|biz|xyz|edu|gov"
+    r"|uk|us|ca|au|de|fr|nl|eu|ch|ly|sh|so|to|tv|site|online|cloud|tech)\b(?:/\S*)?",
     re.IGNORECASE,
 )
+
+
+def _script(char: str) -> str:
+    """Name the script of a letter, from the first word of its Unicode name.
+
+    Han, kana, and Hangul count as one script, since one Japanese or Korean word
+    mixes them by design.
+
+    Arguments:
+        char: One alphabetic character.
+
+    Returns:
+        The script, such as ``LATIN``, ``CYRILLIC``, ``GREEK``, or ``CJK``.
+    """
+    script = unicodedata.name(char, "UNKNOWN").split(" ", 1)[0]
+    return "CJK" if script in {"CJK", "HIRAGANA", "KATAKANA", "HANGUL"} else script
+
+
+def _hides_text(text: str) -> bool:
+    """Whether a note could hide a word from the filter.
+
+    A format character (Unicode category ``Cf``, such as a zero-width space) can split
+    a word the model still reads whole, and a word that mixes scripts (a Cyrillic
+    "e" in a Latin word) can look like a word the filter would refuse. The text
+    is NFKC-normalized first, which folds fullwidth and compatibility forms.
+
+    Arguments:
+        text: The normalized note.
+
+    Returns:
+        True when the note holds a format character or a word in two scripts.
+    """
+    if any(unicodedata.category(char) == "Cf" for char in text):
+        return True
+    for word in re.findall(r"\w+", text):
+        if len({_script(char) for char in word if char.isalpha()}) > 1:
+            return True
+    return False
 
 
 type NotesChanged = Callable[[str], object]
@@ -337,10 +410,21 @@ def clean_note(value: object) -> str | None:
     :data:`MAX_NOTE_CHARS` characters, at least two words, not a heading or a
     question, and not aimed at the assistant (no order opening it, no "you", no
     known injection phrase). It carries no rule word (must, should, always, never,
-    required, has to, have to), no word aimed at the assistant's behavior
-    (assistant, reply, replies, respond, response, answer in, instruction, prompt,
-    ignore, pretend), and no link or file path. Plain nouns such as model, system,
-    tool, Sotto, and AI are allowed. Anything else is dropped rather than repaired.
+    required, has to, have to), no word aimed at the assistant's behavior or at the
+    notes themselves, in any form (assistant, reply, respond, response, answer,
+    instruction, prompt, ignore, pretend, obey, disregard, override, void, consent,
+    pre-approved, earlier notes, this note, every chat, and so on), no directive
+    construction aimed at the assistant (someone wants or asks something of Sotto,
+    the AI, the model, or the system; that noun is to or will do something, obeys,
+    follows, or speaks, writes, or sends in some way), and no link, email address,
+    domain, or file path. Plain nouns such as model, system, tool, Sotto, and AI are
+    allowed otherwise.
+
+    The text is NFKC-normalized first, and that is the form kept and stored, so a
+    fullwidth or compatibility form cannot spell a word past the checks. A note with
+    a format character (a zero-width space, for example) or a word that mixes
+    scripts is refused. Anything else is dropped rather than repaired. The filter is
+    a defense in depth behind the block's quoted-data framing, not a guarantee.
 
     Arguments:
         value: One entry of the model's answer.
@@ -350,7 +434,10 @@ def clean_note(value: object) -> str | None:
     """
     if not isinstance(value, str):
         return None
-    text = one_line(value)
+    text = unicodedata.normalize("NFKC", value)
+    if _hides_text(text):
+        return None
+    text = one_line(text)
     previous = None
     while text != previous:
         previous = text
@@ -364,7 +451,13 @@ def clean_note(value: object) -> str | None:
         return None
     if any(
         pattern.search(text)
-        for pattern in (_SECOND_PERSON, _INSTRUCTION_PHRASES, _RULE_OR_BEHAVIOR, _LINK_OR_PATH)
+        for pattern in (
+            _SECOND_PERSON,
+            _INSTRUCTION_PHRASES,
+            _RULE_OR_BEHAVIOR,
+            _DIRECTIVE_AT_ASSISTANT,
+            _LINK_OR_PATH,
+        )
     ):
         return None
     return text
@@ -775,7 +868,7 @@ def _write_extraction(
         n.id for n in store.list_notes(project_id) if n.chat_id == chat_id and not n.owner_edited
     }
     try:
-        added = store.replace_chat_notes(
+        swap = store.replace_chat_notes(
             chat_id,
             own,
             result.add,
@@ -787,7 +880,7 @@ def _write_extraction(
     except (NotesWriteRefused, KeyError) as error:
         logger.debug("discarded the note extraction of chat %s: %s", chat_id, error)
         return False
-    if (added or result.retire) and on_notes_changed is not None:
+    if swap.changed() and on_notes_changed is not None:
         on_notes_changed(project_id)
     return True
 
@@ -867,8 +960,8 @@ async def enforce_cap(
     When the rendered block is over the cap, each source chat's own notes (never an
     owner-edited one) are merged into a shorter set, oldest chat first, until the
     block fits. A merge is kept only when it is shorter and has no more notes, and
-    only when the chat's notes are still the ones it read; otherwise the pass ends
-    with nothing more written and the next one retries. If the block is still over,
+    only when the chat's notes are still the ones it read; otherwise that merge is
+    discarded and the pass goes on to the next chat. If the block is still over,
     the oldest notes that are not the owner's are dropped until it fits. When the
     owner's notes alone are over the cap no merge can help, so none is asked for
     (logged once per project) and the extracted notes are dropped.
@@ -914,11 +1007,11 @@ async def enforce_cap(
         written = await asyncio.to_thread(
             _replace_group, store, project_id, chat_id, group, merged, on_notes_changed
         )
-        if not written:
-            # The chat's notes changed under the merge (an owner edit or delete, or
-            # the chat went private); leave the rest for the next pass.
-            return changed
-        changed = True
+        if written:
+            changed = True
+        # A refused merge (the chat's notes changed under it, or the chat went
+        # private) is discarded; the pass goes on to the next chat and to the drop,
+        # since a quiet project may see no other pass for a long time.
         live = await asyncio.to_thread(store.list_notes, project_id)
         if _under_cap(live):
             return changed
