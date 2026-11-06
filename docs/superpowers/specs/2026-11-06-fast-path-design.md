@@ -77,20 +77,20 @@ model's guess, and the zipformer writes numbers as words, which the grammar expe
 
 **Steps, all in a pure JVM class with no Android types:**
 
-1. Lowercase, split on spaces, keep apostrophes inside words. More than 14 words declines.
-2. Strip at most one polite prefix (`please`, `can you`, `could you`, `would you`, `will you`, `can you please`,
-   `could you please`) and one polite suffix (`please`, `thanks`, `thank you`, `for me`).
-3. **Veto list.** Any remaining word from the list below declines.
-4. **Contact names.** Any remaining word that equals a word of a contact's name or nickname in the capture's
+1. **The shared screen** (section 4): normalize, strip one polite prefix and one polite suffix, cap the length,
+   and decline on any word from the veto list below. The Mac runs the same screen for its template replies, so
+   it is defined once, in section 4.
+2. **Contact names.** Any remaining word that equals a word of a contact's name or nickname in the capture's
    contact book declines. The book is the one `ContactSpeechBiasSource` already reads per capture
-   (`voice/bias/SpeechBias.kt`); without `READ_CONTACTS` this step has nothing to check and steps 3 and 5 still
+   (`voice/bias/SpeechBias.kt`); without `READ_CONTACTS` this step has nothing to check and steps 1 and 3 still
    hold. It exists for the names that are also grammar words: with a contact called Will, "will you pause"
    still works (the prefix is stripped first) but nothing else containing "will" does.
-5. **Grammar.** The remainder must equal one template below, whole. No wildcards, no skipped words. If two
+3. **Grammar.** The remainder must equal one template below, whole. No wildcards, no skipped words. If two
    templates match with different results, decline.
-6. **Bounds.** Every slot must parse and land in range (below), or decline.
+4. **Bounds.** Every slot must parse and land in range (below), or decline.
 
-**Veto list.** It must share no word with the templates; a unit test fails the build if it does.
+**Veto list** (used by the shared screen on both sides). It must share no word with the templates; a unit test
+fails the build if it does.
 
 | Group | Words |
 | --- | --- |
@@ -141,14 +141,20 @@ model's guess, and the zipformer writes numbers as words, which the grammar expe
 
 1. The phone is paired, no turn is streaming, and no opened chat is loading (`canSend`'s state checks, minus
    the link check).
-2. The conversation is unbound, or bound to a chat in the default project (the phone knows which project is the
-   default from `ProjectInfo.isDefault`, `chat/ChatOrganizer.kt`). A chat in any other project goes to the Mac,
-   since a project can turn a phone tool off and the phone does not mirror that.
+2. The conversation's `ChatBinding` names no project, or names the default project (the phone knows which
+   project is the default from `ProjectInfo.isDefault`, `chat/ChatOrganizer.kt`). A binding to any other project
+   declines, whether it names a chat or only the project (`chatId` null, "New chat in this project"): a project
+   can turn a phone tool off, and the phone matcher stays out of projects altogether (My call).
 3. For a tool intent: the tool is enabled in `ToolPolicyStore`, its stored `confirm` is not `always`, its
    capability is granted in the live `CapabilityProbe` snapshot, and it is not in
    `ToolInvocationHandler.LOCALLY_HIGH_RISK_TOOLS`. These are the same checks `ToolInvocationHandler.precheck`
    makes for a `tool.invoke`, through the same `ToolAvailability` from `ToolLoop`.
-4. The tool's executor answers `prepare` with `Ready`.
+4. The phone also honors the `tool_toggle` records its `SyncMirror` already holds (sync.md 7.4). If any record it
+   can see for the tool, at global scope or at the scope of the conversation's resolved project (the default
+   project's own rows included), is off or carries `confirm: always`, the fast path declines (My call). This
+   closes the default project's project-scope rows, which `ToolPolicyStore` does not apply, so the anti-goal on
+   `confirm: always` holds for every scope the phone can see. Chat scope has no wire and stays the one gap.
+5. The tool's executor answers `prepare` with `Ready`.
 
 Any check that fails before the action runs declines silently, and the utterance goes to the Mac as an ordinary
 turn (so a tool the owner never enabled gets the model's usual "turn it on in the Sotto app" answer). The action
@@ -179,41 +185,65 @@ the edge model already leaves ("the edge reply itself is never stored there"); t
 ```
 
 `user` is the punctuated `finalText` the transcript shows. `tool` is null for the time. `turn_id` is the id the
-voice loop already mints per spoken turn (`VoiceTurnTracker.begin`).
+voice loop already mints per spoken turn (`VoiceTurnTracker.begin`). In the phone's outbox each record also keeps
+a local conversation key and the binding it is to be sent with (chat id, project id, wake origin); those travel as
+the request's headers, not in the body.
 
-**Two ways to the Mac, one rule for order.**
+**One route, one record at a time.** Records reach the Mac only through `POST /v1/local-turns`, which carries one
+record. It takes the same `X-Sotto-Chat-Id`, `X-Sotto-Project-Id`, and `X-Sotto-Origin` headers as a completion
+(api.md 7.3 and 7.8), resolves or creates the chat by the same rules, and echoes the ids. Its `2xx` is the
+acknowledgment: `201` for a record it stored, `200` for one it already holds. Completions carry no records (My
+call). The outbox sends its records oldest first, one at a time, on its own coroutine. It never runs ahead of a
+completion and a completion never waits for it: the two may be in flight at once, and the timestamps below keep
+the chat in order regardless. The outbox flushes right after a fast-path reply, when the link comes back
+(`LinkStatusSource` reports online), and after each Mac turn completes.
 
-- `POST /v1/local-turns` carries one record, right after the reply. It takes the same `X-Sotto-Chat-Id`,
-  `X-Sotto-Project-Id`, and `X-Sotto-Origin` headers as a completion (api.md 7.3 and 7.8), resolves or creates the
-  chat by the same rules, and echoes the ids, so an unbound conversation binds to the new chat as it would after
-  a Mac turn. It answers `201`, or `200` for a record it already holds.
-- A completion request carries any records of its conversation that have not been acknowledged yet, in a new
-  body field `sotto_local_turns` (an extension field, like api.md 7.2's). The Mac stores them, in order, before
-  the turn's own user message. A follow-up therefore never waits on a separate request, and the chat on the Mac
-  keeps the order the owner heard. A record whose standalone POST is still in flight is not carried twice; the
-  completion waits for that POST (bounded at 2 s), which in practice never happens, since the reply alone takes
-  longer to speak than the POST takes to land.
+**Answers (My call).**
 
-The Mac stores the user and assistant messages, moves the chat's `last_activity_at`, and is idempotent on the
-pair (verified peer, `turn_id`), so a retry after a lost answer stores nothing twice.
+| Answer | What the outbox does |
+| --- | --- |
+| `200` or `201` | Removes the record and continues. |
+| `404` with code `chat_not_found` or `project_not_found` | Drops the record (its chat or project is gone, as for a completion) and continues. |
+| Any other `404`, or `405` | The Mac predates the route. Keeps the record and stops flushing until the next pairing or app update. |
+| `422` | Drops the record with a logged warning, since it can never succeed, and continues. |
+| `503`, any other status, or a transport failure | Keeps the record and stops until the next trigger. |
+
+The Mac's insert is unique on (verified peer, `turn_id`), so a retry after a lost acknowledgment stores nothing
+twice, even when two sends of one record race.
+
+**One conversation, one chat (My call).** Records with the same conversation key are sent in order. When a
+response echoes a chat id, the outbox writes that id (and its project id) into the key's records still queued
+before it sends them, so two commands in one offline wake session land in one hidden chat even after the overlay
+session has ended. The same happens when a completion of that conversation binds it to a chat: the view model
+reports its new binding to the outbox, so records still queued follow the chat the Mac turn created. A key names
+one conversation's chat: New chat, opening a drawer chat, or deleting the open chat starts a new key, so earlier
+records stay with the chat they belong to. One race is accepted: an unbound record already in flight while a
+completion of the same conversation creates its chat can create a second chat. It needs a follow-up spoken within
+one round trip of the reply, which the time the reply takes to speak rules out in practice.
+
+**Time and order on the Mac (My call).** The record's two messages are stored at the phone's `occurred_at`
+(the assistant message 1 ms after the user message), clamped to no later than receipt and no earlier than 7 days
+before it, so `ChatStore.append_message` takes an optional caller-supplied `created_at`. The chat's
+`last_activity_at` moves to the later of its current value and `occurred_at`. Messages already list in
+`created_at` order (data-and-rest.md 4.7), so a record flushed late sorts among Mac turns by when it happened.
+The record is not counted in `user_turns` and never promotes a hidden chat (section 5).
 
 **The audit row.** When `SOTTO_AUDIT_RETENTION` keeps a trail, a record with a tool writes one `tool_invocations`
 row: the tool, `risk` from the registry, `executor` `phone`, the phone's status and error code,
-`requires_confirmation` false, `decision` null, the chat, `turn_id`, and the verified `peer_id`. Argument values
-follow the existing rule (stored only under `SOTTO_AUDIT_DEBUG`). A new column `source` says `mac` for a call the
-orchestrator dispatched and `phone` for one the phone reports, because the trail's promise is that the
-orchestrator is the one place that dispatches (tools.md section 7), and a phone-reported row is a different kind
-of evidence. The Mac validates a record before writing anything: the tool must be one of the five, the status
-one of the five terminal statuses, the arguments valid against the tool's schema, and the texts non-empty and
-capped, or it answers `422`. When its own policy resolution for that chat disagrees (a chat-scope "off" the phone
-could not see), it still stores the record, since the action happened, and logs a warning.
+`requires_confirmation` false, `decision` null, the chat, `turn_id`, the verified `peer_id`, and `created_at` set
+to the same clamped `occurred_at`. Argument values follow the existing rule (stored only under
+`SOTTO_AUDIT_DEBUG`). A new column `source` says `mac` for a call the orchestrator dispatched and `phone` for one
+the phone reports, because the trail's promise is that the orchestrator is the one place that dispatches
+(tools.md section 7), and a phone-reported row is a different kind of evidence. The Mac validates a record before
+writing anything: the tool must be one of the five, the status one of the five terminal statuses, the arguments
+valid against the tool's schema, and the texts non-empty and capped, or it answers `422`. When its own policy
+resolution for that chat disagrees (a chat-scope "off" the phone could not see), it still stores the record,
+since the action happened, and logs a warning.
 
-**Offline.** Records wait in a small persisted outbox on the phone (process-wide, like `ToolLoop`, so a wake
-overlay session that ends does not lose them), capped at 200 with the oldest dropped and counted in the log.
-They are sent when the link comes back (`LinkStatusSource` reports online) and with the next completion of
-their conversation. Unpairing and "Erase everything" empty the outbox, so a record never reaches a Mac other
-than the one the phone was paired with when it happened. A record whose chat is gone (`404` `chat_not_found`) is
-dropped, as a gone chat is for a completion.
+**Offline.** The outbox is persisted and process-wide (like `ToolLoop`), so a wake overlay session that ends
+does not lose its records. It holds at most 200, the oldest dropped and counted in the log. Unpairing and "Erase
+everything" empty it, so a record never reaches a Mac other than the one the phone was paired with when it
+happened.
 
 ### 3. Template replies on the Mac
 
@@ -228,8 +258,9 @@ when every one of these holds:
 4. The resolved spec is `low` risk and `requires_confirmation` resolved false. A `high` tool, or any tool a scope
    has escalated to `always`, never takes this path.
 5. The result is `ok` after `_enforce_consent`. Any other status gets the second pass so the model can explain.
-6. The latest user message (the raw history text, without the turn note) passes the same veto list as the phone
-   and has at most 16 words. This is the guard against "set a timer for ten minutes and then tell me what to
+6. The latest user message (the raw history text, without the turn note) passes the shared screen of section 4
+   (normalize, strip one polite prefix and suffix, at most 14 words, veto list), without the grammar (My call).
+   This is the guard against "set a timer for ten minutes and then tell me what to
    cook", where the model calls `set_timer` first and means to keep going.
 
 Otherwise nothing changes. The template is rendered from the tool's own `ok` output (`duration_seconds`, `time`,
@@ -246,7 +277,22 @@ few prompt snapshots (agent-loop.md 7.3 and 7.5).
 **Typed turns** take this path too (My call): the reply reads fine on screen, and the step-6 guard does not depend
 on how the words arrived.
 
-### 4. One reply vocabulary for both sides
+### 4. One screen and one reply vocabulary for both sides
+
+**The shared screen.** Defined once, here; the phone (step 1 of section 1) and the Mac (step 6 of section
+3) each implement it, and both run the same test vector file: each vector is an input, whether it passes, and
+either the remainder or the step and word that declined it.
+
+| Step | Rule |
+| --- | --- |
+| 1. Normalize | Lowercase. Turn every character that is not a letter, a digit, or an apostrophe between two letters into a space ("7:30" becomes "7 30", "Pause." becomes "pause"). Split on whitespace. |
+| 2. Strip | Remove at most one polite prefix from the start, the longest that matches: `can you please`, `could you please`, `please`, `can you`, `could you`, `would you`, `will you`. Then remove at most one polite suffix from the end: `thank you`, `for me`, `please`, `thanks`. |
+| 3. Length | More than 14 words left declines. |
+| 4. Veto | Any word left that is on the veto list (section 1) declines. The one exception is `and` when it is followed by `a half`, or sits between `hour`, `hours`, `minute`, or `minutes` and a count, so the two duration forms that name it pass. |
+
+The phone goes on to the contact check and the grammar; the Mac stops here.
+
+**Replies.**
 
 | Intent | Reply | Example |
 | --- | --- | --- |
@@ -260,7 +306,7 @@ on how the words arrived.
 
 `{duration}` is rendered from seconds by one rule on both sides (hours, minutes, seconds, zeros left out, "and"
 before the last part), so the phone and the Mac say the same words for the same timer. Grammar words, the veto
-list, the templates, and a shared test corpus live in one data file that both builds read, locked to both by
+list, the templates, and the shared corpus live in one data file that both builds read, locked to both by
 tests, following the `docs/specs/audio-contract.json` precedent.
 
 ### 5. How it meets the rest of the app
@@ -297,14 +343,24 @@ tests, following the `docs/specs/audio-contract.json` precedent.
 - No timer labels, no relative alarms ("in ten minutes"), no bare "stop", no "light" or "lights", no pronouns
   ("pause it" goes to the Mac).
 - A contact-name word anywhere declines, even when it is also a grammar word.
-- The fast path runs only on a paired phone, and only for an unbound conversation or a chat in the default
-  project.
+- The fast path runs only on a paired phone, and only when the conversation's binding names no project or the
+  default project; a binding to another project, with or without a chat, declines.
+- The phone honors the `tool_toggle` records in its sync mirror at global scope and at the conversation's project
+  scope (the default project's own rows included): off or `confirm: always` declines.
 - An action that was attempted and failed is answered on the phone from a failure template and never retried on
   the Mac.
-- Records reach the Mac through a new `POST /v1/local-turns` plus a `sotto_local_turns` field on the next
-  completion, idempotent on (peer, `turn_id`).
-- The audit trail gains a `source` column (`mac` or `phone`), and the row's time is the phone's `occurred_at`,
-  clamped to no later than receipt and no earlier than 7 days before it.
+- Records reach the Mac only through a new `POST /v1/local-turns`, one at a time and oldest first, never ahead of
+  or blocking a completion; the route's `2xx` is the acknowledgment, and its insert is unique on (peer, `turn_id`).
+- A `404` naming a gone chat or project drops a record; any other `404` or a `405` (a Mac without the route)
+  keeps it and stops flushing until the next pairing or app update; a `422` drops it with a logged warning.
+- Each record keeps a local conversation key. A chat id echoed for that key, or bound by a completion of that
+  conversation, is written into the key's queued records, and New chat or opening another chat starts a new key.
+- An unbound record in flight while a completion of the same conversation creates its chat can create a second
+  chat; this race is accepted.
+- A late record's messages are stored at the phone's `occurred_at`, clamped to no later than receipt and no
+  earlier than 7 days before it; `last_activity_at` moves to the later of its value and `occurred_at`.
+- The audit trail gains a `source` column (`mac` or `phone`), and the row's time is the same clamped
+  `occurred_at`.
 - A chat-scope "off" for a phone tool (only scripts write chat-scope rows; no app does) is not seen by the
   fast path. The Mac stores the record anyway and logs a warning.
 - The outbox holds at most 200 records and is emptied by unpairing and by "Erase everything".
@@ -315,7 +371,8 @@ tests, following the `docs/specs/audio-contract.json` precedent.
   speech, which may be nicer for "next track"; the owner should pick.
 - Typed turns use the Mac's template replies but not the phone matcher.
 - The Mac's template path needs exactly one call, a first step with no text, and a user message that passes the
-  veto list in 16 words or fewer.
+  shared screen (normalize, strip, 14 words or fewer, veto list) without the grammar. The screen is defined once
+  as a table, with one test vector file both platforms read.
 - "Under 1 s" is measured from the final transcript, not from the end of speech, because the endpoint wait is
   paid by every path and is a non-goal here.
 - A Settings toggle, Voice defaults then "Quick commands on this phone", on by default, turns the phone matcher
@@ -378,8 +435,8 @@ included, must not drop.
   under `SOTTO_STORE_ENCRYPTION` like any message. A locked Mac answers `503` `orchestrator_locked` and the
   outbox waits.
 - **Specs to update with the change:** tools.md (phone-reported invocations, the `source` column, the fast-path
-  preconditions), api.md (`POST /v1/local-turns`, `sotto_local_turns`), data-and-rest.md (records do not count in
-  `user_turns`), agent-loop.md section 8 (the template step), audio.md section 11 (the raw transcript field),
+  preconditions), api.md (`POST /v1/local-turns` and its answers), data-and-rest.md (records do not count in
+  `user_turns`; `append_message` with a caller-supplied `created_at`), agent-loop.md section 8 (the template step), audio.md section 11 (the raw transcript field),
   latency-budgets.md (the new rows), and testing.md (the corpus gate).
 
 ## Left to the builder
@@ -389,7 +446,9 @@ included, must not drop.
   whole-sentence, and has no wildcards.
 - The number-word parser, and how the time and alarm replies are rendered so Kokoro reads them correctly
   ("7:30 AM" or "seven thirty a m"); check on the device.
-- The outbox's storage, and the idempotency table's shape and pruning on the Mac.
+- The outbox's storage, the conversation key's form, and the idempotency table's shape and pruning on the Mac.
+- How the voice loop and the view model share the fast-path check and `refusedSpokenTurn` (the loop asks
+  `refusedSpokenTurn` before it sends today).
 - Whether the Mac's template path has a config switch for evaluation runs.
 - Whether a fast-path user message's turn note should carry its own `occurred_at` time (by seeding the memo when
   the record lands) rather than the time of the follow-up that first carries it.
