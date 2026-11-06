@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -160,8 +161,9 @@ class ConversationChatOrganizationViewModelTest {
     private fun viewModel(
         chats: ChatsClient,
         projectsRest: ProjectsRestClient = FakeProjectsRestClient(projects),
+        client: ChatCompletionsClient = idleChatClient,
     ) = ConversationViewModel(
-        client = idleChatClient,
+        client = client,
         projectsClient = StubProjectsClient,
         linkStatusSource = StubLinkStatusSource,
         sessionStore = InMemorySessionStateRepository(),
@@ -443,6 +445,54 @@ class ConversationChatOrganizationViewModelTest {
             advanceUntilIdle()
 
             assertEquals(ChatBinding("c2", "default-id"), vm.state.value.binding)
+        }
+
+    /** Echoes the chat the Mac created for the first turn, then finishes every turn. */
+    private class EchoingCompletions : ChatCompletionsClient {
+        val bindings = mutableListOf<ChatBinding?>()
+
+        override fun stream(
+            messages: List<ChatMessage>,
+            voice: Boolean,
+            turnId: String?,
+            binding: ChatBinding?,
+        ): Flow<StreamEvent> {
+            bindings += binding
+            return flowOf(StreamEvent.Routed(projectId = "p-work", chatId = "c-new"), StreamEvent.Done)
+        }
+    }
+
+    @Test
+    fun theSecondTurnOfANewChatInAProjectGoesToTheEchoedChat() =
+        runTest(dispatcher) {
+            val completions = EchoingCompletions()
+            val vm = viewModel(FakeChatsClient(emptyList()), client = completions)
+
+            vm.onIntent(ConversationIntent.NewChatInProject("p-work"))
+            vm.onIntent(ConversationIntent.InputChanged("Book the ferry"))
+            vm.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+            vm.onIntent(ConversationIntent.InputChanged("And the hotel"))
+            vm.onIntent(ConversationIntent.Send())
+            advanceUntilIdle()
+
+            assertEquals(
+                listOf(ChatBinding(chatId = null, projectId = "p-work"), ChatBinding("c-new", "p-work")),
+                completions.bindings,
+            )
+        }
+
+    @Test
+    fun deletingTheProjectOfAnUnboundNewChatInItStartsOver() =
+        runTest(dispatcher) {
+            val vm = viewModel(FakeChatsClient(emptyList()))
+            vm.onIntent(ConversationIntent.NewChatInProject("p-work"))
+
+            vm.onIntent(ConversationIntent.ProjectDeleted("p-work"))
+            advanceUntilIdle()
+
+            assertNull(vm.state.value.binding)
+            assertNull(vm.state.value.selectedChatProjectId)
         }
 
     @Test

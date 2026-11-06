@@ -83,13 +83,13 @@ fun ProjectScreen(
                 title = { Text(state.project?.name ?: "Project", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = SpokenText.BACK)
                     }
                 },
                 actions = {
                     if (state.project != null) {
                         IconButton(onClick = { confirmDelete = true }) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Delete project")
+                            Icon(Icons.Filled.Delete, contentDescription = SpokenText.Project.DELETE)
                         }
                     }
                 },
@@ -107,7 +107,7 @@ fun ProjectScreen(
     if (confirmDelete) {
         DeleteProjectDialog(
             name = state.project?.name.orEmpty(),
-            chatCount = state.chats.size,
+            chatCount = state.chatsDeletedWithIt,
             onConfirm = {
                 confirmDelete = false
                 viewModel.onIntent(ProjectIntent.Delete)

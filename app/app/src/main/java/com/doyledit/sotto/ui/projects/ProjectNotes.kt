@@ -4,6 +4,7 @@
 package com.doyledit.sotto.ui.projects
 
 import com.doyledit.sotto.projects.NoteInfo
+import com.doyledit.sotto.projects.normalizedNote
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -117,27 +118,6 @@ fun noteGroupSummary(
 }
 
 private const val MILLIS_PER_SECOND = 1000
-
-/**
- * A note as the Mac stores it: every whitespace run (newlines included) is one space, and the
- * ends are trimmed.
- *
- * Arguments:
- *     content: The text as typed.
- */
-fun normalizedNote(content: String): String =
-    buildString {
-        var gap = false
-        for (char in content) {
-            if (char.isWhitespace()) {
-                gap = isNotEmpty()
-            } else {
-                if (gap) append(' ')
-                gap = false
-                append(char)
-            }
-        }
-    }
 
 /**
  * A note's length the way the Mac counts it against [NOTE_CONTENT_LIMIT]: code points of the

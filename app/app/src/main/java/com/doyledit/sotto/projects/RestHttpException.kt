@@ -28,14 +28,17 @@ class RestHttpException(
     message: String = "your Mac answered HTTP $status",
 ) : IllegalStateException(message) {
     /**
-     * Whether this is the contract's 404 for an unknown project (4.10, 4.13): the project was
-     * deleted since it was listed. A route the Mac does not have (an older Mac) answers a 404
-     * with no such code, param or message.
+     * Whether this is the contract's 404 for an unknown project (4.10 to 4.13): the project was
+     * deleted since it was listed. It keys on the envelope's `code`, never its `type`: an older
+     * Mac answers a route it does not have with its own envelope, `type` `not_found` but `code`
+     * null, which is a missing route, not a missing project. A 404 for an unknown note (`param`
+     * `note_id`) is not one either.
      */
     val isUnknownProject: Boolean
         get() =
             status == HTTP_NOT_FOUND &&
-                (errorCode == "not_found" || param == "project_id" || detail.orEmpty().startsWith("unknown project"))
+                errorCode == "not_found" &&
+                (param == "project_id" || detail.orEmpty().startsWith("unknown project"))
 
     internal companion object {
         private const val HTTP_NOT_FOUND = 404

@@ -73,7 +73,7 @@ internal fun LazyListScope.notesSection(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (state.notesLoaded) NotesMeter(state.tokensUsed, state.tokenCap)
+            state.meter?.let { meter -> NotesMeter(meter, state.tokensUsed, state.tokenCap) }
         }
     }
     val notice = state.notesNotice
@@ -100,11 +100,12 @@ private fun QuietLine(text: String) {
 }
 
 /**
- * The meter: a bar (decorative, since it changes as notes do) and the sentence it stands for,
- * which is what a screen reader says.
+ * The meter: a bar (decorative, since it changes as notes do) and the sentence it stands for
+ * ([ProjectUiState.meter], the line the tests pin), which is what a screen reader says.
  */
 @Composable
 private fun NotesMeter(
+    meter: String,
     tokensUsed: Int,
     tokenCap: Int,
 ) {
@@ -115,7 +116,7 @@ private fun NotesMeter(
         modifier = Modifier.fillMaxWidth().decorative(),
     )
     Text(
-        notesMeter(tokensUsed, cap),
+        meter,
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.readsAs(SpokenText.Project.notesMeter(tokensUsed, cap)),

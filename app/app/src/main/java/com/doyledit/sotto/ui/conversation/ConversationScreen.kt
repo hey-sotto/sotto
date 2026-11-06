@@ -280,6 +280,8 @@ fun ConversationContent(
         // In-app voice mode draws the card itself over this screen, so it is not composed here
         // as well while voice mode is up: a hidden copy underneath would still reach TalkBack.
         if (showConfirmationCard) ToolConfirmationHost()
+        // A conversation started inside a project says so until its first turn binds it.
+        newChatInProjectHint(state)?.let { NewChatInProjectLine(it) }
         TranscriptPreview(voice)
         Composer(
             input = state.input,

@@ -5,6 +5,7 @@ package com.doyledit.sotto.ui.projects
 
 import androidx.compose.ui.unit.dp
 import com.doyledit.sotto.projects.NoteInfo
+import com.doyledit.sotto.projects.normalizedNote
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull

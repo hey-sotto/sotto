@@ -53,7 +53,7 @@ class TunnelingChatCompletionsClient(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val json: Json = DEFAULT_JSON,
     /** The surface this client's turns come from; only the wake overlay's sends a header. */
-    val origin: ChatOrigin = ChatOrigin.APP,
+    internal val origin: ChatOrigin = ChatOrigin.APP,
 ) : ChatCompletionsClient {
     override fun stream(
         messages: List<ChatMessage>,

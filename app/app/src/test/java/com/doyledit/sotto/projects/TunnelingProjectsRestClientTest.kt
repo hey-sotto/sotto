@@ -140,14 +140,20 @@ class TunnelingProjectsRestClientTest {
     fun aNotes404CarriesTheErrorEnvelope() {
         val envelope =
             """{"error":{"message":"unknown project: p1","type":"not_found","param":"project_id","code":"not_found"}}"""
+        // An older Sotto Mac answers a route it does not have with its own envelope: the type is
+        // not_found too, but the code is null. Only the code tells the two apart.
+        val olderSotto =
+            """{"error":{"message":"Not Found","type":"not_found","param":null,"code":null}}"""
         val (projects, _) =
             client(
                 server(response("404 Not Found", envelope)),
                 server(response("404 Not Found", """{"detail":"Not Found"}""")),
+                server(response("404 Not Found", olderSotto)),
             )
 
         val unknown = assertThrows(RestHttpException::class.java) { runBlocking { projects.notes("p1") } }
         val missingRoute = assertThrows(RestHttpException::class.java) { runBlocking { projects.notes("p1") } }
+        val olderMac = assertThrows(RestHttpException::class.java) { runBlocking { projects.notes("p1") } }
 
         assertEquals(404, unknown.status)
         assertEquals("not_found", unknown.errorCode)
@@ -156,6 +162,20 @@ class TunnelingProjectsRestClientTest {
         assertEquals(404, missingRoute.status)
         assertEquals(null, missingRoute.errorCode)
         assertEquals(false, missingRoute.isUnknownProject)
+        assertEquals(404, olderMac.status)
+        assertEquals(null, olderMac.errorCode)
+        assertEquals(false, olderMac.isUnknownProject)
+    }
+
+    @Test
+    fun anUnknownNoteIsNotAnUnknownProject() {
+        val envelope =
+            """{"error":{"message":"unknown note: n1","type":"not_found","param":"note_id","code":"not_found"}}"""
+        val (projects, _) = client(server(response("404 Not Found", envelope)))
+
+        val failure = assertThrows(RestHttpException::class.java) { runBlocking { projects.deleteNote("n1") } }
+
+        assertEquals(false, failure.isUnknownProject)
     }
 
     @Test

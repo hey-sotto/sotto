@@ -381,14 +381,17 @@ the **phone edge** and in **packaging**:
   with Shared or Private tags; every project change re-reads the drawer's projects through
   `ChatOrganizer`'s ordered reads. A new chat in a project is an unbound conversation whose
   binding is `ChatBinding(chatId = null, projectId)`, so its first turn sends only
-  `X-Sotto-Project-Id` and the Mac creates the chat there. The notes show grouped by source
+  `X-Sotto-Project-Id` and the Mac creates the chat there; until that turn binds it, a muted
+  "New chat in <project>" line sits above the composer. The notes show grouped by source
   chat (`groupNotes`: groups by newest note, notes newest first, the id descending on ties,
   the Mac's rule), each heading with its chat's name, count and date, and tapping the name
   opens the chat bound under the project; each note has a teal dot centered on its first line
-  (its top padding is half of the text style's line height minus the dot) and confirmed Edit
+  (its top padding is (line height minus dot size) / 2, from the text style) and confirmed Edit
   and Delete, the edit keeping its text on a failed save and refusing a blank note or more
-  than 500 code points before sending. The meter reads "Notes use N of 600 tokens". A notes
-  `404` carrying the contract envelope (`not_found` / `project_id`) means the project is gone:
+  than 500 code points before sending. The meter reads "Notes use N of 600 tokens". A `404`
+  from any project call (notes, rename, instructions, delete) whose envelope `code` is
+  `not_found` with `param` `project_id` means the project is gone (an older Mac's generic 404
+  has `type` `not_found` but a null `code`, so key on the code, never the type):
   the screen leaves and the conversation re-reads its lists and resets a conversation that was
   in it (`ConversationIntent.ProjectDeleted`); a `404` without it is an older Mac, shown as a
   quiet notice. The project screen reaches the conversation through a `ConversationHandoff`

@@ -135,4 +135,16 @@ class SpokenTextTest {
     fun theNotesMeterIsReadOnce() {
         assertEquals("Project notes use 41 of 600 tokens", SpokenText.Project.notesMeter(41, 600))
     }
+
+    @Test
+    fun theProjectScreensIconButtonsAreNamed() {
+        assertEquals("Back", SpokenText.BACK)
+        assertEquals("Delete project", SpokenText.Project.DELETE)
+    }
+
+    @Test
+    fun aNewChatInAProjectSaysWhichProject() {
+        assertEquals("New chat in project Trips", SpokenText.Project.newChatIn("Trips"))
+        assertEquals("New chat in a project", SpokenText.Project.newChatIn(null))
+    }
 }

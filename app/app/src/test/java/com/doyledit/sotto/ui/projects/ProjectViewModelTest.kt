@@ -71,6 +71,7 @@ class ProjectViewModelTest {
         val calls = mutableListOf<String>()
         var notesFailure: Throwable? = null
         var editFailure: Throwable? = null
+        var projectFailure: Throwable? = null
 
         override suspend fun list(): List<ProjectInfo> = projects.toList()
 
@@ -81,6 +82,7 @@ class ProjectViewModelTest {
             name: String,
         ): ProjectInfo {
             calls += "rename $id $name"
+            projectFailure?.let { throw it }
             return replace(id) { it.copy(name = name) }
         }
 
@@ -94,6 +96,7 @@ class ProjectViewModelTest {
 
         override suspend fun delete(id: String) {
             calls += "delete $id"
+            projectFailure?.let { throw it }
             projects.removeAll { it.id == id }
         }
 
@@ -178,6 +181,8 @@ class ProjectViewModelTest {
 
             assertEquals("Trips", state.project?.name)
             assertEquals(listOf("c2", "c1"), state.chats.map { it.id })
+            // A delete takes the hidden voice chat in the project too, so the dialog counts it.
+            assertEquals(3, state.chatsDeletedWithIt)
             assertEquals(listOf("n2", "n1"), state.noteGroups.single().notes.map { it.id })
             assertEquals("Notes use 7 of 600 tokens", state.meter)
         }
@@ -311,6 +316,39 @@ class ProjectViewModelTest {
 
             assertEquals(listOf<ProjectEffect>(ProjectEffect.Gone("p1")), effects)
             assertNull(vm.state.value.notesNotice)
+        }
+
+    @Test
+    fun aProjectChangeThatFindsTheProjectGoneLeavesTheScreen() =
+        runTest(dispatcher) {
+            val gone = RestHttpException(404, "not_found", "project_id", "unknown project: p1")
+            val projects = FakeProjects().apply { projectFailure = gone }
+            val (vm, effects) = loaded(projects)
+
+            vm.onIntent(ProjectIntent.Rename("Trips 2"))
+            advanceUntilIdle()
+            vm.onIntent(ProjectIntent.Delete)
+            advanceUntilIdle()
+
+            assertEquals(listOf<ProjectEffect>(ProjectEffect.Gone("p1"), ProjectEffect.Gone("p1")), effects)
+            assertNull(vm.state.value.error)
+        }
+
+    @Test
+    fun anUnknownNoteIsAnErrorNotALeave() =
+        runTest(dispatcher) {
+            val projects =
+                FakeProjects().apply {
+                    editFailure = RestHttpException(404, "not_found", "note_id", "unknown note: n1")
+                }
+            val (vm, effects) = loaded(projects)
+
+            vm.onIntent(ProjectIntent.StartEditNote("n1"))
+            vm.onIntent(ProjectIntent.SaveNote)
+            advanceUntilIdle()
+
+            assertTrue(effects.isEmpty())
+            assertNotNull(vm.state.value.noteEdit?.error)
         }
 
     @Test

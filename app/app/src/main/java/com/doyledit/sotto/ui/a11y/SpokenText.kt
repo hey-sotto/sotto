@@ -3,9 +3,9 @@
 
 package com.doyledit.sotto.ui.a11y
 
+import com.doyledit.sotto.projects.normalizedNote
 import com.doyledit.sotto.tools.control.Risk
 import com.doyledit.sotto.transport.LinkStatus
-import com.doyledit.sotto.ui.projects.normalizedNote
 
 /**
  * The words a screen reader says, decided in one place.
@@ -31,6 +31,9 @@ object SpokenText {
      *     content: The turn's text.
      */
     fun userTurn(content: String): String = "You said: $content"
+
+    /** What a screen's back arrow is called. */
+    const val BACK: String = "Back"
 
     /** What the pre-first-token placeholder says, in place of its randomly chosen word. */
     const val THINKING: String = "Sotto is thinking"
@@ -130,6 +133,20 @@ object SpokenText {
 
     /** The words of a project screen: its notes, their groups and actions, its chats, its meter. */
     object Project {
+        /** What the project screen's delete button is called. */
+        const val DELETE: String = "Delete project"
+
+        /**
+         * Reads the line a new chat started inside a project shows until its first turn.
+         *
+         * Arguments:
+         *     name: The project's name, or null when the phone does not know it yet.
+         */
+        fun newChatIn(name: String?): String {
+            if (name == null) return "New chat in a project"
+            return "New chat in project $name"
+        }
+
         /**
          * Names the drawer button that opens a project's own screen (beside its header, which
          * only shows or hides its chats).

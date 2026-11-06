@@ -20,6 +20,7 @@ import com.doyledit.sotto.projects.PairingAwareProjectsRestClient
 import com.doyledit.sotto.projects.ProjectInfo
 import com.doyledit.sotto.projects.ProjectsRestClient
 import com.doyledit.sotto.projects.RestHttpException
+import com.doyledit.sotto.projects.normalizedNote
 import com.doyledit.sotto.transport.MacPeerStore
 import com.doyledit.sotto.transport.SidecarHost
 import kotlinx.coroutines.CancellationException
@@ -61,6 +62,8 @@ data class NoteEdit(
  * @property project the project, or null until it is read.
  * @property loading true until the first read lands.
  * @property chats the project's listed chats (hidden voice chats are left out), newest first.
+ * @property chatsDeletedWithIt how many chats a delete takes with it: every chat in the
+ *     project, hidden voice chats included, since the Mac's cascade removes them all.
  * @property noteGroups the notes grouped by source chat ([groupNotes]).
  * @property tokensUsed the notes block's estimated size.
  * @property tokenCap the cap it is held under.
@@ -73,6 +76,7 @@ data class ProjectUiState(
     val project: ProjectInfo? = null,
     val loading: Boolean = true,
     val chats: List<Chat> = emptyList(),
+    val chatsDeletedWithIt: Int = 0,
     val noteGroups: List<NoteGroup> = emptyList(),
     val tokensUsed: Int = 0,
     val tokenCap: Int = NOTES_TOKEN_CAP,
@@ -198,12 +202,19 @@ class ProjectViewModel(
             _effects.send(ProjectEffect.Gone(projectId))
             return
         }
-        val chats =
-            chatsClient
-                .list(HiddenFilter.EXCLUDE)
-                .filter { it.projectId == projectId && !it.hidden }
-                .sortedByDescending { it.lastActivityAt }
-        _state.update { it.copy(project = project, chats = chats, loading = false, error = null) }
+        // One read with hidden chats too: the list shows only the listed ones, while the delete
+        // dialog counts every chat the cascade would remove.
+        val inProject = chatsClient.list(HiddenFilter.ANY).filter { it.projectId == projectId }
+        val chats = inProject.filterNot { it.hidden }.sortedByDescending { it.lastActivityAt }
+        _state.update {
+            it.copy(
+                project = project,
+                chats = chats,
+                chatsDeletedWithIt = inProject.size,
+                loading = false,
+                error = null,
+            )
+        }
         readNotes()
     }
 
@@ -289,8 +300,17 @@ class ProjectViewModel(
         viewModelScope.launch { runCatching { block() }.onFailure(::surface) }
     }
 
+    /**
+     * Show a failure. The contract's 404 for an unknown project, from any project call (a
+     * rename, the instructions, a delete), means the project was deleted elsewhere while the
+     * screen was open, so the screen leaves just as a notes read would make it.
+     */
     private fun surface(failure: Throwable) {
         if (failure is CancellationException) throw failure
+        if (failure is RestHttpException && failure.isUnknownProject) {
+            _effects.trySend(ProjectEffect.Gone(projectId))
+            return
+        }
         _state.update { it.copy(loading = false, error = failure.message ?: LOAD_FAILED) }
     }
 
