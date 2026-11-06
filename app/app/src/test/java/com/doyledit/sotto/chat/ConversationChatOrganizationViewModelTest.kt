@@ -110,11 +110,13 @@ class ConversationChatOrganizationViewModelTest {
         }
     }
 
-    private class FakeProjectsRestClient(private val projects: List<ProjectInfo>) : ProjectsRestClient {
+    private class FakeProjectsRestClient(var projects: List<ProjectInfo>) : ProjectsRestClient {
         var lists = 0
+        var failReads = false
 
         override suspend fun list(): List<ProjectInfo> {
             lists++
+            if (failReads) error("Mac unreachable")
             return projects
         }
 
@@ -291,6 +293,41 @@ class ConversationChatOrganizationViewModelTest {
 
             assertEquals(listOf("c2"), fake.warmed)
             assertTrue(fake.updates.isEmpty())
+        }
+
+    @Test
+    fun openingTheDrawerReReadsTheProjects() =
+        runTest(dispatcher) {
+            val rest = FakeProjectsRestClient(projects)
+            val vm = viewModel(FakeChatsClient(emptyList()), rest)
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+            // A project created on the Mac after the workspace loaded.
+            val created = projects + ProjectInfo(id = "p-new", name = "New")
+            rest.projects = created
+
+            vm.onIntent(ConversationIntent.DrawerOpened)
+            advanceUntilIdle()
+
+            assertEquals(2, rest.lists)
+            assertEquals(created, vm.state.value.drawerProjects)
+        }
+
+    @Test
+    fun aFailedProjectsReadKeepsTheLastGoodList() =
+        runTest(dispatcher) {
+            val rest = FakeProjectsRestClient(projects)
+            val vm = viewModel(FakeChatsClient(emptyList()), rest)
+            vm.onIntent(ConversationIntent.LoadWorkspace)
+            advanceUntilIdle()
+            rest.failReads = true
+
+            vm.onIntent(ConversationIntent.DrawerOpened)
+            advanceUntilIdle()
+
+            assertEquals(2, rest.lists)
+            assertEquals(projects, vm.state.value.drawerProjects)
+            assertNull("a failed drawer read is quiet", vm.state.value.error)
         }
 
     @Test

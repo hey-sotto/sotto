@@ -226,15 +226,8 @@ private fun menuIcon(item: ChatMenuItem): ImageVector =
         ChatMenuItem.Delete -> Icons.Filled.Delete
     }
 
-/**
- * Confirms deleting a chat. Shared with the Voice commands screen, which deletes the same way.
- *
- * @param title the chat's display title.
- * @param onConfirm delete it.
- * @param onDismiss keep it.
- */
 @Composable
-internal fun DeleteChatDialog(
+private fun DeleteChatDialog(
     title: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,

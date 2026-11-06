@@ -33,6 +33,8 @@ import kotlinx.coroutines.launch
  * @property openChat the voice command being read, or null on the list.
  * @property transcript the open voice command's messages, oldest first.
  * @property transcriptLoading true while the open voice command's messages load.
+ * @property transcriptError why the open voice command's messages could not be loaded, shown in
+ *     place of its transcript; Close returns to the list.
  */
 data class VoiceCommandsUiState(
     val chats: List<Chat> = emptyList(),
@@ -41,6 +43,7 @@ data class VoiceCommandsUiState(
     val openChat: Chat? = null,
     val transcript: List<ChatMessage> = emptyList(),
     val transcriptLoading: Boolean = false,
+    val transcriptError: String? = null,
 )
 
 /** What the Voice commands screen asks of its ViewModel. */
@@ -91,7 +94,14 @@ class VoiceCommandsViewModel(
             is VoiceCommandsIntent.Delete -> change(intent.id) { chatsClient.delete(intent.id) }
             is VoiceCommandsIntent.Open -> open(intent.id)
             VoiceCommandsIntent.Close ->
-                _state.update { it.copy(openChat = null, transcript = emptyList(), transcriptLoading = false) }
+                _state.update {
+                    it.copy(
+                        openChat = null,
+                        transcript = emptyList(),
+                        transcriptLoading = false,
+                        transcriptError = null,
+                    )
+                }
         }
     }
 
@@ -126,12 +136,23 @@ class VoiceCommandsViewModel(
 
     private fun open(id: String) {
         val chat = _state.value.chats.firstOrNull { it.id == id } ?: return
-        _state.update { it.copy(openChat = chat, transcript = emptyList(), transcriptLoading = true) }
-        launchCatching {
-            val messages = chatsClient.messages(id)
+        _state.update {
+            it.copy(openChat = chat, transcript = emptyList(), transcriptLoading = true, transcriptError = null)
+        }
+        viewModelScope.launch {
+            val result = runCatching { chatsClient.messages(id) }
+            result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
             // A load for a voice command the owner has since left must not replace another.
-            _state.update {
-                if (it.openChat?.id == id) it.copy(transcript = messages, transcriptLoading = false) else it
+            _state.update { state ->
+                if (state.openChat?.id != id) {
+                    state
+                } else {
+                    state.copy(
+                        transcript = result.getOrDefault(emptyList()),
+                        transcriptLoading = false,
+                        transcriptError = result.exceptionOrNull()?.let { it.message ?: TRANSCRIPT_FAILED },
+                    )
+                }
             }
         }
     }
@@ -149,6 +170,7 @@ class VoiceCommandsViewModel(
 
     companion object {
         private const val LOAD_FAILED = "Could not reach your Mac."
+        private const val TRANSCRIPT_FAILED = "Could not load this voice command."
 
         /** A factory that reaches the paired Mac over the in-process sidecar. */
         fun factory(context: Context): ViewModelProvider.Factory =

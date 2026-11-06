@@ -8,6 +8,8 @@ import com.doyledit.sotto.chat.ChatMessage
 import com.doyledit.sotto.chat.ChatsClient
 import com.doyledit.sotto.chat.HiddenFilter
 import com.doyledit.sotto.chat.Role
+import com.doyledit.sotto.ui.conversation.ChatAction
+import com.doyledit.sotto.ui.conversation.ChatMenuItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -191,4 +193,47 @@ class VoiceCommandsViewModelTest {
             assertEquals("Mac unreachable", vm.state.value.error)
             assertTrue(!vm.state.value.loading)
         }
+
+    @Test
+    fun aFailedTranscriptLoadShowsAnErrorAndCanGoBack() =
+        runTest(dispatcher) {
+            val failing =
+                object : ChatsClient by FakeChatsClient(listOf(older, newer)) {
+                    override suspend fun messages(id: String): List<ChatMessage> = error("Mac unreachable")
+                }
+            val vm = VoiceCommandsViewModel(failing)
+            vm.onIntent(VoiceCommandsIntent.Load)
+            advanceUntilIdle()
+
+            vm.onIntent(VoiceCommandsIntent.Open("newer"))
+            advanceUntilIdle()
+
+            val open = vm.state.value
+            assertEquals("newer", open.openChat?.id)
+            assertEquals("Mac unreachable", open.transcriptError)
+            assertTrue(!open.transcriptLoading)
+            // The list's own error stays clear: the failure belongs to the transcript view.
+            assertNull(open.error)
+
+            vm.onIntent(VoiceCommandsIntent.Close)
+
+            val closed = vm.state.value
+            assertNull(closed.openChat)
+            assertNull(closed.transcriptError)
+            assertEquals(listOf("newer", "older"), closed.chats.map { it.id })
+        }
+
+    @Test
+    fun theVoiceMenuIsKeepPinDelete() {
+        assertEquals(listOf(ChatMenuItem.Keep, ChatMenuItem.Pin, ChatMenuItem.Delete), VOICE_COMMAND_MENU.items)
+        assertTrue(VOICE_COMMAND_MENU.moveTargets.isEmpty())
+    }
+
+    @Test
+    fun voiceMenuActionsBecomeTheirIntents() {
+        assertEquals(VoiceCommandsIntent.Keep("c"), voiceCommandIntent("c", ChatAction.Keep))
+        assertEquals(VoiceCommandsIntent.Pin("c"), voiceCommandIntent("c", ChatAction.SetPinned(true)))
+        assertEquals(VoiceCommandsIntent.Delete("c"), voiceCommandIntent("c", ChatAction.Delete))
+        assertNull(voiceCommandIntent("c", ChatAction.Rename("x")))
+    }
 }

@@ -77,7 +77,6 @@ fun SottoNavHost(
                 onOpenVoiceCommands = { navController.navigate(Route.VoiceCommands.path) },
             )
         }
-
         composable(Route.Tools.path) {
             ToolsScreen(onBack = { navController.popBackStack() })
         }

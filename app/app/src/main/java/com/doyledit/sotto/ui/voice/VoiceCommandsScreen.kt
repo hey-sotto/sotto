@@ -4,12 +4,10 @@
 package com.doyledit.sotto.ui.voice
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -17,38 +15,29 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.doyledit.sotto.chat.Chat
-import com.doyledit.sotto.chat.ChatMessage
 import com.doyledit.sotto.chat.Role
 import com.doyledit.sotto.ui.a11y.SpokenText
 import com.doyledit.sotto.ui.a11y.readsAs
 import com.doyledit.sotto.ui.a11y.traversalGroup
-import com.doyledit.sotto.ui.conversation.DeleteChatDialog
+import com.doyledit.sotto.ui.conversation.ChatRow
 import com.doyledit.sotto.ui.conversation.MarkdownText
 import com.doyledit.sotto.ui.conversation.chatDisplayTitle
 
@@ -87,7 +76,11 @@ fun VoiceCommandsScreen(
     ) { padding ->
         Box(modifier = Modifier.padding(padding).fillMaxSize()) {
             when {
-                open != null -> VoiceTranscript(state.transcript, loading = state.transcriptLoading)
+                open != null ->
+                    VoiceTranscript(
+                        state = state,
+                        onBackToList = { viewModel.onIntent(VoiceCommandsIntent.Close) },
+                    )
                 state.loading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 else -> VoiceCommandList(state, viewModel::onIntent)
             }
@@ -122,68 +115,43 @@ private fun VoiceCommandList(
             }
         }
         items(state.chats, key = { it.id }) { chat ->
-            VoiceCommandRow(chat, onIntent)
-            HorizontalDivider()
+            // The drawer's own row and menu (Keep, Pin, Delete; Delete is confirmed there), so
+            // a voice command is managed exactly like any other chat.
+            ChatRow(
+                chat = chat,
+                selected = false,
+                menu = VOICE_COMMAND_MENU,
+                onSelect = { onIntent(VoiceCommandsIntent.Open(chat.id)) },
+                onAction = { action -> voiceCommandIntent(chat.id, action)?.let(onIntent) },
+            )
         }
     }
 }
 
-@Composable
-private fun VoiceCommandRow(
-    chat: Chat,
-    onIntent: (VoiceCommandsIntent) -> Unit,
-) {
-    var confirmDelete by remember { mutableStateOf(false) }
-    val title = chatDisplayTitle(chat.title)
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().padding(end = 4.dp),
-    ) {
-        Text(
-            title,
-            style = MaterialTheme.typography.bodyLarge,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier =
-                Modifier
-                    .weight(1f)
-                    .clickable { onIntent(VoiceCommandsIntent.Open(chat.id)) }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-        )
-        IconButton(onClick = { onIntent(VoiceCommandsIntent.Keep(chat.id)) }) {
-            Icon(Icons.Filled.Check, contentDescription = "Keep $title")
-        }
-        IconButton(onClick = { onIntent(VoiceCommandsIntent.Pin(chat.id)) }) {
-            Icon(Icons.Filled.PushPin, contentDescription = "Pin $title")
-        }
-        IconButton(onClick = { confirmDelete = true }) {
-            Icon(Icons.Filled.Delete, contentDescription = "Delete $title", tint = MaterialTheme.colorScheme.error)
-        }
-    }
-    if (confirmDelete) {
-        DeleteChatDialog(
-            title = title,
-            onConfirm = {
-                confirmDelete = false
-                onIntent(VoiceCommandsIntent.Delete(chat.id))
-            },
-            onDismiss = { confirmDelete = false },
-        )
-    }
-}
-
-/** A voice command's transcript, read-only: the owner's words and Sotto's replies. */
+/**
+ * A voice command's transcript, read-only: the owner's words and Sotto's replies. A load that
+ * failed says so, with a way back to the list, rather than showing an empty transcript.
+ */
 @Composable
 private fun VoiceTranscript(
-    messages: List<ChatMessage>,
-    loading: Boolean,
+    state: VoiceCommandsUiState,
+    onBackToList: () -> Unit,
 ) {
-    if (loading) {
+    val error = state.transcriptError
+    if (state.transcriptLoading) {
         Box(modifier = Modifier.fillMaxSize()) {
             CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
         }
         return
     }
+    if (error != null) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = onBackToList) { Text("Back to the list") }
+        }
+        return
+    }
+    val messages = state.transcript
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),

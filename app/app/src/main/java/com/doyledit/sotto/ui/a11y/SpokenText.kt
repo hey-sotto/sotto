@@ -91,36 +91,41 @@ object SpokenText {
     fun modelBadge(tier: String): String = "Model, $tier"
 
     /**
-     * Reads the drawer's Voice commands row: its name, how many hidden voice chats it holds,
-     * and that it opens a screen (the chevron says so visually).
+     * Reads the drawer's Voice commands row: its name and how many hidden voice chats it holds.
+     * The row is a button, which the screen reader says after this.
      *
      * Arguments:
      *     count: How many hidden voice chats there are.
      */
-    fun voiceCommands(count: Int): String =
-        when (count) {
-            0 -> "Voice commands, none, opens a list"
-            1 -> "Voice commands, 1 chat, opens a list"
-            else -> "Voice commands, $count chats, opens a list"
-        }
+    fun voiceCommands(count: Int): String = "Voice commands, ${chatCount(count)}"
 
     /**
-     * Reads a project's header in the drawer: its name, how many chats it holds, and whether
-     * tapping it shows or hides them.
+     * Reads a project's header in the drawer: its name and how many chats it holds. Whether it
+     * is open is its state ([expansion]), announced on its own.
      *
      * Arguments:
      *     name: The project's name.
      *     count: How many chats it lists.
-     *     expanded: Whether its chats are showing.
      */
     fun projectGroup(
         name: String,
         count: Int,
-        expanded: Boolean,
-    ): String {
-        val chats = if (count == 1) "1 chat" else "$count chats"
-        return "Project $name, $chats, ${if (expanded) "expanded" else "collapsed"}"
-    }
+    ): String = "Project $name, ${chatCount(count)}"
+
+    /**
+     * The state of something that shows or hides its contents, such as a project's chats.
+     *
+     * Arguments:
+     *     expanded: Whether its contents are showing.
+     */
+    fun expansion(expanded: Boolean): String = if (expanded) "Expanded" else "Collapsed"
+
+    private fun chatCount(count: Int): String =
+        when (count) {
+            0 -> "no chats"
+            1 -> "1 chat"
+            else -> "$count chats"
+        }
 
     /**
      * Reads a short code one character at a time.

@@ -70,15 +70,21 @@ class SpokenTextTest {
     }
 
     @Test
-    fun theVoiceCommandsRowSaysItsCountAndThatItOpensAList() {
-        assertEquals("Voice commands, none, opens a list", SpokenText.voiceCommands(0))
-        assertEquals("Voice commands, 1 chat, opens a list", SpokenText.voiceCommands(1))
-        assertEquals("Voice commands, 4 chats, opens a list", SpokenText.voiceCommands(4))
+    fun theVoiceCommandsRowSaysItsCount() {
+        assertEquals("Voice commands, no chats", SpokenText.voiceCommands(0))
+        assertEquals("Voice commands, 1 chat", SpokenText.voiceCommands(1))
+        assertEquals("Voice commands, 4 chats", SpokenText.voiceCommands(4))
     }
 
     @Test
-    fun aProjectHeaderSaysItsCountAndWhetherItIsOpen() {
-        assertEquals("Project Work, 2 chats, expanded", SpokenText.projectGroup("Work", 2, expanded = true))
-        assertEquals("Project Home, 1 chat, collapsed", SpokenText.projectGroup("Home", 1, expanded = false))
+    fun aProjectHeaderSaysItsNameAndCount() {
+        assertEquals("Project Work, 2 chats", SpokenText.projectGroup("Work", 2))
+        assertEquals("Project Home, 1 chat", SpokenText.projectGroup("Home", 1))
+    }
+
+    @Test
+    fun expansionIsAStateOfItsOwn() {
+        assertEquals("Expanded", SpokenText.expansion(true))
+        assertEquals("Collapsed", SpokenText.expansion(false))
     }
 }

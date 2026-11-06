@@ -43,12 +43,16 @@ internal class ChatOrganizer(
         }
     }
 
+    // Project reads are ordered like chat reads, so a slow read never lands over a newer one.
+    private val reads = OrderedListReads()
+
     /**
-     * Refresh the drawer's projects. A failure is quiet: the drawer then lists every chat whose
-     * project it does not know under Recents rather than showing nothing.
+     * Refresh the drawer's projects (on workspace load and each time the drawer opens). A
+     * failure is quiet and keeps the last good list; with no list at all the drawer lists every
+     * chat whose project it does not know under Recents rather than showing nothing.
      */
     fun loadProjects() {
-        scope.launch { readProjectsOrNull() }
+        scope.launch { readProjects() }
     }
 
     private fun pin(
@@ -73,7 +77,10 @@ internal class ChatOrganizer(
         // been read yet (or the read failed), read them once more before giving up.
         scope.launch {
             val defaultId =
-                defaultProjectId(state.value.drawerProjects) ?: readProjectsOrNull()?.let(::defaultProjectId)
+                defaultProjectId(state.value.drawerProjects) ?: run {
+                    readProjects()
+                    defaultProjectId(state.value.drawerProjects)
+                }
             if (defaultId == null) {
                 state.update { it.copy(error = MOVE_NO_DEFAULT) }
             } else {
@@ -84,9 +91,10 @@ internal class ChatOrganizer(
 
     private fun defaultProjectId(projects: List<ProjectInfo>): String? = projects.firstOrNull { it.isDefault }?.id
 
-    private suspend fun readProjectsOrNull(): List<ProjectInfo>? =
-        runCatching { projectsClient.list() }
-            .onFailure { if (it is CancellationException) throw it }
-            .getOrNull()
-            ?.also { projects -> state.update { it.copy(drawerProjects = projects) } }
+    /** Read the projects into the state. A failed read is dropped and the state keeps its list. */
+    private suspend fun readProjects() {
+        runCatching {
+            reads.read({ projectsClient.list() }) { projects -> state.update { it.copy(drawerProjects = projects) } }
+        }.onFailure { if (it is CancellationException) throw it }
+    }
 }

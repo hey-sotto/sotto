@@ -44,6 +44,13 @@ sealed interface ConversationIntent {
     /** Rename a chat on the Mac; a blank title clears it. */
     data class RenameChat(val id: String, val title: String) : ConversationIntent
 
+    /**
+     * The drawer started to open (menu button or swipe). The drawer's projects are read again,
+     * so a project created or renamed on the Mac shows without leaving the screen; a failed
+     * read keeps the last good list.
+     */
+    data object DrawerOpened : ConversationIntent
+
     /** A change to how a chat is organized (pin, keep, move, share), handled by [ChatOrganizer]. */
     sealed interface Organize : ConversationIntent
 

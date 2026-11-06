@@ -195,6 +195,7 @@ class ConversationViewModel(
             is ConversationIntent.DeleteChat -> chatManager.delete(intent.id)
             is ConversationIntent.RenameChat -> chatManager.rename(intent.id, intent.title)
             is ConversationIntent.Organize -> chatOrganizer.onIntent(intent)
+            ConversationIntent.DrawerOpened -> chatOrganizer.loadProjects()
         }
     }
 
