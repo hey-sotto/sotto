@@ -329,7 +329,7 @@ class MemoryStore(ABC):
 
 `MemoryHit` carries `memory: Memory` and `similarity: float`. Marking rows as "used" happens when they are actually injected into a prompt, not merely retrieved; the agent loop calls a `mark_used(ids)` (or `retrieve(..., mark_used=True)`) after the budget cut so a row dropped by the budget does not get credited.
 
-Recalled memories are **not** in the system message. The system message holds what is stable across a chat session (persona, tools, project instructions, the session's project notes block, RAG chunks), and recall hits change from turn to turn, so a `## Memory` section there made the model runner re-read the whole prompt and history on every turn with recall on (about 100 s with 6K tokens of history on the mini; agent-loop.md 7.3). Instead the hits recalled for the latest user message ride that message's turn note (agent-loop.md 7.1), before its closing bracket, as a `Related memories:` line and one `- {memory}` line each, every memory folded onto one line:
+Recalled memories are **not** in the system message. The system message holds what is stable across a chat session (persona, tools, project instructions, the session's project notes block), and recall hits change from turn to turn, so a `## Memory` section there made the model runner re-read the whole prompt and history on every turn with recall on (about 100 s with 6K tokens of history on the mini; agent-loop.md 7.3). Instead the hits recalled for the latest user message ride that message's turn note (agent-loop.md 7.1), before its closing bracket, as a `Related memories:` line and one `- {memory}` line each, every memory folded onto one line:
 
 ```
 [Sotto: Saturday, 2026-10-31, 18:42 PDT. Reply will be shown on screen.
@@ -337,7 +337,11 @@ Related memories:
 - Prefers 24-hour time.]
 ```
 
-The note is memoized with the message (`turn_notes.TurnNoteMemo`), hits included, so an earlier user message renders the same bytes on every later turn of its chat and the runner's cached prefix runs through it. An earlier message the memo misses gets this turn's note without the hits (they were recalled for the latest message). Keep memory text plain: no markdown leaks into spoken output because the speech path strips it upstream, but the note is plain text regardless.
+Each memory also has every `]` turned into `)`, so it cannot close the note's bracket early. The note is memoized with the message (`turn_notes.TurnNoteMemo`), hits included, so an earlier user message renders the same bytes on every later turn of its chat and the runner's cached prefix runs through it. An earlier message the memo misses gets this turn's note without the hits (they were recalled for the latest message).
+
+Because the memo keeps each earlier message's hits, a memory the owner changes must not stay in it: every successful create, edit, or delete through `/v1/memories` (section 7) clears the whole memo (`agent.forget_turn_notes`, which `panic.lock()` also calls). Each open chat then re-renders its earlier messages on its next turn, so that turn costs one cold read of its history; memory edits are rare, so the cost is rare too.
+
+Retrieved RAG chunks (agent-loop.md section 7, block 6) have the same problem once RAG exists: they are retrieved per query, so they change from turn to turn. They must ride the turn note like recall hits, not the `## Retrieved context` system section the assembler renders today (no caller fills `rag_chunks` yet). Keep memory text plain: no markdown leaks into spoken output because the speech path strips it upstream, but the note is plain text regardless.
 
 ### Migrations
 

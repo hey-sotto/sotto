@@ -15,12 +15,18 @@ globally. The store's :class:`~orchestrator.memory.MemoryValidationError` carrie
 stable ``code`` (``scope_project_coupled``, ``content_empty``, ``content_too_long``)
 that maps straight onto the 422 the contract documents, so no string matching is
 needed. An unknown id is a 404 across get, patch, and delete.
+
+A successful create, edit, or delete forgets the turn-note memo
+(:func:`~orchestrator.agent.forget_turn_notes`): an open chat's earlier messages
+carry the memories recalled for them in their memoized notes, so a changed or
+forgotten memory would otherwise keep riding them (memory.md section 6).
 """
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Query, Response
 
+from orchestrator.agent import forget_turn_notes
 from orchestrator.errors import APIError
 from orchestrator.memory import (
     Memory,
@@ -249,6 +255,7 @@ def create_memory(body: MemoryCreate) -> MemoryOut:
         stored = get_memory_store().add_memory(memory)
     except MemoryValidationError as exc:
         raise _validation_error(exc) from exc
+    forget_turn_notes()
     return _memory_out(stored)
 
 
@@ -305,6 +312,7 @@ def update_memory(memory_id: str, body: MemoryUpdate) -> MemoryOut:
         raise _not_found(memory_id) from exc
     except MemoryValidationError as exc:
         raise _validation_error(exc) from exc
+    forget_turn_notes()
     return _memory_out(updated)
 
 
@@ -325,4 +333,5 @@ def delete_memory(memory_id: str) -> Response:
     if store.get_memory(memory_id) is None:
         raise _not_found(memory_id)
     store.delete_memory(memory_id)
+    forget_turn_notes()
     return Response(status_code=204)

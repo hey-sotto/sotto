@@ -460,3 +460,79 @@ async def test_delete_removes_the_vector_index_entry(
     # The vector is gone with the row, so recall over the index returns nothing.
     after = index.query(query, project_id=None, top_k=10)
     assert after == []
+
+
+# --- Open chats forget an edited or deleted memory ----------------------------
+
+
+def _remember_a_note() -> None:
+    """Put one note in the production turn-note memo, as an open chat's turn would."""
+    from orchestrator.agent import _DEFAULT_TURN_NOTES
+    from orchestrator.turn_notes import turn_note_key
+
+    _DEFAULT_TURN_NOTES.put(
+        turn_note_key("chat-1", 0, "what units?"),
+        "[Sotto: Reply will be shown on screen.\nRelated memories:\n- Prefers metric.]",
+    )
+
+
+def _memo_size() -> int:
+    """How many notes the production turn-note memo holds."""
+    from orchestrator.agent import _DEFAULT_TURN_NOTES
+
+    return len(_DEFAULT_TURN_NOTES)
+
+
+async def test_creating_a_memory_clears_the_turn_note_memo(client: httpx.AsyncClient) -> None:
+    """A memory write reaches open chats: their earlier notes are rendered afresh."""
+    _remember_a_note()
+
+    response = await client.post(
+        "/v1/memories", json={"content": "Bakes on Sundays.", "scope": "global"}
+    )
+
+    assert response.status_code == 201
+    assert _memo_size() == 0
+
+
+async def test_editing_a_memory_clears_the_turn_note_memo(client: httpx.AsyncClient) -> None:
+    """An edited memory must not keep riding the earlier messages of an open chat."""
+    created = await client.post(
+        "/v1/memories", json={"content": "Prefers metric.", "scope": "global"}
+    )
+    _remember_a_note()
+
+    response = await client.patch(
+        f"/v1/memories/{created.json()['id']}", json={"content": "Prefers imperial."}
+    )
+
+    assert response.status_code == 200
+    assert _memo_size() == 0
+
+
+async def test_deleting_a_memory_clears_the_turn_note_memo(client: httpx.AsyncClient) -> None:
+    """A forgotten memory must not keep riding the earlier messages of an open chat."""
+    created = await client.post(
+        "/v1/memories", json={"content": "Prefers metric.", "scope": "global"}
+    )
+    _remember_a_note()
+
+    response = await client.delete(f"/v1/memories/{created.json()['id']}")
+
+    assert response.status_code == 204
+    assert _memo_size() == 0
+
+
+async def test_a_refused_memory_write_keeps_the_turn_note_memo(
+    client: httpx.AsyncClient,
+) -> None:
+    """Nothing changed, so open chats keep their cached notes."""
+    _remember_a_note()
+
+    missing = await client.delete("/v1/memories/00000000-0000-0000-0000-000000000000")
+    invalid = await client.patch(
+        "/v1/memories/00000000-0000-0000-0000-000000000000", json={"content": "x"}
+    )
+
+    assert (missing.status_code, invalid.status_code) == (404, 404)
+    assert _memo_size() == 1

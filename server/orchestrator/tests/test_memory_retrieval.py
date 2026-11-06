@@ -445,3 +445,57 @@ async def test_project_memory_override_suppresses_recall_in_the_request_path(
     sent = backend.calls[0].messages
     assert all("Prefers 24-hour time." not in (message.content or "") for message in sent)
     assert "Related memories:" not in (sent[-1].content or "")
+
+
+async def test_a_forgotten_memory_leaves_the_earlier_messages_of_an_open_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A memory the owner deletes stops riding the note an earlier message was sent with.
+
+    The memo keeps each earlier message's note, recall hits included, so without the
+    clear a forgotten memory would ride every later turn of an open chat until the
+    process restarts. ``DELETE /v1/memories/{id}`` clears the memo (memory.md 6).
+    """
+    from orchestrator.chat_titles import is_title_request
+    from orchestrator.main import app, get_model_client
+    from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
+    from orchestrator.sql_store import build_store
+
+    store, index = InMemoryMemoryStore(), InMemoryVectorIndex()
+    forgotten = _seed(store, index, content="Prefers 24-hour time.", similarity=0.90)
+    retriever = _retriever(store, index, _QueryEmbedder())
+    monkeypatch.setattr("orchestrator.main.store", build_store("memory"))
+    monkeypatch.setattr("orchestrator.main._default_project_id", None)
+    monkeypatch.setattr("orchestrator.main.memory_store", store)
+    monkeypatch.setattr("orchestrator.main._memory_retriever", retriever)
+
+    backend = ScriptedModelClient(matcher=lambda _request: ScriptedStep(text="Sure."))
+    app.dependency_overrides[get_model_client] = lambda: backend
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            first = await ac.post(
+                "/v1/chat/completions",
+                json={"model": "sotto", "messages": [{"role": "user", "content": "when?"}]},
+            )
+            deleted = await ac.delete(f"/v1/memories/{forgotten.id}")
+            await ac.post(
+                "/v1/chat/completions",
+                headers={"X-Sotto-Chat-Id": first.headers["x-sotto-chat-id"]},
+                json={
+                    "model": "sotto",
+                    "messages": [
+                        {"role": "user", "content": "when?"},
+                        {"role": "assistant", "content": "Sure."},
+                        {"role": "user", "content": "and later?"},
+                    ],
+                },
+            )
+    finally:
+        app.dependency_overrides.pop(get_model_client, None)
+
+    assert deleted.status_code == 204
+    turns = [call.messages for call in backend.calls if not is_title_request(call)]
+    assert len(turns) == 2
+    assert "Prefers 24-hour time." in (turns[0][-1].content or "")
+    assert "Prefers 24-hour time." not in (turns[1][1].content or "")

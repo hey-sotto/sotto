@@ -156,6 +156,14 @@ def test_a_recall_hit_is_kept_on_one_line() -> None:
     assert messages[-1].content.endswith("Related memories:\n- Likes ## tea and cake]")
 
 
+def test_a_bracket_in_a_recall_hit_cannot_close_the_note() -> None:
+    """A ``]`` in a memory becomes ``)``, so the note's own bracket is its only close."""
+    messages, _ = PromptAssembler().build(_ctx(memories=["Wi-Fi is [guest] then] ok"]))
+    note = messages[-1].content.split("\n\n", 1)[1]
+    assert note.endswith("Related memories:\n- Wi-Fi is [guest) then) ok]")
+    assert note.count("]") == 1
+
+
 def test_notes_block_follows_project_instructions() -> None:
     """The project notes block sits right after the project instructions."""
     notes = "## Project notes\n- The tomatoes go in the north bed."

@@ -303,3 +303,46 @@ async def test_frozen_block_survives_restart(
     )
 
     assert _system(requests[1]) == _system(requests[0])
+
+
+async def test_frozen_block_round_trips_under_encryption(
+    client: httpx.AsyncClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: _Clock,
+    requests: list[ModelRequest],
+) -> None:
+    """With store encryption on, the block is sealed on disk, opens again on read, and
+    the system message carries the notes on both turns of the session."""
+    from orchestrator import crypto
+    from orchestrator.sql_store import build_store
+
+    crypto.configure(enabled=True)
+    crypto.unlock(bytes(range(32)))
+    try:
+        url = f"sqlite+pysqlite:///{tmp_path / 'sealed.db'}"
+        sealed = build_store(url)
+        monkeypatch.setattr("orchestrator.main.store", sealed)
+        monkeypatch.setattr("orchestrator.main._default_project_id", None)
+        project = sealed.create_project("Garden")
+        sealed.add_note(project.id, None, "The tomatoes go in the north bed.")
+        first = await _turn(client, ["what goes where?"], project_id=project.id)
+        chat_id = first.headers["x-sotto-chat-id"]
+        clock.now += 5 * 60
+        await _turn(
+            client,
+            ["what goes where?", "Noted.", "and the basil?"],
+            project_id=project.id,
+            chat_id=chat_id,
+        )
+
+        block = "## Project notes\n- The tomatoes go in the north bed."
+        reread = build_store(url).get_chat(chat_id)
+        assert reread is not None
+        assert reread.notes_block == block
+        assert _system(requests[0]).endswith(block)
+        assert _system(requests[1]) == _system(requests[0])
+        on_disk = b"".join(path.read_bytes() for path in tmp_path.glob("sealed.db*"))
+        assert b"north bed" not in on_disk
+    finally:
+        crypto.reset_for_test()

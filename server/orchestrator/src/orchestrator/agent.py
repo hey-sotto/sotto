@@ -147,7 +147,9 @@ def render_turn_note(
 
     Recalled memories ride here rather than in the system message, because they
     change from turn to turn and the system message must not (agent-loop.md 7.3).
-    Each memory is put on one line, so it cannot open a line of its own in the note.
+    Each memory is put on one line, with any ``]`` turned into ``)``
+    (:func:`_note_text`), so it can neither open a line of its own in the note nor
+    close the note's bracket early.
 
     Arguments:
         now: The timezone-aware wall-clock instant for this turn, or None to give
@@ -168,10 +170,23 @@ def render_turn_note(
     if now is not None:
         clock = now.strftime("%A, %Y-%m-%d, %H:%M %Z").strip()
         body = f"{clock}. {delivery}"
-    hits = [line for line in (one_line(memory) for memory in memories or []) if line]
+    hits = [line for line in (_note_text(memory) for memory in memories or []) if line]
     if hits:
         body = "\n".join([body, "Related memories:", *(f"- {hit}" for hit in hits)])
     return f"[Sotto: {body}]"
+
+
+def _note_text(text: str) -> str:
+    """Make text safe to place inside a turn note.
+
+    Arguments:
+        text: Text from outside the note's own fixed wording, such as a memory.
+
+    Returns:
+        The text on one line, with every ``]`` replaced by ``)``, so the note's
+        closing bracket is the only one it holds.
+    """
+    return one_line(text).replace("]", ")")
 
 
 def with_turn_note(content: str, note: str) -> str:
@@ -329,7 +344,7 @@ class PromptAssembler:
             ctx: The turn context carrying history, tools, project instructions,
                 project notes, memories, and RAG chunks.
             model: The backend tag the turn resolved to. When it has a notes file
-                the notes block follows the persona; None (the default) adds no
+                the model's notes block follows the persona; None (the default) adds no
                 notes, so callers that do not know the model get today's prompt.
 
         Returns:
@@ -418,6 +433,18 @@ class PromptAssembler:
 # no memo.
 _DEFAULT_TURN_NOTES = TurnNoteMemo()
 _DEFAULT_ASSEMBLER = PromptAssembler(turn_notes=_DEFAULT_TURN_NOTES)
+
+
+def forget_turn_notes() -> None:
+    """Forget every note the production assembler remembers for earlier messages.
+
+    Every open chat then renders its earlier user messages afresh on its next turn,
+    which costs that turn one cold read of its history. Called by a panic lock (the
+    memo holds hashes of user messages) and after a memory is created, edited, or
+    deleted, since a remembered note carries the memories recalled for its message
+    and a forgotten or changed one must not keep riding it (memory.md section 6).
+    """
+    _DEFAULT_TURN_NOTES.clear()
 
 
 async def run_agent_turn(
