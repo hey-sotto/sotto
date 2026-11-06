@@ -223,7 +223,7 @@ private struct PreviewProjectsService: ProjectsService {
     }
 
     func chats(projectID: String) async throws -> [Chat] {
-        [Chat(id: "c1", projectID: projectID, title: "Launch checklist", createdAt: 1_751_049_605)]
+        [Chat(id: "c1", projectID: projectID, title: "Launch checklist", createdAt: 1_751_049_605, shared: true)]
     }
 
     func globalToolPolicy() async throws -> [ToolPolicyEntry] {
@@ -262,4 +262,27 @@ private struct PreviewProjectsService: ProjectsService {
     }
 
     func deleteProject(id _: String) async throws {}
+
+    func notes(projectID: String) async throws -> NotesView {
+        NotesView(
+            notes: [
+                ProjectNote(
+                    id: "n1",
+                    projectID: projectID,
+                    chatID: "c1",
+                    chatTitle: "Launch checklist",
+                    content: "The launch moved to June.",
+                    createdAt: 1_751_049_700
+                ),
+            ],
+            tokensUsed: 12,
+            tokenCap: 600
+        )
+    }
+
+    func editNote(id: String, content: String) async throws -> ProjectNote {
+        ProjectNote(id: id, projectID: "p1", chatID: "c1", chatTitle: nil, content: content, createdAt: 0)
+    }
+
+    func deleteNote(id _: String) async throws {}
 }

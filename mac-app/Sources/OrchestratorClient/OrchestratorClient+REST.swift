@@ -56,19 +56,35 @@ public extension OrchestratorClient {
         )
     }
 
-    /// Deletes a project (data-and-rest.md section 4.12).
+    /// Deletes a project and everything in it (data-and-rest.md section 4.12).
     ///
-    /// The project's chats are **not** deleted with it: they survive as project-less
-    /// chats, keeping their messages. Deleting a conversation is `deleteChat`.
+    /// The delete cascades: the project's chats, their messages, its notes, its tool
+    /// policies, and its memories go with it.
     func deleteProject(id: String) async throws {
-        let request = try await makeRequest(
-            method: "DELETE",
-            path: apiPath("/projects/\(escapePathComponent(id))")
+        try await sendExpectingNoBody(method: "DELETE", path: apiPath("/projects/\(escapePathComponent(id))"))
+    }
+
+    // MARK: - Notes
+
+    /// Lists a project's live notes and sizes its notes block (data-and-rest.md 4.13).
+    func listNotes(projectID: String) async throws -> NotesView {
+        try await get(path: apiPath("/projects/\(escapePathComponent(projectID))/notes"))
+    }
+
+    /// Replaces a note's text as the owner (data-and-rest.md section 4.14).
+    ///
+    /// The note becomes owner-edited, so extraction never rewrites it.
+    func editNote(id: String, content: String) async throws -> ProjectNote {
+        try await send(
+            method: "PATCH",
+            path: apiPath("/notes/\(escapePathComponent(id))"),
+            body: NoteEditBody(content: content)
         )
-        let response = try await transport.send(request)
-        guard (200 ..< 300).contains(response.status) else {
-            throw OrchestratorError.fromResponse(status: response.status, body: response.body)
-        }
+    }
+
+    /// Deletes a note (data-and-rest.md section 4.15).
+    func deleteNote(id: String) async throws {
+        try await sendExpectingNoBody(method: "DELETE", path: apiPath("/notes/\(escapePathComponent(id))"))
     }
 
     // MARK: - Tools
@@ -126,20 +142,26 @@ public extension OrchestratorClient {
 
     // MARK: - Chats
 
-    /// Lists chats, most recent first, optionally scoped (data-and-rest.md 4.5).
+    /// Lists chats, most recently active first, optionally scoped (data-and-rest.md 4.5).
     ///
     /// - Parameters:
     ///   - filter: Which chats to cover. Defaults to all of them.
+    ///   - visibility: Whether hidden voice chats are included. Defaults to the chat
+    ///     list without them, which is what the route answers with no `hidden` at all.
     ///   - limit: Page size, 1 to 200.
     ///   - cursor: An opaque cursor from a previous page, or nil for the first.
     func listChats(
         filter: ChatFilter = .all,
+        visibility: ChatVisibility = .visible,
         limit: Int = 50,
         cursor: String? = nil
     ) async throws -> Page<Chat> {
         var query: [URLQueryItem] = []
         if let value = filter.queryValue {
             query.append(URLQueryItem(name: "project_id", value: value))
+        }
+        if let value = visibility.queryValue {
+            query.append(URLQueryItem(name: "hidden", value: value))
         }
         query.append(contentsOf: pageQuery(limit: limit, cursor: cursor))
         return try await get(path: apiPath("/chats"), query: query)
@@ -161,27 +183,53 @@ public extension OrchestratorClient {
 
     /// Renames a chat (data-and-rest.md section 4.8).
     ///
+    /// The title always travels as an explicit key: a new title as a string, a clear as
+    /// `"title": null`. An empty body is never sent for it.
+    ///
     /// - Parameters:
     ///   - id: The chat to rename.
     ///   - title: The new title. Nil clears it, leaving the chat untitled.
     func renameChat(id: String, title: String?) async throws -> Chat {
-        try await send(
-            method: "PATCH",
-            path: apiPath("/chats/\(escapePathComponent(id))"),
-            body: ChatRenameBody(title: title)
-        )
+        try await patchChat(id: id, body: ChatUpdateBody(title: title.map { .set($0) } ?? .cleared))
     }
 
-    /// Deletes a chat and its messages (data-and-rest.md section 4.9).
-    func deleteChat(id: String) async throws {
-        let request = try await makeRequest(
-            method: "DELETE",
-            path: apiPath("/chats/\(escapePathComponent(id))")
-        )
-        let response = try await transport.send(request)
-        guard (200 ..< 300).contains(response.status) else {
-            throw OrchestratorError.fromResponse(status: response.status, body: response.body)
+    /// Pins, keeps, shares, or moves a chat (data-and-rest.md section 4.8).
+    ///
+    /// Only the arguments given are sent, and the route changes only the keys present.
+    /// With every argument nil there is nothing to change, so the chat is read instead
+    /// of patched: the route reads an empty body as "clear the title".
+    ///
+    /// - Parameters:
+    ///   - id: The chat to update.
+    ///   - pinned: Pin or unpin it.
+    ///   - hidden: Only `false` is accepted: it keeps a hidden voice chat ("Keep").
+    ///   - shared: Share it with its project's notes, or make it private. Only a chat
+    ///     in a project other than the default one can be shared.
+    ///   - projectID: Move it into this project. To take a chat out of its project,
+    ///     name the default project (`Project.isDefault`); never nil on the wire.
+    func updateChat(
+        id: String,
+        pinned: Bool? = nil,
+        hidden: Bool? = nil,
+        shared: Bool? = nil,
+        projectID: String? = nil
+    ) async throws -> Chat {
+        let body = ChatUpdateBody(pinned: pinned, hidden: hidden, shared: shared, projectID: projectID)
+        guard !body.isEmpty else {
+            return try await chat(id: id)
         }
+        return try await patchChat(id: id, body: body)
+    }
+
+    /// Asks the Mac to warm the prompt the chat's next turn will use
+    /// (data-and-rest.md section 4.16). Answers at once; the warm runs in the background.
+    func warmChat(id: String) async throws {
+        try await sendExpectingNoBody(method: "POST", path: apiPath("/chats/\(escapePathComponent(id))/warm"))
+    }
+
+    /// Deletes a chat, its messages, and its notes (data-and-rest.md section 4.9).
+    func deleteChat(id: String) async throws {
+        try await sendExpectingNoBody(method: "DELETE", path: apiPath("/chats/\(escapePathComponent(id))"))
     }
 
     /// Lists a chat's messages oldest first (data-and-rest.md section 4.7).
@@ -194,5 +242,21 @@ public extension OrchestratorClient {
             path: apiPath("/chats/\(escapePathComponent(chatID))/messages"),
             query: pageQuery(limit: limit, cursor: cursor)
         )
+    }
+
+    // MARK: - Plumbing
+
+    /// Sends one chat patch and decodes the updated chat.
+    private func patchChat(id: String, body: ChatUpdateBody) async throws -> Chat {
+        try await send(method: "PATCH", path: apiPath("/chats/\(escapePathComponent(id))"), body: body)
+    }
+
+    /// Issues a bodyless request whose success carries no body (a 202 or a 204).
+    private func sendExpectingNoBody(method: String, path: String) async throws {
+        let request = try await makeRequest(method: method, path: path)
+        let response = try await transport.send(request)
+        guard (200 ..< 300).contains(response.status) else {
+            throw OrchestratorError.fromResponse(status: response.status, body: response.body)
+        }
     }
 }

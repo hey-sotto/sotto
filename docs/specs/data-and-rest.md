@@ -346,7 +346,7 @@ Renames, pins, keeps, shares, or moves a chat. `id`, `origin`, `created_at`, `la
 
 The flags and the move are written in one store call, so two devices patching one chat at once both get a `200` and the last write wins whole. A `title` in the same body is a second write after it.
 
-**An empty body clears the title.** Before the other fields existed this endpoint keyed on nullness, and an omitted `title` was a clear; the Mac app's rename still clears a title by sending `{}`. So `{}` keeps that meaning, while any body with at least one key follows the presence rule. Drop the exception once every client clears with an explicit `"title": null`.
+**An empty body clears the title.** Before the other fields existed this endpoint keyed on nullness, and an omitted `title` was a clear; Mac apps older than the chat-organization release still clear a title by sending `{}` (the current Mac app sends an explicit `"title": null` and never sends an empty body). So `{}` keeps that meaning, while any body with at least one key follows the presence rule. Drop the exception once no older Mac app is in use.
 
 Response `200 OK`, the updated Chat object (Section 3.2), or `404` if no such chat (detail `unknown chat: <id>`).
 

@@ -16,7 +16,8 @@ public protocol ProjectsService: Sendable {
     /// Every project, most recent first (data-and-rest.md section 4.2).
     func projects() async throws -> [Project]
 
-    /// The chats that belong to one project (data-and-rest.md section 4.5).
+    /// The chats that belong to one project, hidden voice chats left out, most recently
+    /// active first (data-and-rest.md section 4.5).
     func chats(projectID: String) async throws -> [Chat]
 
     /// Every registered tool, for the override editor (`docs/specs/tools.md` 4.5).
@@ -32,8 +33,18 @@ public protocol ProjectsService: Sendable {
     /// Updates a project's mutable fields (data-and-rest.md section 4.11).
     func updateProject(id: String, edit: ProjectEdit) async throws -> Project
 
-    /// Deletes a project, detaching its chats (data-and-rest.md section 4.12).
+    /// Deletes a project and everything in it: its chats, their messages, its notes,
+    /// its tool policies, and its memories (data-and-rest.md section 4.12).
     func deleteProject(id: String) async throws
+
+    /// A project's live notes and the size of its notes block (data-and-rest.md 4.13).
+    func notes(projectID: String) async throws -> NotesView
+
+    /// Replaces a note's text as the owner (data-and-rest.md section 4.14).
+    func editNote(id: String, content: String) async throws -> ProjectNote
+
+    /// Deletes a note (data-and-rest.md section 4.15).
+    func deleteNote(id: String) async throws
 }
 
 /// `ProjectsService` over the live data-plane client.
@@ -90,6 +101,18 @@ public struct OrchestratorProjectsService: ProjectsService {
 
     public func deleteProject(id: String) async throws {
         try await client.deleteProject(id: id)
+    }
+
+    public func notes(projectID: String) async throws -> NotesView {
+        try await client.listNotes(projectID: projectID)
+    }
+
+    public func editNote(id: String, content: String) async throws -> ProjectNote {
+        try await client.editNote(id: id, content: content)
+    }
+
+    public func deleteNote(id: String) async throws {
+        try await client.deleteNote(id: id)
     }
 
     /// Reads a paginated listing to its end, or to the page cap.

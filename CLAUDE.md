@@ -303,8 +303,8 @@ the **phone edge** and in **packaging**:
   Only the first turn titles a chat. A test that counts a fake model's calls must expect the
   extra title call on a turn that titles its chat (`chat_titles.is_title_request` filters it).
   The fused `/v1/voice/turn` fallback does not title its chats.
-  **Chat organization: server state and REST landed (PR 1); prompt, extraction, pre-warm
-  and both apps open.** A chat now carries `origin` (`app` / `wake`), `hidden`, `pinned`,
+  **Chat organization: server state and REST landed (PR 1), and the Mac app shows it (PR 4,
+  see the mac-app bullet); prompt, extraction, pre-warm and the phone open.** A chat now carries `origin` (`app` / `wake`), `hidden`, `pinned`,
   `shared`, `last_activity_at` (the list sort key, newest activity first) and `user_turns`,
   and a project carries short notes (the `project_notes` table, sealed like messages) that
   shared chats feed. The migration backfills `last_activity_at` from each chat's newest
@@ -312,8 +312,9 @@ the **phone edge** and in **packaging**:
   `UPDATE` over plaintext columns. The REST layer (data-and-rest.md 3.5, 4.8, 4.13-4.16)
   exposes them: `PATCH /v1/chats/{id}` keys on presence (pin, keep with `"hidden": false`
   only, share, move), except that an empty body still clears the title, because the Mac's
-  `ChatRenameBody` clears by omitting the key; drop that exception once the Mac sends
-  `"title": null`. Naming the default project (or `null`) moves a chat out of its project
+  old `ChatRenameBody` cleared by omitting the key. The Mac now sends an explicit
+  `"title": null` (`ChatUpdateBody`, PR 4), so drop that exception once no Mac app older
+  than PR 4 is in use. Naming the default project (or `null`) moves a chat out of its project
   into the default one, never into no project, since a project-less chat cannot take a turn.
   A moved chat keeps working for a client still bound to its old project: a turn that names
   a chat that exists runs in the chat's current project and echoes that id, whatever project
@@ -370,8 +371,8 @@ the **phone edge** and in **packaging**:
   its chat creation is a `404` `project_not_found` on both turn paths (a deleted default
   project, which the client never named, is resolved once more instead), and a `PATCH` move
   on an unknown chat 404s before it can create the default project. Still open: the turn
-  path does not carry notes (the specs mark that "until it lands"), and neither app shows
-  any of it.
+  path does not carry notes (the specs mark that "until it lands"), and the phone shows none
+  of it yet.
 - Link status: the chat plane's offline banner and send-gating are real (#291), and the
   navigation drawer's footer now reflects the real link too: `DrawerFooter` took a hardcoded
   `"Connected"` string with an always-lit amber dot, which lied whenever the phone was
@@ -1231,6 +1232,38 @@ the **phone edge** and in **packaging**:
     Still open: the Chats pane has no project filter or model picker, and no pane polls: a chat,
     project, memory, model, or device changed elsewhere appears only on the next list refresh
     (a turn, or reopening the section).
+  - **Pins, voice commands and project notes are live (chat organization, PR 4).** The Chats
+    list is one `GET /v1/chats?hidden=any` read (`ChatVisibility.any`) plus the project list,
+    rendered as Pinned (every pinned chat that is not hidden, a project chat included, with
+    its project named), Recents (chats outside any real project, neither pinned nor hidden)
+    and a collapsed "Voice commands (N)" holding the hidden voice chats, each newest
+    `last_activity_at` first (`ChatsModel+Organization.swift`; ties keep the server's order).
+    "In a real project" is keyed on the known non-default projects, so a chat whose project
+    the pane has not read yet stays in Recents instead of vanishing. `load()` auto-opens the
+    newest listed chat, never a hidden one, and opening a hidden chat to read it sends no
+    `PATCH`; only Keep (`"hidden": false`) promotes. The row menu (`ChatRowMenu`) offers a
+    hidden chat Keep, Pin and Delete (Pin there sends `pinned: true` and `hidden: false` in
+    one patch, since a pin on a chat that stays hidden would show nowhere), and any other chat
+    Rename, Pin or Unpin, Move to project, Make shared or Make private (only in a real
+    project) and Delete. A move always names a project id: "No project" names the default
+    project (`Project.isDefault`), and is not offered when the brain has none yet. Selecting a
+    chat fires `POST /v1/chats/{id}/warm` and only logs a failure. `OrchestratorClient` gained
+    `updateChat(id:pinned:hidden:shared:projectID:)` over a hand-encoded presence body
+    (`ChatUpdateBody`; an update with nothing to change reads the chat instead, since `{}`
+    clears the title), `renameChat` now always sends the `title` key (a clear is
+    `"title": null`), and `warmChat`, `listNotes`, `editNote`, `deleteNote`. Chat and project
+    organization fields decode with their documented defaults when absent, so an older brain
+    still lists. The Projects pane leaves the default project out, tags each chat Shared or
+    Private, and shows the notes (`ProjectNotesSection`): the meter ("Notes use N of 600
+    tokens", the server's `tokens_used` / `token_cap`), then one group per source chat
+    (`groupNotes`, the phone's rule: title, count, newest date; groups and notes newest
+    first), each note with a teal dot centered on its first line (`NoteRowMetrics`: top
+    aligned, the dot padded down by half of line height minus dot size, the line height read
+    from the body font) and Edit and Delete. Every note edit or delete re-reads the notes so
+    the meter follows, and a brain without the notes route shows a quiet notice instead of
+    an error. Still open: a note group's chat title does not open the chat (the panes have no
+    cross-section navigation yet), and the Memory pane's scope picker still lists the default
+    project like any other.
 - Transport (phone edge): the two pre-1.0 shortcuts are gone (#247). The hardcoded
   `DevMacPeer` bring-up peer is deleted, `SidecarHost` seeds no `dev-seed` trust entry (the
   sidecar treats an absent `trust.json` as empty and only the SAS ceremony writes trust), and

@@ -78,6 +78,15 @@ final class FakeChatsService: ChatsService, @unchecked Sendable {
     /// test can act while a transcript is still loading.
     var parksMessages = false
 
+    /// What `projects()` answers.
+    var projects: [Project] = []
+    /// Fails the next `projects()` call.
+    var projectsFailure: Error?
+    /// Fails the next `updateChat` call.
+    var updateFailure: Error?
+    /// Fails every `warmChat` call.
+    var warmFailure: Error?
+
     private var messagesGate: CheckedContinuation<Void, Never>?
 
     private(set) var chatsCalls = 0
@@ -86,6 +95,8 @@ final class FakeChatsService: ChatsService, @unchecked Sendable {
     private(set) var renames: [(id: String, title: String?)] = []
     private(set) var streamed: [ChatCompletionRequest] = []
     private(set) var parked: AsyncThrowingStream<ChatStreamEvent, Error>.Continuation?
+    private(set) var updates: [ChatUpdate] = []
+    private(set) var warmed: [String] = []
 
     func chats() async throws -> [Chat] {
         chatsCalls += 1
@@ -123,6 +134,52 @@ final class FakeChatsService: ChatsService, @unchecked Sendable {
         return Chat(id: id, projectID: nil, title: title, createdAt: 0)
     }
 
+    func projects() async throws -> [Project] {
+        if let projectsFailure {
+            throw projectsFailure
+        }
+        return projects
+    }
+
+    func updateChat(
+        id: String,
+        pinned: Bool?,
+        hidden: Bool?,
+        shared: Bool?,
+        projectID: String?
+    ) async throws -> Chat {
+        updates.append(ChatUpdate(id: id, pinned: pinned, hidden: hidden, shared: shared, projectID: projectID))
+        if let updateFailure {
+            throw updateFailure
+        }
+        guard let index = chats.firstIndex(where: { $0.id == id }) else {
+            throw FakeChatsFailure.boom
+        }
+        let current = chats[index]
+        let moved = projectID.map { $0 != current.projectID } ?? false
+        let updated = Chat(
+            id: current.id,
+            projectID: projectID ?? current.projectID,
+            title: current.title,
+            createdAt: current.createdAt,
+            origin: current.origin,
+            hidden: hidden ?? current.hidden,
+            pinned: pinned ?? current.pinned,
+            shared: shared ?? (moved ? false : current.shared),
+            lastActivityAt: current.lastActivityAt,
+            userTurns: current.userTurns
+        )
+        chats[index] = updated
+        return updated
+    }
+
+    func warmChat(id: String) async throws {
+        warmed.append(id)
+        if let warmFailure {
+            throw warmFailure
+        }
+    }
+
     func deleteChat(id: String) async throws {
         deleted.append(id)
         if let deleteFailure {
@@ -150,6 +207,15 @@ final class FakeChatsService: ChatsService, @unchecked Sendable {
     }
 }
 
+/// One `updateChat` call a fake recorded.
+struct ChatUpdate: Equatable {
+    let id: String
+    var pinned: Bool?
+    var hidden: Bool?
+    var shared: Bool?
+    var projectID: String?
+}
+
 /// A failure a fake can be scripted with, distinct from `OrchestratorError` so a test
 /// can tell "the seam failed" from "the contract failed".
 enum FakeChatsFailure: Error, Equatable {
@@ -157,8 +223,30 @@ enum FakeChatsFailure: Error, Equatable {
 }
 
 /// Builds a chat value for a test or a preview.
-func makeChat(_ id: String, title: String? = nil, createdAt: Double = 0) -> Chat {
-    Chat(id: id, projectID: nil, title: title, createdAt: createdAt)
+///
+/// The last activity defaults to the creation time, which is what the server reports
+/// for a chat before its first turn.
+func makeChat(
+    _ id: String,
+    title: String? = nil,
+    createdAt: Double = 0,
+    projectID: String? = nil,
+    hidden: Bool = false,
+    pinned: Bool = false,
+    shared: Bool = false,
+    lastActivityAt: Double? = nil
+) -> Chat {
+    Chat(
+        id: id,
+        projectID: projectID,
+        title: title,
+        createdAt: createdAt,
+        origin: hidden ? "wake" : "app",
+        hidden: hidden,
+        pinned: pinned,
+        shared: shared,
+        lastActivityAt: lastActivityAt
+    )
 }
 
 /// Builds a stored message value for a test or a preview.
