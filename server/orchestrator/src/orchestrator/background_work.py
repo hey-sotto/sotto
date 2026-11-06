@@ -29,11 +29,20 @@ calls :meth:`BackgroundModelWork.turn_started` itself.
 Jobs are keyed. Submitting a job under a key that is already waiting replaces the
 waiting job in place, so a burst of note edits warms a project once, not once per
 edit. Submitting under the key of the job that is running queues a fresh run after
-it, even with the same function. Nothing runs while the orchestrator is locked (a
+it, even with the same function. A job submitted with ``low_priority`` (the
+re-anchor that follows an extraction) runs only once no normal job is waiting; the
+same key submitted at normal priority lifts it, and a low-priority resubmission
+never lowers a waiting normal job. Nothing runs while the orchestrator is locked (a
 panic, or store encryption on with no key delivered yet): the stores are closed or
 unreadable then, and the jobs wait for the unlock. A panic lock also stops the job
 that is running (:meth:`BackgroundModelWork.pause_for_panic`, a panic closer), and
 the idle grace starts again when the lock clears.
+
+A cancel stops a job at its next ``await``, but it cannot stop a store call
+already running in a worker thread: that thread finishes on its own. A job therefore
+makes its store calls through :func:`store_call`, which tracks each thread, so a
+panic pause waits (inside its bound) for a write already started before the stores
+close.
 
 The queue is plain bookkeeping on the event loop. The process singleton is
 :data:`background_work`; the app lifespan starts and closes it.
@@ -48,6 +57,7 @@ import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 from orchestrator import crypto, panic
 
@@ -76,9 +86,11 @@ class _Entry:
 
     Arguments:
         job: The job to run.
+        low_priority: Whether it waits until no normal job is waiting.
     """
 
     job: Job
+    low_priority: bool = False
 
 
 @dataclass(eq=False)
@@ -105,6 +117,44 @@ def store_locked() -> bool:
         True while background work must not start.
     """
     return panic.is_locked() or (crypto.encryption_enabled() and not crypto.is_unlocked())
+
+
+# The store calls jobs have started in worker threads and that have not returned,
+# so a panic pause can wait for a write a cancel could not stop.
+_store_threads: set[asyncio.Task[Any]] = set()
+
+
+async def store_call[T](fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
+    """Run a blocking store call on a worker thread, tracked for a panic pause.
+
+    Like :func:`asyncio.to_thread`, but the thread's task is shielded from the
+    caller's cancel and kept in a process-wide set until the call returns, so
+    :meth:`BackgroundModelWork.pause_for_panic` can wait for it. A cancelled caller
+    stops waiting at once; the call itself always runs to its end.
+
+    Arguments:
+        fn: The blocking call.
+        *args: Its positional arguments.
+        **kwargs: Its keyword arguments.
+
+    Returns:
+        What ``fn`` returned.
+    """
+    task: asyncio.Task[T] = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
+    _store_threads.add(task)
+    task.add_done_callback(_store_call_done)
+    return await asyncio.shield(task)
+
+
+def _store_call_done(task: asyncio.Task[Any]) -> None:
+    """Forget a finished store call, reading its outcome so none goes unretrieved.
+
+    Arguments:
+        task: The finished store call.
+    """
+    _store_threads.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        logger.debug("a background store call failed", exc_info=task.exception())
 
 
 def _on_loop(loop: asyncio.AbstractEventLoop) -> bool:
@@ -162,9 +212,12 @@ class BackgroundModelWork:
         """Return the keys of the waiting jobs, in the order they will run.
 
         Returns:
-            The waiting keys, front of the queue first.
+            The waiting keys, front of the queue first: the normal jobs, then the
+            low-priority ones.
         """
-        return list(self._pending)
+        normal = [key for key, entry in self._pending.items() if not entry.low_priority]
+        low = [key for key, entry in self._pending.items() if entry.low_priority]
+        return normal + low
 
     def running_key(self) -> str | None:
         """Return the key of the job running now, or None.
@@ -174,12 +227,13 @@ class BackgroundModelWork:
         """
         return self._running.key if self._running is not None else None
 
-    def submit(self, key: str, job: Job) -> None:
+    def submit(self, key: str, job: Job, *, low_priority: bool = False) -> None:
         """Queue ``job`` under ``key``, replacing a waiting job with the same key.
 
         A replaced job keeps its place in the queue. A job with the same key that is
         already running is not touched; this submission runs after it, even when it
-        is the same function.
+        is the same function. A low-priority job runs only when no normal job is
+        waiting. Replacing a waiting job keeps the higher of the two priorities.
 
         Safe to call from any thread: a sync route runs on a worker thread, so from
         there the submission is handed to the worker's event loop.
@@ -187,21 +241,26 @@ class BackgroundModelWork:
         Arguments:
             key: Names the work, so a newer request for the same work replaces it.
             job: Builds and awaits the work; called once per run.
+            low_priority: Whether it waits until no normal job is waiting.
         """
         loop = self._loop
         if loop is not None and not loop.is_closed() and not _on_loop(loop):
-            loop.call_soon_threadsafe(self._enqueue, key, job)
+            loop.call_soon_threadsafe(self._enqueue, key, job, low_priority)
             return
-        self._enqueue(key, job)
+        self._enqueue(key, job, low_priority)
 
-    def _enqueue(self, key: str, job: Job) -> None:
+    def _enqueue(self, key: str, job: Job, low_priority: bool = False) -> None:
         """Queue ``job`` under ``key`` and wake the worker. Runs on the worker's loop.
 
         Arguments:
             key: Names the work.
             job: Builds and awaits the work.
+            low_priority: Whether it waits until no normal job is waiting.
         """
-        self._pending[key] = _Entry(job)
+        waiting = self._pending.get(key)
+        if waiting is not None and not waiting.low_priority:
+            low_priority = False
+        self._pending[key] = _Entry(job, low_priority)
         self._notify()
 
     def discard_pending(self) -> None:
@@ -248,9 +307,10 @@ class BackgroundModelWork:
         Safe to call from any thread. :func:`orchestrator.panic.lock` runs its
         closers on a worker thread; from there this cancels the running job on the
         event loop, puts it back at the front of the queue, and blocks (up to
-        :data:`PANIC_PAUSE_WAIT_S`) until it has unwound, so it writes nothing to a
-        store the lock is closing. Called on the loop itself it cannot wait, and only
-        cancels. No new job starts while locked, and after the unlock the worker
+        :data:`PANIC_PAUSE_WAIT_S`) until it has unwound and every store call it
+        started in a worker thread (:func:`store_call`) has returned, so it writes
+        nothing to a store the lock is closing. Called on the loop itself it cannot
+        wait, and only cancels. No new job starts while locked, and after the unlock the worker
         waits a whole idle grace before it starts one.
         """
         loop = self._loop
@@ -273,11 +333,17 @@ class BackgroundModelWork:
             logger.warning("a background job was still stopping when the panic lock went on")
 
     async def _stop_for_panic(self) -> None:
-        """Cancel and requeue the running job, then wait for it to unwind."""
+        """Cancel and requeue the running job, then wait for it and its store calls."""
         running = self._running
         self._preempt(_PANIC_LOCK)
         if running is not None:
             await asyncio.wait({running.task})
+        # A cancel unwinds the job at once, but a store call already in its thread
+        # keeps running; wait for it so the lock never closes a store mid-write.
+        loop = asyncio.get_running_loop()
+        threads = {t for t in _store_threads if not t.done() and t.get_loop() is loop}
+        if threads:
+            await asyncio.wait(threads)
 
     def start(self) -> None:
         """Start the worker on the running event loop. Starting twice is a no-op."""
@@ -365,7 +431,8 @@ class BackgroundModelWork:
             changed.clear()
             delay = self._delay()
             if delay == 0:
-                return self._pending.popitem(last=False)
+                key = self.pending_keys()[0]
+                return key, self._pending.pop(key)
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout(delay):
                     await changed.wait()

@@ -41,6 +41,7 @@ from orchestrator.note_extraction import (
     extraction_loop,
     parse_extraction,
     parse_merge,
+    quiet_shared_chats,
     take_batch,
 )
 from orchestrator.project_notes import NOTES_TOKEN_CAP, estimate_tokens, render_notes_block
@@ -175,6 +176,26 @@ def test_extracts_only_after_quiet_period(project: _Project) -> None:
     assert submitted == [chat.id]
     # Nothing changed, so the next poll does not queue it again.
     assert poll(active.last_activity_at + EXTRACT_QUIET_S + 61) == []
+
+
+def test_scan_reads_only_shared_chats(project: _Project, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scan asks the store for shared chats only, so private ones are never opened."""
+    private = project.store.create_chat(project.id)
+    shared = project.chat()
+    _say(project.store, private.id, [("hello", "hi")], time.time())
+    _say(project.store, shared.id, [("plant tomatoes", "noted")], time.time())
+    calls: list[dict[str, object]] = []
+    real = project.store.list_chats
+
+    def spy(*args: object, **kwargs: object) -> object:
+        calls.append(kwargs)
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(project.store, "list_chats", spy)
+    due = quiet_shared_chats(project.store, now=_later(), default_project_id=project.default_id)
+
+    assert [c.id for c in due] == [shared.id]
+    assert calls and all(call.get("shared") is True for call in calls)
 
 
 def test_scheduler_skips_default_project_and_read_chats(project: _Project) -> None:
@@ -651,8 +672,14 @@ async def test_extraction_job_holds_the_model_and_warms_the_project(
     served: Callable[[object], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The job runs on the model in use, holds it while asking, and warms after a change."""
+    """The job runs on the model in use, holds it while asking, and warms after a change.
+
+    Having called the model, it also queues the low-priority re-anchor, since its
+    prompt may have evicted the snapshot the owner's next turn needs.
+    """
     seen: list[int] = []
+    work = BackgroundModelWork()
+    monkeypatch.setattr(main, "background_work", work)
 
     class _Holding:
         async def stream(self, request: ModelRequest) -> AsyncIterator[ModelEvent]:
@@ -678,6 +705,7 @@ async def test_extraction_job_holds_the_model_and_warms_the_project(
         "The owner plants tomatoes."
     ]
     assert warmed == [project_id]
+    assert work.pending_keys() == [main.REANCHOR_KEY]
 
 
 async def test_extraction_job_with_nothing_new_does_not_warm(
@@ -687,7 +715,9 @@ async def test_extraction_job_with_nothing_new_does_not_warm(
     served: Callable[[object], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An extraction that writes no note queues no warm."""
+    """An extraction that writes no note queues no project warm, but still re-anchors."""
+    work = BackgroundModelWork()
+    monkeypatch.setattr(main, "background_work", work)
     served(ScriptedModelClient([_answer({"add": [], "retire": []})]))
     monkeypatch.setattr(main, "_wall_clock", _later)
     warmed: list[str] = []
@@ -703,6 +733,61 @@ async def test_extraction_job_with_nothing_new_does_not_warm(
     assert warmed == []
     after = isolated_store.get_chat(chat.id)
     assert after is not None and after.notes_watermark == newest
+    assert work.pending_keys() == [main.REANCHOR_KEY]
+
+
+async def test_extraction_job_that_asks_no_model_queues_no_reanchor(
+    isolated_store: ChatStore,
+    isolated_memory_store: object,
+    unlocked: None,
+    served: Callable[[object], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A job that sent no prompt evicted nothing, so it re-anchors nothing."""
+    work = BackgroundModelWork()
+    monkeypatch.setattr(main, "background_work", work)
+    client = ScriptedModelClient([])
+    served(client)
+    default_id = main.default_project().id
+    project_id = isolated_store.create_project("Garden").id
+    chat = isolated_store.create_chat(project_id)
+    isolated_store.update_chat(chat.id, shared=True, default_project_id=default_id)
+    # The chat had a turn just now, so it is not quiet and the job asks nothing.
+    _say(isolated_store, chat.id, [("hello", "hi")], time.time())
+
+    await main._run_extraction(chat.id)
+
+    assert client.calls == []
+    assert work.pending_keys() == []
+
+
+async def test_a_failed_extraction_still_reanchors(
+    isolated_store: ChatStore,
+    isolated_memory_store: object,
+    unlocked: None,
+    served: Callable[[object], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A job that asked the model and then failed re-anchors before the failure surfaces."""
+    work = BackgroundModelWork()
+    monkeypatch.setattr(main, "background_work", work)
+    served(ScriptedModelClient([_answer({"add": ["The owner plants tomatoes."]})]))
+    monkeypatch.setattr(main, "_wall_clock", _later)
+
+    def broken(project_id: str) -> None:
+        raise RuntimeError("the warm hook broke")
+
+    monkeypatch.setattr(main, "submit_project_warm", broken)
+    default_id = main.default_project().id
+    project_id = isolated_store.create_project("Garden").id
+    chat = isolated_store.create_chat(project_id)
+    isolated_store.update_chat(chat.id, shared=True, default_project_id=default_id)
+    _say(isolated_store, chat.id, [("plant tomatoes", "noted")], time.time())
+
+    with pytest.raises(RuntimeError, match="the warm hook broke"):
+        await main._run_extraction(chat.id)
+
+    assert work.pending_keys() == [main.REANCHOR_KEY]
 
 
 # --- fix round 1 ---------------------------------------------------------------

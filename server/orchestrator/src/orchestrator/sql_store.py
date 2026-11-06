@@ -341,6 +341,7 @@ class SqlChatStore(ChatStore):
         project_id: ProjectId | None | Unset = UNSET,
         *,
         hidden: bool | Unset = UNSET,
+        shared: bool | Unset = UNSET,
         limit: int = 50,
         cursor: str | None = None,
     ) -> Page[Chat]:
@@ -350,6 +351,8 @@ class SqlChatStore(ChatStore):
             stmt = stmt.where(ChatRow.project_id == project_id)
         if not isinstance(hidden, Unset):
             stmt = stmt.where(ChatRow.hidden == hidden)
+        if not isinstance(shared, Unset):
+            stmt = stmt.where(ChatRow.shared == shared)
         stmt = _apply_cursor(stmt, ChatRow, cursor, descending=True, sort_attr="last_activity_at")
         with self._session_factory() as session:
             rows = session.execute(stmt.limit(limit + 1)).scalars().all()

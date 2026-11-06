@@ -48,7 +48,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from orchestrator.background_work import store_locked
+from orchestrator.background_work import store_call, store_locked
 from orchestrator.model.types import (
     Completed,
     ModelClient,
@@ -842,7 +842,7 @@ async def extract_chat(
             preempted job never leaves a change without its warm.
         clock: The wall clock the chat's last activity is stamped with.
     """
-    chat = await asyncio.to_thread(store.get_chat, chat_id)
+    chat = await store_call(store.get_chat, chat_id)
     if chat is None or not chat.shared or chat.project_id is None:
         return
     if chat.project_id == default_project_id:
@@ -853,7 +853,7 @@ async def extract_chat(
     project_id = chat.project_id
     start = chat.notes_watermark
     try:
-        messages, complete = await asyncio.to_thread(_messages_after, store, chat_id, start)
+        messages, complete = await store_call(_messages_after, store, chat_id, start)
     except KeyError:
         return
     if not messages:
@@ -872,7 +872,7 @@ async def extract_chat(
         # Everything is read, so the watermark also passes the last recorded turn,
         # even one whose reply was never stored.
         newest = max(newest, chat.last_activity_at)
-    notes = await asyncio.to_thread(store.list_notes, project_id, include_deleted=True)
+    notes = await store_call(store.list_notes, project_id, include_deleted=True)
     live = [n for n in notes if not n.deleted]
     result = ExtractionResult()
     if batch:
@@ -894,7 +894,7 @@ async def extract_chat(
             return
     if store_locked():
         return
-    written = await asyncio.to_thread(
+    written = await store_call(
         _write_extraction, store, chat_id, project_id, result, start, newest, on_notes_changed
     )
     if not written:
@@ -918,7 +918,7 @@ async def _settle(
     """
     if store_locked():
         return
-    await asyncio.to_thread(
+    await store_call(
         _write_extraction, store, chat_id, project_id, ExtractionResult(), start, watermark, None
     )
 
@@ -1066,7 +1066,7 @@ async def enforce_cap(
     Returns:
         Whether any note changed.
     """
-    live = await asyncio.to_thread(store.list_notes, project_id)
+    live = await store_call(store.list_notes, project_id)
     if _under_cap(live):
         _fixed_over_cap.discard(project_id)
         return False
@@ -1093,7 +1093,7 @@ async def enforce_cap(
             continue
         if store_locked():
             return changed
-        written = await asyncio.to_thread(
+        written = await store_call(
             _replace_group, store, project_id, chat_id, group, merged, on_notes_changed
         )
         if written:
@@ -1101,12 +1101,12 @@ async def enforce_cap(
         # A refused merge (the chat's notes changed under it, or the chat went
         # private) is discarded; the pass goes on to the next chat and to the drop,
         # since a quiet project may see no other pass for a long time.
-        live = await asyncio.to_thread(store.list_notes, project_id)
+        live = await store_call(store.list_notes, project_id)
         if _under_cap(live):
             return changed
     if store_locked():
         return changed
-    dropped = await asyncio.to_thread(_drop_oldest, store, project_id, on_notes_changed)
+    dropped = await store_call(_drop_oldest, store, project_id, on_notes_changed)
     return changed or dropped
 
 
@@ -1229,7 +1229,9 @@ def quiet_shared_chats(
     A chat is due when it is shared, in a project other than the default, has had a
     user turn, has had none for :data:`EXTRACT_QUIET_S`, and has a turn newer than
     its watermark. A turn records its time before its reply is stored, so a chat read
-    up to its last reply has a watermark past its last activity.
+    up to its last reply has a watermark past its last activity. The store is asked
+    for shared chats only (``list_chats(shared=True)``), so a private chat is never
+    read, and under store encryption its title is never opened.
 
     Arguments:
         store: The chat store.
@@ -1240,21 +1242,17 @@ def quiet_shared_chats(
         The due chats.
     """
     due: list[Chat] = []
-    projects = _pages(lambda cursor: store.list_projects(limit=_PAGE, cursor=cursor))
-    for project in projects:
-        if project.id == default_project_id:
+    chats = _pages(lambda cursor: store.list_chats(shared=True, limit=_PAGE, cursor=cursor))
+    for chat in chats:
+        if chat.project_id is None or chat.project_id == default_project_id:
             continue
-        chats = _pages(
-            lambda cursor, pid=project.id: store.list_chats(pid, limit=_PAGE, cursor=cursor)
-        )
-        for chat in chats:
-            if not chat.shared or chat.user_turns == 0:
-                continue
-            if chat.last_activity_at >= now - EXTRACT_QUIET_S:
-                continue
-            if chat.notes_watermark is not None and chat.notes_watermark >= chat.last_activity_at:
-                continue
-            due.append(chat)
+        if not chat.shared or chat.user_turns == 0:
+            continue
+        if chat.last_activity_at >= now - EXTRACT_QUIET_S:
+            continue
+        if chat.notes_watermark is not None and chat.notes_watermark >= chat.last_activity_at:
+            continue
+        due.append(chat)
     return due
 
 

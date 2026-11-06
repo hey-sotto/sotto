@@ -120,3 +120,25 @@ def test_earlier_message_keeps_its_memories_on_next_turn() -> None:
     assert turn2[1].content == turn1[1].content
     assert turn2[3].content.endswith("Related memories:\n- Bakes on Sundays.]")
     assert turn2[0].content == turn1[0].content
+
+
+def test_clear_moves_the_memo_to_a_new_generation() -> None:
+    """Each clear starts a new generation, so a turn can tell its recall went stale."""
+    memo = TurnNoteMemo()
+    before = memo.generation
+    memo.clear()
+    assert memo.generation == before + 1
+
+
+def test_a_put_made_under_an_older_generation_is_refused() -> None:
+    """A note built from recall that a clear overtook is never remembered."""
+    memo = TurnNoteMemo()
+    key = turn_note_key("chat-1", 0, "when?")
+    stale = memo.generation
+    memo.clear()
+
+    memo.put(key, "[Sotto: Related memories:\n- A forgotten fact.]", generation=stale)
+    assert memo.get(key) is None
+
+    memo.put(key, "[Sotto: note]", generation=memo.generation)
+    assert memo.get(key) == "[Sotto: note]"

@@ -63,13 +63,15 @@ from orchestrator.agent import (
     forget_turn_notes,
     run_agent_turn,
     run_agent_turn_buffered,
+    turn_notes_generation,
 )
 from orchestrator.audio import router as audio_router
 from orchestrator.audio_contract import PEER_HEADER
 from orchestrator.audit import AuditLog, MetadataScrubbingAuditLog
 from orchestrator.audit_rest import router as audit_router
-from orchestrator.background_work import background_work
+from orchestrator.background_work import background_work, store_call
 from orchestrator.chat_organization import (
+    NOTES_SESSION_GAP_S,
     PROMOTE_AFTER_USER_TURNS,
     WAKE_ORIGIN,
     needs_notes_session,
@@ -114,7 +116,13 @@ from orchestrator.memory_policy import MemoryOverrides, resolve_memory_retrieval
 from orchestrator.memory_rest import router as memory_router
 from orchestrator.memory_retrieval import MemoryRetriever
 from orchestrator.model.backends.ollama import OllamaModelClient
-from orchestrator.model.types import ModelClient, ModelMessage, TurnContext
+from orchestrator.model.types import (
+    ModelClient,
+    ModelEvent,
+    ModelMessage,
+    ModelRequest,
+    TurnContext,
+)
 from orchestrator.model_prefs import ModelPrefs, resolve_selected_model
 from orchestrator.model_usage import ModelLease, model_usage
 from orchestrator.models_rest import (
@@ -198,11 +206,13 @@ async def _retention_sweep_loop(interval_seconds: float) -> None:
     continues; a cancel (shutdown) propagates out to stop the loop.
 
     A sweep that takes a memory out of recall (an age expiry or a cap eviction)
-    forgets the turn-note memo, so the memory stops riding the earlier messages of
-    open chats (memory.md section 6). Purging tombstones alone changes nothing a
-    note carries, since those memories already left recall when they were tombstoned.
+    forgets the turn-note memo while recall is on (:func:`forget_memory_notes`), so
+    the memory stops riding the earlier messages of open chats (memory.md section 6).
+    Purging tombstones alone changes nothing a note carries, since those memories
+    already left recall when they were tombstoned.
     A sweep that raises forgets the memo too, since it may have committed an expiry
-    or an eviction before it failed.
+    or an eviction before it failed. A cancel that lands while a sweep is still in
+    its worker thread forgets nothing: no report reached the loop.
 
     Arguments:
         interval_seconds: Seconds between sweeps.
@@ -214,7 +224,9 @@ async def _retention_sweep_loop(interval_seconds: float) -> None:
         # mount point a reconnect could recreate a fresh empty DB (issue #312).
         if panic.is_locked():
             continue
-        removed = True
+        # Only a report or a failure says what the sweep did. A cancel (shutdown)
+        # that lands while the sweep is still in its worker thread forgets nothing.
+        removed = False
         try:
             report = await run_in_threadpool(
                 memory_store.sweep_retention, time.time(), _RETENTION_CONFIG
@@ -223,10 +235,22 @@ async def _retention_sweep_loop(interval_seconds: float) -> None:
         except asyncio.CancelledError:
             raise
         except Exception:  # a sweep failure must not kill the periodic task
+            removed = True  # it may have committed an expiry or an eviction first
             logger.warning("memory retention sweep failed, will retry next cycle", exc_info=True)
-        finally:
-            if removed:
-                forget_turn_notes()
+        if removed:
+            forget_memory_notes()
+
+
+def forget_memory_notes() -> None:
+    """Forget the turn-note memo after a memory was edited or removed, if recall is on.
+
+    A remembered note carries the memories recalled for its message, so a changed or
+    removed memory must not keep riding it (memory.md section 6). With recall off no
+    note carries a memory, so nothing is cleared and open chats keep their cached
+    prefix. A new memory never needs this: it is in no remembered note.
+    """
+    if _memory_retriever is not None:
+        forget_turn_notes()
 
 
 def _log_eval_data() -> None:
@@ -509,7 +533,9 @@ def submit_chat_warm(chat_id: str) -> str | None:
     """Queue a warm of the prompt a chat's next turn will use, when the owner opens it.
 
     Nothing is queued for a chat that is gone, a chat in no project (its turns are
-    refused, api.md 7.3), or while the store is locked.
+    refused, api.md 7.3), or while the store is locked. A queued warm records the chat
+    as the one opened last, so the re-anchor after background work (:func:`_run_reanchor`)
+    warms it again while it is recent.
 
     Arguments:
         chat_id: The chat being opened.
@@ -517,6 +543,7 @@ def submit_chat_warm(chat_id: str) -> str | None:
     Returns:
         The queued job's key, or None when nothing was queued.
     """
+    global _last_opened_chat
     if _store_locked():
         return None
     chat = store.get_chat(chat_id)
@@ -525,7 +552,9 @@ def submit_chat_warm(chat_id: str) -> str | None:
     project = store.get_project(chat.project_id)
     if project is None:
         return None
-    return _submit_warm(project, chat_id)
+    key = _submit_warm(project, chat_id)
+    _last_opened_chat = (chat_id, _wall_clock())
+    return key
 
 
 def submit_project_warm(project_id: str) -> str | None:
@@ -555,6 +584,38 @@ def submit_project_warm(project_id: str) -> str | None:
 
 # Remembers which quiet shared chats it queued, so a scan does not queue one twice.
 _extraction_scheduler = ExtractionScheduler()
+
+# The key of the job that re-anchors the prompts the owner is likely to use next,
+# queued at low priority after a background job that called the model.
+REANCHOR_KEY = "reanchor"
+
+# The chat the owner opened last (``POST /v1/chats/{id}/warm``) and when, on
+# :func:`_wall_clock`. The re-anchor warms its prompt again while it is recent.
+_last_opened_chat: tuple[str, float] | None = None
+
+
+class _CallCountingClient:
+    """Wraps a model client to count the requests a background job sends.
+
+    Arguments:
+        client: The model client to forward to.
+    """
+
+    def __init__(self, client: ModelClient) -> None:
+        self._client = client
+        self.calls = 0
+
+    def stream(self, request: ModelRequest) -> AsyncIterator[ModelEvent]:
+        """Count the request and stream it through the wrapped client.
+
+        Arguments:
+            request: The model request.
+
+        Returns:
+            The wrapped client's event stream.
+        """
+        self.calls += 1
+        return self._client.stream(request)
 
 
 def _poll_extraction() -> None:
@@ -591,13 +652,19 @@ async def _run_extraction(chat_id: str) -> None:
     it for every model call of the job (the extraction and any cap merge). A change
     to the project's notes queues a warm of its prompt (:func:`submit_project_warm`).
 
+    A job that sent the model any prompt (the extraction, a cap merge) may have
+    evicted the cache snapshot of the prompt the owner uses next, so however it ends
+    (notes changed or not, failed, or cut off by a live turn) it then queues the
+    low-priority re-anchor (:func:`_run_reanchor`, agent-loop.md section 7.5).
+
     Arguments:
         chat_id: The chat to read.
     """
     client = get_model_client()
     if not hasattr(client, "stream"):
         return
-    default_id = await asyncio.to_thread(default_project_id)
+    default_id = await store_call(default_project_id)
+    counted = _CallCountingClient(client)
     # Read and held in one step, with no await between, so a switch saved meanwhile
     # either is seen here or defers its unload until this lease ends.
     tag = selected_model()
@@ -606,7 +673,7 @@ async def _run_extraction(chat_id: str) -> None:
         await extract_chat(
             chat_id,
             store=store,
-            client=client,
+            client=counted,
             model=tag,
             default_project_id=default_id,
             on_notes_changed=submit_project_warm,
@@ -614,9 +681,51 @@ async def _run_extraction(chat_id: str) -> None:
         )
     finally:
         lease.release()
+        if counted.calls:
+            # Synchronous and cheap, so it is queued even while a cancel unwinds.
+            background_work.submit(REANCHOR_KEY, _run_reanchor, low_priority=True)
 
 
-def _submit_warm(project: Project, chat_id: str) -> str:
+async def _run_reanchor() -> None:
+    """Queue warms of the prompts the owner is likely to use next (agent-loop.md 7.5).
+
+    Queued at low priority after a background job that called the model, since that
+    job's prompt may have evicted their cache snapshots. It sends nothing itself: it
+    queues, at low priority, a warm of the default project's prompt (the one every
+    voice command uses) and of the chat the owner opened last, when that was within
+    :data:`~orchestrator.chat_organization.NOTES_SESSION_GAP_S`. Each warm is keyed
+    by its prompt (:func:`warm_key`), so it dedupes with a warm already waiting for
+    the same prompt, and like every job it yields to a live turn. Nothing is queued
+    while the store is locked.
+    """
+    if _store_locked():
+        return
+    await store_call(_submit_reanchor_warms)
+
+
+def _submit_reanchor_warms() -> None:
+    """Queue the re-anchor's warms. Synchronous store reads, so run on a worker thread."""
+    if _store_locked():
+        return
+    default_id = default_project_id()
+    default = store.get_project(default_id) if default_id is not None else None
+    if default is not None:
+        _submit_warm(default, None, low_priority=True)
+    opened = _last_opened_chat
+    if opened is None:
+        return
+    chat_id, opened_at = opened
+    if _wall_clock() - opened_at > NOTES_SESSION_GAP_S:
+        return
+    chat = store.get_chat(chat_id)
+    if chat is None or chat.project_id is None:
+        return
+    project = store.get_project(chat.project_id)
+    if project is not None:
+        _submit_warm(project, chat_id, low_priority=True)
+
+
+def _submit_warm(project: Project, chat_id: str | None, *, low_priority: bool = False) -> str:
     """Queue a chat's warm keyed by the prompt it would send now (:func:`warm_key`).
 
     The key is computed from the model in use and the store as they are now, so two
@@ -625,14 +734,17 @@ def _submit_warm(project: Project, chat_id: str) -> str:
 
     Arguments:
         project: The project the chat is in.
-        chat_id: The chat to warm.
+        chat_id: The chat to warm, or None for a new chat in ``project``.
+        low_priority: Whether the warm waits until no normal job is waiting.
 
     Returns:
         The queued job's key.
     """
     ctx = warm_context(project, chat_id)
     key = warm_key(*_DEFAULT_ASSEMBLER.build_system(ctx, model=selected_model()))
-    background_work.submit(key, functools.partial(_run_warm, project.id, chat_id))
+    background_work.submit(
+        key, functools.partial(_run_warm, project.id, chat_id), low_priority=low_priority
+    )
     return key
 
 
@@ -676,7 +788,7 @@ async def _run_warm(project_id: str, chat_id: str | None) -> None:
     client = get_model_client()
     if not hasattr(client, "stream"):
         return
-    ctx = await asyncio.to_thread(_warm_target, project_id, chat_id)
+    ctx = await store_call(_warm_target, project_id, chat_id)
     if ctx is None:
         return
     # Read and held in one step, with no await between, so a switch saved meanwhile
@@ -2095,6 +2207,9 @@ async def _recall_memories(ctx: TurnContext, overrides: MemoryOverrides) -> list
         The recalled memory strings, or an empty list when recall is off, has
         nothing to match, or failed.
     """
+    # Read before recall, so a memory changed while this turn recalls (which clears
+    # the memo) is never remembered in its note (memory.md section 6).
+    ctx.memo_generation = turn_notes_generation()
     if _memory_retriever is None:
         return []
     latest_user = next((m for m in reversed(ctx.history) if m.role == "user" and m.content), None)

@@ -17,7 +17,7 @@ import logging
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from pathlib import Path
 
 import httpx
@@ -1038,3 +1038,73 @@ async def test_a_refused_switch_does_not_preempt_a_running_job(
     finally:
         app.dependency_overrides.pop(models_rest.get_model_management_client, None)
         await queue.aclose()
+
+
+# --- low-priority jobs and store threads (PR 2 final review) -------------------
+
+
+async def test_a_low_priority_job_runs_after_the_normal_ones() -> None:
+    """A low-priority job waits behind every normal job, even one submitted later."""
+    work = BackgroundModelWork(idle_grace_s=0.0)
+    order: list[str] = []
+
+    def job(name: str) -> Callable[[], Awaitable[None]]:
+        async def run() -> None:
+            order.append(name)
+
+        return run
+
+    work.submit("reanchor", job("reanchor"), low_priority=True)
+    work.submit("extract:chat-1", job("extract"))
+    work.submit("warm:b", job("warm"))
+    assert work.pending_keys() == ["extract:chat-1", "warm:b", "reanchor"]
+
+    work.start()
+    try:
+        await _until(lambda: len(order) == 3)
+    finally:
+        await work.aclose()
+    assert order == ["extract", "warm", "reanchor"]
+
+
+async def test_a_normal_submission_lifts_a_waiting_low_priority_job() -> None:
+    """The same work asked for at normal priority is no longer left for last."""
+    work = BackgroundModelWork()
+
+    async def job() -> None:
+        return None
+
+    work.submit("warm:a", job, low_priority=True)
+    work.submit("warm:b", job)
+    work.submit("warm:a", job)
+    assert work.pending_keys() == ["warm:a", "warm:b"]
+    # A low-priority resubmission never lowers a waiting normal job.
+    work.submit("warm:a", job, low_priority=True)
+    assert work.pending_keys() == ["warm:a", "warm:b"]
+
+
+async def test_a_panic_pause_waits_for_a_store_call_already_in_its_thread(
+    work: BackgroundModelWork,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancel does not stop a store write in its thread, so the pause waits for it."""
+    monkeypatch.setattr(panic, "is_locked", lambda: False)
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def write() -> None:
+        entered.set()
+        release.wait(5)
+        finished.set()
+
+    async def job() -> None:
+        await background_work_module.store_call(write)
+
+    work.submit("extract:chat-1", job)
+    await _until(entered.is_set)
+    threading.Timer(0.2, release.set).start()
+
+    await asyncio.to_thread(work.pause_for_panic)
+
+    assert finished.is_set(), "the pause returned while the store write was still running"

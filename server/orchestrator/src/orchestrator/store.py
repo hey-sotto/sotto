@@ -660,6 +660,7 @@ class ChatStore(ABC):
         project_id: ProjectId | None | Unset = UNSET,
         *,
         hidden: bool | Unset = UNSET,
+        shared: bool | Unset = UNSET,
         limit: int = 50,
         cursor: str | None = None,
     ) -> Page[Chat]:
@@ -670,6 +671,8 @@ class ChatStore(ABC):
                 a project id to scope to that project.
             hidden: UNSET for hidden and listed chats alike, True for hidden chats
                 only, False for listed chats only.
+            shared: UNSET for shared and private chats alike, True for shared chats
+                only, False for private chats only.
             limit: Maximum number of chats to return.
             cursor: Opaque cursor from a previous page, or None for the first. It
                 encodes the last chat's ``(last_activity_at, id)``.
@@ -1677,6 +1680,7 @@ class InMemoryChatStore(ChatStore):
         project_id: ProjectId | None | Unset = UNSET,
         *,
         hidden: bool | Unset = UNSET,
+        shared: bool | Unset = UNSET,
         limit: int = 50,
         cursor: str | None = None,
     ) -> Page[Chat]:
@@ -1687,6 +1691,8 @@ class InMemoryChatStore(ChatStore):
                 chats = [c for c in chats if c.project_id == project_id]
             if not isinstance(hidden, Unset):
                 chats = [c for c in chats if c.hidden == hidden]
+            if not isinstance(shared, Unset):
+                chats = [c for c in chats if c.shared == shared]
             rows = sorted(
                 (_chat_copy(c) for c in chats),
                 key=lambda c: (c.last_activity_at, c.id),

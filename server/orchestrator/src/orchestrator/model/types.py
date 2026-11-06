@@ -214,6 +214,10 @@ class TurnContext:
         dispatch_enabled: Whether the process can run a tool call at all. False
             when tool dispatch is off, in which case every tool is catalog-only and
             the prompt says calling is off rather than sending the user to the app.
+        memo_generation: The turn-note memo generation read before this turn
+            recalled its memories, or None. When the memo was cleared since (a
+            memory edited or deleted meanwhile), the assembler remembers none of
+            this turn's notes.
     """
 
     chat_id: str | None
@@ -233,6 +237,7 @@ class TurnContext:
     peer_id: str | None = None
     now: datetime | None = None
     dispatch_enabled: bool = True
+    memo_generation: int | None = None
 
 
 @dataclass(slots=True)

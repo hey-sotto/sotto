@@ -209,6 +209,7 @@ def _note_user_messages(
     earlier_note: str,
     chat_id: str | None,
     memo: TurnNoteMemo | None,
+    generation: int | None = None,
 ) -> list[ModelMessage] | None:
     """Return a copy of ``history`` with a note at the end of every user message.
 
@@ -229,6 +230,9 @@ def _note_user_messages(
         chat_id: The server-resolved chat, or None for a chatless turn, which uses
             no memo.
         memo: The memo of earlier notes, or None to use none.
+        generation: The memo generation read before this turn recalled its
+            memories, or None. A memo cleared since then refuses this turn's puts,
+            so a memory changed meanwhile is never remembered.
 
     Returns:
         The noted copy, or None when the window holds no user message to carry it.
@@ -249,14 +253,14 @@ def _note_user_messages(
         if index == latest:
             chosen = note
             if remember is not None and key is not None:
-                remember.put(key, note)
+                remember.put(key, note, generation=generation)
         else:
             remembered = remember.get(key) if remember is not None and key is not None else None
             chosen = remembered if remembered is not None else earlier_note
             if remembered is None and remember is not None and key is not None:
                 # Settle a miss (a restart, an edited history): from now on this
                 # message keeps the note it was given here, so it costs one cold turn.
-                remember.put(key, chosen)
+                remember.put(key, chosen, generation=generation)
         noted[index] = replace(history[index], content=with_turn_note(content, chosen))
     return noted
 
@@ -361,6 +365,7 @@ class PromptAssembler:
             earlier_note=render_turn_note(ctx.now, voice=ctx.voice),
             chat_id=ctx.chat_id,
             memo=self._turn_notes,
+            generation=ctx.memo_generation,
         )
         if noted is None:
             # Nothing to carry the note, so it ends the system message after all.
@@ -440,11 +445,22 @@ def forget_turn_notes() -> None:
 
     Every open chat then renders its earlier user messages afresh on its next turn,
     which costs that turn one cold read of its history. Called by a panic lock (the
-    memo holds hashes of user messages) and after a memory is created, edited, or
-    deleted, since a remembered note carries the memories recalled for its message
-    and a forgotten or changed one must not keep riding it (memory.md section 6).
+    memo holds hashes of user messages) and, while recall is on, after a memory is
+    edited or removed (:func:`orchestrator.main.forget_memory_notes`), since a
+    remembered note carries the memories recalled for its message and a forgotten or
+    changed one must not keep riding it (memory.md section 6). Each clear starts a new
+    memo generation, so a turn whose recall it overtook remembers nothing.
     """
     _DEFAULT_TURN_NOTES.clear()
+
+
+def turn_notes_generation() -> int:
+    """Return the production memo's generation, read before a turn recalls memories.
+
+    Returns:
+        The generation to carry as ``TurnContext.memo_generation``.
+    """
+    return _DEFAULT_TURN_NOTES.generation
 
 
 async def run_agent_turn(

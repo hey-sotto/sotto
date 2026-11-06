@@ -439,7 +439,9 @@ app lifespan):
   passes the chat-capable check (a refused switch, `400 model_not_chat_capable`, never
   stops a running job), and every
   prompt-cache anchor (startup, switch, unlock; section 7.3) is live while it runs, through
-  `schedule_anchor`, so no job runs beside one.
+  `schedule_anchor`, so no job runs beside one. An owner-run evaluation (`POST
+  /v1/eval/run`) is live for its whole run, so no job adds latency or cache evictions to a
+  report that, once complete, outranks the packaged verdict.
 - Whatever marks a live turn cancels the running job and puts it back at the front of the
   queue (a newer submission under the same key, if one arrived meanwhile, takes its place
   there). A job must therefore be safe to cancel at any `await` and safe to run again.
@@ -448,6 +450,9 @@ app lifespan):
   job with that key runs is a new request and runs after it, even with the same function.
   `submit` is safe from any thread: a sync route runs on a worker thread, and from there
   the submission is handed to the worker's event loop.
+- A job submitted with `low_priority=True` (the re-anchor of section 7.5) runs only when no
+  normal job is waiting. Submitting the same key at normal priority lifts a waiting
+  low-priority job; a low-priority submission never lowers a waiting normal one.
 - A job reads `selected_model()` and takes its `model_usage` lease in the same step when
   it runs, never when it is submitted, so a job a switch preempted reruns on the new model
   rather than loading the old one back. A job is not a live turn and never calls
@@ -456,7 +461,11 @@ app lifespan):
   A panic lock also stops the running job before the stores close: `pause_for_panic` is a
   panic closer registered after the sync acceptor's pause and before `store.close`; from
   the panic's worker thread it cancels the job on the loop, requeues it at the front, and
-  waits up to 2 s for it to unwind. Once the lock clears, the worker waits a whole idle
+  waits up to 2 s for it to unwind. A cancel cannot stop a store call already running in a
+  worker thread, so jobs make their store calls through `background_work.store_call`,
+  which keeps each thread's task until it returns, and the pause also waits, inside the
+  same 2 s, for every such call still running. The job checks the lock before each write,
+  so with that wait no write reaches a store the lock is closing. Once the lock clears, the worker waits a whole idle
   grace before it starts a job, so it does not race the owner's first turn.
 - A failed job is logged with its key and the worker goes on. Shutdown cancels the running
   job and drops the waiting ones.
@@ -501,8 +510,22 @@ cancelled by a live turn and runs again afterwards. Queuing is best-effort: a wa
 cannot be queued, or a read of the notes block the REST hook compares that fails, is
 logged, and the request that queued it still succeeds.
 
-A warm after a note change can evict an open session's cached prompt on a runner that
-holds few snapshots, and that session's next turn then reads its prompt cold once.
+Background model work can evict the cache snapshot of the prompt the owner uses next: an
+extraction sends up to about 16,000 characters under its own system message, a cap merge
+another prompt, and a warm after a note change one more. So every job that sent the model
+any prompt (an extraction or a cap merge, whatever its outcome, notes changed or not,
+failed, or cut off by a live turn) ends by queuing a **re-anchor** (`main.REANCHOR_KEY`,
+`main._run_reanchor`) at low priority. That job sends nothing itself. It queues, at low
+priority and keyed by `warm_key` like any chat warm, a warm of the default project's prompt
+(the one every voice command uses; the key matches a default chat's warm, so the two
+dedupe) and a warm of the chat the owner opened last (`POST /v1/chats/{id}/warm`) when that
+was within `NOTES_SESSION_GAP_S` (30 minutes). It queues nothing while the store is
+locked, and like every job its warms yield to a live turn. Anchoring a prompt whose
+prefix is still cached costs about a second.
+
+How many project prompts survive an extraction plus its re-anchor on the mini (the runner
+keeps at most 8 GiB of snapshots, section 7.3) has not been measured yet. It is to be
+measured at deploy and recorded here.
 
 ## 8. The tool-call dispatch loop
 

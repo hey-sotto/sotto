@@ -509,3 +509,136 @@ async def test_warm_with_chat_scoped_tool_policy_matches_the_next_turn(
     assert _key_of(warm) == _key_of(turn)
     default_key = warm_key(*_DEFAULT_ASSEMBLER.build_system(main._anchor_context(), model=_TAG))
     assert _key_of(warm) != default_key
+
+
+# --- the re-anchor after background model work (PR 2 final review, I2) ---------
+
+
+@pytest.fixture
+def no_opened_chat(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start with no chat recorded as opened, whatever another test left behind."""
+    monkeypatch.setattr(main, "_last_opened_chat", None)
+
+
+def _default_key() -> str:
+    """The warm key of the default project's prompt, the one every voice command uses."""
+    return warm_key(*_DEFAULT_ASSEMBLER.build_system(main._anchor_context(), model=_TAG))
+
+
+@pytest.mark.usefixtures("no_opened_chat")
+async def test_reanchor_rewarms_the_default_prompt_and_the_chat_opened_last(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    model: _Recorder,
+    queue: BackgroundModelWork,
+) -> None:
+    """After an extraction, the default prompt and the open chat's prompt are anchored again."""
+    main.default_project()
+    project = isolated_store.create_project("Garden", instructions="Plan the beds.")
+    isolated_store.add_note(project.id, None, "The tomatoes go in the north bed.")
+    chat = isolated_store.create_chat(project.id)
+    assert (await client.post(f"/v1/chats/{chat.id}/warm")).status_code == 202
+    await _until(lambda: len(model.anchors()) == 2)
+    chat_key = _key_of(model.anchors()[0])
+
+    queue.submit(main.REANCHOR_KEY, main._run_reanchor, low_priority=True)
+    await _until(lambda: len(model.anchors()) == 6)
+    await _until(lambda: not queue.pending_keys() and queue.running_key() is None)
+
+    keys = [_key_of(r) for r in model.anchors()[2:]]
+    assert sorted(set(keys)) == sorted({_default_key(), chat_key})
+    assert all(keys.count(key) == 2 for key in set(keys))
+    assert model_usage.in_use(_TAG) == 0
+
+
+@pytest.mark.usefixtures("no_opened_chat")
+async def test_reanchor_queues_low_priority_warms_keyed_by_prompt(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    model: _Recorder,
+    idle_queue: BackgroundModelWork,
+) -> None:
+    """The re-anchor's warms wait behind normal work and dedupe with a chat-open warm."""
+    main.default_project()
+    project = isolated_store.create_project("Garden")
+    isolated_store.add_note(project.id, None, "The tomatoes go in the north bed.")
+    chat = isolated_store.create_chat(project.id)
+    assert (await client.post(f"/v1/chats/{chat.id}/warm")).status_code == 202
+    await _until(lambda: len(idle_queue.pending_keys()) == 1)
+    [chat_key] = idle_queue.pending_keys()
+
+    await main._run_reanchor()
+    await _until(lambda: len(idle_queue.pending_keys()) == 2)
+
+    # The chat's warm was already waiting at normal priority, so it stays first and
+    # is not queued twice; the default prompt's warm waits behind it.
+    assert idle_queue.pending_keys() == [chat_key, _default_key()]
+
+
+@pytest.mark.usefixtures("no_opened_chat")
+async def test_reanchor_skips_a_chat_opened_before_the_session_gap(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    model: _Recorder,
+    idle_queue: BackgroundModelWork,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A chat opened longer ago than a notes session is not the owner's next turn."""
+    main.default_project()
+    project = isolated_store.create_project("Garden")
+    isolated_store.add_note(project.id, None, "The tomatoes go in the north bed.")
+    chat = isolated_store.create_chat(project.id)
+    assert (await client.post(f"/v1/chats/{chat.id}/warm")).status_code == 202
+    await _until(lambda: len(idle_queue.pending_keys()) == 1)
+    idle_queue.discard_pending()
+
+    later = time.time() + NOTES_SESSION_GAP_S + 5
+    monkeypatch.setattr(main, "_wall_clock", lambda: later)
+    await main._run_reanchor()
+    await _until(lambda: len(idle_queue.pending_keys()) == 1)
+    await asyncio.sleep(0.05)
+
+    assert idle_queue.pending_keys() == [_default_key()]
+
+
+@pytest.mark.usefixtures("no_opened_chat")
+async def test_reanchor_rewarms_a_chat_opened_within_the_session_gap(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    model: _Recorder,
+    idle_queue: BackgroundModelWork,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A chat opened a little while ago is still likely the next turn, so it is re-warmed."""
+    main.default_project()
+    project = isolated_store.create_project("Garden")
+    isolated_store.add_note(project.id, None, "The tomatoes go in the north bed.")
+    chat = isolated_store.create_chat(project.id)
+    assert (await client.post(f"/v1/chats/{chat.id}/warm")).status_code == 202
+    await _until(lambda: len(idle_queue.pending_keys()) == 1)
+    [chat_key] = idle_queue.pending_keys()
+    idle_queue.discard_pending()
+
+    later = time.time() + NOTES_SESSION_GAP_S - 60
+    monkeypatch.setattr(main, "_wall_clock", lambda: later)
+    await main._run_reanchor()
+    await _until(lambda: len(idle_queue.pending_keys()) == 2)
+
+    assert idle_queue.pending_keys() == [_default_key(), chat_key]
+
+
+@pytest.mark.usefixtures("no_opened_chat")
+async def test_reanchor_queues_nothing_while_locked(
+    isolated_store: ChatStore,
+    model: _Recorder,
+    idle_queue: BackgroundModelWork,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A locked store cannot be read, so the re-anchor waits for a later job."""
+    main.default_project()
+    monkeypatch.setattr(main, "_store_locked", lambda: True)
+
+    await main._run_reanchor()
+    await asyncio.sleep(0.05)
+
+    assert idle_queue.pending_keys() == []

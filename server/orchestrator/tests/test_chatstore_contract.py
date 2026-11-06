@@ -1275,6 +1275,25 @@ def test_list_chats_hidden_filter(store: ChatStore) -> None:
     assert store.list_chats(None, hidden=True).items == []
 
 
+def test_list_chats_shared_filter(store: ChatStore) -> None:
+    """``shared`` filters to shared or private chats, across projects; UNSET lists both."""
+    one = store.create_project("One")
+    two = store.create_project("Two")
+    private = store.create_chat(one.id)
+    shared_one = store.create_chat(one.id)
+    shared_two = store.create_chat(two.id)
+    for chat in (shared_one, shared_two):
+        store.update_chat(chat.id, shared=True, default_project_id=None)
+
+    assert {c.id for c in store.list_chats().items} == {private.id, shared_one.id, shared_two.id}
+    assert {c.id for c in store.list_chats(shared=True).items} == {shared_one.id, shared_two.id}
+    assert {c.id for c in store.list_chats(shared=False).items} == {private.id}
+    assert {c.id for c in store.list_chats(one.id, shared=True).items} == {shared_one.id}
+    page = store.list_chats(shared=True, limit=1)
+    rest = store.list_chats(shared=True, limit=1, cursor=page.next_cursor)
+    assert {c.id for c in [*page.items, *rest.items]} == {shared_one.id, shared_two.id}
+
+
 def test_notes_crud_and_tombstone(store: ChatStore) -> None:
     """Notes list oldest first; a tombstone hides unless ``include_deleted``."""
     project = store.create_project("P")

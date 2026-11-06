@@ -499,3 +499,72 @@ async def test_a_forgotten_memory_leaves_the_earlier_messages_of_an_open_chat(
     assert len(turns) == 2
     assert "Prefers 24-hour time." in (turns[0][-1].content or "")
     assert "Prefers 24-hour time." not in (turns[1][1].content or "")
+
+
+async def test_a_memory_forgotten_during_recall_does_not_ride_the_open_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A delete that lands between a turn's recall and its assembly is not memoized.
+
+    The turn recalled the memory before the delete cleared the memo, so its own note
+    carries it; but that note must not be remembered, or the forgotten memory would
+    ride the message on every later turn of the chat.
+    """
+    from orchestrator.agent import forget_turn_notes
+    from orchestrator.chat_titles import is_title_request
+    from orchestrator.main import app, get_model_client
+    from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
+    from orchestrator.sql_store import build_store
+
+    store, index = InMemoryMemoryStore(), InMemoryVectorIndex()
+    forgotten = _seed(store, index, content="Prefers 24-hour time.", similarity=0.90)
+    real = _retriever(store, index, _QueryEmbedder())
+
+    class _RacingRetriever:
+        """Recalls, then has the owner's delete land before the turn assembles."""
+
+        config = real.config
+        raced = False
+
+        def recall_texts(self, *args: object, **kwargs: object) -> list[str]:
+            hits = real.recall_texts(*args, **kwargs)  # type: ignore[arg-type]
+            if not self.raced:
+                self.raced = True
+                store.delete_memory(forgotten.id)
+                forget_turn_notes()
+            return hits
+
+    retriever = _RacingRetriever()
+    monkeypatch.setattr("orchestrator.main.store", build_store("memory"))
+    monkeypatch.setattr("orchestrator.main._default_project_id", None)
+    monkeypatch.setattr("orchestrator.main.memory_store", store)
+    monkeypatch.setattr("orchestrator.main._memory_retriever", retriever)
+
+    backend = ScriptedModelClient(matcher=lambda _request: ScriptedStep(text="Sure."))
+    app.dependency_overrides[get_model_client] = lambda: backend
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            first = await ac.post(
+                "/v1/chat/completions",
+                json={"model": "sotto", "messages": [{"role": "user", "content": "when?"}]},
+            )
+            await ac.post(
+                "/v1/chat/completions",
+                headers={"X-Sotto-Chat-Id": first.headers["x-sotto-chat-id"]},
+                json={
+                    "model": "sotto",
+                    "messages": [
+                        {"role": "user", "content": "when?"},
+                        {"role": "assistant", "content": "Sure."},
+                        {"role": "user", "content": "and later?"},
+                    ],
+                },
+            )
+    finally:
+        app.dependency_overrides.pop(get_model_client, None)
+
+    turns = [call.messages for call in backend.calls if not is_title_request(call)]
+    assert len(turns) == 2
+    assert "Prefers 24-hour time." in (turns[0][-1].content or "")
+    assert "Prefers 24-hour time." not in (turns[1][1].content or "")

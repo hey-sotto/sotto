@@ -566,11 +566,15 @@ class ChatStore(ABC):
         project_id: ProjectId | None | Unset = UNSET,
         *,
         hidden: bool | Unset = UNSET,
+        shared: bool | Unset = UNSET,
         limit: int = 50,
         cursor: str | None = None,
     ) -> Page[Chat]: ...
     # UNSET -> all chats. None -> only project-less chats. A value -> that project.
     # hidden: UNSET -> both, True -> hidden chats only, False -> listed chats only.
+    # shared: UNSET -> both, True -> shared chats only, False -> private chats only.
+    # The note extraction scan reads shared=True across every project, so a private
+    # chat is never read for it (memory.md section 11). Not exposed over REST.
 
     def update_chat(
         self,

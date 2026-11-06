@@ -459,3 +459,15 @@ def test_system_message_identical_across_turns_with_notes() -> None:
     one, _ = _with_notes().build(_ctx(now=_NOW), model="m:1")
     two, _ = _with_notes().build(_ctx(now=_NOW + timedelta(minutes=7)), model="m:1")
     assert one[0].content == two[0].content
+
+
+def test_a_turn_whose_recall_a_memo_clear_overtook_remembers_nothing() -> None:
+    """A memory forgotten between recall and assembly never settles into the memo."""
+    memo = TurnNoteMemo()
+    assembler = PromptAssembler(turn_notes=memo)
+    generation = memo.generation
+    memo.clear()  # a memory delete landed after this turn recalled its memories
+
+    assembler.build(_ctx(now=_NOW, memories=["A forgotten fact."], memo_generation=generation))
+
+    assert len(memo) == 0

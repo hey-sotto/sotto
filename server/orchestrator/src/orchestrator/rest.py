@@ -663,14 +663,14 @@ def _forget_project_memories(project_id: str) -> None:
     module does not import the app at load time and a test that swaps
     ``orchestrator.main.memory_store`` is honored on the next request.
 
-    When at least one memory goes, the turn-note memo is forgotten too, so none of
-    them keeps riding an open chat's earlier messages (memory.md section 6).
+    When at least one memory goes and recall is on, the turn-note memo is forgotten
+    too, so none of them keeps riding an open chat's earlier messages (memory.md
+    section 6).
 
     Arguments:
         project_id: The project whose scoped memories should go.
     """
     from orchestrator import main
-    from orchestrator.agent import forget_turn_notes
 
     store = main.memory_store
     # Filtered by project alone, not also by scope: scope and project_id are coupled
@@ -685,7 +685,7 @@ def _forget_project_memories(project_id: str) -> None:
     finally:
         # Even a cascade that failed partway has removed memories a note may carry.
         if removed:
-            forget_turn_notes()
+            main.forget_memory_notes()
 
 
 # --- Chats -----------------------------------------------------------------
