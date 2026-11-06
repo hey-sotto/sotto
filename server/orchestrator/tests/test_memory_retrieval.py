@@ -271,7 +271,7 @@ def test_scope_filter_hides_other_projects_and_no_project_sees_only_global() -> 
 
 
 def test_recall_texts_feed_the_assembled_prompt() -> None:
-    """Recalled memory text injects into the system prompt (spec section 6)."""
+    """Recalled memory text rides the latest user message's note (spec section 6)."""
     store, index = InMemoryMemoryStore(), InMemoryVectorIndex()
     _seed(store, index, content="Prefers 24-hour time.", similarity=0.90)
     retriever = _retriever(store, index, _QueryEmbedder())
@@ -287,7 +287,8 @@ def test_recall_texts_feed_the_assembled_prompt() -> None:
     )
     messages, _ = PromptAssembler().build(ctx)
 
-    assert "Prefers 24-hour time." in messages[0].content
+    assert "Prefers 24-hour time." not in messages[0].content
+    assert messages[-1].content.endswith("Related memories:\n- Prefers 24-hour time.]")
 
 
 def test_load_memory_retrieval_config_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -359,11 +360,12 @@ def test_recall_config_override_can_disable_a_project() -> None:
 async def test_chat_completion_injects_recalled_memory_into_the_model_prompt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A completion turn injects recalled memory into the model's system prompt.
+    """A completion turn injects recalled memory into the model's prompt.
 
     Exercises the request-path wiring end to end: with the process retriever seeded
-    and enabled, the memory text reaches the assembled system message the backend
-    receives (memory.md section 6). The backend is the scripted double, so the turn
+    and enabled, the memory text reaches the latest user message's note in the
+    request the backend receives, and stays out of the system message (memory.md
+    section 6). The backend is the scripted double, so the turn
     stays GPU-free and records the request it was handed.
     """
     from orchestrator.main import app, get_model_client
@@ -394,8 +396,9 @@ async def test_chat_completion_injects_recalled_memory_into_the_model_prompt(
         app.dependency_overrides.pop(get_model_client, None)
 
     assert response.status_code == 200
-    system_prompt = backend.calls[0].messages[0].content
-    assert "Prefers 24-hour time." in system_prompt
+    sent = backend.calls[0].messages
+    assert "Prefers 24-hour time." not in sent[0].content
+    assert sent[-1].content.endswith("Related memories:\n- Prefers 24-hour time.]")
 
 
 async def test_project_memory_override_suppresses_recall_in_the_request_path(
@@ -439,5 +442,129 @@ async def test_project_memory_override_suppresses_recall_in_the_request_path(
         app.dependency_overrides.pop(get_model_client, None)
 
     assert response.status_code == 200
-    system_prompt = backend.calls[0].messages[0].content
-    assert "Prefers 24-hour time." not in system_prompt
+    sent = backend.calls[0].messages
+    assert all("Prefers 24-hour time." not in (message.content or "") for message in sent)
+    assert "Related memories:" not in (sent[-1].content or "")
+
+
+async def test_a_forgotten_memory_leaves_the_earlier_messages_of_an_open_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A memory the owner deletes stops riding the note an earlier message was sent with.
+
+    The memo keeps each earlier message's note, recall hits included, so without the
+    clear a forgotten memory would ride every later turn of an open chat until the
+    process restarts. ``DELETE /v1/memories/{id}`` clears the memo (memory.md 6).
+    """
+    from orchestrator.chat_titles import is_title_request
+    from orchestrator.main import app, get_model_client
+    from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
+    from orchestrator.sql_store import build_store
+
+    store, index = InMemoryMemoryStore(), InMemoryVectorIndex()
+    forgotten = _seed(store, index, content="Prefers 24-hour time.", similarity=0.90)
+    retriever = _retriever(store, index, _QueryEmbedder())
+    monkeypatch.setattr("orchestrator.main.store", build_store("memory"))
+    monkeypatch.setattr("orchestrator.main._default_project_id", None)
+    monkeypatch.setattr("orchestrator.main.memory_store", store)
+    monkeypatch.setattr("orchestrator.main._memory_retriever", retriever)
+
+    backend = ScriptedModelClient(matcher=lambda _request: ScriptedStep(text="Sure."))
+    app.dependency_overrides[get_model_client] = lambda: backend
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            first = await ac.post(
+                "/v1/chat/completions",
+                json={"model": "sotto", "messages": [{"role": "user", "content": "when?"}]},
+            )
+            deleted = await ac.delete(f"/v1/memories/{forgotten.id}")
+            await ac.post(
+                "/v1/chat/completions",
+                headers={"X-Sotto-Chat-Id": first.headers["x-sotto-chat-id"]},
+                json={
+                    "model": "sotto",
+                    "messages": [
+                        {"role": "user", "content": "when?"},
+                        {"role": "assistant", "content": "Sure."},
+                        {"role": "user", "content": "and later?"},
+                    ],
+                },
+            )
+    finally:
+        app.dependency_overrides.pop(get_model_client, None)
+
+    assert deleted.status_code == 204
+    turns = [call.messages for call in backend.calls if not is_title_request(call)]
+    assert len(turns) == 2
+    assert "Prefers 24-hour time." in (turns[0][-1].content or "")
+    assert "Prefers 24-hour time." not in (turns[1][1].content or "")
+
+
+async def test_a_memory_forgotten_during_recall_does_not_ride_the_open_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A delete that lands between a turn's recall and its assembly is not memoized.
+
+    The turn recalled the memory before the delete cleared the memo, so its own note
+    carries it; but that note must not be remembered, or the forgotten memory would
+    ride the message on every later turn of the chat.
+    """
+    from orchestrator.agent import forget_turn_notes
+    from orchestrator.chat_titles import is_title_request
+    from orchestrator.main import app, get_model_client
+    from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
+    from orchestrator.sql_store import build_store
+
+    store, index = InMemoryMemoryStore(), InMemoryVectorIndex()
+    forgotten = _seed(store, index, content="Prefers 24-hour time.", similarity=0.90)
+    real = _retriever(store, index, _QueryEmbedder())
+
+    class _RacingRetriever:
+        """Recalls, then has the owner's delete land before the turn assembles."""
+
+        config = real.config
+        raced = False
+
+        def recall_texts(self, *args: object, **kwargs: object) -> list[str]:
+            hits = real.recall_texts(*args, **kwargs)  # type: ignore[arg-type]
+            if not self.raced:
+                self.raced = True
+                store.delete_memory(forgotten.id)
+                forget_turn_notes()
+            return hits
+
+    retriever = _RacingRetriever()
+    monkeypatch.setattr("orchestrator.main.store", build_store("memory"))
+    monkeypatch.setattr("orchestrator.main._default_project_id", None)
+    monkeypatch.setattr("orchestrator.main.memory_store", store)
+    monkeypatch.setattr("orchestrator.main._memory_retriever", retriever)
+
+    backend = ScriptedModelClient(matcher=lambda _request: ScriptedStep(text="Sure."))
+    app.dependency_overrides[get_model_client] = lambda: backend
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            first = await ac.post(
+                "/v1/chat/completions",
+                json={"model": "sotto", "messages": [{"role": "user", "content": "when?"}]},
+            )
+            await ac.post(
+                "/v1/chat/completions",
+                headers={"X-Sotto-Chat-Id": first.headers["x-sotto-chat-id"]},
+                json={
+                    "model": "sotto",
+                    "messages": [
+                        {"role": "user", "content": "when?"},
+                        {"role": "assistant", "content": "Sure."},
+                        {"role": "user", "content": "and later?"},
+                    ],
+                },
+            )
+    finally:
+        app.dependency_overrides.pop(get_model_client, None)
+
+    turns = [call.messages for call in backend.calls if not is_title_request(call)]
+    assert len(turns) == 2
+    assert "Prefers 24-hour time." in (turns[0][-1].content or "")
+    assert "Prefers 24-hour time." not in (turns[1][1].content or "")

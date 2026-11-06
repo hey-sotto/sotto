@@ -5,16 +5,17 @@
 
 This is the single automated test that proves the Phase 6 global-memory loop is
 real end to end: a salient fact captured in one conversation is recalled and
-injected into the system prompt of a *later, unrelated* chat in the same scope,
+injected into the prompt of a *later, unrelated* chat in the same scope (the
+latest user message's turn note, agent-loop.md 7.1),
 and it never surfaces in a chat the scope does not include.
 
 The whole request path is exercised through the public HTTP surface, not a unit
 seam: the conversation runs through ``POST /v1/chat/completions``, the confirmed
 capture is written through the management API ``POST /v1/memories`` (the write
 side the propose-then-confirm flow lands on, memory.md section 7), and recall is
-observed where it actually matters, in the system prompt the model backend
-receives. The management store and the request-path retriever share one embedder
-and one scope-filtered vector index (the way ``main._build_memory_stack`` wires
+observed where it actually matters, in the prompt the model backend receives. The
+management store and the request-path retriever share one embedder and one
+scope-filtered vector index (the way ``main._build_memory_stack`` wires
 them when memory is enabled), so a memory created over the API embeds into exactly
 the index a later turn's recall reads.
 
@@ -141,7 +142,7 @@ def memory_stack(index: VectorIndex, monkeypatch: pytest.MonkeyPatch) -> Scripte
     the default-project cache is reset.
 
     Returns:
-        The scripted model backend, whose recorded calls carry the system prompt
+        The scripted model backend, whose recorded calls carry the prompt
         each turn was handed.
     """
     embedder = LexicalEmbedder()
@@ -195,14 +196,17 @@ async def _capture_memory(client: httpx.AsyncClient, content: str, project_id: s
     return response.json()["id"]
 
 
-async def _system_prompt_for_turn(
+async def _prompt_for_turn(
     client: httpx.AsyncClient,
     backend: ScriptedModelClient,
     *,
     project_id: str | None,
     user_text: str,
 ) -> str:
-    """Run one completion turn and return the system prompt the model was handed.
+    """Run one completion turn and return the prompt the model was handed.
+
+    The prompt is every message's text, the system message first: recall hits ride
+    the latest user message's note, never the system message.
 
     A fresh chat is created for each turn so recall is proven to cross the chat
     boundary (a *later, unrelated* chat), not merely to echo within one thread. A
@@ -228,7 +232,7 @@ async def _system_prompt_for_turn(
     # the prompt under test is the reply's.
     replies = [call for call in backend.calls[before:] if not is_title_request(call)]
     assert len(replies) == 1
-    return replies[0].messages[0].content
+    return "\n\n".join(message.content or "" for message in replies[0].messages)
 
 
 async def test_phase6_golden_path_capture_recall_and_scope(
@@ -242,7 +246,7 @@ async def test_phase6_golden_path_capture_recall_and_scope(
        salient fact.
     2. Each fact is captured as a project-scoped memory via ``POST /v1/memories``.
     3. In a *new* Work chat, a later turn about the launch recalls the Work fact into
-       its system prompt and never the Home fact.
+       its prompt and never the Home fact.
     4. In a *new* Home chat, a later turn about the vet recalls the Home fact and
        never the Work fact: scope holds symmetrically, not just in one direction.
     5. A chat in an unrelated project (the default fallback) asking the same launch
@@ -270,21 +274,21 @@ async def test_phase6_golden_path_capture_recall_and_scope(
     await _capture_memory(client, HOME_FACT, home)
 
     # 3. A later, unrelated Work chat recalls the Work fact, not the Home fact.
-    work_prompt = await _system_prompt_for_turn(
+    work_prompt = await _prompt_for_turn(
         client, backend, project_id=work, user_text="when is the launch?"
     )
     assert WORK_FACT in work_prompt
     assert HOME_FACT not in work_prompt
 
     # 4. A later Home chat recalls the Home fact, not the Work fact.
-    home_prompt = await _system_prompt_for_turn(
+    home_prompt = await _prompt_for_turn(
         client, backend, project_id=home, user_text="who is the vet?"
     )
     assert HOME_FACT in home_prompt
     assert WORK_FACT not in home_prompt
 
     # 5. An unrelated project sees neither seeded memory (memory.md section 2.2).
-    no_project_prompt = await _system_prompt_for_turn(
+    no_project_prompt = await _prompt_for_turn(
         client, backend, project_id=None, user_text="when is the launch?"
     )
     assert WORK_FACT not in no_project_prompt

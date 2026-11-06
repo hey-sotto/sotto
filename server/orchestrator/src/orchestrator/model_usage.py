@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 from orchestrator.model.tags import canonical_tag
 
@@ -34,12 +34,17 @@ class ModelLease:
     Arguments:
         usage: The registry that issued the lease.
         tag: The canonical tag the lease counts against.
+        on_release: Called once when the lease is released, after the claim is given
+            back, or None.
     """
 
-    def __init__(self, usage: ModelUsage, tag: str) -> None:
+    def __init__(
+        self, usage: ModelUsage, tag: str, on_release: Callable[[], None] | None = None
+    ) -> None:
         self._usage = usage
         self._tag = tag
         self._released = False
+        self._on_release = on_release
 
     @property
     def tag(self) -> str:
@@ -51,7 +56,11 @@ class ModelLease:
         if self._released:
             return
         self._released = True
-        self._usage._release(self._tag)
+        try:
+            self._usage._release(self._tag)
+        finally:
+            if self._on_release is not None:
+                self._on_release()
 
 
 class ModelUsage:
@@ -64,7 +73,7 @@ class ModelUsage:
         # finishes afterwards is logged, since it may have loaded the model again.
         self._evicted: dict[str, int] = {}
 
-    def acquire(self, tag: str) -> ModelLease:
+    def acquire(self, tag: str, *, on_release: Callable[[], None] | None = None) -> ModelLease:
         """Count one more turn using ``tag``, returning the lease that ends it.
 
         Use this when the hold has to outlive the scope that took it (a streamed
@@ -73,13 +82,16 @@ class ModelUsage:
 
         Arguments:
             tag: The model tag the turn sends its requests to.
+            on_release: Called once when the lease is released, however many times
+                release is called (a live turn ends its mark on the background work
+                queue this way), or None.
 
         Returns:
             The lease to release when the turn is done with the model.
         """
         key = canonical_tag(tag)
         self._counts[key] = self._counts.get(key, 0) + 1
-        return ModelLease(self, key)
+        return ModelLease(self, key, on_release)
 
     @contextlib.asynccontextmanager
     async def hold(self, tag: str) -> AsyncIterator[None]:

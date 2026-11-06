@@ -15,6 +15,13 @@ globally. The store's :class:`~orchestrator.memory.MemoryValidationError` carrie
 stable ``code`` (``scope_project_coupled``, ``content_empty``, ``content_too_long``)
 that maps straight onto the 422 the contract documents, so no string matching is
 needed. An unknown id is a 404 across get, patch, and delete.
+
+A successful edit or delete forgets the turn-note memo while recall is on
+(:func:`~orchestrator.main.forget_memory_notes`): an open chat's earlier messages
+carry the memories recalled for them in their memoized notes, so a changed or
+forgotten memory would otherwise keep riding them (memory.md section 6). A create
+clears nothing, since a new memory is in no remembered note, and with recall off no
+note carries a memory at all.
 """
 
 from __future__ import annotations
@@ -47,6 +54,13 @@ def get_memory_store() -> MemoryStore:
     from orchestrator import main
 
     return main.memory_store
+
+
+def _forget_memory_notes() -> None:
+    """Forget the turn-note memo after an edit or delete, while recall is on."""
+    from orchestrator import main
+
+    main.forget_memory_notes()
 
 
 def _memory_out(memory: Memory) -> MemoryOut:
@@ -305,6 +319,7 @@ def update_memory(memory_id: str, body: MemoryUpdate) -> MemoryOut:
         raise _not_found(memory_id) from exc
     except MemoryValidationError as exc:
         raise _validation_error(exc) from exc
+    _forget_memory_notes()
     return _memory_out(updated)
 
 
@@ -325,4 +340,5 @@ def delete_memory(memory_id: str) -> Response:
     if store.get_memory(memory_id) is None:
         raise _not_found(memory_id)
     store.delete_memory(memory_id)
+    _forget_memory_notes()
     return Response(status_code=204)
