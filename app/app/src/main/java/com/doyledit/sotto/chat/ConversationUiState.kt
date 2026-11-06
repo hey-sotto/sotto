@@ -4,6 +4,7 @@
 package com.doyledit.sotto.chat
 
 import com.doyledit.sotto.projects.Project
+import com.doyledit.sotto.projects.ProjectInfo
 import com.doyledit.sotto.transport.LinkStatus
 
 /**
@@ -32,12 +33,24 @@ import com.doyledit.sotto.transport.LinkStatus
  * [selectedChatId] and [selectedChatProjectId] are the chat on the Mac this conversation is
  * bound to ([binding]), sent with every turn so the conversation stays in one chat (issue
  * #444). Opening a chat from the drawer binds it; a new conversation starts unbound and
- * adopts the ids the Mac echoes on its first turn ([StreamEvent.Routed]). [loadingChatId]
+ * adopts the ids the Mac echoes on its first turn ([StreamEvent.Routed]). A new chat started
+ * inside a project has a [selectedChatProjectId] and no [selectedChatId] until that echo. [loadingChatId]
  * names a chat opened from the drawer whose transcript has not loaded yet: sending is blocked
  * until it has, so a turn never reaches a chat without that chat's own history.
  *
+ * [drawerProjects] are the Mac's projects as its REST API lists them (with the default project
+ * marked), which the drawer groups chats under and the move picker offers. They are empty until
+ * the first read lands, or when it failed, and the drawer then lists every chat under Recents.
+ *
  * [turnsStarted] counts the turns this conversation has started, so a surface that sent one
  * (the voice loop) can tell when the state it reads already reflects that turn.
+ *
+ * [actionError] says a drawer action (pin, keep, move, share, rename, delete, a new project)
+ * failed. It is kept apart from [error], which belongs to the turn: its banner's Retry runs that
+ * action again ([ConversationIntent.RetryAction]) and never resends a turn.
+ *
+ * [notesRemoval] is a Make private or Move waiting on the owner's yes, because the chat is
+ * shared and the change removes the notes it wrote from its project.
  */
 data class ConversationUiState(
     val messages: List<ChatMessage> = emptyList(),
@@ -54,10 +67,22 @@ data class ConversationUiState(
     val loadingChatId: String? = null,
     val turnsStarted: Int = 0,
     val edgeFallbackReady: Boolean = false,
+    val drawerProjects: List<ProjectInfo> = emptyList(),
+    val actionError: String? = null,
+    val notesRemoval: NotesRemoval? = null,
 ) {
-    /** The chat every turn of this conversation is sent to, or null before its first turn. */
+    /**
+     * The chat every turn of this conversation is sent to, or null before its first turn. A new
+     * chat started inside a project has no chat yet but names its project, so the first turn
+     * creates the chat there.
+     */
     val binding: ChatBinding?
-        get() = selectedChatId?.let { ChatBinding(chatId = it, projectId = selectedChatProjectId) }
+        get() =
+            if (selectedChatId == null && selectedChatProjectId == null) {
+                null
+            } else {
+                ChatBinding(chatId = selectedChatId, projectId = selectedChatProjectId)
+            }
 
     /**
      * True when there is a non-blank draft, no turn is currently streaming, no opened chat is
@@ -73,14 +98,49 @@ data class ConversationUiState(
                 (linkStatus != LinkStatus.Offline || edgeFallbackReady)
 
     /**
-     * True when the error on screen can be retried. A chat gone from the Mac cannot: its
-     * message is already back in the composer, and sending it again starts a new chat.
+     * True when the error on screen can be retried. A chat or project gone from the Mac cannot:
+     * its message is already back in the composer, and sending it again starts a new chat.
      */
     val canRetry: Boolean
-        get() = error != null && error != CHAT_GONE_NOTICE
+        get() = error != null && !isGoneNotice(error)
 
     /** True once the bucket named by [projectId] has a cached transcript. */
     fun hasHistoryFor(projectId: String?): Boolean = histories.containsKey(projectId)
+}
+
+/**
+ * A Make private or Move on a shared chat that wrote notes, waiting on the owner's yes: the Mac
+ * removes those notes from the project at once (owner-edited ones too), with no undo.
+ *
+ * @property intent the change to make once the owner says yes.
+ * @property projectName the project the notes leave, or null when the phone does not know it.
+ * @property noteCount how many notes go, or null when they could not be counted.
+ */
+data class NotesRemoval(
+    val intent: ConversationIntent.Organize,
+    val projectName: String?,
+    val noteCount: Int?,
+) {
+    /** The dialog's title: what the change is. */
+    val title: String
+        get() = if (intent is ConversationIntent.MoveChat) "Move this chat?" else "Make this chat private?"
+
+    /** The dialog's confirm button. */
+    val confirmLabel: String
+        get() = if (intent is ConversationIntent.MoveChat) "Move" else "Make private"
+
+    /** The dialog's sentence: what leaves the project. */
+    val message: String
+        get() {
+            val notes =
+                when (noteCount) {
+                    null -> "the notes this chat wrote"
+                    1 -> "1 note"
+                    else -> "$noteCount notes"
+                }
+            val project = projectName ?: "its project"
+            return "This removes $notes from $project, including any you edited. This cannot be undone."
+        }
 }
 
 /**
@@ -222,6 +282,9 @@ private fun ConversationUiState.adoptRouting(event: StreamEvent.Routed): Convers
  * message that was not sent back in the composer (unless a newer draft is already there), with
  * a notice saying so. The message is not
  * resent by itself, since that would carry the gone chat's transcript into a new chat.
+ *
+ * A new chat started inside a project has no chat yet, so the Mac's 404 there means the project
+ * is gone: the notice says that instead, and the conversation becomes a plain New chat.
  */
 private fun ConversationUiState.chatGone(): ConversationUiState =
     copy(
@@ -232,7 +295,7 @@ private fun ConversationUiState.chatGone(): ConversationUiState =
         // A draft typed while the turn ran is the newer intent and is kept.
         input = input.ifBlank { messages.lastOrNull { it.role == Role.User }?.content.orEmpty() },
         isStreaming = false,
-        error = CHAT_GONE_NOTICE,
+        error = if (selectedChatId == null && selectedChatProjectId != null) PROJECT_GONE_NOTICE else CHAT_GONE_NOTICE,
     )
 
 private fun ConversationUiState.markStreamingTurnLocal(): ConversationUiState {

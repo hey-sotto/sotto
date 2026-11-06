@@ -5,6 +5,7 @@ package com.doyledit.sotto.ui.conversation
 
 import com.doyledit.sotto.chat.CHAT_GONE_NOTICE
 import com.doyledit.sotto.chat.ConversationUiState
+import com.doyledit.sotto.chat.PROJECT_GONE_NOTICE
 import com.doyledit.sotto.transport.LinkStatus
 import com.doyledit.sotto.voice.VoiceInputMode
 import org.junit.Assert.assertEquals
@@ -81,6 +82,14 @@ class VoiceLoopChatRulesTest {
         assertEquals(
             "That chat is gone from your Mac. Say it again to start a new one.",
             spokenFailure(CHAT_GONE_NOTICE),
+        )
+    }
+
+    @Test
+    fun aProjectGoneFromTheMacIsSpoken() {
+        assertEquals(
+            "That project is gone from your Mac. Say it again to start a new chat.",
+            spokenFailure(PROJECT_GONE_NOTICE),
         )
     }
 

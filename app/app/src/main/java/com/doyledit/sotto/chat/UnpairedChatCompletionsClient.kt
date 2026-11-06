@@ -42,15 +42,18 @@ object UnpairedChatCompletionsClient : ChatCompletionsClient {
  *
  * @property socketPath the in-process sidecar's control socket path.
  * @property edge the on-device fallback, or null on a build without one.
+ * @property origin the surface this conversation's turns come from (the wake overlay's sends
+ *     `X-Sotto-Origin: wake`; every other surface sends none).
  * @property macPeer reads the currently paired Mac, or null when unpaired.
  */
 class PairingAwareChatCompletionsClient(
     private val socketPath: String,
     private val edge: LocalCompletions? = null,
+    private val origin: ChatOrigin = ChatOrigin.APP,
     private val macPeer: () -> MacPeer?,
 ) : ChatCompletionsClient {
     /** The client this turn streams through, for the pairing state right now. */
-    fun delegate(): ChatCompletionsClient = completionsClientFor(macPeer(), socketPath, edge)
+    fun delegate(): ChatCompletionsClient = completionsClientFor(macPeer(), socketPath, edge, origin)
 
     override fun stream(
         messages: List<ChatMessage>,
@@ -74,7 +77,12 @@ class PairingAwareChatsClient(
     /** The client this call runs against, for the pairing state right now. */
     fun delegate(): ChatsClient = chatsClientFor(macPeer(), socketPath)
 
-    override suspend fun list(): List<Chat> = delegate().list()
+    override suspend fun list(hidden: HiddenFilter): List<Chat> = delegate().list(hidden)
+
+    override suspend fun listInProject(
+        projectId: String,
+        hidden: HiddenFilter,
+    ): List<Chat> = delegate().listInProject(projectId, hidden)
 
     override suspend fun rename(
         id: String,
@@ -84,6 +92,16 @@ class PairingAwareChatsClient(
     override suspend fun delete(id: String) = delegate().delete(id)
 
     override suspend fun messages(id: String): List<ChatMessage> = delegate().messages(id)
+
+    override suspend fun update(
+        id: String,
+        pinned: Boolean?,
+        hidden: Boolean?,
+        shared: Boolean?,
+        projectId: String?,
+    ): Chat = delegate().update(id, pinned, hidden, shared, projectId)
+
+    override suspend fun warm(id: String) = delegate().warm(id)
 }
 
 /**
@@ -98,15 +116,22 @@ class PairingAwareChatsClient(
  * @param macPeer the paired Mac, or null when this phone has not paired.
  * @param socketPath the in-process sidecar's control socket path.
  * @param edge the on-device fallback, or null when the build has none.
+ * @param origin the surface the conversation's turns come from.
  * @return the client the conversation should stream through.
  */
 fun completionsClientFor(
     macPeer: MacPeer?,
     socketPath: String,
     edge: LocalCompletions? = null,
+    origin: ChatOrigin = ChatOrigin.APP,
 ): ChatCompletionsClient =
     macPeer?.let { peer ->
-        val tunneling = TunnelingChatCompletionsClient(connector = LocalSocketConnector(socketPath), macPeer = peer)
+        val tunneling =
+            TunnelingChatCompletionsClient(
+                connector = LocalSocketConnector(socketPath),
+                macPeer = peer,
+                origin = origin,
+            )
         edge?.let { FallbackChatCompletionsClient(tunneling, it) } ?: tunneling
     } ?: UnpairedChatCompletionsClient
 

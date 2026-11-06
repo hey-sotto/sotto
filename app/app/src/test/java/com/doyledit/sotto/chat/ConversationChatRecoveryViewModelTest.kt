@@ -71,7 +71,7 @@ class ConversationChatRecoveryViewModelTest {
 
         fun gate(id: String) = gates.getOrPut(id) { CompletableDeferred() }
 
-        override suspend fun list(): List<Chat> {
+        override suspend fun list(hidden: HiddenFilter): List<Chat> {
             listCalls++
             return listing
         }
@@ -84,6 +84,16 @@ class ConversationChatRecoveryViewModelTest {
         override suspend fun delete(id: String) = Unit
 
         override suspend fun messages(id: String): List<ChatMessage> = gate(id).await()
+
+        override suspend fun update(
+            id: String,
+            pinned: Boolean?,
+            hidden: Boolean?,
+            shared: Boolean?,
+            projectId: String?,
+        ): Chat = error("unused in this test")
+
+        override suspend fun warm(id: String) = Unit
     }
 
     private val echoed = StreamEvent.Routed(projectId = "p-default", chatId = "c-1")

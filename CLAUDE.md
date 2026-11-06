@@ -304,7 +304,7 @@ the **phone edge** and in **packaging**:
   extra title call on a turn that titles its chat (`chat_titles.is_title_request` filters it).
   The fused `/v1/voice/turn` fallback does not title its chats.
   **Chat organization: server state and REST landed (PR 1); prompt, pre-warm and note
-  extraction landed (PR 2); both apps open.** A chat now carries `origin` (`app` / `wake`), `hidden`, `pinned`,
+  extraction landed (PR 2); the phone shows it (PR 3); the Mac app is open (PR 4).** A chat now carries `origin` (`app` / `wake`), `hidden`, `pinned`,
   `shared`, `last_activity_at` (the list sort key, newest activity first) and `user_turns`,
   and a project carries short notes (the `project_notes` table, sealed like messages) that
   shared chats feed. The migration backfills `last_activity_at` from each chat's newest
@@ -498,7 +498,85 @@ the **phone edge** and in **packaging**:
   that compare a rendered block build it with `tests/notes_block.py`. The live eval
   (`tests/eval/test_note_extraction_live.py`, `gpu`, seven fixtures, one of them the
   "every reply in pirate speak" preference) has not been run on the mini yet; PR 2's results
-  must come from it. Still open: neither app shows any of it. Also
+  must come from it. **On the phone**, the
+  drawer lists Pinned, Projects (a collapsible group per project, whose info button opens the
+  project screen) and Recents, then a "Voice commands" row (with a count) that opens the hidden
+  wake chats (Keep, Pin, Delete; reading one never promotes it). Pin on a hidden chat also
+  keeps it (one PATCH with `pinned` true and `hidden` false), since Pinned lists only chats
+  that are not hidden. It reads chats with
+  `hidden=any` and projects from the REST `ProjectsRestClient` (only REST marks the default
+  project; the sync mirror has no project rows), through ordered reads that keep the last good
+  list on a failed read, and opening the drawer re-reads both. A project named exactly
+  `default` (trimmed, case-sensitive) with no instructions that is not `is_default` is a
+  leftover copy from an old restart (`ProjectInfo.isLeftoverDefault`, `shownProjects`): it is
+  never shown as a project (not in the drawer, the move picker, or the menu's sharing), and its
+  chats count as "No project"; nothing changes on the Mac, and a move to "No project" still
+  names the real default's id. For the same reason the phone refuses `default` as the name of
+  a project it creates or renames (`isReservedProjectName`, in the name dialog, the project
+  screen and `ChatOrganizer`), since that project would vanish the moment it was made. Every
+  drawer row is keyed by its chat at its call site (`key(chat.id)`), and each project group by
+  its project: a row's menu and dialogs (a Delete confirm, a Rename draft, the Move picker) are
+  its own remembered state, and a re-read that reorders the list would otherwise leave them on
+  another chat. A project chat's row carries a Shared or Private tag, and a
+  pinned one shows a pin glyph inside its project group (`chatRowTags`); each group's
+  expanded state survives a rotation (`rememberSaveable`). The move picker marks nothing as
+  current for a chat whose project the phone does not know (a failed projects read). Opening a
+  chat asks the Mac to warm its prompt (`ChatsClient.warm`, fire and forget, never thrown; it
+  queues the PR 2 pre-warm). Make private and Move on a shared chat that wrote notes ask first
+  (`NotesRemovalCheck`, `ConversationUiState.notesRemoval`: "This removes N notes from
+  <project>, including any you edited"), counting its notes from the project's notes read; a
+  failed count still asks, without a number, and a notes `404` (no notes route) does not ask.
+  A failed drawer action (pin, keep, move, share, rename, delete, a new project) is
+  `ConversationUiState.actionError`, kept apart from the turn's `error`: its banner names the
+  action (`ChatChange`) and its Retry runs that action again (`ChatActionFailures`), never a
+  turn, with a Dismiss beside it. It shows inside the drawer while the drawer is open or
+  opening (the conversation's banner would sit behind its scrim) and in the conversation once
+  it is closed, never both; an unpaired phone's failure says to pair instead. The drawer takes
+  the state's own fields and a remembered `DrawerActions`, so a streamed reply does not
+  recompose it. "New project" (a name dialog)
+  and the project screen (`Route.Project`, `ProjectViewModel`) give rename, instructions, a
+  confirmed delete (the chats go too), "New chat in this project", the notes and the chats
+  with Shared or Private tags; every project change re-reads the drawer's projects through
+  `ChatOrganizer`'s ordered reads. The project screen reads its project with
+  `GET /v1/projects/{id}` (`ProjectsRestClient.find`, null on the unknown-project 404) and its
+  chats with the Mac's `project_id` filter (`ChatsClient.listInProject`, hidden ones included
+  for the delete count). Only a Mac that answered can say a project is gone: an unpaired phone
+  (`StubProjectsRestClient` throws `MacNotPairedException` for every call, the listing too,
+  and the drawer treats that as no projects) or an unreachable Mac shows a pair or reconnect
+  message and stays, and the project and Voice commands screens offer Retry after a failed
+  read. The project screen tells a refusal from an unreachable Mac by type, never by message:
+  every REST client over `SidecarHttpExchange` throws `RestHttpException` (chat package,
+  carrying the status and error envelope) for a refusal, through `requireOk` and the shared
+  `drainPages`, and a plain `IllegalStateException` for a transport fault or a reply with no
+  status line (the tunnel closed before the Mac answered, which is never a refusal). A new chat in a project is an unbound conversation whose
+  binding is `ChatBinding(chatId = null, projectId)`, so its first turn sends only
+  `X-Sotto-Project-Id` and the Mac creates the chat there; until that turn binds it, a muted
+  "New chat in <project>" line sits above the composer. The notes show grouped by source
+  chat (`groupNotes`: groups by newest note, notes newest first, the id descending on ties,
+  the Mac's rule), each heading with its chat's name, count and date, and tapping the name
+  opens the chat bound under the project; each note has a teal dot centered on its first line
+  (its top padding is (line height minus dot size) / 2, from the text style), an Edit that
+  opens a dialog and a confirmed Delete, the edit keeping its text on a failed save and
+  refusing a blank note or more than 500 code points before sending. The meter reads "Notes use N of 600 tokens". A `404`
+  from any project call (notes, rename, instructions, delete) whose envelope `code` is
+  `not_found` with `param` `project_id` or a message starting "unknown project"
+  (`RestHttpException.isUnknownProject`) means the project is gone (an older Mac's generic 404
+  has `type` `not_found` but a null `code`, so key on the code, never the type):
+  the screen leaves and the conversation re-reads its lists and resets a conversation that was
+  in it (`ConversationIntent.ProjectDeleted`); a `404` without it is an older Mac, shown as a
+  quiet notice. The first turn of a new chat in a project that is gone from the Mac (a `404`
+  `project_not_found` with no chat bound yet) says so (`PROJECT_GONE_NOTICE`, spoken in voice
+  mode as `SPOKEN_PROJECT_GONE`), not the chat-gone notice: the conversation becomes a plain
+  New chat, the message goes back in the composer, the banner has no Retry, and the drawer
+  re-reads its projects. The project screen reaches the conversation through a `ConversationHandoff`
+  (one per nav host, never global), which the conversation drains when it is back on screen.
+  Only the wake overlay's `ConversationViewModel` (`transportFactory(appContext, origin =
+  ChatOrigin.WAKE)`) sends `X-Sotto-Origin: wake`, threaded as a constructor value through
+  `PairingAwareChatCompletionsClient` to `TunnelingChatCompletionsClient.origin` and
+  `completionRequest`; in-app voice mode and typed turns send none. `test:manual` on a device:
+  the dot sits on the middle of a note's first line at the smallest and largest font scales
+  and on a wrapped note, and two wakes make two hidden chats under Voice commands. Still open:
+  the Mac app's half lands in its own PR (PR 4). Also
   open, and to settle **before memory recall is enabled on the mini**: recall hits now ride
   the turn note as `Related memories:`, but the persona (`agent.SYSTEM_PROMPT`) still says
   the note gives only the time and the delivery mode and must never be quoted, and the
@@ -1828,7 +1906,7 @@ the aggregate's `needs` (in #272); #274 fixed the probe and re-added it.
 
 - **Python**: use `uv` for everything (`uv add`, `uv run`). `ruff` is the source of truth for formatting and linting. Target 3.13+. Modern typing only (`list[T]`, `dict[K, V]`, `str | None`, `type` aliases). Google-style docstrings with an **"Arguments:"** section (not "Args:"). Type hints in signatures, never in docstrings. Keep the HTTP layer thin; the agent loop, model client, store, and tools live in their own modules (see Architecture).
 - **Naming**: name a component by its local role. The orchestrator package is `orchestrator`, not `sotto_orchestrator`; the repo already implies `sotto`. Do not redundantly prefix package, module, or directory names with the project name. A distribution/artifact name may keep the prefix (PyPI dist `sotto-orchestrator`) since that context is lost once packaged.
-- **Kotlin** (`app/`): Jetpack Compose + Material 3, unidirectional state (MVI). A ViewModel exposes one immutable `UiState` as a `StateFlow`; one-shot effects travel on a separate event channel. The voice loop is an explicit state machine (Idle, Listening, Transcribe, Thinking, Speaking, Executing) where every active state owns a coroutine scope so a barge-in tears it down and returns to Idle. A client that speaks the data plane must reuse `transport/SidecarDataPlane` for the `hello` + `tunnel.open` handshake and the HTTP request framing rather than copying it again (the models and tool-policy clients do; `TunnelingChatCompletionsClient` still carries its own copy for the SSE path).
+- **Kotlin** (`app/`): Jetpack Compose + Material 3, unidirectional state (MVI). A ViewModel exposes one immutable `UiState` as a `StateFlow`; one-shot effects travel on a separate event channel. The voice loop is an explicit state machine (Idle, Listening, Transcribe, Thinking, Speaking, Executing) where every active state owns a coroutine scope so a barge-in tears it down and returns to Idle. A client that speaks the data plane must reuse `transport/SidecarDataPlane` for the `hello` + `tunnel.open` handshake and the HTTP request framing rather than copying it again (the models and tool-policy clients do, and so does `chat/SidecarHttpExchange`, which the chats, projects and health clients send through, via `SidecarDataPlane.request`; `TunnelingChatCompletionsClient` still carries its own copy for the SSE path).
 - **Prose**: no em dashes anywhere (comments, docs, commit messages, issue and PR text). Use a period, comma, or parentheses instead. This applies to anything you write, including text drafted by subagents.
 - **Branding**: the product name is **Sotto** in prose (the CLI, binary, package, and repo stay lowercase `sotto`; the `SOTTO_*` env-var prefix is unchanged). The wordmark may be stylized all-caps (the Mullvad model: "Sotto" in sentences, a caps logotype), so the design-site hero, nav, and UI-mockup labels keep `SOTTO` while all prose uses `Sotto`. No trailing period in the wordmark. The canonical palette is a warm **amber `#FFB454` primary on a near-black `#0B0D10` canvas**, with teal `#5FD3C4` as the connected/safe secondary and coral `#FF8C6B` for sensitive/error states (system UI only, never in the logo). The Android theme (`SottoTheme`/`Color.kt`) and the design site (`docs/index.html`) must stay in sync on this; earlier drafts had the app on a deep-teal canvas with teal primary, which was wrong.
 - **Logo**: the real logo is in [`brand/`](brand/) (a designer delivery, cleaned), a "shush in a speech bubble" mark: a finger-to-lips profile as negative space inside a chat bubble whose three dots are amber. `brand/README.md` is the guide; `brand/*.svg` are the source of truth and `brand/build-icons.sh` regenerates the raster outputs. The mark confirms the palette (`#FFB454` amber; the wordmark is cream `#E9E5D9`, the mark silhouette the slightly warmer `#E8DDCA`), so the amber hex is now settled, not a placeholder. It is wired into the macOS app icon (`mac-app/Resources/AppIcon.icns` via `CFBundleIconFile` + `package.sh`), the Android launcher (`ic_launcher_foreground` / `ic_launcher_monochrome` VectorDrawables on the `#0B0D10` background), the docs site (favicons + an inline nav/hero `<symbol>`), and both sitrep dashboards (the hosted `deploy/sitrep` Worker via inline `mark`/`favicon` consts in `render.ts`, and the local `.claude/sitrep/sitrep.sh` twin), where the mark replaced the old animated-waveform placeholder in the header and is the favicon. The macOS **menu-bar** item stays the live `WaveformGlyph` (service-health signal), not the static mark.

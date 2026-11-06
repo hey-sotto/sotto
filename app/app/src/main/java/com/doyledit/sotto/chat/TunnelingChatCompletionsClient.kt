@@ -45,12 +45,15 @@ import java.io.OutputStream
  * Every failure resolves to a terminal [StreamEvent.Failed] rather than throwing, so
  * one bad turn never takes down the collector.
  */
+@Suppress("LongParameterList") // seams for tests; every one but the first two is defaulted
 class TunnelingChatCompletionsClient(
     private val connector: SidecarConnector,
     private val macPeer: MacPeer,
     private val model: String = DEFAULT_MODEL,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val json: Json = DEFAULT_JSON,
+    /** The surface this client's turns come from; only the wake overlay's sends a header. */
+    internal val origin: ChatOrigin = ChatOrigin.APP,
 ) : ChatCompletionsClient {
     override fun stream(
         messages: List<ChatMessage>,
@@ -72,7 +75,7 @@ class TunnelingChatCompletionsClient(
                     return@use
                 }
 
-                output.write(completionRequest(json, model, messages, voice, turnId, binding).toByteArray())
+                output.write(completionRequest(json, model, messages, voice, turnId, binding, origin).toByteArray())
                 output.flush()
                 streamHttpResponse(reader)
             }
