@@ -3,11 +3,12 @@
 
 package com.doyledit.sotto.projects
 
+import com.doyledit.sotto.chat.RestHttpException
 import com.doyledit.sotto.chat.RestJson
 import com.doyledit.sotto.chat.RestPage
 import com.doyledit.sotto.chat.SidecarHttpExchange
-import com.doyledit.sotto.chat.SidecarResponse
 import com.doyledit.sotto.chat.drainPages
+import com.doyledit.sotto.chat.requireOk
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
 import kotlinx.coroutines.CoroutineDispatcher
@@ -44,6 +45,22 @@ class TunnelingProjectsRestClient(
             val page = json.decodeFromString(ProjectPage.serializer(), body)
             RestPage(page.items.map { it.toInfo() }, page.nextCursor)
         }
+
+    /**
+     * Reads one project (`GET /v1/projects/{id}`, data-and-rest.md 4.3) rather than draining
+     * the whole listing to find it. The contract's 404 for an unknown project is null; any
+     * other refusal throws.
+     */
+    override suspend fun find(id: String): ProjectInfo? {
+        val response =
+            try {
+                exchange.send("GET", "/v1/projects/$id", null).requireOk("the project read")
+            } catch (refused: RestHttpException) {
+                if (refused.isUnknownProject) return null
+                throw refused
+            }
+        return json.decodeFromString(ProjectWire.serializer(), response.body).toInfo()
+    }
 
     override suspend fun create(name: String): ProjectInfo =
         project("POST", "/v1/projects", buildJsonObject { put("name", name) }.toString(), "the project create")
@@ -106,15 +123,6 @@ class TunnelingProjectsRestClient(
         /** The cap on pages one project listing drains. */
         const val MAX_PAGES = 50
     }
-}
-
-/**
- * This response, or a [RestHttpException] carrying its status and error envelope when the Mac
- * refused the request, so a caller can tell an unknown project from a route this Mac lacks.
- */
-private fun SidecarResponse.requireOk(what: String): SidecarResponse {
-    if (!ok) throw RestHttpException.from(code, body, what)
-    return this
 }
 
 private fun ProjectWire.toInfo() = ProjectInfo(id = id, name = name, instructions = instructions, isDefault = isDefault)

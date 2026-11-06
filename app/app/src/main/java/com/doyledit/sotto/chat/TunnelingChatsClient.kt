@@ -24,9 +24,10 @@ import java.net.URLEncoder
  * It speaks the REST chat surface of docs/specs/data-and-rest.md: `GET /v1/chats`,
  * `PATCH /v1/chats/{id}`, `DELETE /v1/chats/{id}`, `GET /v1/chats/{id}/messages`, and
  * `POST /v1/chats/{id}/warm`.
- * A non-2xx status or any transport fault throws an [IllegalStateException], which the
- * [ConversationViewModel] catches and surfaces so a failed management action never crashes
- * the scope.
+ * A refused request throws a [RestHttpException] carrying its status and error envelope (the
+ * listings through the shared [drainPages], the rest through [requireOk]); a transport fault,
+ * or a reply with no status, throws a plain [IllegalStateException]. The [ConversationViewModel]
+ * catches both and surfaces them, so a failed management action never crashes the scope.
  *
  * Arguments:
  *     connector: Opens one duplex connection to the local sidecar per call.
@@ -112,8 +113,7 @@ class TunnelingChatsClient(
         body: String,
         what: String,
     ): Chat {
-        val response = exchange.send("PATCH", "/v1/chats/$id", body)
-        check(response.ok) { "the Mac rejected $what (HTTP ${response.code})" }
+        val response = exchange.send("PATCH", "/v1/chats/$id", body).requireOk(what)
         return json.decodeFromString(ChatWire.serializer(), response.body).toChat()
     }
 
@@ -130,8 +130,7 @@ class TunnelingChatsClient(
     }
 
     override suspend fun delete(id: String) {
-        val response = exchange.send("DELETE", "/v1/chats/$id", null)
-        check(response.ok) { "the Mac rejected the chat delete (HTTP ${response.code})" }
+        exchange.send("DELETE", "/v1/chats/$id", null).requireOk("the chat delete")
     }
 
     /**
@@ -149,8 +148,8 @@ class TunnelingChatsClient(
         var cursor: String? = null
         repeat(maxMessagePages) {
             val query = cursor?.let { "&cursor=${URLEncoder.encode(it, Charsets.UTF_8.name())}" }.orEmpty()
-            val response = exchange.send("GET", "/v1/chats/$id/messages?limit=$PAGE_LIMIT$query", null)
-            check(response.ok) { "the Mac returned HTTP ${response.code} loading messages" }
+            val page = "/v1/chats/$id/messages?limit=$PAGE_LIMIT$query"
+            val response = exchange.send("GET", page, null).requireOk("the messages read")
             val decoded = json.decodeFromString(MessagePage.serializer(), response.body)
             decoded.items.forEach { wire ->
                 wire.toMessage()?.let(window::addLast)

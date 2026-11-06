@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.chat
 
+import com.doyledit.sotto.projects.MacNotPairedException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -45,7 +46,8 @@ internal class ChatActionFailures(private val state: MutableStateFlow<Conversati
      *     change: Which action it was.
      *     target: The chat or project name it was for.
      *     again: Runs the action again.
-     *     message: What to say, when it is not the action's own sentence.
+     *     message: What to say, when it is not the action's own sentence. A phone with no Mac
+     *         paired says that instead ([MacNotPairedException]), never that the Mac refused.
      */
     fun failed(
         failure: Throwable?,
@@ -56,7 +58,8 @@ internal class ChatActionFailures(private val state: MutableStateFlow<Conversati
     ) {
         if (failure is CancellationException) throw failure
         pending = Pending(change, target, again)
-        state.update { it.copy(actionError = message) }
+        val shown = (failure as? MacNotPairedException)?.message ?: message
+        state.update { it.copy(actionError = shown) }
     }
 
     /** The action [change] on [target] worked: a failure recorded for it is over. */

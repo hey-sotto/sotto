@@ -50,6 +50,7 @@ import com.doyledit.sotto.ui.a11y.SpokenText
 import com.doyledit.sotto.ui.a11y.readsAs
 import com.doyledit.sotto.ui.a11y.sottoHeading
 import com.doyledit.sotto.ui.conversation.chatDisplayTitle
+import com.doyledit.sotto.ui.conversation.sharingLabel
 
 /**
  * One project, managed from the phone: its name (rename), its instructions (edit), "New chat in
@@ -278,7 +279,7 @@ private fun ProjectChatRow(
             modifier = Modifier.weight(1f),
         )
         Text(
-            if (chat.shared) "Shared" else "Private",
+            sharingLabel(chat.shared),
             style = MaterialTheme.typography.labelMedium,
             color =
                 if (chat.shared) {

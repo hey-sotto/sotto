@@ -19,8 +19,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.DrawerState
-import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -29,26 +27,19 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.doyledit.sotto.chat.Chat
-import com.doyledit.sotto.chat.ConversationUiState
 import com.doyledit.sotto.projects.ProjectInfo
 import com.doyledit.sotto.transport.LinkStatus
 import com.doyledit.sotto.ui.a11y.SpokenText
 import com.doyledit.sotto.ui.a11y.readsAs
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filter
 
 /**
  * The navigation drawer behind the menu button, laid out like the Claude app: the SOTTO
@@ -57,7 +48,13 @@ import kotlinx.coroutines.flow.filter
  * project, and Recents), the Voice commands row that opens the hidden voice chats, and a
  * footer with the Mac link status and settings. Each chat row manages its own chat through
  * its menu. The sections come from the pure [drawerSections] presenter.
+ *
+ * A failed drawer action ([actionError]) shows at the top of the list with its Retry and
+ * Dismiss, since the conversation's own banner sits behind the drawer's scrim while it is open.
+ * The parameters are the state's own fields, not the whole state, so a streamed reply (which
+ * changes none of them) does not recompose the drawer.
  */
+@Suppress("LongParameterList") // the drawer's state fields; passing the whole state recomposes it per token
 @Composable
 fun ConversationDrawer(
     chats: List<Chat>,
@@ -65,6 +62,7 @@ fun ConversationDrawer(
     selectedChatId: String?,
     linkStatus: LinkStatus,
     actions: DrawerActions,
+    actionError: String? = null,
 ) {
     val sections = remember(chats, projects) { drawerSections(chats, projects) }
     ModalDrawerSheet {
@@ -89,6 +87,13 @@ fun ConversationDrawer(
                 onClick = actions.navigation.onOpenTools,
             )
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            actionError?.let { message ->
+                ErrorBanner(
+                    message = message,
+                    onRetry = actions.onRetryAction,
+                    onDismiss = actions.onDismissActionError,
+                )
+            }
             ChatSections(
                 sections = sections,
                 projects = projects,
@@ -101,36 +106,6 @@ fun ConversationDrawer(
             DrawerFooter(linkStatus = linkStatus, onOpenSettings = actions.navigation.onOpenSettings)
         }
     }
-}
-
-/** The drawer for the conversation's [state]: its chats, projects, open chat and link. */
-@Composable
-fun ConversationDrawer(
-    state: ConversationUiState,
-    actions: DrawerActions,
-) = ConversationDrawer(state.chats, state.drawerProjects, state.selectedChatId, state.linkStatus, actions)
-
-/**
- * The conversation's closed drawer state, which reports each time the drawer starts to open,
- * by the menu button or by a swipe alike, so the drawer can re-read what it shows. Watching the
- * drawer's target value rather than wiring the call sites catches both, once per opening.
- *
- * Arguments:
- *     onOpen: Called once per opening.
- *
- * Returns: The drawer state to hand the modal drawer.
- */
-@Composable
-fun rememberWatchedDrawerState(onOpen: () -> Unit): DrawerState {
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
-    val latest by rememberUpdatedState(onOpen)
-    LaunchedEffect(drawerState) {
-        snapshotFlow { drawerState.targetValue }
-            .distinctUntilChanged()
-            .filter { it == DrawerValue.Open }
-            .collect { latest() }
-    }
-    return drawerState
 }
 
 @Composable
@@ -155,7 +130,11 @@ private fun ChatSections(
     actions: DrawerActions,
     modifier: Modifier = Modifier,
 ) {
-    // A chat listed under its project's group is indented and shows its pin there.
+    // A chat listed under its project's group is indented and shows its pin there. Every call
+    // site keys its rows by chat ([key]): a row's menu and dialogs (a Delete confirm, a Rename
+    // draft, the Move picker) are its own remembered state, so without the key a re-read that
+    // reorders the list (the drawer opening, a pin, a turn ending) would leave them on the row
+    // now at that position, and confirming would act on a different chat.
     val row: @Composable (Chat, Boolean) -> Unit = { chat, inGroup ->
         ChatRow(
             chat = chat,
@@ -170,7 +149,7 @@ private fun ChatSections(
     Column(modifier = modifier.verticalScroll(rememberScrollState())) {
         if (sections.pinned.isNotEmpty()) {
             SectionHeader("PINNED", spoken = "Pinned")
-            for (chat in sections.pinned) row(chat, false)
+            for (chat in sections.pinned) key(chat.id) { row(chat, false) }
         }
         if (sections.projects.isNotEmpty()) {
             SectionHeader("PROJECTS", spoken = "Projects")
@@ -185,7 +164,7 @@ private fun ChatSections(
             val empty = sections.pinned.isEmpty() && sections.projects.all { it.chats.isEmpty() }
             EmptyLine(if (empty) "No chats yet. Start one with New chat." else "No other chats.")
         }
-        for (chat in sections.recents) row(chat, false)
+        for (chat in sections.recents) key(chat.id) { row(chat, false) }
     }
 }
 

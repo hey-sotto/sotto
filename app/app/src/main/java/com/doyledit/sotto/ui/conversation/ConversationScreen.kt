@@ -109,7 +109,7 @@ fun ConversationScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { viewModel.onIntent(ConversationIntent.LoadWorkspace) }
     handoff.ApplyTo(viewModel::onIntent)
-    val drawerState = rememberWatchedDrawerState { viewModel.onIntent(ConversationIntent.DrawerOpened) }
+    val drawer = rememberConversationDrawer(viewModel, navigation)
     val scope = rememberCoroutineScope()
     val session = rememberVoiceSession()
     val overlayActive = rememberOverlayActive()
@@ -122,16 +122,14 @@ fun ConversationScreen(
     CompositionLocalProvider(LocalChatTextScale provides zoom.scale) {
         Box(modifier = modifier.fillMaxSize()) {
             ModalNavigationDrawer(
-                drawerState = drawerState,
-                drawerContent = {
-                    ConversationDrawer(state, drawerActions(scope, drawerState, viewModel, navigation))
-                },
+                drawerState = drawer.state,
+                drawerContent = { ConversationDrawer(state, drawer) },
             ) {
                 Scaffold(
                     topBar = {
                         ConversationTopBar(
                             title = activeChatTitle(state),
-                            onOpenDrawer = { scope.launch { drawerState.open() } },
+                            onOpenDrawer = { scope.launch { drawer.state.open() } },
                         )
                     },
                 ) { innerPadding ->
@@ -141,6 +139,7 @@ fun ConversationScreen(
                         voice = voice,
                         onEnterVoiceMode = enterVoiceMode,
                         showConfirmationCard = session.active,
+                        showActionError = !drawer.showing,
                         // Pad by the scaffold insets, mark them consumed, then imePadding adds only
                         // the keyboard above them, so the composer sits flush above the keyboard
                         // without double-counting the navigation bar.
@@ -229,7 +228,13 @@ private fun rememberVoiceSession(): VoiceSession {
 private fun activeChatTitle(state: ConversationUiState): String =
     state.chats.firstOrNull { it.id == state.selectedChatId }?.title?.ifBlank { null } ?: "New chat"
 
-@Suppress("LongParameterList") // the card flag is defaulted; the rest is the screen's state and intents
+/**
+ * The conversation's body: the transcript, its banners, and the composer.
+ *
+ * @param showActionError whether a failed drawer action's banner shows here; false while the
+ *     drawer is open, which shows it itself (this one would sit behind the drawer's scrim).
+ */
+@Suppress("LongParameterList") // the two flags are defaulted; the rest is the screen's state and intents
 @Composable
 fun ConversationContent(
     state: ConversationUiState,
@@ -238,6 +243,7 @@ fun ConversationContent(
     onEnterVoiceMode: () -> Unit,
     modifier: Modifier = Modifier,
     showConfirmationCard: Boolean = true,
+    showActionError: Boolean = true,
 ) {
     // A tap outside the text field and keyboard dismisses the keyboard, the usual pattern.
     val focusManager = LocalFocusManager.current
@@ -271,7 +277,7 @@ fun ConversationContent(
         }
         // A failed drawer action has its own banner: its Retry runs that action again, never a
         // turn, so it can sit beside a failed turn's banner without either taking the other's.
-        state.actionError?.let { message ->
+        state.actionError?.takeIf { showActionError }?.let { message ->
             ErrorBanner(
                 message = message,
                 onRetry = { onIntent(ConversationIntent.RetryAction) },

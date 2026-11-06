@@ -18,7 +18,7 @@ data class ProjectInfo(
      * shows one as a project, and a chat in one counts as "No project".
      */
     val isLeftoverDefault: Boolean
-        get() = !isDefault && name.trim() == DEFAULT_PROJECT_NAME && instructions.isNullOrBlank()
+        get() = !isDefault && isReservedProjectName(name) && instructions.isNullOrBlank()
 
     /** Whether the phone shows this as a project: neither the default nor a leftover copy of it. */
     val isShownAsProject: Boolean
@@ -27,6 +27,17 @@ data class ProjectInfo(
 
 /** The name the Mac gives its default project (and the leftover copies of it). */
 private const val DEFAULT_PROJECT_NAME = "default"
+
+/**
+ * Whether [name] (trimmed) is the default project's own name, which the phone refuses for a
+ * project it creates or renames: a project with that name and no instructions reads as a
+ * leftover copy of the default ([ProjectInfo.isLeftoverDefault]), so it would vanish from every
+ * list the moment it was made.
+ *
+ * Arguments:
+ *     name: The name as typed.
+ */
+fun isReservedProjectName(name: String): Boolean = name.trim() == DEFAULT_PROJECT_NAME
 
 /**
  * The projects the phone shows as projects, in the Mac's order: never the default project and

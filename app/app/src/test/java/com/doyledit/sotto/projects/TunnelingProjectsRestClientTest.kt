@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.projects
 
+import com.doyledit.sotto.chat.RestHttpException
 import com.doyledit.sotto.transport.DuplexStream
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
@@ -72,6 +73,50 @@ class TunnelingProjectsRestClientTest {
             val second = connector.request(1)
             assertTrue(second, second.contains("GET /v1/projects?limit=200&cursor=c2 HTTP/1.1"))
         }
+
+    @Test
+    fun findReadsOneProjectAndAnUnknownOneIsNull() =
+        runBlocking {
+            val unknown =
+                """{"error":{"message":"unknown project: gone","type":"not_found","param":"project_id",""" +
+                    """"code":"not_found"}}"""
+            val (projects, connector) =
+                client(server(response("200 OK", project)), server(response("404 Not Found", unknown)))
+
+            assertEquals(ProjectInfo("p1", "Trips", "Be brief.", false), projects.find("p1"))
+            assertEquals(null, projects.find("gone"))
+            assertTrue(connector.request(0), connector.request(0).contains("GET /v1/projects/p1 HTTP/1.1"))
+        }
+
+    @Test
+    fun findThrowsWhenTheMacRefusesForAnotherReason() {
+        val (projects, _) = client(server(response("500 Internal Server Error", "{}")))
+
+        val refused = assertThrows(RestHttpException::class.java) { runBlocking { projects.find("p1") } }
+
+        assertEquals(500, refused.status)
+    }
+
+    @Test
+    fun aRefusedListingCarriesItsStatus() {
+        val (projects, _) = client(server(response("500 Internal Server Error", "{}")))
+
+        val refused = assertThrows(RestHttpException::class.java) { runBlocking { projects.list() } }
+
+        assertEquals(500, refused.status)
+        assertEquals("the Mac rejected the projects listing (HTTP 500)", refused.message)
+    }
+
+    @Test
+    fun aReplyWithNoStatusIsAnUnreachableMacNotARefusal() {
+        val (projects, _) = client(server(""), server(""))
+
+        val listing = assertThrows(IllegalStateException::class.java) { runBlocking { projects.list() } }
+        val notes = assertThrows(IllegalStateException::class.java) { runBlocking { projects.notes("p1") } }
+
+        assertTrue(listing.toString(), listing !is RestHttpException)
+        assertTrue(notes.toString(), notes !is RestHttpException)
+    }
 
     @Test
     fun createRenameAndInstructionsSendTheRightRequests() =
@@ -228,6 +273,7 @@ class TunnelingProjectsRestClientTest {
         val projects = PairingAwareProjectsRestClient("/tmp/sidecar.sock") { null }
 
         assertThrows(MacNotPairedException::class.java) { runBlocking { projects.list() } }
+        assertThrows(MacNotPairedException::class.java) { runBlocking { projects.find("p1") } }
         assertThrows(MacNotPairedException::class.java) { runBlocking { projects.notes("p1") } }
         assertThrows(MacNotPairedException::class.java) { runBlocking { projects.create("x") } }
     }

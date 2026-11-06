@@ -17,6 +17,13 @@ interface ProjectsRestClient {
     /** Lists every project, following all pages. */
     suspend fun list(): List<ProjectInfo>
 
+    /**
+     * Reads one project, or null when the Mac answered that it has no such project (deleted
+     * since it was listed). This default finds it in [list]; a client with the single-project
+     * route reads only that one.
+     */
+    suspend fun find(id: String): ProjectInfo? = list().firstOrNull { it.id == id }
+
     /** Creates a project named [name]. */
     suspend fun create(name: String): ProjectInfo
 

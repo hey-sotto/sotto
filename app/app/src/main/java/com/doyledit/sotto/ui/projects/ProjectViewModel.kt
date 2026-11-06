@@ -15,12 +15,13 @@ import com.doyledit.sotto.chat.Chat
 import com.doyledit.sotto.chat.ChatsClient
 import com.doyledit.sotto.chat.HiddenFilter
 import com.doyledit.sotto.chat.PairingAwareChatsClient
+import com.doyledit.sotto.chat.RestHttpException
 import com.doyledit.sotto.projects.MacNotPairedException
 import com.doyledit.sotto.projects.NotesView
 import com.doyledit.sotto.projects.PairingAwareProjectsRestClient
 import com.doyledit.sotto.projects.ProjectInfo
 import com.doyledit.sotto.projects.ProjectsRestClient
-import com.doyledit.sotto.projects.RestHttpException
+import com.doyledit.sotto.projects.isReservedProjectName
 import com.doyledit.sotto.projects.normalizedNote
 import com.doyledit.sotto.transport.MacPeerStore
 import com.doyledit.sotto.transport.SidecarHost
@@ -36,6 +37,9 @@ import kotlinx.coroutines.launch
 
 /** The most characters a project name may hold (data-and-rest.md 3.1). */
 const val PROJECT_NAME_LIMIT: Int = 200
+
+/** Why a project cannot be named "default" ([isReservedProjectName]). */
+const val PROJECT_NAME_RESERVED: String = "\"default\" is your Mac's own project name. Pick another name."
 
 /** What the project screen says when the phone is not paired with a Mac. */
 const val PROJECT_NOT_PAIRED: String = "This phone is not paired with a Mac. Pair in Settings, then try again."
@@ -221,9 +225,9 @@ class ProjectViewModel(
     }
 
     private suspend fun read() {
-        // A listing the Mac answered without this project: deleted elsewhere since the drawer
-        // listed it. An unpaired phone has no listing at all (it throws), so it never lands here.
-        val project = projectsClient.list().firstOrNull { it.id == projectId }
+        // The Mac answered that it has no such project: deleted elsewhere since the drawer listed
+        // it. An unpaired phone or an unreachable Mac throws instead, so it never lands here.
+        val project = projectsClient.find(projectId)
         if (project == null) {
             _effects.send(ProjectEffect.Gone(projectId))
             return
@@ -253,7 +257,7 @@ class ProjectViewModel(
             } catch (failure: RestHttpException) {
                 if (failure.isUnknownProject) {
                     _effects.send(ProjectEffect.Gone(projectId))
-                } else if (failure.status == HTTP_NOT_FOUND) {
+                } else if (failure.isNotFound) {
                     _state.update {
                         it.copy(notesNotice = OLDER_MAC_NOTICE, notesLoaded = false, noteGroups = emptyList())
                     }
@@ -280,6 +284,7 @@ class ProjectViewModel(
             trimmed.isEmpty() -> _state.update { it.copy(error = "A project needs a name.") }
             trimmed.length > PROJECT_NAME_LIMIT ->
                 _state.update { it.copy(error = "A project name can be at most $PROJECT_NAME_LIMIT characters.") }
+            isReservedProjectName(trimmed) -> _state.update { it.copy(error = PROJECT_NAME_RESERVED) }
             else -> change { projectsClient.rename(projectId, trimmed) }
         }
     }
@@ -342,7 +347,6 @@ class ProjectViewModel(
     }
 
     companion object {
-        private const val HTTP_NOT_FOUND = 404
         private const val LOAD_FAILED = "Could not reach your Mac."
         private const val SAVE_FAILED = "The note could not be saved."
 
@@ -366,24 +370,20 @@ class ProjectViewModel(
     }
 }
 
-/** How a listing that the Mac answered with a non-2xx status begins (PagedRest). */
-private const val MAC_ANSWERED = "the Mac returned HTTP"
-
 /**
- * What a failed read of the project says: no Mac, a Mac that refused (in its own words), or a
- * Mac that could not be reached (a transport fault, a tunnel that would not open).
+ * What a failed read of the project says, told apart by the failure's type: no Mac, a Mac that
+ * refused ([RestHttpException], from any read, the paged listings included, in its own words),
+ * or a Mac that could not be reached (a transport fault, a tunnel that would not open, a reply
+ * with no status).
  *
  * Arguments:
  *     failure: Why the read failed.
  *
  * Returns: The sentence the screen shows above Retry.
  */
-private fun projectLoadFailure(failure: Throwable): String {
-    val refused = failure.message?.takeIf { it.startsWith(MAC_ANSWERED) }
-    return when {
-        failure is MacNotPairedException -> PROJECT_NOT_PAIRED
-        failure is RestHttpException -> failure.message ?: PROJECT_UNREACHABLE
-        refused != null -> refused
+private fun projectLoadFailure(failure: Throwable): String =
+    when (failure) {
+        is MacNotPairedException -> PROJECT_NOT_PAIRED
+        is RestHttpException -> failure.message ?: PROJECT_UNREACHABLE
         else -> PROJECT_UNREACHABLE
     }
-}

@@ -342,6 +342,27 @@ class TunnelingChatsClientTest {
         }
 
     @Test
+    fun aRefusedListingThrowsTheTypedErrorWithItsStatus() {
+        val envelope = """{"error":{"message":"busy","type":"server_error","param":null,"code":"busy_retry"}}"""
+        val (chats, _) = client(server(response("503 Service Unavailable", envelope)))
+
+        val refused = assertThrows(RestHttpException::class.java) { runBlocking { chats.list() } }
+
+        assertEquals(503, refused.status)
+        assertEquals("busy_retry", refused.errorCode)
+    }
+
+    @Test
+    fun aReplyWithNoStatusIsNotARefusal() {
+        // The tunnel opened, then closed before the Mac said anything: nothing was refused.
+        val (chats, _) = client(server(""))
+
+        val failure = assertThrows(IllegalStateException::class.java) { runBlocking { chats.list() } }
+
+        assertTrue(failure.toString(), failure !is RestHttpException)
+    }
+
+    @Test
     fun messagesThrowWhenALaterPageFails() {
         val first =
             """{"items":[{"id":"m1","chat_id":"c1","role":"user","content":"hi","created_at":1.0}],""" +

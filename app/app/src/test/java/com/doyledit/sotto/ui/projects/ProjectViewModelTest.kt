@@ -11,12 +11,12 @@ import com.doyledit.sotto.chat.ChatsClient
 import com.doyledit.sotto.chat.ConversationIntent
 import com.doyledit.sotto.chat.ConversationViewModel
 import com.doyledit.sotto.chat.HiddenFilter
+import com.doyledit.sotto.chat.RestHttpException
 import com.doyledit.sotto.chat.StreamEvent
 import com.doyledit.sotto.projects.NoteInfo
 import com.doyledit.sotto.projects.NotesView
 import com.doyledit.sotto.projects.ProjectInfo
 import com.doyledit.sotto.projects.ProjectsRestClient
-import com.doyledit.sotto.projects.RestHttpException
 import com.doyledit.sotto.projects.StubProjectsClient
 import com.doyledit.sotto.projects.StubProjectsRestClient
 import com.doyledit.sotto.session.InMemorySessionStateRepository
@@ -316,6 +316,22 @@ class ProjectViewModelTest {
         }
 
     @Test
+    fun theDefaultProjectsOwnNameIsRefusedBeforeAnyRequest() =
+        runTest(dispatcher) {
+            // A project named "default" with no instructions reads as a leftover default copy,
+            // so the phone would hide it the moment the rename landed.
+            val projects = FakeProjects()
+            val (vm, effects) = loaded(projects)
+
+            vm.onIntent(ProjectIntent.Rename(" default "))
+            advanceUntilIdle()
+
+            assertTrue(projects.calls.isEmpty())
+            assertEquals(PROJECT_NAME_RESERVED, vm.state.value.error)
+            assertTrue(effects.isEmpty())
+        }
+
+    @Test
     fun deletingTheProjectLeavesTheScreen() =
         runTest(dispatcher) {
             val projects = FakeProjects()
@@ -419,16 +435,27 @@ class ProjectViewModelTest {
         }
 
     @Test
-    fun aListingTheMacRefusedSaysWhatItAnswered() =
+    fun aReadTheMacRefusedSaysWhatItAnswered() =
         runTest(dispatcher) {
-            val projects =
-                FakeProjects().apply {
-                    listFailure = IllegalStateException("the Mac returned HTTP 500 listing projects")
-                }
+            // The type says the Mac answered, whatever the message: no prefix is matched.
+            val refused = RestHttpException(500, null, null, null, "the Mac rejected the project read (HTTP 500)")
+            val projects = FakeProjects().apply { listFailure = refused }
             val (vm, effects) = loaded(projects)
 
             assertTrue(effects.isEmpty())
-            assertEquals("the Mac returned HTTP 500 listing projects", vm.state.value.error)
+            assertEquals("the Mac rejected the project read (HTTP 500)", vm.state.value.error)
+            assertTrue(vm.state.value.loadFailed)
+        }
+
+    @Test
+    fun aFailureThatOnlySoundsLikeARefusalIsUnreachable() =
+        runTest(dispatcher) {
+            // A transport fault worded like a refusal is still a Mac that could not be reached.
+            val worded = IllegalStateException("the Mac returned HTTP 500 listing projects")
+            val projects = FakeProjects().apply { listFailure = worded }
+            val (vm, _) = loaded(projects)
+
+            assertEquals(PROJECT_UNREACHABLE, vm.state.value.error)
         }
 
     @Test

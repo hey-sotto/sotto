@@ -24,6 +24,8 @@ class PairingAwareProjectsRestClient(
 
     override suspend fun list(): List<ProjectInfo> = delegate().list()
 
+    override suspend fun find(id: String): ProjectInfo? = delegate().find(id)
+
     override suspend fun create(name: String): ProjectInfo = delegate().create(name)
 
     override suspend fun rename(

@@ -69,7 +69,7 @@ fun VoiceCommandsScreen(
                 navigationIcon = {
                     val back = { if (open == null) onBack() else viewModel.onIntent(VoiceCommandsIntent.Close) }
                     IconButton(onClick = back) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = SpokenText.BACK)
                     }
                 },
             )

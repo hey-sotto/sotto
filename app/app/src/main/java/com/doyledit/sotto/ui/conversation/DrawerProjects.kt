@@ -21,6 +21,7 @@ import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -131,18 +132,22 @@ internal fun ProjectGroups(
     var expanded by rememberSaveable { mutableStateOf(HashMap<String, Boolean>()) }
     for (group in groups) {
         val id = group.project.id
-        val open = expanded[id] ?: group.chats.any { it.id == selectedChatId }
-        ProjectHeader(
-            group = group,
-            expanded = open,
-            onToggle = { expanded = HashMap(expanded).apply { put(id, !open) } },
-            onOpen = { onOpenProject(id) },
-        )
-        if (open) {
-            if (group.chats.isEmpty()) {
-                EmptyLine("No chats in this project yet.", indent = PROJECT_CHAT_INDENT)
+        // Keyed by project, so a reorder (projects follow their newest chat) moves each group's
+        // rows, and their open menus and dialogs, with it.
+        key(id) {
+            val open = expanded[id] ?: group.chats.any { it.id == selectedChatId }
+            ProjectHeader(
+                group = group,
+                expanded = open,
+                onToggle = { expanded = HashMap(expanded).apply { put(id, !open) } },
+                onOpen = { onOpenProject(id) },
+            )
+            if (open) {
+                if (group.chats.isEmpty()) {
+                    EmptyLine("No chats in this project yet.", indent = PROJECT_CHAT_INDENT)
+                }
+                for (chat in group.chats) key(chat.id) { row(chat) }
             }
-            for (chat in group.chats) row(chat)
         }
     }
 }

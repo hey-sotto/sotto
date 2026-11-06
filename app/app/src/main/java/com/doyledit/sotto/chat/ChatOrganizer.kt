@@ -6,6 +6,7 @@ package com.doyledit.sotto.chat
 import com.doyledit.sotto.projects.MacNotPairedException
 import com.doyledit.sotto.projects.ProjectInfo
 import com.doyledit.sotto.projects.ProjectsRestClient
+import com.doyledit.sotto.projects.isReservedProjectName
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -106,10 +107,13 @@ internal class ChatOrganizer(
         chatManager.refresh()
     }
 
-    /** Create a project on the Mac, then read the projects again so the drawer lists it. */
+    /**
+     * Create a project on the Mac, then read the projects again so the drawer lists it. The
+     * default project's own name is refused here as in the name dialog: the drawer would hide it.
+     */
     private fun create(name: String) {
         val trimmed = name.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() || isReservedProjectName(trimmed)) return
         scope.launch {
             runCatching { projectsClient.create(trimmed) }
                 .onSuccess {

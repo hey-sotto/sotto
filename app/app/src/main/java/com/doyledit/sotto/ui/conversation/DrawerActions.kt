@@ -75,6 +75,8 @@ data class DrawerNavigation(
  * @property onNewChat start a new chat.
  * @property onNewProject create a project with the given name (the drawer keeps open).
  * @property onChatAction apply a chat menu action.
+ * @property onRetryAction run the drawer action that failed again (the drawer keeps open).
+ * @property onDismissActionError close a failed drawer action's banner.
  * @property navigation leave for another screen; each closes the drawer first.
  */
 data class DrawerActions(
@@ -82,13 +84,19 @@ data class DrawerActions(
     val onNewChat: () -> Unit,
     val onNewProject: (String) -> Unit,
     val onChatAction: (String, ChatAction) -> Unit,
+    val onRetryAction: () -> Unit,
+    val onDismissActionError: () -> Unit,
     val navigation: DrawerNavigation,
 )
 
 /**
  * Wires the drawer's actions to the ViewModel. Opening a chat, starting a new one, or leaving
- * for another screen closes the drawer as a side effect; a chat's menu actions and creating a
- * project leave it open, so the user can keep managing the list (and sees the new project).
+ * for another screen closes the drawer as a side effect; a chat's menu actions, creating a
+ * project, and a failed action's Retry and Dismiss leave it open, so the user can keep managing
+ * the list (and sees the new project, or why a change failed).
+ *
+ * Build it once per drawer ([androidx.compose.runtime.remember] on these four inputs): a new
+ * instance on every composition would make the drawer recompose with each streamed token.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 fun drawerActions(
@@ -108,6 +116,8 @@ fun drawerActions(
         onNewChat = closing { viewModel.onIntent(ConversationIntent.NewChat) },
         onNewProject = { name -> viewModel.onIntent(ConversationIntent.CreateProject(name)) },
         onChatAction = { id, action -> viewModel.onIntent(chatActionIntent(id, action)) },
+        onRetryAction = { viewModel.onIntent(ConversationIntent.RetryAction) },
+        onDismissActionError = { viewModel.onIntent(ConversationIntent.DismissActionError) },
         navigation =
             DrawerNavigation(
                 onOpenTools = closing(navigation.onOpenTools),

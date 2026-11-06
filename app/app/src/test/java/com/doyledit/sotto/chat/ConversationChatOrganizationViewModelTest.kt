@@ -3,12 +3,13 @@
 
 package com.doyledit.sotto.chat
 
+import com.doyledit.sotto.projects.MacNotPairedException
 import com.doyledit.sotto.projects.NoteInfo
 import com.doyledit.sotto.projects.NotesView
 import com.doyledit.sotto.projects.ProjectInfo
 import com.doyledit.sotto.projects.ProjectsRestClient
-import com.doyledit.sotto.projects.RestHttpException
 import com.doyledit.sotto.projects.StubProjectsClient
+import com.doyledit.sotto.projects.StubProjectsRestClient
 import com.doyledit.sotto.session.InMemorySessionStateRepository
 import com.doyledit.sotto.transport.StubLinkStatusSource
 import kotlinx.coroutines.Dispatchers
@@ -408,6 +409,30 @@ class ConversationChatOrganizationViewModelTest {
 
             assertEquals(listOf("Trips"), rest.created)
             assertNull(vm.state.value.actionError)
+        }
+
+    @Test
+    fun aProjectNamedDefaultIsNeverCreated() =
+        runTest(dispatcher) {
+            val rest = FakeProjectsRestClient(projects)
+            val vm = viewModel(FakeChatsClient(emptyList()), rest)
+
+            vm.onIntent(ConversationIntent.CreateProject(" default "))
+            advanceUntilIdle()
+
+            assertTrue("it would vanish from the drawer as a leftover default", rest.created.isEmpty())
+        }
+
+    @Test
+    fun aCreateOnAnUnpairedPhoneSaysToPairRatherThanThatTheMacRefused() =
+        runTest(dispatcher) {
+            val vm = viewModel(FakeChatsClient(emptyList()), StubProjectsRestClient)
+
+            vm.onIntent(ConversationIntent.CreateProject("Trips"))
+            advanceUntilIdle()
+
+            assertEquals(MacNotPairedException().message, vm.state.value.actionError)
+            assertNull(vm.state.value.error)
         }
 
     @Test

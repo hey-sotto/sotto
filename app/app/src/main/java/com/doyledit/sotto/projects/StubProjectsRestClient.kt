@@ -11,6 +11,8 @@ package com.doyledit.sotto.projects
 object StubProjectsRestClient : ProjectsRestClient {
     override suspend fun list(): List<ProjectInfo> = unpaired()
 
+    override suspend fun find(id: String): ProjectInfo? = unpaired()
+
     override suspend fun create(name: String): ProjectInfo = unpaired()
 
     override suspend fun rename(

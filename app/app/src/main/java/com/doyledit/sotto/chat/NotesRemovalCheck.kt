@@ -4,7 +4,6 @@
 package com.doyledit.sotto.chat
 
 import com.doyledit.sotto.projects.ProjectsRestClient
-import com.doyledit.sotto.projects.RestHttpException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -69,10 +68,6 @@ internal class NotesRemovalCheck(
                 if (failure is CancellationException) throw failure
                 // A 404 is a Mac with no notes, or a project already gone (the change then
                 // fails on its own): there is nothing to warn about.
-                if (failure is RestHttpException && failure.status == HTTP_NOT_FOUND) 0 else null
+                if (failure is RestHttpException && failure.isNotFound) 0 else null
             }
-
-    private companion object {
-        const val HTTP_NOT_FOUND = 404
-    }
 }

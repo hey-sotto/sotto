@@ -16,13 +16,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
+import com.doyledit.sotto.projects.isReservedProjectName
 
 // The project screen's dialogs (and the drawer's New project dialog): naming, instructions,
 // the note editor, and the two delete confirmations. Destructive actions are never one tap.
 
 /**
- * Asks for a name: the drawer's "New project", and the project screen's Rename. A blank name
- * or one over [PROJECT_NAME_LIMIT] characters cannot be confirmed.
+ * Asks for a name: the drawer's "New project", and the project screen's Rename. A blank name,
+ * one over [PROJECT_NAME_LIMIT] characters, or the default project's own name
+ * ([isReservedProjectName]) cannot be confirmed.
  *
  * @param title the dialog's title.
  * @param confirmLabel the confirm button's word.
@@ -38,6 +40,12 @@ fun ProjectNameDialog(
 ) {
     var draft by rememberSaveable { mutableStateOf(current) }
     val trimmed = draft.trim()
+    val problem =
+        when {
+            trimmed.length > PROJECT_NAME_LIMIT -> "At most $PROJECT_NAME_LIMIT characters."
+            isReservedProjectName(trimmed) -> PROJECT_NAME_RESERVED
+            else -> null
+        }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -47,19 +55,14 @@ fun ProjectNameDialog(
                 onValueChange = { draft = it },
                 singleLine = true,
                 label = { Text("Name") },
-                isError = trimmed.length > PROJECT_NAME_LIMIT,
-                supportingText =
-                    if (trimmed.length > PROJECT_NAME_LIMIT) {
-                        { Text("At most $PROJECT_NAME_LIMIT characters.") }
-                    } else {
-                        null
-                    },
+                isError = problem != null,
+                supportingText = problem?.let { { Text(it) } },
             )
         },
         confirmButton = {
             TextButton(
                 onClick = { onConfirm(trimmed) },
-                enabled = trimmed.isNotEmpty() && trimmed.length <= PROJECT_NAME_LIMIT && trimmed != current.trim(),
+                enabled = trimmed.isNotEmpty() && problem == null && trimmed != current.trim(),
             ) {
                 Text(confirmLabel)
             }
