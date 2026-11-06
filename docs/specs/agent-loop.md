@@ -437,7 +437,8 @@ app lifespan):
   recognition and memory recall (recall's embedding request goes to the same Ollama), to
   its end. A model switch (`POST /v1/models/active`) is live for its whole run once it
   passes the chat-capable check (a refused switch, `400 model_not_chat_capable`, never
-  stops a running job), and every
+  stops a running job). The startup pin is live from the moment it starts until its lease
+  ends, like a switch's pin, so no job sends the model a prompt while it loads. Every
   prompt-cache anchor (startup, switch, unlock; section 7.3) is live while it runs, through
   `schedule_anchor`, so no job runs beside one. An owner-run evaluation (`POST
   /v1/eval/run`) is live for its whole run, so no job adds latency or cache evictions to a
@@ -464,7 +465,9 @@ app lifespan):
   waits up to 2 s for it to unwind. A cancel cannot stop a store call already running in a
   worker thread, so jobs make their store calls through `background_work.store_call`,
   which keeps each thread's task until it returns, and the pause also waits, inside the
-  same 2 s, for every such call still running. The job checks the lock before each write,
+  same 2 s, for every such call still running. The note extraction scan (memory.md section
+  11) reads the store through `store_call` too, so the pause waits for a scan in flight,
+  and a scan stops reading once the lock is on. The job checks the lock before each write,
   so with that wait no write reaches a store the lock is closing. Once the lock clears, the worker waits a whole idle
   grace before it starts a job, so it does not race the owner's first turn.
 - A failed job is logged with its key and the worker goes on. Shutdown cancels the running
@@ -527,12 +530,18 @@ locked, and like every job its warms yield to a live turn. Anchoring a prompt wh
 prefix is still cached costs about a second.
 
 A chat warm's key names the prompt rendered for the model in use when it was queued, while
-the warm runs on the model in use when it runs. So a saved model switch to another model
-drops every waiting `warm:` job (`main.drop_warms_for_switch`, called by the switch after
-the pick is saved, which also catches a warm the switch preempted); otherwise a re-anchor
-after the switch would queue the same prompts again under the new model's keys and both
-would run. The switch anchors the default prompt itself (section 7.3). The re-anchor and a
-project's `warm-project:` job carry no model in their keys and stay queued.
+the warm runs on the model in use when it runs. The new model has none of those prompts
+cached, so a saved model switch to another model takes every waiting `warm:` job off the
+queue and queues it again, with its priority, under the key of the prompt it now sends
+(`main.requeue_warms_for_switch`, called by the switch after the pick is saved, which also
+catches a warm the switch preempted). Each warm names its target (`main._ChatWarm`: the
+project and the chat), not its prompt, which is what lets it be keyed again; otherwise a
+re-anchor after the switch would queue the same prompts under the new model's keys and both
+would run, or, had the warm been dropped, the chat the owner opened would read its prompt
+cold on the new model. A warm of the default project's new-chat prompt is not queued again,
+since the switch anchors that prompt itself (section 7.3), and neither is one whose chat or
+project is gone. The re-anchor and a project's `warm-project:` job carry no model in their
+keys and stay queued.
 
 How many project prompts survive an extraction plus its re-anchor on the mini (the runner
 keeps at most 8 GiB of snapshots, section 7.3) has not been measured yet. It is to be

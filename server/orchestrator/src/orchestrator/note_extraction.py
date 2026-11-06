@@ -45,6 +45,7 @@ import re
 import time
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -703,8 +704,8 @@ async def _ask(client: ModelClient, request: ModelRequest, what: str) -> str | N
     """
     parts: list[str] = []
     try:
-        async with asyncio.timeout(MODEL_TIMEOUT_S):
-            async for event in client.stream(request):
+        async with asyncio.timeout(MODEL_TIMEOUT_S), aclosing(client.stream(request)) as stream:
+            async for event in stream:
                 if isinstance(event, TextDelta):
                     parts.append(event.text)
                 elif isinstance(event, Completed):
@@ -1231,7 +1232,9 @@ def quiet_shared_chats(
     its watermark. A turn records its time before its reply is stored, so a chat read
     up to its last reply has a watermark past its last activity. The store is asked
     for shared chats only (``list_chats(shared=True)``), so a private chat is never
-    read, and under store encryption its title is never opened.
+    read, and under store encryption its title is never opened. A store that locks
+    mid-scan ends it before the next read, with nothing due, so a panic's wait for the
+    scan is never spent on pages it would only throw away.
 
     Arguments:
         store: The chat store.
@@ -1244,6 +1247,8 @@ def quiet_shared_chats(
     due: list[Chat] = []
     chats = _pages(lambda cursor: store.list_chats(shared=True, limit=_PAGE, cursor=cursor))
     for chat in chats:
+        if store_locked():
+            return []
         if chat.project_id is None or chat.project_id == default_project_id:
             continue
         if not chat.shared or chat.user_turns == 0:
@@ -1324,8 +1329,10 @@ async def extraction_loop(
     """Scan for quiet shared chats every ``interval_s`` until cancelled.
 
     Skips a scan while the store is locked (a panic, or encryption on with no key):
-    the store is closed or unreadable then. A failed scan is logged and the loop goes
-    on; a cancel (shutdown) propagates out.
+    the store is closed or unreadable then. The scan runs through
+    :func:`~orchestrator.background_work.store_call`, so a panic lock that lands while
+    it reads waits for it before the stores close, as it does for a job's store call.
+    A failed scan is logged and the loop goes on; a cancel (shutdown) propagates out.
 
     Arguments:
         poll: One scan, run on a worker thread (it reads the store).
@@ -1336,7 +1343,7 @@ async def extraction_loop(
         if store_locked():
             continue
         try:
-            await asyncio.to_thread(poll)
+            await store_call(poll)
         except asyncio.CancelledError:
             raise
         except Exception:  # a failed scan must not end the loop

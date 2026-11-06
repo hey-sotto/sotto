@@ -653,33 +653,34 @@ async def _switch_to(
                 code="model_prefs_unwritable",
             ) from exc
         record_pin(model, "loaded")
-        if model != previous:
-            _drop_old_model_warms()
         # The switch is done once the pick is saved. Turns that read `previous` before
         # the save may still be running on it, so its unload waits for them in the
         # background rather than here.
         _schedule_release(previous, model, client, selected)
         schedule_anchor(model, client, anchor)
+        if model != previous:
+            await _requeue_old_model_warms()
     return ActiveModelResponse(active=model)
 
 
-def _drop_old_model_warms() -> None:
-    """Drop the chat warms queued for the model a saved switch replaced, best-effort.
+async def _requeue_old_model_warms() -> None:
+    """Queue the chat warms waiting under the old model's keys again, best-effort.
 
-    Their keys name the old model's prompt, so after the switch they would warm the
-    same prompts a second time under new keys (agent-loop.md 7.5). Runs on the event
-    loop after the switch marked itself live, so a warm the switch preempted (put
-    back at the front of the queue) is dropped too.
+    Their keys name the prompts rendered for the model a saved switch replaced, and
+    the new model has none of them cached, so each is queued again under the key of
+    the prompt it now sends (agent-loop.md 7.5). Runs after the switch marked itself
+    live, so a warm the switch preempted (put back at the front of the queue) is
+    queued again too. Nothing it queues runs before the switch and its anchor end.
     """
     from orchestrator import main
 
     try:
-        dropped = main.drop_warms_for_switch()
+        requeued = await main.requeue_warms_for_switch()
     except Exception:
-        logger.warning("could not drop the old model's queued warms", exc_info=True)
+        logger.warning("could not queue the waiting prompt warms for the new model", exc_info=True)
         return
-    if dropped:
-        logger.info("dropped %d queued prompt warm(s) for the previous model", len(dropped))
+    if requeued:
+        logger.info("queued %d prompt warm(s) again for the new model", len(requeued))
 
 
 async def _refuse_if_cannot_chat(model: str, client: ModelManagementClient) -> None:

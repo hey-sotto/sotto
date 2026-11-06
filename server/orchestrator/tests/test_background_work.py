@@ -13,6 +13,7 @@ streamed, failed before running, and voice) marks itself live and ends.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import threading
 import time
@@ -770,10 +771,14 @@ async def test_a_switch_preempts_a_running_job(
         await queue.aclose()
 
 
-async def test_a_switch_drops_the_old_models_waiting_warms(
+async def test_a_switch_takes_the_old_models_waiting_warms(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A saved switch drops the warms keyed to the old model; other work stays queued."""
+    """A saved switch takes the warms keyed to the old model; other work stays queued.
+
+    A warm that names no chat to warm again (here a bare function) is not queued
+    again; ``test_project_warm`` covers a chat's warm, which is.
+    """
     from orchestrator import models_rest
 
     queue = BackgroundModelWork()
@@ -1160,3 +1165,37 @@ async def test_a_panic_pause_waits_for_a_store_call_already_in_its_thread(
     await asyncio.to_thread(work.pause_for_panic)
 
     assert finished.is_set(), "the pause returned while the store write was still running"
+
+
+async def test_a_panic_pause_waits_for_the_extraction_scan_in_its_thread(
+    work: BackgroundModelWork,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The quiet-chat scan reads the store on a thread, so the pause waits for it too."""
+    from orchestrator.note_extraction import extraction_loop
+
+    monkeypatch.setattr(panic, "is_locked", lambda: False)
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def scan() -> None:
+        if entered.is_set():
+            return
+        entered.set()
+        release.wait(5)
+        finished.set()
+
+    loop = asyncio.create_task(extraction_loop(scan, interval_s=0.01))
+    try:
+        await _until(entered.is_set)
+        threading.Timer(0.2, release.set).start()
+
+        await asyncio.to_thread(work.pause_for_panic)
+
+        assert finished.is_set(), "the pause returned while the scan was still reading"
+    finally:
+        release.set()
+        loop.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await loop

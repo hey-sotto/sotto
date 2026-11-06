@@ -387,7 +387,9 @@ the **phone edge** and in **packaging**:
   `model_usage.acquire(..., on_release=background_work.turn_finished)`, so the buffered
   return, the streamed last byte, a disconnect and a failure all end it through the one
   idempotent release); a voice turn from the start of its stream (`voice._as_live_turn`,
-  before STT and recall); a model switch for its whole run; and every anchor while it runs
+  before STT and recall); a model switch for its whole run; the startup pin until its lease
+  ends (`_start_startup_pin` marks it the same way, so no job prompts a model that is still
+  loading); and every anchor while it runs
   (`schedule_anchor` marks it and ends the mark through the anchor lease's `on_release`); an
   owner-run evaluation (`POST /v1/eval/run`) is live for its whole worker, so no job adds
   latency or evictions to a report that outranks the packaged verdict.
@@ -403,7 +405,10 @@ the **phone edge** and in **packaging**:
   stop a store call already in its worker thread, so a job makes its store calls through
   `background_work.store_call` (a shielded `to_thread` tracked process-wide) and the pause
   also waits, inside the same bound, for every such call still running; a new job must not
-  use a bare `asyncio.to_thread` for a store write. A job submitted with `low_priority=True`
+  use a bare `asyncio.to_thread` for a store write, and neither may anything else that reads
+  the store in the background (the extraction scan runs through `store_call` and stops
+  paging once the lock is on, so a panic waits for it rather than closing the store under
+  it). A job submitted with `low_priority=True`
   runs only once no normal job waits (`pending_keys()` lists normal keys first); the same
   key at normal priority lifts it, and a low resubmission never lowers it. The grace
   restarts when the lock clears. A background job must not call `turn_started` itself, since it is not a live turn.
@@ -476,9 +481,13 @@ the **phone edge** and in **packaging**:
   the chat used last (`main._recent_chat`, stamped by `_remember_recent_chat` when a chat is
   opened through `POST /v1/chats/{id}/warm` and from `record_user_turn`, so every stored text
   or voice turn counts) when that was within `NOTES_SESSION_GAP_S`; it queues nothing while
-  locked. A saved switch to another model drops every waiting `warm:` job
-  (`main.drop_warms_for_switch` over `discard_pending(where)`), since those keys name the old
-  model's prompt and would otherwise be warmed again under the new keys. How many project prompts
+  locked. A saved switch to another model queues every waiting `warm:` job again under the
+  new model's key, keeping its priority (`main.requeue_warms_for_switch` over
+  `take_pending(where)`, a preempted warm included), since those keys name the old model's
+  prompt and the new model has none of them cached; a dropped warm would leave the opened
+  chat cold. A chat warm is a `main._ChatWarm` (project and chat), not a partial, so it can
+  be keyed again; one for the default project's new-chat prompt is skipped, since the switch
+  anchors it. How many project prompts
   survive an extraction plus its re-anchor on the mini is still to be measured at deploy and
   recorded in agent-loop.md 7.5. The warm callback runs inside the same
   worker-thread call as each changing write, so a job preempted after its write still warms,

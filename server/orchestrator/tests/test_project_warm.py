@@ -712,34 +712,85 @@ async def test_a_store_false_turn_marks_no_chat(
     assert main._recent_chat is None
 
 
-# --- a model switch drops the old model's waiting warms ------------------------
+# --- a model switch queues the waiting warms again for the new model -----------
+
+_NEXT_TAG = "warm:next-model"
 
 
-async def test_a_model_switch_drops_warms_keyed_to_the_old_model(
+async def test_a_model_switch_requeues_warms_under_the_new_models_keys(
     client: httpx.AsyncClient,
     isolated_store: ChatStore,
     model: _Recorder,
     idle_queue: BackgroundModelWork,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Warms queued under the old model's keys go, so no prompt is warmed twice.
+    """A warm queued for the old model is queued again under the new model's key.
 
+    The new model has none of the old prompts cached, so dropping the warm would
+    leave the opened chat's first turn cold. A low-priority warm keeps its priority.
     The re-anchor (keys computed when it runs) and a project warm (keyed by the
-    project) carry no model in their key and stay.
+    project) carry no model in their key and stay where they are.
     """
     main.default_project()
-    project = isolated_store.create_project("Garden")
-    isolated_store.add_note(project.id, None, "The tomatoes go in the north bed.")
-    chat = isolated_store.create_chat(project.id)
-    assert (await client.post(f"/v1/chats/{chat.id}/warm")).status_code == 202
+    garden = isolated_store.create_project("Garden")
+    isolated_store.add_note(garden.id, None, "The tomatoes go in the north bed.")
+    opened = isolated_store.create_chat(garden.id)
+    kitchen = isolated_store.create_project("Kitchen", instructions="Cook.")
+    recent = isolated_store.create_chat(kitchen.id)
+    assert (await client.post(f"/v1/chats/{opened.id}/warm")).status_code == 202
     await _until(lambda: len(idle_queue.pending_keys()) == 1)
+    [old_opened] = idle_queue.pending_keys()
 
     async def nothing() -> None:
         return None
 
-    idle_queue.submit(f"warm-project:{project.id}", nothing)
+    idle_queue.submit(f"warm-project:{garden.id}", nothing)
     idle_queue.submit(main.REANCHOR_KEY, nothing, low_priority=True)
+    old_recent = await asyncio.to_thread(main._submit_warm, kitchen, recent.id, low_priority=True)
+    assert idle_queue.pending_keys() == [
+        old_opened,
+        f"warm-project:{garden.id}",
+        main.REANCHOR_KEY,
+        old_recent,
+    ]
 
-    main.drop_warms_for_switch()
+    # The switch is saved: the model in use is now one whose prompt differs.
+    notes = {_NEXT_TAG: "Keep replies short."}
+    monkeypatch.setattr(_DEFAULT_ASSEMBLER, "_notes_for", notes.get)
+    monkeypatch.setenv("SOTTO_MODEL", _NEXT_TAG)
+    requeued = await main.requeue_warms_for_switch()
 
-    assert idle_queue.pending_keys() == [f"warm-project:{project.id}", main.REANCHOR_KEY]
+    new_opened = warm_key(
+        *_DEFAULT_ASSEMBLER.build_system(main.warm_context(garden, opened.id), model=_NEXT_TAG)
+    )
+    new_recent = warm_key(
+        *_DEFAULT_ASSEMBLER.build_system(main.warm_context(kitchen, recent.id), model=_NEXT_TAG)
+    )
+    assert new_opened != old_opened
+    assert new_recent != old_recent
+    assert requeued == [new_opened, new_recent]
+    assert idle_queue.pending_keys() == [
+        f"warm-project:{garden.id}",
+        new_opened,
+        main.REANCHOR_KEY,
+        new_recent,
+    ]
+
+
+@pytest.mark.usefixtures("isolated_store")
+async def test_a_model_switch_does_not_requeue_the_prompt_it_anchors(
+    model: _Recorder,
+    idle_queue: BackgroundModelWork,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The default project's new-chat prompt is anchored by the switch itself."""
+    default = main.default_project()
+    await asyncio.to_thread(main._submit_warm, default, None, low_priority=True)
+    await _until(lambda: len(idle_queue.pending_keys()) == 1)
+
+    monkeypatch.setenv("SOTTO_MODEL", _NEXT_TAG)
+    requeued = await main.requeue_warms_for_switch()
+    await asyncio.sleep(0.05)
+
+    assert requeued == []
+    assert idle_queue.pending_keys() == []

@@ -846,7 +846,7 @@ def update_chat(chat_id: str, body: ChatUpdate) -> ChatOut:
     if present - {"title"}:
         # Making a chat private or moving it drops its notes from its project.
         before = store.get_chat(chat_id) if shared is False or target is not UNSET else None
-        with _warm_if_notes_change(store, before.project_id if before is not None else None):
+        with _warm_if_notes_change(store, before):
             try:
                 chat = store.update_chat(
                     chat_id,
@@ -927,35 +927,40 @@ def _warm_project(project_id: str) -> None:
 
 
 @contextlib.contextmanager
-def _warm_if_notes_change(store: ChatStore, project_id: str | None) -> Iterator[None]:
+def _warm_if_notes_change(store: ChatStore, chat: Chat | None) -> Iterator[None]:
     """Warm a project's prompt when the write in the block changes its notes block.
 
     A chat made private or moved out drops its notes, and a deleted chat takes its
     notes with it, but only a chat that had live notes changes the block, so the
-    block is compared rather than warmed after every such write. A write that
-    raises warms nothing, and a read of the block that fails is logged and skips
-    the warm rather than failing the write's response.
+    block is compared rather than warmed after every such write. A chat with no live
+    note in its project cannot change the block, so for it the notes are read once
+    and the write runs with no read after it. A write that raises warms nothing,
+    and a read of the block that fails is logged and skips the warm rather than
+    failing the write's response.
 
     Arguments:
         store: The chat store.
-        project_id: The project the chat was in before the write, or None.
+        chat: The chat as it was before the write, or None.
 
     Yields:
         Nothing; the write runs inside the block.
     """
-    if project_id is None:
+    if chat is None or chat.project_id is None:
         yield
         return
-    read = True
-    before: str | None = None
+    project_id = chat.project_id
+    notes: list[ProjectNote] = []
     try:
-        before = render_notes_block(store.list_notes(project_id))
+        notes = store.list_notes(project_id)
     except Exception:
         _log_unread_notes(project_id)
-        read = False
-    yield
-    if not read:
+    # Only a chat with a live note in the project can change its block (and a failed
+    # read leaves nothing to compare against).
+    if not any(note.chat_id == chat.id for note in notes):
+        yield
         return
+    before = render_notes_block(notes)
+    yield
     try:
         after = render_notes_block(store.list_notes(project_id))
     except Exception:
@@ -990,8 +995,7 @@ def delete_chat(chat_id: str) -> Response:
         APIError: 404 when no such chat exists.
     """
     store = get_store()
-    chat = store.get_chat(chat_id)
-    with _warm_if_notes_change(store, chat.project_id if chat is not None else None):
+    with _warm_if_notes_change(store, store.get_chat(chat_id)):
         try:
             store.delete_chat(chat_id)
         except KeyError as exc:

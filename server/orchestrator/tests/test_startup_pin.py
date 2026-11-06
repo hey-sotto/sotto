@@ -99,6 +99,29 @@ async def test_a_failed_startup_pin_warns_and_the_server_still_starts(
     )
 
 
+async def test_the_startup_pin_holds_background_work_off_until_it_ends(
+    startup_pin_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Like a switch's pin, the startup pin is a live turn for the background queue.
+
+    So no extraction or warm sends the model a prompt while it loads, or before the
+    anchor that follows it.
+    """
+    from orchestrator import models_rest
+    from orchestrator.background_work import background_work
+
+    monkeypatch.setattr(main, "model_prefs", ModelPrefs(tmp_path / "p.json"))
+    monkeypatch.setenv("SOTTO_MODEL", "env:tag")
+    startup_pin_client.gate = asyncio.Event()
+    before = background_work.live_turns
+    async with main.lifespan(main.app):
+        assert background_work.live_turns == before + 1
+        startup_pin_client.gate.set()
+        await _pin_finished()
+        await models_rest.wait_for_pending_anchors()
+        assert background_work.live_turns == before
+
+
 async def test_a_client_without_pin_skips_the_startup_pin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

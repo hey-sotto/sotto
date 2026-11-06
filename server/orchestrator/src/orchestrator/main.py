@@ -48,6 +48,7 @@ import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
 
 from fastapi import Depends, FastAPI, Header, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -69,7 +70,7 @@ from orchestrator.audio import router as audio_router
 from orchestrator.audio_contract import PEER_HEADER
 from orchestrator.audit import AuditLog, MetadataScrubbingAuditLog
 from orchestrator.audit_rest import router as audit_router
-from orchestrator.background_work import background_work, store_call
+from orchestrator.background_work import background_work, store_call, store_locked
 from orchestrator.chat_organization import (
     NOTES_SESSION_GAP_S,
     PROMOTE_AFTER_USER_TURNS,
@@ -305,7 +306,9 @@ def _start_startup_pin() -> asyncio.Task[None] | None:
     model is loaded, and if it is still the model in use, the pin starts the prompt
     cache anchor on it (:func:`anchor_prompt_cache`, through
     :func:`orchestrator.models_rest.schedule_anchor`), which takes its own hold on the
-    model before the pin lets go.
+    model before the pin lets go. Like a switch's pin, it is a live turn for the
+    background work queue (:mod:`orchestrator.background_work`) until its lease ends,
+    so no job sends the model a prompt while it loads or before the anchor runs.
 
     Returns:
         The pin task, or None when the model client cannot pin.
@@ -314,7 +317,8 @@ def _start_startup_pin() -> asyncio.Task[None] | None:
     if client is None:
         return None
     tag = selected_model()
-    lease = model_usage.acquire(tag)
+    background_work.turn_started()
+    lease = model_usage.acquire(tag, on_release=background_work.turn_finished)
     record_pin(tag, "loading")
     task = asyncio.create_task(_pin_selected_model_on_startup(client, tag, lease))
     # The pin releases the lease itself when it ends; this covers a task cancelled
@@ -360,14 +364,10 @@ _ANCHOR_TIMEOUT_S = 120.0
 _anchor_after_unlock: tuple[object, str] | None = None
 
 
-def _store_locked() -> bool:
-    """Whether the store cannot be read right now: a panic lock, or no session key.
-
-    Returns:
-        True when the orchestrator is locked, or store encryption is on and no key is
-        held yet (before the phone delivers it).
-    """
-    return panic.is_locked() or (crypto.encryption_enabled() and not crypto.is_unlocked())
+# Whether the store cannot be read right now: a panic lock, or store encryption on
+# with no key held yet (before the phone delivers it). One predicate with the
+# background work queue's, kept under this name so a test can patch it here.
+_store_locked = store_locked
 
 
 def _anchor_once_unlocked() -> None:
@@ -577,7 +577,7 @@ def submit_project_warm(project_id: str) -> str | None:
     if store.get_project(project_id) is None:
         return None
     key = f"warm-project:{project_id}"
-    background_work.submit(key, functools.partial(_run_warm, project_id, None))
+    background_work.submit(key, _ChatWarm(project_id, None))
     return key
 
 
@@ -604,20 +604,56 @@ def _remember_recent_chat(chat_id: str) -> None:
     _recent_chat = (chat_id, _wall_clock())
 
 
-def drop_warms_for_switch() -> list[str]:
-    """Drop the waiting chat warms after a model switch was saved.
+async def requeue_warms_for_switch() -> list[str]:
+    """Queue the waiting chat warms again under the new model's keys, after a switch.
 
     A chat warm is keyed by the prompt rendered for the model in use when it was
     queued (``warm:``, :func:`warm_key`), and it runs on the model in use when it runs.
-    After a switch, a warm queued for the old model would send a prompt the new
-    model's key does not dedupe with, so the same prompt could be warmed twice. The
-    switch anchors the default prompt itself, and the re-anchor and project warms
-    carry no model in their keys (they render when they run), so they stay.
+    After a switch the new model has none of those prompts cached, so each waiting
+    warm (a warm the switch preempted included) is taken off the queue and queued
+    again under the key of the prompt it now sends, keeping its priority, so it still
+    dedupes with any warm queued later for the same prompt. A warm of the default
+    project's new-chat prompt is not queued again, since the switch anchors that
+    prompt itself (agent-loop.md 7.3), nor is one whose chat or project is gone. The
+    re-anchor and project warms carry no model in their keys (they render when they
+    run), so they stay where they are.
+
+    Takes the warms off the queue in one step on the event loop, then reads the store
+    on a worker thread (:func:`store_call`).
 
     Returns:
-        The keys dropped.
+        The keys queued again.
     """
-    return background_work.discard_pending(lambda key: key.startswith("warm:"))
+    taken = background_work.take_pending(lambda key: key.startswith("warm:"))
+    warms = [(job, low) for _key, job, low in taken if isinstance(job, _ChatWarm)]
+    if not warms:
+        return []
+    return await store_call(_requeue_warms, warms)
+
+
+def _requeue_warms(warms: list[tuple[_ChatWarm, bool]]) -> list[str]:
+    """Queue chat warms again under the keys of the model in use. Runs on a worker thread.
+
+    Arguments:
+        warms: Each warm taken off the queue, with whether it was low priority.
+
+    Returns:
+        The keys queued, each once.
+    """
+    if _store_locked():
+        return []
+    anchored = _warm_key_for(_anchor_context())
+    queued: dict[str, None] = {}
+    for warm, low_priority in warms:
+        ctx = _warm_target(warm.project_id, warm.chat_id)
+        if ctx is None:
+            continue
+        key = _warm_key_for(ctx)
+        if key == anchored:
+            continue
+        background_work.submit(key, warm, low_priority=low_priority)
+        queued[key] = None
+    return list(queued)
 
 
 class _CallCountingClient:
@@ -767,12 +803,42 @@ def _submit_warm(project: Project, chat_id: str | None, *, low_priority: bool = 
     Returns:
         The queued job's key.
     """
-    ctx = warm_context(project, chat_id)
-    key = warm_key(*_DEFAULT_ASSEMBLER.build_system(ctx, model=selected_model()))
-    background_work.submit(
-        key, functools.partial(_run_warm, project.id, chat_id), low_priority=low_priority
-    )
+    key = _warm_key_for(warm_context(project, chat_id))
+    background_work.submit(key, _ChatWarm(project.id, chat_id), low_priority=low_priority)
     return key
+
+
+def _warm_key_for(ctx: TurnContext) -> str:
+    """Return the warm key of the system message ``ctx`` renders for the model in use.
+
+    Arguments:
+        ctx: A turn context from :func:`warm_context`.
+
+    Returns:
+        The background work key, ``warm:<hex digest>`` (:func:`warm_key`).
+    """
+    return warm_key(*_DEFAULT_ASSEMBLER.build_system(ctx, model=selected_model()))
+
+
+@dataclass(frozen=True, slots=True)
+class _ChatWarm:
+    """One queued warm of a chat's prompt, as a background job.
+
+    It names its target rather than its prompt, so a model switch can queue it again
+    under the key of the prompt it will send on the new model
+    (:func:`requeue_warms_for_switch`).
+
+    Arguments:
+        project_id: The project the warm was queued for.
+        chat_id: The chat to warm, or None for a new chat in the project.
+    """
+
+    project_id: str
+    chat_id: str | None
+
+    async def __call__(self) -> None:
+        """Run the warm (:func:`_run_warm`)."""
+        await _run_warm(self.project_id, self.chat_id)
 
 
 def _warm_target(project_id: str, chat_id: str | None) -> TurnContext | None:

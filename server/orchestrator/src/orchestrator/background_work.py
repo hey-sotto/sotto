@@ -14,11 +14,11 @@ A live turn marks itself with :meth:`BackgroundModelWork.turn_started` and ends
 with :meth:`BackgroundModelWork.turn_finished`. A text turn is live from the moment
 it takes the model lease until it gives the lease back; a voice turn from the start
 of its stream (before speech recognition and recall) to its end; a model switch for
-its whole run; and a prompt-cache anchor while it runs. Anything that marks a turn
-cancels the running job and puts it back at the front of the queue, so it reruns
-from the start once the model is free again. A job must therefore be safe to cancel
-at any ``await`` and safe to run again (a warm sends the same prompt; an extraction
-reads past its own watermark).
+its whole run; the startup pin until it ends; and a prompt-cache anchor while it runs.
+Anything that marks a turn cancels the running job and puts it back at the front of
+the queue, so it reruns from the start once the model is free again. A job must
+therefore be safe to cancel at any ``await`` and safe to run again (a warm sends the
+same prompt; an extraction reads past its own watermark).
 
 A job reads the model in use (``main.selected_model()``) and takes its
 ``model_usage`` lease in the same step **when it runs**, never when it is
@@ -263,6 +263,26 @@ class BackgroundModelWork:
         self._pending[key] = _Entry(job, low_priority)
         self._notify()
 
+    def take_pending(self, where: Callable[[str], bool]) -> list[tuple[str, Job, bool]]:
+        """Remove the waiting jobs whose key matches and hand them back. A running job stays.
+
+        Call it on the worker's loop (or before the worker starts), like every other
+        change to the queue but :meth:`submit`.
+
+        Arguments:
+            where: Picks the keys to take.
+
+        Returns:
+            Each job taken as ``(key, job, low_priority)``, in the order it would
+            have run.
+        """
+        taken: list[tuple[str, Job, bool]] = []
+        for key in self.pending_keys():
+            if where(key):
+                entry = self._pending.pop(key)
+                taken.append((key, entry.job, entry.low_priority))
+        return taken
+
     def discard_pending(self, where: Callable[[str], bool] | None = None) -> list[str]:
         """Drop waiting jobs, every one or those whose key matches. A running job stays.
 
@@ -272,10 +292,7 @@ class BackgroundModelWork:
         Returns:
             The keys dropped.
         """
-        dropped = [key for key in self._pending if where is None or where(key)]
-        for key in dropped:
-            del self._pending[key]
-        return dropped
+        return [key for key, _job, _low in self.take_pending(where or (lambda _key: True))]
 
     def turn_started(self) -> None:
         """Mark a live turn as using the model, cancelling the running job.
