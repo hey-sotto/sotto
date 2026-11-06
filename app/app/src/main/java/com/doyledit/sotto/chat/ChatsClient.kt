@@ -19,11 +19,14 @@ package com.doyledit.sotto.chat
  */
 interface ChatsClient {
     /**
-     * Lists the owner's chats, most recent first.
+     * Lists the owner's chats, most recently active first, following every page.
      *
+     * @param hidden which hidden voice chats to include; the default [HiddenFilter.ANY]
+     *     lists everything, since the server's own default leaves hidden chats out and the
+     *     drawer needs to count them.
      * @return the chats, or an empty list when none exist.
      */
-    suspend fun list(): List<Chat>
+    suspend fun list(hidden: HiddenFilter = HiddenFilter.ANY): List<Chat>
 
     /**
      * Renames a chat, setting or clearing its title.
@@ -52,4 +55,44 @@ interface ChatsClient {
      * @return the messages, oldest first, or an empty list when the chat is empty.
      */
     suspend fun messages(id: String): List<ChatMessage>
+
+    /**
+     * Changes a chat's flags or project. Only the arguments given (non-null) are sent, so
+     * every other field keeps its stored value (data-and-rest.md 4.8).
+     *
+     * @param id the chat to change.
+     * @param pinned pin or unpin the chat.
+     * @param hidden only `false` is accepted by the Mac: it keeps a voice chat in the list.
+     * @param shared whether the chat feeds its project's notes.
+     * @param projectId the project to move the chat into. Always a real project id: moving
+     *     to "No project" names the default project's id, never null.
+     * @return the updated chat.
+     */
+    suspend fun update(
+        id: String,
+        pinned: Boolean? = null,
+        hidden: Boolean? = null,
+        shared: Boolean? = null,
+        projectId: String? = null,
+    ): Chat
+
+    /**
+     * Asks the Mac to warm the prompt for a chat's next turn. Fire and forget: a failure is
+     * logged and swallowed, never thrown.
+     *
+     * @param id the chat the owner just opened.
+     */
+    suspend fun warm(id: String)
+}
+
+/** Which hidden voice chats a chat listing includes, sent as the `hidden` query literal. */
+enum class HiddenFilter(val wire: String) {
+    /** Hidden and visible chats together. */
+    ANY("any"),
+
+    /** Only the hidden voice chats (the "Voice commands" screen). */
+    ONLY("true"),
+
+    /** Only the chats in the list, no hidden voice chats. */
+    EXCLUDE("false"),
 }

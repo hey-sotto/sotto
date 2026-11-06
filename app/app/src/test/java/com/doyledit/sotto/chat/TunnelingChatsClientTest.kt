@@ -80,8 +80,120 @@ class TunnelingChatsClientTest {
             val result = chats.list()
 
             // The project rides along so opening a chat can address it under its project (#444).
-            assertEquals(listOf(Chat("c1", "Groceries", 2.0, "p-default"), Chat("c2", null, 1.0)), result)
-            assertTrue(connector.lastRequest(), connector.lastRequest().contains("GET /v1/chats?limit=200 HTTP/1.1"))
+            // With no last_activity_at (an older Mac), the sort key falls back to created_at.
+            val expected =
+                listOf(
+                    Chat("c1", "Groceries", 2.0, "p-default", lastActivityAt = 2.0),
+                    Chat("c2", null, 1.0, lastActivityAt = 1.0),
+                )
+            assertEquals(expected, result)
+            val request = connector.lastRequest()
+            assertTrue(request, request.contains("GET /v1/chats?limit=200&hidden=any HTTP/1.1"))
+        }
+
+    @Test
+    fun listDrainsAllPages() =
+        runBlocking {
+            val first = """{"items":[{"id":"c1","created_at":3.0}],"next_cursor":"cur+1"}"""
+            val last = """{"items":[{"id":"c2","created_at":2.0},{"id":"c3","created_at":1.0}],"next_cursor":null}"""
+            val (chats, connector) = client(server(response("200 OK", first)), server(response("200 OK", last)))
+
+            val result = chats.list()
+
+            assertEquals(listOf("c1", "c2", "c3"), result.map { it.id })
+            val second = connector.requests[1].toByteArray().decodeToString()
+            assertTrue(second, second.contains("GET /v1/chats?limit=200&hidden=any&cursor=cur%2B1 HTTP/1.1"))
+        }
+
+    @Test
+    fun listStopsAtThePageCap() =
+        runBlocking {
+            val endless = Array(3) { server(response("200 OK", """{"items":[{"id":"c$it"}],"next_cursor":"again"}""")) }
+            val connector = FakeConnector(*endless)
+            val chats = TunnelingChatsClient(connector, MacPeer(MAC), maxChatPages = 3)
+
+            assertEquals(listOf("c0", "c1", "c2"), chats.list().map { it.id })
+            assertEquals(3, connector.requests.size)
+        }
+
+    @Test
+    fun listSendsTheHiddenFilterLiteral() =
+        runBlocking {
+            val empty = response("200 OK", """{"items":[],"next_cursor":null}""")
+            val (chats, connector) = client(server(empty), server(empty))
+
+            chats.list(HiddenFilter.ONLY)
+            assertTrue(connector.lastRequest(), connector.lastRequest().contains("&hidden=true HTTP/1.1"))
+            chats.list(HiddenFilter.EXCLUDE)
+            assertTrue(connector.lastRequest(), connector.lastRequest().contains("&hidden=false HTTP/1.1"))
+        }
+
+    @Test
+    fun updateSendsOnlyGivenFields() =
+        runBlocking {
+            val updated =
+                """{"id":"c1","project_id":"p1","title":"T","created_at":2.0,"origin":"wake","hidden":false,""" +
+                    """"pinned":true,"shared":false,"last_activity_at":9.5,"user_turns":3}"""
+            val (chats, connector) = client(server(response("200 OK", updated)), server(response("200 OK", updated)))
+
+            val result = chats.update("c1", pinned = true)
+
+            assertEquals(
+                Chat("c1", "T", 2.0, "p1", origin = "wake", pinned = true, lastActivityAt = 9.5, userTurns = 3),
+                result,
+            )
+            val first = connector.requests[0].toByteArray().decodeToString()
+            assertTrue(first, first.contains("PATCH /v1/chats/c1 HTTP/1.1"))
+            assertEquals("""{"pinned":true}""", first.substringAfter("\r\n\r\n"))
+
+            chats.update("c1", hidden = false, shared = true, projectId = "p2")
+            val second = connector.lastRequest().substringAfter("\r\n\r\n")
+            assertEquals("""{"hidden":false,"shared":true,"project_id":"p2"}""", second)
+        }
+
+    @Test
+    fun updateThrowsWhenTheMacRefuses() {
+        val (chats, _) = client(server(response("409 Conflict", """{"error":{"code":"chat_not_in_project"}}""")))
+
+        assertThrows(IllegalStateException::class.java) { runBlocking { chats.update("c1", shared = true) } }
+    }
+
+    @Test
+    fun warmPostsWithNoBodyAndSwallowsFailures() =
+        runBlocking {
+            val (chats, connector) =
+                client(server(noContent("202 Accepted")), server(response("404 Not Found", "{}")))
+
+            chats.warm("c1")
+            val request = connector.lastRequest()
+            assertTrue(request, request.contains("POST /v1/chats/c1/warm HTTP/1.1"))
+            assertTrue(request, !request.contains("Content-Length"))
+
+            chats.warm("gone") // a 404 is logged, not thrown
+        }
+
+    @Test
+    fun warmSwallowsATransportFault() =
+        runBlocking {
+            val tunnelErr = """{"id":"2","ok":false,"error":{"code":"dial_timeout","message":"x"}}"""
+            val connector = FakeConnector((HELLO_OK + "\n" + tunnelErr + "\n").toByteArray())
+
+            TunnelingChatsClient(connector, MacPeer(MAC)).warm("c1")
+        }
+
+    @Test
+    fun unknownFieldsIgnored() =
+        runBlocking {
+            val page =
+                """{"items":[{"id":"c1","title":"A","future_field":{"x":1},"created_at":4.0,""" +
+                    """"hidden":true,"origin":"wake","user_turns":2,"last_activity_at":6.0}],""" +
+                    """"next_cursor":null,"total":99}"""
+            val (chats, _) = client(server(response("200 OK", page)))
+
+            val result = chats.list().single()
+
+            val expected = Chat("c1", "A", 4.0, origin = "wake", hidden = true, lastActivityAt = 6.0, userTurns = 2)
+            assertEquals(expected, result)
         }
 
     @Test
@@ -96,6 +208,16 @@ class TunnelingChatsClientTest {
             val request = connector.lastRequest()
             assertTrue(request, request.contains("PATCH /v1/chats/c1 HTTP/1.1"))
             assertTrue(request, request.contains("\"title\":\"Renamed\""))
+        }
+
+    @Test
+    fun clearingATitleSendsAnExplicitNull() =
+        runBlocking {
+            val (chats, connector) = client(server(response("200 OK", """{"id":"c1"}""")))
+
+            chats.rename("c1", "  ")
+
+            assertEquals("""{"title":null}""", connector.lastRequest().substringAfter("\r\n\r\n"))
         }
 
     @Test

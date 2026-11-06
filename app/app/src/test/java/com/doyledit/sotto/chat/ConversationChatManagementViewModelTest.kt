@@ -63,7 +63,7 @@ class ConversationChatManagementViewModelTest {
         val renamed = mutableListOf<Pair<String, String?>>()
         var messagesById: Map<String, List<ChatMessage>> = emptyMap()
 
-        override suspend fun list(): List<Chat> = store.toList()
+        override suspend fun list(hidden: HiddenFilter): List<Chat> = store.toList()
 
         override suspend fun rename(
             id: String,
@@ -79,6 +79,16 @@ class ConversationChatManagementViewModelTest {
         }
 
         override suspend fun messages(id: String): List<ChatMessage> = messagesById[id].orEmpty()
+
+        override suspend fun update(
+            id: String,
+            pinned: Boolean?,
+            hidden: Boolean?,
+            shared: Boolean?,
+            projectId: String?,
+        ): Chat = error("unused in this test")
+
+        override suspend fun warm(id: String) = Unit
     }
 
     /**
@@ -97,7 +107,7 @@ class ConversationChatManagementViewModelTest {
             gate(id).complete(Unit)
         }
 
-        override suspend fun list(): List<Chat> = store.toList()
+        override suspend fun list(hidden: HiddenFilter): List<Chat> = store.toList()
 
         override suspend fun rename(
             id: String,
@@ -110,6 +120,16 @@ class ConversationChatManagementViewModelTest {
             gate(id).await()
             return messagesById[id].orEmpty()
         }
+
+        override suspend fun update(
+            id: String,
+            pinned: Boolean?,
+            hidden: Boolean?,
+            shared: Boolean?,
+            projectId: String?,
+        ): Chat = error("unused in this test")
+
+        override suspend fun warm(id: String) = Unit
     }
 
     private fun viewModel(chats: ChatsClient) =
@@ -270,7 +290,7 @@ class ConversationChatManagementViewModelTest {
         var listCalls = 0
         var failList = false
 
-        override suspend fun list(): List<Chat> {
+        override suspend fun list(hidden: HiddenFilter): List<Chat> {
             listCalls++
             if (failList) error("the Mac went away")
             return listing
@@ -284,6 +304,16 @@ class ConversationChatManagementViewModelTest {
         override suspend fun delete(id: String) = error("unused in this test")
 
         override suspend fun messages(id: String): List<ChatMessage> = emptyList()
+
+        override suspend fun update(
+            id: String,
+            pinned: Boolean?,
+            hidden: Boolean?,
+            shared: Boolean?,
+            projectId: String?,
+        ): Chat = error("unused in this test")
+
+        override suspend fun warm(id: String) = Unit
     }
 
     private fun turnClient(vararg events: StreamEvent) =
@@ -399,7 +429,7 @@ class ConversationChatManagementViewModelTest {
         /** Hold the next [list] call until the returned gate completes. */
         fun holdNextList(): CompletableDeferred<Unit> = CompletableDeferred<Unit>().also { held.addLast(it) }
 
-        override suspend fun list(): List<Chat> {
+        override suspend fun list(hidden: HiddenFilter): List<Chat> {
             val snapshot = listing
             held.removeFirstOrNull()?.await()
             return snapshot
@@ -418,6 +448,16 @@ class ConversationChatManagementViewModelTest {
         }
 
         override suspend fun messages(id: String): List<ChatMessage> = emptyList()
+
+        override suspend fun update(
+            id: String,
+            pinned: Boolean?,
+            hidden: Boolean?,
+            shared: Boolean?,
+            projectId: String?,
+        ): Chat = error("unused in this test")
+
+        override suspend fun warm(id: String) = Unit
     }
 
     @Test

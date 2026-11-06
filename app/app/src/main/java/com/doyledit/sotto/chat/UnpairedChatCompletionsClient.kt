@@ -74,7 +74,7 @@ class PairingAwareChatsClient(
     /** The client this call runs against, for the pairing state right now. */
     fun delegate(): ChatsClient = chatsClientFor(macPeer(), socketPath)
 
-    override suspend fun list(): List<Chat> = delegate().list()
+    override suspend fun list(hidden: HiddenFilter): List<Chat> = delegate().list(hidden)
 
     override suspend fun rename(
         id: String,
@@ -84,6 +84,16 @@ class PairingAwareChatsClient(
     override suspend fun delete(id: String) = delegate().delete(id)
 
     override suspend fun messages(id: String): List<ChatMessage> = delegate().messages(id)
+
+    override suspend fun update(
+        id: String,
+        pinned: Boolean?,
+        hidden: Boolean?,
+        shared: Boolean?,
+        projectId: String?,
+    ): Chat = delegate().update(id, pinned, hidden, shared, projectId)
+
+    override suspend fun warm(id: String) = delegate().warm(id)
 }
 
 /**

@@ -3,13 +3,17 @@
 
 package com.doyledit.sotto.chat
 
+import android.util.Log
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.net.URLEncoder
 
 /**
@@ -18,7 +22,8 @@ import java.net.URLEncoder
  * same tunnel [TunnelingChatCompletionsClient] streams completions over).
  *
  * It speaks the REST chat surface of docs/specs/data-and-rest.md: `GET /v1/chats`,
- * `PATCH /v1/chats/{id}`, `DELETE /v1/chats/{id}`, and `GET /v1/chats/{id}/messages`.
+ * `PATCH /v1/chats/{id}`, `DELETE /v1/chats/{id}`, `GET /v1/chats/{id}/messages`, and
+ * `POST /v1/chats/{id}/warm`.
  * A non-2xx status or any transport fault throws an [IllegalStateException], which the
  * [ConversationViewModel] catches and surfaces so a failed management action never crashes
  * the scope.
@@ -29,6 +34,7 @@ import java.net.URLEncoder
  *     ioDispatcher: The dispatcher the blocking socket work runs on.
  *     json: The codec for the request and response bodies.
  *     maxMessagePages: The runaway guard on one chat's message pages.
+ *     maxChatPages: The cap on pages one chat listing drains.
  */
 class TunnelingChatsClient(
     connector: SidecarConnector,
@@ -36,23 +42,74 @@ class TunnelingChatsClient(
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val json: Json = DEFAULT_JSON,
     private val maxMessagePages: Int = MAX_MESSAGE_PAGES,
+    private val maxChatPages: Int = MAX_CHAT_PAGES,
 ) : ChatsClient {
     private val exchange = SidecarHttpExchange(connector, macPeer, ioDispatcher, json)
 
-    override suspend fun list(): List<Chat> {
-        val response = exchange.send("GET", "/v1/chats?limit=$PAGE_LIMIT", null)
-        check(response.ok) { "the Mac returned HTTP ${response.code} listing chats" }
-        return json.decodeFromString(ChatPage.serializer(), response.body).items.map { it.toChat() }
+    /**
+     * Lists every chat, following `next_cursor` until it ends or [maxChatPages] pages have
+     * been read (data-and-rest.md 4.5). Pages run most recently active first.
+     */
+    override suspend fun list(hidden: HiddenFilter): List<Chat> {
+        val chats = mutableListOf<Chat>()
+        var cursor: String? = null
+        repeat(maxChatPages) {
+            val query = cursor?.let { "&cursor=${URLEncoder.encode(it, Charsets.UTF_8.name())}" }.orEmpty()
+            val response = exchange.send("GET", "/v1/chats?limit=$PAGE_LIMIT&hidden=${hidden.wire}$query", null)
+            check(response.ok) { "the Mac returned HTTP ${response.code} listing chats" }
+            val page = json.decodeFromString(ChatPage.serializer(), response.body)
+            chats += page.items.map { it.toChat() }
+            cursor = page.nextCursor ?: return chats
+        }
+        return chats
     }
 
     override suspend fun rename(
         id: String,
         title: String?,
     ): Chat {
-        val body = json.encodeToString(ChatUpdateBody.serializer(), ChatUpdateBody(title = title?.ifBlank { null }))
+        // An explicit "title" key, never an empty body: `{}` also clears, but only as a legacy exception.
+        val body = buildJsonObject { put("title", title?.ifBlank { null }) }
+        return patch(id, body.toString(), "the chat rename")
+    }
+
+    override suspend fun update(
+        id: String,
+        pinned: Boolean?,
+        hidden: Boolean?,
+        shared: Boolean?,
+        projectId: String?,
+    ): Chat {
+        val body =
+            buildJsonObject {
+                pinned?.let { put("pinned", it) }
+                hidden?.let { put("hidden", it) }
+                shared?.let { put("shared", it) }
+                projectId?.let { put("project_id", it) }
+            }
+        return patch(id, body.toString(), "the chat update")
+    }
+
+    private suspend fun patch(
+        id: String,
+        body: String,
+        what: String,
+    ): Chat {
         val response = exchange.send("PATCH", "/v1/chats/$id", body)
-        check(response.ok) { "the Mac rejected the chat rename (HTTP ${response.code})" }
+        check(response.ok) { "the Mac rejected $what (HTTP ${response.code})" }
         return json.decodeFromString(ChatWire.serializer(), response.body).toChat()
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    override suspend fun warm(id: String) {
+        try {
+            val response = exchange.send("POST", "/v1/chats/$id/warm", null)
+            if (!response.ok) Log.w(TAG, "warming chat failed (HTTP ${response.code})")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "warming chat failed", e)
+        }
     }
 
     override suspend fun delete(id: String) {
@@ -88,7 +145,11 @@ class TunnelingChatsClient(
     }
 
     private companion object {
+        const val TAG = "TunnelingChatsClient"
         const val PAGE_LIMIT = 200
+
+        /** The cap on pages one chat listing drains. */
+        const val MAX_CHAT_PAGES = 50
 
         /** How many of a chat's newest messages a reopened chat keeps. */
         const val MESSAGE_WINDOW = 200
@@ -103,7 +164,19 @@ class TunnelingChatsClient(
     }
 }
 
-private fun ChatWire.toChat() = Chat(id = id, title = title, createdAt = createdAt, projectId = projectId)
+private fun ChatWire.toChat() =
+    Chat(
+        id = id,
+        title = title,
+        createdAt = createdAt,
+        projectId = projectId,
+        origin = origin,
+        hidden = hidden,
+        pinned = pinned,
+        shared = shared,
+        lastActivityAt = lastActivityAt ?: createdAt,
+        userTurns = userTurns,
+    )
 
 private fun MessageWire.toMessage(): ChatMessage? =
     when (role) {
@@ -118,13 +191,19 @@ private data class ChatWire(
     @SerialName("project_id") val projectId: String? = null,
     val title: String? = null,
     @SerialName("created_at") val createdAt: Double = 0.0,
+    val origin: String = "app",
+    val hidden: Boolean = false,
+    val pinned: Boolean = false,
+    val shared: Boolean = false,
+    @SerialName("last_activity_at") val lastActivityAt: Double? = null,
+    @SerialName("user_turns") val userTurns: Int = 0,
 )
 
 @Serializable
-private data class ChatPage(val items: List<ChatWire> = emptyList())
-
-@Serializable
-private data class ChatUpdateBody(val title: String? = null)
+private data class ChatPage(
+    val items: List<ChatWire> = emptyList(),
+    @SerialName("next_cursor") val nextCursor: String? = null,
+)
 
 @Serializable
 private data class MessageWire(val role: String, val content: String)
