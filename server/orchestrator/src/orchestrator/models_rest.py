@@ -31,6 +31,7 @@ from typing import Any, Literal, Protocol
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 
+from orchestrator.background_work import background_work
 from orchestrator.errors import APIError
 from orchestrator.eval.local_reports import load_local_report
 from orchestrator.eval.packaged import PackagedComparison, model_evaluation, recommended_tag
@@ -358,7 +359,9 @@ def schedule_anchor(model: str, client: ModelManagementClient, anchor: PromptAnc
     switch lock), and one a locked store put off until unlock. An anchor still running
     from earlier is cancelled, since its model is no longer the one just pinned. The
     new anchor holds ``model``'s lease from this call until it ends, so a switch away
-    meanwhile defers the unload until it ends; shutdown cancels it.
+    meanwhile defers the unload until it ends; shutdown cancels it. It is also a live
+    turn for that long (:mod:`orchestrator.background_work`), so no background job
+    runs beside it; the mark ends with the lease.
 
     Arguments:
         model: The model just pinned.
@@ -368,7 +371,8 @@ def schedule_anchor(model: str, client: ModelManagementClient, anchor: PromptAnc
     """
     for earlier in list(_pending_anchors):
         earlier.cancel()
-    lease = model_usage.acquire(model)
+    background_work.turn_started()
+    lease = model_usage.acquire(model, on_release=background_work.turn_finished)
 
     async def run() -> None:
         try:
@@ -604,7 +608,35 @@ async def set_active_model(
             model is then released again and the model in use does not change).
     """
     model = canonical_tag(body.model)
+    # Refused before the switch marks itself live, so a request that changes nothing
+    # never stops a running background job.
     await _refuse_if_cannot_chat(model, client)
+    # A switch is live for its whole run, like a turn: background model work stops (a
+    # running job is cancelled and queued again, to rerun on the new model) and does
+    # not start until the switch and the anchor it schedules are done.
+    async with background_work.live_turn():
+        return await _switch_to(model, client, prefs, selected, anchor)
+
+
+async def _switch_to(
+    model: str,
+    client: ModelManagementClient,
+    prefs: ModelPrefs,
+    selected: Callable[[], str],
+    anchor: PromptAnchor,
+) -> ActiveModelResponse:
+    """Run one switch for :func:`set_active_model`, which documents it.
+
+    Arguments:
+        model: The canonical tag requested, already checked as able to chat.
+        client: The model-management client.
+        prefs: The persisted model preferences.
+        selected: Reads the model in use before this switch.
+        anchor: Anchors the prompt cache on the new model.
+
+    Returns:
+        The model now in use.
+    """
     async with _switch_lock():
         previous = selected()
         await _pin_or_discard(model, previous, client)
@@ -626,7 +658,29 @@ async def set_active_model(
         # background rather than here.
         _schedule_release(previous, model, client, selected)
         schedule_anchor(model, client, anchor)
+        if model != previous:
+            await _requeue_old_model_warms()
     return ActiveModelResponse(active=model)
+
+
+async def _requeue_old_model_warms() -> None:
+    """Queue the chat warms waiting under the old model's keys again, best-effort.
+
+    Their keys name the prompts rendered for the model a saved switch replaced, and
+    the new model has none of them cached, so each is queued again under the key of
+    the prompt it now sends (agent-loop.md 7.5). Runs after the switch marked itself
+    live, so a warm the switch preempted (put back at the front of the queue) is
+    queued again too. Nothing it queues runs before the switch and its anchor end.
+    """
+    from orchestrator import main
+
+    try:
+        requeued = await main.requeue_warms_for_switch()
+    except Exception:
+        logger.warning("could not queue the waiting prompt warms for the new model", exc_info=True)
+        return
+    if requeued:
+        logger.info("queued %d prompt warm(s) again for the new model", len(requeued))
 
 
 async def _refuse_if_cannot_chat(model: str, client: ModelManagementClient) -> None:

@@ -460,3 +460,168 @@ async def test_delete_removes_the_vector_index_entry(
     # The vector is gone with the row, so recall over the index returns nothing.
     after = index.query(query, project_id=None, top_k=10)
     assert after == []
+
+
+# --- Open chats forget an edited or deleted memory ----------------------------
+
+
+@pytest.fixture
+def recall_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run with memory recall on, so a turn's note can carry a memory."""
+    monkeypatch.setattr("orchestrator.main._memory_retriever", object())
+
+
+@pytest.fixture
+def recall_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run with memory recall off, so no note carries a memory."""
+    monkeypatch.setattr("orchestrator.main._memory_retriever", None)
+
+
+def _remember_a_note() -> None:
+    """Put one note in the production turn-note memo, as an open chat's turn would."""
+    from orchestrator.agent import _DEFAULT_TURN_NOTES
+    from orchestrator.turn_notes import turn_note_key
+
+    _DEFAULT_TURN_NOTES.put(
+        turn_note_key("chat-1", 0, "what units?"),
+        "[Sotto: Reply will be shown on screen.\nRelated memories:\n- Prefers metric.]",
+    )
+
+
+def _memo_size() -> int:
+    """How many notes the production turn-note memo holds."""
+    from orchestrator.agent import _DEFAULT_TURN_NOTES
+
+    return len(_DEFAULT_TURN_NOTES)
+
+
+@pytest.mark.usefixtures("recall_on")
+async def test_creating_a_memory_keeps_the_turn_note_memo(client: httpx.AsyncClient) -> None:
+    """A new memory is in no remembered note, so open chats keep their cached notes.
+
+    The capture flow confirms each captured memory with this route, so clearing here
+    would make every open chat's next turn cold for nothing.
+    """
+    _remember_a_note()
+
+    response = await client.post(
+        "/v1/memories", json={"content": "Bakes on Sundays.", "scope": "global"}
+    )
+
+    assert response.status_code == 201
+    assert _memo_size() == 1
+
+
+@pytest.mark.usefixtures("recall_on")
+async def test_editing_a_memory_clears_the_turn_note_memo(client: httpx.AsyncClient) -> None:
+    """An edited memory must not keep riding the earlier messages of an open chat."""
+    created = await client.post(
+        "/v1/memories", json={"content": "Prefers metric.", "scope": "global"}
+    )
+    _remember_a_note()
+
+    response = await client.patch(
+        f"/v1/memories/{created.json()['id']}", json={"content": "Prefers imperial."}
+    )
+
+    assert response.status_code == 200
+    assert _memo_size() == 0
+
+
+@pytest.mark.usefixtures("recall_on")
+async def test_deleting_a_memory_clears_the_turn_note_memo(client: httpx.AsyncClient) -> None:
+    """A forgotten memory must not keep riding the earlier messages of an open chat."""
+    created = await client.post(
+        "/v1/memories", json={"content": "Prefers metric.", "scope": "global"}
+    )
+    _remember_a_note()
+
+    response = await client.delete(f"/v1/memories/{created.json()['id']}")
+
+    assert response.status_code == 204
+    assert _memo_size() == 0
+
+
+@pytest.mark.usefixtures("recall_off")
+async def test_editing_or_deleting_a_memory_with_recall_off_keeps_the_turn_note_memo(
+    client: httpx.AsyncClient,
+) -> None:
+    """With recall off no note carries a memory, so a memory change touches none."""
+    edited = await client.post(
+        "/v1/memories", json={"content": "Prefers metric.", "scope": "global"}
+    )
+    deleted = await client.post(
+        "/v1/memories", json={"content": "Bakes on Sundays.", "scope": "global"}
+    )
+    _remember_a_note()
+
+    patched = await client.patch(
+        f"/v1/memories/{edited.json()['id']}", json={"content": "Prefers imperial."}
+    )
+    gone = await client.delete(f"/v1/memories/{deleted.json()['id']}")
+
+    assert (patched.status_code, gone.status_code) == (200, 204)
+    assert _memo_size() == 1
+
+
+@pytest.mark.usefixtures("recall_on")
+async def test_a_refused_memory_write_keeps_the_turn_note_memo(
+    client: httpx.AsyncClient,
+) -> None:
+    """Nothing changed, so open chats keep their cached notes."""
+    _remember_a_note()
+
+    missing = await client.delete("/v1/memories/00000000-0000-0000-0000-000000000000")
+    invalid = await client.patch(
+        "/v1/memories/00000000-0000-0000-0000-000000000000", json={"content": "x"}
+    )
+
+    assert (missing.status_code, invalid.status_code) == (404, 404)
+    assert _memo_size() == 1
+
+
+@pytest.mark.usefixtures("recall_on")
+async def test_deleting_a_project_with_memories_clears_the_turn_note_memo(
+    client: httpx.AsyncClient, work_project: str
+) -> None:
+    """The project delete cascades to its memories, so open chats forget them too."""
+    await client.post(
+        "/v1/memories",
+        json={"content": "Deploy on Tuesdays.", "scope": "project", "project_id": work_project},
+    )
+    _remember_a_note()
+
+    response = await client.delete(f"/v1/projects/{work_project}")
+
+    assert response.status_code == 204
+    assert _memo_size() == 0
+
+
+@pytest.mark.usefixtures("recall_off")
+async def test_deleting_a_project_with_memories_and_recall_off_keeps_the_turn_note_memo(
+    client: httpx.AsyncClient, work_project: str
+) -> None:
+    """With recall off no note carries the project's memories, so none needs a clear."""
+    await client.post(
+        "/v1/memories",
+        json={"content": "Deploy on Tuesdays.", "scope": "project", "project_id": work_project},
+    )
+    _remember_a_note()
+
+    response = await client.delete(f"/v1/projects/{work_project}")
+
+    assert response.status_code == 204
+    assert _memo_size() == 1
+
+
+@pytest.mark.usefixtures("recall_on")
+async def test_deleting_a_project_without_memories_keeps_the_turn_note_memo(
+    client: httpx.AsyncClient, work_project: str
+) -> None:
+    """No memory went, so no open chat needs a fresh note."""
+    _remember_a_note()
+
+    response = await client.delete(f"/v1/projects/{work_project}")
+
+    assert response.status_code == 204
+    assert _memo_size() == 1

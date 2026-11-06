@@ -26,6 +26,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from notes_block import notes_block
 from orchestrator import agent, main, voice
 from orchestrator.audio import get_stt_client, get_tts_client
 from orchestrator.config import MemoryRetrievalConfig
@@ -312,6 +313,7 @@ async def test_voice_turn_recalls_global_memory_into_the_prompt(
     Symmetric with the text path (``main._recall_memories``): a fact in the shared
     memory index is recalled by an overlapping spoken query and injected before the
     model runs, so a voice turn and a same-project text turn get identical memory.
+    The hit rides the transcript's turn note, never the system message.
 
     Arguments:
         client: The ASGI-backed HTTP client.
@@ -338,9 +340,45 @@ async def test_voice_turn_recalls_global_memory_into_the_prompt(
     assert any(name == "transcript" for name, _ in events)
     model = scripted["model"]
     assert model.calls, "the model was never dispatched"
-    system = model.calls[0].messages[0]
+    system, *_, latest = model.calls[0].messages
     assert system.role == "system"
-    assert "Friday" in (system.content or "")
+    assert "Friday" not in (system.content or "")
+    assert (latest.content or "").endswith("Related memories:\n- The product launch is on Friday.]")
+
+
+async def test_voice_turn_carries_the_project_notes_block(
+    client: httpx.AsyncClient,
+    scripted: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A voice turn in a project gets the notes block a text turn does, frozen on its
+    chat for the session (agent-loop.md 7).
+
+    Arguments:
+        client: The ASGI-backed HTTP client.
+        scripted: The scripted STT, TTS, and model fakes for this turn.
+        monkeypatch: Swaps in a fresh store for the process.
+    """
+    fresh = build_store("memory")
+    monkeypatch.setattr("orchestrator.main.store", fresh)
+    monkeypatch.setattr("orchestrator.main._default_project_id", None)
+    project = fresh.create_project("Garden", instructions="Plan the beds.")
+    fresh.add_note(project.id, None, "The tomatoes go in the north bed.")
+    chat = fresh.create_chat(project.id, "Beds")
+
+    _post, _audio, events = await run_turn(
+        client, "voice-notes", query=f"&project_id={project.id}&chat_id={chat.id}"
+    )
+
+    assert events[-2][0] == "done"
+    model = scripted["model"]
+    assert (model.calls[0].messages[0].content or "").endswith(
+        "## Project instructions\nPlan the beds.\n\n"
+        + notes_block("The tomatoes go in the north bed.")
+    )
+    after = fresh.get_chat(chat.id)
+    assert after is not None
+    assert after.notes_block == notes_block("The tomatoes go in the north bed.")
 
 
 async def test_voice_turn_without_recall_still_answers(
@@ -413,6 +451,25 @@ async def test_voice_turn_records_the_turn_on_a_new_app_chat(
     chat = fresh.get_chat(done["chat_id"])
     assert chat is not None
     assert (chat.origin, chat.hidden, chat.user_turns) == ("app", False, 1)
+
+
+async def test_voice_turn_marks_its_chat_as_the_one_to_rewarm(
+    client: httpx.AsyncClient,
+    scripted: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stored fused voice turn makes its chat the one the re-anchor warms again."""
+    fresh = build_store("memory")
+    monkeypatch.setattr("orchestrator.main.store", fresh)
+    monkeypatch.setattr("orchestrator.main._default_project_id", None)
+    monkeypatch.setattr("orchestrator.main._recent_chat", None)
+
+    _post, _audio, events = await run_turn(client, "voice-recent-chat")
+
+    done = events[-2][1]
+    assert isinstance(done, dict)
+    recent = main._recent_chat
+    assert recent is not None and recent[0] == done["chat_id"]
 
 
 async def test_voice_turn_promotes_a_hidden_chat(

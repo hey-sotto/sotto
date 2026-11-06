@@ -40,7 +40,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing, suppress
 
 from fastapi import APIRouter, Depends, Header, Request
@@ -477,6 +477,27 @@ async def voice_turn_audio(
     )
 
 
+async def _as_live_turn(frames: AsyncGenerator[str]) -> AsyncIterator[str]:
+    """Run a voice turn's stream as a live turn, from its first step to its end.
+
+    The turn is live before speech recognition and memory recall, not only while it
+    holds the model, since recall's embedding request goes to the same Ollama a
+    background job would be using (orchestrator.background_work). The mark ends
+    however the stream ends, a client disconnect included.
+
+    Arguments:
+        frames: The turn's server-sent event frames.
+
+    Yields:
+        The same frames.
+    """
+    from orchestrator import main
+
+    async with main.background_work.live_turn(), aclosing(frames) as stream:
+        async for frame in stream:
+            yield frame
+
+
 async def _drive_turn(
     *,
     channel: VoiceTurnChannel,
@@ -493,7 +514,7 @@ async def _drive_turn(
     project_id: str | None,
     project_instructions: str | None,
     memory_overrides: MemoryOverrides,
-) -> AsyncIterator[str]:
+) -> AsyncGenerator[str]:
     """Drive one turn: STT, then the LLM streamed into per-sentence TTS.
 
     Emits the fixed SSE sequence (audio.md section 7.2): one ``transcript``, the
@@ -620,6 +641,9 @@ async def _drive_turn(
             enabled_tools=[],
             disabled_tools=[],
             project_instructions=project_instructions,
+            # Read before the turn is recorded on the chat (after the reply), the
+            # same session rule a text turn follows (agent-loop.md 7).
+            project_notes=main.session_notes_block(project_id, chat_id, record=True),
             voice=True,
             now=current_turn_now(),
         )
@@ -634,9 +658,10 @@ async def _drive_turn(
             web_search_configured=load_tools_config().searxng_url is not None,
             dispatch_enabled=main._tool_dispatcher is not None,
         )
-        # Inject the turn's relevant global memories, symmetric with the text path
+        # Recall the turn's relevant global memories, symmetric with the text path
         # (main._recall_memories): best-effort, scope-filtered, and off by default,
         # so a voice turn recalls exactly what a text turn in the same project would.
+        # They ride the transcript's turn note, not the system message.
         ctx.memories = await main._recall_memories(ctx, memory_overrides)
         # The reply holds the model it read until generation ends, so a switch
         # meanwhile defers unloading it (see orchestrator.model_usage). The hold is
@@ -848,21 +873,23 @@ async def voice_turn(
         await channel.close()
         raise
 
-    body = _drive_turn(
-        channel=channel,
-        audio=audio,
-        content_type=content_type,
-        stt=stt,
-        tts=tts,
-        model_client=model_client,
-        chat_id=chat_id,
-        stt_model=query.get("stt_model") or stt_config.model,
-        voice=voice,
-        speed=1.0,
-        peer_id=normalize_peer(request.headers.get(audio_contract.PEER_HEADER)),
-        project_id=project.id,
-        project_instructions=project.instructions,
-        memory_overrides=project.memory_overrides,
+    body = _as_live_turn(
+        _drive_turn(
+            channel=channel,
+            audio=audio,
+            content_type=content_type,
+            stt=stt,
+            tts=tts,
+            model_client=model_client,
+            chat_id=chat_id,
+            stt_model=query.get("stt_model") or stt_config.model,
+            voice=voice,
+            speed=1.0,
+            peer_id=normalize_peer(request.headers.get(audio_contract.PEER_HEADER)),
+            project_id=project.id,
+            project_instructions=project.instructions,
+            memory_overrides=project.memory_overrides,
+        )
     )
     return StreamingResponse(
         body,

@@ -14,6 +14,11 @@ its content.
 
 A miss (after a restart, or a client that edits its history) only costs one cold
 turn, since the runner's cache does not survive a restart either.
+
+The memo counts its clears (``generation``). A turn reads the generation before it
+recalls memories and hands it to ``put``, which refuses a note built under an older
+generation: a memory edited or deleted after the turn's recall cleared the memo, and
+the note carrying it must not be written back after that clear.
 """
 
 from __future__ import annotations
@@ -59,6 +64,13 @@ class TurnNoteMemo:
         self._capacity = capacity
         self._notes: OrderedDict[TurnNoteKey, str] = OrderedDict()
         self._lock = threading.Lock()
+        self._generation = 0
+
+    @property
+    def generation(self) -> int:
+        """How many times the memo has been cleared; each clear starts a new one."""
+        with self._lock:
+            return self._generation
 
     def get(self, key: TurnNoteKey) -> str | None:
         """Return the note remembered for ``key``, marking it recently used.
@@ -75,23 +87,29 @@ class TurnNoteMemo:
                 self._notes.move_to_end(key)
             return note
 
-    def put(self, key: TurnNoteKey, note: str) -> None:
+    def put(self, key: TurnNoteKey, note: str, *, generation: int | None = None) -> None:
         """Remember ``note`` for ``key``, evicting the least recently used past the cap.
 
         Arguments:
             key: The message's key from :func:`turn_note_key`.
             note: The rendered note the message was sent with.
+            generation: The memo generation the note was built under (read before
+                its turn recalled memories), or None to accept any. A note from an
+                older generation is not remembered.
         """
         with self._lock:
+            if generation is not None and generation != self._generation:
+                return
             self._notes[key] = note
             self._notes.move_to_end(key)
             while len(self._notes) > self._capacity:
                 self._notes.popitem(last=False)
 
     def clear(self) -> None:
-        """Forget every note."""
+        """Forget every note and start a new generation."""
         with self._lock:
             self._notes.clear()
+            self._generation += 1
 
     def __len__(self) -> int:
         """Return how many notes the memo holds."""

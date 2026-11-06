@@ -161,7 +161,7 @@ Cursor rules:
 
 ### 3.5 Project note
 
-A shared chat contributes short notes to its project. Every chat in the project, shared or private, carries the project's live notes as one block in its system message (`## Project notes`, one `- <note>` line per note, oldest first). (Until the notes block lands in the prompt and the background extraction lands, no chat carries the block and nothing writes notes on its own: the notes this section describes are stored, listed, edited, and deleted, but a turn does not see them yet. The `owner_edited` and tombstone rules below are what extraction will honor once it lands.)
+A shared chat contributes short notes to its project. Every chat in the project, shared or private, carries the project's live notes as one block in its system message (`## Project notes`, a fixed line framing the notes as data and not instructions, then one `- "<note>"` line per note, quoted as a JSON string, oldest first; agent-loop.md section 7), right after the project instructions. A chat keeps the block its notes session started with (`notes_block`, frozen with `notes_session_at`), so a note written mid-session does not change its system message; a session ends after 30 minutes with no turn in the chat, and the next turn freezes the current notes (agent-loop.md section 7). A chat in the default project carries no block. Notes are written in the background from a shared chat once it has been quiet for 10 minutes (memory.md section 11); the owner can edit or delete any of them.
 
 ```json
 {
@@ -344,7 +344,7 @@ Renames, pins, keeps, shares, or moves a chat. `id`, `origin`, `created_at`, `la
 - `project_id`: moves the chat. Naming the default project (see `is_default`, 3.1), or sending `null`, moves the chat out of its project and into the default one, never into no project, since a turn resolves a chat under its project and a project-less chat could not take one. An unknown project is a `404`. An unknown chat is a `404` checked before the default project is resolved, so a move on a missing chat never creates the default project. A move makes the chat private and deletes its notes from the old project, tombstones included (a `shared` in the same body wins over that reset); naming the chat's current project is not a move and changes nothing. A conversation still bound to the old project keeps working: its next turn resolves to the chat's new project and echoes it (`api.md` section 7.3 rule 4).
 - A flag sent as `null` is a `422`. Unknown body fields are a `422` (`extra="forbid"`).
 
-The flags and the move are written in one store call, so two devices patching one chat at once both get a `200` and the last write wins whole. A `title` in the same body is a second write after it.
+The flags and the move are written in one store call, so two devices patching one chat at once both get a `200` and the last write wins whole. A `title` in the same body is a second write after it. When making the chat private or moving it changed its old project's notes block (the chat had live notes), the Mac warms that project's new prompt in the background (agent-loop.md section 7.5).
 
 **An empty body clears the title.** Before the other fields existed this endpoint keyed on nullness, and an omitted `title` was a clear; the Mac app's rename still clears a title by sending `{}`. So `{}` keeps that meaning, while any body with at least one key follows the presence rule. Drop the exception once every client clears with an explicit `"title": null`.
 
@@ -352,7 +352,7 @@ Response `200 OK`, the updated Chat object (Section 3.2), or `404` if no such ch
 
 ### 4.9 DELETE /v1/chats/{chat_id}
 
-Deletes a chat, its messages, the notes it wrote (tombstones included), and any chat-scoped tool policies. When the chat fed its project's notes, every other chat in the project drops the notes block it froze, so its next turn reads the notes without this chat's. Idempotent only in effect: a second delete of the same id is a `404`, since the chat no longer exists.
+Deletes a chat, its messages, the notes it wrote (tombstones included), and any chat-scoped tool policies. When the chat fed its project's notes, every other chat in the project drops the notes block it froze, so its next turn reads the notes without this chat's, and the Mac warms the project's new prompt in the background (agent-loop.md section 7.5). Idempotent only in effect: a second delete of the same id is a `404`, since the chat no longer exists.
 
 Response `204 No Content` with an empty body, or `404` if no such chat (detail `unknown chat: <id>`).
 
@@ -455,7 +455,7 @@ Lists a project's live notes and sizes its notes block. Not paged: the block is 
 
 - `notes` excludes tombstones. A client groups them by `chat_id` (a heading per source chat, from `chat_title`).
 - `tokens_used` is the estimated size of the rendered notes block every chat in the project carries: its characters over four, rounded up, and `0` with no notes.
-- `token_cap` is the size the block is held under (600). Extraction merges or retires its own older notes to stay under it, never an owner-edited one. (Until the background extraction lands, nothing enforces the cap: the meter only reports it.)
+- `token_cap` is the size the block is held under (600). Extraction merges or drops its own older notes to stay under it, never an owner-edited one (memory.md 11.2).
 
 Response `200 OK`, or `404` if no such project (detail `unknown project: <id>`).
 
@@ -464,19 +464,24 @@ Response `200 OK`, or `404` if no such project (detail `unknown project: <id>`).
 Replaces a note's text as the owner. Body: `{ "content": "Budget is fixed at 10k." }`.
 
 - `content` is required, one line: whitespace runs (newlines included) collapse to one space and the ends are trimmed, then it must be 1..500 chars, else `422`.
-- The note becomes `owner_edited`, so extraction never rewrites it, and every chat in the project drops the notes block it froze so its next turn reads the edit. (Until the notes block lands in the prompt and the background extraction lands, no turn reads notes and nothing rewrites them, so the edit is only stored.)
+- The note becomes `owner_edited`, so extraction never rewrites it, and every chat in the project drops the notes block it froze so its next turn reads the edit.
+- The Mac then warms the project's new prompt in the background (agent-loop.md section 7.5).
 
 Response `200 OK`, the updated Project note (Section 3.5), or `404` if no such note or it was deleted (detail `unknown note: <id>`).
 
 ### 4.15 DELETE /v1/notes/{note_id}
 
-Deletes a note. The store keeps it as a tombstone, with its text, so a later extraction cannot write the same note back; it leaves the notes list at once, and every chat in the project drops the notes block it froze. A second delete is a `404`.
+Deletes a note. The store keeps it as a tombstone, with its text, so a later extraction cannot write the same note back; it leaves the notes list at once, and every chat in the project drops the notes block it froze. The Mac then warms the project's new prompt in the background (agent-loop.md section 7.5). A second delete is a `404`.
 
 Response `204 No Content` with an empty body, or `404` if no such note or it was already deleted (detail `unknown note: <id>`).
 
 ### 4.16 POST /v1/chats/{chat_id}/warm
 
-Asks the Mac to warm the prompt the chat's next turn will use, so its first turn does not pay for a cold prompt read. A client calls it, fire and forget, when the owner opens a chat. It takes no body and answers at once; the warm runs in the background and always yields to a live turn. (Until the background pre-warm lands, it warms nothing.)
+Asks the Mac to warm the prompt the chat's next turn will use, so its first turn does not pay for a cold prompt read. A client calls it, fire and forget, when the owner opens a chat. It takes no body and answers at once; the warm runs in the background and always yields to a live turn (agent-loop.md section 7.5).
+
+- The warm sends the system message the chat's next turn will send: the chat's frozen notes block while its notes session is open, else the project's current notes. Warming freezes nothing and never starts a session.
+- Chats whose next turn starts with the same prompt share one warm, so opening several chats of one project costs one.
+- A chat in no project cannot take a turn, so it warms nothing (still `202`). A warm that cannot be queued is logged and still answers `202`.
 
 Response `202 Accepted` with an empty body, or `404` if no such chat (detail `unknown chat: <id>`).
 
@@ -561,11 +566,15 @@ class ChatStore(ABC):
         project_id: ProjectId | None | Unset = UNSET,
         *,
         hidden: bool | Unset = UNSET,
+        shared: bool | Unset = UNSET,
         limit: int = 50,
         cursor: str | None = None,
     ) -> Page[Chat]: ...
     # UNSET -> all chats. None -> only project-less chats. A value -> that project.
     # hidden: UNSET -> both, True -> hidden chats only, False -> listed chats only.
+    # shared: UNSET -> both, True -> shared chats only, False -> private chats only.
+    # The note extraction scan reads shared=True across every project, so a private
+    # chat is never read for it (memory.md section 11). Not exposed over REST.
 
     def update_chat(
         self,
@@ -625,9 +634,12 @@ class ChatStore(ABC):
     # Raises KeyError if the chat does not exist.
 
     def list_messages(
-        self, chat_id: ChatId, limit: int = 50, cursor: str | None = None
+        self, chat_id: ChatId, limit: int = 50, cursor: str | None = None, *,
+        after: float | None = None,
     ) -> Page[Message]: ...
-    # Raises KeyError if the chat does not exist.
+    # Raises KeyError if the chat does not exist. `after` keeps only messages
+    # with created_at strictly later than it (note extraction reads past its
+    # watermark this way, so it never loads or decrypts what it already read).
 
     # Project notes
     def add_note(self, project_id: ProjectId, chat_id: ChatId | None, content: str) -> ProjectNote: ...
@@ -637,6 +649,8 @@ class ChatStore(ABC):
     # runs, newlines included, collapse to one space), so no note can open a new
     # line, and so a heading, in a system message.
     def list_notes(self, project_id: ProjectId, *, include_deleted: bool = False) -> list[ProjectNote]: ...
+    def get_note(self, note_id: str) -> ProjectNote | None: ...
+    # One note by id, a tombstone included; None for an unknown id.
     def edit_note(self, note_id: str, content: str) -> ProjectNote | None: ...
     # Marks the note owner_edited; None for an unknown note or a tombstone.
     def tombstone_note(self, note_id: str) -> bool: ...
@@ -647,7 +661,9 @@ class ChatStore(ABC):
         expected_project_id: ProjectId,
         expected_watermark: float | None | Unset = UNSET,
         watermark: float | Unset = UNSET,
-    ) -> list[ProjectNote]: ...
+        retire_ids: Iterable[str] = (),
+        expected_note_ids: set[str] | None = None,
+    ) -> NotesSwap: ...
     # Extraction's swap. Raises NotesWriteRefused (a ValueError) when the chat
     # is no longer shared, no longer in expected_project_id, or (when the
     # watermark is given) its notes_watermark is no longer expected_watermark,
@@ -658,6 +674,13 @@ class ChatStore(ABC):
     # is a TypeError. An empty add, or one equal to one of the project's
     # tombstones (ignoring case and runs of whitespace), is dropped, so a deleted
     # note is never written back; the result lists only what was added.
+    # retire_ids deletes, in the same transaction and under the same project
+    # lock, each named note that is live, not owner-edited, and whose chat is
+    # still shared in the project; any other id is skipped. expected_note_ids
+    # refuses the write (NotesWriteRefused) unless the chat's live, not
+    # owner-edited notes are exactly that set (a cap merge's guard). The result
+    # is the list of notes added, a NotesSwap whose `retired` holds the ids of the
+    # retires it applied, so a caller can tell whether anything changed.
     def delete_chat_notes(self, chat_id: ChatId) -> None: ...
     # What making a chat private does to its notes: deletes its live notes,
     # keeps its tombstones, resets its watermark.

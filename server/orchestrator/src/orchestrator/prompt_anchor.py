@@ -21,6 +21,8 @@ the second one is read warm, in well under a second.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from contextlib import aclosing
 
 from orchestrator.agent import PromptAssembler
@@ -29,12 +31,35 @@ from orchestrator.model.types import (
     ModelClient,
     ModelMessage,
     ModelRequest,
+    ToolSpec,
     TurnContext,
 )
 
 # Two different one-token user messages: the second departs from the first exactly at
 # the system/user boundary.
 ANCHOR_TOKENS: tuple[str, ...] = ("a", "b")
+
+
+def warm_key(system: ModelMessage, tools: list[ToolSpec]) -> str:
+    """Name the background warm of one prompt prefix by its hash.
+
+    The key is ``warm:`` and the SHA-256 of the system message, so every chat whose
+    next turn starts with the same system message shares one warm. The callable
+    tools' names go into the hash too, in order: the model's template renders their
+    schemas into the same cached prefix, so two chats with one system message but
+    different tools need two warms.
+
+    Arguments:
+        system: The system message the warm sends.
+        tools: The callable tools sent with it.
+
+    Returns:
+        The background work key, ``warm:<hex digest>``.
+    """
+    digest = hashlib.sha256((system.content or "").encode())
+    if tools:
+        digest.update(b"\0" + json.dumps([tool.name for tool in tools]).encode())
+    return f"warm:{digest.hexdigest()}"
 
 
 class AnchorFailedError(RuntimeError):

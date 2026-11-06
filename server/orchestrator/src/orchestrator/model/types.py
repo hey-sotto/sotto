@@ -186,7 +186,13 @@ class TurnContext:
             not place a disabled tool in this list.
         disabled_tools: Catalog-only tools folded into the system prompt.
         project_instructions: Project-scoped instructions, if any.
-        memories: Global memory bullets (empty until the memory release).
+        project_notes: The project notes block the chat's session started with
+            (``## Project notes`` and one bullet per note), or None. It sits right
+            after the project instructions in the system message, frozen for the
+            session so the system message stays byte-identical across its turns.
+        memories: Recalled global memory bullets. They ride the latest user
+            message's turn note, never the system message, since they change from
+            turn to turn.
         rag_chunks: Retrieved context chunks for this turn.
         voice: True when the reply will be spoken (a voice turn). It sets the
             delivery mode the turn note on each user message carries ("Reply will
@@ -208,6 +214,10 @@ class TurnContext:
         dispatch_enabled: Whether the process can run a tool call at all. False
             when tool dispatch is off, in which case every tool is catalog-only and
             the prompt says calling is off rather than sending the user to the app.
+        memo_generation: The turn-note memo generation read before this turn
+            recalled its memories, or None. When the memo was cleared since (a
+            memory edited or deleted meanwhile), the assembler remembers none of
+            this turn's notes.
     """
 
     chat_id: str | None
@@ -216,6 +226,7 @@ class TurnContext:
     enabled_tools: list[ToolSpec]
     disabled_tools: list[ToolSpec]
     project_instructions: str | None = None
+    project_notes: str | None = None
     memories: list[str] = field(default_factory=list)
     rag_chunks: list[RagChunk] = field(default_factory=list)
     voice: bool = False
@@ -226,6 +237,7 @@ class TurnContext:
     peer_id: str | None = None
     now: datetime | None = None
     dispatch_enabled: bool = True
+    memo_generation: int | None = None
 
 
 @dataclass(slots=True)

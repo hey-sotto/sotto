@@ -84,6 +84,7 @@ def build_turn_context(task: EvalTask) -> TurnContext:
     Returns:
         A TurnContext with the task's seeded history, enabled/disabled tools,
         project instructions, memories, voice flag, and the pinned REFERENCE_NOW.
+        It carries no project notes block: no task is in a project with notes.
     """
     enabled = [_spec_for(name, enabled=True) for name in task.enabled_tools]
     disabled = [_spec_for(name, enabled=False) for name in task.disabled_tools]
@@ -107,6 +108,7 @@ def build_turn_context(task: EvalTask) -> TurnContext:
         enabled_tools=enabled,
         disabled_tools=disabled,
         project_instructions=task.project_instructions,
+        project_notes=None,
         memories=list(task.memories),
         voice=(task.channel == "voice"),
         now=REFERENCE_NOW,

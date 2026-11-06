@@ -54,6 +54,7 @@ from orchestrator.model.types import (
     TurnCompleted,
     TurnContext,
 )
+from orchestrator.project_notes import one_line
 from orchestrator.prompt_notes import NOTES_HEADING, NotesLookup, load_prompt_notes
 from orchestrator.schemas import Usage
 from orchestrator.tools import requires_confirmation_spec
@@ -139,13 +140,24 @@ _SPOKEN_DELIVERY = (
 _SHOWN_DELIVERY = "Reply will be shown on screen."
 
 
-def render_turn_note(now: datetime | None, *, voice: bool) -> str:
+def render_turn_note(
+    now: datetime | None, *, voice: bool, memories: list[str] | None = None
+) -> str:
     """Render the bracketed note Sotto adds to the end of a user message.
+
+    Recalled memories ride here rather than in the system message, because they
+    change from turn to turn and the system message must not (agent-loop.md 7.3).
+    Each memory is put on one line, with any ``]`` turned into ``)``
+    (:func:`_note_text`), so it can neither open a line of its own in the note nor
+    close the note's bracket early.
 
     Arguments:
         now: The timezone-aware wall-clock instant for this turn, or None to give
             only the delivery mode.
         voice: True when the reply will be spoken, False when it is shown on screen.
+        memories: The memories recalled for this message, or None (or empty) for
+            none. When there are some, a ``Related memories:`` line and one
+            ``- {memory}`` line each come before the closing bracket.
 
     Returns:
         The note, for example
@@ -154,10 +166,27 @@ def render_turn_note(now: datetime | None, *, voice: bool) -> str:
         ``[Sotto: Reply will be shown on screen.]``.
     """
     delivery = _SPOKEN_DELIVERY if voice else _SHOWN_DELIVERY
-    if now is None:
-        return f"[Sotto: {delivery}]"
-    clock = now.strftime("%A, %Y-%m-%d, %H:%M %Z").strip()
-    return f"[Sotto: {clock}. {delivery}]"
+    body = delivery
+    if now is not None:
+        clock = now.strftime("%A, %Y-%m-%d, %H:%M %Z").strip()
+        body = f"{clock}. {delivery}"
+    hits = [line for line in (_note_text(memory) for memory in memories or []) if line]
+    if hits:
+        body = "\n".join([body, "Related memories:", *(f"- {hit}" for hit in hits)])
+    return f"[Sotto: {body}]"
+
+
+def _note_text(text: str) -> str:
+    """Make text safe to place inside a turn note.
+
+    Arguments:
+        text: Text from outside the note's own fixed wording, such as a memory.
+
+    Returns:
+        The text on one line, with every ``]`` replaced by ``)``, so the note's
+        closing bracket is the only one it holds.
+    """
+    return one_line(text).replace("]", ")")
 
 
 def with_turn_note(content: str, note: str) -> str:
@@ -177,25 +206,33 @@ def _note_user_messages(
     history: list[ModelMessage],
     note: str,
     *,
+    earlier_note: str,
     chat_id: str | None,
     memo: TurnNoteMemo | None,
+    generation: int | None = None,
 ) -> list[ModelMessage] | None:
     """Return a copy of ``history`` with a note at the end of every user message.
 
-    The latest user message always gets ``note``, built from this turn's time and
-    mode, and is then remembered, so the model never sees a stale "now". An earlier
-    user message gets the note it was first sent with when the memo remembers it,
-    so it renders to the same bytes it did on its own turn and the runner's cached
-    prefix runs through it; otherwise (no memo, no chat id, or a miss) it gets
-    ``note`` too, and a miss is then remembered with it so the message settles. The
-    caller's messages are never rewritten.
+    The latest user message always gets ``note``, built from this turn's time, mode
+    and recall hits, and is then remembered, so the model never sees a stale "now".
+    An earlier user message gets the note it was first sent with when the memo
+    remembers it (its recall hits included), so it renders to the same bytes it did
+    on its own turn and the runner's cached prefix runs through it; otherwise (no
+    memo, no chat id, or a miss) it gets ``earlier_note``, this turn's note without
+    the hits recalled for the latest message, and a miss is then remembered with it
+    so the message settles. The caller's messages are never rewritten.
 
     Arguments:
         history: The recent message window.
-        note: This turn's note.
+        note: This turn's note for the latest user message.
+        earlier_note: This turn's note for an earlier user message the memo does not
+            remember.
         chat_id: The server-resolved chat, or None for a chatless turn, which uses
             no memo.
         memo: The memo of earlier notes, or None to use none.
+        generation: The memo generation read before this turn recalled its
+            memories, or None. A memo cleared since then refuses this turn's puts,
+            so a memory changed meanwhile is never remembered.
 
     Returns:
         The noted copy, or None when the window holds no user message to carry it.
@@ -216,14 +253,14 @@ def _note_user_messages(
         if index == latest:
             chosen = note
             if remember is not None and key is not None:
-                remember.put(key, note)
+                remember.put(key, note, generation=generation)
         else:
             remembered = remember.get(key) if remember is not None and key is not None else None
-            chosen = remembered if remembered is not None else note
+            chosen = remembered if remembered is not None else earlier_note
             if remembered is None and remember is not None and key is not None:
                 # Settle a miss (a restart, an edited history): from now on this
                 # message keeps the note it was given here, so it costs one cold turn.
-                remember.put(key, chosen)
+                remember.put(key, chosen, generation=generation)
         noted[index] = replace(history[index], content=with_turn_note(content, chosen))
     return noted
 
@@ -238,20 +275,21 @@ class PromptAssembler:
     tag with a notes file; static per model), the current-context block (real-time
     access posture and lookup preference; only when ``TurnContext.now`` is set), the
     tool exposure (enabled tools as callable functions plus the disabled tools as a
-    visible-only catalog), project instructions, global memories, and retrieved RAG
-    chunks. These are folded into a single leading system message as labeled
-    sections; the recent history window trails it.
+    visible-only catalog), project instructions, the project notes block frozen for
+    the chat's session, and retrieved RAG chunks. These are folded into a single
+    leading system message as labeled sections; the recent history window trails it.
 
-    The system message depends only on the project, its tools, and the model, never
-    on the delivery mode or the clock, so it is byte-identical for a voice turn and a
-    text turn and from one turn to the next (section 7.3). What changes per turn, the
-    time and whether the reply is spoken or shown, rides a note at the end of each
-    user message (``render_turn_note``); with no ``TurnContext.now`` the note gives
-    only the delivery mode.
+    The system message depends only on the project, its tools, its session's notes,
+    and the model, never on the delivery mode, the clock, or recall, so it is
+    byte-identical for a voice turn and a text turn and from one turn of a session
+    to the next (section 7.3). What changes per turn, the time, whether the reply is
+    spoken or shown, and the memories recalled for the message, rides a note at the
+    end of each user message (``render_turn_note``); with no ``TurnContext.now`` the
+    note gives no time.
 
     Each section is emitted only when it has content, so a turn with no ``now``,
-    tools, instructions, memory, or RAG yields a system message that is exactly the
-    persona. The two-tier tool rule is structural here: only ``enabled_tools`` are
+    tools, instructions, project notes, or RAG yields a system message that is
+    exactly the persona. The two-tier tool rule is structural here: only ``enabled_tools`` are
     returned for ``ModelRequest.tools`` (section 7.2), while ``disabled_tools``
     reach the model as name and one-line description only and are never callable.
     """
@@ -308,9 +346,9 @@ class PromptAssembler:
 
         Arguments:
             ctx: The turn context carrying history, tools, project instructions,
-                memories, and RAG chunks.
+                project notes, memories, and RAG chunks.
             model: The backend tag the turn resolved to. When it has a notes file
-                the notes block follows the persona; None (the default) adds no
+                the model's notes block follows the persona; None (the default) adds no
                 notes, so callers that do not know the model get today's prompt.
 
         Returns:
@@ -320,8 +358,15 @@ class PromptAssembler:
         """
         sections = self._sections(ctx, model)
         history = ctx.history
-        note = render_turn_note(ctx.now, voice=ctx.voice)
-        noted = _note_user_messages(ctx.history, note, chat_id=ctx.chat_id, memo=self._turn_notes)
+        note = render_turn_note(ctx.now, voice=ctx.voice, memories=ctx.memories)
+        noted = _note_user_messages(
+            ctx.history,
+            note,
+            earlier_note=render_turn_note(ctx.now, voice=ctx.voice),
+            chat_id=ctx.chat_id,
+            memo=self._turn_notes,
+            generation=ctx.memo_generation,
+        )
         if noted is None:
             # Nothing to carry the note, so it ends the system message after all.
             sections.append(note)
@@ -374,8 +419,10 @@ class PromptAssembler:
         if ctx.project_instructions:
             sections.append(f"## Project instructions\n{ctx.project_instructions}")
 
-        if ctx.memories:
-            sections.append("\n".join(["## Memory", *(f"- {m}" for m in ctx.memories)]))
+        # Frozen for the chat's session, so it is as stable as the instructions above
+        # it. Recalled memories are not here: they change per turn and ride the note.
+        if ctx.project_notes:
+            sections.append(ctx.project_notes)
 
         if ctx.rag_chunks:
             lines = ["## Retrieved context"]
@@ -391,6 +438,29 @@ class PromptAssembler:
 # no memo.
 _DEFAULT_TURN_NOTES = TurnNoteMemo()
 _DEFAULT_ASSEMBLER = PromptAssembler(turn_notes=_DEFAULT_TURN_NOTES)
+
+
+def forget_turn_notes() -> None:
+    """Forget every note the production assembler remembers for earlier messages.
+
+    Every open chat then renders its earlier user messages afresh on its next turn,
+    which costs that turn one cold read of its history. Called by a panic lock (the
+    memo holds hashes of user messages) and, while recall is on, after a memory is
+    edited or removed (:func:`orchestrator.main.forget_memory_notes`), since a
+    remembered note carries the memories recalled for its message and a forgotten or
+    changed one must not keep riding it (memory.md section 6). Each clear starts a new
+    memo generation, so a turn whose recall it overtook remembers nothing.
+    """
+    _DEFAULT_TURN_NOTES.clear()
+
+
+def turn_notes_generation() -> int:
+    """Return the production memo's generation, read before a turn recalls memories.
+
+    Returns:
+        The generation to carry as ``TurnContext.memo_generation``.
+    """
+    return _DEFAULT_TURN_NOTES.generation
 
 
 async def run_agent_turn(

@@ -241,3 +241,25 @@ def test_a_partial_run_is_not_saved(monkeypatch, tmp_path):
 
     assert report["verdict"] is None
     assert not (tmp_path / "evaluations").exists()
+
+
+def test_an_eval_run_is_a_live_turn_for_background_work(monkeypatch, tmp_path, make_report):
+    """Background jobs wait while an owner-run evaluation uses the model, and resume after."""
+    import orchestrator.eval_rest as er
+    import orchestrator.main as main
+    from orchestrator.background_work import BackgroundModelWork
+
+    work = BackgroundModelWork()
+    monkeypatch.setattr(main, "background_work", work)
+    seen: list[int] = []
+
+    async def fake_run_suite(**kwargs):
+        seen.append(work.live_turns)
+        return _complete_report_for(make_report, kwargs["model"], 0.5)
+
+    monkeypatch.setenv("SOTTO_MODEL_PREFS_FILE", str(tmp_path / "model_prefs.json"))
+    monkeypatch.setattr(er, "run_suite", fake_run_suite)
+    _stream_report(TestClient(app), "other:1b")
+
+    assert seen == [1]
+    assert work.live_turns == 0

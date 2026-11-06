@@ -53,7 +53,11 @@ class HostCheck:
 
 
 def prompt_assembly_structural() -> Draw:
-    """The fidelity builder emits a '## Memory' block with the bullet iff memories are set."""
+    """The fidelity builder puts the memories on the latest user message's note iff set.
+
+    Recall hits ride the turn note, never the system message (agent-loop.md 7.1), so
+    the system message is the same with or without them.
+    """
     task_with = EvalTask(
         dimension="memory",
         task_id="assembly",
@@ -64,14 +68,17 @@ def prompt_assembly_structural() -> Draw:
     task_without = EvalTask(
         dimension="memory", task_id="assembly", channel="text", user_message="hi"
     )
-    with_system = build_request(task_with, model="m").messages[0].content
-    without_system = build_request(task_without, model="m").messages[0].content
-    if "## Memory" not in with_system:
-        return Draw(passed=False, detail="memory header missing when memories set")
-    if "- iroh 0.99.7 is pinned" not in with_system:
+    with_messages = build_request(task_with, model="m").messages
+    without_messages = build_request(task_without, model="m").messages
+    with_latest = with_messages[-1].content or ""
+    if "Related memories:" not in with_latest:
+        return Draw(passed=False, detail="memory label missing when memories set")
+    if "- iroh 0.99.7 is pinned" not in with_latest:
         return Draw(passed=False, detail="memory bullet missing")
-    if "## Memory" in without_system:
-        return Draw(passed=False, detail="memory header present when no memories set")
+    if "Related memories:" in (without_messages[-1].content or ""):
+        return Draw(passed=False, detail="memory label present when no memories set")
+    if with_messages[0].content != without_messages[0].content:
+        return Draw(passed=False, detail="memories changed the system message")
     return Draw(passed=True)
 
 

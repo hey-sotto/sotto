@@ -91,15 +91,34 @@ def fresh_pin_status(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def fresh_turn_notes() -> None:
-    """Start every test with an empty memo of user-message notes.
+def fresh_turn_notes() -> Iterator[None]:
+    """Start and end every test with an empty memo of user-message notes.
 
     The production assembler remembers each stored user message's note by chat id,
-    so a test reusing a chat id or opening must not see another test's times.
+    so a test reusing a chat id must not see another test's times, and a test that
+    counts the memo must not depend on which tests ran before it. The memo is
+    cleared through the public ``forget_turn_notes``, the call a panic and a memory
+    change make, and cleared again after the test so nothing it left behind leaks.
     """
     from orchestrator import agent
 
-    agent._DEFAULT_TURN_NOTES.clear()
+    agent.forget_turn_notes()
+    yield
+    agent.forget_turn_notes()
+
+
+@pytest.fixture(autouse=True)
+def fresh_background_work() -> Iterator[None]:
+    """Drop the background jobs a test queued on the process queue when it ends.
+
+    Opening a chat or changing a project's notes queues a prompt warm. Outside a
+    lifespan nothing runs the process queue, so without this a later test that
+    starts it would run warms queued against a store that is gone.
+    """
+    from orchestrator.background_work import background_work
+
+    yield
+    background_work.discard_pending()
 
 
 # --- REST fixtures ------------------------------------------------------------

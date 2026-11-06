@@ -125,9 +125,9 @@ def _forget_turn_notes() -> None:
     unlock the memo refills from new turns; a miss costs one cold turn.
     """
     # Imported here: the agent sits above this module, which main imports early.
-    from orchestrator.agent import _DEFAULT_TURN_NOTES
+    from orchestrator.agent import forget_turn_notes
 
-    _DEFAULT_TURN_NOTES.clear()
+    forget_turn_notes()
 
 
 def unlock(key: bytes | None = None) -> None:
