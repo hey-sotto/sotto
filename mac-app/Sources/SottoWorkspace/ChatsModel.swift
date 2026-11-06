@@ -19,6 +19,13 @@ import OrchestratorClient
 /// exactly the orphan-chat bug the phone had (#248): every turn would strand a fresh
 /// single-turn chat in the recents list.
 ///
+/// **Organizing the list.** One `hidden=any` read feeds three sections: Pinned (every
+/// pinned chat that is not hidden, a project chat included), Recents (chats outside any
+/// real project that are neither pinned nor hidden), and the collapsed Voice commands
+/// (the hidden voice chats). Each is ordered by last activity, newest first. Opening a
+/// hidden chat to read it never promotes it; only Keep does (`docs/specs/data-and-rest.md`
+/// section 4.8).
+///
 /// **One turn at a time.** The in-flight turn runs in an owned task carrying a token.
 /// A stale task (one the human stopped, or one whose chat was closed) only writes the
 /// terminal bookkeeping when its token is still current, so it can never mark a newer
@@ -30,8 +37,20 @@ public final class ChatsModel: ObservableObject {
     /// backend tag and reports it in the response.
     public nonisolated static let requestModel = "sotto"
 
-    /// The chat list, most recent first.
-    @Published public private(set) var chats: [Chat] = []
+    /// Every chat the brain has, hidden voice chats included, in the order it listed
+    /// them (most recently active first). The pane renders the sections derived from it.
+    @Published public internal(set) var chats: [Chat] = [] {
+        didSet { sections = ChatListSections(chats: chats, projects: projects) }
+    }
+
+    /// Every project, the default one included: what tells a chat in a project from one
+    /// that is not, and what a move names.
+    @Published public internal(set) var projects: [Project] = [] {
+        didSet { sections = ChatListSections(chats: chats, projects: projects) }
+    }
+
+    /// The list's sections, rebuilt whenever the chats or the projects change.
+    private(set) var sections = ChatListSections()
     /// The open chat, or nil for a new chat that has not been sent yet.
     @Published public private(set) var selection: String?
     /// The open chat's owning project, or nil when it has none (or none is known).
@@ -41,23 +60,25 @@ public final class ChatsModel: ObservableObject {
     /// match (`docs/specs/api.md` section 7.3 rule 4). Sending a chat id alone would
     /// therefore fail for every chat outside the server's default project, and the
     /// list this pane shows is unfiltered.
-    @Published public private(set) var selectedProjectID: String?
+    @Published public internal(set) var selectedProjectID: String?
     /// The open conversation, oldest first.
     @Published public private(set) var transcript: [TranscriptEntry] = []
     /// What the surface is doing.
     @Published public private(set) var phase: ChatsPhase = .idle
     /// The last failure, in words safe to show, or nil.
-    @Published public private(set) var errorMessage: String?
+    @Published public internal(set) var errorMessage: String?
     /// The compose box's text.
     @Published public var draft = ""
 
-    private let service: ChatsService
+    let service: ChatsService
     private let servedModels: ServedModelSink?
     private var turnToken = 0
     private var loadToken = 0
     private var localEntryCount = 0
     private var streamingReplyID: String?
     private var hasOpenedInitialChat = false
+    /// A chat another section asked to open, which the next `load` opens.
+    var pendingReveal: String?
 
     /// The in-flight turn. Internal (not private) so a test can await it.
     private(set) var turnTask: Task<Void, Never>?
@@ -86,28 +107,61 @@ public final class ChatsModel: ObservableObject {
     /// Loads the chat list and opens the most recent chat.
     ///
     /// Safe to call again (the pane's `task` runs it on appear): it never clobbers an
-    /// open chat or an in-flight turn, it only refreshes the list around them.
+    /// open chat or an in-flight turn, it only refreshes the list around them. The one
+    /// exception is a chat another section asked to open (`requestReveal`), which opens
+    /// the way a click on it in the list would.
     public func load() async {
+        // Taken at once: a request this load does not honor must never fire on a later,
+        // unrelated one and pull the owner away from whatever they opened since.
+        let reveal = pendingReveal
+        pendingReveal = nil
         let owned = phase == .idle
         if owned {
             phase = .loading
         }
-        let listed = await refreshChats()
+        // The projects are read on load, not after every turn, and alongside the chats
+        // (independent endpoints). A projects failure shows once the chat is open.
+        async let chatsRead = refreshChats()
+        async let projectsRead = refreshProjects()
+        let (listed, projectsReadFailure) = await (chatsRead, projectsRead)
+        let projectsFailure: Error? = listed ? projectsReadFailure : nil
+        defer {
+            if let projectsFailure {
+                report(projectsFailure)
+            }
+        }
         // Only the phase this call set is the phase this call may clear, so a refresh
         // can never report a turn or another load as finished.
         if owned, phase == .loading {
             phase = .idle
         }
-        guard listed, phase == .idle else {
+        guard listed else {
+            return
+        }
+        if let reveal {
+            // Another section asked for this chat. It opens even over a turn or a
+            // transcript load in flight, as a click on it in the list would; opening it
+            // here, as the load's own target, keeps the pane's load and the request from
+            // each reading a transcript and warming a chat. The chat already open is
+            // left alone, so a reply still streaming into it is not cut off.
+            hasOpenedInitialChat = true
+            if reveal != selection {
+                await select(reveal)
+            }
+            return
+        }
+        guard phase == .idle else {
             return
         }
         if let selection, !chats.contains(where: { $0.id == selection }) {
             // The open chat is gone server-side (deleted from the phone, say).
             await select(nil)
-        } else if !hasOpenedInitialChat, selection == nil, let newest = chats.first {
+        } else if !hasOpenedInitialChat, selection == nil, let newest = newestListedChat {
             // Once only. Switching sidebar sections rebuilds the pane and runs this
             // again, and reopening the most recent chat then would quietly throw away
-            // the new chat (and the half-typed draft) the user had just started.
+            // the new chat (and the half-typed draft) the user had just started. It is
+            // the newest chat the list shows, never a hidden voice chat: reading one
+            // is the owner's choice, made from the Voice commands section.
             hasOpenedInitialChat = true
             await select(newest.id)
         }
@@ -135,6 +189,7 @@ public final class ChatsModel: ObservableObject {
             return
         }
         phase = .loading
+        warm(chatID)
         do {
             let entries = try await service.messages(chatID: chatID).map(TranscriptEntry.init)
             // A second click while this one was in flight owns the surface now, and
@@ -309,47 +364,12 @@ public final class ChatsModel: ObservableObject {
         }
     }
 
-    // MARK: - Managing chats
-
-    /// Deletes a chat, closing it first when it is the open one.
-    public func delete(chatID: String) async {
-        do {
-            try await service.deleteChat(id: chatID)
-        } catch {
-            report(error)
-            return
-        }
-        chats.removeAll { $0.id == chatID }
-        if selection == chatID {
-            await select(nil)
-        }
-    }
-
-    /// Renames a chat, or clears its title when the new one is blank.
-    ///
-    /// Blank collapses to nil rather than being stored: the contract allows a
-    /// zero-length title (section 4.8), but an "untitled" chat and one titled with a
-    /// space should not be two different states in the list.
-    public func rename(chatID: String, title: String?) async {
-        let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolved = (trimmed?.isEmpty ?? true) ? nil : trimmed
-        do {
-            let updated = try await service.renameChat(id: chatID, title: resolved)
-            guard let index = chats.firstIndex(where: { $0.id == chatID }) else {
-                return
-            }
-            chats[index] = updated
-        } catch {
-            report(error)
-        }
-    }
-
     // MARK: - Plumbing
 
     /// Re-reads the chat list.
     ///
     /// - Returns: Whether the listing succeeded.
-    @discardableResult private func refreshChats() async -> Bool {
+    @discardableResult func refreshChats() async -> Bool {
         do {
             chats = try await service.chats()
             return true
@@ -366,7 +386,7 @@ public final class ChatsModel: ObservableObject {
     }
 
     /// Records a failure in words the pane can show.
-    private func report(_ error: Error) {
+    func report(_ error: Error) {
         errorMessage = ChatsModel.describe(error)
     }
 

@@ -31,6 +31,8 @@ struct OrchestratorChatsServiceTests {
 
         #expect(chats.map(\.id) == ["a", "b"])
         #expect(transport.urls.count == 2)
+        // One read feeds Pinned, Recents, and Voice commands, so it asks for both.
+        #expect(transport.urls.allSatisfy { $0.query?.contains("hidden=any") == true })
         #expect(transport.urls[0].query?.contains("cursor") == false)
         #expect(transport.urls[1].query?.contains("cursor=cur-1") == true)
     }

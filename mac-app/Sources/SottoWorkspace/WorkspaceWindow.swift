@@ -125,7 +125,7 @@ public struct WorkspaceWindow: View {
             // would need a computed binding inside a `switch` arm.
             chats.map { ChatsPane(model: $0) }
         case .projects where projects != nil:
-            projects.map { ProjectsPane(model: $0) }
+            projects.map { ProjectsPane(model: $0, onOpenChat: chats == nil ? nil : openChat) }
         case .memory where memories != nil:
             memories.map { MemoriesPane(model: $0) }
         case .models where models != nil:
@@ -145,6 +145,12 @@ public struct WorkspaceWindow: View {
         default:
             SectionPlaceholder.forSection(section, onPair: onPair)
         }
+    }
+
+    /// Shows one chat: switches to the Chats section, whose load then opens it.
+    private func openChat(_ chatID: String) {
+        chats?.requestReveal(chatID: chatID)
+        section = .chats
     }
 
     private var servicesPane: some View {

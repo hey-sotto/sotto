@@ -812,8 +812,8 @@ def _move_target(project_id: str | None) -> str:
 def update_chat(chat_id: str, body: ChatUpdate) -> ChatOut:
     """Rename, pin, keep, share, or move a chat (data-and-rest.md section 4.8).
 
-    Only the keys present in the body change, read from ``model_fields_set``. An
-    empty body clears the title, as it did before the other fields existed. The
+    Only the keys present in the body change, read from ``model_fields_set``, so an
+    empty body changes nothing and returns the chat as it is. The
     flags and the move are written in one store call, so a concurrent PATCH never
     interleaves with them; a title in the same body is a second write.
 
@@ -864,7 +864,7 @@ def update_chat(chat_id: str, body: ChatUpdate) -> ChatOut:
                 raise _not_found(exc, param="project_id") from exc
         if chat is None:
             raise _unknown_chat(chat_id)
-    if "title" in present or not present:
+    if "title" in present:
         # A rename (a clear included) always beats the auto-title pending on a new
         # chat, even one to exactly the stand-in's words, which the stored title
         # cannot show (#396). The write and the mark are one step against the title
@@ -875,7 +875,11 @@ def update_chat(chat_id: str, body: ChatUpdate) -> ChatOut:
             except KeyError as exc:
                 raise _not_found(exc, param="chat_id") from exc
             pending_titles.mark_renamed(chat_id)
-    assert chat is not None  # an empty body renames, so some write ran
+    if chat is None:
+        # An empty body is a no-op, like the same body on PATCH /v1/projects/{id}.
+        chat = store.get_chat(chat_id)
+        if chat is None:
+            raise _unknown_chat(chat_id)
     return _chat_out(chat)
 
 

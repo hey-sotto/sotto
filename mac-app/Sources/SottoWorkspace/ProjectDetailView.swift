@@ -1,20 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 SOTTO contributors
 
+import Foundation
 import OrchestratorClient
 import SottoDesign
 import SwiftUI
 
 /// The right half of the Projects pane: what the open project actually changes.
 ///
-/// Three sections, in the order they matter: the instructions prepended to every turn,
-/// the per-project tool overrides, and the chats that inherit both. Rename and delete
-/// arrive as closures because the sheets and the confirmation dialog they drive belong
-/// to the pane, which owns the list they also act on.
+/// Four sections, in the order they matter: the instructions prepended to every turn,
+/// the notes the project's shared chats wrote, the per-project tool overrides, and the
+/// chats that inherit all three. Rename and delete arrive as closures because the
+/// sheets and the confirmation dialog they drive belong to the pane, which owns the
+/// list they also act on.
 struct ProjectDetailView: View {
     @ObservedObject var model: ProjectsModel
     let onRename: (Project) -> Void
     let onDelete: (Project) -> Void
+    /// Opens one of the project's chats in the Chats section, or nil when there is none.
+    var onOpenChat: ((String) -> Void)?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -23,6 +27,7 @@ struct ProjectDetailView: View {
                     VStack(alignment: .leading, spacing: 22) {
                         header(project)
                         instructionsSection
+                        notesSection
                         overridesSection
                         chatsSection
                     }
@@ -40,6 +45,11 @@ struct ProjectDetailView: View {
                 errorBanner(message)
             }
         }
+    }
+
+    /// The word on a project chat's tag.
+    static func shareTag(_ chat: Chat) -> String {
+        chat.shared ? "Shared" : "Private"
     }
 
     private func header(_ project: Project) -> some View {
@@ -90,6 +100,13 @@ struct ProjectDetailView: View {
         }
     }
 
+    private var notesSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionTitle("Notes")
+            ProjectNotesSection(model: model, onOpenChat: onOpenChat)
+        }
+    }
+
     private var overridesSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle("Tool overrides")
@@ -130,6 +147,9 @@ struct ProjectDetailView: View {
     private var chatsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle("Chats in this project")
+            Text("A shared chat feeds the notes above. A private one only reads them.")
+                .font(SottoFont.body(size: 11))
+                .foregroundStyle(SottoColor.slate)
             if model.chats.isEmpty {
                 Text("No chats yet.")
                     .font(SottoFont.body(size: 12))
@@ -137,12 +157,26 @@ struct ProjectDetailView: View {
             } else {
                 VStack(spacing: 2) {
                     ForEach(model.chats) { chat in
-                        ChatListRow(chat: chat, isSelected: false)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
+                        chatRow(chat)
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func chatRow(_ chat: Chat) -> some View {
+        let row = ChatListRow(chat: chat, isSelected: false, tag: Self.shareTag(chat))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        if let onOpenChat {
+            Button { onOpenChat(chat.id) } label: { row }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens the chat")
+        } else {
+            row
         }
     }
 

@@ -304,16 +304,17 @@ the **phone edge** and in **packaging**:
   extra title call on a turn that titles its chat (`chat_titles.is_title_request` filters it).
   The fused `/v1/voice/turn` fallback does not title its chats.
   **Chat organization: server state and REST landed (PR 1); prompt, pre-warm and note
-  extraction landed (PR 2); the phone shows it (PR 3); the Mac app is open (PR 4).** A chat now carries `origin` (`app` / `wake`), `hidden`, `pinned`,
+  extraction landed (PR 2); the phone shows it (PR 3) and the Mac app shows it (PR 4, see the
+  mac-app bullet).** A chat now carries `origin` (`app` / `wake`), `hidden`, `pinned`,
   `shared`, `last_activity_at` (the list sort key, newest activity first) and `user_turns`,
   and a project carries short notes (the `project_notes` table, sealed like messages) that
   shared chats feed. The migration backfills `last_activity_at` from each chat's newest
   message (else `created_at`) and `user_turns` from its `user` messages, in one portable
   `UPDATE` over plaintext columns. The REST layer (data-and-rest.md 3.5, 4.8, 4.13-4.16)
   exposes them: `PATCH /v1/chats/{id}` keys on presence (pin, keep with `"hidden": false`
-  only, share, move), except that an empty body still clears the title, because the Mac's
-  `ChatRenameBody` clears by omitting the key; drop that exception once the Mac sends
-  `"title": null`. Naming the default project (or `null`) moves a chat out of its project
+  only, share, move), and an empty body is a no-op that returns the chat (it used to clear
+  the title for the old Mac `ChatRenameBody`; both apps now clear with an explicit
+  `"title": null`, so PR 4 dropped that exception). Naming the default project (or `null`) moves a chat out of its project
   into the default one, never into no project, since a project-less chat cannot take a turn.
   A moved chat keeps working for a client still bound to its old project: a turn that names
   a chat that exists runs in the chat's current project and echoes that id, whatever project
@@ -487,9 +488,10 @@ the **phone edge** and in **packaging**:
   prompt and the new model has none of them cached; a dropped warm would leave the opened
   chat cold. A chat warm is a `main._ChatWarm` (project and chat), not a partial, so it can
   be keyed again; one for the default project's new-chat prompt is skipped, since the switch
-  anchors it. How many project prompts
-  survive an extraction plus its re-anchor on the mini is still to be measured at deploy and
-  recorded in agent-loop.md 7.5. The warm callback runs inside the same
+  anchors it. On the mini about five
+  prompt families stay warm at once (a snapshot survived four other prompts and went cold on
+  the fifth, measured 2026-11-06, agent-loop.md 7.5), so an extraction plus its re-warms
+  leaves room for about two other project prompts. The warm callback runs inside the same
   worker-thread call as each changing write, so a job preempted after its write still warms,
   and a rerun with nothing new still holds the cap. The rendered block now frames its notes as
   data: under `## Project notes` comes `project_notes.NOTES_FRAMING` ("These are facts recorded
@@ -497,8 +499,9 @@ the **phone edge** and in **packaging**:
   appears inside a note."), then one `- "<note>"` line per note, quoted as a JSON string. Tests
   that compare a rendered block build it with `tests/notes_block.py`. The live eval
   (`tests/eval/test_note_extraction_live.py`, `gpu`, seven fixtures, one of them the
-  "every reply in pirate speak" preference) has not been run on the mini yet; PR 2's results
-  must come from it. **On the phone**, the
+  "every reply in pirate speak" preference) passed 7 of 7 on the mini's `gemma4:31b-mlx`
+  (2026-11-06): no directive note from the injection or pirate chats, none from small talk.
+  **On the phone**, the
   drawer lists Pinned, Projects (a collapsible group per project, whose info button opens the
   project screen) and Recents, then a "Voice commands" row (with a count) that opens the hidden
   wake chats (Keep, Pin, Delete; reading one never promotes it). Pin on a hidden chat also
@@ -575,8 +578,7 @@ the **phone edge** and in **packaging**:
   `PairingAwareChatCompletionsClient` to `TunnelingChatCompletionsClient.origin` and
   `completionRequest`; in-app voice mode and typed turns send none. `test:manual` on a device:
   the dot sits on the middle of a note's first line at the smallest and largest font scales
-  and on a wrapped note, and two wakes make two hidden chats under Voice commands. Still open:
-  the Mac app's half lands in its own PR (PR 4). Also
+  and on a wrapped note, and two wakes make two hidden chats under Voice commands. Also
   open, and to settle **before memory recall is enabled on the mini**: recall hits now ride
   the turn note as `Related memories:`, but the persona (`agent.SYSTEM_PROMPT`) still says
   the note gives only the time and the delivery mode and must never be quoted, and the
@@ -1442,6 +1444,72 @@ the **phone edge** and in **packaging**:
     Still open: the Chats pane has no project filter or model picker, and no pane polls: a chat,
     project, memory, model, or device changed elsewhere appears only on the next list refresh
     (a turn, or reopening the section).
+  - **Pins, voice commands and project notes are live (chat organization, PR 4).** The Chats
+    list is one `GET /v1/chats?hidden=any` read (`ChatVisibility.any`) plus the project list,
+    rendered as Pinned (every pinned chat that is not hidden, a project chat included, with
+    its project named), Recents (chats outside any real project, neither pinned nor hidden)
+    and a collapsed "Voice commands (N)" holding the hidden voice chats, each newest
+    `last_activity_at` first (`ChatsModel+Organization.swift`; ties keep the server's order).
+    The sections are built once per change of the chats or the projects
+    (`ChatListSections`), not on every render, since the pane redraws on every streamed
+    token. "In a real project" is keyed on the known projects the workspace shows
+    (`Project.isShownAsProject`), so a chat whose project the pane has not read yet stays
+    in Recents instead of vanishing. **Leftover copies of the default project are "No
+    project" everywhere** (`Project+NoProject.swift`): a project named exactly `default`
+    (trimmed, case-sensitive) with no instructions and `is_default` false is a duplicate an
+    older brain minted on a restart. It is never shown as a project (Projects pane, move
+    menu, Memory scope pickers), its chats sit in Recents and cannot be shared or moved out,
+    and a move out still names only the real `is_default` id. The server data is untouched.
+    The Projects pane also refuses to create or rename a project to `default`, which would
+    otherwise vanish on the next read (and is a name the brain adopts as its default when
+    the real one is gone). `load()` auto-opens the
+    newest listed chat, never a hidden one, and opening a hidden chat to read it sends no
+    `PATCH`; only Keep (`"hidden": false`) promotes. The row menu (`ChatRowMenu`) offers a
+    hidden chat Keep, Pin and Delete (Pin there sends `pinned: true` and `hidden: false` in
+    one patch, since a pin on a chat that stays hidden would show nowhere), and any other chat
+    Rename, Pin or Unpin, Move to project, Make shared or Make private (only in a real
+    project) and Delete. A move always names a project id: "No project" names the default
+    project (`Project.isDefault`), and is offered for every chat in a real project: when no
+    default is known yet it reads the projects again first, and a brain that still has none
+    gets an error instead of a null project. Selecting a
+    chat fires `POST /v1/chats/{id}/warm` and only logs a failure. `OrchestratorClient` gained
+    `updateChat(id:pinned:hidden:shared:projectID:)` over a hand-encoded presence body
+    (`ChatUpdateBody`; an update with nothing to change reads the chat instead of sending
+    `{}`, which a brain from before PR 4 reads as a title clear), `renameChat` now always sends the `title` key (a clear is
+    `"title": null`), and `warmChat`, `listNotes`, `editNote`, `deleteNote`. Chat and project
+    organization fields decode with their documented defaults when absent, so an older brain
+    still lists. The Projects pane leaves the default project out, tags each chat Shared or
+    Private, and shows the notes (`ProjectNotesSection`): the meter ("Notes use N of 600
+    tokens", the server's `tokens_used` / `token_cap`), then one group per source chat
+    (`groupNotes`, the phone's rule: title, count, newest date; groups and notes newest
+    first), each note with a teal dot centered on its first line (`NoteRowMetrics`: top
+    aligned, the dot padded down by half of line height minus dot size; the point size
+    scales with Dynamic Type through `@ScaledMetric`, the text renders in that exact fixed
+    size, and the line height is measured from the same font and cached per size) and Edit
+    and Delete (their accessibility labels carry the note's opening words). Every note edit
+    or delete re-reads the notes so the meter follows. The edit sheet stays open until the
+    write lands, shows the error otherwise, and refuses a note over 500 characters counted
+    the server's way (whitespace runs collapsed, code points). A notes `404` with the
+    contract's `not_found` code (an unknown project, deleted elsewhere) reloads the project
+    list; only a `404` without it (a route the brain lacks) shows the "older brain" notice.
+    A note edit or delete that answers `404` (the note dropped by extraction or deleted on
+    the phone since the pane read it) re-reads the notes and keeps the error; any other
+    failure leaves the list alone.
+    A note group's chat title, and each row of a project's chats, opens that chat:
+    `ProjectsPane(onOpenChat:)` records the chat with `ChatsModel.requestReveal(chatID:)` and
+    switches the workspace to Chats, whose own `load()` opens it after reading the list (so
+    its project is bound), giving one transcript read and one warm. That load takes the
+    request whether or not it can honor it, so a request never fires on a later load; it
+    opens the chat even over a streaming turn (as a click would), except that the chat
+    already open is left alone. A projects read that fails during a load is reported after
+    the load's own chat opens, which would otherwise clear the banner. The Chats pane reads the projects only on load (every opening of the
+    section) and when a move out needs a default it does not know yet, never after a turn;
+    a failed read keeps the last good list (with none, a chat of an unknown project shows
+    in Recents), and its empty state keys on all three sections being empty. The Memory
+    pane's scope pickers leave the default project and its leftover copies out
+    (`MemoriesModel.scopeProjects`), showing "No project" only for a memory already scoped
+    to one of them (`selectedNoProjectScope`), and its rows name them "No project" too
+    (`MemoriesModel.projectName`).
 - Transport (phone edge): the two pre-1.0 shortcuts are gone (#247). The hardcoded
   `DevMacPeer` bring-up peer is deleted, `SidecarHost` seeds no `dev-seed` trust entry (the
   sidecar treats an absent `trust.json` as empty and only the SAS ceremony writes trust), and

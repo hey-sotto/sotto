@@ -108,7 +108,7 @@ public struct MemoriesPane: View {
         Picker("Show", selection: filterBinding) {
             Text("All").tag(MemoryFilter.all)
             Text("Everywhere").tag(MemoryFilter.global)
-            ForEach(model.projects) { project in
+            ForEach(model.scopeProjects) { project in
                 Text(project.name).tag(MemoryFilter.project(project.id))
             }
         }
@@ -193,7 +193,7 @@ public struct MemoriesPane: View {
                 )
             Picker("Who can recall it", selection: $scopeDraft) {
                 Text("Everywhere").tag(MemoryScopeAssignment.global)
-                ForEach(model.projects) { project in
+                ForEach(model.scopeProjects) { project in
                     Text(project.name).tag(MemoryScopeAssignment.project(project.id))
                 }
             }

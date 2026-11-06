@@ -50,8 +50,9 @@ final class RecordingServedModelSink: ServedModelSink {
 
 /// A scripted `ChatsService`: the whole Chats surface with no orchestrator.
 ///
-/// `@unchecked Sendable` with no lock, like the Supervisor doubles: every call comes
-/// from `ChatsModel`, which is main-actor isolated, so the accesses are serialized.
+/// `@unchecked Sendable`. `ChatsModel.load` reads `chats()` and `projects()` together, so
+/// those two calls (and the fields they touch) go through `lock`; every other call comes
+/// from `ChatsModel` one at a time, so its accesses are serialized by the main actor.
 final class FakeChatsService: ChatsService, @unchecked Sendable {
     /// What `chats()` answers.
     var chats: [Chat] = []
@@ -78,21 +79,60 @@ final class FakeChatsService: ChatsService, @unchecked Sendable {
     /// test can act while a transcript is still loading.
     var parksMessages = false
 
-    private var messagesGate: CheckedContinuation<Void, Never>?
+    /// What `projects()` answers.
+    var projects: [Project] = []
+    /// Fails every `projects()` call while set.
+    var projectsFailure: Error?
+    /// Fails the next `updateChat` call.
+    var updateFailure: Error?
+    /// Fails every `warmChat` call.
+    var warmFailure: Error?
 
-    private(set) var chatsCalls = 0
+    /// When true `chats()` does not answer until `projects()` has been called, so a test
+    /// can tell a load that reads both together from one that reads them in turn.
+    var chatsWaitsForProjects = false
+    /// Whether `projects()` had started by the time a waiting `chats()` answered.
+    private(set) var projectsStartedBeforeChatsAnswered = false
+
+    private var messagesGate: CheckedContinuation<Void, Never>?
+    private let lock = NSLock()
+    private var chatsCallCount = 0
+    private var projectsCallCount = 0
+
+    var chatsCalls: Int {
+        lock.withLock { chatsCallCount }
+    }
+
+    var projectsCalls: Int {
+        lock.withLock { projectsCallCount }
+    }
+
     private(set) var messageRequests: [String] = []
     private(set) var deleted: [String] = []
     private(set) var renames: [(id: String, title: String?)] = []
     private(set) var streamed: [ChatCompletionRequest] = []
     private(set) var parked: AsyncThrowingStream<ChatStreamEvent, Error>.Continuation?
+    private(set) var updates: [ChatUpdate] = []
+    private(set) var warmed: [String] = []
 
     func chats() async throws -> [Chat] {
-        chatsCalls += 1
-        if let chatsFailure {
-            throw chatsFailure
+        lock.withLock { chatsCallCount += 1 }
+        if chatsWaitsForProjects {
+            // Bounded, so a model that never reads the projects fails the test instead of
+            // hanging it.
+            var spins = 0
+            while projectsCalls == 0, spins < 5000 {
+                spins += 1
+                await Task.yield()
+            }
+            lock.withLock { projectsStartedBeforeChatsAnswered = projectsCallCount > 0 }
         }
-        return chats
+        return try lock.withLock {
+            if let chatsFailure {
+                throw chatsFailure
+            }
+            return chats
+        }
     }
 
     func messages(chatID: String) async throws -> [Message] {
@@ -123,6 +163,55 @@ final class FakeChatsService: ChatsService, @unchecked Sendable {
         return Chat(id: id, projectID: nil, title: title, createdAt: 0)
     }
 
+    func projects() async throws -> [Project] {
+        try lock.withLock {
+            projectsCallCount += 1
+            if let projectsFailure {
+                throw projectsFailure
+            }
+            return projects
+        }
+    }
+
+    func updateChat(
+        id: String,
+        pinned: Bool?,
+        hidden: Bool?,
+        shared: Bool?,
+        projectID: String?
+    ) async throws -> Chat {
+        updates.append(ChatUpdate(id: id, pinned: pinned, hidden: hidden, shared: shared, projectID: projectID))
+        if let updateFailure {
+            throw updateFailure
+        }
+        guard let index = chats.firstIndex(where: { $0.id == id }) else {
+            throw FakeChatsFailure.boom
+        }
+        let current = chats[index]
+        let moved = projectID.map { $0 != current.projectID } ?? false
+        let updated = Chat(
+            id: current.id,
+            projectID: projectID ?? current.projectID,
+            title: current.title,
+            createdAt: current.createdAt,
+            origin: current.origin,
+            hidden: hidden ?? current.hidden,
+            pinned: pinned ?? current.pinned,
+            shared: shared ?? (moved ? false : current.shared),
+            lastActivityAt: current.lastActivityAt,
+            userTurns: current.userTurns
+        )
+        chats[index] = updated
+        return updated
+    }
+
+    func warmChat(id: String) async throws {
+        warmed.append(id)
+        if let warmFailure {
+            throw warmFailure
+        }
+    }
+
     func deleteChat(id: String) async throws {
         deleted.append(id)
         if let deleteFailure {
@@ -150,6 +239,15 @@ final class FakeChatsService: ChatsService, @unchecked Sendable {
     }
 }
 
+/// One `updateChat` call a fake recorded.
+struct ChatUpdate: Equatable {
+    let id: String
+    var pinned: Bool?
+    var hidden: Bool?
+    var shared: Bool?
+    var projectID: String?
+}
+
 /// A failure a fake can be scripted with, distinct from `OrchestratorError` so a test
 /// can tell "the seam failed" from "the contract failed".
 enum FakeChatsFailure: Error, Equatable {
@@ -157,8 +255,30 @@ enum FakeChatsFailure: Error, Equatable {
 }
 
 /// Builds a chat value for a test or a preview.
-func makeChat(_ id: String, title: String? = nil, createdAt: Double = 0) -> Chat {
-    Chat(id: id, projectID: nil, title: title, createdAt: createdAt)
+///
+/// The last activity defaults to the creation time, which is what the server reports
+/// for a chat before its first turn.
+func makeChat(
+    _ id: String,
+    title: String? = nil,
+    createdAt: Double = 0,
+    projectID: String? = nil,
+    hidden: Bool = false,
+    pinned: Bool = false,
+    shared: Bool = false,
+    lastActivityAt: Double? = nil
+) -> Chat {
+    Chat(
+        id: id,
+        projectID: projectID,
+        title: title,
+        createdAt: createdAt,
+        origin: hidden ? "wake" : "app",
+        hidden: hidden,
+        pinned: pinned,
+        shared: shared,
+        lastActivityAt: lastActivityAt
+    )
 }
 
 /// Builds a stored message value for a test or a preview.

@@ -31,6 +31,12 @@ public struct Project: Sendable, Decodable, Identifiable, Equatable {
     public let toolOverrides: [String: Bool]
     /// Unix timestamp (seconds) when the project was created.
     public let createdAt: Double
+    /// Whether this is the implicit default project a turn naming no project lands in.
+    ///
+    /// A chat in it is "not in a project", and neither app shows it as a project
+    /// (data-and-rest.md 3.1). An orchestrator older than the flag omits it, which
+    /// reads as false.
+    public let isDefault: Bool
 
     /// Creates a project value. The server mints these; this exists so a preview or a
     /// test double can build one without a round trip.
@@ -39,13 +45,25 @@ public struct Project: Sendable, Decodable, Identifiable, Equatable {
         name: String,
         instructions: String?,
         toolOverrides: [String: Bool],
-        createdAt: Double
+        createdAt: Double,
+        isDefault: Bool = false
     ) {
         self.id = id
         self.name = name
         self.instructions = instructions
         self.toolOverrides = toolOverrides
         self.createdAt = createdAt
+        self.isDefault = isDefault
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        instructions = try container.decodeIfPresent(String.self, forKey: .instructions)
+        toolOverrides = try container.decode([String: Bool].self, forKey: .toolOverrides)
+        createdAt = try container.decode(Double.self, forKey: .createdAt)
+        isDefault = try container.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -54,35 +72,7 @@ public struct Project: Sendable, Decodable, Identifiable, Equatable {
         case instructions
         case toolOverrides = "tool_overrides"
         case createdAt = "created_at"
-    }
-}
-
-/// A chat thread's metadata (3.2). Messages are fetched separately, so a chat list
-/// stays bounded no matter how long the conversations are.
-public struct Chat: Sendable, Decodable, Identifiable, Equatable {
-    /// Server-generated id.
-    public let id: String
-    /// The owning project, or nil for a project-less chat.
-    public let projectID: String?
-    /// The chat title, or nil for an untitled chat.
-    public let title: String?
-    /// Unix timestamp (seconds) when the chat was created.
-    public let createdAt: Double
-
-    /// Creates a chat value. The server mints these; this exists so a preview, a
-    /// test double, or an optimistic local row can build one without a round trip.
-    public init(id: String, projectID: String?, title: String?, createdAt: Double) {
-        self.id = id
-        self.projectID = projectID
-        self.title = title
-        self.createdAt = createdAt
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case id
-        case projectID = "project_id"
-        case title
-        case createdAt = "created_at"
+        case isDefault = "is_default"
     }
 }
 
@@ -123,30 +113,6 @@ public struct HealthStatus: Sendable, Decodable, Equatable {
     public let status: String
     /// The orchestrator package version, absent on older builds.
     public let version: String?
-}
-
-/// Which chats a listing covers (`docs/specs/data-and-rest.md` section 4.5).
-///
-/// The three cases are distinct on the wire: an absent `project_id` means every
-/// chat, the literal `none` means only project-less chats, and an id scopes to that
-/// project. Modeling it as an enum keeps "all" from silently collapsing into
-/// "project-less", which a plain optional would invite.
-public enum ChatFilter: Sendable, Equatable {
-    /// Every chat, unfiltered.
-    case all
-    /// Only chats that belong to no project.
-    case projectLess
-    /// Only chats in one project.
-    case project(String)
-
-    /// The `project_id` query value, or nil when the parameter is omitted.
-    var queryValue: String? {
-        switch self {
-        case .all: nil
-        case .projectLess: OrchestratorConstants.projectLessLiteral
-        case let .project(id): id
-        }
-    }
 }
 
 /// The `POST /v1/projects` body (data-and-rest.md section 4.1).
@@ -375,20 +341,4 @@ struct ProjectUpdateBody: Encodable {
         }
         try container.encodeIfPresent(edit.toolOverrides, forKey: .toolOverrides)
     }
-}
-
-/// The `POST /v1/chats` body (data-and-rest.md section 4.4).
-struct ChatCreateBody: Encodable {
-    let projectID: String?
-    let title: String?
-
-    private enum CodingKeys: String, CodingKey {
-        case projectID = "project_id"
-        case title
-    }
-}
-
-/// The `PATCH /v1/chats/{id}` body (data-and-rest.md section 4.8).
-struct ChatRenameBody: Encodable {
-    let title: String?
 }

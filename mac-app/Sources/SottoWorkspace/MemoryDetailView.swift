@@ -106,8 +106,11 @@ struct MemoryDetailView: View {
             .foregroundStyle(SottoColor.slate)
             Picker("Scope", selection: scopeBinding) {
                 Text("Everywhere").tag(MemoryScopeAssignment.global)
-                ForEach(model.projects) { project in
+                ForEach(model.scopeProjects) { project in
                     Text(project.name).tag(MemoryScopeAssignment.project(project.id))
+                }
+                if let noProjectID = model.selectedNoProjectScope {
+                    Text("No project").tag(MemoryScopeAssignment.project(noProjectID))
                 }
             }
             .labelsHidden()

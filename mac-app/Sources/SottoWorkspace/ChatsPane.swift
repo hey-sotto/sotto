@@ -8,14 +8,18 @@ import SwiftUI
 /// The Chats section of the workspace: the conversation list on the left, the open
 /// transcript and the compose box on the right.
 ///
-/// All the behavior lives in `ChatsModel`; this is the rendering plus the two small
-/// bits of view-local state a list needs (which chat a rename sheet is editing, and
-/// which one a delete confirmation is about).
+/// The list has three sections: Pinned, Recents, and a collapsed "Voice commands (N)"
+/// holding the hidden voice chats, each newest activity first.
+///
+/// All the behavior lives in `ChatsModel`; this is the rendering plus the small bits of
+/// view-local state a list needs (which chat a rename sheet is editing, which one a
+/// delete confirmation is about, and whether the voice section is open).
 public struct ChatsPane: View {
     @ObservedObject private var model: ChatsModel
     @State private var renaming: Chat?
     @State private var renameText = ""
     @State private var deleting: Chat?
+    @State private var showsVoiceCommands = false
 
     /// Creates the pane over its model.
     public init(model: ChatsModel) {
@@ -53,7 +57,7 @@ public struct ChatsPane: View {
             }
             Button("Cancel", role: .cancel) { deleting = nil }
         } message: { chat in
-            Text("\"\(ChatListRow.displayTitle(chat))\" and its messages are removed from the Mac.")
+            Text("\"\(ChatListRow.displayTitle(chat))\" and its messages and notes are removed from the Mac.")
         }
     }
 
@@ -76,16 +80,66 @@ public struct ChatsPane: View {
 
             Divider().overlay(SottoColor.slateDim.opacity(0.4))
 
-            if model.chats.isEmpty {
+            if !model.hasListedChats {
                 emptyList
             } else {
                 ScrollView {
-                    VStack(spacing: 2) {
-                        ForEach(model.chats) { chat in
-                            row(chat)
-                        }
+                    VStack(alignment: .leading, spacing: 2) {
+                        section("Pinned", chats: model.pinnedChats)
+                        section("Recents", chats: model.recentChats)
+                        voiceCommandsSection
                     }
                     .padding(8)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func section(_ title: String, chats: [Chat]) -> some View {
+        if !chats.isEmpty {
+            sectionHeading(title)
+            ForEach(chats) { chat in
+                row(chat)
+            }
+        }
+    }
+
+    private func sectionHeading(_ title: String) -> some View {
+        Text(title)
+            .font(SottoFont.body(size: 11, weight: .semibold))
+            .foregroundStyle(SottoColor.slate)
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
+            .padding(.bottom, 4)
+            .sottoHeading()
+    }
+
+    /// The hidden voice chats, behind one collapsed row at the bottom of the list.
+    @ViewBuilder private var voiceCommandsSection: some View {
+        if model.voiceCommandsCount > 0 {
+            Button {
+                showsVoiceCommands.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Text(ChatsModel.voiceCommandsTitle(count: model.voiceCommandsCount))
+                        .font(SottoFont.body(size: 11, weight: .semibold))
+                    Spacer(minLength: 0)
+                    Image(systemName: showsVoiceCommands ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(SottoColor.slate)
+                .padding(.horizontal, 10)
+                .padding(.top, 10)
+                .padding(.bottom, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(showsVoiceCommands ? "Expanded" : "Collapsed")
+            if showsVoiceCommands {
+                ForEach(model.voiceChats) { chat in
+                    row(chat)
                 }
             }
         }
@@ -110,7 +164,7 @@ public struct ChatsPane: View {
         return Button {
             Task { await model.select(chat.id) }
         } label: {
-            ChatListRow(chat: chat, isSelected: isSelected)
+            ChatListRow(chat: chat, isSelected: isSelected, detail: model.projectName(for: chat))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -123,13 +177,15 @@ public struct ChatsPane: View {
         )
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .contextMenu {
-            Button("Rename") {
-                renameText = chat.title ?? ""
-                renaming = chat
-            }
-            Button("Delete", role: .destructive) {
-                deleting = chat
-            }
+            ChatRowMenu(
+                model: model,
+                chat: chat,
+                onRename: {
+                    renameText = chat.title ?? ""
+                    renaming = chat
+                },
+                onDelete: { deleting = chat }
+            )
         }
     }
 
@@ -214,8 +270,9 @@ public struct ChatsPane: View {
 private struct PreviewChatsService: ChatsService {
     func chats() async throws -> [Chat] {
         [
-            Chat(id: "a", projectID: nil, title: "Launch checklist", createdAt: 1_751_049_605),
+            Chat(id: "a", projectID: "p1", title: "Launch checklist", createdAt: 1_751_049_605, pinned: true),
             Chat(id: "b", projectID: nil, title: nil, createdAt: 1_750_949_605),
+            Chat(id: "c", projectID: nil, title: "Set a timer", createdAt: 1_750_849_605, origin: "wake", hidden: true),
         ]
     }
 
@@ -238,9 +295,33 @@ private struct PreviewChatsService: ChatsService {
         ]
     }
 
+    func projects() async throws -> [Project] {
+        [Project(id: "p1", name: "Launch", instructions: nil, toolOverrides: [:], createdAt: 1_751_049_605)]
+    }
+
     func renameChat(id: String, title: String?) async throws -> Chat {
         Chat(id: id, projectID: nil, title: title, createdAt: 1_751_049_605)
     }
+
+    func updateChat(
+        id: String,
+        pinned: Bool?,
+        hidden: Bool?,
+        shared: Bool?,
+        projectID: String?
+    ) async throws -> Chat {
+        Chat(
+            id: id,
+            projectID: projectID,
+            title: "Launch checklist",
+            createdAt: 1_751_049_605,
+            hidden: hidden ?? false,
+            pinned: pinned ?? false,
+            shared: shared ?? false
+        )
+    }
+
+    func warmChat(id _: String) async throws {}
 
     func deleteChat(id _: String) async throws {}
 

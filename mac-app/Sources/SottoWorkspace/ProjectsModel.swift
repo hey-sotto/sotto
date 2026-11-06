@@ -17,6 +17,11 @@ import OrchestratorClient
 /// "remove this key". So every toggle rebuilds the map from the open project and sends
 /// the result.
 ///
+/// **The default project is not a project.** The implicit project a turn naming no
+/// project lands in is never listed, nor is a leftover copy of it from an older brain
+/// (`Project.isShownAsProject`): a chat in either is "not in a project"
+/// (`docs/specs/data-and-rest.md` section 3.1).
+///
 /// **The instructions draft is not auto-saved.** Project instructions are prepended to
 /// every turn in the project (`docs/specs/agent-loop.md`), so a half-typed sentence
 /// written through on each keystroke would be steering the model while it is being
@@ -35,17 +40,25 @@ public final class ProjectsModel: ObservableObject {
     /// inherits. Empty when the policy read has not succeeded.
     @Published public private(set) var globalEffective: [String: Bool] = [:]
     /// What the surface is doing.
-    @Published public private(set) var phase: ProjectsPhase = .idle
+    @Published public internal(set) var phase: ProjectsPhase = .idle
     /// The last failure, in words safe to show, or nil.
-    @Published public private(set) var errorMessage: String?
+    @Published public internal(set) var errorMessage: String?
     /// Set (and kept on screen) when the brain has no policy route, so the override
     /// editor can explain its plain "Default" segments. Cleared by a policy read that works.
     @Published public private(set) var toolsNotice: String?
     /// The instructions editor's text for the open project.
     @Published public var instructionsDraft = ""
+    /// The open project's notes, grouped by source chat, newest group first.
+    @Published public internal(set) var noteGroups: [NoteGroup] = []
+    /// The open project's notes view (the meter's numbers), or nil when not read.
+    @Published public internal(set) var notesView: NotesView?
+    /// Set when the brain has no notes route, in place of an error banner.
+    @Published public internal(set) var notesNotice: String?
 
-    private let service: ProjectsService
+    let service: ProjectsService
     private var chatsToken = 0
+    /// Bumped by every notes read, so a late answer for a superseded read is dropped.
+    var notesToken = 0
     /// Unsaved instruction drafts, by project id, for projects that are not open.
     ///
     /// Switching projects would otherwise throw away whatever the human had typed and
@@ -73,34 +86,6 @@ public final class ProjectsModel: ObservableObject {
             return false
         }
         return trimmed(instructionsDraft) != trimmed(project.instructions ?? "")
-    }
-
-    /// What the open project says about one tool.
-    ///
-    /// A phone tool stored as on reads as Default: the loop ignores a project-scope
-    /// "on" for it (tools.md 4.2), so showing "On" would promise what does not happen.
-    public func overrideState(for tool: String) -> ToolOverrideState {
-        let stored = selectedProject?.toolOverrides[tool]
-        if stored == true, isPhoneTool(tool) {
-            return .inherit
-        }
-        return ToolOverrideState.from(stored)
-    }
-
-    /// The segments the editor offers for one tool: a phone tool can only be left at
-    /// Default or turned off for a project.
-    public func options(for tool: ToolCatalogEntry) -> [ToolOverrideState] {
-        ToolOverrideState.options(forExecutor: tool.executor)
-    }
-
-    /// The label for one segment of one tool's picker. Default carries the account-wide
-    /// verdict it resolves to, when the server has said what that is.
-    public func label(for state: ToolOverrideState, tool: String) -> String {
-        state.label(defaultEffective: globalEffective[tool])
-    }
-
-    private func isPhoneTool(_ name: String) -> Bool {
-        tools.first { $0.name == name }?.executor == "phone"
     }
 
     // MARK: - Loading
@@ -159,6 +144,9 @@ public final class ProjectsModel: ObservableObject {
         stashOutgoingDraft()
         selection = projectID
         chats = []
+        noteGroups = []
+        notesView = nil
+        notesNotice = nil
         if clearingError {
             errorMessage = nil
         }
@@ -167,22 +155,25 @@ public final class ProjectsModel: ObservableObject {
         chatsToken += 1
         let token = chatsToken
         guard let projectID else {
+            notesToken += 1
             return
         }
+        // The notes are an independent endpoint, so they are read alongside the chat list.
+        // A newer open bumps both tokens, which drops this open's late answers.
+        async let notesRead: Void = refreshNotes(projectID: projectID)
         do {
             let listed = try await service.chats(projectID: projectID)
             // A second click while this one was in flight owns the surface now, and its
             // list must not be overwritten by this late answer.
-            guard token == chatsToken else {
-                return
+            if token == chatsToken {
+                chats = listed
             }
-            chats = listed
         } catch {
-            guard token == chatsToken else {
-                return
+            if token == chatsToken {
+                report(error)
             }
-            report(error)
         }
+        await notesRead
     }
 
     // MARK: - Create, rename, delete
@@ -190,10 +181,11 @@ public final class ProjectsModel: ObservableObject {
     /// Creates a project and opens it.
     ///
     /// A blank name is refused here rather than sent: the contract rejects it with a 422
-    /// (section 4.1), and turning a mis-click into an error banner helps nobody.
+    /// (section 4.1), and turning a mis-click into an error banner helps nobody. So is
+    /// the default project's own name (`refuseReservedName`).
     public func create(name: String) async {
         let resolved = trimmed(name)
-        guard !resolved.isEmpty else {
+        guard !resolved.isEmpty, !refuseReservedName(resolved) else {
             return
         }
         errorMessage = nil
@@ -211,13 +203,31 @@ public final class ProjectsModel: ObservableObject {
     /// Renames a project.
     ///
     /// A project always has a name, so a blank one is refused rather than sent as a
-    /// clear (section 4.11 makes an explicit null name a 422).
+    /// clear (section 4.11 makes an explicit null name a 422). So is the default
+    /// project's own name (`refuseReservedName`).
     public func rename(id: String, to name: String) async {
         let resolved = trimmed(name)
-        guard !resolved.isEmpty else {
+        guard !resolved.isEmpty, !refuseReservedName(resolved) else {
             return
         }
         await apply(ProjectEdit(name: resolved), to: id)
+    }
+
+    /// Refuses the default project's name, saying why.
+    ///
+    /// A project named `default` with no instructions reads as a leftover copy of the
+    /// default project and is never listed, so it would vanish from this pane on the
+    /// next read; and the brain adopts the oldest project with that name as its default
+    /// whenever the real one is gone.
+    ///
+    /// - Returns: Whether the name was refused.
+    private func refuseReservedName(_ name: String) -> Bool {
+        guard Project.isReservedName(name) else {
+            return false
+        }
+        errorMessage = "\"\(Project.defaultProjectName)\" is reserved for chats outside any project. "
+            + "Pick another name."
+        return true
     }
 
     /// Saves the instructions draft onto the open project.
@@ -246,46 +256,10 @@ public final class ProjectsModel: ObservableObject {
         instructionsDraft = selectedProject?.instructions ?? ""
     }
 
-    /// Sets, changes, or removes the open project's override for one tool.
-    ///
-    /// The whole map goes over the wire, rebuilt from the open project: the endpoint
-    /// replaces rather than merges, which is the only way `inherit` (drop the key) can
-    /// be expressed.
-    public func setOverride(tool: String, to state: ToolOverrideState) async {
-        guard let project = selectedProject else {
-            return
-        }
-        // A phone tool stored as on is dropped from the map: the loop ignores it, the
-        // picker shows it as Default so the user cannot clear it, and the server refuses
-        // a map that still carries it (`invalid_tool_policy`). Re-sending it would make
-        // every edit to such a project fail.
-        //
-        // A name the catalog does not list (a tool since removed, or a stale key from an
-        // older install) is dropped for the same reason: the server answers it
-        // `unknown_tool`, so resending it would lock the project out of every edit.
-        //
-        // Without the catalog there is nothing to check names against, and the endpoint
-        // replaces the whole map, so a partial one would silently erase overrides.
-        guard !tools.isEmpty else {
-            errorMessage = "The tool list could not be read, so overrides cannot be edited yet."
-            return
-        }
-        let catalogNames = Set(tools.map(\.name))
-        var overrides = project.toolOverrides.filter { name, enabled in
-            catalogNames.contains(name) && !(enabled && isPhoneTool(name))
-        }
-        if let value = state.storedValue {
-            overrides[tool] = value
-        } else {
-            overrides.removeValue(forKey: tool)
-        }
-        await apply(ProjectEdit(toolOverrides: overrides), to: project.id)
-    }
-
     /// Deletes a project, closing it first when it is the open one.
     ///
-    /// The delete cascades server-side to the project's chats, their messages, its tool
-    /// policies, and its memories (section 4.12), which is why the pane confirms first
+    /// The delete cascades server-side to the project's chats, their messages, its notes,
+    /// its tool policies, and its memories (section 4.12), which is why the pane confirms first
     /// and why nothing here tries to preserve the per-project chat list.
     public func delete(id: String) async {
         errorMessage = nil
@@ -309,7 +283,7 @@ public final class ProjectsModel: ObservableObject {
     /// Sends one edit and writes the answer back into the list.
     ///
     /// - Returns: Whether the edit reached the server and was applied locally.
-    @discardableResult private func apply(_ edit: ProjectEdit, to projectID: String) async -> Bool {
+    @discardableResult func apply(_ edit: ProjectEdit, to projectID: String) async -> Bool {
         guard !edit.isEmpty else {
             return false
         }
@@ -334,7 +308,7 @@ public final class ProjectsModel: ObservableObject {
     /// - Returns: Whether the listing succeeded.
     @discardableResult private func refreshProjects() async -> Bool {
         do {
-            projects = try await service.projects()
+            projects = try await service.projects().filter(\.isShownAsProject)
             return true
         } catch {
             report(error)
@@ -394,7 +368,7 @@ public final class ProjectsModel: ObservableObject {
     }
 
     /// Records a failure in words the pane can show.
-    private func report(_ error: Error) {
+    func report(_ error: Error) {
         errorMessage = describeWorkspaceError(error)
     }
 }

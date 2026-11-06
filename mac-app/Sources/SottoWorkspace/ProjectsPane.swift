@@ -18,9 +18,17 @@ public struct ProjectsPane: View {
     @State private var renaming: Project?
     @State private var deleting: Project?
 
+    private let onOpenChat: ((String) -> Void)?
+
     /// Creates the pane over its model.
-    public init(model: ProjectsModel) {
+    ///
+    /// - Parameters:
+    ///   - model: The pane's model.
+    ///   - onOpenChat: Opens a chat in the Chats section (a note group's title, a row of
+    ///     the project's chats), or nil when the workspace has no Chats section.
+    public init(model: ProjectsModel, onOpenChat: ((String) -> Void)? = nil) {
         self.model = model
+        self.onOpenChat = onOpenChat
     }
 
     public var body: some View {
@@ -62,11 +70,11 @@ public struct ProjectsPane: View {
             Button("Cancel", role: .cancel) { deleting = nil }
         } message: { project in
             // The cascade is spelled out, not softened: data-and-rest.md 4.12 deletes
-            // the chats, their messages, and the project's memories along with it, and
-            // a confirmation that hid that would be the last chance to say so.
+            // the chats, their messages, the project's notes, and its memories along
+            // with it, and a confirmation that hid that would be the last chance to say so.
             Text(
                 "\"\(project.name)\" is removed, along with its chats and their messages, "
-                    + "its tool overrides, and everything Sotto remembered for it."
+                    + "its notes, its tool overrides, and everything Sotto remembered for it."
             )
         }
     }
@@ -196,7 +204,8 @@ public struct ProjectsPane: View {
             },
             onDelete: { project in
                 deleting = project
-            }
+            },
+            onOpenChat: onOpenChat
         )
     }
 }
@@ -223,7 +232,7 @@ private struct PreviewProjectsService: ProjectsService {
     }
 
     func chats(projectID: String) async throws -> [Chat] {
-        [Chat(id: "c1", projectID: projectID, title: "Launch checklist", createdAt: 1_751_049_605)]
+        [Chat(id: "c1", projectID: projectID, title: "Launch checklist", createdAt: 1_751_049_605, shared: true)]
     }
 
     func globalToolPolicy() async throws -> [ToolPolicyEntry] {
@@ -262,4 +271,27 @@ private struct PreviewProjectsService: ProjectsService {
     }
 
     func deleteProject(id _: String) async throws {}
+
+    func notes(projectID: String) async throws -> NotesView {
+        NotesView(
+            notes: [
+                ProjectNote(
+                    id: "n1",
+                    projectID: projectID,
+                    chatID: "c1",
+                    chatTitle: "Launch checklist",
+                    content: "The launch moved to June.",
+                    createdAt: 1_751_049_700
+                ),
+            ],
+            tokensUsed: 12,
+            tokenCap: 600
+        )
+    }
+
+    func editNote(id: String, content: String) async throws -> ProjectNote {
+        ProjectNote(id: id, projectID: "p1", chatID: "c1", chatTitle: nil, content: content, createdAt: 0)
+    }
+
+    func deleteNote(id _: String) async throws {}
 }

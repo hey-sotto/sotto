@@ -13,8 +13,15 @@ import OrchestratorClient
 /// The listing calls answer whole collections, not pages: cursor following belongs to
 /// the adapter (`docs/specs/data-and-rest.md` section 3.4), not to a view model.
 public protocol ChatsService: Sendable {
-    /// Every chat, most recent first (data-and-rest.md section 4.5).
+    /// Every chat, hidden voice chats included, most recently active first
+    /// (data-and-rest.md section 4.5, read with `hidden=any`). One read feeds Pinned,
+    /// Recents, and the Voice commands section.
     func chats() async throws -> [Chat]
+
+    /// Every project, the default one included, so the list can tell a chat that is in
+    /// a project from one that is not, and a move can name its target
+    /// (data-and-rest.md section 4.2).
+    func projects() async throws -> [Project]
 
     /// One chat's messages in chronological order (data-and-rest.md section 4.7).
     func messages(chatID: String) async throws -> [Message]
@@ -22,7 +29,20 @@ public protocol ChatsService: Sendable {
     /// Renames a chat, or clears its title with nil (data-and-rest.md section 4.8).
     func renameChat(id: String, title: String?) async throws -> Chat
 
-    /// Deletes a chat and its messages (data-and-rest.md section 4.9).
+    /// Pins, keeps, shares, or moves a chat; only the arguments given change
+    /// (data-and-rest.md section 4.8).
+    func updateChat(
+        id: String,
+        pinned: Bool?,
+        hidden: Bool?,
+        shared: Bool?,
+        projectID: String?
+    ) async throws -> Chat
+
+    /// Asks the Mac to warm the chat's next prompt (data-and-rest.md section 4.16).
+    func warmChat(id: String) async throws
+
+    /// Deletes a chat, its messages, and its notes (data-and-rest.md section 4.9).
     func deleteChat(id: String) async throws
 
     /// Runs one streamed turn (`docs/specs/api.md` section 8).
@@ -53,7 +73,13 @@ public struct OrchestratorChatsService: ChatsService {
 
     public func chats() async throws -> [Chat] {
         try await drain { cursor in
-            try await client.listChats(limit: Self.pageSize, cursor: cursor)
+            try await client.listChats(visibility: .any, limit: Self.pageSize, cursor: cursor)
+        }
+    }
+
+    public func projects() async throws -> [Project] {
+        try await drain { cursor in
+            try await client.listProjects(limit: Self.pageSize, cursor: cursor)
         }
     }
 
@@ -65,6 +91,20 @@ public struct OrchestratorChatsService: ChatsService {
 
     public func renameChat(id: String, title: String?) async throws -> Chat {
         try await client.renameChat(id: id, title: title)
+    }
+
+    public func updateChat(
+        id: String,
+        pinned: Bool?,
+        hidden: Bool?,
+        shared: Bool?,
+        projectID: String?
+    ) async throws -> Chat {
+        try await client.updateChat(id: id, pinned: pinned, hidden: hidden, shared: shared, projectID: projectID)
+    }
+
+    public func warmChat(id: String) async throws {
+        try await client.warmChat(id: id)
     }
 
     public func deleteChat(id: String) async throws {

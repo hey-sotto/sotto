@@ -83,7 +83,7 @@ These are the canonical JSON objects returned by the API. The Pydantic response 
 | `tool_overrides` | object (string to bool) | Per-project tool enable/disable overrides. Defaults to `{}`. Keys are tool ids; values are booleans. A derived read: it is the project's `scope='project'` rows in `tool_policy` (tools.md 4.2), not a stored field. Every key must be a registered tool (an unknown name is a `422` `unknown_tool`, the code `PUT /v1/tools/policy` uses). A phone tool can only be set to `false` here (see 4.11). |
 | `memory_overrides` | object | Per-project memory sharing controls (memory.md section 5). Defaults to `{}`, which inherits every deployment memory default. Holds only the knobs the project has set, from `enabled`, `top_k`, `min_similarity`, `token_budget`, and `auto_capture`; an out-of-range value is rejected at the store boundary. |
 | `created_at` | number | Unix seconds. |
-| `is_default` | boolean | `true` for the implicit default project that a turn naming no project lands in (`api.md` section 7.3). A chat in it is "not in a project", and the apps never show it as a project. Reading it never creates the default project: before the first such turn there may be none, and every project reads `false`. |
+| `is_default` | boolean | `true` for the implicit default project that a turn naming no project lands in (`api.md` section 7.3). A chat in it is "not in a project", and the apps never show it as a project. Reading it never creates the default project: before the first such turn there may be none, and every project reads `false`. An older orchestrator minted a new project named `default` on each restart; the apps treat such a leftover copy (named exactly `default` after trimming, with no instructions, and `is_default` `false`) the same way, while a move out of a project still names only the project flagged `true`. |
 
 ### 3.2 Chat
 
@@ -346,7 +346,7 @@ Renames, pins, keeps, shares, or moves a chat. `id`, `origin`, `created_at`, `la
 
 The flags and the move are written in one store call, so two devices patching one chat at once both get a `200` and the last write wins whole. A `title` in the same body is a second write after it. When making the chat private or moving it changed its old project's notes block (the chat had live notes), the Mac warms that project's new prompt in the background (agent-loop.md section 7.5).
 
-**An empty body clears the title.** Before the other fields existed this endpoint keyed on nullness, and an omitted `title` was a clear; the Mac app's rename still clears a title by sending `{}`. So `{}` keeps that meaning, while any body with at least one key follows the presence rule. Drop the exception once every client clears with an explicit `"title": null`.
+**An empty body changes nothing.** `{}` is a no-op that returns the chat unchanged (a `404` for an unknown chat), the same as `PATCH /v1/projects/{id}` (4.11). To clear a title, send `"title": null`. (Before the chat-organization release an empty body cleared the title; both apps now clear with an explicit `null`.)
 
 Response `200 OK`, the updated Chat object (Section 3.2), or `404` if no such chat (detail `unknown chat: <id>`).
 
@@ -415,7 +415,7 @@ Updates a project's mutable fields. `id` and `created_at` are immutable. Body (e
 
 - `name`, when present, is 1..200 chars after trim, as on create.
 - Unknown body fields are rejected with `422` (`extra="forbid"`).
-- An empty body (`{}`) is valid and is a no-op that returns the project unchanged. Note that the same body against `PATCH /v1/chats/{id}` is **not** a no-op: it still clears the chat's title, a kept legacy meaning (Section 4.8).
+- An empty body (`{}`) is valid and is a no-op that returns the project unchanged. The same body against `PATCH /v1/chats/{id}` is a no-op too (Section 4.8).
 
 Response `200 OK`, the updated Project object (Section 3.1), or `404` if no such project (detail `unknown project: <id>`). An out-of-range or wrong-typed `memory_overrides` knob is a `422` carrying that knob's stable code (memory.md section 5), exactly as on create.
 

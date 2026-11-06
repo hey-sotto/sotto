@@ -128,4 +128,23 @@ struct MemoriesModelTests {
 
         #expect(model.selection == "p")
     }
+
+    @Test("the scope picker never offers the default project")
+    func scopePickerExcludesDefault() async {
+        let service = FakeMemoriesService()
+        service.stored = [makeMemory("a", scope: .project, projectID: "default")]
+        service.projects = [
+            makeProject("p1", name: "Work"),
+            makeProject("default", name: "default", isDefault: true),
+        ]
+        let model = MemoriesModel(service: service)
+
+        await model.load()
+
+        #expect(model.scopeProjects.map(\.id) == ["p1"])
+        #expect(model.selectedNoProjectScope == "default")
+        // The row says what the picker says.
+        let memory = model.memories[0]
+        #expect(MemoryListRow.scopeLabel(memory) { model.projectName(for: $0) } == "No project")
+    }
 }
