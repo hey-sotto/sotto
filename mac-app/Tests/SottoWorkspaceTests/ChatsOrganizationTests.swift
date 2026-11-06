@@ -235,6 +235,28 @@ struct ChatsOrganizationTests {
         #expect(model.selection == "project-only")
     }
 
+    @Test("a reveal is the pane's load target: one transcript read and one warm")
+    func revealIsTheLoadTarget() async {
+        let service = organizedService()
+        let model = ChatsModel(service: service)
+
+        // What the workspace does: ask, then the Chats pane opens and loads.
+        model.requestReveal(chatID: "project-only")
+        await model.load()
+        await settle()
+
+        #expect(model.selection == "project-only")
+        #expect(model.selectedProjectID == "work")
+        #expect(service.messageRequests == ["project-only"])
+        #expect(service.warmed == ["project-only"])
+
+        await model.load()
+        await settle()
+
+        #expect(service.messageRequests == ["project-only"])
+        #expect(service.warmed == ["project-only"])
+    }
+
     @Test("a store with only unpinned project chats shows the empty state")
     func emptyStateKeysOnSections() async {
         let service = organizedService()

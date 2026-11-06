@@ -1268,14 +1268,15 @@ the **phone edge** and in **packaging**:
     contract's `not_found` code (an unknown project, deleted elsewhere) reloads the project
     list; only a `404` without it (a route the brain lacks) shows the "older brain" notice.
     A note group's chat title, and each row of a project's chats, opens that chat:
-    `ProjectsPane(onOpenChat:)` switches the workspace to Chats and calls
-    `ChatsModel.reveal(chatID:)`, which reads the list first when it lacks the chat so its
-    project is bound. The Chats pane reads the projects only on load (every opening of the
+    `ProjectsPane(onOpenChat:)` records the chat with `ChatsModel.requestReveal(chatID:)` and
+    switches the workspace to Chats, whose own `load()` opens it after reading the list (so
+    its project is bound), giving one transcript read and one warm. The Chats pane reads the projects only on load (every opening of the
     section) and when a move out needs a default it does not know yet, never after a turn;
     a failed read keeps the last good list (with none, a chat of an unknown project shows
     in Recents), and its empty state keys on all three sections being empty. The Memory
     pane's scope pickers leave the default project out (`MemoriesModel.scopeProjects`),
-    showing "No project" only for a memory already scoped to it.
+    showing "No project" only for a memory already scoped to it, and its rows name that
+    project "No project" too (`MemoriesModel.projectName`).
 - Transport (phone edge): the two pre-1.0 shortcuts are gone (#247). The hardcoded
   `DevMacPeer` bring-up peer is deleted, `SidecarHost` seeds no `dev-seed` trust entry (the
   sidecar treats an absent `trust.json` as empty and only the SAS ceremony writes trust), and

@@ -69,6 +69,8 @@ public final class ChatsModel: ObservableObject {
     private var localEntryCount = 0
     private var streamingReplyID: String?
     var hasOpenedInitialChat = false
+    /// A chat another section asked to open, which the next `load` opens.
+    var pendingReveal: String?
 
     /// The in-flight turn. Internal (not private) so a test can await it.
     private(set) var turnTask: Task<Void, Never>?
@@ -117,7 +119,14 @@ public final class ChatsModel: ObservableObject {
         guard listed, phase == .idle else {
             return
         }
-        if let selection, !chats.contains(where: { $0.id == selection }) {
+        if let target = pendingReveal {
+            // Another section asked for this chat. Opening it here, as the load's own
+            // target, is what keeps the pane's load and the request from each reading
+            // a transcript and warming a chat.
+            pendingReveal = nil
+            hasOpenedInitialChat = true
+            await select(target)
+        } else if let selection, !chats.contains(where: { $0.id == selection }) {
             // The open chat is gone server-side (deleted from the phone, say).
             await select(nil)
         } else if !hasOpenedInitialChat, selection == nil, let newest = newestListedChat {

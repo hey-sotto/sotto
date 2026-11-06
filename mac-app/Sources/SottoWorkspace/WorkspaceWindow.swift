@@ -147,10 +147,10 @@ public struct WorkspaceWindow: View {
         }
     }
 
-    /// Shows one chat: switches to the Chats section and opens it there.
+    /// Shows one chat: switches to the Chats section, whose load then opens it.
     private func openChat(_ chatID: String) {
+        chats?.requestReveal(chatID: chatID)
         section = .chats
-        Task { await chats?.reveal(chatID: chatID) }
     }
 
     private var servicesPane: some View {

@@ -126,17 +126,20 @@ public extension ChatsModel {
         !pinnedChats.isEmpty || !recentChats.isEmpty || voiceCommandsCount > 0
     }
 
-    /// Opens a chat from another section (a project's note group, say).
+    /// Asks for a chat to be opened from another section (a project's note group,
+    /// say). The Chats pane's own `load`, which runs when the section opens, opens it, so
+    /// one request is one transcript read and one warm.
+    func requestReveal(chatID: String) {
+        pendingReveal = chatID
+    }
+
+    /// Opens a chat from another section and loads the list around it.
     ///
-    /// The list is read first when it does not hold the chat yet (the Chats section may
-    /// never have been opened), so the chat's project is known and the next turn names
-    /// it. The open chat then stays open: `load` never replaces it with the newest one.
+    /// The list is read before the chat is selected, so the chat's project is known and
+    /// the next turn names it, and `load` never replaces it with the newest one.
     func reveal(chatID: String) async {
-        if !chats.contains(where: { $0.id == chatID }) {
-            await refreshChats()
-        }
-        hasOpenedInitialChat = true
-        await select(chatID)
+        requestReveal(chatID: chatID)
+        await load()
     }
 
     /// Re-reads the projects that organize the list.

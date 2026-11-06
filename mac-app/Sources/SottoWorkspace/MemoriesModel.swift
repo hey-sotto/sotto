@@ -65,8 +65,7 @@ public final class MemoriesModel: ObservableObject {
     }
 
     /// The default project's id when the open memory is scoped to it, so the picker can
-    /// still show where it sits ("No project") without offering the default project as a
-    /// choice; nil otherwise.
+    /// show it as "No project" without offering the default project; nil otherwise.
     public var selectedDefaultProjectScope: String? {
         guard case let .project(id)? = selectedScope,
               projects.contains(where: { $0.id == id && $0.isDefault })
@@ -76,14 +75,19 @@ public final class MemoriesModel: ObservableObject {
         return id
     }
 
-    /// The name of a project, or nil when this build cannot resolve it.
+    /// The name of a project ("No project" for the default one), or nil when this build
+    /// cannot resolve it.
     ///
     /// Nil is a real answer, not a gap to paper over: the project cascade is not atomic
     /// across the two stores (`docs/specs/data-and-rest.md` section 4.12), so a memory
     /// can outlive the project that scoped it. This pane is where such a row is
     /// forgotten, so it has to be renderable rather than hidden.
     public func projectName(for projectID: String) -> String? {
-        projects.first { $0.id == projectID }?.name
+        guard let project = projects.first(where: { $0.id == projectID }) else {
+            return nil
+        }
+        // The default project is "no project" to the owner, as the scope picker says.
+        return project.isDefault ? "No project" : project.name
     }
 
     /// The scope assignment the open memory currently sits at, or nil when none is open.

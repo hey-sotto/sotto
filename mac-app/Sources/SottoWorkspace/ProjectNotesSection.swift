@@ -97,8 +97,6 @@ struct ProjectNotesSection: View {
         }
     }
 
-    /// One note: a teal dot centered on the first line of its text, then the text, then
-    /// its Edit and Delete actions.
     /// A group's heading. With a source chat and somewhere to open it, it is a link to
     /// that chat; otherwise plain text.
     @ViewBuilder
@@ -119,6 +117,8 @@ struct ProjectNotesSection: View {
         }
     }
 
+    /// One note: a teal dot centered on the first line of its text, then the text, then
+    /// its Edit and Delete actions.
     private func noteRow(_ note: ProjectNote) -> some View {
         let lineHeight = NoteRowMetrics.lineHeight(forBodySize: noteSize)
         return HStack(alignment: .top, spacing: 10) {
