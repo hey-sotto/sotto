@@ -479,20 +479,29 @@ background, through the queue of section 7.4, in two cases:
   the REST layer, after the write. Note extraction (which writes through the store) queues
   the same warm itself after it changes a project's notes (`main.submit_project_warm`).
 
-A warm is keyed `warm:` plus the SHA-256 of the system message it sends, with the
-callable tools' names folded in since the template renders them into the same cached
-prefix (`prompt_anchor.warm_key`). Chats whose next turn starts with the same prompt
-therefore share one queued warm, and a burst of note edits warms once.
+The two kinds of warm are keyed differently:
 
-The key is computed when the warm is queued, but the job rebuilds the context when it
-runs, since the model, the notes, or the chat may change while it waits: it reads
-`selected_model()` and takes that model's lease in one step, warms a moved chat in its new
-project, and sends nothing for a chat or project deleted meanwhile. The job sends the same
-two anchor requests as section 7.3 (`main.anchor_chat_prompt`, over
-`prompt_anchor.anchor_prompt_cache`), bounded by the same 120 s (`_ANCHOR_TIMEOUT_S`); a
-timeout is a warning. Like every background job it is cancelled by a live turn and runs
-again afterwards. Queuing is best-effort: a warm that cannot be queued is logged, and the
-request that queued it still succeeds.
+- A chat's warm is keyed `warm:` plus the SHA-256 of the system message it sends, with the
+  callable tools' names folded in since the template renders them into the same cached
+  prefix (`prompt_anchor.warm_key`). Chats whose next turn starts with the same prompt
+  therefore share one queued warm.
+- A note change's warm is keyed by the project, `warm-project:<project id>`, so a burst of
+  note changes collapses into one waiting job, which renders the project's block as it is
+  when it runs.
+
+The job rebuilds the context when it runs, since the model, the notes, or the chat may
+change while it waits. It reads the store on a worker thread, off the loop that serves
+live turns, then reads `selected_model()` and takes that model's lease in one step. A
+moved chat warms in its new project, and a chat or project deleted meanwhile sends
+nothing. The job sends the same two anchor requests as section 7.3
+(`main.anchor_chat_prompt`, over `prompt_anchor.anchor_prompt_cache`), bounded by the
+same 120 s (`_ANCHOR_TIMEOUT_S`); a timeout is a warning. Like every background job it is
+cancelled by a live turn and runs again afterwards. Queuing is best-effort: a warm that
+cannot be queued, or a read of the notes block the REST hook compares that fails, is
+logged, and the request that queued it still succeeds.
+
+A warm after a note change can evict an open session's cached prompt on a runner that
+holds few snapshots, and that session's next turn then reads its prompt cold once.
 
 ## 8. The tool-call dispatch loop
 

@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 
@@ -946,18 +948,47 @@ async def test_a_client_disconnect_mid_stream_ends_the_live_turn_on_a_disconnect
     assert queue.live_turns == 0
 
 
+class _ThreadSpy(OrderedDict):  # type: ignore[type-arg]
+    """A queue map that records the thread of every write made to it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.writers: list[int] = []
+
+    def __setitem__(self, key: object, value: object) -> None:
+        self.writers.append(threading.get_ident())
+        super().__setitem__(key, value)
+
+
 async def test_submit_from_another_thread_reaches_the_worker(work: BackgroundModelWork) -> None:
-    """A sync route submits from a worker thread; the job still runs on the loop."""
+    """A sync route submits from a worker thread; the queue is only written on the loop."""
+    spy = _ThreadSpy()
+    work._pending = spy
     ran = asyncio.Event()
-    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
 
     async def job() -> None:
-        assert asyncio.get_running_loop() is loop
         ran.set()
 
     await asyncio.to_thread(work.submit, "warm:thread", job)
-
     await asyncio.wait_for(ran.wait(), 3.0)
+
+    assert spy.writers, "the submission reached the queue"
+    assert set(spy.writers) == {loop_thread}, "every write happened on the loop's thread"
+
+
+def test_discard_pending_drops_the_waiting_jobs() -> None:
+    """The waiting jobs can be dropped without closing the queue."""
+    queue = BackgroundModelWork()
+
+    async def job() -> None:
+        return None
+
+    queue.submit("warm:a", job)
+    queue.submit("warm:b", job)
+    queue.discard_pending()
+
+    assert queue.pending_keys() == []
 
 
 async def test_a_refused_switch_does_not_preempt_a_running_job(

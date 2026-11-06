@@ -113,7 +113,7 @@ def fresh_background_work() -> Iterator[None]:
     from orchestrator.background_work import background_work
 
     yield
-    background_work._pending.clear()
+    background_work.discard_pending()
 
 
 # --- REST fixtures ------------------------------------------------------------

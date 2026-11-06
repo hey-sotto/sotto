@@ -933,7 +933,8 @@ def _warm_if_notes_change(store: ChatStore, project_id: str | None) -> Iterator[
     A chat made private or moved out drops its notes, and a deleted chat takes its
     notes with it, but only a chat that had live notes changes the block, so the
     block is compared rather than warmed after every such write. A write that
-    raises warms nothing.
+    raises warms nothing, and a read of the block that fails is logged and skips
+    the warm rather than failing the write's response.
 
     Arguments:
         store: The chat store.
@@ -945,10 +946,34 @@ def _warm_if_notes_change(store: ChatStore, project_id: str | None) -> Iterator[
     if project_id is None:
         yield
         return
-    before = render_notes_block(store.list_notes(project_id))
+    read = True
+    before: str | None = None
+    try:
+        before = render_notes_block(store.list_notes(project_id))
+    except Exception:
+        _log_unread_notes(project_id)
+        read = False
     yield
-    if render_notes_block(store.list_notes(project_id)) != before:
+    if not read:
+        return
+    try:
+        after = render_notes_block(store.list_notes(project_id))
+    except Exception:
+        _log_unread_notes(project_id)
+        return
+    if after != before:
         _warm_project(project_id)
+
+
+def _log_unread_notes(project_id: str) -> None:
+    """Log a warm hook's failed read of a project's notes; the warm is skipped.
+
+    Arguments:
+        project_id: The project whose notes could not be read.
+    """
+    _logger.warning(
+        "could not read the notes of project %s for its prompt warm", project_id, exc_info=True
+    )
 
 
 @router.delete("/chats/{chat_id}", status_code=status.HTTP_204_NO_CONTENT)

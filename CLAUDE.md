@@ -405,11 +405,14 @@ the **phone edge** and in **packaging**:
   `POST /v1/chats/{id}/warm` (`main.submit_chat_warm`) and every REST write that changes a
   project's notes block (note edit or delete; a chat made private, moved, or deleted while it
   had live notes; `main.submit_project_warm`) queue a warm of the exact system message the
-  next turn will send, keyed `warm:` + the SHA-256 of that message with the callable tools'
-  names folded in (`prompt_anchor.warm_key`), so chats with one prompt share a warm. The
+  next turn will send. A chat's warm is keyed `warm:` + the SHA-256 of that message with the
+  callable tools' names folded in (`prompt_anchor.warm_key`), so chats with one prompt share
+  a warm; a note change's warm is keyed `warm-project:<id>`, so a burst of edits collapses
+  into one job that renders the block when it runs. The REST hook's notes reads are
+  best-effort (a failed read logs and skips the warm, never failing a committed write). The
   context comes from `main.warm_context`, which is `_anchor_context`'s source too and reads
   notes with `session_notes_block(..., record=False)`: it never freezes a block. The job
-  rebuilds the context when it runs, takes its own lease, and is bounded by
+  rebuilds the context on a worker thread when it runs, takes its own lease, and is bounded by
   `_ANCHOR_TIMEOUT_S`. The hooks are in the REST layer, not the store, because a store
   callback would fire for every store a test builds while the warm reads `main.store`; so
   **extraction (which writes through the store) must call `main.submit_project_warm` itself

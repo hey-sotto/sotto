@@ -532,8 +532,10 @@ def submit_project_warm(project_id: str) -> str | None:
 
     A chat with an open notes session keeps its frozen block, so this warms the
     project's current block: the one a new chat, or a chat starting a new session,
-    will carry. The default project has no notes, so nothing is queued for it, nor
-    for a project that is gone, nor while the store is locked.
+    will carry. The job is keyed by the project (``warm-project:<id>``), not by the
+    prompt, so a burst of note changes collapses into one waiting job, which renders
+    the block as it is when it runs. The default project has no notes, so nothing is
+    queued for it, nor for a project that is gone, nor while the store is locked.
 
     Arguments:
         project_id: The project whose notes changed.
@@ -543,22 +545,23 @@ def submit_project_warm(project_id: str) -> str | None:
     """
     if _store_locked() or project_id == default_project_id():
         return None
-    project = store.get_project(project_id)
-    if project is None:
+    if store.get_project(project_id) is None:
         return None
-    return _submit_warm(project, None)
+    key = f"warm-project:{project_id}"
+    background_work.submit(key, functools.partial(_run_warm, project_id, None))
+    return key
 
 
-def _submit_warm(project: Project, chat_id: str | None) -> str:
-    """Queue a warm keyed by the prompt it would send now (:func:`prompt_anchor.warm_key`).
+def _submit_warm(project: Project, chat_id: str) -> str:
+    """Queue a chat's warm keyed by the prompt it would send now (:func:`warm_key`).
 
     The key is computed from the model in use and the store as they are now, so two
     chats with one prompt share one warm. The job itself reads both again when it
     runs (:func:`_run_warm`), since either may change while it waits.
 
     Arguments:
-        project: The project the warm's turn runs in.
-        chat_id: The chat to warm, or None for a new chat in ``project``.
+        project: The project the chat is in.
+        chat_id: The chat to warm.
 
     Returns:
         The queued job's key.
@@ -569,14 +572,38 @@ def _submit_warm(project: Project, chat_id: str | None) -> str:
     return key
 
 
+def _warm_target(project_id: str, chat_id: str | None) -> TurnContext | None:
+    """Read the context a queued warm sends now, or None when there is nothing to warm.
+
+    A chat moved since the warm was queued warms its new project; a chat or project
+    deleted meanwhile warms nothing. Synchronous store reads, so a job runs this on
+    a worker thread, off the loop that serves live turns.
+
+    Arguments:
+        project_id: The project the warm was queued for.
+        chat_id: The chat to warm, or None for a new chat in the project.
+
+    Returns:
+        The turn context to warm, or None.
+    """
+    if chat_id is not None:
+        chat = store.get_chat(chat_id)
+        if chat is None or chat.project_id is None:
+            return None
+        project_id = chat.project_id
+    project = store.get_project(project_id)
+    if project is None:
+        return None
+    return warm_context(project, chat_id)
+
+
 async def _run_warm(project_id: str, chat_id: str | None) -> None:
     """Run one queued warm: anchor the prompt the chat's next turn would send now.
 
     Runs on the background work queue, so a live turn cancels it at any ``await``
-    and it runs again later. It reads the model in use and takes that model's lease
-    in one step when it runs, never at submit, and rebuilds the context from the
-    store: a chat moved since the submit warms its new project, and a chat or
-    project deleted meanwhile warms nothing.
+    and it runs again later. It rebuilds the context from the store when it runs
+    (:func:`_warm_target`, on a worker thread), then reads the model in use and
+    takes that model's lease in one step, never at submit.
 
     Arguments:
         project_id: The project the warm was queued for.
@@ -585,15 +612,9 @@ async def _run_warm(project_id: str, chat_id: str | None) -> None:
     client = get_model_client()
     if not hasattr(client, "stream"):
         return
-    if chat_id is not None:
-        chat = store.get_chat(chat_id)
-        if chat is None or chat.project_id is None:
-            return
-        project_id = chat.project_id
-    project = store.get_project(project_id)
-    if project is None:
+    ctx = await asyncio.to_thread(_warm_target, project_id, chat_id)
+    if ctx is None:
         return
-    ctx = warm_context(project, chat_id)
     # Read and held in one step, with no await between, so a switch saved meanwhile
     # either is seen here or defers its unload until this lease ends.
     tag = selected_model()

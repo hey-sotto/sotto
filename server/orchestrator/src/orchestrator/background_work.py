@@ -204,6 +204,10 @@ class BackgroundModelWork:
         self._pending[key] = _Entry(job)
         self._notify()
 
+    def discard_pending(self) -> None:
+        """Drop every waiting job. A running job is not touched."""
+        self._pending.clear()
+
     def turn_started(self) -> None:
         """Mark a live turn as using the model, cancelling the running job.
 
@@ -303,7 +307,7 @@ class BackgroundModelWork:
                     if current is not None and current.cancelling():
                         raise
         finally:
-            self._pending.clear()
+            self.discard_pending()
             self._changed = None
             self._loop = None
 

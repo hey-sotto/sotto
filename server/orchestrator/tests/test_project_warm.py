@@ -23,6 +23,7 @@ import pytest
 from orchestrator import main
 from orchestrator.agent import _DEFAULT_ASSEMBLER
 from orchestrator.background_work import BackgroundModelWork
+from orchestrator.chat_organization import NOTES_SESSION_GAP_S
 from orchestrator.chat_titles import is_title_request
 from orchestrator.main import app, get_model_client
 from orchestrator.model.types import Completed, ModelEvent, ModelRequest, TextDelta
@@ -248,6 +249,32 @@ async def test_note_change_submits_project_warm(
     assert _key_of(model.anchors()[-1]) != _key_of(model.anchors()[0])
 
 
+async def test_a_burst_of_note_edits_warms_once(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    model: _Recorder,
+    idle_queue: BackgroundModelWork,
+) -> None:
+    """Edits queued while the worker is parked collapse into one warm of the final block."""
+    project = isolated_store.create_project("Garden")
+    note = isolated_store.add_note(project.id, None, "one")
+
+    for text in ("two", "three", "four"):
+        response = await client.patch(f"/v1/notes/{note.id}", json={"content": text})
+        assert response.status_code == 200
+    await _until(lambda: len(idle_queue.pending_keys()) == 1)
+    assert idle_queue.pending_keys() == [f"warm-project:{project.id}"]
+
+    idle_queue.idle_grace_s = 0.0
+    idle_queue.start()
+    try:
+        await _until(lambda: not idle_queue.pending_keys() and idle_queue.running_key() is None)
+    finally:
+        await idle_queue.aclose()
+    assert len(model.anchors()) == 2
+    assert all("- four" in _system(r) for r in model.anchors())
+
+
 async def test_unsharing_a_chat_with_notes_submits_project_warm(
     client: httpx.AsyncClient,
     isolated_store: ChatStore,
@@ -264,11 +291,44 @@ async def test_unsharing_a_chat_with_notes_submits_project_warm(
     assert response.status_code == 200
     await _until(lambda: len(idle_queue.pending_keys()) == 1)
 
-    ctx = main.warm_context(project, None)
-    assert ctx.project_notes is None
-    assert idle_queue.pending_keys() == [
-        warm_key(*_DEFAULT_ASSEMBLER.build_system(ctx, model=_TAG))
-    ]
+    assert idle_queue.pending_keys() == [f"warm-project:{project.id}"]
+
+
+async def test_a_failed_warm_hook_read_does_not_fail_a_committed_write(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    model: _Recorder,
+    idle_queue: BackgroundModelWork,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The warm hook's reads are best-effort: a write that committed still answers success."""
+    project = isolated_store.create_project("Garden")
+    chat = isolated_store.create_chat(project.id)
+    isolated_store.update_chat(chat.id, shared=True, default_project_id=None)
+    isolated_store.add_note(project.id, chat.id, "The tomatoes go in the north bed.")
+    other = isolated_store.create_chat(project.id)
+    calls = {"n": 0}
+    real = isolated_store.list_notes
+
+    def flaky(project_id: str, **kwargs: object) -> list:
+        calls["n"] += 1
+        if calls["n"] % 2 == 0:
+            raise RuntimeError("store busy")
+        return real(project_id, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(isolated_store, "list_notes", flaky)
+    # The read after the write fails.
+    unshared = await client.patch(f"/v1/chats/{chat.id}", json={"shared": False})
+    assert unshared.status_code == 200
+    # The read before the write fails.
+    calls["n"] = 1
+    deleted = await client.delete(f"/v1/chats/{other.id}")
+    assert deleted.status_code == 204
+
+    stored = isolated_store.get_chat(chat.id)
+    assert stored is not None and stored.shared is False
+    assert isolated_store.get_chat(other.id) is None
+    assert idle_queue.pending_keys() == []
 
 
 async def test_default_chat_warm_uses_default_anchor_key(
@@ -277,7 +337,7 @@ async def test_default_chat_warm_uses_default_anchor_key(
     model: _Recorder,
     idle_queue: BackgroundModelWork,
 ) -> None:
-    """A chat in no project warms the default anchor's prompt, under that prompt's key."""
+    """A chat in the default project warms the default anchor's prompt, under its key."""
     default = main.default_project()
     plain = isolated_store.create_chat(default.id)
     other = isolated_store.create_chat(default.id)
@@ -357,10 +417,20 @@ async def test_a_hung_warm_is_bounded(
     monkeypatch.setattr(main, "_ANCHOR_TIMEOUT_S", 0.05)
     model.gate = asyncio.Event()
     project = isolated_store.create_project("Garden")
+    held: list[int] = []
+    real_anchor = main.anchor_chat_prompt
 
-    await main.anchor_chat_prompt(model, _TAG, main.warm_context(project, None))
+    async def watched(client: object, tag: str, ctx: object) -> None:
+        held.append(model_usage.in_use(tag))
+        await real_anchor(client, tag, ctx)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(main, "anchor_chat_prompt", watched)
+
+    await asyncio.wait_for(main._run_warm(project.id, None), 3.0)
 
     assert len(model.anchors()) == 1
+    assert held == [1], "the warm held the model while it ran"
+    assert model_usage.in_use(_TAG) == 0
 
 
 async def test_a_chat_in_no_project_warms_nothing(
@@ -376,3 +446,66 @@ async def test_a_chat_in_no_project_warms_nothing(
     await asyncio.sleep(0.05)
 
     assert idle_queue.pending_keys() == []
+
+
+async def test_warm_after_the_session_gap_matches_the_next_turn(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    model: _Recorder,
+    queue: BackgroundModelWork,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Past the session gap the warm carries the current notes, as the next turn will."""
+    project = isolated_store.create_project("Garden", instructions="Plan the beds.")
+    isolated_store.add_note(project.id, None, "The tomatoes go in the north bed.")
+    first = await _turn(client, "what goes where?", project_id=project.id)
+    chat_id = first.headers["x-sotto-chat-id"]
+    isolated_store.add_note(project.id, None, "The basil goes by the door.")
+    real = main._wall_clock
+    monkeypatch.setattr(main, "_wall_clock", lambda: real() + NOTES_SESSION_GAP_S + 60)
+
+    assert (await client.post(f"/v1/chats/{chat_id}/warm")).status_code == 202
+    await _until(lambda: len(model.anchors()) == 2)
+    after_warm = isolated_store.get_chat(chat_id)
+    assert after_warm is not None and "basil" not in (after_warm.notes_block or "")
+    await _turn(client, "and the herbs?", project_id=project.id, chat_id=chat_id)
+
+    warm, turn = model.anchors()[0], model.turns()[-1]
+    assert "The basil goes by the door." in _system(warm)
+    assert _system(warm) == _system(turn)
+    assert [t.name for t in warm.tools] == [t.name for t in turn.tools]
+    assert _key_of(warm) == _key_of(turn)
+
+
+@pytest.mark.parametrize("in_default", [False, True], ids=["project", "default"])
+async def test_warm_with_chat_scoped_tool_policy_matches_the_next_turn(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    model: _Recorder,
+    queue: BackgroundModelWork,
+    monkeypatch: pytest.MonkeyPatch,
+    in_default: bool,
+) -> None:
+    """A chat's own tool policy reaches its warm, so the warm keys and sends its tools."""
+    isolated_store.set_tool_policy("send_sms", "global", None, True)
+    isolated_store.set_tool_policy("set_timer", "global", None, True)
+    monkeypatch.setattr(main, "_tool_dispatcher", object())
+    if in_default:
+        project = main.default_project()
+    else:
+        project = isolated_store.create_project("Garden")
+        isolated_store.add_note(project.id, None, "The tomatoes go in the north bed.")
+    chat = isolated_store.create_chat(project.id)
+    isolated_store.set_tool_policy("send_sms", "chat", chat.id, False)
+
+    assert (await client.post(f"/v1/chats/{chat.id}/warm")).status_code == 202
+    await _until(lambda: len(model.anchors()) == 2)
+    await _turn(client, "hi", project_id=project.id, chat_id=chat.id)
+
+    warm, turn = model.anchors()[0], model.turns()[-1]
+    assert [t.name for t in turn.tools] == ["set_timer"]
+    assert _system(warm) == _system(turn)
+    assert [t.name for t in warm.tools] == [t.name for t in turn.tools]
+    assert _key_of(warm) == _key_of(turn)
+    default_key = warm_key(*_DEFAULT_ASSEMBLER.build_system(main._anchor_context(), model=_TAG))
+    assert _key_of(warm) != default_key
