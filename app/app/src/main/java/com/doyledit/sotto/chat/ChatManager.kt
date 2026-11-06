@@ -37,13 +37,9 @@ internal class ChatManager(
     private val cancelStream: () -> Unit,
     private val onFailure: (Throwable) -> Unit,
 ) {
-    // Ordering for list reads. A read answers with the list as it was when the Mac
-    // served it, so it must not land over a newer read, or over a rename or delete that
-    // this manager applied after the read began (that would bring a deleted
-    // chat back or revert a rename). Every access runs on the scope's main dispatcher.
-    private var readsStarted = 0
-    private var newestReadApplied = 0
-    private var changesApplied = 0
+    // Every list read and every confirmed change goes through one ordering, so a stale read
+    // never lands over a newer read or over a change applied after it began.
+    private val reads = OrderedListReads()
 
     /** Load the canonical chat list from the Mac so the drawer's recents are real. */
     fun load() {
@@ -58,42 +54,32 @@ internal class ChatManager(
      * turn created and the title the Mac gave it (#396). Unlike [load], a failure here is
      * dropped: the turn already worked, and the drawer keeps the list it had.
      */
-    @Suppress("TooGenericExceptionCaught")
     fun refresh() {
-        scope.launch {
-            try {
-                readChats()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (ignored: Exception) {
-                // Best-effort: the next load or turn reads the list again.
-            }
-        }
+        scope.launch { readChatsQuietly() }
     }
 
     /**
-     * Read the list and apply it unless something newer already landed. A read that a
-     * newer read overtook is dropped; one that a local change overtook is read again, up
-     * to [MAX_LIST_READS] times, since the change is already on the Mac.
+     * Read the list (hidden voice chats included, so the drawer can count them) and apply it
+     * unless something newer already landed.
      */
     private suspend fun readChats() {
-        repeat(MAX_LIST_READS) {
-            val read = ++readsStarted
-            val changesBefore = changesApplied
-            val chats = chatsClient.list()
-            if (read < newestReadApplied) return
-            if (changesApplied == changesBefore) {
-                newestReadApplied = read
-                state.update { reduceChatsLoaded(it, chats) }
-                return
-            }
+        reads.read({ chatsClient.list(HiddenFilter.ANY) }) { chats -> state.update { reduceChatsLoaded(it, chats) } }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun readChatsQuietly() {
+        try {
+            readChats()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (ignored: Exception) {
+            // Best-effort: the next load or turn reads the list again.
         }
     }
 
-    /** Apply a rename or delete the Mac confirmed, invalidating reads in flight. */
+    /** Apply a change the Mac confirmed, invalidating reads in flight. */
     private fun applyChange(reduce: (ConversationUiState) -> ConversationUiState) {
-        changesApplied++
-        state.update(reduce)
+        reads.change { state.update(reduce) }
     }
 
     /**
@@ -131,14 +117,49 @@ internal class ChatManager(
     }
 
     /**
+     * Change a chat's pin, keep, share or project on the Mac (one PATCH carrying only the given
+     * fields), apply the chat the Mac returned, and then re-read the list, since a change can
+     * move other state the phone does not model (a move makes a shared chat private).
+     *
+     * Arguments:
+     *     id: The chat to change.
+     *     pinned: Pin or unpin it.
+     *     hidden: Only `false`: keep a hidden voice chat in the list.
+     *     shared: Make it shared or private.
+     *     projectId: The project to move it into; always a real project id.
+     */
+    fun update(
+        id: String,
+        pinned: Boolean? = null,
+        hidden: Boolean? = null,
+        shared: Boolean? = null,
+        projectId: String? = null,
+    ) {
+        scope.launch {
+            runCatching {
+                chatsClient.update(id, pinned = pinned, hidden = hidden, shared = shared, projectId = projectId)
+            }
+                .onSuccess { chat ->
+                    applyChange { reduceChatUpdated(it, chat) }
+                    readChatsQuietly()
+                }
+                .onFailure { onFailure(it) }
+        }
+    }
+
+    /**
      * Open an existing chat, loading its transcript from the Mac, and bind the conversation
      * to it so the next send appends to that chat (issue #444). Sending waits for the load,
-     * and a failed load leaves an unbound conversation with an error.
+     * and a failed load leaves an unbound conversation with an error. The Mac is also asked
+     * to warm the chat's prompt, fire and forget, so the first turn starts fast.
      */
     fun select(id: String) {
         if (id == state.value.selectedChatId) return
         cancelStream()
         state.update { reduceChatSelected(it, id) }
+        // warm() never throws by contract (the catch is a second line of defence); it runs on
+        // its own so a slow warm never holds up the transcript load.
+        scope.launch { runCatching { chatsClient.warm(id) } }
         scope.launch {
             // Each outcome applies only while this chat is still the one loading: a slow load
             // for a chat the user has since left (another chat, a New chat) must not touch the
@@ -157,10 +178,5 @@ internal class ChatManager(
                     state.update { reduceChatLoadFailed(it, id) }
                 }
         }
-    }
-
-    private companion object {
-        /** How many times a read overtaken by a local change is retried before giving up. */
-        const val MAX_LIST_READS = 3
     }
 }

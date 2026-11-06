@@ -26,6 +26,7 @@ import com.doyledit.sotto.ui.onboarding.OnboardingScreen
 import com.doyledit.sotto.ui.pairing.PairingScreen
 import com.doyledit.sotto.ui.settings.SettingsScreen
 import com.doyledit.sotto.ui.tools.ToolsScreen
+import com.doyledit.sotto.ui.voice.VoiceCommandsScreen
 
 /**
  * The navigation host over the app's core screens (design: chat-and-projects workspace,
@@ -73,8 +74,10 @@ fun SottoNavHost(
             ConversationScreen(
                 onOpenTools = { navController.navigate(Route.Tools.path) },
                 onOpenSettings = { navController.navigate(Route.Settings.path) },
+                onOpenVoiceCommands = { navController.navigate(Route.VoiceCommands.path) },
             )
         }
+
         composable(Route.Tools.path) {
             ToolsScreen(onBack = { navController.popBackStack() })
         }
@@ -107,6 +110,17 @@ fun SottoNavHost(
             )
         }
         wakeWordDestinations(navController)
+        voiceCommandsDestination(navController)
+    }
+}
+
+/**
+ * The Voice commands list, reached from the drawer's bottom row. Returning to the conversation
+ * reloads the drawer's list, so a chat kept, pinned or deleted here is reflected there.
+ */
+private fun NavGraphBuilder.voiceCommandsDestination(navController: NavController) {
+    composable(Route.VoiceCommands.path) {
+        VoiceCommandsScreen(onBack = { navController.popBackStack() })
     }
 }
 

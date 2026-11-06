@@ -13,7 +13,10 @@ import com.doyledit.sotto.llm.MediaPipeOnDeviceLlm
 import com.doyledit.sotto.models.ServedModelSink
 import com.doyledit.sotto.models.ServedModels
 import com.doyledit.sotto.notify.Alerts
+import com.doyledit.sotto.projects.PairingAwareProjectsRestClient
 import com.doyledit.sotto.projects.ProjectsClient
+import com.doyledit.sotto.projects.ProjectsRestClient
+import com.doyledit.sotto.projects.StubProjectsRestClient
 import com.doyledit.sotto.session.InMemorySessionStateRepository
 import com.doyledit.sotto.session.SessionState
 import com.doyledit.sotto.session.SessionStateRepository
@@ -88,8 +91,10 @@ import kotlinx.coroutines.launch
  * @property edgeReady whether the phone's own model can answer a turn without the Mac.
  * @property servedModels receives the model each Mac reply names ([StreamEvent.ServedBy]),
  *     which keeps the model badge on the model that actually answered.
+ * @property projectsRestClient the Mac's own project listing, which marks the default project:
+ *     the drawer groups chats under it and a move to "No project" names the default's id.
  */
-@Suppress("LongParameterList") // seam-injection aggregation point; 4 of 8 params are defaulted
+@Suppress("LongParameterList") // seam-injection aggregation point; 5 of 9 params are defaulted
 class ConversationViewModel(
     private val client: ChatCompletionsClient,
     private val projectsClient: ProjectsClient,
@@ -99,6 +104,7 @@ class ConversationViewModel(
     private val edgeReady: () -> Boolean = { false },
     private val onLinkOnline: suspend () -> Unit = {},
     private val servedModels: ServedModelSink = ServedModels,
+    private val projectsRestClient: ProjectsRestClient = StubProjectsRestClient,
 ) : ViewModel() {
     /**
      * Convenience constructor for callers that do not persist the session: it wires the
@@ -141,6 +147,9 @@ class ConversationViewModel(
             },
             onFailure = ::surfaceLoadFailure,
         )
+
+    /** Pin, keep, move and share, plus the projects the drawer groups chats under. */
+    private val chatOrganizer = ChatOrganizer(projectsRestClient, chatManager, _state, viewModelScope)
 
     init {
         _state.update { it.copy(edgeFallbackReady = edgeReady()) }
@@ -185,6 +194,7 @@ class ConversationViewModel(
             ConversationIntent.NewChat -> chatManager.startNew()
             is ConversationIntent.DeleteChat -> chatManager.delete(intent.id)
             is ConversationIntent.RenameChat -> chatManager.rename(intent.id, intent.title)
+            is ConversationIntent.Organize -> chatOrganizer.onIntent(intent)
         }
     }
 
@@ -287,6 +297,7 @@ class ConversationViewModel(
                 }
                 .onFailure { surfaceLoadFailure(it) }
         }
+        chatOrganizer.loadProjects()
         chatManager.load()
     }
 
@@ -370,6 +381,9 @@ class ConversationViewModel(
                         // Deliver the key the moment the link comes up, so a Mac that booted
                         // locked is unlocked before the first turn (issue #363).
                         onLinkOnline = { deliverer.ensureUnlocked() },
+                        // The drawer's project groups and the default project come from the
+                        // Mac's REST listing, resolved against the pairing state per call.
+                        projectsRestClient = PairingAwareProjectsRestClient(socketPath, store::load),
                     )
                 }
             }

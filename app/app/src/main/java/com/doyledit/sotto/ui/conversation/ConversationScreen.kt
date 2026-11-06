@@ -102,6 +102,7 @@ private fun rememberOverlayActive(): Boolean {
 fun ConversationScreen(
     onOpenTools: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenVoiceCommands: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: ConversationViewModel =
         viewModel(factory = ConversationViewModel.transportFactory(LocalContext.current)),
@@ -123,11 +124,13 @@ fun ConversationScreen(
             ModalNavigationDrawer(
                 drawerState = drawerState,
                 drawerContent = {
+                    val navigation = DrawerNavigation(onOpenTools, onOpenSettings, onOpenVoiceCommands)
                     ConversationDrawer(
                         chats = state.chats,
+                        projects = state.drawerProjects,
                         selectedChatId = state.selectedChatId,
                         linkStatus = state.linkStatus,
-                        actions = drawerActions(scope, drawerState, viewModel, onOpenTools, onOpenSettings),
+                        actions = drawerActions(scope, drawerState, viewModel, navigation),
                     )
                 },
             ) {

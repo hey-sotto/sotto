@@ -12,4 +12,5 @@ enum class Route(val path: String) {
     Pairing("pairing"),
     WakeWord("wakeword"),
     Enrollment("enrollment"),
+    VoiceCommands("voice-commands"),
 }

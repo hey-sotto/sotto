@@ -91,6 +91,38 @@ object SpokenText {
     fun modelBadge(tier: String): String = "Model, $tier"
 
     /**
+     * Reads the drawer's Voice commands row: its name, how many hidden voice chats it holds,
+     * and that it opens a screen (the chevron says so visually).
+     *
+     * Arguments:
+     *     count: How many hidden voice chats there are.
+     */
+    fun voiceCommands(count: Int): String =
+        when (count) {
+            0 -> "Voice commands, none, opens a list"
+            1 -> "Voice commands, 1 chat, opens a list"
+            else -> "Voice commands, $count chats, opens a list"
+        }
+
+    /**
+     * Reads a project's header in the drawer: its name, how many chats it holds, and whether
+     * tapping it shows or hides them.
+     *
+     * Arguments:
+     *     name: The project's name.
+     *     count: How many chats it lists.
+     *     expanded: Whether its chats are showing.
+     */
+    fun projectGroup(
+        name: String,
+        count: Int,
+        expanded: Boolean,
+    ): String {
+        val chats = if (count == 1) "1 chat" else "$count chats"
+        return "Project $name, $chats, ${if (expanded) "expanded" else "collapsed"}"
+    }
+
+    /**
      * Reads a short code one character at a time.
      *
      * The pairing SAS is compared against the Mac by ear, so it must be heard as its digits;

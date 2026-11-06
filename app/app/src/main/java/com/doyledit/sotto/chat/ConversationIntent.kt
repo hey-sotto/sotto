@@ -43,4 +43,25 @@ sealed interface ConversationIntent {
 
     /** Rename a chat on the Mac; a blank title clears it. */
     data class RenameChat(val id: String, val title: String) : ConversationIntent
+
+    /** A change to how a chat is organized (pin, keep, move, share), handled by [ChatOrganizer]. */
+    sealed interface Organize : ConversationIntent
+
+    /**
+     * Pin or unpin a chat. Pinning a hidden voice chat also keeps it, since the Pinned section
+     * lists only chats that are not hidden and a pinned hidden chat would show nowhere.
+     */
+    data class PinChat(val id: String, val pinned: Boolean) : Organize
+
+    /** Keep a hidden voice chat: it moves into the list for good (`hidden = false`). */
+    data class KeepChat(val id: String) : Organize
+
+    /**
+     * Move a chat into a project, or out of every project with a null [projectId] ("No
+     * project"), which the ViewModel sends as the default project's id.
+     */
+    data class MoveChat(val id: String, val projectId: String?) : Organize
+
+    /** Make a chat in a project shared (it feeds the project's notes) or private. */
+    data class SetShared(val id: String, val shared: Boolean) : Organize
 }

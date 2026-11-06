@@ -13,6 +13,13 @@ package com.doyledit.sotto.chat
 const val CHAT_GONE_NOTICE: String =
     "That chat is no longer on your Mac. Your message wasn't sent; send it again to start a new chat."
 
+/**
+ * What the conversation says when a chat cannot be moved to "No project" because the Mac named
+ * no default project. A move never sends a null project (it would mean something else on an
+ * older Mac), so nothing is sent.
+ */
+const val MOVE_NO_DEFAULT: String = "Could not move that chat: your Mac did not list its default project."
+
 /** What the conversation says when a chat opened from the drawer could not be loaded. */
 const val CHAT_LOAD_FAILED: String = "Could not load that chat"
 
@@ -155,3 +162,21 @@ fun reduceChatRenamed(
     state: ConversationUiState,
     chat: Chat,
 ): ConversationUiState = state.copy(chats = state.chats.map { if (it.id == chat.id) chat else it })
+
+/**
+ * Applies a pin, keep, share or move the Mac confirmed to the matching chat. When it is the
+ * open chat and it moved, the binding follows it into its new project, so the next turn names
+ * the project the chat now lives in.
+ *
+ * @param state the current state.
+ * @param chat the changed chat as the Mac returned it.
+ * @return the next state.
+ */
+fun reduceChatUpdated(
+    state: ConversationUiState,
+    chat: Chat,
+): ConversationUiState {
+    val chats = state.chats.map { if (it.id == chat.id) chat else it }
+    val projectId = if (state.selectedChatId == chat.id) chat.projectId else state.selectedChatProjectId
+    return state.copy(chats = chats, selectedChatProjectId = projectId)
+}

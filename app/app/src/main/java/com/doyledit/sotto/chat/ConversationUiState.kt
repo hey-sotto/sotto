@@ -4,6 +4,7 @@
 package com.doyledit.sotto.chat
 
 import com.doyledit.sotto.projects.Project
+import com.doyledit.sotto.projects.ProjectInfo
 import com.doyledit.sotto.transport.LinkStatus
 
 /**
@@ -36,6 +37,10 @@ import com.doyledit.sotto.transport.LinkStatus
  * names a chat opened from the drawer whose transcript has not loaded yet: sending is blocked
  * until it has, so a turn never reaches a chat without that chat's own history.
  *
+ * [drawerProjects] are the Mac's projects as its REST API lists them (with the default project
+ * marked), which the drawer groups chats under and the move picker offers. They are empty until
+ * the first read lands, or when it failed, and the drawer then lists every chat under Recents.
+ *
  * [turnsStarted] counts the turns this conversation has started, so a surface that sent one
  * (the voice loop) can tell when the state it reads already reflects that turn.
  */
@@ -54,6 +59,7 @@ data class ConversationUiState(
     val loadingChatId: String? = null,
     val turnsStarted: Int = 0,
     val edgeFallbackReady: Boolean = false,
+    val drawerProjects: List<ProjectInfo> = emptyList(),
 ) {
     /** The chat every turn of this conversation is sent to, or null before its first turn. */
     val binding: ChatBinding?

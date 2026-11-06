@@ -68,4 +68,17 @@ class SpokenTextTest {
         assertEquals("4 7 2 9 1 6", SpokenText.spelledOut("472 916"))
         assertEquals("", SpokenText.spelledOut(""))
     }
+
+    @Test
+    fun theVoiceCommandsRowSaysItsCountAndThatItOpensAList() {
+        assertEquals("Voice commands, none, opens a list", SpokenText.voiceCommands(0))
+        assertEquals("Voice commands, 1 chat, opens a list", SpokenText.voiceCommands(1))
+        assertEquals("Voice commands, 4 chats, opens a list", SpokenText.voiceCommands(4))
+    }
+
+    @Test
+    fun aProjectHeaderSaysItsCountAndWhetherItIsOpen() {
+        assertEquals("Project Work, 2 chats, expanded", SpokenText.projectGroup("Work", 2, expanded = true))
+        assertEquals("Project Home, 1 chat, collapsed", SpokenText.projectGroup("Home", 1, expanded = false))
+    }
 }
