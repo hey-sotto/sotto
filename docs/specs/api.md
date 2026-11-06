@@ -59,6 +59,8 @@ Consequences for the HTTP contract:
 | `GET` | `/v1/tools/policy` | Each tool's stored row and effective enablement at `scope=global` or `scope=project&scope_id=<id>` (tools.md 4.4); `effective` is false for every tool while tool dispatch is off. |
 | `PUT` | `/v1/tools/policy` | Write one tool toggle (tools.md 4.4). With phone sync configured, a global or project write goes through the sync change log stamped with the Mac's endpoint id, and answers `503` `sync_starting` (nothing written) while the sidecar has not reported that id within 5 s; a chat-scope write, and any write without sync, goes straight to the policy store. |
 
+The management surface for projects, chats, messages, and project notes is specified in `data-and-rest.md` section 4. Two parts of it matter to a turn here. A chat carries its organization state alongside its id and title: `origin` (`app`, or `wake` for a chat the "Hey Sotto" overlay started), `hidden` (a voice chat kept out of the chat list until it is promoted), `pinned`, `shared` (the chat feeds its project's notes), `last_activity_at` (the chat list's sort key), and `user_turns`; `PATCH /v1/chats/{id}` pins, keeps, shares, and moves a chat, and naming the default project (the one whose `is_default` is true) moves a chat out of its project. And notes are a project resource: `GET /v1/projects/{id}/notes` lists a project's notes with the size of the notes block every chat in the project will carry (`tokens_used` against a 600-token `token_cap`; until the notes block lands in the prompt, no turn carries it), and `PATCH` / `DELETE /v1/notes/{id}` let the owner edit or remove one. `POST /v1/chats/{id}/warm` asks the Mac to warm a chat's prompt when the owner opens it (`202`, no body).
+
 All request and response bodies are UTF-8 JSON unless the response is an SSE stream (section 8). The base path is `/v1` to mirror OpenAI.
 
 ## 5. Request: `POST /v1/chat/completions`
@@ -193,7 +195,7 @@ client.chat.completions.create(
 3. If neither is present:
    - `project_id` defaults to the server's configured default project (so a stock client with no Sotto awareness still works).
    - `chat_id` absent means "start a new chat." The server creates a chat via `ChatStore.create_chat(project_id)` and MUST return the new id to the client.
-4. A `project_id` that does not exist MUST return `404 not_found`, `code` `project_not_found`. A `chat_id` that does not exist under the resolved project MUST return `404 not_found`, `code` `chat_not_found`.
+4. A `project_id` that does not exist MUST return `404 not_found`, `code` `project_not_found`, including a named project deleted between its lookup and the creation of the turn's new chat. When the request named no project and the default project is deleted in that window, the server resolves the default once more (recreating it) and creates the chat there, rather than answering a 404 about an id the client never sent. A `chat_id` that does not exist (or names a chat in no project) MUST return `404 not_found`, `code` `chat_not_found`. A `chat_id` that exists resolves to the project the chat is in now, even when the request named a different project: the chat wins, because it was moved (`PATCH /v1/chats/{id}` with `project_id`, `data-and-rest.md` 4.8), possibly from another device, while a client still held the old binding. The turn runs in the chat's current project and echoes that project's id (7.4), which the client adopts as its new binding. This holds on the fused voice turn too. A named project that does not exist is still a `404` `project_not_found` when the named chat cannot be resolved; when the chat exists, the chat's project is used even if the named one was deleted since.
 
 ### 7.4 Echoing ids back to the client
 
@@ -253,6 +255,28 @@ Two optional request headers mark a turn the phone's voice mode sends. Neither g
 | `X-Sotto-Turn-Id` | The phone's own id for this turn. The phone sends it on every voice turn and never on a typed one. |
 
 `X-Sotto-Turn-Id` must be 8 to 64 characters, each an ASCII letter, digit, or hyphen (a ULID or a hyphenated UUID fits). A blank or whitespace-only value is treated as absent, as for the routing headers in 7.3. Any other malformed value is a `400` `invalid_request_error` with `code` `invalid_turn_id` and `param` `X-Sotto-Turn-Id`, returned before any side effect: no chat is created and no message is written. A valid value becomes the `turn_id` of every `tool.invoke` the turn dispatches, and of any `turn.cancel` for it, streamed or buffered (tools.md section 3.2). The phone speaks a confirmation request only for a `turn_id` it sent by voice. When the header is absent, each `tool.invoke` gets a fresh `turn_id`, as before.
+
+### 7.8 Wake-word turns: `X-Sotto-Origin`
+
+Most "Hey Sotto" requests are one-off commands ("set a timer"), and listing each as a chat would bury the conversations the owner wants to return to. The optional `X-Sotto-Origin` request header says a turn came from the phone's wake-word overlay (`SottoVoiceInteractionSession`, which the assist gesture also lands in), so the chat it starts is kept out of the chat list. Like the headers in 7.7 it grants nothing.
+
+| Header | Meaning |
+| --- | --- |
+| `X-Sotto-Origin` | `wake` when the wake-word overlay sent the turn. The phone sends it from the overlay only, never from in-app voice mode or a typed turn. |
+
+- **Value.** `wake` is the only accepted value, matched exactly after trimming surrounding whitespace. Any other non-blank value (`app` included, and `Wake`) is a `400` `invalid_request_error` with `code` `invalid_origin` and `param` `X-Sotto-Origin`, returned before any side effect: no chat or project is created and no message is written.
+- **Absent.** A missing, blank, or whitespace-only header means the turn came from the app. The chat it creates is an ordinary listed chat with `origin` `app`.
+- **A chat it creates** (no `chat_id`, `store` not `false`) has `origin` `wake` and `hidden` `true`: the apps show it under the drawer's "Voice commands" row (`GET /v1/chats?hidden=true`, `data-and-rest.md` 4.5), not in the chat list. The visible chat list is `GET /v1/chats` (or `?hidden=false`, the same thing): a listing with no `hidden` filter leaves hidden chats out, so a client that predates voice chats never lists every voice command. `?hidden=any` lists both. A chat the turn names keeps its own origin, so a wake turn on a listed app chat leaves it listed.
+
+**Every recorded turn counts.** When a turn stores its user message (anything but `store: false`, which records nothing, 7.5), the server counts it on the chat (`user_turns`) and moves the chat's `last_activity_at` to now, so the chat list (ordered by last activity) puts it first. The fused `POST /v1/voice/turn` does the same when it stores a non-empty transcript, as an app turn; an empty transcript, like a request with no user text, counts nothing.
+
+**Promotion.** A hidden chat moves into the chat list, permanently (`hidden` becomes `false`), when:
+
+1. a turn **without** `X-Sotto-Origin: wake` is recorded on it: the owner came back to it from the app, typing or in in-app voice mode;
+2. its third user turn is recorded, wake turns included (`PROMOTE_AFTER_USER_TURNS` is 3): it became a real back-and-forth;
+3. the owner chooses "Keep" (`PATCH /v1/chats/{id}` with `"hidden": false`, `data-and-rest.md` 4.8).
+
+Reading a hidden chat (its listing or its messages) never promotes it. The count and the promotion are one store write (`ChatStore.record_turn`), so two turns recorded at once both count.
 
 ## 8. Streaming versus non-streaming
 
@@ -378,10 +402,13 @@ All errors (streamed or not) use the OpenAI error envelope. This replaces FastAP
 | 400 | `invalid_request_error` | `id_conflict` | Header and body id disagree (7.3). |
 | 400 | `invalid_request_error` | `invalid_stream_options` | Malformed `stream_options`. |
 | 400 | `invalid_request_error` | `invalid_turn_id` | A non-blank `X-Sotto-Turn-Id` is not 8 to 64 letters, digits, or hyphens (7.7). A blank one is treated as absent. |
+| 400 | `invalid_request_error` | `invalid_origin` | A non-blank `X-Sotto-Origin` other than `wake` (7.8), or a chat origin other than `app` or `wake` reached the store. A blank header is treated as absent. |
 | 400 | `invalid_request_error` | `model_not_chat_capable` | A model switch named an installed model that cannot chat, such as an embedding model (section 6.1). |
 | 404 | `not_found` | `model_not_found` | A completion's `model` is not `"sotto"`, or a model-management tag is unknown to the backend (section 6). |
 | 404 | `not_found` | `project_not_found` | Unknown `project_id`. |
 | 404 | `not_found` | `chat_not_found` | Unknown `chat_id` under the project. |
+| 409 | `invalid_request_error` | `chat_not_in_project` | `PATCH /v1/chats/{id}` asked to share a chat that is not in a project other than the default one (`data-and-rest.md` 4.8). |
+| 409 | `invalid_request_error` | `notes_write_refused` | A project-notes write lost to the owner making the chat private or moving it meanwhile; nothing was written. |
 | 409 | `invalid_request_error` | `stale_tool_policy` | A stamped `PUT /v1/tools/policy` lost to a newer delete of that toggle, so there is no row to return (tools.md 4.4). |
 | 422 | `invalid_request_error` | `schema_validation` | Body fails schema validation. |
 | 429 | `rate_limit_error` | `backend_busy` | Backend at capacity. |
@@ -389,6 +416,7 @@ All errors (streamed or not) use the OpenAI error envelope. This replaces FastAP
 | 500 | `server_error` | `model_prefs_unwritable` | A model switch could not be saved; the model in use is unchanged (section 6.1). |
 | 502 | `upstream_error` | `model_backend_unavailable` | LLM backend (Ollama or MLX) unreachable or errored. |
 | 503 | `service_unavailable` | `orchestrator_locked` | The orchestrator is locked (a panic lock, or for a synced tool write, an encrypted store whose key has not arrived). |
+| 503 | `service_unavailable` | `busy_retry` | The store gave up locking a chat that kept moving to other projects while it tried; nothing was written. Carries `Retry-After: 1`. Retry. |
 | 503 | `service_unavailable` | `sync_starting` | A tool switch (`PUT /v1/tools/policy`, a project's `tool_overrides`, a project delete) arrived with phone sync configured before the sidecar reported the Mac's endpoint id (waited 5 s); nothing was written. Retry. |
 
 > Note: FastAPI request-body validation defaults to `422` with its own shape. To honor this contract, the orchestrator MUST install an exception handler that re-wraps `RequestValidationError` and `HTTPException` into the envelope above. The chosen status for body-schema failures is `422` with `type` `invalid_request_error` and `code` `schema_validation`; the explicit empty-messages guard returns `400` `messages_empty`.

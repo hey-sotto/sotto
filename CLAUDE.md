@@ -303,6 +303,75 @@ the **phone edge** and in **packaging**:
   Only the first turn titles a chat. A test that counts a fake model's calls must expect the
   extra title call on a turn that titles its chat (`chat_titles.is_title_request` filters it).
   The fused `/v1/voice/turn` fallback does not title its chats.
+  **Chat organization: server state and REST landed (PR 1); prompt, extraction, pre-warm
+  and both apps open.** A chat now carries `origin` (`app` / `wake`), `hidden`, `pinned`,
+  `shared`, `last_activity_at` (the list sort key, newest activity first) and `user_turns`,
+  and a project carries short notes (the `project_notes` table, sealed like messages) that
+  shared chats feed. The migration backfills `last_activity_at` from each chat's newest
+  message (else `created_at`) and `user_turns` from its `user` messages, in one portable
+  `UPDATE` over plaintext columns. The REST layer (data-and-rest.md 3.5, 4.8, 4.13-4.16)
+  exposes them: `PATCH /v1/chats/{id}` keys on presence (pin, keep with `"hidden": false`
+  only, share, move), except that an empty body still clears the title, because the Mac's
+  `ChatRenameBody` clears by omitting the key; drop that exception once the Mac sends
+  `"title": null`. Naming the default project (or `null`) moves a chat out of its project
+  into the default one, never into no project, since a project-less chat cannot take a turn.
+  A moved chat keeps working for a client still bound to its old project: a turn that names
+  a chat that exists runs in the chat's current project and echoes that id, whatever project
+  it named (`main._named_chat_project`, both turn paths, api.md 7.3 rule 4); only an unknown
+  chat is a `404` `chat_not_found`. Sharing a chat outside a real project is a `409`
+  `chat_not_in_project`, checked by the store on the locked row
+  (`update_chat(..., default_project_id=)` raises `ChatNotInProject`), so a racing move into
+  the default project can never leave a shared default chat. The store does not know the
+  default project; the route passes its id. `ProjectOut.is_default` comes from
+  `main.default_project_id()`, which finds the default without creating it, so a listing
+  never mints one (`main.default_project()` is the one that creates it), and which re-checks
+  that its cached id still exists, so a deleted default never lingers. `GET /v1/chats` leaves
+  hidden chats out unless asked: no `hidden` filter (or `false`) is the chat list, `true` the
+  voice commands, `any` both, anything else a `422`, so a client that predates voice chats
+  never lists every voice command. `GET /v1/projects/{id}/notes`, `PATCH` /
+  `DELETE /v1/notes/{id}` manage notes (the meter is `project_notes.estimate_tokens` over
+  `render_notes_block`, against `NOTES_TOKEN_CAP` 600). Making a chat private deletes its
+  live notes but keeps its tombstones, and `replace_chat_notes` drops an add that matches a
+  project tombstone (`store.note_match_key`: case and whitespace folded), so a re-shared
+  chat cannot write a deleted note back; tombstones go with a chat delete, any move (a private
+  chat's too), or a project delete, and are never pruned by count, so a note the owner deleted
+  is never written back. `add_note` refuses (`ValueError`) a chat outside the note's
+  project. Every note write stores one line (`project_notes.one_line`), so an extracted note can
+  never open a heading in a system message. A session's frozen block is rendered by the store
+  itself (`start_notes_session`, notes read and frozen in one locked transaction), never passed
+  in, so a note deleted or a chat moved meanwhile cannot leave a stale block; and extraction's
+  watermark moves only inside `replace_chat_notes` (`expected_watermark=` / `watermark=`, a
+  compare-and-set), so a chat made private and shared again mid-extraction is re-read whole.
+  `chats.notes_block` is a deferred column (the `sync_records.fields` precedent): only
+  `get_chat` reads it, every other returned `Chat` carries `None`, so a listing never opens
+  sealed blocks. `POST /v1/chats/{id}/warm` answers `202` and warms nothing yet. Four typed
+  store refusals are translated app-wide in `errors.install_error_handlers`, so no route
+  catches them: `ChatNotInProject` is a `409` `chat_not_in_project`, `NotesWriteRefused` a
+  `409` `notes_write_refused`, `InvalidChatOrigin` a `400` `invalid_origin`, and `StoreBusy`
+  (a `_lock_chat` that saw the chat move five times) a `503` `busy_retry` with
+  `Retry-After: 1`. A new store path must keep the SQL store's lock order (project row
+  first; the `sql_store` module docstring), and on SQLite it must take the write lock before
+  its first read (`sql_store._hold_sqlite_write_lock`, which `_lock_projects` and `_lock_chat`
+  call): pysqlite opens its transaction only at the first write, so a check read before it is
+  not protected and a racing move or unshare would be overruled. The in-memory store runs every write, and every
+  read that walks a table, under one lock and returns copies. The store's sentinel type is
+  the public `store.Unset`. The REST test fixtures (`client`, `isolated_store`,
+  `isolated_memory_store`) live in `tests/conftest.py`, not autouse: a module opts in with
+  `pytest.mark.usefixtures`. The completion path records turns (api.md 7.8): a turn sent
+  with `X-Sotto-Origin: wake` (only `wake` is valid, any other non-blank value is a `400`
+  `invalid_origin` before any write, blank is absent) creates its chat hidden, and every
+  stored user message (not `store: false`) calls `main.record_user_turn`, which counts the
+  turn, moves `last_activity_at` to now, and promotes a hidden chat on any turn without the
+  header or on its third turn (`chat_organization.PROMOTE_AFTER_USER_TURNS`). The fused
+  `/v1/voice/turn` records an app turn too, unless its transcript is empty.
+  `update_chat`'s `default_project_id` defaults to `UNSET`, and a call with `shared=True`
+  that leaves it out raises `TypeError` (a guessed None would let a default-project chat be
+  shared), so every share must pass it. A named project deleted between a turn's lookup and
+  its chat creation is a `404` `project_not_found` on both turn paths (a deleted default
+  project, which the client never named, is resolved once more instead), and a `PATCH` move
+  on an unknown chat 404s before it can create the default project. Still open: the turn
+  path does not carry notes (the specs mark that "until it lands"), and neither app shows
+  any of it.
 - Link status: the chat plane's offline banner and send-gating are real (#291), and the
   navigation drawer's footer now reflects the real link too: `DrawerFooter` took a hardcoded
   `"Connected"` string with an always-lit amber dot, which lied whenever the phone was

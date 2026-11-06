@@ -24,6 +24,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
+from orchestrator.store import ChatNotInProject, InvalidChatOrigin, NotesWriteRefused, StoreBusy
+
 logger = logging.getLogger(__name__)
 
 # Maps an HTTP status to the envelope ``type`` for a generic HTTPException that did
@@ -67,6 +69,7 @@ class APIError(Exception):
         type_: The envelope error type (api.md section 9).
         code: A stable machine code, or None.
         param: The offending field, or None.
+        headers: Extra response headers (a ``Retry-After``, say), or None.
     """
 
     def __init__(
@@ -77,6 +80,7 @@ class APIError(Exception):
         type_: str,
         code: str | None = None,
         param: str | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -84,6 +88,7 @@ class APIError(Exception):
         self.type_ = type_
         self.code = code
         self.param = param
+        self.headers = headers
 
     def as_response(self) -> JSONResponse:
         """Render this error as its enveloped JSON response.
@@ -94,16 +99,79 @@ class APIError(Exception):
         return JSONResponse(
             status_code=self.status_code,
             content=error_body(self.message, type_=self.type_, param=self.param, code=self.code),
+            headers=self.headers,
         )
+
+
+BUSY_RETRY_AFTER_S = 1
+"""The ``Retry-After`` seconds a ``busy_retry`` 503 carries."""
+
+
+def store_refusal(exc: Exception) -> APIError | None:
+    """Translate a store refusal into its contract error, or None for anything else.
+
+    The chat store raises a few typed refusals that are the client's to act on
+    rather than server faults (data-and-rest.md section 4.10):
+
+    - :class:`~orchestrator.store.ChatNotInProject`: a share of a chat that is
+      not in a project other than the default one, ``409`` ``chat_not_in_project``.
+    - :class:`~orchestrator.store.NotesWriteRefused`: a notes write lost to the
+      owner changing the chat meanwhile, ``409`` ``notes_write_refused``.
+    - :class:`~orchestrator.store.InvalidChatOrigin`: a chat origin other than
+      ``app`` or ``wake``, ``400`` ``invalid_origin``.
+    - :class:`~orchestrator.store.StoreBusy`: the store gave up taking its locks
+      because the chat kept moving, ``503`` ``busy_retry`` with ``Retry-After``.
+
+    Arguments:
+        exc: The exception a store call raised.
+
+    Returns:
+        The APIError to answer with, or None when ``exc`` is not a store refusal.
+    """
+    if isinstance(exc, ChatNotInProject):
+        return APIError(
+            status_code=409,
+            message="only a chat in a project can be shared; move it into one first",
+            type_="invalid_request_error",
+            param="shared",
+            code="chat_not_in_project",
+        )
+    if isinstance(exc, NotesWriteRefused):
+        return APIError(
+            status_code=409,
+            message=str(exc),
+            type_="invalid_request_error",
+            code="notes_write_refused",
+        )
+    if isinstance(exc, InvalidChatOrigin):
+        return APIError(
+            status_code=400,
+            message=str(exc),
+            type_="invalid_request_error",
+            code="invalid_origin",
+            param="origin",
+        )
+    if isinstance(exc, StoreBusy):
+        return APIError(
+            status_code=503,
+            message="the chat changed while it was being updated; retry",
+            type_="service_unavailable",
+            code="busy_retry",
+            headers={"Retry-After": str(BUSY_RETRY_AFTER_S)},
+        )
+    return None
 
 
 def install_error_handlers(app: FastAPI) -> None:
     """Register the envelope handlers on the app (api.md section 9).
 
-    Installs three handlers: :class:`APIError` (the endpoint's own contract
-    failures), ``RequestValidationError`` (body-schema failures, re-wrapped to
-    ``422`` ``schema_validation``), and Starlette ``HTTPException`` (any other HTTP
-    error, re-wrapped so no default ``{"detail": ...}`` body escapes).
+    Installs handlers for :class:`APIError` (the endpoint's own contract
+    failures), the chat store's typed refusals (rendered by
+    :func:`store_refusal`, so no route has to catch them one by one),
+    ``RequestValidationError`` (body-schema failures, re-wrapped to ``422``
+    ``schema_validation``), Starlette ``HTTPException`` (any other HTTP error,
+    re-wrapped so no default ``{"detail": ...}`` body escapes), and any other
+    exception (a ``500`` ``internal_error``).
 
     Arguments:
         app: The FastAPI application to register the handlers on.
@@ -112,6 +180,15 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(APIError)
     async def _handle_api_error(_request: Request, exc: APIError) -> JSONResponse:
         return exc.as_response()
+
+    async def _handle_store_refusal(_request: Request, exc: Exception) -> JSONResponse:
+        error = store_refusal(exc)
+        if error is None:  # pragma: no cover - registered only for refusal types
+            raise exc
+        return error.as_response()
+
+    for refusal in (ChatNotInProject, NotesWriteRefused, InvalidChatOrigin, StoreBusy):
+        app.add_exception_handler(refusal, _handle_store_refusal)
 
     @app.exception_handler(RequestValidationError)
     async def _handle_validation_error(

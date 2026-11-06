@@ -19,8 +19,32 @@ from orchestrator.models import Base
 # The expected column names per table, straight from spec section 7.2.
 EXPECTED_COLUMNS = {
     "projects": {"id", "name", "instructions", "tool_overrides", "memory_overrides", "created_at"},
-    "chats": {"id", "project_id", "title", "created_at"},
+    "chats": {
+        "id",
+        "project_id",
+        "title",
+        "created_at",
+        "origin",
+        "hidden",
+        "pinned",
+        "shared",
+        "last_activity_at",
+        "user_turns",
+        "notes_block",
+        "notes_session_at",
+        "notes_watermark",
+    },
     "messages": {"id", "chat_id", "role", "content", "created_at"},
+    "project_notes": {
+        "id",
+        "project_id",
+        "chat_id",
+        "content",
+        "created_at",
+        "updated_at",
+        "owner_edited",
+        "deleted",
+    },
 }
 
 
@@ -51,9 +75,9 @@ def reflected_metadata(tmp_path, monkeypatch: pytest.MonkeyPatch) -> MetaData:
 
 
 def test_tables_and_columns_match_spec(reflected_metadata: MetaData) -> None:
-    """The built SQLite schema has the three tables and their spec columns."""
+    """The built SQLite schema has the chat tables and their spec columns."""
     tables = set(reflected_metadata.tables)
-    assert {"projects", "chats", "messages"} <= tables
+    assert {"projects", "chats", "messages", "project_notes"} <= tables
 
     for table_name, expected in EXPECTED_COLUMNS.items():
         actual = {column.name for column in reflected_metadata.tables[table_name].columns}
@@ -81,8 +105,19 @@ def test_indexes_and_foreign_keys_present(reflected_metadata: MetaData) -> None:
     message_index_cols = {tuple(idx.columns.keys()) for idx in messages.indexes}
     assert ("chat_id", "created_at", "id") in message_index_cols
 
+    # Chats list by last activity, filtered by project or by hidden.
     chat_index_cols = {tuple(idx.columns.keys()) for idx in chats.indexes}
-    assert ("project_id", "created_at", "id") in chat_index_cols
+    assert ("project_id", "last_activity_at", "id") in chat_index_cols
+    assert ("hidden", "last_activity_at", "id") in chat_index_cols
+
+    # Project notes: both owners are foreign keys, the source chat is optional.
+    notes = reflected_metadata.tables["project_notes"]
+    note_fks = {(fk.parent.name, fk.column.table.name) for fk in notes.foreign_keys}
+    assert note_fks == {("project_id", "projects"), ("chat_id", "chats")}
+    assert notes.c.project_id.nullable is False
+    assert notes.c.chat_id.nullable is True
+    note_index_cols = {tuple(idx.columns.keys()) for idx in notes.indexes}
+    assert ("project_id", "created_at") in note_index_cols
 
 
 def test_column_types_are_dialect_neutral() -> None:

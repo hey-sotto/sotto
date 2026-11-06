@@ -4,8 +4,9 @@
 """Encrypted store round-trip and at-rest tests (issue #311).
 
 The sensitive columns (``messages.content``, ``tool_invocations.arguments``,
-``projects.instructions``, ``permission_grants.granted``, and ``chats.title``, which
-holds words of the chat's first message once a turn titles it, #396) carry the
+``projects.instructions``, ``permission_grants.granted``, ``chats.title``, which
+holds words of the chat's first message once a turn titles it, #396, and the
+project notes text in ``project_notes.content`` and ``chats.notes_block``) carry the
 encrypted column types. With encryption on and a key held, a value round-trips through the
 ORM unchanged while the bytes on disk are unreadable ciphertext. With encryption
 off, the columns behave exactly as before (plaintext, native JSON).
@@ -27,6 +28,7 @@ from orchestrator.models import (
     Message,
     PermissionGrant,
     Project,
+    ProjectNote,
     ToolInvocation,
 )
 
@@ -42,7 +44,7 @@ def _key() -> bytes:
 
 
 def _seed_all(session: Session) -> None:
-    """Insert one row into each of the four encrypted-column tables."""
+    """Insert one row into each of the encrypted-column tables."""
     session.add(
         Project(
             id="p1",
@@ -53,7 +55,25 @@ def _seed_all(session: Session) -> None:
         )
     )
     session.add(
-        Chat(id="c1", project_id="p1", title="my secret chat title", created_at=time.time())
+        Chat(
+            id="c1",
+            project_id="p1",
+            title="my secret chat title",
+            created_at=time.time(),
+            notes_block="## Project notes\n- the frozen secret note",
+        )
+    )
+    session.add(
+        ProjectNote(
+            id="n1",
+            project_id="p1",
+            chat_id="c1",
+            content="the launch moves to a secret date",
+            created_at=time.time(),
+            updated_at=time.time(),
+            owner_edited=False,
+            deleted=False,
+        )
     )
     session.add(
         Message(
@@ -97,6 +117,8 @@ def test_round_trip_under_encryption(tmp_path) -> None:
         assert s.get(Message, "m1").content == "my secret message"
         assert s.get(Project, "p1").instructions == "secret system prompt"
         assert s.get(Chat, "c1").title == "my secret chat title"
+        assert s.get(Chat, "c1").notes_block == "## Project notes\n- the frozen secret note"
+        assert s.get(ProjectNote, "n1").content == "the launch moves to a secret date"
         assert s.get(ToolInvocation, "ti1").arguments == {
             "to": "+15551234567",
             "body": "confidential",
@@ -123,6 +145,21 @@ def test_ciphertext_at_rest(tmp_path) -> None:
         b"confidential",
         b"read_calendar",
     ):
+        assert secret not in raw, f"{secret!r} leaked to disk in plaintext"
+
+
+def test_notes_ciphertext_at_rest(tmp_path) -> None:
+    """A note's text and a chat's frozen notes block never reach disk in plaintext."""
+    crypto.configure(enabled=True)
+    crypto.unlock(_key())
+    db = tmp_path / "enc.db"
+    engine = create_engine(f"sqlite+pysqlite:///{db}")
+    Base.metadata.create_all(engine)
+    with Session(engine) as s:
+        _seed_all(s)
+    engine.dispose()
+    raw = db.read_bytes()
+    for secret in (b"the launch moves to a secret date", b"the frozen secret note"):
         assert secret not in raw, f"{secret!r} leaked to disk in plaintext"
 
 

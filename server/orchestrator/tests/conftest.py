@@ -15,9 +15,16 @@ from __future__ import annotations
 import asyncio
 import os
 import tempfile
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+import httpx
 import pytest
+
+if TYPE_CHECKING:
+    from orchestrator.memory import MemoryStore
+    from orchestrator.store import ChatStore
 
 _TMP_DIR = Path(tempfile.mkdtemp(prefix="sotto-tests-"))
 os.environ.setdefault("DATABASE_URL", f"sqlite+pysqlite:///{_TMP_DIR / 'app.db'}")
@@ -93,6 +100,74 @@ def fresh_turn_notes() -> None:
     from orchestrator import agent
 
     agent._DEFAULT_TURN_NOTES.clear()
+
+
+# --- REST fixtures ------------------------------------------------------------
+#
+# Shared by the REST modules (test_rest.py, test_chat_organization_rest.py). None
+# is autouse: a module opts in with
+# ``pytestmark = pytest.mark.usefixtures("isolated_store", "isolated_memory_store")``,
+# and a module that defines its own fixture of the same name overrides these.
+
+
+@pytest.fixture
+async def client() -> AsyncIterator[httpx.AsyncClient]:
+    """Yield an ASGI-backed HTTP client bound to the app.
+
+    Returns:
+        An httpx AsyncClient routed through the FastAPI app via ASGITransport.
+    """
+    from orchestrator.main import app
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac
+
+
+@pytest.fixture(params=["memory", "sqlite"])
+def isolated_store(
+    request: pytest.FixtureRequest,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[ChatStore]:
+    """Swap the process store for a fresh, isolated one per test.
+
+    Runs every REST test against both backends: the in-memory store and a
+    migrated on-disk SQLite store, so the HTTP layer is exercised end to end
+    against SQLite (the acceptance criterion) and not just the dict backend. The
+    cached default project id is reset too, since it names a project in the old
+    store.
+
+    Returns:
+        The fresh store backing the app for this test.
+    """
+    from orchestrator.sql_store import build_store
+
+    if request.param == "memory":
+        fresh: ChatStore = build_store("memory")
+    else:
+        db = tmp_path_factory.mktemp("rest") / "rest.db"
+        fresh = build_store(f"sqlite+pysqlite:///{db}")
+    monkeypatch.setattr("orchestrator.main.store", fresh)
+    monkeypatch.setattr("orchestrator.main._default_project_id", None)
+    yield fresh
+
+
+@pytest.fixture
+def isolated_memory_store(monkeypatch: pytest.MonkeyPatch) -> Iterator[MemoryStore]:
+    """Swap the process memory store for a fresh, isolated one per test.
+
+    The project delete cascades into it (data-and-rest.md section 4.12), so these
+    tests must not see whatever the process-wide store happens to hold.
+
+    Returns:
+        The fresh memory store backing the app for this test.
+    """
+    from orchestrator.memory import InMemoryMemoryStore
+
+    fresh: MemoryStore = InMemoryMemoryStore()
+    monkeypatch.setattr("orchestrator.main.memory_store", fresh)
+    yield fresh
 
 
 SYNCED_MAC = "bb" * 32

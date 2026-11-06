@@ -18,19 +18,27 @@ project filter" apart from "only project-less chats".
 from __future__ import annotations
 
 import base64
+import dataclasses
 import json
+import threading
 import time
 import uuid
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, get_args
 
 from orchestrator.memory_policy import MemoryOverrides
+from orchestrator.project_notes import one_line, render_notes_block
 
 # Type aliases for the identifiers used throughout the store.
 type ProjectId = str
 type ChatId = str
+
+# Where a chat started: typed or in-app voice (``app``), or the wake-word overlay
+# (``wake``).
+type ChatOrigin = Literal["app", "wake"]
+CHAT_ORIGINS: frozenset[str] = frozenset(get_args(ChatOrigin.__value__))
 
 # The scope a tool policy applies at, narrowest last (tools.md section 4.2).
 type ToolScope = Literal["global", "project", "chat"]
@@ -43,6 +51,43 @@ type ConfirmPolicy = Literal["always", "never"]
 # which beats the account-wide global default (tools.md section 4.2).
 _SCOPE_RANK: dict[str, int] = {"global": 1, "project": 2, "chat": 3}
 _CONFIRM_VALUES: frozenset[str] = frozenset({"always", "never"})
+
+
+class NotesWriteRefused(ValueError):
+    """A note extraction's write was refused because the chat changed under it.
+
+    Raised by :meth:`ChatStore.replace_chat_notes` when the chat is no longer
+    shared, or no longer in the project the extraction read it in. Nothing is
+    written. A subclass of ``ValueError`` so a caller mapping value errors to a
+    client error covers it.
+    """
+
+
+class ChatNotInProject(ValueError):
+    """A chat was to be shared while it is not in a project other than the default.
+
+    Raised by :meth:`ChatStore.update_chat` from inside its locked transaction, so
+    a move into the default project that commits first is always seen. Nothing is
+    written. A subclass of ``ValueError`` so a caller mapping value errors to a
+    client error covers it.
+    """
+
+
+class InvalidChatOrigin(ValueError):
+    """A chat was created with an origin other than ``app`` or ``wake``.
+
+    Raised by :meth:`ChatStore.create_chat`. A subclass of ``ValueError`` so a
+    caller mapping value errors to a client error covers it.
+    """
+
+
+class StoreBusy(RuntimeError):
+    """The store gave up taking its locks because the rows kept changing under it.
+
+    Raised by the SQL store when a chat moved to another project on every attempt
+    to lock it. Nothing was written, and the same call is expected to succeed when
+    retried a moment later.
+    """
 
 
 @dataclass(slots=True)
@@ -78,6 +123,24 @@ class Chat:
         project_id: Identifier of the owning project, or None for a loose chat.
         title: Human-readable chat title, or None.
         created_at: Unix timestamp (seconds) when the chat was created.
+        origin: Where the chat started: ``app`` or ``wake`` (the "Hey Sotto"
+            overlay).
+        hidden: Whether the chat is kept out of the chat list (a wake chat that
+            has not become a conversation yet).
+        pinned: Whether the owner pinned the chat.
+        shared: Whether the chat feeds its project's notes. Off by default.
+        last_activity_at: Unix timestamp of the newest recorded turn, the chat
+            list's sort key. Defaults to ``created_at``.
+        user_turns: How many user turns the chat has recorded.
+        notes_block: The project notes block this chat's session started with,
+            or None. Sealed at rest under store encryption. Only
+            :meth:`ChatStore.get_chat` reads it; every other chat a store returns
+            (a listing, a write's result) carries None here, so a listing never
+            opens up to a page of sealed blocks it does not show.
+        notes_session_at: When the current notes session started, or None before
+            the first one.
+        notes_watermark: The ``created_at`` of the newest message note extraction
+            has read, or None when nothing has been read.
         messages: Ordered messages, used only by the in-memory backend.
     """
 
@@ -85,7 +148,50 @@ class Chat:
     project_id: ProjectId | None = None
     title: str | None = None
     created_at: float = field(default_factory=time.time)
+    origin: ChatOrigin = "app"
+    hidden: bool = False
+    pinned: bool = False
+    shared: bool = False
+    # None only until __post_init__ fills it with created_at.
+    last_activity_at: float = None  # type: ignore[assignment]
+    user_turns: int = 0
+    notes_block: str | None = None
+    notes_session_at: float | None = None
+    notes_watermark: float | None = None
     messages: list[Message] = field(default_factory=list, compare=False)
+
+    def __post_init__(self) -> None:
+        """Default the last activity time to the creation time."""
+        if self.last_activity_at is None:
+            self.last_activity_at = self.created_at
+
+
+@dataclass(slots=True)
+class ProjectNote:
+    """One short note a shared chat contributed to its project.
+
+    Arguments:
+        id: Unique note identifier.
+        project_id: Identifier of the project the note belongs to.
+        chat_id: Identifier of the chat the note came from, or None.
+        content: The note text. Sealed at rest under store encryption.
+        created_at: Unix timestamp (seconds) when the note was written.
+        updated_at: Unix timestamp (seconds) of the last change.
+        owner_edited: Whether the owner edited the note. Extraction and the cap
+            merge never rewrite such a note.
+        deleted: Whether the owner deleted the note. A deleted note is a
+            tombstone that keeps its text, so a later extraction cannot write the
+            same note back.
+    """
+
+    id: str
+    project_id: ProjectId
+    chat_id: ChatId | None
+    content: str
+    created_at: float
+    updated_at: float
+    owner_edited: bool = False
+    deleted: bool = False
 
 
 @dataclass(slots=True)
@@ -281,7 +387,7 @@ class Page[T]:
     next_cursor: str | None = None
 
 
-class _Unset:
+class Unset:
     """Sentinel type distinguishing an omitted filter from an explicit None."""
 
     __slots__ = ()
@@ -293,24 +399,26 @@ class _Unset:
 
 # Singleton sentinel: ``list_chats(UNSET)`` means "no project filter" whereas
 # ``list_chats(None)`` means "only chats with no project".
-UNSET = _Unset()
+UNSET = Unset()
 
 
-def encode_cursor(created_at: float, item_id: str) -> str:
+def encode_cursor(sort_at: float, item_id: str) -> str:
     """Encode an opaque pagination cursor from an item's sort key.
 
     The cursor is the base64url of a small JSON object holding the last item's
-    ``(created_at, id)`` pair, so every backend mints identical cursors and a
-    cursor is meaningless to clients beyond passing it back unchanged.
+    ``(timestamp, id)`` pair, so every backend mints identical cursors and a
+    cursor is meaningless to clients beyond passing it back unchanged. The
+    timestamp is the one the listing sorts by: ``last_activity_at`` for chats,
+    ``created_at`` for everything else.
 
     Arguments:
-        created_at: The item's Unix timestamp.
+        sort_at: The item's sort timestamp (Unix seconds).
         item_id: The item's identifier.
 
     Returns:
         A URL-safe base64 cursor string.
     """
-    payload = json.dumps({"t": created_at, "id": item_id}, separators=(",", ":"))
+    payload = json.dumps({"t": sort_at, "id": item_id}, separators=(",", ":"))
     return base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii")
 
 
@@ -321,7 +429,7 @@ def decode_cursor(cursor: str) -> tuple[float, str]:
         cursor: A cursor previously produced by :func:`encode_cursor`.
 
     Returns:
-        The decoded ``(created_at, id)`` pair.
+        The decoded ``(timestamp, id)`` pair.
 
     Raises:
         ValueError: If the cursor does not decode to a valid sort key.
@@ -397,10 +505,10 @@ class ChatStore(ABC):
     def update_project(
         self,
         project_id: ProjectId,
-        name: str | _Unset = UNSET,
-        instructions: str | None | _Unset = UNSET,
-        tool_overrides: dict[str, bool] | _Unset = UNSET,
-        memory_overrides: MemoryOverrides | _Unset = UNSET,
+        name: str | Unset = UNSET,
+        instructions: str | None | Unset = UNSET,
+        tool_overrides: dict[str, bool] | Unset = UNSET,
+        memory_overrides: MemoryOverrides | Unset = UNSET,
     ) -> Project:
         """Update a project's mutable fields, leaving the unnamed ones alone.
 
@@ -462,7 +570,8 @@ class ChatStore(ABC):
         """Delete a project, cascading to everything scoped to it.
 
         Removes the project, every chat in it (and those chats' messages and
-        chat-scoped tool policies), and the project-scoped tool policies. This is
+        chat-scoped tool policies), the project's notes (tombstones included), and
+        the project-scoped tool policies. This is
         the cascade ``sync.md`` section 9.1 already ratifies for a replicated
         ``project`` delete, so the REST path and the sync path converge on the same
         result instead of diverging by which one carried the delete.
@@ -485,18 +594,28 @@ class ChatStore(ABC):
         self,
         project_id: ProjectId | None = None,
         title: str | None = None,
+        *,
+        origin: ChatOrigin = "app",
+        hidden: bool = False,
     ) -> Chat:
         """Create and persist a new chat, optionally within a project.
+
+        A new chat is private (``shared`` off), unpinned, has no turns, and its
+        ``last_activity_at`` is its ``created_at``.
 
         Arguments:
             project_id: Owning project, or None for a project-less chat.
             title: Optional chat title.
+            origin: Where the chat started, ``app`` or ``wake``.
+            hidden: Whether the chat starts out of the chat list (a wake chat).
 
         Returns:
             The newly created chat.
 
         Raises:
-            KeyError: If project_id is given and does not exist.
+            KeyError: If project_id is given and does not exist, including a
+                project deleted while the chat was being created.
+            InvalidChatOrigin: If origin is neither ``app`` nor ``wake``.
         """
 
     @abstractmethod
@@ -507,31 +626,148 @@ class ChatStore(ABC):
             chat_id: Identifier of the chat to fetch.
 
         Returns:
-            The chat, or None if it does not exist.
+            The chat with its frozen notes block, or None if it does not exist.
         """
 
     @abstractmethod
     def list_chats(
         self,
-        project_id: ProjectId | None | _Unset = UNSET,
+        project_id: ProjectId | None | Unset = UNSET,
+        *,
+        hidden: bool | Unset = UNSET,
         limit: int = 50,
         cursor: str | None = None,
     ) -> Page[Chat]:
-        """List chats, most recent first, with an optional project filter.
+        """List chats, most recently active first, with optional filters.
 
         Arguments:
             project_id: UNSET for all chats, None for project-less chats only, or
                 a project id to scope to that project.
+            hidden: UNSET for hidden and listed chats alike, True for hidden chats
+                only, False for listed chats only.
             limit: Maximum number of chats to return.
-            cursor: Opaque cursor from a previous page, or None for the first.
+            cursor: Opaque cursor from a previous page, or None for the first. It
+                encodes the last chat's ``(last_activity_at, id)``.
 
         Returns:
-            A page of chats ordered by created_at then id, both descending.
+            A page of chats ordered by last_activity_at then id, both descending,
+            each without its frozen notes block (``notes_block`` is None).
+        """
+
+    @abstractmethod
+    def update_chat(
+        self,
+        chat_id: ChatId,
+        *,
+        pinned: bool | Unset = UNSET,
+        hidden: bool | Unset = UNSET,
+        shared: bool | Unset = UNSET,
+        project_id: ProjectId | None | Unset = UNSET,
+        default_project_id: ProjectId | None | Unset = UNSET,
+    ) -> Chat | None:
+        """Change a chat's flags or move it, leaving the unnamed fields alone.
+
+        Every named field is written in one statement, so two concurrent updates
+        never interleave: the last one to commit wins whole.
+
+        Moving a chat (a ``project_id`` other than its current one, None included)
+        makes it private and resets its extraction watermark and its own frozen
+        notes block, since that block came from the old project. A ``shared``
+        named in the same call wins over the reset. A move deletes every note the
+        chat wrote, tombstones included, so none is left citing a chat in another
+        project; making a shared chat private deletes its live notes and keeps its
+        tombstones. When the chat fed the notes (it was shared or has live notes),
+        every chat in the old project also loses its frozen notes block, so no chat
+        keeps showing the removed notes. All of it is one transaction.
+
+        Arguments:
+            chat_id: Identifier of the chat to update.
+            pinned: New pinned state, or UNSET.
+            hidden: New hidden state, or UNSET.
+            shared: New shared state, or UNSET.
+            project_id: The project to move the chat to, None to move it out of
+                any project, or UNSET to leave it where it is.
+            default_project_id: The implicit default project (None when there is
+                none yet), whose chats are not in a project. The store does not know
+                it by itself, so a share must pass it; other changes may leave it
+                UNSET.
+
+        Returns:
+            The updated chat, or None when the chat does not exist.
+
+        Raises:
+            TypeError: If ``shared`` is True and ``default_project_id`` is UNSET,
+                checked before anything is read or written.
+            KeyError: If project_id names a project that does not exist.
+            ChatNotInProject: If ``shared`` is True and the chat, after any move in
+                the same call, is in no project or in ``default_project_id``. The
+                check reads the chat inside the writing transaction (locked, where
+                the backend can), and nothing is written.
+        """
+
+    @abstractmethod
+    def record_turn(
+        self,
+        chat_id: ChatId,
+        *,
+        at: float,
+        promote_if_app_turn: bool,
+        promote_after_user_turns: int,
+    ) -> Chat:
+        """Count a user turn on a chat and promote a hidden chat when it qualifies.
+
+        Adds one to ``user_turns`` and moves ``last_activity_at`` up to ``at``
+        (never back). A hidden chat is promoted (``hidden`` cleared) when
+        ``promote_if_app_turn`` is set or the new turn count reaches
+        ``promote_after_user_turns``. The count is incremented in the database,
+        so concurrent turns are never lost.
+
+        Arguments:
+            chat_id: Identifier of the chat the turn belongs to.
+            at: Unix timestamp of the turn.
+            promote_if_app_turn: Whether the turn came from the app rather than
+                the wake overlay, which promotes the chat at once.
+            promote_after_user_turns: The turn count at which a hidden chat is
+                promoted anyway.
+
+        Returns:
+            The updated chat.
+
+        Raises:
+            KeyError: If the chat does not exist.
+        """
+
+    @abstractmethod
+    def start_notes_session(self, chat_id: ChatId, *, at: float) -> str | None:
+        """Start a notes session: render the chat's project notes and freeze them.
+
+        The block is rendered (:func:`~orchestrator.project_notes.render_notes_block`)
+        from the live notes of the project the chat is in, read in the same
+        transaction that freezes it, with the project locked where the backend can.
+        So a note edited or deleted, or a move, can never slip in between the read
+        and the freeze and leave a stale block, or another project's notes, on the
+        chat for its session.
+
+        Arguments:
+            chat_id: Identifier of the chat.
+            at: Unix timestamp the session started.
+
+        Returns:
+            The frozen block, or None when the chat's project has no live notes or
+            the chat is in no project.
+
+        Raises:
+            KeyError: If the chat does not exist.
         """
 
     @abstractmethod
     def delete_chat(self, chat_id: ChatId) -> None:
-        """Delete a chat, its messages, and its chat-scoped tool policies.
+        """Delete a chat, its messages, its notes, and its chat-scoped tool policies.
+
+        When the chat fed its project's notes (it was shared or has live notes),
+        every other chat in the project also loses its frozen notes block, in the
+        same transaction, so their next turn re-reads the notes without this
+        chat's.
 
         Arguments:
             chat_id: Identifier of the chat to delete.
@@ -605,6 +841,147 @@ class ChatStore(ABC):
 
         Returns:
             A page of messages ordered by created_at then id, both ascending.
+
+        Raises:
+            KeyError: If the chat does not exist.
+        """
+
+    # --- Project notes -----------------------------------------------------
+
+    @abstractmethod
+    def add_note(self, project_id: ProjectId, chat_id: ChatId | None, content: str) -> ProjectNote:
+        """Add a note to a project.
+
+        Arguments:
+            project_id: The project the note belongs to.
+            chat_id: The chat the note came from, or None.
+            content: The note text, stored on one line (:func:`note_text`).
+
+        Returns:
+            The new note, live and not owner-edited.
+
+        Raises:
+            KeyError: If the project, or a named chat, does not exist.
+            ValueError: If the named chat is not in the project, so a note never
+                cites a chat of another project, or the text is only whitespace.
+        """
+
+    @abstractmethod
+    def list_notes(
+        self, project_id: ProjectId, *, include_deleted: bool = False
+    ) -> list[ProjectNote]:
+        """List a project's notes, oldest first.
+
+        Arguments:
+            project_id: The project whose notes to list.
+            include_deleted: Whether to include tombstones.
+
+        Returns:
+            The notes ordered by created_at then id, both ascending. Empty for a
+            project with no notes or that does not exist.
+        """
+
+    @abstractmethod
+    def edit_note(self, note_id: str, content: str) -> ProjectNote | None:
+        """Replace a live note's text and mark it as the owner's.
+
+        Every chat in the note's project loses its frozen notes block in the same
+        transaction, so the next turn of each reads the edited text.
+
+        Arguments:
+            note_id: Identifier of the note.
+            content: The new text, stored on one line (:func:`note_text`).
+
+        Returns:
+            The updated note, or None when the note does not exist or is a
+            tombstone.
+
+        Raises:
+            ValueError: If the text is only whitespace.
+        """
+
+    @abstractmethod
+    def tombstone_note(self, note_id: str) -> bool:
+        """Delete a note, keeping it as a tombstone with its text.
+
+        Every chat in the note's project loses its frozen notes block in the same
+        transaction, so no chat keeps showing the deleted note. The tombstone is
+        kept until its chat is deleted or moved, or its project is deleted; it is
+        never pruned, so a note the owner deleted cannot be written back.
+
+        Arguments:
+            note_id: Identifier of the note.
+
+        Returns:
+            True when a live note became a tombstone; False when the note does not
+            exist or already was one.
+        """
+
+    @abstractmethod
+    def replace_chat_notes(
+        self,
+        chat_id: ChatId,
+        keep_ids: set[str],
+        add: list[str],
+        *,
+        expected_project_id: ProjectId,
+        expected_watermark: float | None | Unset = UNSET,
+        watermark: float | Unset = UNSET,
+    ) -> list[ProjectNote]:
+        """Swap a chat's extracted notes for a new set, as one transaction.
+
+        Hard-deletes the chat's notes that are not owner-edited, not tombstones,
+        and not in ``keep_ids``, then adds one note per ``add`` entry in
+        ``expected_project_id``, each on one line, except an empty entry and an
+        entry that matches a tombstone in that project (:func:`note_match_key`): a
+        note the owner deleted is never written back. The chat is re-read (and
+        locked, where the backend can) in the same transaction as the write, so an
+        owner who made the chat private or moved it while an extraction ran is
+        never overruled. The extraction's progress moves in the same transaction:
+        the watermark is written only when the stored one is still the one the
+        extraction started from, so a chat made private (which resets it and drops
+        its notes) and shared again while an extraction ran is read again from the
+        start rather than skipped past. Frozen notes blocks are left alone (an
+        extraction add is not a removal).
+
+        Arguments:
+            chat_id: The chat whose notes are replaced.
+            keep_ids: Ids of the chat's notes to keep.
+            add: The texts of the notes to add, in order.
+            expected_project_id: The project the chat was in when the extraction
+                read it.
+            expected_watermark: The chat's ``notes_watermark`` when the extraction
+                read it (None when it read from the start), or UNSET to leave the
+                watermark alone. Given together with ``watermark``.
+            watermark: The ``created_at`` of the newest message the extraction
+                read, the chat's new watermark, or UNSET.
+
+        Returns:
+            The added notes, in ``add`` order, without the entries refused.
+
+        Raises:
+            TypeError: If only one of ``expected_watermark`` and ``watermark`` is
+                given, checked before anything is read or written.
+            KeyError: If the chat does not exist (for example, it was deleted while
+                an extraction ran). Nothing is written.
+            NotesWriteRefused: If the chat is no longer shared, no longer in
+                ``expected_project_id``, or its watermark is not
+                ``expected_watermark``. Nothing is written.
+        """
+
+    @abstractmethod
+    def delete_chat_notes(self, chat_id: ChatId) -> None:
+        """Remove a chat's live notes and reset its watermark, keeping its tombstones.
+
+        This is what making a chat private does to its notes. The tombstones stay,
+        so a note the owner deleted cannot come back if the chat is shared again;
+        they go only with the chat (delete), its move, or its project's delete.
+        When the chat fed its project's notes (it was shared or has live notes),
+        every chat in the project also loses its frozen notes block, in the same
+        transaction.
+
+        Arguments:
+            chat_id: Identifier of the chat.
 
         Raises:
             KeyError: If the chat does not exist.
@@ -724,6 +1101,267 @@ class ChatStore(ABC):
         """
 
 
+# What a chat's notes lose: everything it wrote (a move), or its live notes only,
+# keeping the tombstones so a deleted note stays deleted (made private).
+type NotesDrop = Literal["all", "live"]
+
+
+def note_match_key(text: str) -> str:
+    """Normalize a note's text for matching it against a tombstone.
+
+    Two texts that differ only in letter case or in runs of whitespace match, so a
+    later extraction cannot bring a deleted note back by changing its spacing.
+
+    Arguments:
+        text: The note text.
+
+    Returns:
+        The text with its whitespace collapsed to single spaces and case folded.
+    """
+    return one_line(text).casefold()
+
+
+def drop_tombstoned(add: Iterable[str], tombstones: Iterable[str]) -> list[str]:
+    """Keep only the new note texts that match no tombstone.
+
+    Arguments:
+        add: The texts an extraction would add, in order.
+        tombstones: The texts of the project's deleted notes.
+
+    Returns:
+        The texts of ``add`` that match none of ``tombstones``, in order.
+    """
+    refused = {note_match_key(text) for text in tombstones}
+    return [text for text in add if note_match_key(text) not in refused]
+
+
+def note_text(content: str) -> str:
+    """Return the text a note is stored with: one line, never empty.
+
+    Arguments:
+        content: The note text as given.
+
+    Returns:
+        The text on one line (:func:`~orchestrator.project_notes.one_line`).
+
+    Raises:
+        ValueError: If nothing but whitespace is left.
+    """
+    text = one_line(content)
+    if not text:
+        raise ValueError("a note needs some text")
+    return text
+
+
+def notes_to_add(add: Iterable[str]) -> list[str]:
+    """Put an extraction's new notes on one line each, dropping the empty ones.
+
+    Arguments:
+        add: The texts an extraction would add, in order.
+
+    Returns:
+        The non-empty texts on one line, in order.
+    """
+    return [text for text in (one_line(content) for content in add) if text]
+
+
+def _feeds_notes(chat: Chat, has_live_notes: Callable[[], bool]) -> bool:
+    """Whether a chat's notes may sit in its project's frozen notes blocks.
+
+    Arguments:
+        chat: The chat as currently stored.
+        has_live_notes: Reads whether the chat has any note that is not a
+            tombstone; called only when the chat is not shared.
+
+    Returns:
+        True when removing the chat's notes must also clear the project's frozen
+        blocks.
+    """
+    return chat.shared or has_live_notes()
+
+
+def _check_notes_write(
+    chat: Chat,
+    expected_project_id: ProjectId,
+    expected_watermark: float | None | Unset = UNSET,
+) -> None:
+    """Refuse an extraction write for a chat the owner changed meanwhile.
+
+    Arguments:
+        chat: The chat as currently stored, read in the writing transaction.
+        expected_project_id: The project the extraction read the chat in.
+        expected_watermark: The watermark the extraction started reading from, or
+            UNSET when the write does not move the watermark.
+
+    Raises:
+        NotesWriteRefused: If the chat is not shared, not in that project, or its
+            watermark is not the one the extraction started from (it was made
+            private, which resets it, and maybe shared again).
+    """
+    if not chat.shared:
+        raise NotesWriteRefused(f"chat {chat.id} is not shared")
+    if chat.project_id != expected_project_id:
+        raise NotesWriteRefused(f"chat {chat.id} is no longer in project {expected_project_id}")
+    # Exact float comparison on purpose: the expected value is a watermark the
+    # caller read back from this store, which round-trips it unchanged.
+    if not isinstance(expected_watermark, Unset) and chat.notes_watermark != expected_watermark:
+        raise NotesWriteRefused(f"chat {chat.id} was reset since the extraction read it")
+
+
+def require_watermark_pair(
+    expected_watermark: float | None | Unset, watermark: float | Unset
+) -> None:
+    """Check that a notes write moves the watermark with its check, or not at all.
+
+    Arguments:
+        expected_watermark: The watermark the extraction started from, or UNSET.
+        watermark: The watermark to write, or UNSET.
+
+    Raises:
+        TypeError: If exactly one of the two is given.
+    """
+    if isinstance(expected_watermark, Unset) != isinstance(watermark, Unset):
+        raise TypeError("replace_chat_notes needs expected_watermark and watermark together")
+
+
+def _check_note_chat(chat: Chat, project_id: ProjectId) -> None:
+    """Refuse a note that names a chat outside the note's project.
+
+    Arguments:
+        chat: The chat the note names, as currently stored.
+        project_id: The project the note is for.
+
+    Raises:
+        ValueError: If the chat is in another project or in none.
+    """
+    if chat.project_id != project_id:
+        raise ValueError(f"chat {chat.id} is not in project {project_id}")
+
+
+def _check_origin(origin: str) -> None:
+    """Reject an origin other than ``app`` or ``wake``.
+
+    Arguments:
+        origin: The claimed chat origin.
+
+    Raises:
+        InvalidChatOrigin: If the origin is unknown.
+    """
+    if origin not in CHAT_ORIGINS:
+        raise InvalidChatOrigin(f"unknown chat origin: {origin!r}")
+
+
+def require_default_project_id(
+    shared: bool | Unset, default_project_id: ProjectId | None | Unset
+) -> ProjectId | None:
+    """Return the default project id an :meth:`ChatStore.update_chat` call works with.
+
+    A share is refused for a chat in the default project, which only the caller
+    knows. Defaulting it to None would quietly treat the default project as a real
+    one and let such a chat be shared, so a share without it is a programming error.
+
+    Arguments:
+        shared: The call's new shared state, or UNSET.
+        default_project_id: The id the caller passed, None when there is no default
+            project yet, or UNSET when it passed nothing.
+
+    Returns:
+        The default project's id, or None when there is none or it was not passed
+        (which only a call that does not share may do).
+
+    Raises:
+        TypeError: If ``shared`` is True and ``default_project_id`` is UNSET.
+    """
+    if isinstance(default_project_id, Unset):
+        if shared is True:
+            raise TypeError("update_chat(shared=True) needs default_project_id")
+        return None
+    return default_project_id
+
+
+@dataclass(slots=True)
+class ChatUpdatePlan:
+    """What one :meth:`ChatStore.update_chat` call writes, worked out before it writes.
+
+    Arguments:
+        values: The chat's column names and their new values.
+        drop: The chat's notes to delete in the same transaction: every row it
+            wrote (``"all"``, a move) or its live notes (``"live"``, made
+            private), or None to keep them.
+        clear_blocks: Whether every chat in the chat's current (pre-move) project
+            loses its frozen notes block, because the chat's notes may be in it.
+    """
+
+    values: dict[str, object]
+    drop: NotesDrop | None = None
+    clear_blocks: bool = False
+
+
+def plan_chat_update(
+    chat: Chat,
+    pinned: bool | Unset,
+    hidden: bool | Unset,
+    shared: bool | Unset,
+    project_id: ProjectId | None | Unset,
+    *,
+    has_live_notes: Callable[[], bool],
+    default_project_id: ProjectId | None = None,
+) -> ChatUpdatePlan:
+    """Work out what one :meth:`ChatStore.update_chat` call writes.
+
+    Shared by every backend so the move and privacy rules are defined once. A
+    move (a project other than the current one) resets ``shared`` and the chat's
+    own frozen notes session. A move, or a shared chat turning private, resets the
+    watermark and removes the chat's notes: every note it wrote on a move,
+    tombstones included, so none is left citing a chat in another project; its
+    live notes only when it turns private, so its tombstones keep a deleted note
+    deleted if it is shared again. When the chat fed the notes (it was shared or
+    has live notes), its project's frozen blocks are cleared too.
+
+    Arguments:
+        chat: The chat as currently stored.
+        pinned: New pinned state, or UNSET.
+        hidden: New hidden state, or UNSET.
+        shared: New shared state, or UNSET.
+        project_id: Target project (None for out of any project), or UNSET.
+        has_live_notes: Reads whether the chat has any note that is not a
+            tombstone; called only for a move of a private chat, the one case that
+            needs it, so a pin or a keep reads no notes.
+        default_project_id: The implicit default project, or None.
+
+    Returns:
+        The plan: the values to write, the notes to drop, and whether to clear the
+        project's frozen blocks.
+
+    Raises:
+        ChatNotInProject: If ``shared`` is True and the chat ends up in no project
+            or in the default one.
+    """
+    values: dict[str, object] = {}
+    if not isinstance(pinned, Unset):
+        values["pinned"] = pinned
+    if not isinstance(hidden, Unset):
+        values["hidden"] = hidden
+    moved = not isinstance(project_id, Unset) and project_id != chat.project_id
+    if shared is True:
+        landing = project_id if moved else chat.project_id
+        if landing is None or landing == default_project_id:
+            raise ChatNotInProject(f"chat {chat.id} is not in a project, so it cannot be shared")
+    if moved:
+        values["project_id"] = project_id
+        values["shared"] = False
+        values["notes_block"] = None
+        values["notes_session_at"] = None
+    if not isinstance(shared, Unset):
+        values["shared"] = shared
+    plan = ChatUpdatePlan(values)
+    if moved or (chat.shared and values.get("shared") is False):
+        values["notes_watermark"] = None
+        plan.drop = "all" if moved else "live"
+        plan.clear_blocks = _feeds_notes(chat, has_live_notes)
+    return plan
+
+
 def _paginate[T](
     rows: list[T],
     key: object,
@@ -736,7 +1374,7 @@ def _paginate[T](
 
     Arguments:
         rows: The rows already sorted in the endpoint's final order.
-        key: Callable mapping a row to its ``(created_at, id)`` sort key.
+        key: Callable mapping a row to its ``(timestamp, id)`` sort key.
         limit: Maximum number of rows on the page.
         cursor: Opaque cursor from a previous page, or None.
         descending: Whether the ordering is descending (projects, chats) or
@@ -761,19 +1399,29 @@ def _paginate[T](
     has_more = start + limit < len(rows)
     next_cursor = None
     if has_more and window:
-        last_created_at, last_id = key(window[-1])  # type: ignore[operator]
-        next_cursor = encode_cursor(last_created_at, last_id)
+        last_at, last_id = key(window[-1])  # type: ignore[operator]
+        next_cursor = encode_cursor(last_at, last_id)
     return Page(items=window, next_cursor=next_cursor)
 
 
 class InMemoryChatStore(ChatStore):
-    """In-memory implementation of ChatStore for development and tests."""
+    """In-memory implementation of ChatStore for development and tests.
+
+    Every write runs under one lock, and so does every read that walks a table, so
+    two threads never interleave a write's fields or iterate a table another thread
+    is changing (the SQL backends get this from their transactions). Every object
+    a method returns is a copy, so a caller changing it never changes the store.
+    The one thing a copy shares is a chat's ``messages`` list, this backend's own
+    storage, which callers read through :meth:`list_messages` (copies) instead.
+    """
 
     def __init__(self) -> None:
-        """Initialize empty project, chat, and tool-policy tables."""
+        """Initialize empty project, chat, note, and tool-policy tables."""
         self._projects: dict[ProjectId, Project] = {}
         self._chats: dict[ChatId, Chat] = {}
+        self._notes: dict[str, ProjectNote] = {}
         self._tool_policies: dict[tuple[str, str, str | None], ToolPolicy] = {}
+        self._lock = threading.RLock()
 
     def create_project(
         self,
@@ -789,52 +1437,58 @@ class InMemoryChatStore(ChatStore):
             instructions=instructions,
             memory_overrides=memory_overrides or MemoryOverrides(),
         )
-        self._projects[project.id] = project
-        self._replace_project_overrides(project.id, tool_overrides or {})
-        return project
+        with self._lock:
+            self._projects[project.id] = project
+            self._replace_project_overrides(project.id, tool_overrides or {})
+            return dataclasses.replace(project)
 
     def get_project(self, project_id: ProjectId) -> Project | None:
         """Fetch a project by identifier. See ChatStore.get_project."""
-        return self._projects.get(project_id)
+        with self._lock:
+            project = self._projects.get(project_id)
+            return dataclasses.replace(project) if project is not None else None
 
     def list_projects(self, limit: int = 50, cursor: str | None = None) -> Page[Project]:
         """List projects, most recent first. See ChatStore.list_projects."""
-        rows = sorted(
-            self._projects.values(),
-            key=lambda p: (p.created_at, p.id),
-            reverse=True,
-        )
+        with self._lock:
+            rows = sorted(
+                (dataclasses.replace(p) for p in self._projects.values()),
+                key=lambda p: (p.created_at, p.id),
+                reverse=True,
+            )
         return _paginate(rows, lambda p: (p.created_at, p.id), limit, cursor, descending=True)
 
     def update_project(
         self,
         project_id: ProjectId,
-        name: str | _Unset = UNSET,
-        instructions: str | None | _Unset = UNSET,
-        tool_overrides: dict[str, bool] | _Unset = UNSET,
-        memory_overrides: MemoryOverrides | _Unset = UNSET,
+        name: str | Unset = UNSET,
+        instructions: str | None | Unset = UNSET,
+        tool_overrides: dict[str, bool] | Unset = UNSET,
+        memory_overrides: MemoryOverrides | Unset = UNSET,
     ) -> Project:
         """Update a project's mutable fields. See ChatStore.update_project."""
-        project = self._projects.get(project_id)
-        if project is None:
-            raise KeyError(f"unknown project: {project_id}")
-        if not isinstance(name, _Unset):
-            project.name = name
-        if not isinstance(instructions, _Unset):
-            project.instructions = instructions
-        if not isinstance(tool_overrides, _Unset):
-            self._replace_project_overrides(project_id, tool_overrides)
-        if not isinstance(memory_overrides, _Unset):
-            project.memory_overrides = memory_overrides
-        return project
+        with self._lock:
+            project = self._projects.get(project_id)
+            if project is None:
+                raise KeyError(f"unknown project: {project_id}")
+            if not isinstance(name, Unset):
+                project.name = name
+            if not isinstance(instructions, Unset):
+                project.instructions = instructions
+            if not isinstance(tool_overrides, Unset):
+                self._replace_project_overrides(project_id, tool_overrides)
+            if not isinstance(memory_overrides, Unset):
+                project.memory_overrides = memory_overrides
+            return dataclasses.replace(project)
 
     def project_tool_overrides(self, project_id: ProjectId) -> dict[str, bool]:
         """Derive the override map from project-scope rows. See ChatStore."""
-        return {
-            policy.tool_name: policy.enabled
-            for policy in self._tool_policies.values()
-            if policy.scope == "project" and policy.scope_id == project_id
-        }
+        with self._lock:
+            return {
+                policy.tool_name: policy.enabled
+                for policy in self._tool_policies.values()
+                if policy.scope == "project" and policy.scope_id == project_id
+            }
 
     def project_tool_overrides_many(
         self, project_ids: Sequence[ProjectId]
@@ -842,16 +1496,17 @@ class InMemoryChatStore(ChatStore):
         """Derive several override maps in one pass. See ChatStore."""
         wanted = set(project_ids)
         out: dict[ProjectId, dict[str, bool]] = {project_id: {} for project_id in project_ids}
-        for policy in self._tool_policies.values():
-            if policy.scope == "project" and policy.scope_id in wanted:
-                out[policy.scope_id][policy.tool_name] = policy.enabled
+        with self._lock:
+            for policy in self._tool_policies.values():
+                if policy.scope == "project" and policy.scope_id in wanted:
+                    out[policy.scope_id][policy.tool_name] = policy.enabled
         return out
 
     def _replace_project_overrides(self, project_id: ProjectId, overrides: dict[str, bool]) -> None:
         """Make the project's policy rows exactly ``overrides`` (a replacement).
 
         A kept tool keeps its row's ``confirm`` override; a tool missing from the
-        map has its row deleted, which means inherit.
+        map has its row deleted, which means inherit. The caller holds the lock.
         """
         for key in [
             k
@@ -873,90 +1528,344 @@ class InMemoryChatStore(ChatStore):
 
     def delete_project(self, project_id: ProjectId) -> None:
         """Delete a project and everything scoped to it. See ChatStore.delete_project."""
-        if project_id not in self._projects:
-            raise KeyError(f"unknown project: {project_id}")
-        del self._projects[project_id]
-        # Reuse delete_chat so the per-chat cascade (messages, chat-scoped policies)
-        # is defined once and cannot drift from the single-chat path.
-        for chat_id in [c.id for c in self._chats.values() if c.project_id == project_id]:
-            self.delete_chat(chat_id)
-        for key in [k for k in self._tool_policies if k[1] == "project" and k[2] == project_id]:
-            del self._tool_policies[key]
+        with self._lock:
+            if project_id not in self._projects:
+                raise KeyError(f"unknown project: {project_id}")
+            del self._projects[project_id]
+            # Reuse delete_chat so the per-chat cascade (messages, chat-scoped
+            # policies) is defined once and cannot drift from the single-chat path.
+            for chat_id in [c.id for c in self._chats.values() if c.project_id == project_id]:
+                self.delete_chat(chat_id)
+            for note_id in [n.id for n in self._notes.values() if n.project_id == project_id]:
+                del self._notes[note_id]
+            for key in [k for k in self._tool_policies if k[1] == "project" and k[2] == project_id]:
+                del self._tool_policies[key]
 
     def create_chat(
         self,
         project_id: ProjectId | None = None,
         title: str | None = None,
+        *,
+        origin: ChatOrigin = "app",
+        hidden: bool = False,
     ) -> Chat:
         """Create and persist a new chat. See ChatStore.create_chat."""
-        if project_id is not None and project_id not in self._projects:
-            raise KeyError(f"unknown project: {project_id}")
-        chat = Chat(id=str(uuid.uuid4()), project_id=project_id, title=title)
-        self._chats[chat.id] = chat
-        return chat
+        _check_origin(origin)
+        with self._lock:
+            if project_id is not None and project_id not in self._projects:
+                raise KeyError(f"unknown project: {project_id}")
+            chat = Chat(
+                id=str(uuid.uuid4()),
+                project_id=project_id,
+                title=title,
+                origin=origin,
+                hidden=hidden,
+            )
+            self._chats[chat.id] = chat
+            return _chat_copy(chat)
 
     def get_chat(self, chat_id: ChatId) -> Chat | None:
         """Fetch a chat by identifier. See ChatStore.get_chat."""
-        return self._chats.get(chat_id)
+        with self._lock:
+            chat = self._chats.get(chat_id)
+            # The one read that carries the frozen notes block, so not _chat_copy.
+            return dataclasses.replace(chat) if chat is not None else None
 
     def list_chats(
         self,
-        project_id: ProjectId | None | _Unset = UNSET,
+        project_id: ProjectId | None | Unset = UNSET,
+        *,
+        hidden: bool | Unset = UNSET,
         limit: int = 50,
         cursor: str | None = None,
     ) -> Page[Chat]:
-        """List chats, most recent first. See ChatStore.list_chats."""
-        chats = list(self._chats.values())
-        if not isinstance(project_id, _Unset):
-            chats = [c for c in chats if c.project_id == project_id]
-        rows = sorted(chats, key=lambda c: (c.created_at, c.id), reverse=True)
-        return _paginate(rows, lambda c: (c.created_at, c.id), limit, cursor, descending=True)
+        """List chats, most recently active first. See ChatStore.list_chats."""
+        with self._lock:
+            chats = list(self._chats.values())
+            if not isinstance(project_id, Unset):
+                chats = [c for c in chats if c.project_id == project_id]
+            if not isinstance(hidden, Unset):
+                chats = [c for c in chats if c.hidden == hidden]
+            rows = sorted(
+                (_chat_copy(c) for c in chats),
+                key=lambda c: (c.last_activity_at, c.id),
+                reverse=True,
+            )
+        return _paginate(rows, lambda c: (c.last_activity_at, c.id), limit, cursor, descending=True)
+
+    def update_chat(
+        self,
+        chat_id: ChatId,
+        *,
+        pinned: bool | Unset = UNSET,
+        hidden: bool | Unset = UNSET,
+        shared: bool | Unset = UNSET,
+        project_id: ProjectId | None | Unset = UNSET,
+        default_project_id: ProjectId | None | Unset = UNSET,
+    ) -> Chat | None:
+        """Change a chat's flags or move it. See ChatStore.update_chat."""
+        default_id = require_default_project_id(shared, default_project_id)
+        with self._lock:
+            chat = self._chats.get(chat_id)
+            if chat is None:
+                return None
+            if (
+                not isinstance(project_id, Unset)
+                and project_id is not None
+                and project_id not in self._projects
+            ):
+                raise KeyError(f"unknown project: {project_id}")
+            plan = plan_chat_update(
+                chat,
+                pinned,
+                hidden,
+                shared,
+                project_id,
+                has_live_notes=lambda: self._has_live_notes(chat_id),
+                default_project_id=default_id,
+            )
+            if plan.drop is not None:
+                self._delete_notes_of(chat_id, plan.drop)
+            if plan.clear_blocks and chat.project_id is not None:
+                self._clear_frozen_blocks(chat.project_id)
+            for name, value in plan.values.items():
+                setattr(chat, name, value)
+            return _chat_copy(chat)
+
+    def record_turn(
+        self,
+        chat_id: ChatId,
+        *,
+        at: float,
+        promote_if_app_turn: bool,
+        promote_after_user_turns: int,
+    ) -> Chat:
+        """Count a user turn on a chat. See ChatStore.record_turn."""
+        with self._lock:
+            chat = self._chats.get(chat_id)
+            if chat is None:
+                raise KeyError(f"unknown chat: {chat_id}")
+            chat.user_turns += 1
+            chat.last_activity_at = max(chat.last_activity_at, at)
+            if promote_if_app_turn or chat.user_turns >= promote_after_user_turns:
+                chat.hidden = False
+            return _chat_copy(chat)
+
+    def start_notes_session(self, chat_id: ChatId, *, at: float) -> str | None:
+        """Render and freeze a chat's notes block. See ChatStore.start_notes_session."""
+        with self._lock:
+            chat = self._chats.get(chat_id)
+            if chat is None:
+                raise KeyError(f"unknown chat: {chat_id}")
+            block = None
+            if chat.project_id is not None:
+                block = render_notes_block(
+                    n for n in self._notes.values() if n.project_id == chat.project_id
+                )
+            chat.notes_block = block
+            chat.notes_session_at = at
+            return block
 
     def delete_chat(self, chat_id: ChatId) -> None:
         """Delete a chat and everything scoped to it. See ChatStore.delete_chat."""
-        if chat_id not in self._chats:
-            raise KeyError(f"unknown chat: {chat_id}")
-        # The chat owns its messages inline, so dropping it removes them too.
-        del self._chats[chat_id]
-        for key in [k for k in self._tool_policies if k[1] == "chat" and k[2] == chat_id]:
-            del self._tool_policies[key]
+        with self._lock:
+            chat = self._chats.get(chat_id)
+            if chat is None:
+                raise KeyError(f"unknown chat: {chat_id}")
+            if _feeds_notes(chat, lambda: self._has_live_notes(chat_id)):
+                self._drop_chat_notes(chat, "all")
+            else:
+                self._delete_notes_of(chat_id, "all")
+            # The chat owns its messages inline, so dropping it removes them too.
+            del self._chats[chat_id]
+            for key in [k for k in self._tool_policies if k[1] == "chat" and k[2] == chat_id]:
+                del self._tool_policies[key]
 
     def rename_chat(self, chat_id: ChatId, title: str | None) -> Chat:
         """Set a chat's title. See ChatStore.rename_chat."""
-        chat = self._chats.get(chat_id)
-        if chat is None:
-            raise KeyError(f"unknown chat: {chat_id}")
-        chat.title = title
-        return chat
+        with self._lock:
+            chat = self._chats.get(chat_id)
+            if chat is None:
+                raise KeyError(f"unknown chat: {chat_id}")
+            chat.title = title
+            return _chat_copy(chat)
 
     def replace_chat_title(self, chat_id: ChatId, expected: str | None, title: str) -> bool:
         """Swap a chat's title if unchanged. See ChatStore.replace_chat_title."""
-        chat = self._chats.get(chat_id)
-        if chat is None or chat.title != expected:
-            return False
-        chat.title = title
-        return True
+        with self._lock:
+            chat = self._chats.get(chat_id)
+            if chat is None or chat.title != expected:
+                return False
+            chat.title = title
+            return True
 
     def append_message(self, chat_id: ChatId, message: Message) -> Message:
         """Append a message to a chat. See ChatStore.append_message."""
-        chat = self._chats.get(chat_id)
-        if chat is None:
-            raise KeyError(f"unknown chat: {chat_id}")
-        if not message.id:
-            message.id = str(uuid.uuid4())
-        message.chat_id = chat_id
-        chat.messages.append(message)
-        return message
+        with self._lock:
+            chat = self._chats.get(chat_id)
+            if chat is None:
+                raise KeyError(f"unknown chat: {chat_id}")
+            if not message.id:
+                message.id = str(uuid.uuid4())
+            message.chat_id = chat_id
+            chat.messages.append(dataclasses.replace(message))
+            return dataclasses.replace(message)
 
     def list_messages(
         self, chat_id: ChatId, limit: int = 50, cursor: str | None = None
     ) -> Page[Message]:
         """List a chat's messages chronologically. See ChatStore.list_messages."""
-        chat = self._chats.get(chat_id)
-        if chat is None:
-            raise KeyError(f"unknown chat: {chat_id}")
-        rows = sorted(chat.messages, key=lambda m: (m.created_at, m.id))
+        with self._lock:
+            chat = self._chats.get(chat_id)
+            if chat is None:
+                raise KeyError(f"unknown chat: {chat_id}")
+            rows = sorted(
+                (dataclasses.replace(m) for m in chat.messages), key=lambda m: (m.created_at, m.id)
+            )
         return _paginate(rows, lambda m: (m.created_at, m.id), limit, cursor, descending=False)
+
+    def add_note(self, project_id: ProjectId, chat_id: ChatId | None, content: str) -> ProjectNote:
+        """Add a note to a project. See ChatStore.add_note."""
+        with self._lock:
+            if project_id not in self._projects:
+                raise KeyError(f"unknown project: {project_id}")
+            if chat_id is not None:
+                chat = self._chats.get(chat_id)
+                if chat is None:
+                    raise KeyError(f"unknown chat: {chat_id}")
+                _check_note_chat(chat, project_id)
+            return dataclasses.replace(self._insert_note(project_id, chat_id, note_text(content)))
+
+    def _insert_note(
+        self, project_id: ProjectId, chat_id: ChatId | None, content: str
+    ) -> ProjectNote:
+        """Store a new live note with no owner checks. The caller holds the lock."""
+        now = time.time()
+        note = ProjectNote(
+            id=str(uuid.uuid4()),
+            project_id=project_id,
+            chat_id=chat_id,
+            content=content,
+            created_at=now,
+            updated_at=now,
+        )
+        self._notes[note.id] = note
+        return note
+
+    def list_notes(
+        self, project_id: ProjectId, *, include_deleted: bool = False
+    ) -> list[ProjectNote]:
+        """List a project's notes, oldest first. See ChatStore.list_notes."""
+        with self._lock:
+            notes = [
+                dataclasses.replace(n)
+                for n in self._notes.values()
+                if n.project_id == project_id and (include_deleted or not n.deleted)
+            ]
+        return sorted(notes, key=lambda n: (n.created_at, n.id))
+
+    def edit_note(self, note_id: str, content: str) -> ProjectNote | None:
+        """Replace a note's text as the owner. See ChatStore.edit_note."""
+        text = note_text(content)
+        with self._lock:
+            note = self._notes.get(note_id)
+            if note is None or note.deleted:
+                return None
+            note.content = text
+            note.owner_edited = True
+            note.updated_at = max(note.updated_at, time.time())
+            self._clear_frozen_blocks(note.project_id)
+            return dataclasses.replace(note)
+
+    def tombstone_note(self, note_id: str) -> bool:
+        """Delete a note, keeping a tombstone. See ChatStore.tombstone_note."""
+        with self._lock:
+            note = self._notes.get(note_id)
+            if note is None or note.deleted:
+                return False
+            note.deleted = True
+            note.updated_at = max(note.updated_at, time.time())
+            self._clear_frozen_blocks(note.project_id)
+            return True
+
+    def replace_chat_notes(
+        self,
+        chat_id: ChatId,
+        keep_ids: set[str],
+        add: list[str],
+        *,
+        expected_project_id: ProjectId,
+        expected_watermark: float | None | Unset = UNSET,
+        watermark: float | Unset = UNSET,
+    ) -> list[ProjectNote]:
+        """Swap a chat's extracted notes. See ChatStore.replace_chat_notes."""
+        require_watermark_pair(expected_watermark, watermark)
+        candidates = notes_to_add(add)
+        with self._lock:
+            chat = self._chats.get(chat_id)
+            if chat is None:
+                raise KeyError(f"unknown chat: {chat_id}")
+            _check_notes_write(chat, expected_project_id, expected_watermark)
+            for note_id in [
+                n.id
+                for n in self._notes.values()
+                if n.chat_id == chat_id
+                and not n.owner_edited
+                and not n.deleted
+                and n.id not in keep_ids
+            ]:
+                del self._notes[note_id]
+            if not isinstance(watermark, Unset):
+                chat.notes_watermark = watermark
+            if not candidates:
+                return []
+            tombstones = [
+                n.content
+                for n in self._notes.values()
+                if n.project_id == expected_project_id and n.deleted
+            ]
+            return [
+                dataclasses.replace(self._insert_note(expected_project_id, chat_id, content))
+                for content in drop_tombstoned(candidates, tombstones)
+            ]
+
+    def delete_chat_notes(self, chat_id: ChatId) -> None:
+        """Remove a chat's live notes and reset its watermark. See ChatStore.delete_chat_notes."""
+        with self._lock:
+            chat = self._chats.get(chat_id)
+            if chat is None:
+                raise KeyError(f"unknown chat: {chat_id}")
+            if _feeds_notes(chat, lambda: self._has_live_notes(chat_id)):
+                self._drop_chat_notes(chat, "live")
+            else:
+                self._delete_notes_of(chat_id, "live")
+            chat.notes_watermark = None
+
+    def _has_live_notes(self, chat_id: ChatId) -> bool:
+        """Whether a chat has any note that is not a tombstone. The caller holds the lock."""
+        return any(n.chat_id == chat_id and not n.deleted for n in self._notes.values())
+
+    def _delete_notes_of(self, chat_id: ChatId, drop: NotesDrop) -> None:
+        """Delete a chat's notes: every row (``"all"``) or its live ones (``"live"``)."""
+        for note_id in [
+            n.id
+            for n in self._notes.values()
+            if n.chat_id == chat_id and (drop == "all" or not n.deleted)
+        ]:
+            del self._notes[note_id]
+
+    def _drop_chat_notes(self, chat: Chat, drop: NotesDrop) -> None:
+        """Delete a chat's notes and clear its project's frozen notes blocks."""
+        self._delete_notes_of(chat.id, drop)
+        if chat.project_id is not None:
+            self._clear_frozen_blocks(chat.project_id)
+
+    def _clear_frozen_blocks(self, project_id: ProjectId) -> None:
+        """Clear the frozen notes block and session of every chat in a project."""
+        for chat in self._chats.values():
+            if chat.project_id == project_id:
+                chat.notes_block = None
+                chat.notes_session_at = None
 
     def set_tool_policy(
         self,
@@ -977,25 +1886,30 @@ class InMemoryChatStore(ChatStore):
             confirm=confirm,
             updated_at=updated_at if updated_at is not None else time.time(),
         )
-        self._tool_policies[(tool_name, scope, scope_id)] = policy
-        return policy
+        with self._lock:
+            self._tool_policies[(tool_name, scope, scope_id)] = policy
+        return dataclasses.replace(policy)
 
     def get_tool_policy(
         self, tool_name: str, scope: ToolScope, scope_id: str | None
     ) -> ToolPolicy | None:
         """Fetch a tool policy by scope key. See ChatStore.get_tool_policy."""
-        return self._tool_policies.get((tool_name, scope, scope_id))
+        with self._lock:
+            policy = self._tool_policies.get((tool_name, scope, scope_id))
+            return dataclasses.replace(policy) if policy is not None else None
 
     def delete_tool_policy(self, tool_name: str, scope: ToolScope, scope_id: str | None) -> bool:
         """Remove a tool policy row. See ChatStore.delete_tool_policy."""
-        return self._tool_policies.pop((tool_name, scope, scope_id), None) is not None
+        with self._lock:
+            return self._tool_policies.pop((tool_name, scope, scope_id), None) is not None
 
     def list_tool_policies(self) -> list[ToolPolicy]:
         """List every tool policy. See ChatStore.list_tool_policies."""
-        return sorted(
-            self._tool_policies.values(),
-            key=lambda p: (p.tool_name, p.scope, p.scope_id or ""),
-        )
+        with self._lock:
+            return sorted(
+                (dataclasses.replace(p) for p in self._tool_policies.values()),
+                key=lambda p: (p.tool_name, p.scope, p.scope_id or ""),
+            )
 
     def resolve_tool_enablement(
         self,
@@ -1004,12 +1918,12 @@ class InMemoryChatStore(ChatStore):
         chat_id: ChatId | None = None,
     ) -> dict[str, bool]:
         """Resolve effective enablement. See ChatStore.resolve_tool_enablement."""
-        if project_id is None and chat_id is not None:
-            chat = self._chats.get(chat_id)
-            project_id = chat.project_id if chat is not None else None
-        return resolve_enablement(
-            self._tool_policies.values(), project_id=project_id, chat_id=chat_id
-        )
+        with self._lock:
+            if project_id is None and chat_id is not None:
+                chat = self._chats.get(chat_id)
+                project_id = chat.project_id if chat is not None else None
+            policies = list(self._tool_policies.values())
+        return resolve_enablement(policies, project_id=project_id, chat_id=chat_id)
 
     def resolve_tool_policy(
         self,
@@ -1018,7 +1932,24 @@ class InMemoryChatStore(ChatStore):
         chat_id: ChatId | None = None,
     ) -> ResolvedToolPolicy:
         """Read per-scope policy rows. See ChatStore.resolve_tool_policy."""
-        if project_id is None and chat_id is not None:
-            chat = self._chats.get(chat_id)
-            project_id = chat.project_id if chat is not None else None
-        return split_policies(self._tool_policies.values(), project_id=project_id, chat_id=chat_id)
+        with self._lock:
+            if project_id is None and chat_id is not None:
+                chat = self._chats.get(chat_id)
+                project_id = chat.project_id if chat is not None else None
+            policies = list(self._tool_policies.values())
+        return split_policies(policies, project_id=project_id, chat_id=chat_id)
+
+
+def _chat_copy(chat: Chat) -> Chat:
+    """Copy a stored chat for a caller, leaving out its frozen notes block.
+
+    Only :meth:`ChatStore.get_chat` reads the block, the same on every backend.
+
+    Arguments:
+        chat: The stored chat.
+
+    Returns:
+        A copy with ``notes_block`` None. It shares the message list, which only
+        this backend keeps on a chat.
+    """
+    return dataclasses.replace(chat, notes_block=None)

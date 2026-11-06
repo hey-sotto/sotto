@@ -45,8 +45,8 @@ from orchestrator.store import (
     UNSET,
     ChatId,
     Page,
+    Unset,
     _paginate,
-    _Unset,
 )
 
 
@@ -171,7 +171,7 @@ class AuditLog(ABC):
     @abstractmethod
     def list_invocations(
         self,
-        chat_id: ChatId | None | _Unset = UNSET,
+        chat_id: ChatId | None | Unset = UNSET,
         limit: int = 50,
         cursor: str | None = None,
     ) -> Page[ToolInvocation]:
@@ -270,13 +270,13 @@ class InMemoryAuditLog(AuditLog):
 
     def list_invocations(
         self,
-        chat_id: ChatId | None | _Unset = UNSET,
+        chat_id: ChatId | None | Unset = UNSET,
         limit: int = 50,
         cursor: str | None = None,
     ) -> Page[ToolInvocation]:
         """List invocations newest first. See AuditLog.list_invocations."""
         rows = self._invocations
-        if not isinstance(chat_id, _Unset):
+        if not isinstance(chat_id, Unset):
             rows = [r for r in rows if r.chat_id == chat_id]
         rows = sorted(rows, key=lambda r: (r.created_at, r.id), reverse=True)
         return _paginate(rows, lambda r: (r.created_at, r.id), limit, cursor, descending=True)
@@ -356,7 +356,7 @@ class MetadataScrubbingAuditLog(AuditLog):
 
     def list_invocations(
         self,
-        chat_id: ChatId | None | _Unset = UNSET,
+        chat_id: ChatId | None | Unset = UNSET,
         limit: int = 50,
         cursor: str | None = None,
     ) -> Page[ToolInvocation]:
