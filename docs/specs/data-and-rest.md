@@ -346,7 +346,7 @@ Renames, pins, keeps, shares, or moves a chat. `id`, `origin`, `created_at`, `la
 
 The flags and the move are written in one store call, so two devices patching one chat at once both get a `200` and the last write wins whole. A `title` in the same body is a second write after it. When making the chat private or moving it changed its old project's notes block (the chat had live notes), the Mac warms that project's new prompt in the background (agent-loop.md section 7.5).
 
-**An empty body clears the title.** Before the other fields existed this endpoint keyed on nullness, and an omitted `title` was a clear; Mac apps older than the chat-organization release still clear a title by sending `{}` (the current Mac app sends an explicit `"title": null` and never sends an empty body). So `{}` keeps that meaning, while any body with at least one key follows the presence rule. Drop the exception once no older Mac app is in use.
+**An empty body changes nothing.** `{}` is a no-op that returns the chat unchanged (a `404` for an unknown chat), the same as `PATCH /v1/projects/{id}` (4.11). To clear a title, send `"title": null`. (Before the chat-organization release an empty body cleared the title; both apps now clear with an explicit `null`.)
 
 Response `200 OK`, the updated Chat object (Section 3.2), or `404` if no such chat (detail `unknown chat: <id>`).
 
@@ -415,7 +415,7 @@ Updates a project's mutable fields. `id` and `created_at` are immutable. Body (e
 
 - `name`, when present, is 1..200 chars after trim, as on create.
 - Unknown body fields are rejected with `422` (`extra="forbid"`).
-- An empty body (`{}`) is valid and is a no-op that returns the project unchanged. Note that the same body against `PATCH /v1/chats/{id}` is **not** a no-op: it still clears the chat's title, a kept legacy meaning (Section 4.8).
+- An empty body (`{}`) is valid and is a no-op that returns the project unchanged. The same body against `PATCH /v1/chats/{id}` is a no-op too (Section 4.8).
 
 Response `200 OK`, the updated Project object (Section 3.1), or `404` if no such project (detail `unknown project: <id>`). An out-of-range or wrong-typed `memory_overrides` knob is a `422` carrying that knob's stable code (memory.md section 5), exactly as on create.
 

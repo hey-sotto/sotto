@@ -312,10 +312,9 @@ the **phone edge** and in **packaging**:
   message (else `created_at`) and `user_turns` from its `user` messages, in one portable
   `UPDATE` over plaintext columns. The REST layer (data-and-rest.md 3.5, 4.8, 4.13-4.16)
   exposes them: `PATCH /v1/chats/{id}` keys on presence (pin, keep with `"hidden": false`
-  only, share, move), except that an empty body still clears the title, because the Mac's
-  old `ChatRenameBody` cleared by omitting the key. The Mac now sends an explicit
-  `"title": null` (`ChatUpdateBody`, PR 4), so drop that exception once no Mac app older
-  than PR 4 is in use. Naming the default project (or `null`) moves a chat out of its project
+  only, share, move), and an empty body is a no-op that returns the chat (it used to clear
+  the title for the old Mac `ChatRenameBody`; both apps now clear with an explicit
+  `"title": null`, so PR 4 dropped that exception). Naming the default project (or `null`) moves a chat out of its project
   into the default one, never into no project, since a project-less chat cannot take a turn.
   A moved chat keeps working for a client still bound to its old project: a turn that names
   a chat that exists runs in the chat's current project and echoes that id, whatever project
@@ -1384,8 +1383,8 @@ the **phone edge** and in **packaging**:
     project (`Project.isDefault`), and is not offered when the brain has none yet. Selecting a
     chat fires `POST /v1/chats/{id}/warm` and only logs a failure. `OrchestratorClient` gained
     `updateChat(id:pinned:hidden:shared:projectID:)` over a hand-encoded presence body
-    (`ChatUpdateBody`; an update with nothing to change reads the chat instead, since `{}`
-    clears the title), `renameChat` now always sends the `title` key (a clear is
+    (`ChatUpdateBody`; an update with nothing to change reads the chat instead of sending
+    `{}`, which a brain from before PR 4 reads as a title clear), `renameChat` now always sends the `title` key (a clear is
     `"title": null`), and `warmChat`, `listNotes`, `editNote`, `deleteNote`. Chat and project
     organization fields decode with their documented defaults when absent, so an older brain
     still lists. The Projects pane leaves the default project out, tags each chat Shared or

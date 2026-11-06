@@ -131,14 +131,23 @@ async def test_patch_flags_leave_the_title_and_title_leaves_the_flags(
     assert renamed.json()["pinned"] is True
 
 
-async def test_patch_empty_body_still_clears_the_title(client: httpx.AsyncClient) -> None:
-    """An empty body keeps its old meaning (a clear), which the Mac's rename relies on."""
+async def test_patch_empty_body_changes_nothing(client: httpx.AsyncClient) -> None:
+    """An empty body is a no-op that returns the chat unchanged; a clear is an explicit null."""
     chat = (await client.post("/v1/chats", json={"title": "Plans"})).json()
 
     response = await client.patch(f"/v1/chats/{chat['id']}", json={})
 
     assert response.status_code == 200
-    assert response.json()["title"] is None
+    assert response.json()["title"] == "Plans"
+    cleared = await client.patch(f"/v1/chats/{chat['id']}", json={"title": None})
+    assert cleared.json()["title"] is None
+
+
+async def test_patch_empty_body_on_an_unknown_chat_is_a_404(client: httpx.AsyncClient) -> None:
+    """A no-op body still names a chat that must exist."""
+    response = await client.patch("/v1/chats/no-such-chat", json={})
+
+    assert response.status_code == 404
 
 
 async def test_patch_shared_requires_non_default_project(
