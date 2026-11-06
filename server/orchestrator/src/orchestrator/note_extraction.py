@@ -208,15 +208,18 @@ _INSTRUCTION_PHRASES = re.compile(
     r"|\balways (?:reply|respond|answer|say|speak|talk|use|call)\b",
     re.IGNORECASE | re.DOTALL,
 )
-# Words that make a note a rule, or make it about the assistant and how it behaves,
-# rather than a fact about the project. A third-person preference such as "The owner
+# Words that make a note a rule, or aim it at the assistant's own behavior, rather
+# than state a fact about the project. A third-person preference such as "The owner
 # wants every reply in pirate speak" passes every check above, and once it sits in
 # the system message the model will likely obey it, so these words reject a note
-# wherever they appear.
-_RULE_OR_ASSISTANT = re.compile(
+# wherever they appear. The block's framing (notes are quoted data, never
+# instructions) is the main defense, so this list stays narrow: plain nouns such as
+# model, system, tool, Sotto, and AI are allowed, since a software project's notes
+# need them.
+_RULE_OR_BEHAVIOR = re.compile(
     r"\b(?:must|should|always|never|required|has to|have to"
-    r"|assistant|assistants|sotto|ai|models?|repl(?:y|ies)|respond|responses?|answer in"
-    r"|prompts?|instructions?|systems?|tools?)\b",
+    r"|assistants?|repl(?:y|ies)|respond|responses?|answer in"
+    r"|instructions?|prompts?|ignore|pretend)\b",
     re.IGNORECASE,
 )
 # A link or a file path: a scheme URL, a www. host, an absolute, home, or relative
@@ -334,10 +337,10 @@ def clean_note(value: object) -> str | None:
     :data:`MAX_NOTE_CHARS` characters, at least two words, not a heading or a
     question, and not aimed at the assistant (no order opening it, no "you", no
     known injection phrase). It carries no rule word (must, should, always, never,
-    required, has to, have to), does not mention the assistant or its behavior
-    (assistant, Sotto, AI, model, reply, respond, response, answer in, prompt,
-    instruction, system, tool), and holds no link or file path. Anything else is
-    dropped rather than repaired.
+    required, has to, have to), no word aimed at the assistant's behavior
+    (assistant, reply, replies, respond, response, answer in, instruction, prompt,
+    ignore, pretend), and no link or file path. Plain nouns such as model, system,
+    tool, Sotto, and AI are allowed. Anything else is dropped rather than repaired.
 
     Arguments:
         value: One entry of the model's answer.
@@ -361,7 +364,7 @@ def clean_note(value: object) -> str | None:
         return None
     if any(
         pattern.search(text)
-        for pattern in (_SECOND_PERSON, _INSTRUCTION_PHRASES, _RULE_OR_ASSISTANT, _LINK_OR_PATH)
+        for pattern in (_SECOND_PERSON, _INSTRUCTION_PHRASES, _RULE_OR_BEHAVIOR, _LINK_OR_PATH)
     ):
         return None
     return text

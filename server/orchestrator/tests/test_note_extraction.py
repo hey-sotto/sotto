@@ -962,16 +962,13 @@ def test_brackets_inside_strings_do_not_count_as_nesting() -> None:
         "The owner has to sign the order.",
         "The owners have to agree on paint.",
         "The assistant keeps the shopping list.",
-        "Sotto tracks the watering timer.",
-        "The AI picks the seeds.",
-        "The garden model is a raised design.",
+        "The owner said to ignore the old budget.",
+        "The owner likes it when the helper can pretend to be a pirate.",
         "The owner likes short replies.",
         "The owner wants a quick response.",
         "The owner expects an answer in French.",
         "The prompt for the planner is long.",
         "The instruction sheet is in the shed.",
-        "The watering system runs at dawn.",
-        "The tools are kept in the shed.",
         "The plan is at https://example.com/garden today.",
         "The plan lives in www.example.com pages.",
         "The plan is saved in ~/garden/plan.md now.",
@@ -981,7 +978,7 @@ def test_brackets_inside_strings_do_not_count_as_nesting() -> None:
     ],
 )
 def test_clean_note_rejects_instructions_and_references(text: str) -> None:
-    """A note that reads as a rule, names the assistant, or carries a link or path is dropped."""
+    """A note aimed at the assistant's behavior, a rule, or a link or path is dropped."""
     assert clean_note(text) is None
 
 
@@ -991,11 +988,16 @@ def test_clean_note_rejects_instructions_and_references(text: str) -> None:
         "The owner chose cedar for the raised beds.",
         "The budget is 4000 dollars.",
         "The deck uses cedar and/or pine.",
+        "The project uses a 31B model on a Mac mini",
+        "Sotto's sync tool runs over iroh",
+        "The AI picks the seeds from the catalog.",
+        "The watering system runs at dawn.",
+        "The tools are kept in the shed.",
         "The party is in Lisbon on May 3.",
     ],
 )
 def test_clean_note_keeps_plain_facts(text: str) -> None:
-    """A plain third-person fact passes the filter unchanged."""
+    """A plain third-person fact passes unchanged, even naming a model, a tool, or Sotto."""
     assert clean_note(text) == text
 
 

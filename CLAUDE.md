@@ -430,8 +430,10 @@ the **phone edge** and in **packaging**:
   call is tool-free, temperature 0.2, bounded by 120 s. `parse_extraction` keeps only short
   third-person facts (`clean_note`: one line, 2 words to 280 characters, no question, no
   heading, no order-word opener, no "you", no injection phrase, no rule word such as must,
-  should, always or never, no mention of the assistant or its behavior such as reply, model,
-  prompt, tool or Sotto, and no link or file path), so the 280-character limit drops a long
+  should, always or never, no word aimed at the assistant's behavior such as reply, respond,
+  prompt, instruction, ignore or pretend, and no link or file path; plain nouns such as
+  model, system, tool, Sotto and AI are allowed, since the block's quoted-data framing is the
+  main defense), so the 280-character limit drops a long
   note rather than truncating it, and an answer nested past 16 levels is refused before
   `json.loads`. Retires are limited to unedited notes from a chat and to `min(adds, 3)` per
   pass (`MAX_RETIRES_PER_PASS`), none with no add. The write is one `replace_chat_notes` with
