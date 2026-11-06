@@ -142,7 +142,7 @@ struct MemoriesModelTests {
         await model.load()
 
         #expect(model.scopeProjects.map(\.id) == ["p1"])
-        #expect(model.selectedDefaultProjectScope == "default")
+        #expect(model.selectedNoProjectScope == "default")
         // The row says what the picker says.
         let memory = model.memories[0]
         #expect(MemoryListRow.scopeLabel(memory) { model.projectName(for: $0) } == "No project")

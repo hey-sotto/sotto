@@ -18,7 +18,8 @@ import OrchestratorClient
 /// the result.
 ///
 /// **The default project is not a project.** The implicit project a turn naming no
-/// project lands in is never listed: a chat in it is "not in a project"
+/// project lands in is never listed, nor is a leftover copy of it from an older brain
+/// (`Project.isShownAsProject`): a chat in either is "not in a project"
 /// (`docs/specs/data-and-rest.md` section 3.1).
 ///
 /// **The instructions draft is not auto-saved.** Project instructions are prepended to
@@ -182,10 +183,11 @@ public final class ProjectsModel: ObservableObject {
     /// Creates a project and opens it.
     ///
     /// A blank name is refused here rather than sent: the contract rejects it with a 422
-    /// (section 4.1), and turning a mis-click into an error banner helps nobody.
+    /// (section 4.1), and turning a mis-click into an error banner helps nobody. So is
+    /// the default project's own name (`refuseReservedName`).
     public func create(name: String) async {
         let resolved = trimmed(name)
-        guard !resolved.isEmpty else {
+        guard !resolved.isEmpty, !refuseReservedName(resolved) else {
             return
         }
         errorMessage = nil
@@ -203,13 +205,31 @@ public final class ProjectsModel: ObservableObject {
     /// Renames a project.
     ///
     /// A project always has a name, so a blank one is refused rather than sent as a
-    /// clear (section 4.11 makes an explicit null name a 422).
+    /// clear (section 4.11 makes an explicit null name a 422). So is the default
+    /// project's own name (`refuseReservedName`).
     public func rename(id: String, to name: String) async {
         let resolved = trimmed(name)
-        guard !resolved.isEmpty else {
+        guard !resolved.isEmpty, !refuseReservedName(resolved) else {
             return
         }
         await apply(ProjectEdit(name: resolved), to: id)
+    }
+
+    /// Refuses the default project's name, saying why.
+    ///
+    /// A project named `default` with no instructions reads as a leftover copy of the
+    /// default project and is never listed, so it would vanish from this pane on the
+    /// next read; and the brain adopts the oldest project with that name as its default
+    /// whenever the real one is gone.
+    ///
+    /// - Returns: Whether the name was refused.
+    private func refuseReservedName(_ name: String) -> Bool {
+        guard Project.isReservedName(name) else {
+            return false
+        }
+        errorMessage = "\"\(Project.defaultProjectName)\" is reserved for chats outside any project. "
+            + "Pick another name."
+        return true
     }
 
     /// Saves the instructions draft onto the open project.
@@ -290,7 +310,7 @@ public final class ProjectsModel: ObservableObject {
     /// - Returns: Whether the listing succeeded.
     @discardableResult private func refreshProjects() async -> Bool {
         do {
-            projects = try await service.projects().filter { !$0.isDefault }
+            projects = try await service.projects().filter(\.isShownAsProject)
             return true
         } catch {
             report(error)

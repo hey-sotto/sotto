@@ -70,11 +70,11 @@ public struct ProjectsPane: View {
             Button("Cancel", role: .cancel) { deleting = nil }
         } message: { project in
             // The cascade is spelled out, not softened: data-and-rest.md 4.12 deletes
-            // the chats, their messages, and the project's memories along with it, and
-            // a confirmation that hid that would be the last chance to say so.
+            // the chats, their messages, the project's notes, and its memories along
+            // with it, and a confirmation that hid that would be the last chance to say so.
             Text(
                 "\"\(project.name)\" is removed, along with its chats and their messages, "
-                    + "its tool overrides, and everything Sotto remembered for it."
+                    + "its notes, its tool overrides, and everything Sotto remembered for it."
             )
         }
     }

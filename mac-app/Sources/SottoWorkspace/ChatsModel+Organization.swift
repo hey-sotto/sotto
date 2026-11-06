@@ -5,6 +5,49 @@ import Foundation
 import OrchestratorClient
 import os
 
+/// The Chats list's three sections, built from one `hidden=any` read and the known
+/// projects (`docs/specs/data-and-rest.md` section 3.2).
+///
+/// Built once whenever the chats or the projects change, not on every render: the pane
+/// redraws on every streamed token, and re-filtering and re-sorting the whole list each
+/// time is wasted work that grows with the store.
+struct ChatListSections: Equatable {
+    /// The pinned chats that are not hidden, project chats included, newest first.
+    var pinned: [Chat] = []
+    /// The chats outside any shown project that are neither pinned nor hidden, newest first.
+    var recents: [Chat] = []
+    /// The hidden voice chats, newest first.
+    var voice: [Chat] = []
+
+    init() {}
+
+    init(chats: [Chat], projects: [Project]) {
+        let shownProjectIDs = Set(projects.filter(\.isShownAsProject).map(\.id))
+        for chat in Self.byActivity(chats) {
+            if chat.hidden {
+                voice.append(chat)
+            } else if chat.pinned {
+                pinned.append(chat)
+            } else if !(chat.projectID.map(shownProjectIDs.contains) ?? false) {
+                recents.append(chat)
+            }
+        }
+    }
+
+    /// Orders chats by last activity, newest first. Ties keep the order the brain
+    /// listed them in, which already breaks them by id (data-and-rest.md section 4.5).
+    static func byActivity(_ chats: [Chat]) -> [Chat] {
+        chats.enumerated()
+            .sorted { lhs, rhs in
+                if lhs.element.lastActivityAt != rhs.element.lastActivityAt {
+                    return lhs.element.lastActivityAt > rhs.element.lastActivityAt
+                }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element)
+    }
+}
+
 /// How the Chats pane organizes one `hidden=any` read, and the row actions that rename,
 /// delete, or change a chat's place in it (`docs/specs/data-and-rest.md` sections 3.2,
 /// 4.8, 4.9, and 4.16).
@@ -13,23 +56,24 @@ public extension ChatsModel {
 
     /// The pinned chats that are not hidden, project chats included, newest first.
     var pinnedChats: [Chat] {
-        Self.byActivity(chats.filter { $0.pinned && !$0.hidden })
+        sections.pinned
     }
 
-    /// The chats outside any real project that are neither pinned nor hidden, newest
-    /// first. A project's own chats live under the project, not here.
+    /// The chats outside any shown project that are neither pinned nor hidden, newest
+    /// first. A project's own chats live under the project, not here; a chat in the
+    /// default project, or in a leftover copy of it, is outside any project.
     var recentChats: [Chat] {
-        Self.byActivity(chats.filter { !$0.pinned && !$0.hidden && !isInProject($0) })
+        sections.recents
     }
 
     /// The hidden voice chats, newest first.
     var voiceChats: [Chat] {
-        Self.byActivity(chats.filter(\.hidden))
+        sections.voice
     }
 
     /// How many hidden voice chats there are, for the collapsed section's heading.
     var voiceCommandsCount: Int {
-        chats.filter(\.hidden).count
+        sections.voice.count
     }
 
     /// The collapsed Voice commands heading.
@@ -37,12 +81,14 @@ public extension ChatsModel {
         "Voice commands (\(count))"
     }
 
-    /// The implicit default project, when the brain has one yet.
+    /// The implicit default project, when the brain has one yet. Never a leftover copy
+    /// of it: a move out of a project names only the real default.
     var defaultProject: Project? {
         projects.first(where: \.isDefault)
     }
 
-    /// Whether a chat is in a real project, one other than the default.
+    /// Whether a chat is in a project the workspace shows: one other than the default
+    /// project and its leftover copies (`Project.isShownAsProject`).
     ///
     /// Keyed on the known projects rather than on a non-nil `projectID`: before the
     /// list of projects has been read, or for a project created since, a chat stays in
@@ -51,10 +97,10 @@ public extension ChatsModel {
         guard let projectID = chat.projectID else {
             return false
         }
-        return projects.contains { $0.id == projectID && !$0.isDefault }
+        return projects.contains { $0.id == projectID && $0.isShownAsProject }
     }
 
-    /// The name of the real project a chat is in, or nil.
+    /// The name of the shown project a chat is in, or nil.
     func projectName(for chat: Chat) -> String? {
         guard isInProject(chat) else {
             return nil
@@ -62,7 +108,7 @@ public extension ChatsModel {
         return projects.first { $0.id == chat.projectID }?.name
     }
 
-    /// Whether a chat can be shared: only one in a real project feeds project notes.
+    /// Whether a chat can be shared: only one in a shown project feeds project notes.
     func canShare(_ chat: Chat) -> Bool {
         isInProject(chat)
     }
@@ -72,9 +118,9 @@ public extension ChatsModel {
         isInProject(chat) && defaultProject != nil
     }
 
-    /// The real projects a chat can move into: every one but the default and its own.
+    /// The projects a chat can move into: every shown project but its own.
     func moveTargets(for chat: Chat) -> [Project] {
-        projects.filter { !$0.isDefault && $0.id != chat.projectID }
+        projects.filter { $0.isShownAsProject && $0.id != chat.projectID }
     }
 
     /// Keeps a hidden voice chat: it moves into the chat list for good.
@@ -110,8 +156,8 @@ public extension ChatsModel {
     /// first turn that names no project creates it), so a missing one is read again
     /// before giving up.
     func moveOutOfProject(chatID: String) async {
-        if defaultProject == nil {
-            await refreshProjects(quietly: true)
+        if defaultProject == nil, let failure = await refreshProjects() {
+            Self.logger.info("reading projects failed: \(String(describing: failure))")
         }
         guard let defaultID = defaultProject?.id else {
             errorMessage = "The brain has no default project yet, so this chat cannot leave its project."
@@ -123,7 +169,7 @@ public extension ChatsModel {
     /// Whether any section has a chat to show. A store holding only unpinned project
     /// chats lists nothing here, so the pane shows its empty state.
     var hasListedChats: Bool {
-        !pinnedChats.isEmpty || !recentChats.isEmpty || voiceCommandsCount > 0
+        !sections.pinned.isEmpty || !sections.recents.isEmpty || !sections.voice.isEmpty
     }
 
     /// Asks for a chat to be opened from another section (a project's note group,
@@ -133,53 +179,31 @@ public extension ChatsModel {
         pendingReveal = chatID
     }
 
-    /// Opens a chat from another section and loads the list around it.
-    ///
-    /// The list is read before the chat is selected, so the chat's project is known and
-    /// the next turn names it, and `load` never replaces it with the newest one.
-    func reveal(chatID: String) async {
-        requestReveal(chatID: chatID)
-        await load()
-    }
-
     /// Re-reads the projects that organize the list.
     ///
     /// A failed read keeps the last good list; with none, every chat whose project is
-    /// unknown stays in Recents. Quietly means the failure is logged, not shown.
-    internal func refreshProjects(quietly: Bool) async {
+    /// unknown stays in Recents. The caller decides whether the failure is shown.
+    ///
+    /// - Returns: The failure, or nil when the read worked.
+    internal func refreshProjects() async -> Error? {
         do {
             projects = try await service.projects()
+            return nil
         } catch {
-            if quietly {
-                Self.logger.info("reading projects failed: \(String(describing: error))")
-            } else {
-                report(error)
-            }
+            return error
         }
     }
 
     /// The newest chat the list shows (Pinned or Recents), never a hidden one.
     internal var newestListedChat: Chat? {
-        Self.byActivity(pinnedChats + recentChats).first
-    }
-
-    /// Orders chats by last activity, newest first. Ties keep the order the brain
-    /// listed them in, which already breaks them by id (data-and-rest.md section 4.5).
-    internal nonisolated static func byActivity(_ chats: [Chat]) -> [Chat] {
-        chats.enumerated()
-            .sorted { lhs, rhs in
-                if lhs.element.lastActivityAt != rhs.element.lastActivityAt {
-                    return lhs.element.lastActivityAt > rhs.element.lastActivityAt
-                }
-                return lhs.offset < rhs.offset
-            }
-            .map(\.element)
+        ChatListSections.byActivity(sections.pinned + sections.recents).first
     }
 
     // MARK: - Managing chats
 
     /// Deletes a chat, closing it first when it is the open one.
     func delete(chatID: String) async {
+        errorMessage = nil
         do {
             try await service.deleteChat(id: chatID)
         } catch {
@@ -200,6 +224,7 @@ public extension ChatsModel {
     func rename(chatID: String, title: String?) async {
         let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolved = (trimmed?.isEmpty ?? true) ? nil : trimmed
+        errorMessage = nil
         do {
             let updated = try await service.renameChat(id: chatID, title: resolved)
             guard let index = chats.firstIndex(where: { $0.id == chatID }) else {
@@ -222,6 +247,9 @@ public extension ChatsModel {
         shared: Bool? = nil,
         projectID: String? = nil
     ) async {
+        // A banner from an earlier failure is not about this action, so a success must
+        // not leave it on screen.
+        errorMessage = nil
         do {
             let updated = try await service.updateChat(
                 id: chatID,

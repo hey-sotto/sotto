@@ -109,8 +109,8 @@ struct MemoryDetailView: View {
                 ForEach(model.scopeProjects) { project in
                     Text(project.name).tag(MemoryScopeAssignment.project(project.id))
                 }
-                if let defaultID = model.selectedDefaultProjectScope {
-                    Text("No project").tag(MemoryScopeAssignment.project(defaultID))
+                if let noProjectID = model.selectedNoProjectScope {
+                    Text("No project").tag(MemoryScopeAssignment.project(noProjectID))
                 }
             }
             .labelsHidden()

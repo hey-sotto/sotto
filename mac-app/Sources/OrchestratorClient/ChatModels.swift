@@ -225,8 +225,9 @@ struct ChatCreateBody: Encodable {
 ///
 /// Hand-encoded for the same reason as `ProjectUpdateBody`: the route keys on
 /// presence, so an omitted key leaves a field alone and an explicit `"title": null`
-/// clears the title. A body with no keys at all is never built for the wire, because
-/// the route still reads `{}` as "clear the title" (a kept legacy meaning).
+/// clears the title. A body with no keys at all is never built for the wire: the route
+/// now reads `{}` as a no-op, but a brain from before the chat-organization release
+/// reads it as "clear the title".
 struct ChatUpdateBody: Encodable, Equatable {
     var title: FieldEdit<String> = .unchanged
     var pinned: Bool?
@@ -234,7 +235,7 @@ struct ChatUpdateBody: Encodable, Equatable {
     var shared: Bool?
     var projectID: String?
 
-    /// Whether the body would carry no key, which the route reads as a title clear.
+    /// Whether the body would carry no key, which an older brain reads as a title clear.
     var isEmpty: Bool {
         title == .unchanged && pinned == nil && hidden == nil && shared == nil && projectID == nil
     }

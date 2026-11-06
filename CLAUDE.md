@@ -1372,8 +1372,19 @@ the **phone edge** and in **packaging**:
     its project named), Recents (chats outside any real project, neither pinned nor hidden)
     and a collapsed "Voice commands (N)" holding the hidden voice chats, each newest
     `last_activity_at` first (`ChatsModel+Organization.swift`; ties keep the server's order).
-    "In a real project" is keyed on the known non-default projects, so a chat whose project
-    the pane has not read yet stays in Recents instead of vanishing. `load()` auto-opens the
+    The sections are built once per change of the chats or the projects
+    (`ChatListSections`), not on every render, since the pane redraws on every streamed
+    token. "In a real project" is keyed on the known projects the workspace shows
+    (`Project.isShownAsProject`), so a chat whose project the pane has not read yet stays
+    in Recents instead of vanishing. **Leftover copies of the default project are "No
+    project" everywhere** (`Project+NoProject.swift`): a project named exactly `default`
+    (trimmed, case-sensitive) with no instructions and `is_default` false is a duplicate an
+    older brain minted on a restart. It is never shown as a project (Projects pane, move
+    menu, Memory scope pickers), its chats sit in Recents and cannot be shared or moved out,
+    and a move out still names only the real `is_default` id. The server data is untouched.
+    The Projects pane also refuses to create or rename a project to `default`, which would
+    otherwise vanish on the next read (and is a name the brain adopts as its default when
+    the real one is gone). `load()` auto-opens the
     newest listed chat, never a hidden one, and opening a hidden chat to read it sends no
     `PATCH`; only Keep (`"hidden": false`) promotes. The row menu (`ChatRowMenu`) offers a
     hidden chat Keep, Pin and Delete (Pin there sends `pinned: true` and `hidden: false` in
@@ -1401,16 +1412,24 @@ the **phone edge** and in **packaging**:
     the server's way (whitespace runs collapsed, code points). A notes `404` with the
     contract's `not_found` code (an unknown project, deleted elsewhere) reloads the project
     list; only a `404` without it (a route the brain lacks) shows the "older brain" notice.
+    A note edit or delete that answers `404` (the note dropped by extraction or deleted on
+    the phone since the pane read it) re-reads the notes and keeps the error; any other
+    failure leaves the list alone.
     A note group's chat title, and each row of a project's chats, opens that chat:
     `ProjectsPane(onOpenChat:)` records the chat with `ChatsModel.requestReveal(chatID:)` and
     switches the workspace to Chats, whose own `load()` opens it after reading the list (so
-    its project is bound), giving one transcript read and one warm. The Chats pane reads the projects only on load (every opening of the
+    its project is bound), giving one transcript read and one warm. That load takes the
+    request whether or not it can honor it, so a request never fires on a later load; it
+    opens the chat even over a streaming turn (as a click would), except that the chat
+    already open is left alone. A projects read that fails during a load is reported after
+    the load's own chat opens, which would otherwise clear the banner. The Chats pane reads the projects only on load (every opening of the
     section) and when a move out needs a default it does not know yet, never after a turn;
     a failed read keeps the last good list (with none, a chat of an unknown project shows
     in Recents), and its empty state keys on all three sections being empty. The Memory
-    pane's scope pickers leave the default project out (`MemoriesModel.scopeProjects`),
-    showing "No project" only for a memory already scoped to it, and its rows name that
-    project "No project" too (`MemoriesModel.projectName`).
+    pane's scope pickers leave the default project and its leftover copies out
+    (`MemoriesModel.scopeProjects`), showing "No project" only for a memory already scoped
+    to one of them (`selectedNoProjectScope`), and its rows name them "No project" too
+    (`MemoriesModel.projectName`).
 - Transport (phone edge): the two pre-1.0 shortcuts are gone (#247). The hardcoded
   `DevMacPeer` bring-up peer is deleted, `SidecarHost` seeds no `dev-seed` trust entry (the
   sidecar treats an absent `trust.json` as empty and only the SAS ceremony writes trust), and

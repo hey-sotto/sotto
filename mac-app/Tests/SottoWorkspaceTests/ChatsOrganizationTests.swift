@@ -5,34 +5,34 @@ import OrchestratorClient
 @testable import SottoWorkspace
 import Testing
 
+/// A store with the default project, one real project, and one chat of every kind.
+@MainActor func organizedChatsService() -> FakeChatsService {
+    let service = FakeChatsService()
+    service.projects = [
+        makeProject("work", name: "Work", createdAt: 2),
+        makeProject("default", name: "default", createdAt: 1, isDefault: true),
+    ]
+    service.chats = [
+        makeChat("voice-new", hidden: true, lastActivityAt: 90),
+        makeChat("pinned-project", projectID: "work", pinned: true, lastActivityAt: 80),
+        makeChat("recent-default", projectID: "default", lastActivityAt: 70),
+        makeChat("project-only", projectID: "work", lastActivityAt: 60),
+        makeChat("voice-old", projectID: "default", hidden: true, lastActivityAt: 50),
+        makeChat("pinned-default", projectID: "default", pinned: true, lastActivityAt: 40),
+        makeChat("recent-legacy", lastActivityAt: 75),
+    ]
+    return service
+}
+
 /// How the Chats pane organizes one `hidden=any` read: Pinned, then Recents, then the
 /// collapsed Voice commands, each newest activity first, plus the actions on a row
 /// (Keep, Pin, Share, Move) and the warm on selection.
 @MainActor
 @Suite("Chats organization")
 struct ChatsOrganizationTests {
-    /// A store with the default project, one real project, and one chat of every kind.
-    private func organizedService() -> FakeChatsService {
-        let service = FakeChatsService()
-        service.projects = [
-            makeProject("work", name: "Work", createdAt: 2),
-            makeProject("default", name: "default", createdAt: 1, isDefault: true),
-        ]
-        service.chats = [
-            makeChat("voice-new", hidden: true, lastActivityAt: 90),
-            makeChat("pinned-project", projectID: "work", pinned: true, lastActivityAt: 80),
-            makeChat("recent-default", projectID: "default", lastActivityAt: 70),
-            makeChat("project-only", projectID: "work", lastActivityAt: 60),
-            makeChat("voice-old", projectID: "default", hidden: true, lastActivityAt: 50),
-            makeChat("pinned-default", projectID: "default", pinned: true, lastActivityAt: 40),
-            makeChat("recent-legacy", lastActivityAt: 75),
-        ]
-        return service
-    }
-
     @Test("load never opens a hidden voice chat, however recent it is")
     func hiddenChatNotAutoOpened() async {
-        let service = organizedService()
+        let service = organizedChatsService()
         let model = ChatsModel(service: service)
 
         await model.load()
@@ -55,7 +55,7 @@ struct ChatsOrganizationTests {
 
     @Test("the voice section counts every hidden chat and lists them newest first")
     func voiceSectionCountsHidden() async {
-        let model = ChatsModel(service: organizedService())
+        let model = ChatsModel(service: organizedChatsService())
 
         await model.load()
 
@@ -66,7 +66,7 @@ struct ChatsOrganizationTests {
 
     @Test("pinned holds every pinned chat, project chats included, and recents only the rest outside projects")
     func pinnedAndRecents() async {
-        let model = ChatsModel(service: organizedService())
+        let model = ChatsModel(service: organizedChatsService())
 
         await model.load()
 
@@ -76,7 +76,7 @@ struct ChatsOrganizationTests {
 
     @Test("opening a hidden chat to read it never promotes it")
     func openingHiddenChatDoesNotPromote() async {
-        let service = organizedService()
+        let service = organizedChatsService()
         let model = ChatsModel(service: service)
         await model.load()
 
@@ -89,7 +89,7 @@ struct ChatsOrganizationTests {
 
     @Test("keep sends hidden false and moves the chat into recents")
     func keepPromotes() async {
-        let service = organizedService()
+        let service = organizedChatsService()
         let model = ChatsModel(service: service)
         await model.load()
 
@@ -103,7 +103,7 @@ struct ChatsOrganizationTests {
 
     @Test("pinning a voice chat keeps it too, in one write")
     func pinVoiceChatKeepsIt() async {
-        let service = organizedService()
+        let service = organizedChatsService()
         let model = ChatsModel(service: service)
         await model.load()
 
@@ -116,7 +116,7 @@ struct ChatsOrganizationTests {
 
     @Test("pin toggles the pin")
     func pinToggles() async {
-        let service = organizedService()
+        let service = organizedChatsService()
         let model = ChatsModel(service: service)
         await model.load()
 
@@ -132,7 +132,7 @@ struct ChatsOrganizationTests {
 
     @Test("sharing is offered only for a chat in a real project")
     func shareOnlyInProject() async throws {
-        let service = organizedService()
+        let service = organizedChatsService()
         let model = ChatsModel(service: service)
         await model.load()
 
@@ -149,7 +149,7 @@ struct ChatsOrganizationTests {
 
     @Test("moving out of a project names the default project, never null")
     func moveOutNamesDefault() async {
-        let service = organizedService()
+        let service = organizedChatsService()
         let model = ChatsModel(service: service)
         await model.load()
 
@@ -161,7 +161,7 @@ struct ChatsOrganizationTests {
 
     @Test("the move targets are the real projects other than the chat's own")
     func moveTargets() async throws {
-        let service = organizedService()
+        let service = organizedChatsService()
         service.projects.append(makeProject("home", name: "Home", createdAt: 3))
         let model = ChatsModel(service: service)
         await model.load()
@@ -180,7 +180,7 @@ struct ChatsOrganizationTests {
 
     @Test("moving the open chat carries its new project into the next turn")
     func moveOpenChatRebinds() async {
-        let service = organizedService()
+        let service = organizedChatsService()
         let model = ChatsModel(service: service)
         await model.load()
         await model.select("recent-default")
@@ -192,7 +192,7 @@ struct ChatsOrganizationTests {
 
     @Test("selecting a chat warms it, and a failed warm is not an error")
     func selectWarms() async {
-        let service = organizedService()
+        let service = organizedChatsService()
         service.warmFailure = FakeChatsFailure.boom
         let model = ChatsModel(service: service)
 
@@ -206,7 +206,7 @@ struct ChatsOrganizationTests {
 
     @Test("a failed update reports and changes nothing")
     func failedUpdateReports() async {
-        let service = organizedService()
+        let service = organizedChatsService()
         service.updateFailure = OrchestratorError.transport("connection refused")
         let model = ChatsModel(service: service)
         await model.load()
@@ -221,10 +221,11 @@ struct ChatsOrganizationTests {
 
     @Test("a project chat opened from another section is selected with its project bound")
     func revealOpensChatFromAnotherSection() async {
-        let service = organizedService()
+        let service = organizedChatsService()
         let model = ChatsModel(service: service)
 
-        await model.reveal(chatID: "project-only")
+        model.requestReveal(chatID: "project-only")
+        await model.load()
 
         #expect(model.selection == "project-only")
         #expect(model.selectedProjectID == "work")
@@ -237,7 +238,7 @@ struct ChatsOrganizationTests {
 
     @Test("a reveal is the pane's load target: one transcript read and one warm")
     func revealIsTheLoadTarget() async {
-        let service = organizedService()
+        let service = organizedChatsService()
         let model = ChatsModel(service: service)
 
         // What the workspace does: ask, then the Chats pane opens and loads.
@@ -259,7 +260,7 @@ struct ChatsOrganizationTests {
 
     @Test("a store with only unpinned project chats shows the empty state")
     func emptyStateKeysOnSections() async {
-        let service = organizedService()
+        let service = organizedChatsService()
         service.chats = [makeChat("project-only", projectID: "work", lastActivityAt: 60)]
         let model = ChatsModel(service: service)
 
@@ -271,7 +272,7 @@ struct ChatsOrganizationTests {
 
     @Test("a failed projects read keeps the last good list")
     func failedProjectsReadKeepsList() async {
-        let service = organizedService()
+        let service = organizedChatsService()
         let model = ChatsModel(service: service)
         await model.load()
 
@@ -284,7 +285,7 @@ struct ChatsOrganizationTests {
 
     @Test("with no projects ever read, a chat whose project is unknown shows in Recents")
     func unknownProjectChatsShowInRecents() async {
-        let service = organizedService()
+        let service = organizedChatsService()
         service.projectsFailure = OrchestratorError.transport("connection refused")
         let model = ChatsModel(service: service)
 
@@ -295,7 +296,7 @@ struct ChatsOrganizationTests {
 
     @Test("a finished turn re-reads the chats but not the projects, and shows no projects error")
     func turnDoesNotRereadProjects() async {
-        let service = organizedService()
+        let service = organizedChatsService()
         let model = ChatsModel(service: service)
         await model.load()
         let projectReads = service.projectsCalls
@@ -318,7 +319,7 @@ struct ChatsOrganizationTests {
 
     @Test("moving out with no default known reads the projects again, quietly")
     func moveOutRereadsProjects() async {
-        let service = organizedService()
+        let service = organizedChatsService()
         let projects = service.projects
         service.projects = projects.filter { !$0.isDefault }
         let model = ChatsModel(service: service)

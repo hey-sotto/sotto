@@ -37,6 +37,9 @@ public extension ProjectsModel {
     /// - Returns: Whether the edit was stored, so the editor stays open until it is.
     @discardableResult
     func editNote(id: String, content: String) async -> Bool {
+        // The editor shows this model's error when an edit fails, so one left over from
+        // an earlier action must not stand in for this one's.
+        errorMessage = nil
         let resolved = Self.normalizedNote(content)
         guard let projectID = selection else {
             return false
@@ -49,8 +52,8 @@ public extension ProjectsModel {
             errorMessage = "A note can be at most \(Self.noteContentLimit) characters."
             return false
         }
-        let saved = await runSaving { _ = try await service.editNote(id: id, content: resolved) }
-        guard saved else {
+        if let failure = await runSaving({ _ = try await service.editNote(id: id, content: resolved) }) {
+            await refreshNotesIfGone(after: failure, projectID: projectID)
             return false
         }
         await refreshNotes(projectID: projectID)
@@ -59,7 +62,25 @@ public extension ProjectsModel {
 
     /// Deletes a note, then re-reads the notes so the meter follows.
     func deleteNote(id: String) async {
-        guard let projectID = selection, await runSaving({ try await service.deleteNote(id: id) }) else {
+        guard let projectID = selection else {
+            return
+        }
+        if let failure = await runSaving({ try await service.deleteNote(id: id) }) {
+            await refreshNotesIfGone(after: failure, projectID: projectID)
+            return
+        }
+        await refreshNotes(projectID: projectID)
+    }
+
+    /// Re-reads the notes after a write that found its note gone, keeping the error.
+    ///
+    /// Extraction can drop or rewrite a note it wrote after any turn of a shared chat,
+    /// and the phone can delete one, so the note on screen may no longer exist. Its 404
+    /// then says so, and the list must follow, or every retry fails the same way. Any other
+    /// failure leaves the list alone: a read that cannot reach the brain would only
+    /// blank it.
+    private func refreshNotesIfGone(after failure: Error, projectID: String) async {
+        guard case OrchestratorError.api(404, _, _, _, _) = failure else {
             return
         }
         await refreshNotes(projectID: projectID)
@@ -113,17 +134,17 @@ public extension ProjectsModel {
 
     /// Runs one write with the pane in its saving phase, reporting a failure.
     ///
-    /// - Returns: Whether the write succeeded.
-    internal func runSaving(_ write: () async throws -> Void) async -> Bool {
+    /// - Returns: The failure, or nil when the write succeeded.
+    internal func runSaving(_ write: () async throws -> Void) async -> Error? {
         errorMessage = nil
         phase = .saving
         defer { phase = .idle }
         do {
             try await write()
-            return true
+            return nil
         } catch {
             report(error)
-            return false
+            return error
         }
     }
 }

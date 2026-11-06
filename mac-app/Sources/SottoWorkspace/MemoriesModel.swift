@@ -58,25 +58,26 @@ public final class MemoriesModel: ObservableObject {
         selection != nil && drafts.isDirty(contentDraft)
     }
 
-    /// The projects a scope picker offers: every project but the implicit default one,
-    /// which neither app shows as a project (`docs/specs/data-and-rest.md` section 3.1).
+    /// The projects a scope picker offers: every project but the implicit default one
+    /// and its leftover copies, which neither app shows as a project
+    /// (`Project.isShownAsProject`, `docs/specs/data-and-rest.md` section 3.1).
     public var scopeProjects: [Project] {
-        projects.filter { !$0.isDefault }
+        projects.filter(\.isShownAsProject)
     }
 
-    /// The default project's id when the open memory is scoped to it, so the picker can
-    /// show it as "No project" without offering the default project; nil otherwise.
-    public var selectedDefaultProjectScope: String? {
+    /// The open memory's project id when that project is the default or a leftover copy
+    /// of it, so the picker shows it as "No project" without offering it; else nil.
+    public var selectedNoProjectScope: String? {
         guard case let .project(id)? = selectedScope,
-              projects.contains(where: { $0.id == id && $0.isDefault })
+              projects.contains(where: { $0.id == id && !$0.isShownAsProject })
         else {
             return nil
         }
         return id
     }
 
-    /// The name of a project ("No project" for the default one), or nil when this build
-    /// cannot resolve it.
+    /// The name of a project ("No project" for the default one and its leftover copies),
+    /// or nil when this build cannot resolve it.
     ///
     /// Nil is a real answer, not a gap to paper over: the project cascade is not atomic
     /// across the two stores (`docs/specs/data-and-rest.md` section 4.12), so a memory
@@ -87,7 +88,7 @@ public final class MemoriesModel: ObservableObject {
             return nil
         }
         // The default project is "no project" to the owner, as the scope picker says.
-        return project.isDefault ? "No project" : project.name
+        return project.isShownAsProject ? project.name : "No project"
     }
 
     /// The scope assignment the open memory currently sits at, or nil when none is open.

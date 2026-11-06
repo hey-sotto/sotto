@@ -39,10 +39,18 @@ public final class ChatsModel: ObservableObject {
 
     /// Every chat the brain has, hidden voice chats included, in the order it listed
     /// them (most recently active first). The pane renders the sections derived from it.
-    @Published public internal(set) var chats: [Chat] = []
+    @Published public internal(set) var chats: [Chat] = [] {
+        didSet { sections = ChatListSections(chats: chats, projects: projects) }
+    }
+
     /// Every project, the default one included: what tells a chat in a project from one
     /// that is not, and what a move names.
-    @Published public internal(set) var projects: [Project] = []
+    @Published public internal(set) var projects: [Project] = [] {
+        didSet { sections = ChatListSections(chats: chats, projects: projects) }
+    }
+
+    /// The list's sections, rebuilt whenever the chats or the projects change.
+    private(set) var sections = ChatListSections()
     /// The open chat, or nil for a new chat that has not been sent yet.
     @Published public private(set) var selection: String?
     /// The open chat's owning project, or nil when it has none (or none is known).
@@ -68,7 +76,7 @@ public final class ChatsModel: ObservableObject {
     private var loadToken = 0
     private var localEntryCount = 0
     private var streamingReplyID: String?
-    var hasOpenedInitialChat = false
+    private var hasOpenedInitialChat = false
     /// A chat another section asked to open, which the next `load` opens.
     var pendingReveal: String?
 
@@ -99,34 +107,52 @@ public final class ChatsModel: ObservableObject {
     /// Loads the chat list and opens the most recent chat.
     ///
     /// Safe to call again (the pane's `task` runs it on appear): it never clobbers an
-    /// open chat or an in-flight turn, it only refreshes the list around them.
+    /// open chat or an in-flight turn, it only refreshes the list around them. The one
+    /// exception is a chat another section asked to open (`requestReveal`), which opens
+    /// the way a click on it in the list would.
     public func load() async {
+        // Taken at once: a request this load does not honor must never fire on a later,
+        // unrelated one and pull the owner away from whatever they opened since.
+        let reveal = pendingReveal
+        pendingReveal = nil
         let owned = phase == .idle
         if owned {
             phase = .loading
         }
         let listed = await refreshChats()
-        if listed {
-            // The projects are read on load (which is also every opening of the
-            // section), not after every turn: a turn does not change them.
-            await refreshProjects(quietly: false)
+        // The projects are read on load (which is also every opening of the section),
+        // not after every turn: a turn does not change them. A failure is shown once the
+        // load has opened its chat, since opening a chat clears the banner.
+        let projectsFailure: Error? = listed ? await refreshProjects() : nil
+        defer {
+            if let projectsFailure {
+                report(projectsFailure)
+            }
         }
         // Only the phase this call set is the phase this call may clear, so a refresh
         // can never report a turn or another load as finished.
         if owned, phase == .loading {
             phase = .idle
         }
-        guard listed, phase == .idle else {
+        guard listed else {
             return
         }
-        if let target = pendingReveal {
-            // Another section asked for this chat. Opening it here, as the load's own
-            // target, is what keeps the pane's load and the request from each reading
-            // a transcript and warming a chat.
-            pendingReveal = nil
+        if let reveal {
+            // Another section asked for this chat. It opens even over a turn or a
+            // transcript load in flight, as a click on it in the list would; opening it
+            // here, as the load's own target, keeps the pane's load and the request from
+            // each reading a transcript and warming a chat. The chat already open is
+            // left alone, so a reply still streaming into it is not cut off.
             hasOpenedInitialChat = true
-            await select(target)
-        } else if let selection, !chats.contains(where: { $0.id == selection }) {
+            if reveal != selection {
+                await select(reveal)
+            }
+            return
+        }
+        guard phase == .idle else {
+            return
+        }
+        if let selection, !chats.contains(where: { $0.id == selection }) {
             // The open chat is gone server-side (deleted from the phone, say).
             await select(nil)
         } else if !hasOpenedInitialChat, selection == nil, let newest = newestListedChat {

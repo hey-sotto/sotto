@@ -197,7 +197,8 @@ public extension OrchestratorClient {
     ///
     /// Only the arguments given are sent, and the route changes only the keys present.
     /// With every argument nil there is nothing to change, so the chat is read instead
-    /// of patched: the route reads an empty body as "clear the title".
+    /// of patched: a brain from before the chat-organization release reads an empty
+    /// body as "clear the title".
     ///
     /// - Parameters:
     ///   - id: The chat to update.
