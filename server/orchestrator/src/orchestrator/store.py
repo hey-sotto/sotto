@@ -658,7 +658,7 @@ class ChatStore(ABC):
         hidden: bool | Unset = UNSET,
         shared: bool | Unset = UNSET,
         project_id: ProjectId | None | Unset = UNSET,
-        default_project_id: ProjectId | None = None,
+        default_project_id: ProjectId | None | Unset = UNSET,
     ) -> Chat | None:
         """Change a chat's flags or move it, leaving the unnamed fields alone.
 
@@ -681,13 +681,17 @@ class ChatStore(ABC):
             shared: New shared state, or UNSET.
             project_id: The project to move the chat to, None to move it out of
                 any project, or UNSET to leave it where it is.
-            default_project_id: The implicit default project, whose chats are not
-                in a project. The store does not know it by itself.
+            default_project_id: The implicit default project (None when there is
+                none yet), whose chats are not in a project. The store does not know
+                it by itself, so a share must pass it; other changes may leave it
+                UNSET.
 
         Returns:
             The updated chat, or None when the chat does not exist.
 
         Raises:
+            TypeError: If ``shared`` is True and ``default_project_id`` is UNSET,
+                checked before anything is read or written.
             KeyError: If project_id names a project that does not exist.
             ChatNotInProject: If ``shared`` is True and the chat, after any move in
                 the same call, is in no project or in ``default_project_id``. The
@@ -1116,6 +1120,34 @@ def _check_origin(origin: str) -> None:
         raise InvalidChatOrigin(f"unknown chat origin: {origin!r}")
 
 
+def require_default_project_id(
+    shared: bool | Unset, default_project_id: ProjectId | None | Unset
+) -> ProjectId | None:
+    """Return the default project id an :meth:`ChatStore.update_chat` call works with.
+
+    A share is refused for a chat in the default project, which only the caller
+    knows. Defaulting it to None would quietly treat the default project as a real
+    one and let such a chat be shared, so a share without it is a programming error.
+
+    Arguments:
+        shared: The call's new shared state, or UNSET.
+        default_project_id: The id the caller passed, None when there is no default
+            project yet, or UNSET when it passed nothing.
+
+    Returns:
+        The default project's id, or None when there is none or it was not passed
+        (which only a call that does not share may do).
+
+    Raises:
+        TypeError: If ``shared`` is True and ``default_project_id`` is UNSET.
+    """
+    if isinstance(default_project_id, Unset):
+        if shared is True:
+            raise TypeError("update_chat(shared=True) needs default_project_id")
+        return None
+    return default_project_id
+
+
 def _chat_update_values(
     chat: Chat,
     pinned: bool | Unset,
@@ -1392,13 +1424,14 @@ class InMemoryChatStore(ChatStore):
         hidden: bool | Unset = UNSET,
         shared: bool | Unset = UNSET,
         project_id: ProjectId | None | Unset = UNSET,
-        default_project_id: ProjectId | None = None,
+        default_project_id: ProjectId | None | Unset = UNSET,
     ) -> Chat | None:
         """Change a chat's flags or move it. See ChatStore.update_chat.
 
         Runs under the store lock and returns a copy, so a concurrent update can
         neither interleave its fields with this one nor change the returned chat.
         """
+        default_id = require_default_project_id(shared, default_project_id)
         with self._lock:
             chat = self._chats.get(chat_id)
             if chat is None:
@@ -1416,7 +1449,7 @@ class InMemoryChatStore(ChatStore):
                 shared,
                 project_id,
                 has_live_notes=self._has_live_notes(chat_id),
-                default_project_id=default_project_id,
+                default_project_id=default_id,
             )
             if values.pop(_DROP_NOTES, False):
                 self._drop_chat_notes(chat)

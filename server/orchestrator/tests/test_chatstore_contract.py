@@ -945,21 +945,42 @@ def test_update_chat_partial_fields(store: ChatStore) -> None:
     """Only the named fields change; an unknown chat gives None."""
     project = store.create_project("P")
     chat = store.create_chat(project.id)
-    store.update_chat(chat.id, shared=True)
+    store.update_chat(chat.id, shared=True, default_project_id=None)
 
-    updated = store.update_chat(chat.id, pinned=True)
+    updated = store.update_chat(chat.id, pinned=True, default_project_id=None)
 
     assert updated is not None
     assert (updated.pinned, updated.hidden, updated.shared) == (True, False, True)
     assert _chat_flags(store, chat.id) == (True, False, True)
-    assert store.update_chat("ghost", pinned=True) is None
+    assert store.update_chat("ghost", pinned=True, default_project_id=None) is None
+
+
+def test_update_chat_share_requires_default_project_id(store: ChatStore) -> None:
+    """A share must say which project is the default, or the store refuses to guess.
+
+    Left out, the store would treat every project as a real one and let a chat in
+    the default project be shared. Nothing is written.
+    """
+    project = store.create_project("P")
+    chat = store.create_chat(project.id)
+
+    with pytest.raises(TypeError, match="default_project_id"):
+        store.update_chat(chat.id, shared=True, pinned=True)
+    with pytest.raises(TypeError, match="default_project_id"):
+        store.update_chat("ghost", shared=True)
+
+    assert _chat_flags(store, chat.id) == (False, False, False)
+    # Only a share needs it: other changes leave it out freely.
+    unshared = store.update_chat(chat.id, pinned=True, shared=False)
+    assert unshared is not None
+    assert unshared.pinned is True
 
 
 def test_update_chat_to_an_unknown_project_raises(store: ChatStore) -> None:
     """A move names a project that must exist."""
     chat = store.create_chat()
     with pytest.raises(KeyError, match="unknown project: ghost"):
-        store.update_chat(chat.id, project_id="ghost")
+        store.update_chat(chat.id, project_id="ghost", default_project_id=None)
 
 
 def test_move_chat_resets_shared_and_deletes_notes(store: ChatStore) -> None:
@@ -967,14 +988,14 @@ def test_move_chat_resets_shared_and_deletes_notes(store: ChatStore) -> None:
     old = store.create_project("Old")
     new = store.create_project("New")
     chat = store.create_chat(old.id)
-    store.update_chat(chat.id, shared=True)
+    store.update_chat(chat.id, shared=True, default_project_id=None)
     store.add_note(old.id, chat.id, "the launch is in May")
     tombstoned = store.add_note(old.id, chat.id, "a deleted note")
     store.tombstone_note(tombstoned.id)
     store.set_notes_watermark(chat.id, 5.0)
     store.set_notes_session(chat.id, block="## Project notes\n- old", at=4.0)
 
-    moved = store.update_chat(chat.id, project_id=new.id)
+    moved = store.update_chat(chat.id, project_id=new.id, default_project_id=None)
 
     assert moved is not None
     assert moved.project_id == new.id
@@ -994,9 +1015,9 @@ def test_move_chat_out_of_its_project(store: ChatStore) -> None:
     """``project_id=None`` moves a chat out of its project, which also unshares it."""
     project = store.create_project("P")
     chat = store.create_chat(project.id)
-    store.update_chat(chat.id, shared=True)
+    store.update_chat(chat.id, shared=True, default_project_id=None)
 
-    moved = store.update_chat(chat.id, project_id=None)
+    moved = store.update_chat(chat.id, project_id=None, default_project_id=None)
 
     assert moved is not None
     assert moved.project_id is None
@@ -1007,10 +1028,10 @@ def test_update_chat_to_the_same_project_is_not_a_move(store: ChatStore) -> None
     """Naming the chat's current project keeps its sharing and notes."""
     project = store.create_project("P")
     chat = store.create_chat(project.id)
-    store.update_chat(chat.id, shared=True)
+    store.update_chat(chat.id, shared=True, default_project_id=None)
     store.add_note(project.id, chat.id, "kept")
 
-    same = store.update_chat(chat.id, project_id=project.id)
+    same = store.update_chat(chat.id, project_id=project.id, default_project_id=None)
 
     assert same is not None
     assert same.shared is True
@@ -1065,7 +1086,7 @@ def test_share_racing_a_move_to_the_default_project_never_ends_shared(
     chat = store.create_chat(project.id)
 
     def move() -> object:
-        return store.update_chat(chat.id, project_id=default.id)
+        return store.update_chat(chat.id, project_id=default.id, default_project_id=None)
 
     def share() -> object:
         return store.update_chat(chat.id, shared=True, default_project_id=default.id)
@@ -1088,11 +1109,11 @@ def test_make_private_deletes_notes(store: ChatStore) -> None:
     """Making a shared chat private removes its notes, tombstones included."""
     project = store.create_project("P")
     chat = store.create_chat(project.id)
-    store.update_chat(chat.id, shared=True)
+    store.update_chat(chat.id, shared=True, default_project_id=None)
     store.add_note(project.id, chat.id, "a fact")
     store.set_notes_watermark(chat.id, 3.0)
 
-    store.update_chat(chat.id, shared=False)
+    store.update_chat(chat.id, shared=False, default_project_id=None)
 
     assert store.list_notes(project.id, include_deleted=True) == []
     reread = store.get_chat(chat.id)
@@ -1271,7 +1292,7 @@ def test_replace_chat_notes_keeps_owner_edited_and_tombstones(store: ChatStore) 
     tomb = store.add_note(project.id, chat.id, "deleted by the owner")
     store.tombstone_note(tomb.id)
     others = store.add_note(project.id, other.id, "another chat's note")
-    store.update_chat(chat.id, shared=True)
+    store.update_chat(chat.id, shared=True, default_project_id=None)
 
     added = store.replace_chat_notes(
         chat.id, keep_ids={kept.id}, add=["new one", "new two"], expected_project_id=project.id
@@ -1292,7 +1313,7 @@ def test_replace_chat_notes_with_an_empty_keep_set(store: ChatStore) -> None:
     """An empty keep set drops every extracted note but keeps edits and tombstones."""
     project = store.create_project("P")
     chat = store.create_chat(project.id)
-    store.update_chat(chat.id, shared=True)
+    store.update_chat(chat.id, shared=True, default_project_id=None)
     store.add_note(project.id, chat.id, "a")
     store.add_note(project.id, chat.id, "b")
     edited = store.add_note(project.id, chat.id, "c")
@@ -1323,8 +1344,8 @@ def test_replace_chat_notes_refused_after_the_chat_is_made_private(store: ChatSt
     """An extraction that finishes after the owner unshared the chat writes nothing."""
     project = store.create_project("P")
     chat = store.create_chat(project.id)
-    store.update_chat(chat.id, shared=True)
-    store.update_chat(chat.id, shared=False)
+    store.update_chat(chat.id, shared=True, default_project_id=None)
+    store.update_chat(chat.id, shared=False, default_project_id=None)
 
     with pytest.raises(NotesWriteRefused):
         store.replace_chat_notes(
@@ -1339,10 +1360,10 @@ def test_replace_chat_notes_refused_after_the_chat_moved(store: ChatStore) -> No
     old = store.create_project("Old")
     new = store.create_project("New")
     chat = store.create_chat(old.id)
-    store.update_chat(chat.id, shared=True)
-    store.update_chat(chat.id, project_id=new.id)
+    store.update_chat(chat.id, shared=True, default_project_id=None)
+    store.update_chat(chat.id, project_id=new.id, default_project_id=None)
     # Shared again in its new project: the old extraction is still refused.
-    store.update_chat(chat.id, shared=True)
+    store.update_chat(chat.id, shared=True, default_project_id=None)
 
     with pytest.raises(NotesWriteRefused):
         store.replace_chat_notes(chat.id, keep_ids=set(), add=["leak"], expected_project_id=old.id)
@@ -1413,7 +1434,7 @@ def test_delete_wins_a_race_with_replace_chat_notes(store: ChatStore) -> None:
     """
     project = store.create_project("P")
     chat = store.create_chat(project.id)
-    store.update_chat(chat.id, shared=True)
+    store.update_chat(chat.id, shared=True, default_project_id=None)
     store.add_note(project.id, chat.id, "before")
 
     if isinstance(store, InMemoryChatStore):
@@ -1458,7 +1479,7 @@ def test_delete_waits_for_a_replace_holding_the_chat(store: ChatStore) -> None:
         pytest.skip("only Postgres holds a row lock across the replace")
     project = store.create_project("P")
     chat = store.create_chat(project.id)
-    store.update_chat(chat.id, shared=True)
+    store.update_chat(chat.id, shared=True, default_project_id=None)
     errors: list[BaseException] = []
     deleters: list[threading.Thread] = []
 
@@ -1667,8 +1688,8 @@ def _shared_project(store: ChatStore) -> _Shared:
     project = store.create_project("P")
     chat_a = store.create_chat(project.id)
     chat_b = store.create_chat(project.id)
-    store.update_chat(chat_a.id, shared=True)
-    store.update_chat(chat_b.id, shared=True)
+    store.update_chat(chat_a.id, shared=True, default_project_id=None)
+    store.update_chat(chat_b.id, shared=True, default_project_id=None)
     note_a = store.add_note(project.id, chat_a.id, "from a")
     note_b = store.add_note(project.id, chat_b.id, "from b")
     sibling = store.create_chat(project.id)
@@ -1722,9 +1743,9 @@ def test_two_make_private_calls_do_not_deadlock(store: ChatStore, first: str) ->
 
     _, _, errors = _race(
         store,
-        lambda: store.update_chat(one, shared=False),
+        lambda: store.update_chat(one, shared=False, default_project_id=None),
         "SET notes_block",
-        lambda: store.update_chat(other, shared=False),
+        lambda: store.update_chat(other, shared=False, default_project_id=None),
     )
 
     assert errors == []
@@ -1813,7 +1834,7 @@ def test_delete_chat_racing_a_move_relocks_the_new_project(store: ChatStore) -> 
     try:
         moved, _, errors = _race(
             store,
-            lambda: store.update_chat(layout.chat_a, project_id=new.id),
+            lambda: store.update_chat(layout.chat_a, project_id=new.id, default_project_id=None),
             "DELETE FROM project_notes",
             lambda: store.delete_chat(layout.chat_a),
             wait_for_lock=True,
@@ -1859,7 +1880,7 @@ def _siblings(store: ChatStore) -> _Siblings:
     project = store.create_project("P")
     other = store.create_project("Other")
     chat = store.create_chat(project.id)
-    store.update_chat(chat.id, shared=True)
+    store.update_chat(chat.id, shared=True, default_project_id=None)
     note = store.add_note(project.id, chat.id, "the launch is in May")
     sibling = store.create_chat(project.id)
     elsewhere = store.create_chat(other.id)
@@ -1884,7 +1905,7 @@ def _assert_sibling_cleared(store: ChatStore, layout: _Siblings) -> None:
 def test_make_private_clears_sibling_frozen_blocks(store: ChatStore) -> None:
     """Unsharing a chat clears every frozen block in its project."""
     layout = _siblings(store)
-    store.update_chat(layout.chat_id, shared=False)
+    store.update_chat(layout.chat_id, shared=False, default_project_id=None)
     _assert_sibling_cleared(store, layout)
     assert _frozen(store, layout.chat_id) == (None, None)
 
@@ -1892,7 +1913,7 @@ def test_make_private_clears_sibling_frozen_blocks(store: ChatStore) -> None:
 def test_move_clears_sibling_frozen_blocks_in_the_old_project(store: ChatStore) -> None:
     """Moving a shared chat out clears every frozen block it left behind."""
     layout = _siblings(store)
-    store.update_chat(layout.chat_id, project_id=layout.other_project_id)
+    store.update_chat(layout.chat_id, project_id=layout.other_project_id, default_project_id=None)
     _assert_sibling_cleared(store, layout)
 
 
@@ -2025,7 +2046,9 @@ def _patch_all_flags(
     """Set every flag of a chat to ``value`` once both threads are ready."""
     try:
         barrier.wait()
-        updated = store.update_chat(chat_id, pinned=value, hidden=value, shared=value)
+        updated = store.update_chat(
+            chat_id, pinned=value, hidden=value, shared=value, default_project_id=None
+        )
         assert updated is not None
         results[value] = (updated.pinned, updated.hidden, updated.shared)
     except BaseException as exc:  # surfaced to the main thread by the caller
@@ -2062,7 +2085,7 @@ def test_notes_and_frozen_block_round_trip_under_encryption(encrypted_store: Cha
     chat = encrypted_store.create_chat(project.id)
     note = encrypted_store.add_note(project.id, chat.id, "the launch is in May")
     encrypted_store.edit_note(note.id, "the launch moved to June")
-    encrypted_store.update_chat(chat.id, shared=True)
+    encrypted_store.update_chat(chat.id, shared=True, default_project_id=None)
     encrypted_store.replace_chat_notes(
         chat.id, keep_ids={note.id}, add=["budget is fixed"], expected_project_id=project.id
     )

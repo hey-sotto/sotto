@@ -341,7 +341,7 @@ Renames, pins, keeps, shares, or moves a chat. `id`, `origin`, `created_at`, `la
 - `pinned`: `true` or `false`.
 - `hidden`: only `false`, which promotes a hidden voice chat into the chat list ("Keep"). A client can never hide a chat, so `true` is a `422`.
 - `shared`: `true` or `false`. Only a chat in a project other than the default one can be shared: `true` on any other chat is a `409` `chat_not_in_project` with nothing changed, the rest of the body included. When the same body moves the chat, the project it moves into is the one checked. The store makes the check on the chat row it has locked for the write (`ChatNotInProject`), so a move into the default project that another device commits first is always seen, and a shared chat never ends up in the default project. Making a shared chat private deletes the notes it wrote, and every chat in its project drops the notes block it froze, so no chat keeps showing them.
-- `project_id`: moves the chat. Naming the default project (see `is_default`, 3.1), or sending `null`, moves the chat out of its project and into the default one, never into no project, since a turn resolves a chat under its project and a project-less chat could not take one. An unknown project is a `404`. A move makes the chat private and deletes its notes from the old project (a `shared` in the same body wins over that reset); naming the chat's current project is not a move and changes nothing.
+- `project_id`: moves the chat. Naming the default project (see `is_default`, 3.1), or sending `null`, moves the chat out of its project and into the default one, never into no project, since a turn resolves a chat under its project and a project-less chat could not take one. An unknown project is a `404`. An unknown chat is a `404` checked before the default project is resolved, so a move on a missing chat never creates the default project. A move makes the chat private and deletes its notes from the old project (a `shared` in the same body wins over that reset); naming the chat's current project is not a move and changes nothing.
 - A flag sent as `null` is a `422`. Unknown body fields are a `422` (`extra="forbid"`).
 
 The flags and the move are written in one store call, so two devices patching one chat at once both get a `200` and the last write wins whole. A `title` in the same body is a second write after it.
@@ -572,9 +572,13 @@ class ChatStore(ABC):
         hidden: bool | Unset = UNSET,
         shared: bool | Unset = UNSET,
         project_id: ProjectId | None | Unset = UNSET,
-        default_project_id: ProjectId | None = None,
+        default_project_id: ProjectId | None | Unset = UNSET,
     ) -> Chat | None: ...
     # Writes every named field in one statement; the last writer wins whole.
+    # default_project_id is the default project's id (None when there is none
+    # yet); a call with shared=True must pass it, or it raises TypeError before
+    # reading anything, since a guessed None would let a default-project chat be
+    # shared.
     # shared=True on a chat that ends up in no project or in default_project_id
     # raises ChatNotInProject (a ValueError) from inside the locked transaction,
     # writing nothing.
@@ -713,6 +717,7 @@ The completions endpoint is the only writer of messages in this revision. The st
 - When no `chat_id` is present, the turn is **still recorded**: the orchestrator creates a chat via `create_chat(project_id)` and writes the same two messages into it, then echoes the new id so the client can adopt it. This is `api.md` section 7.3 rule 3, and it is what makes "start talking, keep the conversation" work without the client having to create a chat first. An earlier revision of this section claimed the no-`chat_id` case was stateless; that was wrong and contradicted `api.md`.
 - The one truly stateless path is the explicit `store: false` opt-out (`api.md` section 7.5): no chat is created and no message is written, not even against a supplied `chat_id`. It exists so a one-shot caller (a probe, a script, a stock OpenAI SDK client) does not leave a chat behind on every call.
 - The user message is persisted before generation so that an interrupted turn (barge-in) still records what the user said. The assistant message is persisted once, with final content, when generation finishes.
+- Storing the user message also records the turn (`record_turn`): it counts toward `user_turns`, moves `last_activity_at` to now, and may promote a hidden wake chat into the chat list (`api.md` section 7.8). A turn sent with `X-Sotto-Origin: wake` creates its chat hidden. The fused voice turn records its turn as an app turn when it stores the transcript.
 - The turn that stores a chat's first message titles it (`api.md` section 7.6), whether it created the chat or named an existing untitled, empty one: the chat gets a stand-in title before the reply, and the model's short title replaces it after the reply, before the stream's `[DONE]` (or before the non-streamed response returns), unless the chat was renamed meanwhile.
 - A client that lets the server create the chat MUST persist the echoed id and send it on the next turn, or every turn starts a fresh single-turn chat and the recents list fills with orphans. The Android client binds that id per conversation (issue #444): it adopts the echoed chat and project ids, sends both on every later turn, and creates no chat of its own through `POST /v1/chats`.
 

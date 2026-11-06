@@ -278,6 +278,20 @@ async def test_patch_unknown_chat_with_flags_is_404(client: httpx.AsyncClient) -
     assert error["message"] == "unknown chat: nope"
 
 
+async def test_patch_move_unknown_chat_is_404_and_creates_no_project(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+) -> None:
+    """A move out on a missing chat 404s before it can mint the default project."""
+    response = await client.patch("/v1/chats/nope", json={"project_id": None})
+
+    assert response.status_code == 404
+    error = _error(response.json())
+    assert error["param"] == "chat_id"
+    assert error["message"] == "unknown chat: nope"
+    assert isolated_store.list_projects().items == []
+
+
 async def test_concurrent_patch_last_write_wins(
     client: httpx.AsyncClient,
     isolated_store: ChatStore,

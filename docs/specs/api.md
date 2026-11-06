@@ -195,7 +195,7 @@ client.chat.completions.create(
 3. If neither is present:
    - `project_id` defaults to the server's configured default project (so a stock client with no Sotto awareness still works).
    - `chat_id` absent means "start a new chat." The server creates a chat via `ChatStore.create_chat(project_id)` and MUST return the new id to the client.
-4. A `project_id` that does not exist MUST return `404 not_found`, `code` `project_not_found`. A `chat_id` that does not exist under the resolved project MUST return `404 not_found`, `code` `chat_not_found`.
+4. A `project_id` that does not exist MUST return `404 not_found`, `code` `project_not_found`, including a project deleted between its lookup and the creation of the turn's new chat. A `chat_id` that does not exist under the resolved project MUST return `404 not_found`, `code` `chat_not_found`.
 
 ### 7.4 Echoing ids back to the client
 
@@ -255,6 +255,28 @@ Two optional request headers mark a turn the phone's voice mode sends. Neither g
 | `X-Sotto-Turn-Id` | The phone's own id for this turn. The phone sends it on every voice turn and never on a typed one. |
 
 `X-Sotto-Turn-Id` must be 8 to 64 characters, each an ASCII letter, digit, or hyphen (a ULID or a hyphenated UUID fits). A blank or whitespace-only value is treated as absent, as for the routing headers in 7.3. Any other malformed value is a `400` `invalid_request_error` with `code` `invalid_turn_id` and `param` `X-Sotto-Turn-Id`, returned before any side effect: no chat is created and no message is written. A valid value becomes the `turn_id` of every `tool.invoke` the turn dispatches, and of any `turn.cancel` for it, streamed or buffered (tools.md section 3.2). The phone speaks a confirmation request only for a `turn_id` it sent by voice. When the header is absent, each `tool.invoke` gets a fresh `turn_id`, as before.
+
+### 7.8 Wake-word turns: `X-Sotto-Origin`
+
+Most "Hey Sotto" requests are one-off commands ("set a timer"), and listing each as a chat would bury the conversations the owner wants to return to. The optional `X-Sotto-Origin` request header says a turn came from the phone's wake-word overlay (`SottoVoiceInteractionSession`, which the assist gesture also lands in), so the chat it starts is kept out of the chat list. Like the headers in 7.7 it grants nothing.
+
+| Header | Meaning |
+| --- | --- |
+| `X-Sotto-Origin` | `wake` when the wake-word overlay sent the turn. The phone sends it from the overlay only, never from in-app voice mode or a typed turn. |
+
+- **Value.** `wake` is the only accepted value, matched exactly after trimming surrounding whitespace. Any other non-blank value (`app` included, and `Wake`) is a `400` `invalid_request_error` with `code` `invalid_origin` and `param` `X-Sotto-Origin`, returned before any side effect: no chat or project is created and no message is written.
+- **Absent.** A missing, blank, or whitespace-only header means the turn came from the app. The chat it creates is an ordinary listed chat with `origin` `app`.
+- **A chat it creates** (no `chat_id`, `store` not `false`) has `origin` `wake` and `hidden` `true`: it appears only under the drawer's "Voice commands" row (`GET /v1/chats?hidden=true`, `data-and-rest.md` 4.5), not in the chat list. A chat the turn names keeps its own origin.
+
+**Every recorded turn counts.** When a turn stores its user message (anything but `store: false`, which records nothing, 7.5), the server counts it on the chat (`user_turns`) and moves the chat's `last_activity_at` to now, so the chat list (ordered by last activity) puts it first. The fused `POST /v1/voice/turn` does the same when it stores its transcript, as an app turn.
+
+**Promotion.** A hidden chat moves into the chat list, permanently (`hidden` becomes `false`), when:
+
+1. a turn **without** `X-Sotto-Origin: wake` is recorded on it: the owner came back to it from the app, typing or in in-app voice mode;
+2. its third user turn is recorded, wake turns included (`PROMOTE_AFTER_USER_TURNS` is 3): it became a real back-and-forth;
+3. the owner chooses "Keep" (`PATCH /v1/chats/{id}` with `"hidden": false`, `data-and-rest.md` 4.8).
+
+Reading a hidden chat (its listing or its messages) never promotes it. The count and the promotion are one store write (`ChatStore.record_turn`), so two turns recorded at once both count.
 
 ## 8. Streaming versus non-streaming
 
@@ -380,7 +402,7 @@ All errors (streamed or not) use the OpenAI error envelope. This replaces FastAP
 | 400 | `invalid_request_error` | `id_conflict` | Header and body id disagree (7.3). |
 | 400 | `invalid_request_error` | `invalid_stream_options` | Malformed `stream_options`. |
 | 400 | `invalid_request_error` | `invalid_turn_id` | A non-blank `X-Sotto-Turn-Id` is not 8 to 64 letters, digits, or hyphens (7.7). A blank one is treated as absent. |
-| 400 | `invalid_request_error` | `invalid_origin` | A chat origin other than `app` or `wake` reached the store. |
+| 400 | `invalid_request_error` | `invalid_origin` | A non-blank `X-Sotto-Origin` other than `wake` (7.8), or a chat origin other than `app` or `wake` reached the store. A blank header is treated as absent. |
 | 400 | `invalid_request_error` | `model_not_chat_capable` | A model switch named an installed model that cannot chat, such as an embedding model (section 6.1). |
 | 404 | `not_found` | `model_not_found` | A completion's `model` is not `"sotto"`, or a model-management tag is unknown to the backend (section 6). |
 | 404 | `not_found` | `project_not_found` | Unknown `project_id`. |

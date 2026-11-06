@@ -67,6 +67,7 @@ from orchestrator.audio import router as audio_router
 from orchestrator.audio_contract import PEER_HEADER
 from orchestrator.audit import AuditLog, MetadataScrubbingAuditLog
 from orchestrator.audit_rest import router as audit_router
+from orchestrator.chat_organization import PROMOTE_AFTER_USER_TURNS, WAKE_ORIGIN
 from orchestrator.chat_titles import (
     PendingTitle,
     fallback_title,
@@ -136,7 +137,7 @@ from orchestrator.sql_audit import build_audit_log
 from orchestrator.sql_memory import build_memory_store
 from orchestrator.sql_store import build_store
 from orchestrator.sse import sse_chat_stream
-from orchestrator.store import Message, Project
+from orchestrator.store import ChatOrigin, Message, Project
 from orchestrator.sync import Change
 from orchestrator.sync_acceptor import SyncAcceptor
 from orchestrator.sync_engine import SyncHub
@@ -1133,6 +1134,7 @@ def _resolve_routing(
     project_header: str | None,
     chat_header: str | None,
     new_chat_title: str | None = None,
+    origin: ChatOrigin = "app",
 ) -> tuple[Project, str | None, bool]:
     """Resolve the project and chat a turn belongs to (api.md section 7).
 
@@ -1151,6 +1153,8 @@ def _resolve_routing(
         chat_header: The ``X-Sotto-Chat-Id`` header value, or None.
         new_chat_title: The title to give a chat this turn creates (the stand-in
             from the first message, #396), or None to create it untitled.
+        origin: Where the turn came from (api.md 7.8); a chat a ``wake`` turn
+            creates starts hidden.
 
     Returns:
         The resolved ``(project, chat_id, created)`` triple, where ``chat_id`` is
@@ -1173,7 +1177,9 @@ def _resolve_routing(
     # explicit false opts out: absent and null both mean unset, hence stateful.
     if request.store is False and chat_id is None:
         return _resolve_project(project_id), None, False
-    project, resolved = resolve_project_chat(project_id, chat_id, new_chat_title=new_chat_title)
+    project, resolved = resolve_project_chat(
+        project_id, chat_id, new_chat_title=new_chat_title, origin=origin
+    )
     return project, resolved, chat_id is None
 
 
@@ -1197,18 +1203,34 @@ def _resolve_project(project_id: str | None) -> Project:
         return default_project()
     resolved = store.get_project(project_id)
     if resolved is None:
-        raise APIError(
-            status_code=404,
-            message=f"project '{project_id}' does not exist",
-            type_="not_found",
-            param="project_id",
-            code="project_not_found",
-        )
+        raise _project_not_found(project_id)
     return resolved
 
 
+def _project_not_found(project_id: str) -> APIError:
+    """Build the 404 for a turn routed to a project that does not exist.
+
+    Arguments:
+        project_id: The project id that was not found.
+
+    Returns:
+        The 404 ``project_not_found`` APIError naming ``project_id``.
+    """
+    return APIError(
+        status_code=404,
+        message=f"project '{project_id}' does not exist",
+        type_="not_found",
+        param="project_id",
+        code="project_not_found",
+    )
+
+
 def resolve_project_chat(
-    project_id: str | None, chat_id: str | None, *, new_chat_title: str | None = None
+    project_id: str | None,
+    chat_id: str | None,
+    *,
+    new_chat_title: str | None = None,
+    origin: ChatOrigin = "app",
 ) -> tuple[Project, str]:
     """Resolve a project and chat from already-canonical ids (api.md section 7).
 
@@ -1226,6 +1248,9 @@ def resolve_project_chat(
         project_id: The resolved project id, or None to use the default project.
         chat_id: The resolved chat id, or None to create a fresh chat.
         new_chat_title: The title a freshly created chat starts with, or None.
+        origin: Where the turn came from (api.md 7.8). A chat created for a
+            ``wake`` turn starts hidden from the chat list; an existing chat keeps
+            its own origin.
 
     Returns:
         The resolved ``(project, chat_id)`` pair. The project object is returned so
@@ -1233,13 +1258,19 @@ def resolve_project_chat(
         without a second store lookup.
 
     Raises:
-        APIError: 404 ``project_not_found`` for an unknown project, or 404
+        APIError: 404 ``project_not_found`` for an unknown project, including one
+            deleted between its lookup and the chat's creation, or 404
             ``chat_not_found`` for an unknown chat under the resolved project.
     """
     project = _resolve_project(project_id)
 
     if chat_id is None:
-        chat_id = store.create_chat(project.id, title=new_chat_title).id
+        try:
+            chat_id = store.create_chat(
+                project.id, title=new_chat_title, origin=origin, hidden=origin == WAKE_ORIGIN
+            ).id
+        except KeyError as exc:
+            raise _project_not_found(project.id) from exc
     else:
         chat = store.get_chat(chat_id)
         if chat is None or chat.project_id != project.id:
@@ -1288,6 +1319,36 @@ def _check_turn_id(value: str | None) -> str | None:
             code="invalid_turn_id",
         )
     return value
+
+
+def _check_origin(value: str | None) -> ChatOrigin:
+    """Return where a turn came from, from its ``X-Sotto-Origin`` header (api.md 7.8).
+
+    Only the phone's wake overlay sends the header, with the value ``wake``. A chat
+    such a turn creates starts hidden, and the turn does not promote a hidden chat
+    by itself (``chat_organization``).
+
+    Arguments:
+        value: The header value, or None when the header is absent.
+
+    Returns:
+        ``"wake"`` for a wake turn, else ``"app"``. A blank or whitespace-only value
+        is treated as absent, as for the other ``X-Sotto-*`` headers.
+
+    Raises:
+        APIError: 400 ``invalid_origin`` for any other non-blank value.
+    """
+    if value is None or not value.strip():
+        return "app"
+    if value.strip() != WAKE_ORIGIN:
+        raise APIError(
+            status_code=400,
+            message=f"X-Sotto-Origin must be '{WAKE_ORIGIN}' when present",
+            type_="invalid_request_error",
+            param="X-Sotto-Origin",
+            code="invalid_origin",
+        )
+    return WAKE_ORIGIN
 
 
 def _pick_id(header: str | None, body: str | None, *, field: str) -> str | None:
@@ -1531,7 +1592,9 @@ def _decode_session_key(key_b64: str) -> bytes:
     return raw
 
 
-def _persist_user_message(chat_id: str | None, history: list[ModelMessage]) -> None:
+def _persist_user_message(
+    chat_id: str | None, history: list[ModelMessage], *, origin: ChatOrigin = "app"
+) -> None:
     """Persist the incoming user turn to the resolved chat before generation.
 
     Appends the latest user message in the request to the chat resolved for this
@@ -1541,16 +1604,44 @@ def _persist_user_message(chat_id: str | None, history: list[ModelMessage]) -> N
     already owns, not new turns. If the request carries no user message there is
     nothing to record.
 
+    A recorded message is also counted as a turn on the chat (:func:`record_user_turn`).
+
     Arguments:
         chat_id: The resolved chat the turn belongs to, or None for a stateless
             ``store: false`` turn, which records nothing (api.md 7.5).
         history: The chronological turn history, ending in the incoming user turn.
+        origin: Where the turn came from (api.md 7.8).
     """
     if chat_id is None:
         return
     latest_user = _latest_user_text(history)
     if latest_user is not None:
         store.append_message(chat_id, Message(role="user", content=latest_user))
+        record_user_turn(chat_id, origin=origin)
+
+
+def record_user_turn(chat_id: str, *, origin: ChatOrigin) -> None:
+    """Count a stored user turn on its chat, which may promote a hidden chat.
+
+    Moves the chat to the front of the list (its last activity is now) and applies
+    the promotion rules in :mod:`orchestrator.chat_organization`: a turn from the
+    app promotes a hidden chat at once, and a wake turn promotes it on reaching
+    :data:`~orchestrator.chat_organization.PROMOTE_AFTER_USER_TURNS` turns. The
+    fused voice turn calls it too, as an app turn.
+
+    Arguments:
+        chat_id: The chat the user message was just stored on.
+        origin: Where the turn came from.
+
+    Raises:
+        KeyError: If the chat was deleted since the message was stored.
+    """
+    store.record_turn(
+        chat_id,
+        at=time.time(),
+        promote_if_app_turn=origin != WAKE_ORIGIN,
+        promote_after_user_turns=PROMOTE_AFTER_USER_TURNS,
+    )
 
 
 def _latest_user_text(history: list[ModelMessage]) -> str | None:
@@ -1805,6 +1896,7 @@ async def chat_completions(
     x_sotto_voice: str | None = Header(default=None),
     x_sotto_peer: str | None = Header(default=None),
     x_sotto_turn_id: str | None = Header(default=None),
+    x_sotto_origin: str | None = Header(default=None),
 ) -> ChatCompletionResponse | StreamingResponse:
     """Complete a chat conversation (api.md sections 5-8).
 
@@ -1828,6 +1920,8 @@ async def chat_completions(
             invocations.
         x_sotto_turn_id: The phone's own id for this turn (api.md 7.7), carried on
             every ``tool.invoke`` the turn dispatches, or None for a fresh id each.
+        x_sotto_origin: ``wake`` when the phone's wake overlay sent the turn
+            (api.md 7.8), which hides a chat it creates, or None.
 
     Returns:
         An OpenAI-compatible chat completion response, or a streaming SSE response
@@ -1835,7 +1929,8 @@ async def chat_completions(
 
     Raises:
         APIError: 400 ``messages_empty`` for empty messages, 400 ``invalid_turn_id``
-            for a malformed ``X-Sotto-Turn-Id``, 404 ``model_not_found`` for a
+            for a malformed ``X-Sotto-Turn-Id``, 400 ``invalid_origin`` for an
+            ``X-Sotto-Origin`` other than ``wake``, 404 ``model_not_found`` for a
             ``model`` other than ``"sotto"``, or the routing errors from
             ``_resolve_routing``.
     """
@@ -1849,6 +1944,7 @@ async def chat_completions(
         )
     # Refused before any routing side effect, so a bad id never leaves a chat behind.
     turn_id = _check_turn_id(x_sotto_turn_id)
+    origin = _check_origin(x_sotto_origin)
 
     history = [ModelMessage(role=m.role, content=m.content) for m in request.messages]
     # A client whose reply is spoken (the app's on-device voice mode) sets X-Sotto-Voice,
@@ -1894,6 +1990,7 @@ async def chat_completions(
             x_sotto_chat_id=x_sotto_chat_id,
             x_sotto_peer=x_sotto_peer,
             turn_id=turn_id,
+            origin=origin,
         )
     except BaseException:
         lease.release()
@@ -1958,6 +2055,7 @@ async def _complete_on_model(
     x_sotto_chat_id: str | None,
     x_sotto_peer: str | None = None,
     turn_id: str | None = None,
+    origin: ChatOrigin = "app",
 ) -> ChatCompletionResponse | StreamingResponse:
     """Run a completion turn on ``model``, which the turn holds through ``lease``.
 
@@ -1977,6 +2075,7 @@ async def _complete_on_model(
         x_sotto_chat_id: The ``X-Sotto-Chat-Id`` routing header.
         x_sotto_peer: The ``X-Sotto-Peer`` header the sidecar stamped, or None.
         turn_id: The validated ``X-Sotto-Turn-Id``, or None.
+        origin: Where the turn came from, from ``X-Sotto-Origin`` (api.md 7.8).
 
     Returns:
         The aggregated completion, or the streamed SSE response.
@@ -1993,6 +2092,7 @@ async def _complete_on_model(
         project_header=x_sotto_project_id,
         chat_header=x_sotto_chat_id,
         new_chat_title=stand_in,
+        origin=origin,
     )
     # The pending record lets a rename win even when it equals the stand-in. A chat
     # this turn created cannot be renamed before its id is echoed, so it is recorded
@@ -2038,6 +2138,7 @@ async def _complete_on_model(
             lease=lease,
             peer_id=normalize_peer(x_sotto_peer),
             turn_id=turn_id,
+            origin=origin,
         )
     except BaseException:
         # The response never formed (or the buffered turn failed), so no title is
@@ -2062,6 +2163,7 @@ async def _run_routed_turn(
     lease: ModelLease,
     peer_id: str | None = None,
     turn_id: str | None = None,
+    origin: ChatOrigin = "app",
 ) -> ChatCompletionResponse | StreamingResponse:
     """Run a turn whose project and chat are resolved. See :func:`_complete_on_model`.
 
@@ -2080,6 +2182,8 @@ async def _run_routed_turn(
         peer_id: The verified peer the sidecar stamped, or None.
         turn_id: The phone's id for this turn, bound for every tool call it makes
             (tools.md 3.2), or None for a fresh id per call.
+        origin: Where the turn came from (api.md 7.8), which decides whether
+            recording it promotes a hidden chat.
 
     Returns:
         The aggregated completion, or the streamed SSE response.
@@ -2115,9 +2219,10 @@ async def _run_routed_turn(
     # what the user said (data-and-rest.md section 6). Symmetric across both
     # response forms, like the assistant write below. A store:false turn records
     # nothing even when it named an existing chat (api.md 7.5), so the write target
-    # is None there while the echoed chat_id above still reports what resolved.
+    # is None there while the echoed chat_id above still reports what resolved. The
+    # recorded turn also counts on the chat, moving it up and maybe promoting it.
     record_chat_id = None if request.store is False else chat_id
-    _persist_user_message(record_chat_id, history)
+    _persist_user_message(record_chat_id, history, origin=origin)
 
     if request.stream:
         events = run_agent_turn(

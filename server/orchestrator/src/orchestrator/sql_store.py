@@ -84,6 +84,7 @@ from orchestrator.store import (
     _feeds_notes,
     decode_cursor,
     encode_cursor,
+    require_default_project_id,
     resolve_enablement,
     split_policies,
     validate_tool_policy,
@@ -339,7 +340,7 @@ class SqlChatStore(ChatStore):
         hidden: bool | Unset = UNSET,
         shared: bool | Unset = UNSET,
         project_id: ProjectId | None | Unset = UNSET,
-        default_project_id: ProjectId | None = None,
+        default_project_id: ProjectId | None | Unset = UNSET,
     ) -> Chat | None:
         """Change a chat's flags or move it. See ChatStore.update_chat.
 
@@ -354,6 +355,7 @@ class SqlChatStore(ChatStore):
         (``ChatNotInProject``) reads that locked row, so a move into the default
         project committed by another request first is always seen.
         """
+        default_id = require_default_project_id(shared, default_project_id)
         with self._session_factory.begin() as session:
             if isinstance(shared, Unset) and isinstance(project_id, Unset):
                 row = session.get(ChatRow, chat_id, with_for_update=True)
@@ -376,7 +378,7 @@ class SqlChatStore(ChatStore):
                 shared,
                 project_id,
                 has_live_notes=_has_live_notes(session, chat_id),
-                default_project_id=default_project_id,
+                default_project_id=default_id,
             )
             if values.pop(_DROP_NOTES, False):
                 _drop_chat_notes(session, chat_id, current.project_id)

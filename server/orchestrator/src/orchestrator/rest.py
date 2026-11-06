@@ -820,7 +820,13 @@ def update_chat(chat_id: str, body: ChatUpdate) -> ChatOut:
     pinned: bool | Unset = UNSET if body.pinned is None else body.pinned
     hidden: bool | Unset = UNSET if body.hidden is None else body.hidden
     shared: bool | Unset = UNSET if body.shared is None else body.shared
-    target: str | Unset = _move_target(body.project_id) if "project_id" in present else UNSET
+    target: str | Unset = UNSET
+    if "project_id" in present:
+        # A move out resolves the default project, creating it on a fresh store, so
+        # an unknown chat is refused first rather than leaving a project behind.
+        if store.get_chat(chat_id) is None:
+            raise _unknown_chat(chat_id)
+        target = _move_target(body.project_id)
     chat: Chat | None = None
     if present - {"title"}:
         try:
@@ -831,8 +837,9 @@ def update_chat(chat_id: str, body: ChatUpdate) -> ChatOut:
                 shared=shared,
                 project_id=target,
                 # The store refuses a share outside a real project inside its
-                # locked transaction (ChatNotInProject, answered 409 app-wide).
-                default_project_id=_default_project_id() if shared is True else None,
+                # locked transaction (ChatNotInProject, answered 409 app-wide). Only
+                # a share needs the default project, so others skip the lookup.
+                default_project_id=_default_project_id() if shared is True else UNSET,
             )
         except KeyError as exc:
             raise _not_found(exc, param="project_id") from exc

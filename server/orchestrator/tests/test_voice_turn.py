@@ -394,3 +394,89 @@ async def test_voice_turn_dispatches_the_selected_model_with_its_notes(
     system = model.calls[0].messages[0]
     assert system.role == "system"
     assert "Answer in one breath." in (system.content or "")
+
+
+async def test_voice_turn_records_the_turn_on_a_new_app_chat(
+    client: httpx.AsyncClient,
+    scripted: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fused voice turn starts a listed app chat and counts its turn (api.md 7.8)."""
+    fresh = build_store("memory")
+    monkeypatch.setattr("orchestrator.main.store", fresh)
+    monkeypatch.setattr("orchestrator.main._default_project_id", None)
+
+    _post, _audio, events = await run_turn(client, "voice-new-chat")
+
+    done = events[-2][1]
+    assert isinstance(done, dict)
+    chat = fresh.get_chat(done["chat_id"])
+    assert chat is not None
+    assert (chat.origin, chat.hidden, chat.user_turns) == ("app", False, 1)
+
+
+async def test_voice_turn_promotes_a_hidden_chat(
+    client: httpx.AsyncClient,
+    scripted: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fused path is the app, never the wake overlay, so its turn promotes a wake chat."""
+    fresh = build_store("memory")
+    monkeypatch.setattr("orchestrator.main.store", fresh)
+    monkeypatch.setattr("orchestrator.main._default_project_id", None)
+    project = main.default_project()
+    wake = fresh.create_chat(project.id, origin="wake", hidden=True)
+    # The in-memory store hands back its own object, so keep the time before the turn.
+    started = wake.last_activity_at
+
+    post, _audio, _events = await run_turn(
+        client, "voice-promote", query=f"&project_id={project.id}&chat_id={wake.id}"
+    )
+
+    assert post.status_code == 200
+    chat = fresh.get_chat(wake.id)
+    assert chat is not None
+    assert (chat.hidden, chat.user_turns) == (False, 1)
+    assert chat.last_activity_at > started
+
+
+async def test_voice_turn_project_deleted_while_creating_chat_404s(
+    client: httpx.AsyncClient,
+    scripted: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A project deleted between its lookup and the chat's creation is a 404, not a 500."""
+    import orchestrator.voice as voice_mod
+
+    fresh = build_store("memory")
+    monkeypatch.setattr("orchestrator.main.store", fresh)
+    monkeypatch.setattr("orchestrator.main._default_project_id", None)
+    project = fresh.create_project("Kitchen")
+    create_chat = fresh.create_chat
+
+    def delete_then_create(*args: object, **kwargs: object) -> object:
+        fresh.delete_project(project.id)
+        return create_chat(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(fresh, "create_chat", delete_then_create)
+    turn_id = "voice-project-gone"
+
+    async def get_audio() -> httpx.Response:
+        return await client.get(
+            f"/v1/voice/turn/{turn_id}/audio",
+            headers={"X-Sotto-Contract": "1", "Accept": "audio/ogg"},
+        )
+
+    audio_task = asyncio.create_task(get_audio())
+    post = await client.post(
+        f"/v1/voice/turn?turn_id={turn_id}&project_id={project.id}",
+        content=b"ogg-opus-uplink",
+        headers={"X-Sotto-Contract": "1", "Content-Type": "audio/ogg; codecs=opus"},
+    )
+    audio = await audio_task
+
+    assert post.status_code == 404
+    assert post.json()["error"]["code"] == "project_not_found"
+    assert audio.content == b""
+    assert turn_id not in voice_mod._registry._turns
+    assert fresh.list_chats().items == []

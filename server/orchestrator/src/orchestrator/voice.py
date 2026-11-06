@@ -724,6 +724,9 @@ async def _drive_turn(
         assistant_text = "".join(parts)
         main.store.append_message(chat_id, Message(role="user", content=transcript.text))
         main.store.append_message(chat_id, Message(role="assistant", content=assistant_text))
+        # The fused path is the app's own voice mode, never the wake overlay, so the
+        # turn counts as an app turn (api.md 7.8): it promotes a hidden chat.
+        main.record_user_turn(chat_id, origin="app")
 
         yield _sse_event(
             "done",
@@ -833,7 +836,7 @@ async def voice_turn(
     # entry leaks.
     try:
         project, chat_id = main.resolve_project_chat(
-            _query_id(query.get("project_id")), _query_id(query.get("chat_id"))
+            _query_id(query.get("project_id")), _query_id(query.get("chat_id")), origin="app"
         )
         stt_config = load_stt_config()
         tts_config = load_tts_config()

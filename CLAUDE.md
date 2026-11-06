@@ -329,9 +329,19 @@ the **phone edge** and in **packaging**:
   the SQL store's lock order (project row first; the `sql_store` module docstring). The store's
   sentinel type is the public `store.Unset`. The REST test fixtures (`client`,
   `isolated_store`, `isolated_memory_store`) live in `tests/conftest.py`, not autouse: a module
-  opts in with `pytest.mark.usefixtures`. Still open: the turn path does not yet record turns,
-  promote, or carry notes (the specs mark that "until it lands"), and neither app shows any of
-  it.
+  opts in with `pytest.mark.usefixtures`. The completion path now records turns (api.md 7.8): a
+  turn sent with `X-Sotto-Origin: wake` (only `wake` is valid, any other non-blank value is a
+  `400` `invalid_origin` before any write, blank is absent) creates its chat hidden, and every
+  stored user message (not `store: false`) calls `main.record_user_turn`, which counts the turn,
+  moves `last_activity_at` to now, and promotes a hidden chat on any turn without the header or
+  on its third turn (`chat_organization.PROMOTE_AFTER_USER_TURNS`). The fused `/v1/voice/turn`
+  records an app turn too. `update_chat`'s `default_project_id` defaults to `UNSET`, and a call
+  with `shared=True` that leaves it out raises `TypeError` (a guessed None would let a
+  default-project chat be shared), so every share must pass it. A project deleted between a
+  turn's lookup and its chat creation is a `404` `project_not_found` on both turn paths, and a
+  `PATCH` move on an unknown chat 404s before it can create the default project. Still open: the
+  turn path does not carry notes (the specs mark that "until it lands"), and neither app shows
+  any of it.
 - Link status: the chat plane's offline banner and send-gating are real (#291), and the
   navigation drawer's footer now reflects the real link too: `DrawerFooter` took a hardcoded
   `"Connected"` string with an always-lit amber dot, which lied whenever the phone was
