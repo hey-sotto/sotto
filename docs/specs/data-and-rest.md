@@ -344,7 +344,7 @@ Renames, pins, keeps, shares, or moves a chat. `id`, `origin`, `created_at`, `la
 - `project_id`: moves the chat. Naming the default project (see `is_default`, 3.1), or sending `null`, moves the chat out of its project and into the default one, never into no project, since a turn resolves a chat under its project and a project-less chat could not take one. An unknown project is a `404`. An unknown chat is a `404` checked before the default project is resolved, so a move on a missing chat never creates the default project. A move makes the chat private and deletes its notes from the old project, tombstones included (a `shared` in the same body wins over that reset); naming the chat's current project is not a move and changes nothing. A conversation still bound to the old project keeps working: its next turn resolves to the chat's new project and echoes it (`api.md` section 7.3 rule 4).
 - A flag sent as `null` is a `422`. Unknown body fields are a `422` (`extra="forbid"`).
 
-The flags and the move are written in one store call, so two devices patching one chat at once both get a `200` and the last write wins whole. A `title` in the same body is a second write after it.
+The flags and the move are written in one store call, so two devices patching one chat at once both get a `200` and the last write wins whole. A `title` in the same body is a second write after it. When making the chat private or moving it changed its old project's notes block (the chat had live notes), the Mac warms that project's new prompt in the background (agent-loop.md section 7.5).
 
 **An empty body clears the title.** Before the other fields existed this endpoint keyed on nullness, and an omitted `title` was a clear; the Mac app's rename still clears a title by sending `{}`. So `{}` keeps that meaning, while any body with at least one key follows the presence rule. Drop the exception once every client clears with an explicit `"title": null`.
 
@@ -352,7 +352,7 @@ Response `200 OK`, the updated Chat object (Section 3.2), or `404` if no such ch
 
 ### 4.9 DELETE /v1/chats/{chat_id}
 
-Deletes a chat, its messages, the notes it wrote (tombstones included), and any chat-scoped tool policies. When the chat fed its project's notes, every other chat in the project drops the notes block it froze, so its next turn reads the notes without this chat's. Idempotent only in effect: a second delete of the same id is a `404`, since the chat no longer exists.
+Deletes a chat, its messages, the notes it wrote (tombstones included), and any chat-scoped tool policies. When the chat fed its project's notes, every other chat in the project drops the notes block it froze, so its next turn reads the notes without this chat's, and the Mac warms the project's new prompt in the background (agent-loop.md section 7.5). Idempotent only in effect: a second delete of the same id is a `404`, since the chat no longer exists.
 
 Response `204 No Content` with an empty body, or `404` if no such chat (detail `unknown chat: <id>`).
 
@@ -465,18 +465,23 @@ Replaces a note's text as the owner. Body: `{ "content": "Budget is fixed at 10k
 
 - `content` is required, one line: whitespace runs (newlines included) collapse to one space and the ends are trimmed, then it must be 1..500 chars, else `422`.
 - The note becomes `owner_edited`, so extraction never rewrites it, and every chat in the project drops the notes block it froze so its next turn reads the edit. (Until the background extraction lands, nothing rewrites notes, so the edit only reaches the prompt.)
+- The Mac then warms the project's new prompt in the background (agent-loop.md section 7.5).
 
 Response `200 OK`, the updated Project note (Section 3.5), or `404` if no such note or it was deleted (detail `unknown note: <id>`).
 
 ### 4.15 DELETE /v1/notes/{note_id}
 
-Deletes a note. The store keeps it as a tombstone, with its text, so a later extraction cannot write the same note back; it leaves the notes list at once, and every chat in the project drops the notes block it froze. A second delete is a `404`.
+Deletes a note. The store keeps it as a tombstone, with its text, so a later extraction cannot write the same note back; it leaves the notes list at once, and every chat in the project drops the notes block it froze. The Mac then warms the project's new prompt in the background (agent-loop.md section 7.5). A second delete is a `404`.
 
 Response `204 No Content` with an empty body, or `404` if no such note or it was already deleted (detail `unknown note: <id>`).
 
 ### 4.16 POST /v1/chats/{chat_id}/warm
 
-Asks the Mac to warm the prompt the chat's next turn will use, so its first turn does not pay for a cold prompt read. A client calls it, fire and forget, when the owner opens a chat. It takes no body and answers at once; the warm runs in the background and always yields to a live turn. (Until the background pre-warm lands, it warms nothing.)
+Asks the Mac to warm the prompt the chat's next turn will use, so its first turn does not pay for a cold prompt read. A client calls it, fire and forget, when the owner opens a chat. It takes no body and answers at once; the warm runs in the background and always yields to a live turn (agent-loop.md section 7.5).
+
+- The warm sends the system message the chat's next turn will send: the chat's frozen notes block while its notes session is open, else the project's current notes. Warming freezes nothing and never starts a session.
+- Chats whose next turn starts with the same prompt share one warm, so opening several chats of one project costs one.
+- A chat in no project cannot take a turn, so it warms nothing (still `202`). A warm that cannot be queued is logged and still answers `202`.
 
 Response `202 Accepted` with an empty body, or `404` if no such chat (detail `unknown chat: <id>`).
 
@@ -637,6 +642,8 @@ class ChatStore(ABC):
     # runs, newlines included, collapse to one space), so no note can open a new
     # line, and so a heading, in a system message.
     def list_notes(self, project_id: ProjectId, *, include_deleted: bool = False) -> list[ProjectNote]: ...
+    def get_note(self, note_id: str) -> ProjectNote | None: ...
+    # One note by id, a tombstone included; None for an unknown id.
     def edit_note(self, note_id: str, content: str) -> ProjectNote | None: ...
     # Marks the note owner_edited; None for an unknown note or a tombstone.
     def tombstone_note(self, note_id: str) -> bool: ...

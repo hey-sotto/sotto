@@ -129,6 +129,7 @@ from orchestrator.models_rest import (
 from orchestrator.models_rest import router as models_router
 from orchestrator.project_notes import render_notes_block
 from orchestrator.prompt_anchor import anchor_prompt_cache as send_prompt_anchor
+from orchestrator.prompt_anchor import warm_key
 from orchestrator.rest import router as rest_router
 from orchestrator.schemas import (
     SERVED_MODEL_ALIAS,
@@ -368,28 +369,48 @@ def _anchor_context() -> TurnContext:
         A turn context with the default project's instructions and tool exposure and
         the current time; its history is empty.
     """
-    project = default_project()
+    # A chat in the default project is in no project, so it never carries notes
+    # (session_notes_block), and neither does the anchor.
+    return warm_context(default_project(), None)
+
+
+def warm_context(project: Project, chat_id: str | None) -> TurnContext:
+    """Build the context the next turn of a chat would have, minus history.
+
+    The project, tools and notes block resolve the way :func:`_run_routed_turn`
+    resolves them, so the system message a warm sends is that turn's byte for byte.
+    The notes block is read without freezing anything
+    (:func:`session_notes_block` with ``record=False``): the chat's frozen block
+    while its session is open, else the project's current notes. Warming a chat
+    never starts its session.
+
+    Arguments:
+        project: The project the turn runs in.
+        chat_id: The chat, or None for a new chat in ``project``.
+
+    Returns:
+        A turn context with the project's instructions, notes and tool exposure and
+        the current time; its history is empty.
+    """
     ctx = TurnContext(
-        chat_id=None,
+        chat_id=chat_id,
         project_id=project.id,
         history=[],
         enabled_tools=[],
         disabled_tools=[],
         project_instructions=project.instructions,
-        # A chat in the default project is in no project, so it never carries notes
-        # (session_notes_block), and neither does the anchor.
-        project_notes=None,
         now=current_turn_now(),
     )
     apply_turn_tools(
         ctx,
         store,
         project_id=project.id,
-        chat_id=None,
+        chat_id=chat_id,
         peer_id=None,
         web_search_configured=load_tools_config().searxng_url is not None,
         dispatch_enabled=_tool_dispatcher is not None,
     )
+    ctx.project_notes = session_notes_block(project.id, chat_id, record=False)
     return ctx
 
 
@@ -453,6 +474,134 @@ async def anchor_prompt_cache(client: object, tag: str) -> None:
         tag,
         time.monotonic() - started,
     )
+
+
+async def anchor_chat_prompt(client: ModelClient, tag: str, ctx: TurnContext) -> None:
+    """Anchor the prompt cache for one chat's context (agent-loop.md section 7.5).
+
+    The same anchor the startup pin and a switch send
+    (:func:`orchestrator.prompt_anchor.anchor_prompt_cache`), for the system message
+    of ``ctx`` rather than the default project's, bounded by ``_ANCHOR_TIMEOUT_S``
+    like theirs. A timeout is a warning; any other failure is raised to the
+    background work queue, which logs it.
+
+    Arguments:
+        client: The model client to send the anchor through.
+        tag: The model to anchor, the one in use.
+        ctx: The chat's turn context, from :func:`warm_context`.
+    """
+    started = time.monotonic()
+    try:
+        async with asyncio.timeout(_ANCHOR_TIMEOUT_S):
+            await send_prompt_anchor(client, tag, ctx, assembler=_DEFAULT_ASSEMBLER)
+    except TimeoutError:
+        logger.warning(
+            "the prompt warm on %s did not finish within %g s; gave it up",
+            tag,
+            _ANCHOR_TIMEOUT_S,
+        )
+        return
+    logger.info("warmed a project prompt on %s in %.1f s", tag, time.monotonic() - started)
+
+
+def submit_chat_warm(chat_id: str) -> str | None:
+    """Queue a warm of the prompt a chat's next turn will use, when the owner opens it.
+
+    Nothing is queued for a chat that is gone, a chat in no project (its turns are
+    refused, api.md 7.3), or while the store is locked.
+
+    Arguments:
+        chat_id: The chat being opened.
+
+    Returns:
+        The queued job's key, or None when nothing was queued.
+    """
+    if _store_locked():
+        return None
+    chat = store.get_chat(chat_id)
+    if chat is None or chat.project_id is None:
+        return None
+    project = store.get_project(chat.project_id)
+    if project is None:
+        return None
+    return _submit_warm(project, chat_id)
+
+
+def submit_project_warm(project_id: str) -> str | None:
+    """Queue a warm of the prompt a new chat in a project will use, after its notes change.
+
+    A chat with an open notes session keeps its frozen block, so this warms the
+    project's current block: the one a new chat, or a chat starting a new session,
+    will carry. The default project has no notes, so nothing is queued for it, nor
+    for a project that is gone, nor while the store is locked.
+
+    Arguments:
+        project_id: The project whose notes changed.
+
+    Returns:
+        The queued job's key, or None when nothing was queued.
+    """
+    if _store_locked() or project_id == default_project_id():
+        return None
+    project = store.get_project(project_id)
+    if project is None:
+        return None
+    return _submit_warm(project, None)
+
+
+def _submit_warm(project: Project, chat_id: str | None) -> str:
+    """Queue a warm keyed by the prompt it would send now (:func:`prompt_anchor.warm_key`).
+
+    The key is computed from the model in use and the store as they are now, so two
+    chats with one prompt share one warm. The job itself reads both again when it
+    runs (:func:`_run_warm`), since either may change while it waits.
+
+    Arguments:
+        project: The project the warm's turn runs in.
+        chat_id: The chat to warm, or None for a new chat in ``project``.
+
+    Returns:
+        The queued job's key.
+    """
+    ctx = warm_context(project, chat_id)
+    key = warm_key(*_DEFAULT_ASSEMBLER.build_system(ctx, model=selected_model()))
+    background_work.submit(key, functools.partial(_run_warm, project.id, chat_id))
+    return key
+
+
+async def _run_warm(project_id: str, chat_id: str | None) -> None:
+    """Run one queued warm: anchor the prompt the chat's next turn would send now.
+
+    Runs on the background work queue, so a live turn cancels it at any ``await``
+    and it runs again later. It reads the model in use and takes that model's lease
+    in one step when it runs, never at submit, and rebuilds the context from the
+    store: a chat moved since the submit warms its new project, and a chat or
+    project deleted meanwhile warms nothing.
+
+    Arguments:
+        project_id: The project the warm was queued for.
+        chat_id: The chat to warm, or None for a new chat in the project.
+    """
+    client = get_model_client()
+    if not hasattr(client, "stream"):
+        return
+    if chat_id is not None:
+        chat = store.get_chat(chat_id)
+        if chat is None or chat.project_id is None:
+            return
+        project_id = chat.project_id
+    project = store.get_project(project_id)
+    if project is None:
+        return
+    ctx = warm_context(project, chat_id)
+    # Read and held in one step, with no await between, so a switch saved meanwhile
+    # either is seen here or defers its unload until this lease ends.
+    tag = selected_model()
+    lease = model_usage.acquire(tag)
+    try:
+        await anchor_chat_prompt(client, tag, ctx)
+    finally:
+        lease.release()
 
 
 async def _pin_within_bound(client: ModelManagementClient, tag: str) -> bool:

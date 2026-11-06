@@ -434,7 +434,9 @@ app lifespan):
   response releases the lease in a nested `finally`, so a close hook that raises cannot
   leak it). A voice turn is live from the first step of its stream, before speech
   recognition and memory recall (recall's embedding request goes to the same Ollama), to
-  its end. A model switch (`POST /v1/models/active`) is live for its whole run, and every
+  its end. A model switch (`POST /v1/models/active`) is live for its whole run once it
+  passes the chat-capable check (a refused switch, `400 model_not_chat_capable`, never
+  stops a running job), and every
   prompt-cache anchor (startup, switch, unlock; section 7.3) is live while it runs, through
   `schedule_anchor`, so no job runs beside one.
 - Whatever marks a live turn cancels the running job and puts it back at the front of the
@@ -443,6 +445,8 @@ app lifespan):
 - Jobs are keyed (`submit(key, job)`); a waiting job under the same key is replaced in
   place, so a burst of requests for the same work runs it once. A submission made while a
   job with that key runs is a new request and runs after it, even with the same function.
+  `submit` is safe from any thread: a sync route runs on a worker thread, and from there
+  the submission is handed to the worker's event loop.
 - A job reads `selected_model()` and takes its `model_usage` lease in the same step when
   it runs, never when it is submitted, so a job a switch preempted reruns on the new model
   rather than loading the old one back. A job is not a live turn and never calls
@@ -455,6 +459,40 @@ app lifespan):
   grace before it starts a job, so it does not race the owner's first turn.
 - A failed job is logged with its key and the worker goes on. Shutdown cancels the running
   job and drops the waiting ones.
+
+### 7.5 Pre-warming a chat's prompt
+
+The anchor of section 7.3 covers the default project. A chat in a project carries more
+in its system message (the project's instructions and notes block, its tool exposure), so
+its first turn would read the whole prompt cold. So the Mac warms that prompt in the
+background, through the queue of section 7.4, in two cases:
+
+- **A chat is opened.** `POST /v1/chats/{id}/warm` (data-and-rest.md 4.16) warms the system
+  message the chat's next turn will send (`main.warm_context`, which resolves the project,
+  tools and notes the way a turn does). The notes block is read without freezing anything
+  (`session_notes_block(..., record=False)`): the chat's frozen block while its session is
+  open, else the project's current notes. Warming never starts a session. A chat in the
+  default project warms the default anchor's prompt; a chat in no project warms nothing.
+- **A project's notes change.** An owner's note edit or delete, a chat made private or
+  moved out with live notes, or a deleted chat with live notes warms the prompt a new chat
+  in that project will carry, with the project's current notes. These are queued from
+  the REST layer, after the write. Note extraction (which writes through the store) queues
+  the same warm itself after it changes a project's notes (`main.submit_project_warm`).
+
+A warm is keyed `warm:` plus the SHA-256 of the system message it sends, with the
+callable tools' names folded in since the template renders them into the same cached
+prefix (`prompt_anchor.warm_key`). Chats whose next turn starts with the same prompt
+therefore share one queued warm, and a burst of note edits warms once.
+
+The key is computed when the warm is queued, but the job rebuilds the context when it
+runs, since the model, the notes, or the chat may change while it waits: it reads
+`selected_model()` and takes that model's lease in one step, warms a moved chat in its new
+project, and sends nothing for a chat or project deleted meanwhile. The job sends the same
+two anchor requests as section 7.3 (`main.anchor_chat_prompt`, over
+`prompt_anchor.anchor_prompt_cache`), bounded by the same 120 s (`_ANCHOR_TIMEOUT_S`); a
+timeout is a warning. Like every background job it is cancelled by a live turn and runs
+again afterwards. Queuing is best-effort: a warm that cannot be queued is logged, and the
+request that queued it still succeeds.
 
 ## 8. The tool-call dispatch loop
 

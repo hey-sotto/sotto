@@ -632,6 +632,12 @@ class SqlChatStore(ChatStore):
             rows = session.execute(stmt).scalars().all()
         return [_to_note(r) for r in rows]
 
+    def get_note(self, note_id: str) -> ProjectNote | None:
+        """Read one note by id. See ChatStore.get_note."""
+        with self._session_factory() as session:
+            row = session.get(ProjectNoteRow, note_id)
+            return _to_note(row) if row is not None else None
+
     def edit_note(self, note_id: str, content: str) -> ProjectNote | None:
         """Replace a note's text as the owner. See ChatStore.edit_note.
 

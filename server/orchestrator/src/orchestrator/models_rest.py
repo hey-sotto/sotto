@@ -607,15 +607,19 @@ async def set_active_model(
             in time, and ``500 model_prefs_unwritable`` when the pick cannot be saved (the new
             model is then released again and the model in use does not change).
     """
+    model = canonical_tag(body.model)
+    # Refused before the switch marks itself live, so a request that changes nothing
+    # never stops a running background job.
+    await _refuse_if_cannot_chat(model, client)
     # A switch is live for its whole run, like a turn: background model work stops (a
     # running job is cancelled and queued again, to rerun on the new model) and does
     # not start until the switch and the anchor it schedules are done.
     async with background_work.live_turn():
-        return await _switch_to(body, client, prefs, selected, anchor)
+        return await _switch_to(model, client, prefs, selected, anchor)
 
 
 async def _switch_to(
-    body: ActiveModelRequest,
+    model: str,
     client: ModelManagementClient,
     prefs: ModelPrefs,
     selected: Callable[[], str],
@@ -624,7 +628,7 @@ async def _switch_to(
     """Run one switch for :func:`set_active_model`, which documents it.
 
     Arguments:
-        body: The requested model.
+        model: The canonical tag requested, already checked as able to chat.
         client: The model-management client.
         prefs: The persisted model preferences.
         selected: Reads the model in use before this switch.
@@ -633,8 +637,6 @@ async def _switch_to(
     Returns:
         The model now in use.
     """
-    model = canonical_tag(body.model)
-    await _refuse_if_cannot_chat(model, client)
     async with _switch_lock():
         previous = selected()
         await _pin_or_discard(model, previous, client)

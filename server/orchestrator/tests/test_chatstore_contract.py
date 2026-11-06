@@ -1299,6 +1299,25 @@ def test_notes_crud_and_tombstone(store: ChatStore) -> None:
     assert with_deleted[0].content == "first"
 
 
+def test_get_note_reads_one_note_tombstones_included(store: ChatStore) -> None:
+    """A note reads back by id, a tombstone too; an unknown id reads as None."""
+    project = store.create_project("P")
+    note = store.add_note(project.id, None, "the beds")
+
+    got = store.get_note(note.id)
+    assert got is not None
+    assert (got.id, got.project_id, got.content, got.deleted) == (
+        note.id,
+        project.id,
+        "the beds",
+        False,
+    )
+    store.tombstone_note(note.id)
+    gone = store.get_note(note.id)
+    assert gone is not None and gone.deleted is True
+    assert store.get_note("ghost") is None
+
+
 def test_add_note_validates_its_owners(store: ChatStore) -> None:
     """A note needs a real project, and a real chat when it names one."""
     project = store.create_project("P")

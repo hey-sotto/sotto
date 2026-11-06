@@ -882,6 +882,17 @@ class ChatStore(ABC):
         """
 
     @abstractmethod
+    def get_note(self, note_id: str) -> ProjectNote | None:
+        """Read one note by id, a tombstone included.
+
+        Arguments:
+            note_id: Identifier of the note.
+
+        Returns:
+            The note, or None when no such note exists.
+        """
+
+    @abstractmethod
     def edit_note(self, note_id: str, content: str) -> ProjectNote | None:
         """Replace a live note's text and mark it as the owner's.
 
@@ -1763,6 +1774,12 @@ class InMemoryChatStore(ChatStore):
                 if n.project_id == project_id and (include_deleted or not n.deleted)
             ]
         return sorted(notes, key=lambda n: (n.created_at, n.id))
+
+    def get_note(self, note_id: str) -> ProjectNote | None:
+        """Read one note by id. See ChatStore.get_note."""
+        with self._lock:
+            note = self._notes.get(note_id)
+            return dataclasses.replace(note) if note is not None else None
 
     def edit_note(self, note_id: str, content: str) -> ProjectNote | None:
         """Replace a note's text as the owner. See ChatStore.edit_note."""

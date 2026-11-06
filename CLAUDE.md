@@ -303,8 +303,8 @@ the **phone edge** and in **packaging**:
   Only the first turn titles a chat. A test that counts a fake model's calls must expect the
   extra title call on a turn that titles its chat (`chat_titles.is_title_request` filters it).
   The fused `/v1/voice/turn` fallback does not title its chats.
-  **Chat organization: server state and REST landed (PR 1); prompt, extraction, pre-warm
-  and both apps open.** A chat now carries `origin` (`app` / `wake`), `hidden`, `pinned`,
+  **Chat organization: server state and REST landed (PR 1); prompt and pre-warm landed
+  (PR 2); extraction and both apps open.** A chat now carries `origin` (`app` / `wake`), `hidden`, `pinned`,
   `shared`, `last_activity_at` (the list sort key, newest activity first) and `user_turns`,
   and a project carries short notes (the `project_notes` table, sealed like messages) that
   shared chats feed. The migration backfills `last_activity_at` from each chat's newest
@@ -344,7 +344,7 @@ the **phone edge** and in **packaging**:
   compare-and-set), so a chat made private and shared again mid-extraction is re-read whole.
   `chats.notes_block` is a deferred column (the `sync_records.fields` precedent): only
   `get_chat` reads it, every other returned `Chat` carries `None`, so a listing never opens
-  sealed blocks. `POST /v1/chats/{id}/warm` answers `202` and warms nothing yet. Four typed
+  sealed blocks. `POST /v1/chats/{id}/warm` answers `202` and queues a pre-warm (PR 2, below). Four typed
   store refusals are translated app-wide in `errors.install_error_handlers`, so no route
   catches them: `ChatNotInProject` is a `409` `chat_not_in_project`, `NotesWriteRefused` a
   `409` `notes_write_refused`, `InvalidChatOrigin` a `400` `invalid_origin`, and `StoreBusy`
@@ -398,8 +398,23 @@ the **phone edge** and in **packaging**:
   `main._pause_background_work` is a panic closer between the sync acceptor's pause and
   `store.close`, and `pause_for_panic` reaches the loop from the panic thread with
   `run_coroutine_threadsafe` (the `SyncAcceptor.pause` pattern, 2 s bound). The grace
-  restarts when the lock clears. A background job must not call `turn_started` itself, since it is not a live turn. Still
-  open: extraction, pre-warm (the jobs that will use the queue), and neither app shows any of it. Also
+  restarts when the lock clears. A background job must not call `turn_started` itself, since it is not a live turn.
+  `submit` is thread-safe (a sync route's worker thread hops onto the worker's loop), and a
+  model switch marks itself live only after its chat-capable check, so a refused switch
+  never stops a job. Pre-warm is the first job on the queue (agent-loop.md 7.5):
+  `POST /v1/chats/{id}/warm` (`main.submit_chat_warm`) and every REST write that changes a
+  project's notes block (note edit or delete; a chat made private, moved, or deleted while it
+  had live notes; `main.submit_project_warm`) queue a warm of the exact system message the
+  next turn will send, keyed `warm:` + the SHA-256 of that message with the callable tools'
+  names folded in (`prompt_anchor.warm_key`), so chats with one prompt share a warm. The
+  context comes from `main.warm_context`, which is `_anchor_context`'s source too and reads
+  notes with `session_notes_block(..., record=False)`: it never freezes a block. The job
+  rebuilds the context when it runs, takes its own lease, and is bounded by
+  `_ANCHOR_TIMEOUT_S`. The hooks are in the REST layer, not the store, because a store
+  callback would fire for every store a test builds while the warm reads `main.store`; so
+  **extraction (which writes through the store) must call `main.submit_project_warm` itself
+  after a write that changed a project's notes**. Still
+  open: extraction, and neither app shows any of it. Also
   open, and to settle **before memory recall is enabled on the mini**: recall hits now ride
   the turn note as `Related memories:`, but the persona (`agent.SYSTEM_PROMPT`) still says
   the note gives only the time and the delivery mode and must never be quoted, and the

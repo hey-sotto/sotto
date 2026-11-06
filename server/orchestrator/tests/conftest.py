@@ -102,6 +102,20 @@ def fresh_turn_notes() -> None:
     agent._DEFAULT_TURN_NOTES.clear()
 
 
+@pytest.fixture(autouse=True)
+def fresh_background_work() -> Iterator[None]:
+    """Drop the background jobs a test queued on the process queue when it ends.
+
+    Opening a chat or changing a project's notes queues a prompt warm. Outside a
+    lifespan nothing runs the process queue, so without this a later test that
+    starts it would run warms queued against a store that is gone.
+    """
+    from orchestrator.background_work import background_work
+
+    yield
+    background_work._pending.clear()
+
+
 # --- REST fixtures ------------------------------------------------------------
 #
 # Shared by the REST modules (test_rest.py, test_chat_organization_rest.py). None

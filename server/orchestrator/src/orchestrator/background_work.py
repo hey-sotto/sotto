@@ -107,6 +107,21 @@ def _store_locked() -> bool:
     return panic.is_locked() or (crypto.encryption_enabled() and not crypto.is_unlocked())
 
 
+def _on_loop(loop: asyncio.AbstractEventLoop) -> bool:
+    """Whether the caller runs on ``loop``'s own thread, inside it.
+
+    Arguments:
+        loop: The worker's event loop.
+
+    Returns:
+        True when ``loop`` is the event loop running in this thread.
+    """
+    try:
+        return asyncio.get_running_loop() is loop
+    except RuntimeError:
+        return False
+
+
 class BackgroundModelWork:
     """A keyed queue of model jobs, run one at a time, that yields to live turns.
 
@@ -166,9 +181,25 @@ class BackgroundModelWork:
         already running is not touched; this submission runs after it, even when it
         is the same function.
 
+        Safe to call from any thread: a sync route runs on a worker thread, so from
+        there the submission is handed to the worker's event loop.
+
         Arguments:
             key: Names the work, so a newer request for the same work replaces it.
             job: Builds and awaits the work; called once per run.
+        """
+        loop = self._loop
+        if loop is not None and not loop.is_closed() and not _on_loop(loop):
+            loop.call_soon_threadsafe(self._enqueue, key, job)
+            return
+        self._enqueue(key, job)
+
+    def _enqueue(self, key: str, job: Job) -> None:
+        """Queue ``job`` under ``key`` and wake the worker. Runs on the worker's loop.
+
+        Arguments:
+            key: Names the work.
+            job: Builds and awaits the work.
         """
         self._pending[key] = _Entry(job)
         self._notify()

@@ -944,3 +944,66 @@ async def test_a_client_disconnect_mid_stream_ends_the_live_turn_on_a_disconnect
     assert first_sent.is_set()
     assert model_usage.in_use(_TAG) == 0
     assert queue.live_turns == 0
+
+
+async def test_submit_from_another_thread_reaches_the_worker(work: BackgroundModelWork) -> None:
+    """A sync route submits from a worker thread; the job still runs on the loop."""
+    ran = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    async def job() -> None:
+        assert asyncio.get_running_loop() is loop
+        ran.set()
+
+    await asyncio.to_thread(work.submit, "warm:thread", job)
+
+    await asyncio.wait_for(ran.wait(), 3.0)
+
+
+async def test_a_refused_switch_does_not_preempt_a_running_job(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A switch to a model that cannot chat is refused before it marks itself live."""
+    from orchestrator import models_rest
+
+    queue = BackgroundModelWork(idle_grace_s=_GRACE)
+    monkeypatch.setattr(models_rest, "background_work", queue)
+    monkeypatch.setattr(main, "model_prefs", ModelPrefs(tmp_path / "prefs.json"))
+
+    class _Embedder:
+        async def list_models(self) -> list[dict[str, object]]:
+            return [{"name": "embed:model", "size": 1, "capabilities": ["embedding"]}]
+
+    runs = 0
+    cancelled = asyncio.Event()
+    release = asyncio.Event()
+
+    async def job() -> None:
+        nonlocal runs
+        runs += 1
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    fake = _Embedder()
+    app.dependency_overrides[models_rest.get_model_management_client] = lambda: fake
+    queue.start()
+    try:
+        queue.submit("extract:chat-1", job)
+        await _until(lambda: runs == 1)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post("/v1/models/active", json={"model": "embed:model"})
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "model_not_chat_capable"
+        assert not cancelled.is_set(), "a refused switch leaves the running job alone"
+        assert queue.running_key() == "extract:chat-1"
+        assert queue.live_turns == 0
+        release.set()
+        await _until(lambda: queue.running_key() is None)
+        assert runs == 1
+    finally:
+        app.dependency_overrides.pop(models_rest.get_model_management_client, None)
+        await queue.aclose()

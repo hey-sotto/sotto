@@ -1,0 +1,378 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 SOTTO contributors
+
+"""Tests for pre-warming a chat's prompt (agent-loop.md section 7.5).
+
+Opening a chat (``POST /v1/chats/{id}/warm``) and changing a project's notes both
+queue a warm of the exact system message the next turn will send, keyed by its
+hash, so two chats with the same block share one warm. The warm runs through the
+background model work queue, so it never delays a live turn: a turn that starts
+while a warm runs cancels it, and it runs again once the turn is over.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import AsyncIterator, Callable, Iterator
+from pathlib import Path
+
+import httpx
+import pytest
+
+from orchestrator import main
+from orchestrator.agent import _DEFAULT_ASSEMBLER
+from orchestrator.background_work import BackgroundModelWork
+from orchestrator.chat_titles import is_title_request
+from orchestrator.main import app, get_model_client
+from orchestrator.model.types import Completed, ModelEvent, ModelRequest, TextDelta
+from orchestrator.model_prefs import ModelPrefs
+from orchestrator.model_usage import model_usage
+from orchestrator.prompt_anchor import ANCHOR_TOKENS, warm_key
+from orchestrator.store import ChatStore
+
+pytestmark = pytest.mark.usefixtures("isolated_memory_store")
+
+_TAG = "warm:model"
+# Short enough to keep the suite fast, long enough that "not yet" is observable.
+_GRACE = 0.05
+
+
+async def _until(condition: Callable[[], bool], timeout: float = 3.0) -> None:
+    """Wait until ``condition`` holds, failing the test after ``timeout`` seconds.
+
+    Arguments:
+        condition: Checked after each short sleep.
+        timeout: The longest to wait, in seconds.
+    """
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            pytest.fail("condition never held")
+        await asyncio.sleep(0.005)
+
+
+class _Recorder:
+    """A model client that records every request and answers each with one word.
+
+    While ``gate`` is set to an event, every anchor request waits on it before it
+    answers, so a test can hold a warm mid-run.
+    """
+
+    def __init__(self) -> None:
+        self.requests: list[ModelRequest] = []
+        self.gate: asyncio.Event | None = None
+
+    async def stream(self, request: ModelRequest) -> AsyncIterator[ModelEvent]:
+        """Record the request, wait on the gate for an anchor, then answer.
+
+        Arguments:
+            request: The model request.
+
+        Yields:
+            One text delta and the terminal event.
+        """
+        self.requests.append(request)
+        if self.gate is not None and _is_anchor(request):
+            await self.gate.wait()
+        yield TextDelta(text="ok")
+        yield Completed(finish_reason="stop")
+
+    def anchors(self) -> list[ModelRequest]:
+        """Return the anchor requests seen so far."""
+        return [r for r in self.requests if _is_anchor(r)]
+
+    def turns(self) -> list[ModelRequest]:
+        """Return the turn requests seen so far (not anchors, not titles)."""
+        return [r for r in self.requests if not _is_anchor(r) and not is_title_request(r)]
+
+
+def _is_anchor(request: ModelRequest) -> bool:
+    """Whether a request is a prompt-cache anchor: one token, one token asked for."""
+    return request.max_tokens == 1 and request.messages[-1].content in ANCHOR_TOKENS
+
+
+def _system(request: ModelRequest) -> str:
+    """The system message text of a recorded request."""
+    assert request.messages[0].role == "system"
+    return request.messages[0].content or ""
+
+
+def _key_of(request: ModelRequest) -> str:
+    """The warm key of the prompt a recorded request starts with."""
+    return warm_key(request.messages[0], request.tools)
+
+
+@pytest.fixture
+def model(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Recorder]:
+    """Serve every turn and every warm on ``_TAG`` through one recording client."""
+    monkeypatch.setattr(main, "model_prefs", ModelPrefs(tmp_path / "prefs.json"))
+    monkeypatch.setenv("SOTTO_MODEL", _TAG)
+    recorder = _Recorder()
+    monkeypatch.setattr(main, "_model_client", recorder)
+    app.dependency_overrides[get_model_client] = lambda: recorder
+    yield recorder
+    app.dependency_overrides.pop(get_model_client, None)
+
+
+@pytest.fixture
+async def queue(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[BackgroundModelWork]:
+    """Run the background work on a fresh, started queue with a short grace."""
+    work = BackgroundModelWork(idle_grace_s=_GRACE)
+    monkeypatch.setattr(main, "background_work", work)
+    work.start()
+    try:
+        yield work
+    finally:
+        await work.aclose()
+
+
+@pytest.fixture
+def idle_queue(monkeypatch: pytest.MonkeyPatch) -> BackgroundModelWork:
+    """Collect background work on a fresh queue that never runs it."""
+    work = BackgroundModelWork()
+    monkeypatch.setattr(main, "background_work", work)
+    return work
+
+
+async def _turn(
+    client: httpx.AsyncClient, text: str, *, project_id: str, chat_id: str | None = None
+) -> httpx.Response:
+    """Send one buffered turn in a project.
+
+    Arguments:
+        client: The ASGI-backed HTTP client.
+        text: The user message.
+        project_id: The project to route to.
+        chat_id: The chat to continue, or None to start one.
+
+    Returns:
+        The response.
+    """
+    headers = {"X-Sotto-Project-Id": project_id}
+    if chat_id is not None:
+        headers["X-Sotto-Chat-Id"] = chat_id
+    body = {"model": "sotto", "messages": [{"role": "user", "content": text}]}
+    response = await client.post("/v1/chat/completions", json=body, headers=headers)
+    assert response.status_code == 200, response.text
+    return response
+
+
+async def test_warm_route_submits_anchor_for_chat_system_message(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    model: _Recorder,
+    queue: BackgroundModelWork,
+) -> None:
+    """The warm sends the frozen block of a live session, the very prompt of its next turn."""
+    project = isolated_store.create_project("Garden", instructions="Plan the beds.")
+    isolated_store.add_note(project.id, None, "The tomatoes go in the north bed.")
+    first = await _turn(client, "what goes where?", project_id=project.id)
+    chat_id = first.headers["x-sotto-chat-id"]
+    # A note added mid-session does not reach the chat's frozen block.
+    isolated_store.add_note(project.id, None, "The basil goes by the door.")
+    frozen = isolated_store.get_chat(chat_id)
+    assert frozen is not None and frozen.notes_session_at is not None
+
+    response = await client.post(f"/v1/chats/{chat_id}/warm")
+    assert response.status_code == 202
+    await _until(lambda: len(model.anchors()) == 2)
+    second = await _turn(client, "and the herbs?", project_id=project.id, chat_id=chat_id)
+    assert second.status_code == 200
+
+    warm = model.anchors()
+    assert [r.model for r in warm] == [_TAG, _TAG]
+    assert _system(warm[0]) == _system(warm[1])
+    assert "The tomatoes go in the north bed." in _system(warm[0])
+    assert "The basil goes by the door." not in _system(warm[0])
+    # Byte for byte the system message and tools the chat's next turn sends.
+    turn = model.turns()[-1]
+    assert _system(warm[0]) == _system(turn)
+    assert [t.name for t in warm[0].tools] == [t.name for t in turn.tools]
+    # Warming froze nothing: the chat still holds the block its first turn froze.
+    after = isolated_store.get_chat(chat_id)
+    assert after is not None
+    assert after.notes_session_at == frozen.notes_session_at
+    assert after.notes_block == frozen.notes_block
+    assert model_usage.in_use(_TAG) == 0
+
+
+async def test_warm_route_keys_the_chat_system_message(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    model: _Recorder,
+    idle_queue: BackgroundModelWork,
+) -> None:
+    """The warm is keyed by the prompt's hash, so two chats with one block share it."""
+    project = isolated_store.create_project("Garden")
+    isolated_store.add_note(project.id, None, "The tomatoes go in the north bed.")
+    one = isolated_store.create_chat(project.id)
+    two = isolated_store.create_chat(project.id)
+
+    for chat in (one, two):
+        assert (await client.post(f"/v1/chats/{chat.id}/warm")).status_code == 202
+    await _until(lambda: len(idle_queue.pending_keys()) == 1)
+
+    [key] = idle_queue.pending_keys()
+    assert key.startswith("warm:")
+    ctx = main.warm_context(project, one.id)
+    assert key == warm_key(*_DEFAULT_ASSEMBLER.build_system(ctx, model=_TAG))
+    # Neither chat started a session by being warmed.
+    for chat in (one, two):
+        stored = isolated_store.get_chat(chat.id)
+        assert stored is not None and stored.notes_session_at is None
+
+
+async def test_note_change_submits_project_warm(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    model: _Recorder,
+    queue: BackgroundModelWork,
+) -> None:
+    """Editing or deleting a note warms the block the project's next new chat carries."""
+    project = isolated_store.create_project("Garden", instructions="Plan the beds.")
+    note = isolated_store.add_note(project.id, None, "The tomatoes go in the north bed.")
+
+    edited = await client.patch(f"/v1/notes/{note.id}", json={"content": "Tomatoes go south."})
+    assert edited.status_code == 200
+    await _until(lambda: len(model.anchors()) == 2)
+    assert "- Tomatoes go south." in _system(model.anchors()[0])
+
+    await _turn(client, "what goes where?", project_id=project.id)
+    assert _system(model.turns()[-1]) == _system(model.anchors()[0])
+
+    deleted = await client.delete(f"/v1/notes/{note.id}")
+    assert deleted.status_code == 204
+    await _until(lambda: len(model.anchors()) == 4)
+    assert "## Project notes" not in _system(model.anchors()[-1])
+    assert _key_of(model.anchors()[-1]) != _key_of(model.anchors()[0])
+
+
+async def test_unsharing_a_chat_with_notes_submits_project_warm(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    model: _Recorder,
+    idle_queue: BackgroundModelWork,
+) -> None:
+    """Making a chat private drops its notes, which changes the project's block."""
+    project = isolated_store.create_project("Garden")
+    chat = isolated_store.create_chat(project.id)
+    isolated_store.update_chat(chat.id, shared=True, default_project_id=None)
+    isolated_store.add_note(project.id, chat.id, "The tomatoes go in the north bed.")
+
+    response = await client.patch(f"/v1/chats/{chat.id}", json={"shared": False})
+    assert response.status_code == 200
+    await _until(lambda: len(idle_queue.pending_keys()) == 1)
+
+    ctx = main.warm_context(project, None)
+    assert ctx.project_notes is None
+    assert idle_queue.pending_keys() == [
+        warm_key(*_DEFAULT_ASSEMBLER.build_system(ctx, model=_TAG))
+    ]
+
+
+async def test_default_chat_warm_uses_default_anchor_key(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    model: _Recorder,
+    idle_queue: BackgroundModelWork,
+) -> None:
+    """A chat in no project warms the default anchor's prompt, under that prompt's key."""
+    default = main.default_project()
+    plain = isolated_store.create_chat(default.id)
+    other = isolated_store.create_chat(default.id)
+    project = isolated_store.create_project("Garden")
+    isolated_store.add_note(project.id, None, "The tomatoes go in the north bed.")
+    in_project = isolated_store.create_chat(project.id)
+
+    for chat_id in (plain.id, other.id, in_project.id):
+        assert (await client.post(f"/v1/chats/{chat_id}/warm")).status_code == 202
+    await _until(lambda: len(idle_queue.pending_keys()) == 2)
+
+    default_key = warm_key(*_DEFAULT_ASSEMBLER.build_system(main._anchor_context(), model=_TAG))
+    # The two default chats share the default anchor's key; the project chat has its own.
+    assert idle_queue.pending_keys()[0] == default_key
+    assert idle_queue.pending_keys()[1] != default_key
+
+
+async def test_warm_yields_to_live_turn(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    model: _Recorder,
+    queue: BackgroundModelWork,
+) -> None:
+    """A live turn cancels a running warm and gives back its lease; the warm reruns after."""
+    project = isolated_store.create_project("Garden")
+    isolated_store.add_note(project.id, None, "The tomatoes go in the north bed.")
+    chat = isolated_store.create_chat(project.id)
+    model.gate = asyncio.Event()
+
+    assert (await client.post(f"/v1/chats/{chat.id}/warm")).status_code == 202
+    await _until(lambda: len(model.anchors()) == 1)
+    key = queue.running_key()
+    assert key is not None and key.startswith("warm:")
+    assert model_usage.in_use(_TAG) == 1
+
+    queue.turn_started()
+    await _until(lambda: queue.running_key() is None)
+    assert queue.pending_keys() == [key]
+    assert model_usage.in_use(_TAG) == 0, "the cancelled warm gave its lease back"
+    await asyncio.sleep(_GRACE * 3)
+    assert len(model.anchors()) == 1, "nothing runs while the turn does"
+
+    model.gate.set()
+    queue.turn_finished()
+    await _until(lambda: len(model.anchors()) == 3)
+    await _until(lambda: queue.running_key() is None)
+    assert queue.pending_keys() == []
+    assert model_usage.in_use(_TAG) == 0
+
+
+async def test_warm_skips_a_chat_deleted_before_it_ran(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    model: _Recorder,
+    idle_queue: BackgroundModelWork,
+) -> None:
+    """A warm whose chat is gone by the time it runs sends nothing."""
+    project = isolated_store.create_project("Garden")
+    chat = isolated_store.create_chat(project.id)
+    assert (await client.post(f"/v1/chats/{chat.id}/warm")).status_code == 202
+    await _until(lambda: len(idle_queue.pending_keys()) == 1)
+    isolated_store.delete_chat(chat.id)
+
+    idle_queue.start()
+    try:
+        idle_queue.idle_grace_s = 0.0
+        await _until(lambda: not idle_queue.pending_keys() and idle_queue.running_key() is None)
+    finally:
+        await idle_queue.aclose()
+    assert model.requests == []
+
+
+async def test_a_hung_warm_is_bounded(
+    isolated_store: ChatStore, model: _Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A warm the backend never answers gives up after the anchor bound, and frees the model."""
+    monkeypatch.setattr(main, "_ANCHOR_TIMEOUT_S", 0.05)
+    model.gate = asyncio.Event()
+    project = isolated_store.create_project("Garden")
+
+    await main.anchor_chat_prompt(model, _TAG, main.warm_context(project, None))
+
+    assert len(model.anchors()) == 1
+
+
+async def test_a_chat_in_no_project_warms_nothing(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    model: _Recorder,
+    idle_queue: BackgroundModelWork,
+) -> None:
+    """A chat in no project cannot take a turn (api.md 7.3), so there is no prompt to warm."""
+    loose = isolated_store.create_chat(None)
+
+    assert (await client.post(f"/v1/chats/{loose.id}/warm")).status_code == 202
+    await asyncio.sleep(0.05)
+
+    assert idle_queue.pending_keys() == []
