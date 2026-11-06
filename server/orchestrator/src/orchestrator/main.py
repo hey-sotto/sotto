@@ -1032,6 +1032,15 @@ def _pause_sync_acceptor() -> None:
         acceptor.pause()
 
 
+def _pause_background_work() -> None:
+    """Stop the running background model job for a panic lock (a panic closer).
+
+    Registered before the store closers, so a note extraction or pre-warm in flight
+    is cancelled (and queued again) before the stores it reads and writes close.
+    """
+    background_work.pause_for_panic()
+
+
 def _resume_sync_acceptor() -> None:
     """Serve sync sessions again once the orchestrator is unlocked."""
     acceptor = sync_acceptor
@@ -1046,12 +1055,15 @@ def _register_panic_teardown() -> None:
     sync epoch, and closes every durable engine so the encrypted volume can be
     unmounted. This wires the four process stores (chat, memory, audit, sync) and
     the sync epoch into that controller once at import, after pausing the sync
-    acceptor so no phone session keeps using a store that is closing. The audit log
+    acceptor so no phone session keeps using a store that is closing, and after
+    stopping the background model job that is running, for the same reason. The audit log
     is optional (off by default), so its closer is registered only when it exists.
     """
     panic.register_epoch_bumper(sync_store.bump_epoch)
     # First, so the live sync sessions are told to stop before their stores close.
     panic.register_closer(_pause_sync_acceptor)
+    # Then the background model work, so a running job stops before its stores close.
+    panic.register_closer(_pause_background_work)
     panic.register_closer(store.close)
     panic.register_closer(memory_store.close)
     panic.register_closer(sync_store.close)
@@ -2185,9 +2197,13 @@ class _LeaseReleasingStreamingResponse(StreamingResponse):
         try:
             await super().__call__(scope, receive, send)
         finally:
-            if self._on_close is not None:
-                self._on_close()
-            self._lease.release()
+            try:
+                if self._on_close is not None:
+                    self._on_close()
+            finally:
+                # Released even when the close hook raises: a leaked lease would hold
+                # the model's unload and keep background work off until a restart.
+                self._lease.release()
 
 
 async def _complete_on_model(

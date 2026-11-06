@@ -20,6 +20,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from starlette.requests import ClientDisconnect
 
 from orchestrator import background_work as background_work_module
 from orchestrator import main, panic, voice
@@ -454,9 +455,14 @@ async def test_a_live_turn_preempts_a_running_background_job(
     queue = BackgroundModelWork(idle_grace_s=_GRACE)
     started = asyncio.Event()
     cancelled = asyncio.Event()
+    runs = 0
 
     async def job() -> None:
+        nonlocal runs
+        runs += 1
         started.set()
+        if runs > 1:
+            return
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
@@ -475,7 +481,8 @@ async def test_a_live_turn_preempts_a_running_background_job(
         assert response.status_code == 200
         assert cancelled.is_set()
         assert queue.live_turns == 0
-        assert queue.pending_keys() == ["warm:a"] or queue.running_key() == "warm:a"
+        # The cancelled job runs again once the turn is over and the grace has passed.
+        await _until(lambda: runs == 2)
     finally:
         await queue.aclose()
 
@@ -485,3 +492,455 @@ async def test_the_lifespan_starts_and_closes_the_queue() -> None:
     async with main.lifespan(app):
         assert background_work.is_running()
     assert not background_work.is_running()
+
+
+# --- fix round 1: panic, resubmits, switches, anchors, voice, streamed release ---
+
+
+async def test_resubmitting_the_same_function_while_it_runs_runs_it_again(
+    work: BackgroundModelWork,
+) -> None:
+    """A submit of the very function that is running is a new request, not a requeue."""
+    runs = 0
+    release = asyncio.Event()
+
+    async def job() -> None:
+        nonlocal runs
+        runs += 1
+        if runs == 1:
+            await release.wait()
+
+    work.submit("warm:x", job)
+    await _until(lambda: runs == 1)
+    work.submit("warm:x", job)
+    release.set()
+    await _until(lambda: runs == 2)
+    await asyncio.sleep(_GRACE * 2)
+    assert runs == 2
+    assert work.pending_keys() == []
+
+
+async def test_a_requeue_is_dropped_when_the_job_finished_before_its_cancel(
+    work: BackgroundModelWork,
+) -> None:
+    """A job that ends in the same step a turn cancels it does not run twice."""
+    runs = 0
+
+    async def job() -> None:
+        nonlocal runs
+        runs += 1
+
+    work.submit("warm:x", job)
+    # Wait until the job task exists and has finished, before the worker settles it.
+    await _until(lambda: runs == 1)
+    work.turn_started()
+    work.turn_finished()
+    await asyncio.sleep(_GRACE * 3)
+    assert runs == 1
+    assert work.pending_keys() == []
+
+
+async def test_a_panic_lock_mid_job_cancels_and_requeues_it(
+    work: BackgroundModelWork,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A lock from the panic thread stops the running job, which reruns after unlock."""
+    locked = False
+    monkeypatch.setattr(panic, "is_locked", lambda: locked)
+    runs = 0
+    cancelled = asyncio.Event()
+    second_run = asyncio.Event()
+
+    async def job() -> None:
+        nonlocal runs
+        runs += 1
+        if runs > 1:
+            second_run.set()
+            return
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    work.submit("extract:chat-1", job)
+    work.submit("warm:b", job)
+    await _until(lambda: runs == 1)
+
+    locked = True
+    with caplog.at_level(logging.INFO, logger="orchestrator.background_work"):
+        # panic.lock runs its closers on a worker thread; this waits for the unwind.
+        await asyncio.to_thread(work.pause_for_panic)
+        assert cancelled.is_set(), "the pause returns once the job has unwound"
+        assert work.running_key() is None
+    assert work.pending_keys() == ["extract:chat-1", "warm:b"]
+    assert "panic lock" in caplog.text
+    assert "yielded to a live turn" not in caplog.text
+
+    await asyncio.sleep(_GRACE * 3)
+    assert runs == 1, "nothing runs while locked"
+
+    locked = False
+    await asyncio.wait_for(second_run.wait(), 3.0)
+
+
+async def test_pause_for_panic_on_the_loop_only_cancels(work: BackgroundModelWork) -> None:
+    """Called on the event loop itself it cannot wait, so it cancels and requeues."""
+    started = asyncio.Event()
+
+    async def job() -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    work.submit("warm:a", job)
+    await asyncio.wait_for(started.wait(), 3.0)
+    work.pause_for_panic()
+    assert work.pending_keys() == ["warm:a"]
+
+
+def test_pause_for_panic_without_a_loop_is_a_no_op() -> None:
+    """A queue that never started has nothing to stop."""
+    BackgroundModelWork().pause_for_panic()
+
+
+async def test_the_panic_lock_pauses_background_work_before_the_stores_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pause is a panic closer registered ahead of the store closers, and runs on lock."""
+    real_register = panic.register_closer
+    registered: list[object] = []
+    monkeypatch.setattr(panic, "register_closer", registered.append)
+    monkeypatch.setattr(panic, "register_epoch_bumper", lambda bump: None)
+    main._register_panic_teardown()
+    assert main._pause_background_work in registered
+    assert registered.index(main._pause_background_work) < registered.index(main.store.close)
+
+    queue = BackgroundModelWork(idle_grace_s=_GRACE)
+    monkeypatch.setattr(main, "background_work", queue)
+    panic.reset_for_test()
+    real_register(main._pause_background_work)
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def job() -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    queue.start()
+    try:
+        queue.submit("warm:a", job)
+        await asyncio.wait_for(started.wait(), 3.0)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            assert (await client.post("/v1/lock")).status_code == 200
+            assert cancelled.is_set()
+            assert queue.pending_keys() == ["warm:a"]
+            assert (await client.post("/v1/unlock", json={})).status_code == 200
+    finally:
+        panic.reset_for_test()
+        await queue.aclose()
+
+
+async def test_the_grace_restarts_when_the_lock_clears(
+    work: BackgroundModelWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After an unlock a job waits a full grace, so it does not race the first turn."""
+    locked = True
+    monkeypatch.setattr(panic, "is_locked", lambda: locked)
+    ran: list[float] = []
+
+    async def job() -> None:
+        ran.append(time.monotonic())
+
+    work.submit("warm:a", job)
+    await asyncio.sleep(_GRACE * 3)
+    locked = False
+    unlocked_at = time.monotonic()
+    await _until(lambda: bool(ran))
+    # The worker notices the unlock at its next look (up to one grace later), and
+    # then waits a whole grace from there.
+    assert ran[0] - unlocked_at >= _GRACE * 0.9
+
+
+async def test_aclose_reraises_a_cancel_aimed_at_its_caller() -> None:
+    """A caller cancelled while closing the queue stays cancelled."""
+    queue = BackgroundModelWork(idle_grace_s=_GRACE)
+    queue.start()
+    started = asyncio.Event()
+
+    async def stubborn() -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.5)
+
+    queue.submit("warm:a", stubborn)
+    await asyncio.wait_for(started.wait(), 3.0)
+    closer = asyncio.create_task(queue.aclose())
+    await asyncio.sleep(0.05)
+    closer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closer
+    await asyncio.sleep(0.6)
+    assert queue.pending_keys() == []
+
+
+async def test_a_switch_preempts_a_running_job(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A model switch is live for its whole run, and its anchor is live while it runs."""
+    from orchestrator import models_rest
+
+    queue = BackgroundModelWork(idle_grace_s=_GRACE)
+    monkeypatch.setattr(models_rest, "background_work", queue)
+    monkeypatch.setattr(main, "model_prefs", ModelPrefs(tmp_path / "prefs.json"))
+    pin_gate = asyncio.Event()
+    anchor_gate = asyncio.Event()
+    live_during: dict[str, int] = {}
+
+    class _Switching:
+        async def list_models(self) -> list[dict[str, object]]:
+            return [{"name": "next:model", "size": 1, "modified_at": "2026-01-01T00:00:00Z"}]
+
+        async def loaded_models(self) -> list[dict[str, object]]:
+            return [{"name": "next:model", "size_vram": 1, "expires_at": None}]
+
+        async def pin(self, model: str) -> None:
+            live_during["pin"] = queue.live_turns
+            await pin_gate.wait()
+
+        async def unload(self, model: str) -> None:
+            return None
+
+    async def anchor(_client: object, _model: str) -> None:
+        live_during["anchor"] = queue.live_turns
+        await anchor_gate.wait()
+
+    runs = 0
+    cancelled = asyncio.Event()
+
+    async def job() -> None:
+        nonlocal runs
+        runs += 1
+        if runs > 1:
+            return
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    fake = _Switching()
+    app.dependency_overrides[models_rest.get_model_management_client] = lambda: fake
+    app.dependency_overrides[models_rest.get_prompt_anchor] = lambda: anchor
+    queue.start()
+    try:
+        queue.submit("extract:chat-1", job)
+        await _until(lambda: runs == 1)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            switch = asyncio.create_task(
+                client.post("/v1/models/active", json={"model": "next:model"})
+            )
+            await _until(lambda: "pin" in live_during)
+            assert cancelled.is_set(), "the switch stops the running job"
+            assert queue.pending_keys() == ["extract:chat-1"]
+            pin_gate.set()
+            assert (await switch).status_code == 200
+            await _until(lambda: "anchor" in live_during)
+            assert live_during == {"pin": 1, "anchor": 1}
+            await asyncio.sleep(_GRACE * 3)
+            assert runs == 1, "nothing runs while the anchor does"
+            anchor_gate.set()
+            await _until(lambda: runs == 2)
+            assert queue.live_turns == 0
+    finally:
+        app.dependency_overrides.pop(models_rest.get_model_management_client, None)
+        app.dependency_overrides.pop(models_rest.get_prompt_anchor, None)
+        await models_rest.wait_for_pending_anchors()
+        await models_rest.cancel_pending_releases()
+        await queue.aclose()
+
+
+async def test_an_anchor_cancelled_before_it_ran_ends_its_live_mark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A scheduled anchor that never ran still gives its live mark back."""
+    from orchestrator import models_rest
+
+    queue = BackgroundModelWork(idle_grace_s=_GRACE)
+    monkeypatch.setattr(models_rest, "background_work", queue)
+
+    async def anchor(_client: object, _model: str) -> None:
+        await asyncio.Event().wait()
+
+    models_rest.schedule_anchor("a:model", object(), anchor)  # type: ignore[arg-type]
+    assert queue.live_turns == 1
+    # A second anchor cancels the first before it ever ran.
+    models_rest.schedule_anchor("a:model", object(), anchor)  # type: ignore[arg-type]
+    await models_rest.cancel_pending_anchors()
+    await asyncio.sleep(0)
+    assert queue.live_turns == 0
+
+
+class _LiveSttProbe(ScriptedSttClient):
+    """A scripted recognizer that records the live turn count when it transcribes."""
+
+    def __init__(self, transcripts: list[Transcript]) -> None:
+        super().__init__(transcripts)  # type: ignore[arg-type]
+        self.live: list[int] = []
+
+    async def transcribe(self, request: object) -> Transcript:
+        """Record the live turn count, then answer as scripted.
+
+        Arguments:
+            request: The transcription request.
+
+        Returns:
+            The next scripted transcript.
+        """
+        self.live.append(background_work.live_turns)
+        return await super().transcribe(request)  # type: ignore[arg-type]
+
+
+async def test_a_voice_turn_is_live_from_its_start(
+    probe: _LiveProbe, http: httpx.AsyncClient
+) -> None:
+    """The voice turn is live before speech recognition and recall, not only at the model."""
+    stt = _LiveSttProbe([Transcript(text="what time is it", duration=1.0, model="parakeet")])
+    tts = ScriptedTtsClient([b"OpusHead", b"OpusTags", b"audio"])  # type: ignore[arg-type]
+    app.dependency_overrides[get_stt_client] = lambda: stt
+    app.dependency_overrides[get_tts_client] = lambda: tts
+    try:
+        headers = {"X-Sotto-Contract": "1"}
+        audio = asyncio.create_task(
+            http.get("/v1/voice/turn/early-turn/audio", headers={**headers, "Accept": "audio/ogg"})
+        )
+        drive = await http.post(
+            "/v1/voice/turn?turn_id=early-turn",
+            content=b"ogg-opus-uplink",
+            headers={**headers, "Content-Type": "audio/ogg; codecs=opus"},
+        )
+        await audio
+    finally:
+        app.dependency_overrides.pop(get_stt_client, None)
+        app.dependency_overrides.pop(get_tts_client, None)
+    assert drive.status_code == 200
+    assert stt.live == [1]
+    assert probe.live == [1], "the model hold does not mark the turn a second time"
+    assert background_work.live_turns == 0
+
+
+def _live_streamed_response(
+    queue: BackgroundModelWork,
+    content: AsyncIterator[str],
+    on_close: Callable[[], None] | None = None,
+) -> main._LeaseReleasingStreamingResponse:
+    """Build a streamed reply whose lease ends a live turn on ``queue``, as a turn's does."""
+    from orchestrator.model_usage import model_usage
+
+    queue.turn_started()
+    lease = model_usage.acquire(_TAG, on_release=queue.turn_finished)
+    return main._LeaseReleasingStreamingResponse(
+        content, lease=lease, media_type="text/event-stream", headers={}, on_close=on_close
+    )
+
+
+async def test_a_streamed_reply_whose_on_close_raises_still_releases() -> None:
+    """A failing close hook cannot leak the lease and keep background work off."""
+    from orchestrator.model_usage import model_usage
+
+    queue = BackgroundModelWork()
+
+    async def body() -> AsyncIterator[str]:
+        yield "data: hi\n\n"
+
+    def broken_close() -> None:
+        raise RuntimeError("forgetting the pending title failed")
+
+    response = _live_streamed_response(queue, body(), on_close=broken_close)
+
+    async def send(_message: object) -> None:
+        return None
+
+    async def receive() -> dict[str, str]:
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
+    with pytest.raises(RuntimeError, match="pending title"):
+        await response(scope, receive, send)  # type: ignore[arg-type]
+    assert model_usage.in_use(_TAG) == 0
+    assert queue.live_turns == 0
+
+
+async def test_a_client_disconnect_mid_stream_ends_the_live_turn_on_a_failed_send() -> None:
+    """A phone that drops the stream part way ends the turn, so background work resumes.
+
+    On ASGI 2.4 the server reports a disconnect by failing the next send.
+    """
+    from orchestrator.model_usage import model_usage
+
+    queue = BackgroundModelWork()
+    sent: list[bytes] = []
+
+    async def body() -> AsyncIterator[str]:
+        yield "data: one\n\n"
+        yield "data: two\n\n"
+        yield "data: three\n\n"
+
+    response = _live_streamed_response(queue, body())
+
+    async def send(message: dict[str, object]) -> None:
+        if message["type"] == "http.response.body" and message.get("body"):
+            if sent:
+                assert queue.live_turns == 1, "the turn is live while it streams"
+                raise OSError("the phone went away")
+            sent.append(message["body"])  # type: ignore[arg-type]
+
+    async def receive() -> dict[str, str]:
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
+    with pytest.raises(ClientDisconnect):
+        await response(scope, receive, send)  # type: ignore[arg-type]
+    assert sent == [b"data: one\n\n"]
+    assert model_usage.in_use(_TAG) == 0
+    assert queue.live_turns == 0
+
+
+async def test_a_client_disconnect_mid_stream_ends_the_live_turn_on_a_disconnect_message() -> None:
+    """Before ASGI 2.4 the disconnect arrives on receive, and the stream is cancelled."""
+    from orchestrator.model_usage import model_usage
+
+    queue = BackgroundModelWork()
+    first_sent = asyncio.Event()
+
+    async def body() -> AsyncIterator[str]:
+        yield "data: one\n\n"
+        await asyncio.Event().wait()
+        yield "data: never\n\n"
+
+    response = _live_streamed_response(queue, body())
+
+    async def send(message: dict[str, object]) -> None:
+        if message["type"] == "http.response.body" and message.get("body"):
+            first_sent.set()
+
+    async def receive() -> dict[str, str]:
+        await first_sent.wait()
+        assert queue.live_turns == 1, "the turn is live while it streams"
+        return {"type": "http.disconnect"}
+
+    scope = {"type": "http", "asgi": {"spec_version": "2.0"}}
+    await asyncio.wait_for(response(scope, receive, send), 3.0)  # type: ignore[arg-type]
+    assert first_sent.is_set()
+    assert model_usage.in_use(_TAG) == 0
+    assert queue.live_turns == 0

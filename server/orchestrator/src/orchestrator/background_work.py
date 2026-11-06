@@ -10,18 +10,30 @@ queue, which runs one job at a time, only while no live turn is using the model,
 and only after the model has been free of live turns for ``IDLE_GRACE_S`` seconds
 (a follow-up message usually lands within a couple of seconds of a reply).
 
-A live turn marks itself with :meth:`BackgroundModelWork.turn_started` when it
-takes the model lease and :meth:`BackgroundModelWork.turn_finished` when it gives
-the lease back. A turn that starts while a job runs cancels the job and puts it
-back at the front of the queue, so it reruns from the start once the model is free
-again. A job must therefore be safe to cancel at any ``await`` and safe to run
-again (a warm sends the same prompt; an extraction reads past its own watermark).
+A live turn marks itself with :meth:`BackgroundModelWork.turn_started` and ends
+with :meth:`BackgroundModelWork.turn_finished`. A text turn is live from the moment
+it takes the model lease until it gives the lease back; a voice turn from the start
+of its stream (before speech recognition and recall) to its end; a model switch for
+its whole run; and a prompt-cache anchor while it runs. Anything that marks a turn
+cancels the running job and puts it back at the front of the queue, so it reruns
+from the start once the model is free again. A job must therefore be safe to cancel
+at any ``await`` and safe to run again (a warm sends the same prompt; an extraction
+reads past its own watermark).
+
+A job reads the model in use (``main.selected_model()``) and takes its
+``model_usage`` lease in the same step **when it runs**, never when it is
+submitted: a switch preempts the running job, and the requeued job must rerun on the
+new model rather than load the old one back. A job is not a live turn and never
+calls :meth:`BackgroundModelWork.turn_started` itself.
 
 Jobs are keyed. Submitting a job under a key that is already waiting replaces the
 waiting job in place, so a burst of note edits warms a project once, not once per
-edit. Nothing runs while the orchestrator is locked (a panic, or store encryption
-on with no key delivered yet): the stores are closed or unreadable then, and the
-jobs wait for the unlock.
+edit. Submitting under the key of the job that is running queues a fresh run after
+it, even with the same function. Nothing runs while the orchestrator is locked (a
+panic, or store encryption on with no key delivered yet): the stores are closed or
+unreadable then, and the jobs wait for the unlock. A panic lock also stops the job
+that is running (:meth:`BackgroundModelWork.pause_for_panic`, a panic closer), and
+the idle grace starts again when the lock clears.
 
 The queue is plain bookkeeping on the event loop. The process singleton is
 :data:`background_work`; the app lifespan starts and closes it.
@@ -35,6 +47,7 @@ import logging
 import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field
 
 from orchestrator import crypto, panic
 
@@ -43,7 +56,46 @@ logger = logging.getLogger(__name__)
 # Seconds with no live turn before a background job may start.
 IDLE_GRACE_S = 2.0
 
+# The longest a panic lock waits for the running job to unwind before the store
+# closers run anyway.
+PANIC_PAUSE_WAIT_S = 2.0
+
+# The longest a close waits for the running job to unwind after cancelling it.
+_CLOSE_WAIT_S = 1.0
+
+# Why a running job was cancelled, as its log line says it.
+_LIVE_TURN = "yielded to a live turn"
+_PANIC_LOCK = "stopped for a panic lock"
+
 type Job = Callable[[], Awaitable[None]]
+
+
+@dataclass(eq=False)
+class _Entry:
+    """One submission of a job. Each submit makes a new one, even for the same job.
+
+    Arguments:
+        job: The job to run.
+    """
+
+    job: Job
+
+
+@dataclass(eq=False)
+class _Running:
+    """The job the worker is running now.
+
+    Arguments:
+        key: The job's key.
+        entry: The submission being run (requeued as itself when preempted).
+        task: The task running it.
+        stopped_for: Why it was cancelled, once it has been, else None.
+    """
+
+    key: str
+    entry: _Entry
+    task: asyncio.Task[None]
+    stopped_for: str | None = field(default=None)
 
 
 def _store_locked() -> bool:
@@ -64,15 +116,19 @@ class BackgroundModelWork:
 
     def __init__(self, *, idle_grace_s: float = IDLE_GRACE_S) -> None:
         self.idle_grace_s = idle_grace_s
-        self._pending: OrderedDict[str, Job] = OrderedDict()
+        self._pending: OrderedDict[str, _Entry] = OrderedDict()
         self._live = 0
         self._idle_since = time.monotonic()
-        # The job running now: its key, the job itself (to requeue it), and its task.
-        self._running: tuple[str, Job, asyncio.Task[None]] | None = None
+        self._running: _Running | None = None
         self._worker: asyncio.Task[None] | None = None
+        # The loop the worker runs on, so a panic on another thread can reach it.
+        self._loop: asyncio.AbstractEventLoop | None = None
         # Set on anything that may let the worker start a job sooner. Created by
         # start(), so it belongs to the loop the worker runs on.
         self._changed: asyncio.Event | None = None
+        # Whether the worker last saw the store locked, so it can restart the grace
+        # when the lock clears.
+        self._saw_lock = False
 
     @property
     def live_turns(self) -> int:
@@ -101,19 +157,20 @@ class BackgroundModelWork:
         Returns:
             The running job's key, or None when no job is running.
         """
-        return self._running[0] if self._running is not None else None
+        return self._running.key if self._running is not None else None
 
     def submit(self, key: str, job: Job) -> None:
         """Queue ``job`` under ``key``, replacing a waiting job with the same key.
 
         A replaced job keeps its place in the queue. A job with the same key that is
-        already running is not touched; the new one runs after it.
+        already running is not touched; this submission runs after it, even when it
+        is the same function.
 
         Arguments:
             key: Names the work, so a newer request for the same work replaces it.
             job: Builds and awaits the work; called once per run.
         """
-        self._pending[key] = job
+        self._pending[key] = _Entry(job)
         self._notify()
 
     def turn_started(self) -> None:
@@ -124,13 +181,7 @@ class BackgroundModelWork:
         front instead.
         """
         self._live += 1
-        running = self._running
-        if running is not None:
-            key, job, task = running
-            if not task.done():
-                task.cancel()
-                self._pending.setdefault(key, job)
-                self._pending.move_to_end(key, last=False)
+        self._preempt(_LIVE_TURN)
         self._notify()
 
     def turn_finished(self) -> None:
@@ -156,27 +207,92 @@ class BackgroundModelWork:
         finally:
             self.turn_finished()
 
+    def pause_for_panic(self) -> None:
+        """Stop the running job for a panic lock, before the stores close.
+
+        Safe to call from any thread. :func:`orchestrator.panic.lock` runs its
+        closers on a worker thread; from there this cancels the running job on the
+        event loop, puts it back at the front of the queue, and blocks (up to
+        :data:`PANIC_PAUSE_WAIT_S`) until it has unwound, so it writes nothing to a
+        store the lock is closing. Called on the loop itself it cannot wait, and only
+        cancels. No new job starts while locked, and after the unlock the worker
+        waits a whole idle grace before it starts one.
+        """
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            self._preempt(_PANIC_LOCK)
+            return
+        if not loop.is_running():
+            return
+        stopped = asyncio.run_coroutine_threadsafe(self._stop_for_panic(), loop)
+        try:
+            stopped.result(timeout=PANIC_PAUSE_WAIT_S)
+        except TimeoutError:
+            stopped.cancel()
+            logger.warning("a background job was still stopping when the panic lock went on")
+
+    async def _stop_for_panic(self) -> None:
+        """Cancel and requeue the running job, then wait for it to unwind."""
+        running = self._running
+        self._preempt(_PANIC_LOCK)
+        if running is not None:
+            await asyncio.wait({running.task})
+
     def start(self) -> None:
         """Start the worker on the running event loop. Starting twice is a no-op."""
         if self.is_running():
             return
+        self._loop = asyncio.get_running_loop()
         self._changed = asyncio.Event()
         self._idle_since = time.monotonic()
+        self._saw_lock = False
         self._worker = asyncio.create_task(self._work(), name="background model work")
 
     async def aclose(self) -> None:
         """Stop the worker, cancel the running job, and drop the waiting ones.
 
-        Safe to call more than once, and on a queue that never started.
+        Safe to call more than once, and on a queue that never started. A cancel
+        aimed at the caller while it waits is raised again once the queue is closed.
         """
         worker = self._worker
         self._worker = None
-        if worker is not None:
-            worker.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await worker
-        self._pending.clear()
-        self._changed = None
+        try:
+            if worker is not None:
+                worker.cancel()
+                try:
+                    await worker
+                except asyncio.CancelledError:
+                    current = asyncio.current_task()
+                    if current is not None and current.cancelling():
+                        raise
+        finally:
+            self._pending.clear()
+            self._changed = None
+            self._loop = None
+
+    def _preempt(self, reason: str) -> None:
+        """Cancel the running job and put its submission back at the front.
+
+        A newer submission under the same key, if one arrived while it ran, keeps
+        its place at the front instead.
+
+        Arguments:
+            reason: Why it was cancelled, for its log line.
+        """
+        running = self._running
+        if running is None or running.task.done():
+            return
+        if running.stopped_for is None:
+            running.stopped_for = reason
+        running.task.cancel()
+        self._pending.setdefault(running.key, running.entry)
+        self._pending.move_to_end(running.key, last=False)
 
     def _notify(self) -> None:
         """Wake the worker so it re-reads the queue and the live-turn count."""
@@ -194,14 +310,19 @@ class BackgroundModelWork:
             return None
         if _store_locked():
             # Nothing announces an unlock here, so look again after a grace.
+            self._saw_lock = True
             return self.idle_grace_s
+        if self._saw_lock:
+            # The lock just cleared: give the owner's first turn a whole grace.
+            self._saw_lock = False
+            self._idle_since = time.monotonic()
         return max(0.0, self._idle_since + self.idle_grace_s - time.monotonic())
 
-    async def _next_job(self) -> tuple[str, Job]:
+    async def _next_job(self) -> tuple[str, _Entry]:
         """Wait until a job may start, then take it off the front of the queue.
 
         Returns:
-            The key and the job to run.
+            The key and the submission to run.
         """
         changed = self._changed
         assert changed is not None  # set by start()
@@ -217,36 +338,41 @@ class BackgroundModelWork:
     async def _work(self) -> None:
         """Run the queued jobs one at a time until cancelled."""
         while True:
-            key, job = await self._next_job()
-            task: asyncio.Task[None] = asyncio.create_task(_call(job), name=f"background job {key}")
-            self._running = (key, job, task)
+            key, entry = await self._next_job()
+            task: asyncio.Task[None] = asyncio.create_task(
+                _call(entry.job), name=f"background job {key}"
+            )
+            running = self._running = _Running(key, entry, task)
             try:
                 await asyncio.wait({task})
             except asyncio.CancelledError:
                 task.cancel()
                 # Wait for the job to unwind, but never let it hold the close up.
-                await asyncio.wait({task}, timeout=1.0)
+                await asyncio.wait({task}, timeout=_CLOSE_WAIT_S)
                 if not task.done():
                     logger.warning("background job %s ignored its cancel at shutdown", key)
                 raise
             finally:
                 self._running = None
-            self._settle(key, job, task)
+            self._settle(running)
 
-    def _settle(self, key: str, job: Job, task: asyncio.Task[None]) -> None:
+    def _settle(self, running: _Running) -> None:
         """Log how a finished job ended, and drop a requeue it no longer needs.
 
         Arguments:
-            key: The job's key.
-            job: The job that ran.
-            task: Its finished task.
+            running: The job that ran, with its finished task.
         """
+        key, task = running.key, running.task
         if task.cancelled():
-            logger.debug("background job %s yielded to a live turn", key)
+            if running.stopped_for is None:
+                logger.warning("background job %s cancelled itself; it will not run again", key)
+            else:
+                logger.info("background job %s %s; it will run again", key, running.stopped_for)
             return
-        # A job that finished before the cancel of a racing turn landed was requeued
-        # anyway; it already did its work, so drop that copy.
-        if self._pending.get(key) is job:
+        # A job that finished before a preempting cancel landed was requeued anyway;
+        # it already did its work, so drop that copy. Only that very submission: a
+        # new submit made while it ran is a new request and still runs.
+        if self._pending.get(key) is running.entry:
             del self._pending[key]
         error = task.exception()
         if error is not None:

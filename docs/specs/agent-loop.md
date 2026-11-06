@@ -427,21 +427,34 @@ app lifespan):
 
 - One worker runs one job at a time, and only while no live turn uses the model, and only
   after `IDLE_GRACE_S` (2 s) has passed since the last live turn ended.
-- A live turn marks itself where it takes the model lease and ends where it releases it: a
-  text turn calls `turn_started()` and passes `turn_finished` as the lease's `on_release`, so
-  a buffered return, a streamed reply's last byte, and a failure all end it once; a voice
-  turn enters `live_turn()` beside its `model_usage.hold`.
-- A turn that starts while a job runs cancels the job and puts it back at the front of the
-  queue (a newer job under the same key, if one arrived meanwhile, takes its place there).
-  A job must therefore be safe to cancel at any `await` and safe to run again.
+- Live turns mark themselves with `turn_started()` and end with `turn_finished()`. A text
+  turn is live from taking the model lease to releasing it: it calls `turn_started()` and
+  passes `turn_finished` as the lease's `on_release`, so a buffered return, a streamed
+  reply's last byte, a client disconnect, and a failure all end it once (the streamed
+  response releases the lease in a nested `finally`, so a close hook that raises cannot
+  leak it). A voice turn is live from the first step of its stream, before speech
+  recognition and memory recall (recall's embedding request goes to the same Ollama), to
+  its end. A model switch (`POST /v1/models/active`) is live for its whole run, and every
+  prompt-cache anchor (startup, switch, unlock; section 7.3) is live while it runs, through
+  `schedule_anchor`, so no job runs beside one.
+- Whatever marks a live turn cancels the running job and puts it back at the front of the
+  queue (a newer submission under the same key, if one arrived meanwhile, takes its place
+  there). A job must therefore be safe to cancel at any `await` and safe to run again.
 - Jobs are keyed (`submit(key, job)`); a waiting job under the same key is replaced in
-  place, so a burst of requests for the same work runs it once.
-- Nothing starts while the store is locked (a panic, or store encryption on with no key);
-  waiting jobs run after the unlock. A failed job is logged with its key and the worker
-  goes on. Shutdown cancels the running job and drops the waiting ones.
-- A job holds the model lease (`model_usage`) like any turn, so a model switch waits for
-  it, but it is not a live turn and never calls `turn_started`. The startup and switch
-  anchors (section 7.3) do not go through the queue.
+  place, so a burst of requests for the same work runs it once. A submission made while a
+  job with that key runs is a new request and runs after it, even with the same function.
+- A job reads `selected_model()` and takes its `model_usage` lease in the same step when
+  it runs, never when it is submitted, so a job a switch preempted reruns on the new model
+  rather than loading the old one back. A job is not a live turn and never calls
+  `turn_started`.
+- Nothing starts while the store is locked (a panic, or store encryption on with no key).
+  A panic lock also stops the running job before the stores close: `pause_for_panic` is a
+  panic closer registered after the sync acceptor's pause and before `store.close`; from
+  the panic's worker thread it cancels the job on the loop, requeues it at the front, and
+  waits up to 2 s for it to unwind. Once the lock clears, the worker waits a whole idle
+  grace before it starts a job, so it does not race the owner's first turn.
+- A failed job is logged with its key and the worker goes on. Shutdown cancels the running
+  job and drops the waiting ones.
 
 ## 8. The tool-call dispatch loop
 

@@ -383,15 +383,22 @@ the **phone edge** and in **packaging**:
   to move time. Background model work has a queue (`background_work.background_work`, PR 2):
   a keyed, one-worker queue that the lifespan starts and closes, which runs a job only while
   no live turn uses the model and only after `IDLE_GRACE_S` (2 s) with none. A live turn marks
-  itself where it takes the model lease (the completion path's `model_usage.acquire(...,
-  on_release=background_work.turn_finished)` after `turn_started()`, so the buffered return,
-  the streamed last byte and a failure all end it through the one idempotent release; the
-  voice path's `background_work.live_turn()` beside its `model_usage.hold`). A turn that
-  starts while a job runs cancels it and requeues it at the front, so a job must be safe to
-  cancel at any `await` and to run again. A pending job under the same key is replaced in
-  place. Nothing starts while the store is locked (a panic, or encryption on with no key).
-  Startup and switch anchors do not go through it (`models_rest.schedule_anchor` stays), and
-  a background job must not call `turn_started` itself, since it is not a live turn. Still
+  itself: a text turn where it takes the model lease (`turn_started()`, then
+  `model_usage.acquire(..., on_release=background_work.turn_finished)`, so the buffered
+  return, the streamed last byte, a disconnect and a failure all end it through the one
+  idempotent release); a voice turn from the start of its stream (`voice._as_live_turn`,
+  before STT and recall); a model switch for its whole run; and every anchor while it runs
+  (`schedule_anchor` marks it and ends the mark through the anchor lease's `on_release`).
+  Whatever marks a turn cancels the running job and requeues it at the front, so a job must
+  be safe to cancel at any `await` and to run again, and must read `selected_model()` and
+  take its `model_usage` lease when it runs, never at submit. A pending job under the same
+  key is replaced in place; a submit made while that key runs is a fresh run after it (the
+  queue holds one entry object per submission). Nothing starts while the store is locked (a
+  panic, or encryption on with no key), and a panic stops the running job first:
+  `main._pause_background_work` is a panic closer between the sync acceptor's pause and
+  `store.close`, and `pause_for_panic` reaches the loop from the panic thread with
+  `run_coroutine_threadsafe` (the `SyncAcceptor.pause` pattern, 2 s bound). The grace
+  restarts when the lock clears. A background job must not call `turn_started` itself, since it is not a live turn. Still
   open: extraction, pre-warm (the jobs that will use the queue), and neither app shows any of it. Also
   open, and to settle **before memory recall is enabled on the mini**: recall hits now ride
   the turn note as `Related memories:`, but the persona (`agent.SYSTEM_PROMPT`) still says
