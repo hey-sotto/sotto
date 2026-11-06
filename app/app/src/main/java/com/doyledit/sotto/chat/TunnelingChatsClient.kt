@@ -40,7 +40,7 @@ class TunnelingChatsClient(
     connector: SidecarConnector,
     macPeer: MacPeer,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val json: Json = DEFAULT_JSON,
+    private val json: Json = RestJson,
     private val maxMessagePages: Int = MAX_MESSAGE_PAGES,
     private val maxChatPages: Int = MAX_CHAT_PAGES,
 ) : ChatsClient {
@@ -50,19 +50,11 @@ class TunnelingChatsClient(
      * Lists every chat, following `next_cursor` until it ends or [maxChatPages] pages have
      * been read (data-and-rest.md 4.5). Pages run most recently active first.
      */
-    override suspend fun list(hidden: HiddenFilter): List<Chat> {
-        val chats = mutableListOf<Chat>()
-        var cursor: String? = null
-        repeat(maxChatPages) {
-            val query = cursor?.let { "&cursor=${URLEncoder.encode(it, Charsets.UTF_8.name())}" }.orEmpty()
-            val response = exchange.send("GET", "/v1/chats?limit=$PAGE_LIMIT&hidden=${hidden.wire}$query", null)
-            check(response.ok) { "the Mac returned HTTP ${response.code} listing chats" }
-            val page = json.decodeFromString(ChatPage.serializer(), response.body)
-            chats += page.items.map { it.toChat() }
-            cursor = page.nextCursor ?: return chats
+    override suspend fun list(hidden: HiddenFilter): List<Chat> =
+        exchange.drainPages("/v1/chats?limit=$PAGE_LIMIT&hidden=${hidden.wire}", "chats", maxChatPages) { body ->
+            val page = json.decodeFromString(ChatPage.serializer(), body)
+            RestPage(page.items.map { it.toChat() }, page.nextCursor)
         }
-        return chats
-    }
 
     override suspend fun rename(
         id: String,
@@ -80,6 +72,12 @@ class TunnelingChatsClient(
         shared: Boolean?,
         projectId: String?,
     ): Chat {
+        // An empty body would PATCH `{}`, which the Mac reads as "clear the title" (4.8).
+        require(pinned != null || hidden != null || shared != null || projectId != null) {
+            "update needs at least one field to change"
+        }
+        // The Mac refuses hiding a chat with a 422; fail here with a clear reason instead.
+        require(hidden != true) { "a chat cannot be hidden from the app; only hidden = false (Keep) is allowed" }
         val body =
             buildJsonObject {
                 pinned?.let { put("pinned", it) }
@@ -156,11 +154,6 @@ class TunnelingChatsClient(
 
         /** The runaway guard: a chat whose list runs past this many pages fails to load. */
         const val MAX_MESSAGE_PAGES = 500
-        val DEFAULT_JSON =
-            Json {
-                ignoreUnknownKeys = true
-                encodeDefaults = true
-            }
     }
 }
 

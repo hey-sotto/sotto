@@ -163,6 +163,24 @@ class TunnelingProjectsRestClientTest {
         }
 
     @Test
+    fun missingOptionalFieldsDecodeToDefaults() =
+        runBlocking {
+            val projectPage = """{"items":[{"id":"p1","name":"Bare"}]}"""
+            val notes = """{"notes":[{"id":"n1","content":"Just text."}]}"""
+            val note = """{"id":"n1","content":"Edited."}"""
+            val (projects, _) =
+                client(
+                    server(response("200 OK", projectPage)),
+                    server(response("200 OK", notes)),
+                    server(response("200 OK", note)),
+                )
+
+            assertEquals(listOf(ProjectInfo("p1", "Bare", null, false)), projects.list())
+            assertEquals(NotesView(listOf(NoteInfo("n1", content = "Just text.")), 0, 0), projects.notes("p1"))
+            assertEquals(NoteInfo("n1", content = "Edited."), projects.editNote("n1", "Edited."))
+        }
+
+    @Test
     fun anUnpairedPhoneListsNothingAndRefusesChanges() {
         val projects = PairingAwareProjectsRestClient("/tmp/sidecar.sock") { null }
 

@@ -159,27 +159,70 @@ class TunnelingChatsClientTest {
     }
 
     @Test
-    fun warmPostsWithNoBodyAndSwallowsFailures() =
+    fun warmPostsTheWarmPathWithNoBody() =
         runBlocking {
-            val (chats, connector) =
-                client(server(noContent("202 Accepted")), server(response("404 Not Found", "{}")))
+            val (chats, connector) = client(server(noContent("202 Accepted")))
 
-            chats.warm("c1")
-            val request = connector.lastRequest()
-            assertTrue(request, request.contains("POST /v1/chats/c1/warm HTTP/1.1"))
-            assertTrue(request, !request.contains("Content-Length"))
+            val result = chats.warm("c1")
 
-            chats.warm("gone") // a 404 is logged, not thrown
+            assertEquals(Unit, result)
+            assertEquals(1, connector.requests.size)
+            // The stream starts with the hello and tunnel.open control frames; the HTTP request follows.
+            val request = connector.lastRequest().let { it.substring(it.indexOf("POST ")) }
+            assertTrue(request, request.startsWith("POST /v1/chats/c1/warm HTTP/1.1\r\n"))
+            assertTrue(request, !request.contains("Content-Length") && !request.contains("Content-Type"))
+            assertEquals("", request.substringAfter("\r\n\r\n"))
         }
 
     @Test
-    fun warmSwallowsATransportFault() =
+    fun warmSwallowsANon2xxAfterSendingTheRequest() =
+        runBlocking {
+            val notFound = response("404 Not Found", """{"error":{"code":"chat_not_found"}}""")
+            val (chats, connector) = client(server(notFound))
+
+            val result = chats.warm("gone")
+
+            assertEquals(Unit, result)
+            assertEquals(1, connector.requests.size)
+            val sent = connector.lastRequest()
+            assertTrue(sent, sent.contains("\nPOST /v1/chats/gone/warm HTTP/1.1\r\n"))
+        }
+
+    @Test
+    fun warmSwallowsATransportFaultAfterTryingToDial() =
         runBlocking {
             val tunnelErr = """{"id":"2","ok":false,"error":{"code":"dial_timeout","message":"x"}}"""
             val connector = FakeConnector((HELLO_OK + "\n" + tunnelErr + "\n").toByteArray())
 
-            TunnelingChatsClient(connector, MacPeer(MAC)).warm("c1")
+            val result = TunnelingChatsClient(connector, MacPeer(MAC)).warm("c1")
+
+            assertEquals(Unit, result)
+            assertEquals(1, connector.requests.size)
+            // The tunnel never opened, so no HTTP request line was written.
+            assertTrue(connector.lastRequest(), !connector.lastRequest().contains("POST /v1/chats"))
         }
+
+    @Test
+    fun updateWithNothingToChangeIsRefusedBeforeAnyRequest() {
+        val connector = FakeConnector()
+        val chats = TunnelingChatsClient(connector, MacPeer(MAC))
+
+        // `{}` would clear the chat's title (data-and-rest.md 4.8), so it must never be sent.
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { chats.update("c1") } }
+        assertEquals(0, connector.requests.size)
+    }
+
+    @Test
+    fun hidingAChatIsRefusedBeforeAnyRequest() {
+        val connector = FakeConnector()
+        val chats = TunnelingChatsClient(connector, MacPeer(MAC))
+
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { chats.update("c1", hidden = true) } }
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { chats.update("c1", pinned = true, hidden = true) }
+        }
+        assertEquals(0, connector.requests.size)
+    }
 
     @Test
     fun unknownFieldsIgnored() =

@@ -67,6 +67,9 @@ interface ChatsClient {
      * @param projectId the project to move the chat into. Always a real project id: moving
      *     to "No project" names the default project's id, never null.
      * @return the updated chat.
+     * @throws IllegalArgumentException when every field is null (an empty PATCH would clear the
+     *     chat's title) or when [hidden] is true (the Mac never lets a client hide a chat); both
+     *     are refused before any request is sent.
      */
     suspend fun update(
         id: String,
