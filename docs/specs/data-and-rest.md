@@ -187,7 +187,7 @@ A shared chat contributes short notes to its project. Every chat in the project,
 | `updated_at` | number | Unix seconds of the last change. |
 | `owner_edited` | boolean | Whether the owner edited the note. Extraction never rewrites, merges, or retires such a note. |
 
-A deleted note is a tombstone the store keeps (with its text) so a later extraction cannot write it back: the store refuses an extraction add that matches a tombstone in the project, ignoring case and runs of whitespace. It is never returned. Making the chat private keeps its tombstones; deleting or moving the chat, or deleting the project, removes them.
+A deleted note is a tombstone the store keeps (with its text) so a later extraction cannot write it back: the store refuses an extraction add that matches a tombstone in the project, ignoring case and runs of whitespace. It is never returned. Making the chat private keeps its tombstones; deleting or moving the chat (shared or private), or deleting the project, removes them. A project keeps its 200 newest tombstones: deleting a note beyond that prunes the oldest, which bounds the table and the tombstones every extraction write opens, at the cost that a note deleted that long ago could be written back.
 
 ## 4. REST endpoints
 
@@ -587,8 +587,9 @@ class ChatStore(ABC):
     # writing nothing.
     # A move (another project, None included) makes the chat private and clears
     # its watermark and frozen notes block; a move deletes its notes (tombstones
-    # included), a shared chat turning private deletes its live notes and keeps
-    # its tombstones, and either clears the frozen blocks in the old project.
+    # included, whether or not the chat was shared), a shared chat turning
+    # private deletes its live notes and keeps its tombstones, and either clears
+    # the frozen blocks in the old project when the chat fed its notes.
     # Returns None for an unknown chat; raises KeyError for an unknown project.
 
     def record_turn(
@@ -598,9 +599,13 @@ class ChatStore(ABC):
     # Counts a user turn, moves last_activity_at up to `at`, and promotes a
     # hidden chat on an app turn or at the turn count. Raises KeyError.
 
-    def set_notes_session(self, chat_id: ChatId, *, block: str | None, at: float) -> None: ...
-    def set_notes_watermark(self, chat_id: ChatId, at: float) -> None: ...
-    # The frozen notes block of a chat's session, and extraction's progress.
+    def start_notes_session(self, chat_id: ChatId, *, at: float) -> str | None: ...
+    # Renders the live notes of the chat's current project and freezes them on
+    # the chat, reading the notes in the same locked transaction that freezes
+    # them, so a note deleted or a chat moved meanwhile can never leave a stale
+    # block. Returns the block (None with no live notes or no project). Raises
+    # KeyError. Extraction's progress (notes_watermark) moves only through
+    # replace_chat_notes.
 
     def delete_chat(self, chat_id: ChatId) -> None: ...
     # Deletes the chat, its messages, its notes (tombstones included), and its
@@ -627,27 +632,38 @@ class ChatStore(ABC):
     # Project notes
     def add_note(self, project_id: ProjectId, chat_id: ChatId | None, content: str) -> ProjectNote: ...
     # KeyError for an unknown project or chat; ValueError when the chat is not
-    # in the project, so a note never cites another project's chat.
+    # in the project, so a note never cites another project's chat, or when the
+    # text is only whitespace. Every write stores a note on one line (whitespace
+    # runs, newlines included, collapse to one space), so no note can open a new
+    # line, and so a heading, in a system message.
     def list_notes(self, project_id: ProjectId, *, include_deleted: bool = False) -> list[ProjectNote]: ...
     def edit_note(self, note_id: str, content: str) -> ProjectNote | None: ...
     # Marks the note owner_edited; None for an unknown note or a tombstone.
     def tombstone_note(self, note_id: str) -> bool: ...
-    # False for an unknown note or one already deleted.
+    # False for an unknown note or one already deleted. Keeps the project's
+    # TOMBSTONE_CAP (200) newest tombstones and prunes the older ones.
     def replace_chat_notes(
         self, chat_id: ChatId, keep_ids: set[str], add: list[str], *,
         expected_project_id: ProjectId,
+        expected_watermark: float | None | Unset = UNSET,
+        watermark: float | Unset = UNSET,
     ) -> list[ProjectNote]: ...
     # Extraction's swap. Raises NotesWriteRefused (a ValueError) when the chat
-    # is no longer shared or no longer in expected_project_id, KeyError when it
-    # is gone; either way nothing is written. An add equal to one of the
-    # project's tombstones (ignoring case and runs of whitespace) is dropped, so
-    # a deleted note is never written back; the result lists only what was added.
+    # is no longer shared, no longer in expected_project_id, or (when the
+    # watermark is given) its notes_watermark is no longer expected_watermark,
+    # and KeyError when it is gone; either way nothing is written. The watermark
+    # pair moves extraction's progress in the same transaction, so a chat made
+    # private (which resets it) and shared again while an extraction ran is read
+    # from the start again instead of skipped past; giving only one of the two
+    # is a TypeError. An empty add, or one equal to one of the project's
+    # tombstones (ignoring case and runs of whitespace), is dropped, so a deleted
+    # note is never written back; the result lists only what was added.
     def delete_chat_notes(self, chat_id: ChatId) -> None: ...
     # What making a chat private does to its notes: deletes its live notes,
     # keeps its tombstones, resets its watermark.
 ```
 
-The SQL backend takes its row locks in one order, the project row first and then chat and note rows, on every path that touches notes or frozen notes blocks (the `sql_store` module docstring lists them). When a chat moves to another project between reading its project and locking it, the lock is retried; after five moves in a row it raises `StoreBusy` (a `RuntimeError`), which the REST layer answers with a `503` `busy_retry` (4.10).
+The SQL backend takes its row locks in one order, the project row first and then chat and note rows, on every path that touches notes or frozen notes blocks (the `sql_store` module docstring lists them). SQLite has no row locks, and pysqlite opens a transaction only at its first write, so a read before that write would sit outside the transaction; on SQLite each of those paths therefore starts with a write that changes nothing, which opens the transaction and takes the database write lock before anything is read, so the checks it reads (the chat is shared, it is in this project) hold until it commits. When a chat moves to another project between reading its project and locking it, the lock is retried; after five moves in a row it raises `StoreBusy` (a `RuntimeError`), which the REST layer answers with a `503` `busy_retry` (4.10).
 
 `Page[T]` is a small generic dataclass `{ items: list[T], next_cursor: str | None }`, serialized to the envelope in Section 3.4. The cursor encoding lives in one shared helper so every backend produces identical opaque cursors and a cursor minted by one backend decodes in any other.
 
@@ -768,7 +784,7 @@ The schema uses only SQLAlchemy types that map cleanly onto both SQLite and Post
 | `created_at` | `Float` (or `Numeric`) | `REAL` | `DOUBLE PRECISION` |
 | `memory_overrides` (and the legacy, unread `tool_overrides`) | `JSON` | `TEXT` (JSON1) | `JSONB` is allowed; portable default is `JSON` |
 
-Tables: `projects`, `chats` (`project_id` nullable foreign key to `projects.id`), `messages` (`chat_id` foreign key to `chats.id`, indexed), `project_notes` (`project_id` foreign key to `projects.id`, `chat_id` nullable foreign key to `chats.id`, `content` sealed under store encryption, `created_at`, `updated_at`, `owner_edited`, `deleted`, indexed on `(project_id, created_at)`). Besides its id, project, title, and `created_at`, a chat row carries `origin` (`Text`, default `app`), `hidden`, `pinned`, and `shared` (`Boolean`, default false), `last_activity_at` (`Float`, not null, backfilled from the chat's newest message, or `created_at` for a chat with none), `user_turns` (`Integer`, default 0, backfilled with the count of the chat's `user` messages), `notes_block` (sealed text, nullable), and `notes_session_at` and `notes_watermark` (`Float`, nullable). Add an index on `messages(chat_id, created_at, id)` for the chronological list query and on `chats(project_id, last_activity_at, id)` and `chats(hidden, last_activity_at, id)` for the filtered chat lists.
+Tables: `projects`, `chats` (`project_id` nullable foreign key to `projects.id`), `messages` (`chat_id` foreign key to `chats.id`, indexed), `project_notes` (`project_id` foreign key to `projects.id`, `chat_id` nullable foreign key to `chats.id`, `content` sealed under store encryption, `created_at`, `updated_at`, `owner_edited`, `deleted`, indexed on `(project_id, created_at)` and on `chat_id`). Besides its id, project, title, and `created_at`, a chat row carries `origin` (`Text`, default `app`), `hidden`, `pinned`, and `shared` (`Boolean`, default false), `last_activity_at` (`Float`, not null, backfilled from the chat's newest message, or `created_at` for a chat with none), `user_turns` (`Integer`, default 0, backfilled with the count of the chat's `user` messages), `notes_block` (sealed text, nullable), and `notes_session_at` and `notes_watermark` (`Float`, nullable). Add an index on `messages(chat_id, created_at, id)` for the chronological list query and on `chats(project_id, last_activity_at, id)` and `chats(hidden, last_activity_at, id)` for the filtered chat lists.
 
 A SQLAlchemy `MetaData(naming_convention=...)` is set on the declarative `Base` so that primary keys, foreign keys, unique constraints, and indexes get **identical, deterministic names on both dialects**. This keeps Alembic autogenerate from producing spurious diffs across backends. Use the standard convention from the Alembic docs:
 

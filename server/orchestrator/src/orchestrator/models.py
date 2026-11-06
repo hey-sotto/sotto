@@ -164,6 +164,10 @@ class ProjectNote(Base):
     __table_args__ = (
         # A project's notes, oldest first.
         Index(None, "project_id", "created_at"),
+        # A chat's notes: the live-notes check, the deletes on a move, a make
+        # private and an extraction write, and the foreign-key check on every chat
+        # delete.
+        Index(None, "chat_id"),
     )
 
 

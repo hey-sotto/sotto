@@ -67,8 +67,8 @@
   - `create_chat(project_id=None, title=None, *, origin="app", hidden=False) -> Chat`
   - `update_chat(chat_id, *, pinned=UNSET, hidden=UNSET, shared=UNSET, project_id=UNSET) -> Chat | None`. Moving a chat sets `shared=False`.
   - `record_turn(chat_id, *, at: float, promote_if_app_turn: bool, promote_after_user_turns: int) -> Chat`. This bumps `user_turns` and `last_activity_at`, and clears `hidden` when `promote_if_app_turn` is set or `user_turns >= promote_after_user_turns`.
-  - `set_notes_session(chat_id, *, block: str | None, at: float) -> None`
-  - `set_notes_watermark(chat_id, at: float) -> None`
+  - `start_notes_session(chat_id, *, at: float) -> str | None` (renders and freezes the chat's project notes in one locked transaction; replaced `set_notes_session`, whose caller-rendered block could go stale between the read and the freeze)
+  - `replace_chat_notes(..., expected_watermark=, watermark=)` moves the extraction watermark with its check (replaced `set_notes_watermark`)
   - `list_chats(project_id=UNSET, *, hidden: bool | _Unset = UNSET, limit=50, cursor=None)`. This is ordered by `(last_activity_at, id)` descending, and the cursor encodes that pair.
   - `add_note(project_id, chat_id, content) -> ProjectNote`
   - `list_notes(project_id, *, include_deleted=False) -> list[ProjectNote]` (oldest first)
@@ -195,11 +195,11 @@ PR 1 is done when the gate is green, CLAUDE.md is updated, and the PR is opened 
 - Modify: `src/orchestrator/main.py` (`_run_routed_turn` and `_anchor_context`), `src/orchestrator/voice.py`, and `src/orchestrator/eval/fidelity.py` (sets `project_notes=None`).
 - Create: `src/orchestrator/chat_organization.py`:
   - `NOTES_SESSION_GAP_S = 1800`
-  - `resolve_notes_block(chat: Chat, project_block: str | None, now: float) -> tuple[str | None, bool]`. It returns the block this turn uses and whether a new session started. A new session starts when `notes_session_at` is None or `now - chat.last_activity_at > NOTES_SESSION_GAP_S`, and then the current `project_block` is taken. Otherwise the frozen `chat.notes_block` is kept.
+  - `needs_notes_session(chat: Chat, now: float) -> bool`. A new session starts when `notes_session_at` is None or `now - chat.last_activity_at > NOTES_SESSION_GAP_S`; the turn then calls `store.start_notes_session(chat.id, at=now)`, which renders the current notes and freezes them in one locked transaction, and uses the block it returns. Otherwise the frozen `chat.notes_block` is kept. Read `chat` before the turn's `record_user_turn` (PR 1 calls it while storing the user message), since that moves `last_activity_at` to now and the gap would then always be zero.
 - Test: `tests/test_project_notes_prompt.py` (new), `tests/test_prompt_assembler.py`, `tests/test_turn_notes.py`
 
 **Interfaces:**
-- Consumes `render_notes_block`, `list_notes` and `set_notes_session`.
+- Consumes `start_notes_session`, which renders the block itself.
 - Produces `TurnContext.project_notes`, and memories carried by the memoized turn note (so an earlier message renders the same bytes on every later turn).
 
 - [ ] **Step 1: Write failing tests:**
@@ -249,7 +249,7 @@ PR 1 is done when the gate is green, CLAUDE.md is updated, and the PR is opened 
 ### Task 6: Project pre-warm on open and after notes change
 
 **Files:**
-- Modify: `src/orchestrator/rest.py`. The body of `POST /v1/chats/{id}/warm` computes the chat's next system message (Task 4's `resolve_notes_block` without writing it) and submits `background_work.submit(f"warm:{system_sha}", ...)`.
+- Modify: `src/orchestrator/rest.py`. The body of `POST /v1/chats/{id}/warm` computes the chat's next system message (Task 4's `needs_notes_session`, and when it is true the current notes rendered by `render_notes_block` over `list_notes`, without freezing them) and submits `background_work.submit(f"warm:{system_sha}", ...)`.
 - Modify: `src/orchestrator/main.py`. Add `anchor_chat_prompt(client, tag, ctx)`, which reuses `prompt_anchor.anchor_prompt_cache` with that chat's context. The startup and switch anchors stay as they are (`models_rest.schedule_anchor`).
 - Modify: `src/orchestrator/project_notes.py`. Any note change (add, edit, tombstone, replace) submits a warm of that project's current block.
 - Test: `tests/test_project_warm.py` (new)

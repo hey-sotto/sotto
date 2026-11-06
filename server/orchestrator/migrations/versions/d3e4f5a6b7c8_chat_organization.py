@@ -29,7 +29,9 @@ The chat list index moves from ``(project_id, created_at, id)`` to
 index serves the hidden and listed chat lists.
 
 The new ``project_notes`` table holds the short notes a shared chat contributes to
-its project (``content`` sealed under store encryption, plain ``TEXT`` in the DDL).
+its project (``content`` sealed under store encryption, plain ``TEXT`` in the DDL),
+indexed by ``(project_id, created_at)`` for a project's list and by ``chat_id`` for
+a chat's notes and the foreign-key check on a chat delete.
 Batch mode is used so the migration applies on SQLite as well as Postgres.
 
 Revision ID: d3e4f5a6b7c8
@@ -124,11 +126,13 @@ def upgrade() -> None:
             ["project_id", "created_at"],
             unique=False,
         )
+        batch_op.create_index(batch_op.f("ix_project_notes_chat_id"), ["chat_id"], unique=False)
 
 
 def downgrade() -> None:
     """Drop project_notes, restore the created_at chat index, and drop the columns."""
     with op.batch_alter_table("project_notes", schema=None) as batch_op:
+        batch_op.drop_index(batch_op.f("ix_project_notes_chat_id"))
         batch_op.drop_index(batch_op.f("ix_project_notes_project_id"))
     op.drop_table("project_notes")
 

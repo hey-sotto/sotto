@@ -139,7 +139,10 @@ def test_chat_organization_backfills_existing_chats(
         "ix_chats_project_id": ["project_id", "last_activity_at", "id"],
         "ix_chats_hidden": ["hidden", "last_activity_at", "id"],
     }
-    assert note_indexes == {"ix_project_notes_project_id": ["project_id", "created_at"]}
+    assert note_indexes == {
+        "ix_project_notes_project_id": ["project_id", "created_at"],
+        "ix_project_notes_chat_id": ["chat_id"],
+    }
     assert nullable["last_activity_at"] is False
 
 

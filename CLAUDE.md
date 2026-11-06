@@ -333,8 +333,15 @@ the **phone edge** and in **packaging**:
   `render_notes_block`, against `NOTES_TOKEN_CAP` 600). Making a chat private deletes its
   live notes but keeps its tombstones, and `replace_chat_notes` drops an add that matches a
   project tombstone (`store.note_match_key`: case and whitespace folded), so a re-shared
-  chat cannot write a deleted note back; tombstones go only with a chat delete, a move, or a
-  project delete. `add_note` refuses (`ValueError`) a chat outside the note's project.
+  chat cannot write a deleted note back; tombstones go with a chat delete, any move (a private
+  chat's too), or a project delete, and a project keeps only its `store.TOMBSTONE_CAP` (200)
+  newest, so they stay bounded. `add_note` refuses (`ValueError`) a chat outside the note's
+  project. Every note write stores one line (`project_notes.one_line`), so an extracted note can
+  never open a heading in a system message. A session's frozen block is rendered by the store
+  itself (`start_notes_session`, notes read and frozen in one locked transaction), never passed
+  in, so a note deleted or a chat moved meanwhile cannot leave a stale block; and extraction's
+  watermark moves only inside `replace_chat_notes` (`expected_watermark=` / `watermark=`, a
+  compare-and-set), so a chat made private and shared again mid-extraction is re-read whole.
   `chats.notes_block` is a deferred column (the `sync_records.fields` precedent): only
   `get_chat` reads it, every other returned `Chat` carries `None`, so a listing never opens
   sealed blocks. `POST /v1/chats/{id}/warm` answers `202` and warms nothing yet. Four typed
@@ -343,7 +350,10 @@ the **phone edge** and in **packaging**:
   `409` `notes_write_refused`, `InvalidChatOrigin` a `400` `invalid_origin`, and `StoreBusy`
   (a `_lock_chat` that saw the chat move five times) a `503` `busy_retry` with
   `Retry-After: 1`. A new store path must keep the SQL store's lock order (project row
-  first; the `sql_store` module docstring). The in-memory store runs every write, and every
+  first; the `sql_store` module docstring), and on SQLite it must take the write lock before
+  its first read (`sql_store._hold_sqlite_write_lock`, which `_lock_projects` and `_lock_chat`
+  call): pysqlite opens its transaction only at the first write, so a check read before it is
+  not protected and a racing move or unshare would be overruled. The in-memory store runs every write, and every
   read that walks a table, under one lock and returns copies. The store's sentinel type is
   the public `store.Unset`. The REST test fixtures (`client`, `isolated_store`,
   `isolated_memory_store`) live in `tests/conftest.py`, not autouse: a module opts in with

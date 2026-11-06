@@ -22,10 +22,17 @@ blocks, or deletes a chat locks the project row first (``SELECT ... FOR UPDATE``
 several projects in id order), and only then its chat and note rows. Clearing the
 frozen blocks updates every chat row in a project, so without one order two such
 paths deadlock on Postgres. The paths are ``replace_chat_notes``, ``add_note``,
-``edit_note``, ``tombstone_note``, ``update_chat`` when it changes ``shared`` or the
-project, ``delete_chat``, ``delete_chat_notes`` and ``delete_project``. Paths that
-write a single chat row and wait on nothing after it (``record_turn``, a pin) need
-no project lock. SQLite has no row locks, so there the order is moot.
+``edit_note``, ``tombstone_note``, ``start_notes_session``, ``update_chat`` when it
+changes ``shared`` or the project, ``delete_chat``, ``delete_chat_notes`` and
+``delete_project``. Paths that write a single chat row and wait on nothing after it
+(``record_turn``, a pin) need no project lock.
+
+SQLite has no row locks, so there the order is moot, but the reads still have to
+hold until the write: pysqlite opens a transaction only at the first write, so a
+read before it runs outside any transaction and another connection can commit
+right after it. Each of those paths therefore starts, on SQLite, with a write that
+changes nothing (:func:`_hold_sqlite_write_lock`), which opens the transaction and
+takes the database's write lock before anything is read.
 """
 
 from __future__ import annotations
@@ -60,8 +67,9 @@ from orchestrator.models import Message as MessageRow
 from orchestrator.models import Project as ProjectRow
 from orchestrator.models import ProjectNote as ProjectNoteRow
 from orchestrator.models import ToolPolicy as ToolPolicyRow
+from orchestrator.project_notes import render_notes_block
 from orchestrator.store import (
-    _DROP_NOTES,
+    TOMBSTONE_CAP,
     UNSET,
     Chat,
     ChatId,
@@ -80,7 +88,6 @@ from orchestrator.store import (
     ToolPolicy,
     ToolScope,
     Unset,
-    _chat_update_values,
     _check_note_chat,
     _check_notes_write,
     _check_origin,
@@ -88,7 +95,11 @@ from orchestrator.store import (
     decode_cursor,
     drop_tombstoned,
     encode_cursor,
+    note_text,
+    notes_to_add,
+    plan_chat_update,
     require_default_project_id,
+    require_watermark_pair,
     resolve_enablement,
     split_policies,
     validate_tool_policy,
@@ -223,12 +234,15 @@ class SqlChatStore(ChatStore):
         a Postgres foreign key is never left dangling mid-delete and a failure
         rolls the whole cascade back rather than half-deleting a project.
 
-        The project row is locked first and then its chat rows (on Postgres;
-        SQLite has no row locks), the module's lock order, so a note extraction in
-        the project finishes before the cascade deletes its notes, instead of
-        committing notes under the cascade.
+        The project row is locked first and then its chat rows (on Postgres; on
+        SQLite, which has no row locks, the database write lock is taken before
+        anything is read), the module's lock order, so a note extraction in the
+        project finishes before the cascade deletes its notes, instead of
+        committing notes under the cascade, and no chat is created in the project
+        between reading its chats and deleting them.
         """
         with self._session_factory.begin() as session:
+            _hold_sqlite_write_lock(session)
             row = session.get(ProjectRow, project_id, with_for_update=True)
             if row is None:
                 raise KeyError(f"unknown project: {project_id}")
@@ -379,23 +393,24 @@ class SqlChatStore(ChatStore):
             ):
                 raise KeyError(f"unknown project: {project_id}")
             current = _to_chat(row)
-            values = _chat_update_values(
+            plan = plan_chat_update(
                 current,
                 pinned,
                 hidden,
                 shared,
                 project_id,
-                has_live_notes=_has_live_notes(session, chat_id),
+                has_live_notes=lambda: _has_live_notes(session, chat_id),
                 default_project_id=default_id,
             )
-            drop: NotesDrop | None = values.pop(_DROP_NOTES, None)  # type: ignore[assignment]
-            if drop is not None:
-                _drop_chat_notes(session, chat_id, current.project_id, drop)
-            if values:
+            if plan.drop is not None:
+                _delete_notes_of(session, chat_id, plan.drop)
+            if plan.clear_blocks and current.project_id is not None:
+                _clear_frozen_blocks(session, current.project_id)
+            if plan.values:
                 session.execute(
                     update(ChatRow)
                     .where(ChatRow.id == chat_id)
-                    .values(**values)
+                    .values(**plan.values)
                     .execution_options(synchronize_session=False)
                 )
                 session.refresh(row)
@@ -443,33 +458,36 @@ class SqlChatStore(ChatStore):
             row = session.get(ChatRow, chat_id)
             return _to_chat(row)
 
-    def set_notes_session(self, chat_id: ChatId, *, block: str | None, at: float) -> None:
-        """Freeze a notes block on a chat. See ChatStore.set_notes_session."""
-        self._update_chat_columns(chat_id, notes_block=block, notes_session_at=at)
+    def start_notes_session(self, chat_id: ChatId, *, at: float) -> str | None:
+        """Render and freeze a chat's notes block. See ChatStore.start_notes_session.
 
-    def set_notes_watermark(self, chat_id: ChatId, at: float) -> None:
-        """Record extraction progress. See ChatStore.set_notes_watermark."""
-        self._update_chat_columns(chat_id, notes_watermark=at)
-
-    def _update_chat_columns(self, chat_id: ChatId, **values: object) -> None:
-        """Write columns of one chat, raising KeyError when it does not exist.
-
-        Arguments:
-            chat_id: Identifier of the chat.
-            **values: Column names and their new values.
-
-        Raises:
-            KeyError: If the chat does not exist.
+        Locks the chat's project, then the chat, the module's lock order, so the
+        notes read here are the ones still live when the block is frozen.
         """
         with self._session_factory.begin() as session:
-            result = session.execute(
+            chat = _lock_chat(session, chat_id)
+            if chat is None:
+                raise KeyError(f"unknown chat: {chat_id}")
+            block = None
+            if chat.project_id is not None:
+                rows = (
+                    session.execute(
+                        select(ProjectNoteRow).where(
+                            ProjectNoteRow.project_id == chat.project_id,
+                            ProjectNoteRow.deleted == false(),
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                block = render_notes_block(_to_note(r) for r in rows)
+            session.execute(
                 update(ChatRow)
                 .where(ChatRow.id == chat_id)
-                .values(**values)
+                .values(notes_block=block, notes_session_at=at)
                 .execution_options(synchronize_session=False)
             )
-            if result.rowcount != 1:
-                raise KeyError(f"unknown chat: {chat_id}")
+            return block
 
     def delete_chat(self, chat_id: ChatId) -> None:
         """Delete a chat and everything scoped to it. See ChatStore.delete_chat.
@@ -485,7 +503,7 @@ class SqlChatStore(ChatStore):
             chat = _lock_chat(session, chat_id)
             if chat is None:
                 raise KeyError(f"unknown chat: {chat_id}")
-            if _feeds_notes(_to_chat(chat), _has_live_notes(session, chat_id)):
+            if _feeds_notes(_to_chat(chat), lambda: _has_live_notes(session, chat_id)):
                 _drop_chat_notes(session, chat_id, chat.project_id, "all")
             else:
                 _delete_notes_of(session, chat_id, "all")
@@ -586,6 +604,7 @@ class SqlChatStore(ChatStore):
 
         Locks the project row first, the module's lock order.
         """
+        text = note_text(content)
         with self._session_factory.begin() as session:
             _lock_projects(session, [project_id])
             if session.get(ProjectRow, project_id) is None:
@@ -597,7 +616,7 @@ class SqlChatStore(ChatStore):
                 # The project lock holds off a move into or out of it, so this
                 # check stands until the insert commits.
                 _check_note_chat(_to_chat(chat), project_id)
-            return _insert_note(session, project_id, chat_id, content)
+            return _insert_note(session, project_id, chat_id, text)
 
     def list_notes(
         self, project_id: ProjectId, *, include_deleted: bool = False
@@ -619,11 +638,12 @@ class SqlChatStore(ChatStore):
 
         Locks the note's project, then the note, the module's lock order.
         """
+        text = note_text(content)
         with self._session_factory.begin() as session:
             row = _lock_note(session, note_id)
             if row is None or row.deleted:
                 return None
-            row.content = content
+            row.content = text
             row.owner_edited = True
             row.updated_at = max(row.updated_at, time.time())
             _clear_frozen_blocks(session, row.project_id)
@@ -640,6 +660,22 @@ class SqlChatStore(ChatStore):
                 return False
             row.deleted = True
             row.updated_at = max(row.updated_at, time.time())
+            session.flush()
+            pruned = (
+                session.execute(
+                    select(ProjectNoteRow.id)
+                    .where(
+                        ProjectNoteRow.project_id == row.project_id,
+                        ProjectNoteRow.deleted == true(),
+                    )
+                    .order_by(ProjectNoteRow.updated_at.desc(), ProjectNoteRow.id.desc())
+                    .offset(TOMBSTONE_CAP)
+                )
+                .scalars()
+                .all()
+            )
+            if pruned:
+                session.execute(delete(ProjectNoteRow).where(ProjectNoteRow.id.in_(pruned)))
             _clear_frozen_blocks(session, row.project_id)
             return True
 
@@ -650,25 +686,30 @@ class SqlChatStore(ChatStore):
         add: list[str],
         *,
         expected_project_id: ProjectId,
+        expected_watermark: float | None | Unset = UNSET,
+        watermark: float | Unset = UNSET,
     ) -> list[ProjectNote]:
         """Swap a chat's extracted notes. See ChatStore.replace_chat_notes.
 
         The expected project and then the chat row are locked (on Postgres, the
-        module's lock order) in the writing transaction, so the shared and project
-        checks hold at the write. SQLite takes no lock on that read, so a delete
-        can still commit between it and the writes; the notes' foreign key then
-        refuses the insert, and that is reported as the chat being gone. Only ids
+        module's lock order; on SQLite, the database write lock is taken first) in
+        the writing transaction, so the shared, project and watermark checks hold
+        at the write. Should the notes' foreign key still refuse the insert, that
+        is reported as the chat being gone. Only ids
         and flags are compared in SQL, never the sealed note text: the project's
         tombstones are opened here, in the locked transaction, to refuse an add
-        that would write a deleted note back.
+        that would write a deleted note back, and only when there is something to
+        add.
         """
+        require_watermark_pair(expected_watermark, watermark)
+        candidates = notes_to_add(add)
         try:
             with self._session_factory.begin() as session:
                 _lock_projects(session, [expected_project_id])
                 chat = session.get(ChatRow, chat_id, with_for_update=True)
                 if chat is None:
                     raise KeyError(f"unknown chat: {chat_id}")
-                _check_notes_write(_to_chat(chat), expected_project_id)
+                _check_notes_write(_to_chat(chat), expected_project_id, expected_watermark)
                 session.execute(
                     delete(ProjectNoteRow).where(
                         ProjectNoteRow.chat_id == chat_id,
@@ -677,6 +718,13 @@ class SqlChatStore(ChatStore):
                         ProjectNoteRow.id.not_in(list(keep_ids)),
                     )
                 )
+                if not isinstance(watermark, Unset):
+                    session.execute(
+                        update(ChatRow)
+                        .where(ChatRow.id == chat_id)
+                        .values(notes_watermark=watermark)
+                        .execution_options(synchronize_session=False)
+                    )
                 tombstones = (
                     session.execute(
                         select(ProjectNoteRow.content).where(
@@ -686,10 +734,12 @@ class SqlChatStore(ChatStore):
                     )
                     .scalars()
                     .all()
+                    if candidates
+                    else []
                 )
                 added = [
                     _insert_note(session, expected_project_id, chat_id, content)
-                    for content in drop_tombstoned(add, tombstones)
+                    for content in drop_tombstoned(candidates, tombstones)
                 ]
         except IntegrityError as exc:
             if self.get_chat(chat_id) is None:
@@ -707,7 +757,7 @@ class SqlChatStore(ChatStore):
             chat = _lock_chat(session, chat_id)
             if chat is None:
                 raise KeyError(f"unknown chat: {chat_id}")
-            if _feeds_notes(_to_chat(chat), _has_live_notes(session, chat_id)):
+            if _feeds_notes(_to_chat(chat), lambda: _has_live_notes(session, chat_id)):
                 _drop_chat_notes(session, chat_id, chat.project_id, "live")
             else:
                 _delete_notes_of(session, chat_id, "live")
@@ -978,15 +1028,40 @@ def _page[T](rows: list[T], limit: int, *, sort_attr: str = "created_at") -> Pag
 _LOCK_ATTEMPTS = 5
 
 
+def _hold_sqlite_write_lock(session: Session) -> None:
+    """On SQLite, open the transaction and take the write lock before any read.
+
+    pysqlite issues ``BEGIN`` only before a write, so the reads a locked path
+    checks (the chat is shared, it is in this project) would otherwise run outside
+    the transaction, and a move or an unshare another connection commits between
+    such a read and the write would be overruled. An ``UPDATE`` that matches no row
+    still opens the transaction and takes SQLite's write lock, so no other writer
+    commits until this transaction ends. Postgres locks rows instead, so there this
+    does nothing.
+
+    Arguments:
+        session: The open transactional session, before its first read.
+    """
+    if session.get_bind().dialect.name == "sqlite":
+        session.execute(
+            update(ProjectRow)
+            .where(false())
+            .values(name=ProjectRow.name)
+            .execution_options(synchronize_session=False)
+        )
+
+
 def _lock_projects(session: Session, project_ids: Iterable[ProjectId | None]) -> None:
     """Lock project rows in id order, the first step of the module's lock order.
 
-    A missing project locks nothing. ``FOR UPDATE`` is dropped on SQLite.
+    A missing project locks nothing. On SQLite, which drops ``FOR UPDATE``, it
+    takes the database write lock instead (:func:`_hold_sqlite_write_lock`).
 
     Arguments:
         session: The open transactional session.
         project_ids: The projects to lock; None entries are ignored.
     """
+    _hold_sqlite_write_lock(session)
     wanted = sorted({project_id for project_id in project_ids if project_id is not None})
     if wanted:
         session.execute(
@@ -1005,8 +1080,9 @@ def _lock_chat(
     The chat's project is read without a lock first, since it is needed to take
     the project lock. If the chat moved before its row was locked, the project
     locks just taken are the wrong ones: on Postgres they are released by rolling
-    back to a savepoint and the read starts again. SQLite has no row locks and
-    unreliable savepoints under pysqlite, so there the read simply repeats.
+    back to a savepoint and the read starts again. On SQLite the database write
+    lock is taken before that first read (:func:`_hold_sqlite_write_lock`), so the
+    chat cannot move under it.
 
     Arguments:
         session: The open transactional session.
@@ -1019,6 +1095,7 @@ def _lock_chat(
     Raises:
         StoreBusy: If the chat moved on every attempt.
     """
+    _hold_sqlite_write_lock(session)
     use_savepoint = session.get_bind().dialect.name == "postgresql"
     for _ in range(_LOCK_ATTEMPTS):
         found = session.execute(select(ChatRow.project_id).where(ChatRow.id == chat_id)).first()
