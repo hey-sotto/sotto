@@ -1353,3 +1353,24 @@ def test_prompts_say_what_is_discarded(instruction: str) -> None:
         "plain fact",
     ):
         assert term in lowered, term
+
+
+@pytest.mark.parametrize("brk", ["\t", "\n", "\r", "\r\n", "\u2028", "\u2029"])
+def test_clean_note_keeps_a_note_wrapped_across_lines(brk: str) -> None:
+    """A tab, a line break, or a paragraph break is folded to one space, not refused."""
+    assert clean_note(f"The shed is{brk}green and{brk}{brk}dry.") == "The shed is green and dry."
+
+
+@pytest.mark.parametrize("char", ["\u000b", "\u000c", "\u001f", "\u0085", "\u0000"])
+def test_clean_note_refuses_other_control_characters(char: str) -> None:
+    """Only the ordinary line and tab breaks are folded; every other control is refused."""
+    assert clean_note(f"The shed is{char}green.") is None
+
+
+@pytest.mark.parametrize(
+    "text", ["The fridge is set to 4\u00b0C.", "The office stays at 72\u00b0F in winter."]
+)
+def test_clean_note_keeps_temperatures(text: str) -> None:
+    """The degree sign is allowed by code point, though other symbols of its kind are not."""
+    assert clean_note(text) == text
+    assert clean_note("The sign says \u00a9 2026 Rivera.") is None

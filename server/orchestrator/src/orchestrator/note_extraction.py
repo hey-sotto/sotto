@@ -299,6 +299,12 @@ _ALLOWED_CATEGORIES = frozenset(
         "Sm",
     }
 )
+# Characters allowed by code point although their category is not: the degree sign
+# (So), so a temperature such as "4\u00b0C" is ordinary text.
+_ALLOWED_CHARS = frozenset("\u00b0")
+# The line and tab breaks a note that only wrapped may carry. Each is folded to a
+# space before the checks; every other control character is refused.
+_LINE_BREAKS = re.compile("[\t\n\r\u2028\u2029]")
 # Default-ignorable code points a renderer draws as nothing, refused even where their
 # category is allowed (the Hangul fillers are letters): the Hangul fillers, the
 # combining grapheme joiner, the Mongolian variation selectors, and the variation
@@ -334,14 +340,14 @@ def _script(char: str) -> str:
 def _hides_text(text: str) -> bool:
     """Whether a note could hide a word from the filter.
 
-    Only ordinary characters are allowed (:data:`_ALLOWED_CATEGORIES`, less the
-    default-ignorable code points in :data:`_IGNORABLE`): a zero-width or invisible
-    character, a combining mark, or a private-use character can split or disguise a
-    word the model still reads whole. A word that mixes scripts (a Cyrillic "e" in
-    a Latin word) can look like a word the filter would refuse, so it is refused
-    too, except a micro or ohm unit (:data:`_GREEK_UNIT`). The text is
-    NFKC-normalized first, which folds fullwidth and compatibility forms and
-    composes an accent with its letter.
+    Only ordinary characters are allowed (:data:`_ALLOWED_CATEGORIES` and the
+    degree sign, less the default-ignorable code points in :data:`_IGNORABLE`): a
+    zero-width or invisible character, a combining mark, or a private-use character
+    can split or disguise a word the model still reads whole. A word that mixes
+    scripts (a Cyrillic "e" in a Latin word) can look like a word the filter would
+    refuse, so it is refused too, except a micro or ohm unit (:data:`_GREEK_UNIT`).
+    The text is NFKC-normalized first, which folds fullwidth and compatibility forms
+    and composes an accent with its letter.
 
     Arguments:
         text: The normalized note.
@@ -351,7 +357,9 @@ def _hides_text(text: str) -> bool:
         in two scripts.
     """
     if any(
-        char in _IGNORABLE or unicodedata.category(char) not in _ALLOWED_CATEGORIES for char in text
+        char in _IGNORABLE
+        or (char not in _ALLOWED_CHARS and unicodedata.category(char) not in _ALLOWED_CATEGORIES)
+        for char in text
     ):
         return True
     for word in re.findall(r"\w+", text):
@@ -477,13 +485,14 @@ def clean_note(value: object) -> str | None:
     allowed otherwise.
 
     The text is NFKC-normalized first, and that is the form kept and stored, so a
-    fullwidth or compatibility form cannot spell a word past the checks. A note with
-    a character that is not ordinary text (anything but letters, numbers,
-    punctuation, the space, and currency and math symbols, or a default-ignorable
-    code point such as a Hangul filler or a variation selector) or a word that mixes
-    scripts (other than a micro or ohm unit) is refused. Anything else is dropped
-    rather than repaired. The filter is a defense in depth behind the block's
-    quoted-data framing, not a guarantee.
+    fullwidth or compatibility form cannot spell a word past the checks. A tab, a
+    line break, or a paragraph break is folded to a space first, so a note that only
+    wrapped is kept. A note with a character that is not ordinary text (anything but
+    letters, numbers, punctuation, the space, currency and math symbols, and the
+    degree sign, or a default-ignorable code point such as a Hangul filler or a
+    variation selector) or a word that mixes scripts (other than a micro or ohm
+    unit) is refused. Anything else is dropped rather than repaired. The filter is a
+    defense in depth behind the block's quoted-data framing, not a guarantee.
 
     Arguments:
         value: One entry of the model's answer.
@@ -493,7 +502,9 @@ def clean_note(value: object) -> str | None:
     """
     if not isinstance(value, str):
         return None
-    text = unicodedata.normalize("NFKC", value)
+    # Only the ordinary breaks are folded before the check: one_line would also fold
+    # a vertical tab, a form feed, or a separator control, which are refused.
+    text = _LINE_BREAKS.sub(" ", unicodedata.normalize("NFKC", value))
     if _hides_text(text):
         return None
     text = one_line(text)

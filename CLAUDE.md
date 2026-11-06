@@ -435,7 +435,8 @@ the **phone edge** and in **packaging**:
   directive construction aimed at Sotto, AI, model, system or assistant, plural too ("wants Sotto to",
   "the model will", "Sotto speaks"), and no link, bare domain, email or file path; the text is
   NFKC-normalized first and stored that way, and only ordinary characters pass (letters,
-  numbers, punctuation, the space, currency and math symbols; never a mark, a format or
+  numbers, punctuation, the space, currency and math symbols, the degree sign, and line
+  breaks folded to spaces; never a mark, a format or other
   control character, private use, an emoji, or a default-ignorable such as a Hangul filler),
   nor does a word mixing scripts except a micro or ohm unit ("30µm", "10kΩ"); both prompts
   name what the filter discards so the model writes plain facts; plain nouns such as model, system, tool, Sotto and AI are otherwise allowed,
