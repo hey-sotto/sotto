@@ -119,11 +119,12 @@ public final class ChatsModel: ObservableObject {
         if owned {
             phase = .loading
         }
-        let listed = await refreshChats()
-        // The projects are read on load (which is also every opening of the section),
-        // not after every turn: a turn does not change them. A failure is shown once the
-        // load has opened its chat, since opening a chat clears the banner.
-        let projectsFailure: Error? = listed ? await refreshProjects() : nil
+        // The projects are read on load, not after every turn, and alongside the chats
+        // (independent endpoints). A projects failure shows once the chat is open.
+        async let chatsRead = refreshChats()
+        async let projectsRead = refreshProjects()
+        let (listed, projectsReadFailure) = await (chatsRead, projectsRead)
+        let projectsFailure: Error? = listed ? projectsReadFailure : nil
         defer {
             if let projectsFailure {
                 report(projectsFailure)

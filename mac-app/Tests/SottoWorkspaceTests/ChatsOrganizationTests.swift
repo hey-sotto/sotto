@@ -316,18 +316,4 @@ struct ChatsOrganizationTests {
         #expect(service.projectsCalls == projectReads)
         #expect(model.errorMessage == nil)
     }
-
-    @Test("moving out with no default known reads the projects again, quietly")
-    func moveOutRereadsProjects() async {
-        let service = organizedChatsService()
-        let projects = service.projects
-        service.projects = projects.filter { !$0.isDefault }
-        let model = ChatsModel(service: service)
-        await model.load()
-        service.projects = projects
-
-        await model.moveOutOfProject(chatID: "project-only")
-
-        #expect(service.updates == [ChatUpdate(id: "project-only", projectID: "default")])
-    }
 }

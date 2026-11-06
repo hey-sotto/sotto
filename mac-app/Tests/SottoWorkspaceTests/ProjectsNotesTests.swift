@@ -26,6 +26,21 @@ struct ProjectsNotesTests {
         #expect(model.selection == "work")
     }
 
+    @Test("opening a project reads its chats and its notes together")
+    func openReadsChatsAndNotesTogether() async {
+        let service = FakeProjectsService()
+        service.projects = [makeProject("p1", name: "Work")]
+        service.notes["p1"] = NotesView(notes: [makeNote("n1", chatID: "a")], tokensUsed: 5, tokenCap: 600)
+        service.chatsWaitForNotes = true
+        let model = ProjectsModel(service: service)
+
+        await model.load()
+
+        #expect(service.notesStartedBeforeChatsAnswered)
+        #expect(model.noteGroups.count == 1)
+        #expect(model.errorMessage == nil)
+    }
+
     @Test("notes group by source chat, newest group first, newest note first")
     func notesGroupedByChatNewestFirst() {
         let notes = [

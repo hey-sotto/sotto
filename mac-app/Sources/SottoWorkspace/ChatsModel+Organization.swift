@@ -114,8 +114,11 @@ public extension ChatsModel {
     }
 
     /// Whether a chat can be taken out of its project, which names the default project.
+    ///
+    /// Offered for every chat in a shown project, whether or not the default project is
+    /// known yet: the move reads the projects again when it is not.
     func canMoveOut(_ chat: Chat) -> Bool {
-        isInProject(chat) && defaultProject != nil
+        isInProject(chat)
     }
 
     /// The projects a chat can move into: every shown project but its own.
@@ -157,7 +160,8 @@ public extension ChatsModel {
     /// before giving up.
     func moveOutOfProject(chatID: String) async {
         if defaultProject == nil, let failure = await refreshProjects() {
-            Self.logger.info("reading projects failed: \(String(describing: failure))")
+            report(failure)
+            return
         }
         guard let defaultID = defaultProject?.id else {
             errorMessage = "The brain has no default project yet, so this chat cannot leave its project."

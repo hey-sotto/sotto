@@ -158,24 +158,22 @@ public final class ProjectsModel: ObservableObject {
             notesToken += 1
             return
         }
+        // The notes are an independent endpoint, so they are read alongside the chat list.
+        // A newer open bumps both tokens, which drops this open's late answers.
+        async let notesRead: Void = refreshNotes(projectID: projectID)
         do {
             let listed = try await service.chats(projectID: projectID)
             // A second click while this one was in flight owns the surface now, and its
             // list must not be overwritten by this late answer.
-            guard token == chatsToken else {
-                return
+            if token == chatsToken {
+                chats = listed
             }
-            chats = listed
         } catch {
-            guard token == chatsToken else {
-                return
+            if token == chatsToken {
+                report(error)
             }
-            report(error)
         }
-        guard token == chatsToken else {
-            return
-        }
-        await refreshNotes(projectID: projectID)
+        await notesRead
     }
 
     // MARK: - Create, rename, delete

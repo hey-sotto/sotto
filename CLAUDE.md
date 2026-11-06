@@ -1391,7 +1391,9 @@ the **phone edge** and in **packaging**:
     one patch, since a pin on a chat that stays hidden would show nowhere), and any other chat
     Rename, Pin or Unpin, Move to project, Make shared or Make private (only in a real
     project) and Delete. A move always names a project id: "No project" names the default
-    project (`Project.isDefault`), and is not offered when the brain has none yet. Selecting a
+    project (`Project.isDefault`), and is offered for every chat in a real project: when no
+    default is known yet it reads the projects again first, and a brain that still has none
+    gets an error instead of a null project. Selecting a
     chat fires `POST /v1/chats/{id}/warm` and only logs a failure. `OrchestratorClient` gained
     `updateChat(id:pinned:hidden:shared:projectID:)` over a hand-encoded presence body
     (`ChatUpdateBody`; an update with nothing to change reads the chat instead of sending

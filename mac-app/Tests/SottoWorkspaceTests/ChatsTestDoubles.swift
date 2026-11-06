@@ -50,8 +50,9 @@ final class RecordingServedModelSink: ServedModelSink {
 
 /// A scripted `ChatsService`: the whole Chats surface with no orchestrator.
 ///
-/// `@unchecked Sendable` with no lock, like the Supervisor doubles: every call comes
-/// from `ChatsModel`, which is main-actor isolated, so the accesses are serialized.
+/// `@unchecked Sendable`. `ChatsModel.load` reads `chats()` and `projects()` together, so
+/// those two calls (and the fields they touch) go through `lock`; every other call comes
+/// from `ChatsModel` one at a time, so its accesses are serialized by the main actor.
 final class FakeChatsService: ChatsService, @unchecked Sendable {
     /// What `chats()` answers.
     var chats: [Chat] = []
@@ -87,9 +88,25 @@ final class FakeChatsService: ChatsService, @unchecked Sendable {
     /// Fails every `warmChat` call.
     var warmFailure: Error?
 
-    private var messagesGate: CheckedContinuation<Void, Never>?
+    /// When true `chats()` does not answer until `projects()` has been called, so a test
+    /// can tell a load that reads both together from one that reads them in turn.
+    var chatsWaitsForProjects = false
+    /// Whether `projects()` had started by the time a waiting `chats()` answered.
+    private(set) var projectsStartedBeforeChatsAnswered = false
 
-    private(set) var chatsCalls = 0
+    private var messagesGate: CheckedContinuation<Void, Never>?
+    private let lock = NSLock()
+    private var chatsCallCount = 0
+    private var projectsCallCount = 0
+
+    var chatsCalls: Int {
+        lock.withLock { chatsCallCount }
+    }
+
+    var projectsCalls: Int {
+        lock.withLock { projectsCallCount }
+    }
+
     private(set) var messageRequests: [String] = []
     private(set) var deleted: [String] = []
     private(set) var renames: [(id: String, title: String?)] = []
@@ -97,14 +114,25 @@ final class FakeChatsService: ChatsService, @unchecked Sendable {
     private(set) var parked: AsyncThrowingStream<ChatStreamEvent, Error>.Continuation?
     private(set) var updates: [ChatUpdate] = []
     private(set) var warmed: [String] = []
-    private(set) var projectsCalls = 0
 
     func chats() async throws -> [Chat] {
-        chatsCalls += 1
-        if let chatsFailure {
-            throw chatsFailure
+        lock.withLock { chatsCallCount += 1 }
+        if chatsWaitsForProjects {
+            // Bounded, so a model that never reads the projects fails the test instead of
+            // hanging it.
+            var spins = 0
+            while projectsCalls == 0, spins < 5000 {
+                spins += 1
+                await Task.yield()
+            }
+            lock.withLock { projectsStartedBeforeChatsAnswered = projectsCallCount > 0 }
         }
-        return chats
+        return try lock.withLock {
+            if let chatsFailure {
+                throw chatsFailure
+            }
+            return chats
+        }
     }
 
     func messages(chatID: String) async throws -> [Message] {
@@ -136,11 +164,13 @@ final class FakeChatsService: ChatsService, @unchecked Sendable {
     }
 
     func projects() async throws -> [Project] {
-        projectsCalls += 1
-        if let projectsFailure {
-            throw projectsFailure
+        try lock.withLock {
+            projectsCallCount += 1
+            if let projectsFailure {
+                throw projectsFailure
+            }
+            return projects
         }
-        return projects
     }
 
     func updateChat(

@@ -10,8 +10,10 @@ import OrchestratorClient
 
 /// A scripted `ProjectsService`: the whole Projects surface with no orchestrator.
 ///
-/// `@unchecked Sendable` with no lock, like `FakeChatsService`: every call comes from
-/// `ProjectsModel`, which is main-actor isolated, so the accesses are serialized.
+/// `@unchecked Sendable`. `ProjectsModel` reads a project's chats and its notes together,
+/// so those two calls (and the fields they touch) go through `lock`; every other call
+/// comes from `ProjectsModel` one at a time, so its accesses are serialized by the main
+/// actor.
 final class FakeProjectsService: ProjectsService, @unchecked Sendable {
     /// What `projects()` answers, newest first.
     var projects: [Project] = []
@@ -48,16 +50,33 @@ final class FakeProjectsService: ProjectsService, @unchecked Sendable {
     /// Fails the next `deleteNote` call.
     var deleteNoteFailure: Error?
 
+    /// When true `chats(projectID:)` does not answer until `notes(projectID:)` has been
+    /// called, so a test can tell an open that reads both together from one that reads
+    /// them in turn.
+    var chatsWaitForNotes = false
+    /// Whether `notes(projectID:)` had started by the time a waiting `chats(projectID:)`
+    /// answered.
+    private(set) var notesStartedBeforeChatsAnswered = false
+
     private var chatsGate: CheckedContinuation<Void, Never>?
     private var nextID = 0
+    private let lock = NSLock()
+    private var chatRequestList: [String] = []
+    private var notesRequestList: [String] = []
 
     private(set) var projectsCalls = 0
     private(set) var toolsCalls = 0
-    private(set) var chatRequests: [String] = []
+    var chatRequests: [String] {
+        lock.withLock { chatRequestList }
+    }
+
     private(set) var created: [String] = []
     private(set) var edits: [(id: String, edit: ProjectEdit)] = []
     private(set) var deleted: [String] = []
-    private(set) var notesRequests: [String] = []
+    var notesRequests: [String] {
+        lock.withLock { notesRequestList }
+    }
+
     private(set) var noteEdits: [(id: String, content: String)] = []
     private(set) var deletedNotes: [String] = []
 
@@ -85,20 +104,37 @@ final class FakeProjectsService: ProjectsService, @unchecked Sendable {
     }
 
     func chats(projectID: String) async throws -> [Chat] {
-        chatRequests.append(projectID)
+        lock.withLock { chatRequestList.append(projectID) }
+        if chatsWaitForNotes {
+            // Bounded, so a model that never reads the notes fails the test instead of
+            // hanging it.
+            var spins = 0
+            while notesRequests.isEmpty, spins < 5000 {
+                spins += 1
+                await Task.yield()
+            }
+            lock.withLock { notesStartedBeforeChatsAnswered = !notesRequestList.isEmpty }
+        }
         if parksChats {
-            await withCheckedContinuation { chatsGate = $0 }
+            await withCheckedContinuation { continuation in
+                lock.withLock { chatsGate = continuation }
+            }
         }
-        if let chatsFailure {
-            throw chatsFailure
+        return try lock.withLock {
+            if let chatsFailure {
+                throw chatsFailure
+            }
+            return chats[projectID] ?? []
         }
-        return chats[projectID] ?? []
     }
 
     /// Lets a parked `chats(projectID:)` call finish.
     func releaseChats() {
-        chatsGate?.resume()
-        chatsGate = nil
+        let gate = lock.withLock {
+            defer { chatsGate = nil }
+            return chatsGate
+        }
+        gate?.resume()
     }
 
     func createProject(name: String) async throws -> Project {
@@ -139,11 +175,13 @@ final class FakeProjectsService: ProjectsService, @unchecked Sendable {
     }
 
     func notes(projectID: String) async throws -> NotesView {
-        notesRequests.append(projectID)
-        if let notesFailure {
-            throw notesFailure
+        try lock.withLock {
+            notesRequestList.append(projectID)
+            if let notesFailure {
+                throw notesFailure
+            }
+            return notes[projectID] ?? NotesView(notes: [], tokensUsed: 0, tokenCap: 600)
         }
-        return notes[projectID] ?? NotesView(notes: [], tokensUsed: 0, tokenCap: 600)
     }
 
     /// Edits a stored note in place and grows the meter, the way the server re-sizes
