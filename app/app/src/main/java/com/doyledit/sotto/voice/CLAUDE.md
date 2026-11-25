@@ -1,0 +1,237 @@
+# Phone voice guide
+
+This guide also covers `ui/voice/`, `assist/`, `WakeWordService.kt` and `WakeWordReArmReceiver.kt`,
+which live outside this directory. It holds the phone's voice loop, dictation, wake word, voice match,
+assistant overlay, and the voice half of spoken tool confirmation. `app/CLAUDE.md` and the root
+`CLAUDE.md` still apply. Paths below are under `app/src/main/java/com/doyledit/sotto/`.
+
+## Voice loop
+
+- On-device STT/TTS (sherpa-onnx) is canonical; the Mac's fused `/v1/voice/turn` is an unused
+  fallback. Audio is ephemeral: never persist it.
+- `StreamingSpeechSegmenter` hands each completed sentence of the streaming reply to
+  `OnDeviceTts.startStreaming`/`submit` as the model generates, so the first words are audible before
+  the reply finishes.
+- **The loop is half-duplex: the mic is closed while a reply plays.** Listening through Sotto's own
+  loud `USAGE_ASSISTANT` TTS let the recognizer transcribe it and trip false barge-ins that cut
+  replies off (platform AEC is best-effort). Push-to-talk still interrupts by holding the button.
+  `BargeInDetector` is kept for a future full-duplex pass (tuning against real echo cancellation is
+  `test:hardware`).
+- A reply ending in "?" reopens the mic (`phaseAfterReply`); push-to-talk then listens once, hands-free
+  style, and closes after 8 s of silence.
+- Chat rules for the loop are pure functions in `ui/conversation/VoiceLoopChatRules.kt`: the mic stays
+  closed while an opened chat loads (`mayListen`), push-to-talk cannot start then (`mayHoldToTalk`), a
+  refused utterance is spoken about (`refusedSpokenTurn`, checked before Thinking so a refused send
+  cannot strand the loop), and a line said instead of a reply never reopens the mic for a push-to-talk
+  follow-up (`reopensForFollowUp`). Every `dictation.start` goes through `mayListen` or
+  `mayHoldToTalk`. The loop waits for a new turn by `ConversationUiState.turnsStarted`, not message
+  count, since a gone chat ends a turn with fewer messages than it started with.
+- `VoiceEarcon` (a soft Hann-windowed two-note "bloop") plays when the mic is actually capturing
+  (`DictationState.capturing`), only on the wake overlay (`chimeOnListen`). In-app voice mode was
+  opened by a tap, so a chime every hands-free turn would be noise.
+- The voice loop is hosted by `rememberVoiceLoop` (shared by `VoiceModeScreen` and `VoiceOverlay`).
+
+## Spoken tool confirmation
+
+High-risk tools are confirmed out loud when the owner is talking to Sotto. An open voice surface
+registers a `VoiceConfirmationSession` with `ToolConfirmationController.registerVoice`;
+`VoiceSurfaceGate` decides; `SpokenConfirmation` builds the read-back and classifies the answer;
+`ToolConfirmationCard` (hosted by `ToolConfirmationHost`) is the fallback. One pending entry resolves
+for both paths and the first decision wins (tools.md 3.4). In-app voice mode draws the card over
+itself and the conversation does not compose a second copy (TalkBack could reach it).
+
+- **Gate.** Spoken only when the request's `turn_id` is one the surface minted for its own spoken
+  send and that turn is still running, the surface is visible (lifecycle at least STARTED; for the
+  overlay, its session host while shown), unmuted, and the phone is unlocked (`KeyguardManager`).
+  Otherwise the card and its tray alert (which needs an unlock).
+- **Turn id.** Every spoken send mints a fresh lowercase UUID (`VoiceTurnTracker.begin`, recorded in
+  the gate through `VoiceTurnRecorder` before the request goes out) and sends it as `X-Sotto-Turn-Id`
+  (only `^[0-9A-Za-z-]{8,64}$`). Typed sends carry none. The id is dropped when the turn ends or the
+  surface goes away. A Mac that ignores the header stamps ids that never match, so those go to the
+  card. Each request is offered to every registered surface, so in-app voice and the overlay each
+  speak only their own turn's request.
+- The gate is re-checked on arrival (`VoiceConfirmer.canAsk`, default false so a surface that
+  forgets to override it gets the card), before each question (read-back and re-ask), after it plays,
+  and once the answer is in. A lock during the listen turns a yes into the card; a no stands (denying
+  needs no unlock). Muting, leaving the screen, or screen off (`ScreenOffInterrupts`, registered only
+  while a question is live) hands the request to the card (`ask` returns null); so does an interrupt
+  watch that cannot register. `withdraw` bumps an epoch read when `ask` is entered (before it waits
+  on the session lock), so a withdraw before publish is not lost.
+- **A configuration change mid-question (rotation, dark mode, font scale, locale) recreates the
+  activity, disposes in-app voice mode, and denies the question in flight.** It errs safe and is
+  deliberately not fixed with `android:configChanges`. Keeping the question across recreation (a
+  saveable `voiceMode` plus a session that outlives the composition) is open follow-up work.
+- The read-back is built on the phone (`SpokenConfirmation.readBack`) from the resolved recipient and
+  arguments, carried on `ConfirmationRequest.readBack`. It names the real contact, so it is never sent
+  to the Mac. **Every question must end on "no"**, so every tail of it classifies as a no: a tail like
+  "Send it?" is a complete yes and Bluetooth latency can carry the last half second into the mic.
+- **The read-back must never answer itself.** The on-device adapters cancel any capture and await its
+  recorder (`DictationEngine.cancel` + `awaitReleased`) before speaking and again before listening,
+  because `OnDeviceDictation.start` adopts a capture still running and a hot hands-free mic would
+  return the phone's own question. The mic opens only after the question drains plus a 300 ms guard
+  (`MIC_GUARD_MS`, injectable as `micGuard`). The session listens up to 8 s and chimes once the mic
+  is capturing.
+- `SpokenConfirmation.classify` approves only a **plain yes** (every word a yes word or filler;
+  "call" is never a yes word, since a call's read-back says "Call ..."). Any negation or hesitation
+  word ("not", "wait", "instead", "later") denies. Anything else is asked once more (`reask`, which
+  invites only a word the matcher accepts), matched against the same strict words. A second unclear
+  answer, silence, a recognizer failure, or the surface closing mid-question denies.
+- **TTS drain before the question.** The question cuts the reply's TTS stream only after the
+  sentences already queued have played (`OnDeviceTts.speakAndAwait` ends the stream, waits up to 15 s
+  for it to drain, then speaks and suspends until heard). The reply after the tool result opens a
+  fresh stream, and the phase returns to rest only when the reply is complete, not when the question
+  cut the speech.
+- **Engines stand down while a question owns them.** The loop's listen effect (which also cancels any
+  capture it left live as the question starts speaking), chime, finalText send, follow-up timer, and
+  reply speech all stand down, and the surface shows the question as Speaking then Listening. A
+  stand-down that is missed lets the loop open the mic under the question.
+- Test seams: `ConfirmationSpeech`, `ConfirmationDictation`, `ConfirmationEarcon`,
+  `ConfirmationClock`, and `SpeechEngine` / `DictationEngine` under the real adapters (the dictation
+  fake models adopt-a-running-capture). The live voice exchange is `test:manual`.
+
+## Dictation biasing (audio.md section 11)
+
+- Greedy decoding heard "text Mom" as "textman", so the recognizer runs `modified_beam_search` (8
+  paths, hotword score 2.0) and each capture creates its stream with `createStream(hotwords)` rebuilt
+  from the contact book (`ContactSpeechBiasSource`, no model reload).
+- Hotwords: `SET A TIMER`/`SET AN ALARM`/`REMIND ME` plus `TEXT`/`CALL`/`SEND A MESSAGE TO` each
+  selected contact's **full** name (`HotwordPhrases`). **Never add first-name phrases** (sherpa ends a
+  match at a complete phrase, so `TEXT JANE` switches `TEXT JANE DOE` off) and **never boost a bare
+  name.**
+- Contacts come from `READ_CONTACTS` only (never call log or SMS): all up to 50, else starred by pin,
+  then nickname/relation, then Sotto's own count of executed texts and calls (`ContactHistoryStore`,
+  cleared by Erase everything), capped at 50 (`HotwordContactSelector`). `ContactHistoryStore`
+  instances share one lock and never evict the contact just recorded.
+- **Three sherpa 1.13.3 gotchas, enforced in `SttDecoding`**: hotwords must be **uppercase**
+  (lowercase is silently ignored; accents are folded), `modelingUnit` must be `"bpe"` (the `""`
+  default calls `SHERPA_ONNX_EXIT` on the first hotword and kills the app), and **no hotwords under
+  greedy search** (null encoder).
+- `stt-en/bpe.vocab` is generated by `fetch-sherpa-models.sh` from the model's Apache-2.0 `bpe.model`
+  with pinned hashes (not `case-en/bpe.vocab`, a different vocabulary). Without it the phone falls
+  back to greedy with no hotwords.
+- `TranscriptNameCorrector` does a strict slot-only correction of the final transcript against the
+  whole book (after an exact command, 0.34 Metaphone+spelling threshold, 3-letter minimum, pronouns
+  untouched, abstains when a rival names someone else). **Only the slot's first word is rewritten**,
+  to a one-word name or a first name (`TEXT TOMMY HOW` becomes `TEXT TOM HOW`). **Two-word span
+  correction was removed and must not return**: it turned "TEXT BEN CAN YOU" with two Bens into one
+  Ben nobody named; `CALL JOHN SMYTH` stays as heard.
+- Edge cases that are by design: a slot whose first word is a saved first name is never corrected
+  (the resolver asks instead). A fused `TEXTMAN` is scored whole against `TEXT<name>` and abstains
+  when Dad is in the book too. A fused `CALL` also needs the remainder alone within 0.34, or Callahan
+  becomes a call. A failed correction keeps the raw text. Yes/no confirmation captures start with
+  `contactBias = false`, so they read no contacts.
+- `ContactResolver` widens a one-word match with same-sounding first names and with names it prefixes
+  (`mo` asks between Mo and Mom).
+- Real-voice accuracy and the extra decode cost on the owner's phone are `test:hardware`.
+
+## Wake word
+
+- A phrase-trained openWakeWord model on TFLite behind the `WakeWordEngine` seam.
+  `OpenWakeWordEngine` owns the streaming window math (1280-sample hops, 1760-sample melspec input,
+  `x/10+2` mel norm, 76-frame embedding window, 16-frame classifier window, warm-up and patience in
+  `OwwDetector`); `TfliteOwwRuntime` runs three models from `assets/oww` (melspectrogram and
+  speech-embedding front-end, plus the trained `hey_sotto.tflite`).
+- TFLite, not onnxruntime: sherpa bundles its own `libonnxruntime.so` with no Java API, so a second
+  onnxruntime would ship a duplicate native lib. sherpa's `KeywordSpotter` under-triggered badly on
+  device (`SherpaWakeWordEngine` is kept for reference only). Models are gitignored (fetched or
+  produced); the training pipeline is in `scripts/wakeword`.
+- **`OwwDetector.DEFAULT_THRESHOLD` is 0.30, device-tuned. Do not tidy it.** Across about 30 real
+  utterances (normal, quiet, loud, far-field, high/low pitch) peaks ran 0.13 to 0.76 while every
+  adversarial near-miss (including "sotto voce") stayed at or below 0.11. 0.30 catches 95% with a
+  0.19 margin over the false-positive ceiling. Far-field and very quiet attempts are the residual
+  hard case that per-user calibration helps.
+- `WakeWordService` is a `microphone` foreground service, off by default, running a
+  `WakeWordListener`, and pre-warms the process-wide `VoiceEngines.dictation` so a spotted wake meets
+  an already-loaded STT model.
+- **`WakeWordListener.run()` is serialized by a `Mutex`** so a stop-then-start re-arm waits for the
+  previous run to release the engine, gate, and recorder instead of being refused and leaving the
+  wake word dead.
+- The mic is exclusive. `WakeWordHandoff` pauses the loop (awaiting the recorder's release) while
+  voice mode or composer dictation captures, and the in-app composer stands down while
+  `WakeWord.overlayActive` is set.
+- **Re-arm after reboot** (`WakeWordReArmReceiver`, on `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED`; the
+  `START_NOT_STICKY` service survives neither): on Android 14+ the platform strips the mic from any
+  foreground service started from the background, and holding `ROLE_ASSISTANT` does not lift that. A
+  silent restart crash-loops a deaf service (verified on a Pixel 9 Pro). So on 14+ it posts a quiet
+  "'Hey Sotto' is paused, tap to resume" notification (`WakeWordService.postReArmPrompt`, low
+  importance, `AUTO_CANCEL`, a no-op unless `WakeWord.isArmed`) whose tap opens `MainActivity` and
+  re-arms from the foreground. Only pre-14 takes the silent `WakeWordService.start` path.
+- Spotting in real rooms and always-listening battery cost are `test:hardware`.
+
+## Enrollment and voice match
+
+- `WakeWordEnrollmentScreen` (`WakeWordEnrollmentViewModel`) runs its own capture over a fresh
+  `OpenWakeWordEngine` + `MicrophoneFrameSource`, pausing the always-on loop via `pauseAndAwait`.
+  Five utterances feed `WakeWordCalibration.recommend` for a per-user `wakeThreshold`.
+  `WakeWordStatusScreen` shows and manages it afterwards.
+- **Enrollment teardown joins its capture coroutine** before closing the engine/embedder and resuming
+  the loop: `engine.accept` has no suspension point, so a bare cancel raced `engine.close` and the
+  microphone.
+- The speaker embedding (three TFLite runs per utterance) runs on its own coroutine so frame
+  collection and the scrolling line never stall. The capture flash fires on
+  `EnrollmentSignal.Captured`; the voiceprint follows as `Embedded`, and capture completes on the
+  last `Embedded` so distinctiveness sees the whole set.
+- **Oscilloscope rendering** (`OscilloscopeGraph`, honors the system remove-animations setting). On a
+  120 Hz Pixel a choppy scroll had three unrelated causes: (1) scroll on one continuous
+  `withFrameNanos` clock read in the draw, not a per-score animation (scores arrive at ~10 Hz and
+  froze it); (2) fast graph data rides its own `StateFlow<GraphFrame>` read in the draw phase, never
+  the screen `UiState`, or ten recompositions a second dropped a frame per cycle; (3) the real fix was
+  `Modifier.preferredFrameRate(120f)`, since an LTPO display **caps a small animation at 60 Hz**.
+- Voice match is a personalization gate, not authentication (a short phrase is replayable); the
+  per-use tool-consent layer is the real gate, and the UI says so.
+- The model is a **text-dependent** GE2E d-vector trained on synthetic "Hey Sotto" on the device's own
+  32-bin melspectrogram front-end (`hey_sotto_speaker.tflite`, `TfliteSpeakerEmbedder`: fixed
+  147-frame window, phrase at the end). A text-independent model (CAM++) was about 17% EER on a 0.8 s
+  phrase (`scripts/wakeword/voicematch_*`).
+- **Do not bake real-world augmentation into the model.** It scored better on synthetic speakers and
+  worse on a real owner (it smooths away speaker detail). Robustness belongs at enrollment: each
+  utterance is embedded clean plus two cheap augmented variants (`EnrollmentAugmenter`).
+- **Set scoring, not one averaged voiceprint**: averaging noisy copies drags the centroid off the
+  owner and rejects them in a quiet room. The set is sealed by `VoiceprintVault` (VPS1 blob, storekey
+  `KeyWrapper` scheme, never sent to the Mac). A gitignored reference bank (`voicematch_refs.bin`,
+  `ReferenceBank`) drives the strength readout (`VoiceDistinctivenessAssessor`) and a per-user
+  `speakerThreshold` at ~1% false accept.
+- At runtime `SpeakerVerifyingGate` (behind `WakeGate`) re-embeds a rolling ~1.5 s raw-audio ring
+  (ephemeral) on a detection and suppresses the wake unless the max cosine over the set clears
+  `speakerThreshold`. A rejection does not consume the refractory window. **The gate falls open on
+  any missing model, voiceprint, or embedding, or a thrown embedding**: an inference error must let
+  the wake through, never unwind the loop and disable the wake word.
+- Speaker-threshold tuning in real rooms is `test:hardware`; enrollment rendering is `test:manual`.
+
+## Assistant role and wake overlay
+
+- The app claims `ROLE_ASSISTANT` via `SottoVoiceInteractionService` (plus its session service and
+  `SottoRecognitionService`, which the platform descriptor requires and which declines every system
+  recognition request). An assist gesture latches an `AssistInvocations` entry in `MainActivity` that
+  `AssistHandoff` turns into voice mode (one claim, freshness-bounded, same path as a wake).
+- Holding the role lets `OnDeviceTts` route replies as `USAGE_ASSISTANT` (else `USAGE_MEDIA`, since
+  the mixer mutes assistant audio for a non-assistant app) and lets the wake service draw the overlay
+  from the background.
+- A background wake calls `SottoVoiceInteractionService.showSession()`; a bare `startActivity` is
+  refused by the background-activity-start rules. The session overrides `onCreateContentView()` to
+  host a `ComposeView` running the shared `rememberVoiceLoop` (`VoiceOverlay`); an empty content view
+  makes it bounce to `startActivity`. `VoiceOverlaySessionHost` supplies the lifecycle, ViewModelStore
+  and SavedState owners a `ComposeView` needs outside an activity.
+- The recognizer is the warm `VoiceEngines.dictation`. The ~330 MB `OnDeviceTts` is session-owned and
+  released on teardown (holding it warm costs far more than it saves).
+- **Teardown is in `onHide`, not only `onDestroy`.** The platform keeps a session warm and hides it
+  without destroying. Release the mic and resume the always-on listener in `onHide`, then `finish()`;
+  free TTS in `onDestroy`. Leaving it to `onDestroy` left the wake word dead after the first use.
+- **The mic handoff awaits both edges** (`WakeWord.acquireForOverlay` / `releaseForOverlay`, on a
+  process-scoped coroutine so a release completes as the session is destroyed). On show, pause the
+  listener and wait for its recorder to close before the overlay captures. On teardown, wait for the
+  overlay's recorder to close (`OnDeviceDictation.awaitReleased` joins the capture job, because
+  `cancel()` flips the state flag before the async release) before resuming the listener. Resuming
+  early reopened the wake mic, threw "microphone unavailable" in `MicrophoneFrameSource`, and made the
+  loop `stopSelf()`. Both waits are bounded by 2 s and proceed on expiry.
+- `acquireForOverlay` sets `WakeWord.overlayActive` at once so the in-app `WakeWordHandoff` stands
+  down instead of resuming the loop onto the overlay's mic; the wake latch is not signalled, so no
+  second in-app voice mode opens for one phrase.
+- Open gap: no overlay over the lock screen (`supportsLaunchVoiceAssistFromKeyguard="false"`). Exact
+  recorder open/close latency on real hardware is `test:hardware`. Reinstalling the app drops the VIS
+  binding, so re-grant the assistant role when testing on a device.
+
+## Keeping this file current
+
+Edit this file in the same PR as the code it describes. Replace stale lines rather than appending
+new ones. Record current behavior and traps, not history, and keep the file under 300 lines.
