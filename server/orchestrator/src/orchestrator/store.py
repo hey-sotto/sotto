@@ -104,6 +104,9 @@ class Message:
         turn_id: The client's id for the turn a user message started
             (``X-Sotto-Turn-Id``), or None. Unique per chat when set. It is a
             retry key, never part of the REST message object.
+        finish_reason: Why an assistant reply ended (``stop`` or ``length``), or
+            None. Kept so a retried turn replays the same reason; never part of the
+            REST message object.
     """
 
     role: str
@@ -112,6 +115,20 @@ class Message:
     chat_id: ChatId = ""
     created_at: float = field(default_factory=time.time)
     turn_id: str | None = None
+    finish_reason: str | None = None
+
+
+@dataclass(slots=True)
+class TurnReply:
+    """The assistant reply stored for a keyed turn (api.md 7.7).
+
+    Arguments:
+        text: The reply text.
+        finish_reason: Why it ended, or None for a reply stored without one.
+    """
+
+    text: str
+    finish_reason: str | None = None
 
 
 @dataclass(slots=True)
@@ -909,7 +926,7 @@ class ChatStore(ABC):
         """
 
     @abstractmethod
-    def get_turn_reply(self, chat_id: ChatId, turn_id: str) -> str | None:
+    def get_turn_reply(self, chat_id: ChatId, turn_id: str) -> TurnReply | None:
         """Return the assistant reply stored for a keyed turn, if any.
 
         Arguments:
@@ -917,9 +934,22 @@ class ChatStore(ABC):
             turn_id: The turn id of the user message.
 
         Returns:
-            The text of the assistant message that directly follows the keyed user
-            message, or None when there is no such message or no reply yet. An
-            unknown chat or turn id is None too.
+            The text and finish reason of the assistant message that directly
+            follows the keyed user message, or None when there is no such message or
+            no reply yet. An unknown chat or turn id is None too.
+        """
+
+    @abstractmethod
+    def list_turn_tool_calls(self, chat_id: ChatId, turn_id: str) -> dict[int, TurnToolCall]:
+        """Return every tool call recorded for a keyed turn, by call index.
+
+        Arguments:
+            chat_id: Identifier of the chat.
+            turn_id: The client's turn id.
+
+        Returns:
+            The recorded outcomes keyed by index; empty when none, or for an
+            unknown chat.
         """
 
     @abstractmethod
@@ -1929,7 +1959,7 @@ class InMemoryChatStore(ChatStore):
                     return dataclasses.replace(existing), False
             return self.append_message(chat_id, message), True
 
-    def get_turn_reply(self, chat_id: ChatId, turn_id: str) -> str | None:
+    def get_turn_reply(self, chat_id: ChatId, turn_id: str) -> TurnReply | None:
         """Return the stored reply of a keyed turn. See ChatStore.get_turn_reply."""
         with self._lock:
             chat = self._chats.get(chat_id)
@@ -1940,9 +1970,18 @@ class InMemoryChatStore(ChatStore):
                 if existing.turn_id == turn_id:
                     after = ordered[position + 1 :]
                     if after and after[0].role == "assistant":
-                        return after[0].content
+                        return TurnReply(after[0].content, after[0].finish_reason)
                     return None
             return None
+
+    def list_turn_tool_calls(self, chat_id: ChatId, turn_id: str) -> dict[int, TurnToolCall]:
+        """Return a keyed turn's recorded calls. See ChatStore.list_turn_tool_calls."""
+        with self._lock:
+            return {
+                key[2]: copy.deepcopy(record)
+                for key, record in self._turn_tool_calls.items()
+                if key[0] == chat_id and key[1] == turn_id
+            }
 
     def get_turn_tool_call(self, chat_id: ChatId, turn_id: str, index: int) -> TurnToolCall | None:
         """Return a recorded tool call. See ChatStore.get_turn_tool_call."""

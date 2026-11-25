@@ -190,6 +190,8 @@ class Message(Base):
     # The client's id for the turn a user message started (X-Sotto-Turn-Id), the
     # retry key of api.md 7.7. Null for every other message. Never exposed.
     turn_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Why an assistant reply ended, kept so a retried turn replays the same reason.
+    finish_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = (
         # Chronological message list query (spec section 4.7).

@@ -34,7 +34,7 @@ EXPECTED_COLUMNS = {
         "notes_session_at",
         "notes_watermark",
     },
-    "messages": {"id", "chat_id", "role", "content", "created_at", "turn_id"},
+    "messages": {"id", "chat_id", "role", "content", "created_at", "turn_id", "finish_reason"},
     "project_notes": {
         "id",
         "project_id",

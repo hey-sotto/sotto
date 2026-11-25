@@ -448,14 +448,14 @@ def test_sqlite_idempotent_turn_migration_up_and_down(
             engine.dispose()
 
     columns, unique_indexes, tables, audit_columns = shape()
-    assert "turn_id" in columns
+    assert {"turn_id", "finish_reason"} <= columns
     assert "ix_messages_chat_id_turn_id" in unique_indexes
     assert "turn_tool_calls" in tables
     assert "reused" in audit_columns
 
     command.downgrade(config, "d3e4f5a6b7c8")
     columns, unique_indexes, tables, audit_columns = shape()
-    assert "turn_id" not in columns
+    assert not {"turn_id", "finish_reason"} & columns
     assert "ix_messages_chat_id_turn_id" not in unique_indexes
     assert "turn_tool_calls" not in tables
     assert "reused" not in audit_columns

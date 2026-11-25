@@ -26,6 +26,7 @@ client-tool surfacing remain separate slices.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from dataclasses import dataclass, replace
@@ -59,6 +60,8 @@ from orchestrator.prompt_notes import NOTES_HEADING, NotesLookup, load_prompt_no
 from orchestrator.schemas import Usage
 from orchestrator.tools import requires_confirmation_spec
 from orchestrator.turn_notes import TurnNoteMemo, turn_note_key
+
+logger = logging.getLogger(__name__)
 
 # The runtime ``ToolSpec`` vocabulary (``server``/``client`` and ``low``/``med``/
 # ``high``) maps onto the audit record's documented vocabulary (``mac``/``phone``
@@ -786,7 +789,19 @@ async def _dispatch_call(
                 )
                 result = _enforce_consent(result, requires_confirmation)
                 if ledger is not None and result.status in LEDGER_STATUSES:
-                    ledger.record(index, call, result)
+                    # Best effort: the tool has already run, so a ledger failure (the
+                    # chat was deleted during a confirmation, the store is locked)
+                    # must neither skip this call's audit row nor end the turn. A
+                    # call that is not recorded just runs again on a retry, the
+                    # documented "no recorded outcome" case.
+                    try:
+                        ledger.record(index, call, result)
+                    except Exception:
+                        logger.warning(
+                            "could not record tool call %s for a retry; the turn goes on",
+                            call.name,
+                            exc_info=True,
+                        )
 
     if audit is not None:
         audit.record_invocation(

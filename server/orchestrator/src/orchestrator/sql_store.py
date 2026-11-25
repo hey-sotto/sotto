@@ -88,6 +88,7 @@ from orchestrator.store import (
     StoreBusy,
     ToolPolicy,
     ToolScope,
+    TurnReply,
     TurnToolCall,
     Unset,
     _check_note_chat,
@@ -584,6 +585,7 @@ class SqlChatStore(ChatStore):
                     content=message.content,
                     created_at=message.created_at,
                     turn_id=message.turn_id,
+                    finish_reason=message.finish_reason,
                 )
             )
         return message
@@ -619,6 +621,7 @@ class SqlChatStore(ChatStore):
                             content=message.content,
                             created_at=message.created_at,
                             turn_id=turn_id,
+                            finish_reason=message.finish_reason,
                         )
                     )
             except IntegrityError:
@@ -628,7 +631,7 @@ class SqlChatStore(ChatStore):
                 return _to_message(winner), False
         return message, True
 
-    def get_turn_reply(self, chat_id: ChatId, turn_id: str) -> str | None:
+    def get_turn_reply(self, chat_id: ChatId, turn_id: str) -> TurnReply | None:
         """Return the stored reply of a keyed turn. See ChatStore.get_turn_reply."""
         with self._session_factory() as session:
             keyed = _keyed_message(session, chat_id, turn_id)
@@ -645,7 +648,17 @@ class SqlChatStore(ChatStore):
             ).scalar_one_or_none()
             if following is None or following.role != "assistant":
                 return None
-            return following.content
+            return TurnReply(following.content, following.finish_reason)
+
+    def list_turn_tool_calls(self, chat_id: ChatId, turn_id: str) -> dict[int, TurnToolCall]:
+        """Return a keyed turn's recorded calls. See ChatStore.list_turn_tool_calls."""
+        with self._session_factory() as session:
+            rows = session.execute(
+                select(TurnToolCallRow).where(
+                    TurnToolCallRow.chat_id == chat_id, TurnToolCallRow.turn_id == turn_id
+                )
+            ).scalars()
+            return {row.call_index: _to_turn_tool_call(row) for row in rows}
 
     def get_turn_tool_call(self, chat_id: ChatId, turn_id: str, index: int) -> TurnToolCall | None:
         """Return a recorded tool call. See ChatStore.get_turn_tool_call."""
@@ -1477,6 +1490,7 @@ def _to_message(row: MessageRow) -> Message:
         chat_id=row.chat_id,
         created_at=row.created_at,
         turn_id=row.turn_id,
+        finish_reason=row.finish_reason,
     )
 
 

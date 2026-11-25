@@ -2281,7 +2281,9 @@ def _latest_user_text(history: list[ModelMessage]) -> str | None:
     return latest.content if latest is not None else None
 
 
-def _persist_assistant_message(chat_id: str | None, text: str) -> None:
+def _persist_assistant_message(
+    chat_id: str | None, text: str, finish_reason: str | None = None
+) -> None:
     """Persist a completed assistant reply to the resolved chat.
 
     Appends the assistant message to the chat resolved for this turn (api.md
@@ -2292,10 +2294,13 @@ def _persist_assistant_message(chat_id: str | None, text: str) -> None:
         chat_id: The resolved chat the reply belongs to, or None for a stateless
             ``store: false`` turn, which records nothing (api.md 7.5).
         text: The full assistant reply text.
+        finish_reason: Why the reply ended, kept so a retried turn replays it.
     """
     if chat_id is None:
         return
-    store.append_message(chat_id, Message(role="assistant", content=text))
+    store.append_message(
+        chat_id, Message(role="assistant", content=text, finish_reason=finish_reason)
+    )
 
 
 async def _recall_memories(ctx: TurnContext, overrides: MemoryOverrides) -> list[str]:
@@ -2802,36 +2807,59 @@ class _StoreToolLedger:
     def __init__(self, chat_id: str, turn_id: str) -> None:
         self._chat_id = chat_id
         self._turn_id = turn_id
+        self._recorded: dict[int, TurnToolCall] | None = None
+        self._consumed: set[int] = set()
+
+    def _load(self) -> dict[int, TurnToolCall]:
+        """Read the turn's recorded calls once; the gate keeps other writers out."""
+        if self._recorded is None:
+            self._recorded = store.list_turn_tool_calls(self._chat_id, self._turn_id)
+        return self._recorded
 
     def recall(self, index: int, call: ToolCall) -> ToolResult | None:
-        """Return the recorded result when the same tool and arguments ran at ``index``."""
-        stored = store.get_turn_tool_call(self._chat_id, self._turn_id, index)
-        if stored is None or stored.tool_name != call.name or stored.arguments != call.arguments:
-            return None
-        return ToolResult(
-            status=stored.status,  # type: ignore[arg-type]
-            output=stored.output,
-            error=stored.error,
-            decision=stored.decision,  # type: ignore[arg-type]
-        )
+        """Return a recorded result for the same tool and arguments, each used once per run.
+
+        The record at ``index`` is tried first, then any other unused one, so a
+        rerun that reorders its calls (or whose earlier calls shifted) still finds
+        each result by content and never reuses one twice.
+        """
+        recorded = self._load()
+        for position in [index, *sorted(p for p in recorded if p != index)]:
+            stored = recorded.get(position)
+            if position in self._consumed or stored is None:
+                continue
+            if stored.tool_name == call.name and stored.arguments == call.arguments:
+                self._consumed.add(position)
+                return ToolResult(
+                    status=stored.status,  # type: ignore[arg-type]
+                    output=stored.output,
+                    error=stored.error,
+                    decision=stored.decision,  # type: ignore[arg-type]
+                )
+        return None
 
     def record(self, index: int, call: ToolCall, result: ToolResult) -> None:
-        """Record a result that reached a definite outcome; skip any other."""
+        """Record a result that reached a definite outcome; skip any other.
+
+        A record already at ``index`` (a different call from an earlier run) is
+        kept: the new call goes to the next free index, so a third run still finds
+        the first call's result.
+        """
         if result.status not in LEDGER_STATUSES:
             return
-        store.put_turn_tool_call(
-            self._chat_id,
-            self._turn_id,
-            index,
-            TurnToolCall(
-                tool_name=call.name,
-                arguments=dict(call.arguments),
-                status=result.status,
-                output=result.output,
-                error=result.error,
-                decision=result.decision,
-            ),
+        recorded = self._load()
+        slot = index if index not in recorded else max(recorded) + 1
+        record = TurnToolCall(
+            tool_name=call.name,
+            arguments=dict(call.arguments),
+            status=result.status,
+            output=result.output,
+            error=result.error,
+            decision=result.decision,
         )
+        store.put_turn_tool_call(self._chat_id, self._turn_id, slot, record)
+        recorded[slot] = record
+        self._consumed.add(slot)
 
 
 async def _run_routed_turn(
@@ -2889,12 +2917,14 @@ async def _run_routed_turn(
         raise
 
 
-def _replay_events(reply: str) -> AsyncIterator[AssistantTextDelta | TurnCompleted]:
+def _replay_events(
+    reply: str, finish_reason: str
+) -> AsyncIterator[AssistantTextDelta | TurnCompleted]:
     """Yield a stored reply as the agent events of a finished turn."""
 
     async def events() -> AsyncIterator[AssistantTextDelta | TurnCompleted]:
         yield AssistantTextDelta(reply)
-        yield TurnCompleted("stop", Usage())
+        yield TurnCompleted(finish_reason, Usage())  # type: ignore[arg-type]
 
     return events()
 
@@ -2957,7 +2987,8 @@ async def _run_routed_turn_once(
                 request,
                 response,
                 history,
-                replayed,
+                replayed.text,
+                finish_reason=replayed.finish_reason or "stop",
                 project_id=project_id,
                 chat_id=chat_id,
                 pending=pending,
@@ -3024,8 +3055,8 @@ async def _run_routed_turn_once(
             created=int(time.time()),
             model=model,
             include_usage=include_usage,
-            on_complete=lambda text, _reason, _usage: _persist_assistant_message(
-                record_chat_id, text
+            on_complete=lambda text, reason, _usage: _persist_assistant_message(
+                record_chat_id, text, reason
             ),
             on_capture=lambda text: _capture_proposals(
                 ctx, text, project.memory_overrides, client=client, model=model
@@ -3084,7 +3115,7 @@ async def _run_routed_turn_once(
         # completed turn is saved under its resolved chat regardless of response
         # form, so a client that reuses the returned chat_id finds the reply in its
         # history.
-        _persist_assistant_message(record_chat_id, reply)
+        _persist_assistant_message(record_chat_id, reply, turn.finish_reason)
         if title_chat is not None:
             await title_chat(reply)
     finally:
@@ -3165,6 +3196,7 @@ async def _replay_turn(
     history: list[ModelMessage],
     reply: str,
     *,
+    finish_reason: str,
     project_id: str,
     chat_id: str | None,
     pending: PendingTitle | None,
@@ -3182,6 +3214,7 @@ async def _replay_turn(
         response: The response object, for the echoed id headers.
         history: The request's messages as model messages.
         reply: The stored assistant text.
+        finish_reason: The finish reason stored with it (``stop`` when none was).
         project_id: The resolved project id.
         chat_id: The resolved chat id.
         pending: The record of the chat's pending title, ended with the response.
@@ -3195,7 +3228,7 @@ async def _replay_turn(
     if request.stream:
         include_usage = request.stream_options is not None and request.stream_options.include_usage
         body = sse_chat_stream(
-            _replay_events(reply),
+            _replay_events(reply, finish_reason),
             completion_id=f"chatcmpl-{uuid.uuid4().hex}",
             created=int(time.time()),
             model=model,
@@ -3221,7 +3254,7 @@ async def _replay_turn(
             response,
             history,
             reply,
-            finish_reason="stop",
+            finish_reason=finish_reason,
             model=model,
             project_id=project_id,
             chat_id=chat_id,

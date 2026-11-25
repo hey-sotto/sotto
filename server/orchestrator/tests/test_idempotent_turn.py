@@ -13,6 +13,7 @@ or network is involved.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from collections.abc import Iterator
 from typing import Any
@@ -36,16 +37,23 @@ _OTHER_TURN = "01JTESTTURN0000000000000CD"
 class FakeDispatcher:
     """A tool dispatcher that counts calls and answers with a fixed battery level."""
 
-    def __init__(self, *, delay: float = 0.0) -> None:
+    def __init__(self, *, delay: float = 0.0, on_dispatch: Any = None) -> None:
         self.calls: list[str] = []
+        self.confirmations: list[bool] = []
         self._delay = delay
+        self._on_dispatch = on_dispatch
 
     async def dispatch(
         self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool
     ) -> ToolResult:
         self.calls.append(call.name)
+        self.confirmations.append(requires_confirmation)
         if self._delay:
             await asyncio.sleep(self._delay)
+        if self._on_dispatch is not None:
+            self._on_dispatch()
+        if requires_confirmation:
+            return ToolResult(status="ok", output={"sent": True}, decision="approved")
         return ToolResult(status="ok", output={"level": 80})
 
 
@@ -70,6 +78,19 @@ def _battery_then_answer(request: ModelRequest) -> ScriptedStep:
             finish_reason="tool_calls",
         )
     return ScriptedStep(text="Battery check.")
+
+
+def _send_sms_then_answer(request: ModelRequest) -> ScriptedStep:
+    """Call the high-risk send_sms once, then answer with what the tool message said."""
+    tool_messages = [m for m in request.messages if m.role == "tool"]
+    if tool_messages:
+        return ScriptedStep(text=f"SMS says {tool_messages[-1].content}")
+    if request.tools:
+        call = ToolCall(
+            id="call_0", name="send_sms", arguments={"to": "+15551234567", "body": "hi"}
+        )
+        return ScriptedStep(tool_calls=[call], finish_reason="tool_calls")
+    return ScriptedStep(text="Texting.")
 
 
 @pytest.fixture
@@ -138,88 +159,6 @@ def _sse_text(body: str) -> str:
             for choice in payload.get("choices", []):
                 out.append(choice.get("delta", {}).get("content") or "")
     return "".join(out)
-
-
-# --- store contract ---------------------------------------------------------
-
-
-def test_store_keeps_one_message_per_chat_and_turn(isolated_store: ChatStore) -> None:
-    """The same (chat, turn id) stores once; the same id in another chat stores again."""
-    project = main.default_project()
-    chat_a = isolated_store.create_chat(project.id)
-    chat_b = isolated_store.create_chat(project.id)
-
-    first, created_first = isolated_store.append_turn_message(
-        chat_a.id, Message(role="user", content="hi", turn_id=_TURN)
-    )
-    again, created_again = isolated_store.append_turn_message(
-        chat_a.id, Message(role="user", content="hi", turn_id=_TURN)
-    )
-    _, created_other_chat = isolated_store.append_turn_message(
-        chat_b.id, Message(role="user", content="hi", turn_id=_TURN)
-    )
-
-    assert (created_first, created_again, created_other_chat) == (True, False, True)
-    assert again.id == first.id
-    assert len(isolated_store.list_messages(chat_a.id).items) == 1
-
-
-def test_store_reply_is_the_assistant_message_after_the_keyed_user_message(
-    isolated_store: ChatStore,
-) -> None:
-    """No reply until an assistant message follows the keyed user message."""
-    chat = isolated_store.create_chat(main.default_project().id)
-    isolated_store.append_turn_message(
-        chat.id, Message(role="user", content="hi", turn_id=_TURN, created_at=1.0)
-    )
-    assert isolated_store.get_turn_reply(chat.id, _TURN) is None
-
-    isolated_store.append_message(
-        chat.id, Message(role="assistant", content="hello there", created_at=2.0)
-    )
-    assert isolated_store.get_turn_reply(chat.id, _TURN) == "hello there"
-    assert isolated_store.get_turn_reply(chat.id, _OTHER_TURN) is None
-
-
-def test_store_tool_call_roundtrip_and_chat_delete(isolated_store: ChatStore) -> None:
-    """A recorded tool call reads back by (chat, turn, index) and goes with its chat."""
-    chat = isolated_store.create_chat(main.default_project().id)
-    record = TurnToolCall(
-        tool_name="get_battery", arguments={}, status="ok", output={"level": 80}, error=None
-    )
-    assert isolated_store.get_turn_tool_call(chat.id, _TURN, 0) is None
-
-    isolated_store.put_turn_tool_call(chat.id, _TURN, 0, record)
-
-    assert isolated_store.get_turn_tool_call(chat.id, _TURN, 0) == record
-    assert isolated_store.get_turn_tool_call(chat.id, _TURN, 1) is None
-    assert isolated_store.get_turn_tool_call(chat.id, _OTHER_TURN, 0) is None
-    isolated_store.delete_chat(chat.id)
-    other = isolated_store.create_chat(main.default_project().id)
-    assert isolated_store.get_turn_tool_call(other.id, _TURN, 0) is None
-
-
-def test_store_concurrent_claims_create_exactly_one(isolated_store: ChatStore) -> None:
-    """Racing threads with one (chat, turn id) produce one stored message."""
-    import threading
-
-    chat = isolated_store.create_chat(main.default_project().id)
-    outcomes: list[bool] = []
-
-    def claim() -> None:
-        _, created = isolated_store.append_turn_message(
-            chat.id, Message(role="user", content="hi", turn_id=_TURN)
-        )
-        outcomes.append(created)
-
-    threads = [threading.Thread(target=claim) for _ in range(8)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-
-    assert outcomes.count(True) == 1
-    assert len(isolated_store.list_messages(chat.id).items) == 1
 
 
 # --- the route --------------------------------------------------------------
@@ -369,13 +308,53 @@ async def test_tool_without_a_stored_result_runs_and_is_recorded(
     )
 
 
-async def test_stored_result_for_a_different_call_is_not_reused(
+async def test_stored_result_for_a_different_call_is_not_reused_or_overwritten(
     client: httpx.AsyncClient,
     isolated_store: ChatStore,
     tool_model: ScriptedModelClient,
     dispatcher: FakeDispatcher,
 ) -> None:
-    """A rerun whose call at that index differs from the recorded one runs the tool."""
+    """A rerun whose call differs from the one recorded runs, and keeps the old record."""
+    chat = isolated_store.create_chat(main.default_project().id)
+    isolated_store.append_turn_message(
+        chat.id, Message(role="user", content="how is the battery", turn_id=_TURN)
+    )
+    timer = TurnToolCall(
+        tool_name="set_timer", arguments={"duration_seconds": 5}, status="ok", output={}, error=None
+    )
+    isolated_store.put_turn_tool_call(chat.id, _TURN, 0, timer)
+
+    await _post(client, turn_id=_TURN, chat_id=chat.id)
+
+    assert dispatcher.calls == ["get_battery"]
+    assert isolated_store.get_turn_tool_call(chat.id, _TURN, 0) == timer
+    recorded = isolated_store.list_turn_tool_calls(chat.id, _TURN)
+    assert [r.tool_name for _, r in sorted(recorded.items())] == ["set_timer", "get_battery"]
+
+
+async def test_a_reordered_rerun_reuses_each_call_by_content(
+    isolated_store: ChatStore,
+) -> None:
+    """A call recorded at another index still matches, and no call is consumed twice."""
+    chat = isolated_store.create_chat(main.default_project().id)
+    ledger = main._StoreToolLedger(chat.id, _TURN)
+    first = ToolCall(id="a", name="get_battery", arguments={})
+    second = ToolCall(id="b", name="set_timer", arguments={"duration_seconds": 5})
+    ledger.record(0, first, ToolResult(status="ok", output={"level": 1}))
+    ledger.record(1, second, ToolResult(status="ok", output={}))
+
+    rerun = main._StoreToolLedger(chat.id, _TURN)
+    assert rerun.recall(0, second) is not None
+    assert rerun.recall(1, first) is not None
+    assert rerun.recall(2, first) is None, "a recorded call is reused once per run"
+
+
+async def test_denied_result_is_reused_and_the_model_sees_the_denial(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    tool_model: ScriptedModelClient,
+    dispatcher: FakeDispatcher,
+) -> None:
     chat = isolated_store.create_chat(main.default_project().id)
     isolated_store.append_turn_message(
         chat.id, Message(role="user", content="how is the battery", turn_id=_TURN)
@@ -385,17 +364,135 @@ async def test_stored_result_for_a_different_call_is_not_reused(
         _TURN,
         0,
         TurnToolCall(
-            tool_name="set_timer",
-            arguments={"duration_seconds": 5},
-            status="ok",
-            output={},
-            error=None,
+            tool_name="get_battery",
+            arguments={},
+            status="denied",
+            output=None,
+            error={"code": "denied", "message": "owner said no"},
+            decision="denied",
         ),
     )
 
-    await _post(client, turn_id=_TURN, chat_id=chat.id)
+    response = await _post(client, turn_id=_TURN, chat_id=chat.id)
 
+    assert response.status_code == 200
+    assert dispatcher.calls == []
+    tool_messages = [m for r in tool_model.calls for m in r.messages if m.role == "tool"]
+    assert tool_messages and "denied" in (tool_messages[0].content or "")
+    assert "owner said no" in (tool_messages[0].content or "")
+
+
+async def test_high_risk_call_without_a_record_asks_for_confirmation_again(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    dispatcher: FakeDispatcher,
+) -> None:
+    """A rerun of a call with no recorded result is dispatched with confirmation required."""
+    isolated_store.set_tool_policy("send_sms", "global", None, True)
+    model = ScriptedModelClient(matcher=_send_sms_then_answer)
+    app.dependency_overrides[get_model_client] = lambda: model
+    try:
+        chat = isolated_store.create_chat(main.default_project().id)
+        isolated_store.append_turn_message(
+            chat.id, Message(role="user", content="text them", turn_id=_TURN)
+        )
+
+        response = await _post(client, turn_id=_TURN, chat_id=chat.id)
+    finally:
+        app.dependency_overrides.pop(get_model_client, None)
+
+    assert response.status_code == 200
+    assert dispatcher.calls == ["send_sms"]
+    assert dispatcher.confirmations == [True]
+    recorded = isolated_store.get_turn_tool_call(chat.id, _TURN, 0)
+    assert recorded is not None and recorded.decision == "approved"
+
+
+async def test_failed_ledger_write_keeps_the_audit_row_and_the_turn(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    tool_model: ScriptedModelClient,
+    dispatcher: FakeDispatcher,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tool ran, so its audit row is written and the reply arrives, whatever the ledger does."""
+    audit = InMemoryAuditLog()
+    monkeypatch.setattr(main, "_audit_log", audit)
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(isolated_store, "put_turn_tool_call", refuse)
+
+    response = await _post(client, turn_id=_TURN, stream=True)
+
+    assert response.status_code == 200
+    assert response.text.rstrip().endswith("data: [DONE]")
+    assert "Battery says" in _sse_text(response.text)
     assert dispatcher.calls == ["get_battery"]
+    rows = audit.list_invocations(limit=10).items
+    assert [(r.tool_name, r.status, r.reused) for r in rows] == [("get_battery", "ok", False)]
+
+
+async def test_chat_deleted_during_the_tool_still_audits_the_executed_call(
+    client: httpx.AsyncClient,
+    isolated_store: ChatStore,
+    tool_model: ScriptedModelClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A chat deleted while a call awaits confirmation must not lose that call's audit row."""
+    audit = InMemoryAuditLog()
+    monkeypatch.setattr(main, "_audit_log", audit)
+    isolated_store.set_tool_policy("get_battery", "global", None, True)
+    chat = isolated_store.create_chat(main.default_project().id)
+    deleting = FakeDispatcher(on_dispatch=lambda: isolated_store.delete_chat(chat.id))
+    monkeypatch.setattr(main, "_tool_dispatcher", deleting)
+
+    # Storing the reply in the deleted chat fails afterwards, as it did before this
+    # change; what matters here is the audit row of the call that ran.
+    with contextlib.suppress(KeyError):
+        await _post(client, turn_id=_TURN, chat_id=chat.id)
+
+    assert deleting.calls == ["get_battery"]
+    rows = audit.list_invocations(limit=10).items
+    assert [(r.tool_name, r.status, r.reused) for r in rows] == [("get_battery", "ok", False)]
+
+
+async def test_replay_reports_the_stored_finish_reason(
+    client: httpx.AsyncClient, isolated_store: ChatStore, model: ScriptedModelClient
+) -> None:
+    """A reply stored with finish reason ``length`` replays as ``length``, not ``stop``."""
+    chat = isolated_store.create_chat(main.default_project().id)
+    isolated_store.append_turn_message(
+        chat.id, Message(role="user", content="go on", turn_id=_TURN, created_at=1.0)
+    )
+    isolated_store.append_message(
+        chat.id,
+        Message(role="assistant", content="cut short", created_at=2.0, finish_reason="length"),
+    )
+
+    buffered = await _post(client, turn_id=_TURN, chat_id=chat.id)
+    streamed = await _post(client, turn_id=_TURN, chat_id=chat.id, stream=True)
+
+    assert buffered.json()["choices"][0]["finish_reason"] == "length"
+    finish = [
+        json.loads(line[6:])["choices"][0].get("finish_reason")
+        for line in streamed.text.splitlines()
+        if line.startswith("data: {") and json.loads(line[6:]).get("choices")
+    ]
+    assert "length" in finish and "stop" not in finish
+    assert model.calls == []
+
+
+async def test_a_turn_stores_its_finish_reason_for_a_later_replay(
+    client: httpx.AsyncClient, isolated_store: ChatStore, model: ScriptedModelClient
+) -> None:
+    first = await _post(client, turn_id=_TURN)
+    chat_id = first.headers["x-sotto-chat-id"]
+
+    reply = isolated_store.get_turn_reply(chat_id, _TURN)
+
+    assert reply is not None and (reply.text, reply.finish_reason) == ("Done.", "stop")
 
 
 async def test_reused_result_is_audited_as_reused_not_executed(
@@ -453,35 +550,3 @@ async def test_concurrent_requests_with_one_turn_id_store_and_run_once(
         first.json()["choices"][0]["message"]["content"]
         == second.json()["choices"][0]["message"]["content"]
     )
-
-
-def test_recorded_tool_call_is_sealed_at_rest(tmp_path: Any) -> None:
-    """Under store encryption a recorded call's arguments and result are ciphertext."""
-    from orchestrator import crypto
-    from orchestrator.sql_store import build_store
-
-    crypto.configure(enabled=True)
-    crypto.unlock(bytes(range(32)))
-    try:
-        db = tmp_path / "sealed.db"
-        sealed = build_store(f"sqlite+pysqlite:///{db}")
-        project = sealed.create_project("p")
-        chat = sealed.create_chat(project.id)
-        sealed.put_turn_tool_call(
-            chat.id,
-            _TURN,
-            0,
-            TurnToolCall(
-                tool_name="send_sms",
-                arguments={"to": "+15551234567", "body": "confidential words"},
-                status="ok",
-                output={"sent": "private receipt"},
-            ),
-        )
-        read_back = sealed.get_turn_tool_call(chat.id, _TURN, 0)
-        assert read_back is not None and read_back.output == {"sent": "private receipt"}
-        raw = db.read_bytes()
-        for secret in (b"+15551234567", b"confidential words", b"private receipt"):
-            assert secret not in raw
-    finally:
-        crypto.reset_for_test()

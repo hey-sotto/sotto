@@ -331,3 +331,17 @@ def test_durability(factory: _Factory) -> None:
     reopened = factory.open()
     assert reopened.list_invocations().items == [invocation]
     assert reopened.list_grants().items == [grant]
+
+
+def test_reused_flag_round_trips_and_defaults_false(log: AuditLog) -> None:
+    """An invocation whose result was reused on a retry keeps ``reused`` (api.md 7.7)."""
+    ran = log.record_invocation(_invocation(invocation_id="call_ran"))
+    reused = log.record_invocation(_invocation(invocation_id="call_reused", reused=True))
+
+    assert ran.reused is False
+    listed = {r.invocation_id: r for r in log.list_invocations(limit=10).items}
+    assert listed["call_ran"].reused is False
+    assert listed["call_reused"].reused is True
+    exported = {r.invocation_id: r for r in log.export().invocations}
+    assert exported["call_reused"].reused is True
+    assert reused.reused is True

@@ -39,6 +39,7 @@ from orchestrator.store import (
     Message,
     NotesWriteRefused,
     StoreBusy,
+    TurnToolCall,
 )
 
 
@@ -2587,3 +2588,188 @@ def test_sqlite_share_check_holds_until_its_write(
         reopened.close()
     assert final is not None
     assert (final.project_id, final.shared) == (default.id, False)
+
+
+# --- Idempotent turns (api.md 7.7, issue #445) -------------------------------
+
+_TURN = "01JTESTTURN0000000000000AB"
+_OTHER_TURN = "01JTESTTURN0000000000000CD"
+
+
+def test_turn_message_is_stored_once_per_chat(store: ChatStore) -> None:
+    """The same (chat, turn id) stores once; the same id in another chat stores again."""
+    project = store.create_project("P")
+    chat_a = store.create_chat(project.id)
+    chat_b = store.create_chat(project.id)
+
+    first, created_first = store.append_turn_message(
+        chat_a.id, Message(role="user", content="hi", turn_id=_TURN)
+    )
+    again, created_again = store.append_turn_message(
+        chat_a.id, Message(role="user", content="hi", turn_id=_TURN)
+    )
+    _, created_other_chat = store.append_turn_message(
+        chat_b.id, Message(role="user", content="hi", turn_id=_TURN)
+    )
+
+    assert (created_first, created_again, created_other_chat) == (True, False, True)
+    assert again.id == first.id
+    assert again.turn_id == _TURN
+    assert len(store.list_messages(chat_a.id).items) == 1
+    assert len(store.list_messages(chat_b.id).items) == 1
+
+
+def test_turn_message_needs_a_known_chat_and_a_turn_id(store: ChatStore) -> None:
+    """An unknown chat is a KeyError and a missing turn id a ValueError."""
+    with pytest.raises(KeyError):
+        store.append_turn_message("ghost", Message(role="user", content="hi", turn_id=_TURN))
+    chat = store.create_chat()
+    with pytest.raises(ValueError):
+        store.append_turn_message(chat.id, Message(role="user", content="hi"))
+
+
+def test_turn_message_race_creates_exactly_one(store: ChatStore) -> None:
+    """Racing writers with one (chat, turn id) leave one row; the losers get the winner's."""
+    chat = store.create_chat(store.create_project("P").id)
+    barrier = threading.Barrier(8)
+    outcomes: list[tuple[str, bool]] = []
+    errors: list[BaseException] = []
+
+    def claim() -> None:
+        try:
+            barrier.wait()
+            message, created = store.append_turn_message(
+                chat.id, Message(role="user", content="hi", turn_id=_TURN)
+            )
+            outcomes.append((message.id, created))
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=claim) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    assert [created for _, created in outcomes].count(True) == 1
+    assert len({message_id for message_id, _ in outcomes}) == 1
+    assert len(store.list_messages(chat.id).items) == 1
+
+
+def test_turn_reply_is_the_assistant_message_after_the_keyed_one(store: ChatStore) -> None:
+    """No reply until an assistant message directly follows the keyed user message."""
+    chat = store.create_chat(store.create_project("P").id)
+    store.append_turn_message(
+        chat.id, Message(role="user", content="hi", turn_id=_TURN, created_at=1.0)
+    )
+    assert store.get_turn_reply(chat.id, _TURN) is None
+
+    store.append_message(
+        chat.id,
+        Message(role="assistant", content="hello", created_at=2.0, finish_reason="length"),
+    )
+
+    reply = store.get_turn_reply(chat.id, _TURN)
+    assert reply is not None
+    assert (reply.text, reply.finish_reason) == ("hello", "length")
+    assert store.get_turn_reply(chat.id, _OTHER_TURN) is None
+    assert store.get_turn_reply("ghost", _TURN) is None
+    # The reply never shows in a message listing as a finish reason or turn id.
+    assert [m.role for m in store.list_messages(chat.id).items] == ["user", "assistant"]
+
+
+def test_turn_reply_skips_a_later_turns_reply(store: ChatStore) -> None:
+    """A reply that belongs to a later keyed message is not the earlier turn's reply."""
+    chat = store.create_chat(store.create_project("P").id)
+    store.append_turn_message(
+        chat.id, Message(role="user", content="a", turn_id=_TURN, created_at=1.0)
+    )
+    store.append_turn_message(
+        chat.id, Message(role="user", content="b", turn_id=_OTHER_TURN, created_at=2.0)
+    )
+    store.append_message(chat.id, Message(role="assistant", content="to b", created_at=3.0))
+
+    assert store.get_turn_reply(chat.id, _TURN) is None
+    reply = store.get_turn_reply(chat.id, _OTHER_TURN)
+    assert reply is not None and reply.text == "to b"
+
+
+def _battery(level: int = 80) -> TurnToolCall:
+    return TurnToolCall(
+        tool_name="get_battery", arguments={}, status="ok", output={"level": level}, error=None
+    )
+
+
+def test_turn_tool_calls_round_trip_replace_and_list(store: ChatStore) -> None:
+    """A recorded call reads back by (chat, turn, index); put replaces; list shows all."""
+    chat = store.create_chat(store.create_project("P").id)
+    denied = TurnToolCall(
+        tool_name="send_sms",
+        arguments={"to": "+1", "body": "x"},
+        status="denied",
+        error={"code": "denied", "message": "no"},
+        decision="denied",
+    )
+    assert store.get_turn_tool_call(chat.id, _TURN, 0) is None
+    assert store.list_turn_tool_calls(chat.id, _TURN) == {}
+
+    store.put_turn_tool_call(chat.id, _TURN, 0, _battery(80))
+    store.put_turn_tool_call(chat.id, _TURN, 1, denied)
+
+    assert store.get_turn_tool_call(chat.id, _TURN, 0) == _battery(80)
+    assert store.get_turn_tool_call(chat.id, _TURN, 1) == denied
+    assert store.get_turn_tool_call(chat.id, _OTHER_TURN, 0) is None
+    assert store.list_turn_tool_calls(chat.id, _TURN) == {0: _battery(80), 1: denied}
+
+    store.put_turn_tool_call(chat.id, _TURN, 0, _battery(5))
+    assert store.get_turn_tool_call(chat.id, _TURN, 0) == _battery(5)
+    with pytest.raises(KeyError):
+        store.put_turn_tool_call("ghost", _TURN, 0, _battery())
+
+
+def test_turn_tool_calls_go_with_their_chat_and_project(store: ChatStore) -> None:
+    """Deleting a chat, or its project, removes its recorded tool calls."""
+    project = store.create_project("P")
+    chat = store.create_chat(project.id)
+    store.put_turn_tool_call(chat.id, _TURN, 0, _battery())
+    store.delete_chat(chat.id)
+    assert store.get_turn_tool_call(chat.id, _TURN, 0) is None
+
+    other = store.create_chat(project.id)
+    store.put_turn_tool_call(other.id, _TURN, 0, _battery())
+    store.delete_project(project.id)
+    assert store.get_turn_tool_call(other.id, _TURN, 0) is None
+
+
+def test_turn_tool_calls_are_sealed_at_rest(encrypted_store: ChatStore, factory: _Factory) -> None:
+    """Under store encryption a recorded call round-trips and is ciphertext on disk."""
+    import sqlalchemy as sa
+
+    chat = encrypted_store.create_chat(encrypted_store.create_project("P").id)
+    record = TurnToolCall(
+        tool_name="send_sms",
+        arguments={"to": "+15551234567", "body": "confidential words"},
+        status="ok",
+        output={"sent": "private receipt"},
+    )
+    encrypted_store.put_turn_tool_call(chat.id, _TURN, 0, record)
+    # An in-place replacement is sealed again, not left as the old value.
+    record = TurnToolCall(
+        tool_name="send_sms",
+        arguments={"to": "+15551234567", "body": "confidential words"},
+        status="ok",
+        output={"sent": "second private receipt"},
+    )
+    encrypted_store.put_turn_tool_call(chat.id, _TURN, 0, record)
+
+    assert encrypted_store.get_turn_tool_call(chat.id, _TURN, 0) == record
+    assert factory.url is not None
+    engine = sa.create_engine(factory.url)
+    try:
+        with engine.connect() as connection:
+            raw = connection.execute(sa.text("SELECT outcome FROM turn_tool_calls")).scalar_one()
+    finally:
+        engine.dispose()
+    for secret in ("+15551234567", "confidential words", "private receipt"):
+        assert secret not in str(raw)
