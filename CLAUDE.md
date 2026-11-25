@@ -54,6 +54,12 @@ not read a number off this file. Most work is produced by the autonomous engine 
 "How this repo builds itself"), and the open GitHub issues and milestones are the
 authority on status when this section and they disagree.
 
+Active program: production readiness without large models (epics #459 to #462). Its
+canonical plan is [`roadmap/production-readiness/roadmap.json`](roadmap/production-readiness/roadmap.json)
+and its design is `docs/superpowers/specs/2026-11-25-production-readiness-design.md`. Work
+only from an issue on that roadmap whose dependencies are done, and keep large-model work
+off it.
+
 The remaining gaps cluster on the phone edge and in packaging. Each component guide
 lists its own open gaps in detail; the headline ones:
 
