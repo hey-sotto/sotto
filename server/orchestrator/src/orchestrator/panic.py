@@ -82,11 +82,18 @@ def register_epoch_bumper(bump: Callable[[], str]) -> None:
 def is_locked() -> bool:
     """Return whether the orchestrator is currently locked.
 
+    Locked means a panic is in effect, or the store is encrypted and no session key
+    is held. The second case covers a process that booted with encryption on and no
+    ``SOTTO_STORE_KEY``: nothing ever called :func:`lock`, yet every encrypted read
+    would fail, so it must report ``orchestrator_locked`` for the phone to deliver
+    the key. It is derived from the crypto state rather than stored, so it follows
+    whatever setup left behind and clears the moment a key is held again.
+
     Returns:
-        True after :func:`lock` and until :func:`unlock`, so the request path can
-        refuse turns with a 503 while a panic is in effect.
+        True after :func:`lock` and until :func:`unlock`, or while encryption is on
+        with no key held, so the request path can refuse turns with a 503.
     """
-    return _locked
+    return _locked or (crypto.encryption_enabled() and not crypto.is_unlocked())
 
 
 def lock() -> None:

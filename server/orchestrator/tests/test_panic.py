@@ -169,3 +169,18 @@ def test_lock_forgets_the_turn_note_memo() -> None:
     agent._DEFAULT_TURN_NOTES.put(turn_note_key("chat-1", 0, "call mom"), "[Sotto: note]")
     panic.lock()
     assert len(agent._DEFAULT_TURN_NOTES) == 0
+
+
+def test_encrypted_store_without_a_key_is_locked_with_no_panic() -> None:
+    """Encryption on and no key held is locked even though no panic ever ran."""
+    crypto.configure(enabled=True)
+
+    assert panic.is_locked() is True
+
+
+def test_encrypted_store_with_a_key_is_not_locked() -> None:
+    """Encryption on with a key held is not locked."""
+    crypto.configure(enabled=True)
+    crypto.unlock(crypto.generate_key())
+
+    assert panic.is_locked() is False
