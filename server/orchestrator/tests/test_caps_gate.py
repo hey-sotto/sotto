@@ -13,15 +13,24 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import AsyncIterator, Callable, Iterator
 
+import httpx
 import pytest
 
-from orchestrator import main
+from orchestrator import main, models_rest, voice
 from orchestrator.agent import PromptAssembler
+from orchestrator.audio import get_stt_client, get_tts_client
+from orchestrator.main import app, get_model_client
+from orchestrator.model.testing import ScriptedModelClient, ScriptedStep
 from orchestrator.model.types import TurnContext
 from orchestrator.store import InMemoryChatStore
+from orchestrator.stt.testing import ScriptedSttClient
+from orchestrator.stt.types import Transcript
 from orchestrator.tools_channel import SidecarControlChannel
+from orchestrator.tts.testing import ScriptedTtsClient
 from orchestrator.turn_tools import apply_turn_tools
+from voice_helpers import run_turn
 
 _PEER_A = "a1" * 32
 _PEER_B = "b2" * 32
@@ -64,11 +73,16 @@ class _Attacher:
         return await self.items.get()
 
 
-async def _channel(*streams: _Stream) -> SidecarControlChannel:
-    channel = SidecarControlChannel(_Attacher(*streams))  # type: ignore[arg-type]
+async def _channel(
+    *streams: _Stream, on_gated_change: Callable[[], None] | None = None
+) -> SidecarControlChannel:
+    channel = SidecarControlChannel(
+        _Attacher(*streams),  # type: ignore[arg-type]
+        on_gated_change=on_gated_change,
+    )
     await channel.start()
     for _ in range(200):
-        if len(channel.peers) == len(streams):
+        if len(channel.peers) == len({s.peer_node_id for s in streams}):
             return channel
         await asyncio.sleep(0.01)
     pytest.fail("streams never attached")
@@ -124,19 +138,29 @@ def _fixed(report: Report):
     return lambda peer_id: report
 
 
+def _assert_gate_is_live() -> None:
+    """A report without sms must gate send_sms, so a test below cannot pass on a no-op gate."""
+    ctx = _apply(_store(), _fixed(({"alarms"}, False)), peer=_PEER_A)
+    assert "send_sms" not in _callable(ctx)
+    assert ctx.permission_needed == frozenset({"send_sms", "get_battery"})
+
+
 def test_no_lookup_is_policy_only() -> None:
+    _assert_gate_is_live()
     ctx = _apply(_store())
     assert {"send_sms", "set_timer", "web_search"} <= _callable(ctx)
     assert ctx.permission_needed == frozenset()
 
 
 def test_no_report_yet_is_policy_only() -> None:
+    _assert_gate_is_live()
     ctx = _apply(_store(), _fixed(None), peer=_PEER_A)
     assert {"send_sms", "set_timer", "get_battery"} <= _callable(ctx)
     assert ctx.permission_needed == frozenset()
 
 
 def test_report_granting_sms_keeps_send_sms_callable() -> None:
+    _assert_gate_is_live()
     ctx = _apply(_store(), _fixed(({"sms", "alarms", "device_status"}, False)), peer=_PEER_A)
     assert {"send_sms", "set_timer", "get_battery"} <= _callable(ctx)
     assert ctx.permission_needed == frozenset()
@@ -160,12 +184,14 @@ def test_a_report_of_nothing_hides_every_enabled_phone_tool_but_not_mac_tools() 
 
 
 def test_a_policy_disabled_tool_is_not_marked_permission_needed() -> None:
+    _assert_gate_is_live()
     store = InMemoryChatStore()
     ctx = _apply(store, _fixed((set(), False)), peer=_PEER_A)
     assert ctx.permission_needed == frozenset()
 
 
 def test_dispatch_off_is_unchanged() -> None:
+    _assert_gate_is_live()
     ctx = _apply(_store(), _fixed((set(), False)), peer=_PEER_A, dispatch=False)
     assert ctx.enabled_tools == []
     assert ctx.permission_needed == frozenset()
@@ -284,4 +310,294 @@ async def test_anchor_and_warm_tool_block_equals_the_turn_with_the_sole_phone_at
         assert warm_tools == turn_tools
         assert "send_sms" in warm.permission_needed
     finally:
+        await channel.aclose()
+
+
+# --- Shizuku: the flag gates the Shizuku-backed tools, not membership in granted ---
+
+
+def _shizuku_store() -> InMemoryChatStore:
+    store = InMemoryChatStore()
+    store.set_tool_policy("toggle_setting", "global", None, True)
+    return store
+
+
+def test_shizuku_tool_is_hidden_when_only_the_key_is_granted() -> None:
+    ctx = _apply(_shizuku_store(), _fixed(({"shizuku"}, False)), peer=_PEER_A)
+    assert "toggle_setting" not in _callable(ctx)
+    assert ctx.permission_needed == frozenset({"toggle_setting"})
+
+
+def test_shizuku_tool_is_callable_when_the_flag_is_set() -> None:
+    ctx = _apply(_shizuku_store(), _fixed((set(), True)), peer=_PEER_A)
+    assert "toggle_setting" in _callable(ctx)
+    assert ctx.permission_needed == frozenset()
+
+
+# --- The rendered catalog block (the real agent.py rendering) ---
+
+
+def test_permission_needed_tools_render_in_their_own_block_not_as_off() -> None:
+    store = _store()
+    store.set_tool_policy("set_alarm", "global", None, False)
+    ctx = _apply(store, _fixed(({"alarms", "device_status"}, False)), peer=_PEER_A)
+    system, _ = PromptAssembler().build_system(ctx)
+    text = system.content
+    needs = text.split("## Tools that need a permission on the phone")[1].split("\n\n")[0]
+    assert "send_sms" in needs
+    assert "(permission needed" in needs
+    assert "set_alarm" not in needs
+    off = text.split("## Tools that exist but are OFF")[1].split("\n\n")[0]
+    assert "set_alarm" in off
+    assert "send_sms" not in off
+
+
+# --- A report lasts one connection ---
+
+
+async def test_a_lost_stream_drops_its_report_so_exposure_is_policy_only_again() -> None:
+    a = _Stream(_PEER_A)
+    channel = await _channel(a)
+    try:
+        a.report(["alarms"])
+        await _until(lambda: channel.caps_report(_PEER_A) is not None, "report")
+        assert "send_sms" not in _callable(_apply(_store(), channel.caps_report, peer=_PEER_A))
+        await a.aclose()
+        await _until(lambda: channel.caps_report(_PEER_A) is None, "report dropped")
+        ctx = _apply(_store(), channel.caps_report, peer=_PEER_A)
+        assert "send_sms" in _callable(ctx)
+        assert ctx.permission_needed == frozenset()
+    finally:
+        await channel.aclose()
+
+
+async def test_a_cleared_peers_later_report_works() -> None:
+    a, a2 = _Stream(_PEER_A), _Stream(_PEER_A)
+    attacher = _Attacher(a)
+    channel = SidecarControlChannel(attacher)  # type: ignore[arg-type]
+    await channel.start()
+    try:
+        await _until(lambda: channel.peers == (_PEER_A,), "attach")
+        a.report(["sms"])
+        await _until(lambda: channel.caps_report(_PEER_A) is not None, "report")
+        await a.aclose()
+        await _until(lambda: channel.caps_report(_PEER_A) is None, "report dropped")
+        attacher.items.put_nowait(a2)
+        await _until(lambda: channel.peers == (_PEER_A,), "reattach")
+        a2.report(["alarms"])
+        await _until(lambda: channel.caps_report(_PEER_A) is not None, "second report")
+        assert channel.caps_report(_PEER_A) == ({"alarms"}, False)
+    finally:
+        await channel.aclose()
+
+
+async def test_a_reconnect_replacing_the_stream_keeps_the_report() -> None:
+    a, a2 = _Stream(_PEER_A), _Stream(_PEER_A)
+    attacher = _Attacher(a)
+    channel = SidecarControlChannel(attacher)  # type: ignore[arg-type]
+    await channel.start()
+    try:
+        await _until(lambda: channel.peers == (_PEER_A,), "attach")
+        a.report(["sms"])
+        await _until(lambda: channel.caps_report(_PEER_A) is not None, "report")
+        attacher.items.put_nowait(a2)
+        await _until(lambda: channel._streams.get(_PEER_A) is a2, "replacement")
+        await _until(lambda: a not in channel._readers, "old retired")
+        assert channel.caps_report(_PEER_A) == ({"sms"}, False)
+    finally:
+        await channel.aclose()
+
+
+# --- Re-anchoring when a report changes the gated set ---
+
+
+async def test_gated_set_change_for_the_sole_phone_fires_the_hook_once_per_change() -> None:
+    fired: list[int] = []
+    a = _Stream(_PEER_A)
+    channel = await _channel(a, on_gated_change=lambda: fired.append(1))
+    try:
+        a.report(["alarms"])
+        await _until(lambda: len(fired) == 1, "first gating report")
+        a.report(["alarms"])
+        a.report(["alarms", "contacts"])
+        a.report(["sms", "alarms", "device_status"])
+        await _until(lambda: len(fired) == 2, "report that lifts the gate")
+        await asyncio.sleep(0.05)
+        assert len(fired) == 2
+    finally:
+        await channel.aclose()
+
+
+async def test_gated_set_change_fires_the_hook_when_the_sole_phone_drops() -> None:
+    fired: list[int] = []
+    a = _Stream(_PEER_A)
+    channel = await _channel(a, on_gated_change=lambda: fired.append(1))
+    try:
+        a.report(["alarms"])
+        await _until(lambda: len(fired) == 1, "gating report")
+        await a.aclose()
+        await _until(lambda: len(fired) == 2, "drop")
+    finally:
+        await channel.aclose()
+
+
+async def test_gated_set_change_does_not_fire_with_two_phones_attached() -> None:
+    fired: list[int] = []
+    a, b = _Stream(_PEER_A), _Stream(_PEER_B)
+    channel = await _channel(a, b, on_gated_change=lambda: fired.append(1))
+    try:
+        a.report(["alarms"])
+        await _until(lambda: channel.caps_report(_PEER_A) is not None, "report")
+        await asyncio.sleep(0.05)
+        assert fired == []
+    finally:
+        await channel.aclose()
+
+
+class _Scheduler:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, object, object]] = []
+
+    def __call__(self, model: str, client: object, anchor: object) -> None:
+        self.calls.append((model, client, anchor))
+
+
+def test_reanchor_for_caps_schedules_the_anchor_on_the_model_in_use(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler = _Scheduler()
+    client = object()
+    monkeypatch.setattr(models_rest, "schedule_anchor", scheduler)
+    monkeypatch.setattr(main, "_last_anchor", (client, "tag"))
+    monkeypatch.setattr(main, "selected_model", lambda: "tag")
+    monkeypatch.setattr(main, "_store_locked", lambda: False)
+    main._reanchor_for_caps()
+    assert scheduler.calls == [("tag", client, main.anchor_prompt_cache)]
+
+
+@pytest.mark.parametrize("state", ["never_anchored", "model_switched", "locked"])
+def test_reanchor_for_caps_stays_quiet_when_no_anchor_applies(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    scheduler = _Scheduler()
+    monkeypatch.setattr(models_rest, "schedule_anchor", scheduler)
+    monkeypatch.setattr(
+        main, "_last_anchor", None if state == "never_anchored" else (object(), "t")
+    )
+    monkeypatch.setattr(
+        main, "selected_model", lambda: "other" if state == "model_switched" else "t"
+    )
+    monkeypatch.setattr(main, "_store_locked", lambda: state == "locked")
+    main._reanchor_for_caps()
+    assert scheduler.calls == []
+
+
+async def test_anchor_prompt_cache_remembers_what_it_anchored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Streamer:
+        async def stream(self) -> None:  # presence is what the anchor checks
+            return None
+
+    async def fake_send(*_a: object, **_k: object) -> None:
+        return None
+
+    client = _Streamer()
+    monkeypatch.setattr(main, "_last_anchor", None)
+    monkeypatch.setattr(main, "selected_model", lambda: "tag")
+    monkeypatch.setattr(main, "_store_locked", lambda: False)
+    monkeypatch.setattr(main, "send_prompt_anchor", fake_send)
+    await main.anchor_prompt_cache(client, "tag")
+    assert main._last_anchor == (client, "tag")
+
+
+# --- The real routes call the gate (production wiring) ---
+
+
+class _Dispatcher:
+    """Truthy stand-in for a tool dispatcher; the model never calls a tool here."""
+
+
+@pytest.fixture
+async def http() -> AsyncIterator[httpx.AsyncClient]:
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac
+
+
+@pytest.fixture
+def wired(monkeypatch: pytest.MonkeyPatch) -> Iterator[InMemoryChatStore]:
+    store = _store()
+    monkeypatch.setattr(main, "store", store)
+    monkeypatch.setattr(main, "_default_project_id", None)
+    monkeypatch.setattr(main, "_tool_dispatcher", _Dispatcher())
+    yield store
+
+
+def _expected_block(
+    monkeypatch: pytest.MonkeyPatch, channel: SidecarControlChannel
+) -> tuple[str, list]:
+    """The anchored/warmed system message and tools, with ``channel`` the sole phone."""
+    monkeypatch.setattr(main, "_control_channel", lambda: channel)
+    system, tools = PromptAssembler().build_system(main._anchor_context())
+    return system.content, tools
+
+
+async def test_a_text_turn_is_gated_and_matches_the_anchored_block(
+    http: httpx.AsyncClient, wired: InMemoryChatStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = _Stream(_PEER_A)
+    channel = await _channel(a)
+    try:
+        a.report(["alarms", "device_status"])
+        await _until(lambda: channel.caps_report(_PEER_A) is not None, "report")
+        anchored_system, anchored_tools = _expected_block(monkeypatch, channel)
+        assert "send_sms" not in {t.name for t in anchored_tools}
+        scripted = ScriptedModelClient(matcher=lambda _r: ScriptedStep(text="ok"))
+        app.dependency_overrides[get_model_client] = lambda: scripted
+        try:
+            response = await http.post(
+                "/v1/chat/completions",
+                headers={"X-Sotto-Peer": _PEER_A},
+                json={"model": "sotto", "messages": [{"role": "user", "content": "hi"}]},
+            )
+        finally:
+            app.dependency_overrides.pop(get_model_client, None)
+        assert response.status_code == 200
+        request = scripted.calls[0]
+        assert "send_sms" not in {t.name for t in request.tools}
+        assert {"set_timer", "get_battery"} <= {t.name for t in request.tools}
+        assert request.tools == anchored_tools
+        assert request.messages[0].content == anchored_system
+    finally:
+        await channel.aclose()
+
+
+async def test_a_voice_turn_is_gated_and_matches_the_anchored_block(
+    http: httpx.AsyncClient, wired: InMemoryChatStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = _Stream(_PEER_A)
+    channel = await _channel(a)
+    stt = ScriptedSttClient([Transcript(text="set a timer", duration=1.0, model="parakeet-v3")])
+    tts = ScriptedTtsClient([b"OpusHead", b"OpusTags", b"audio"])
+    model = ScriptedModelClient(matcher=lambda _r: ScriptedStep(text="Done."))
+    app.dependency_overrides[get_stt_client] = lambda: stt
+    app.dependency_overrides[get_tts_client] = lambda: tts
+    app.dependency_overrides[voice.get_model_client] = lambda: model
+    try:
+        a.report(["alarms", "device_status"])
+        await _until(lambda: channel.caps_report(_PEER_A) is not None, "report")
+        anchored_system, anchored_tools = _expected_block(monkeypatch, channel)
+        post, _audio, _events = await run_turn(
+            http, "caps-voice-turn", extra_headers={"X-Sotto-Peer": _PEER_A}
+        )
+        assert post.status_code == 200
+        request = model.calls[0]
+        assert "send_sms" not in {t.name for t in request.tools}
+        assert request.tools == anchored_tools
+        assert request.messages[0].content == anchored_system
+    finally:
+        app.dependency_overrides.pop(get_stt_client, None)
+        app.dependency_overrides.pop(get_tts_client, None)
+        app.dependency_overrides.pop(voice.get_model_client, None)
         await channel.aclose()

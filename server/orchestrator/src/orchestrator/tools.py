@@ -640,6 +640,28 @@ def capability_available(tool_name: str, *, granted: set[str], shizuku: bool) ->
     return _capability_available(descriptor, granted, shizuku)
 
 
+def gated_tools(report: tuple[set[str], bool] | None) -> frozenset[str]:
+    """Return the phone tools a ``caps.report`` leaves unavailable (tools.md 2.1).
+
+    The compose-time gate hides these when they are policy-enabled, so a change in
+    this set is a change in the prompt's tool block. No report gates nothing.
+
+    Arguments:
+        report: The phone's ``(granted, shizuku)``, or None when it has not reported.
+
+    Returns:
+        The registry names of the phone tools the report does not grant.
+    """
+    if report is None:
+        return frozenset()
+    granted, shizuku = report
+    return frozenset(
+        d.name
+        for d in TOOL_REGISTRY
+        if d.available and not _capability_available(d, granted, shizuku)
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class ToolExposure:
     """The two-tier split for one turn (tools.md section 2).

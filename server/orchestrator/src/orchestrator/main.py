@@ -359,6 +359,10 @@ async def _pin_selected_model_on_startup(
 # defer a switch's unload of it) for long.
 _ANCHOR_TIMEOUT_S = 120.0
 
+# The client and tag the last anchor ran on, so a change in the sole phone's gated tools
+# can anchor again (:func:`_reanchor_for_caps`), or None before any anchor.
+_last_anchor: tuple[object, str] | None = None
+
 # An anchor that could not read the store because it was locked: the client and tag
 # to anchor again after the next successful unlock, or None.
 _anchor_after_unlock: tuple[object, str] | None = None
@@ -368,6 +372,24 @@ _anchor_after_unlock: tuple[object, str] | None = None
 # with no key held yet (before the phone delivers it). One predicate with the
 # background work queue's, kept under this name so a test can patch it here.
 _store_locked = store_locked
+
+
+def _reanchor_for_caps() -> None:
+    """Anchor the prompt cache again after the sole phone's gated tools changed.
+
+    The tool block is part of the prompt, so a report that gates or ungates a tool
+    leaves the last anchor on a block no real turn renders. This schedules a fresh
+    anchor on the model in use, the way a switch does; it awaits nothing, so the
+    control channel's report path stays fast. It does nothing before the first
+    anchor (that one reads the current reports), after a model switch away from the
+    anchored tag, or while the store is locked (the unlock anchors).
+    """
+    if _last_anchor is None or _store_locked():
+        return
+    client, tag = _last_anchor
+    if selected_model() != tag:
+        return
+    models_rest.schedule_anchor(tag, client, anchor_prompt_cache)  # type: ignore[arg-type]
 
 
 def _anchor_once_unlocked() -> None:
@@ -460,9 +482,10 @@ async def anchor_prompt_cache(client: object, tag: str) -> None:
         client: The model client that pinned ``tag``; skipped unless it can stream.
         tag: The model to anchor.
     """
-    global _anchor_after_unlock
+    global _anchor_after_unlock, _last_anchor
     if not hasattr(client, "stream"):
         return
+    _last_anchor = (client, tag)
     if selected_model() != tag:
         logger.info("skipped the prompt-cache anchor on %s: it is no longer the model in use", tag)
         return
@@ -1348,7 +1371,9 @@ def _build_tool_channel(
     if sidecar_socket is None:
         return None
     client = SidecarClient(sidecar_socket)
-    return SidecarControlChannel(client.attach_control, audit=audit)
+    return SidecarControlChannel(
+        client.attach_control, audit=audit, on_gated_change=lambda: _reanchor_for_caps()
+    )
 
 
 def _control_channel() -> SidecarControlChannel | None:
