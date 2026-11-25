@@ -30,7 +30,7 @@ logs one error and stops attaching for the rest of the process, so it never keep
 taking control streams away from the tool channel.
 
 "Locked" means a panic lock, or an encrypted store whose key the phone has not
-delivered yet (``crypto`` knows that, the panic flag does not). While locked or
+delivered yet (``panic.is_locked`` reports both). While locked or
 paused, the passes wait (polling at a short fixed interval), the projection hook
 stands down, and a new stream's ``hello`` is answered with ``error {code:
 internal, message: locked}`` and the stream closed, while the attach loop keeps
