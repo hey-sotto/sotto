@@ -135,11 +135,17 @@ word. Rules (agent-loop.md 7.1, 7.3):
   - The vocabulary and the veto list live only in `fast_replies.py` and must match the phone's
     (design section 4; the shared data file and vector file belong to the phone side, #466). The veto
     list must share no word with the replies (a test checks it, `and` excepted).
-  - Screen rulings beyond the design, which the phone matcher (#465) must copy: sentence punctuation
-    (`. , ; : ! ?`) anywhere but the last character declines (a `.` or `:` between two digits is not
-    punctuation); `and a half` passes only after an hour or minute unit, or after a count that a unit
-    follows; the apostrophe look-alikes U+2018, U+02BC, U+00B4 and the backtick read as `'`; `cannot`
-    is vetoed. All of these only decline more.
+  - Screen rulings beyond the design, which the phone matcher (#465) must copy; all only decline
+    more. The text is NFKC-normalized first. Sentence punctuation (`. , ; : ! ?`, the ideographic
+    full stop and comma, the Arabic semicolon and comma, the ellipsis and two dot leaders) anywhere
+    but the very end declines, and so does any line break (`\n`, `\r`, U+0085, U+2028, U+2029)
+    inside the trimmed text; a `.` or `:` between two digits is not punctuation. `and a half`
+    passes only as the end of the request, after an hour or minute unit or after a count followed
+    by a unit. The apostrophe look-alikes U+2018, U+02BC, U+00B4 and the backtick read as `'`;
+    `cannot` is vetoed.
+  - **Accepted limit:** a second action joined with no punctuation and no vetoed word ("set a timer
+    for five minutes turn on the flashlight") passes the screen, since the Mac has no grammar. The
+    model's one-call step is the guard, and the phone matcher records the same limit.
   - The screen reads `ctx.history`, which is raw: the turn note is added to a copy in the assembler.
     Never feed it the noted copy, or "Reply will be spoken" and the clock words would veto everything.
   - The system message and earlier user messages are untouched (prompt cache layout above); the

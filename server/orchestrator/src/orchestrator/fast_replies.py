@@ -20,6 +20,7 @@ turn down the normal path, which is always safe; a wrong sentence is not.
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any, Final
 
 from orchestrator.model.types import ToolCall, ToolResult
@@ -115,10 +116,19 @@ _DURATION_UNITS: Final = frozenset({"hour", "hours", "minute", "minutes"})
 _APOSTROPHE_LOOKALIKES: Final = {
     ord(char): "'" for char in (chr(0x2019), chr(0x2018), chr(0x02BC), chr(0x00B4), "`")
 }
-# Review ruling (E1): sentence punctuation anywhere but the end of the message declines.
-# A "." between two digits (2.5) and a ":" between two digits (7:30) are not breaks. The
-# phone matcher (#465) must apply the same rule.
-_SENTENCE_PUNCTUATION: Final = ".,;:!?"
+# Review ruling (E1): sentence punctuation anywhere but the very end of the message declines.
+# The text is NFKC-normalized first, which folds the full-width forms, the Greek question
+# mark U+037E and the dot leader U+2024 into ASCII, so the set below adds only what NFKC
+# leaves alone: the ideographic full stop and comma, the Arabic semicolon and comma, and
+# the two dot leaders. Any line break inside the message (\n, \r, U+0085, U+2028, U+2029)
+# is a break too. A "." or ":" between two digits (2.5, 7:30) is not. The phone matcher
+# (#465) must apply the same rule.
+#
+# Accepted limit: a second action joined with no punctuation and no vetoed word ("set a
+# timer for five minutes turn on the flashlight") passes the screen. Closing it needs a
+# grammar, which the Mac does not have (design section 4), so the model's own one-call
+# step is the guard. The phone matcher records the same limit.
+_SENTENCE_PUNCTUATION: Final = ".,;:!?" + "\u3002\u3001\uff61\uff64\u061b\u060c\u2026\u2025"
 _LETTER = re.compile(r"[^\W\d_]")
 
 
@@ -176,18 +186,23 @@ def _and_is_a_duration_join(words: list[str], index: int) -> bool:
     before = words[index - 1] if index > 0 else ""
     after = words[index + 1] if index + 1 < len(words) else ""
     if words[index + 1 : index + 3] == ["a", "half"]:
-        unit_after = words[index + 3 : index + 4]
-        return before in _DURATION_UNITS or (
-            _starts_a_count(before) and bool(unit_after) and unit_after[0] in _DURATION_UNITS
-        )
+        # The phrase ends the request ("an hour and a half", "two and a half
+        # minutes"), so nothing after it can start a second timer.
+        tail = words[index + 3 :]
+        if before in _DURATION_UNITS:
+            return not tail
+        return _starts_a_count(before) and len(tail) == 1 and tail[0] in _DURATION_UNITS
     return before in _DURATION_UNITS and _starts_a_count(after)
 
 
 def _has_inner_punctuation(text: str) -> bool:
     """Whether sentence punctuation appears anywhere but the message's last character."""
-    body = text.strip()
-    if body and body[-1] in _SENTENCE_PUNCTUATION:
-        body = body[:-1]
+    body = unicodedata.normalize("NFKC", text).strip()
+    if len(body.splitlines()) > 1:
+        return True
+    # Punctuation at the very end cannot hide a second action; an ellipsis folds to
+    # three dots under NFKC, so the whole trailing run is allowed.
+    body = body.rstrip(_SENTENCE_PUNCTUATION)
     for index, char in enumerate(body):
         if char not in _SENTENCE_PUNCTUATION:
             continue
@@ -209,7 +224,7 @@ def screen_request(text: str) -> bool:
     suffix, cap the length, veto list) plus the lead's review rulings: sentence
     punctuation before the last character declines, so "set a timer, turn on the
     flashlight" is not read as one request; and ``and a half`` passes only after a unit
-    or a counted unit. It stops there; the phone goes on to a
+    or a counted unit and ends the request. It stops there; the phone goes on to a
     grammar and the Mac does not. It guards against "set a timer for ten minutes and
     then tell me what to cook", where the model calls the tool first and means to keep
     going.

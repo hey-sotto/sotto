@@ -75,6 +75,8 @@ _MODEL = "tag-x"
         ("set a timer for an hour and a half", True),
         ("set a timer for one hour and a half", True),
         ("set a timer for ten and a half", False),
+        # Re-review F2: "and a half" ends the request, so it cannot start a second timer.
+        ("set a timer for five minutes and a half hour timer", False),
         # Review round 1, N1: other apostrophes and "cannot".
         ("don\u00b4t turn on the flashlight", False),
         ("don\u2018t pause", False),
@@ -674,3 +676,48 @@ async def test_streamed_template_is_stored_as_streamed_and_titles_the_chat(
     reply_calls = [c for c in scripted.calls if not is_title_request(c)]
     assert len(reply_calls) == 1
     assert any(is_title_request(c) for c in scripted.calls)
+
+
+_SECOND_ACTION = "turn on the flashlight"
+_FIRST = "set a timer for five minutes"
+
+
+@pytest.mark.parametrize(
+    "separator",
+    [
+        "\n",
+        "\n\n",
+        "\r\n",
+        "\u0085",
+        "\u2028",
+        "\u2029",
+        "\uff0c",  # full-width comma
+        "\u3002",  # ideographic full stop
+        "\u3001",  # ideographic comma
+        "\uff61",  # half-width ideographic full stop
+        "\uff1b",  # full-width semicolon
+        "\u037e",  # Greek question mark, drawn as a semicolon
+        "\uff0e",  # full-width full stop
+        "\u2024",  # one dot leader
+        "\u2025",  # two dot leader
+        "\u2026",  # ellipsis
+        "\u061b",  # Arabic semicolon
+        "\u060c",  # Arabic comma
+        "\uff01",  # full-width exclamation mark
+        "\uff1f",  # full-width question mark
+        "\uff1a",  # full-width colon
+    ],
+)
+def test_screen_declines_a_second_action_after_any_break(separator: str) -> None:
+    assert screen_request(f"{_FIRST}{separator}{_SECOND_ACTION}") is False
+    assert screen_request(f"{_FIRST} {separator} {_SECOND_ACTION}") is False
+
+
+@pytest.mark.parametrize("ending", ["\n", "\u3002", "\uff01", "\u2026", " \n\n"])
+def test_screen_allows_a_break_only_at_the_end(ending: str) -> None:
+    assert screen_request(f"{_FIRST}{ending}") is True
+
+
+def test_screen_reads_full_width_digits_as_digits() -> None:
+    assert screen_request("wake me up at \uff17\uff1a\uff13\uff10") is True
+    assert screen_request("set a timer for \uff12\uff0e\uff15 minutes") is True
