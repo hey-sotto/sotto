@@ -208,13 +208,16 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
   plain failure. The deliverer then holds the refusal for the Mac (node id) and key (SHA-256 digest,
   in memory, never logged) that were refused: `ensureUnlocked` returns `Outcome.KeyMismatch` without
   probing or sending, so a wrong key is not re-offered on every poll. A different Mac or key never
-  inherits the hold, and a 409 that lands after the Mac or key changed is not held.
+  inherits the hold, and a 409 that lands after the Mac or key changed, or after any clear (a
+  generation check under one lock), is not held. The hold check reads with `KeyVault.peekStoreKey`,
+  which never creates a key, so the mismatch path cannot write to an erased vault.
   `redeliver()` (Retry, restore), `forgetMismatch()` (unpair, erase) and `revalidate()` (Settings
   resume, so a re-pair is noticed) clear it. `StoreKeyDelivery.forContext` is the one process-wide
   deliverer, shared by the conversation and Settings.
 - `UnlockingChatCompletionsClient` fails a turn with `KEY_MISMATCH_MESSAGE` on `Outcome.KeyMismatch`
   (keeping the locked code). Settings' Store key section shows the same message, a Retry with
-  visible status, and hides a "Restored" notice while the mismatch still stands. Onboarding's restore
+  visible status (message kept up while sending; a result is dropped when a restore, re-pair, erase or
+  another delivery changes the state), and hides a "Restored" notice while the mismatch still stands. Onboarding's restore
   does not clear the hold (nothing is paired there); the keyed hold covers any other install path.
 - **Build any new Keystore-backed blob on `AndroidKeystoreKek.provenWrapper`**, which always sets
   `setRandomizedEncryptionRequired(false)`. The default randomized-IV mode refuses the

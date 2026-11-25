@@ -30,6 +30,17 @@ class StoreKeyDelivererTest {
         }
 
         override suspend fun install(key: ByteArray) = error("delivery never installs a key")
+
+        // True after an Erase everything: no key on disk. A read must not mint one.
+        var erased = false
+
+        // Held closed to stop a read between the Mac's answer and the hold being set.
+        var peekGate: CompletableDeferred<Unit>? = null
+
+        override suspend fun peekStoreKey(): ByteArray? {
+            peekGate?.await()
+            return if (erased) null else key
+        }
     }
 
     private class FakeUnlockClient(
@@ -318,5 +329,105 @@ class StoreKeyDelivererTest {
             inFlight.await()
 
             assertEquals("the 409 was for the old key", false, deliverer.keyMismatch.value)
+        }
+
+    @Test
+    fun aLateRefusalAfterEraseDoesNotMintAKeyOrSetAHold() =
+        runTest {
+            val vault = FakeVault()
+            val release = CompletableDeferred<UnlockResult>()
+            val entered = CompletableDeferred<Unit>()
+            val client =
+                object : StoreUnlockClient {
+                    override suspend fun readiness() = Readiness.Locked
+
+                    override suspend fun unlock(keyB64: String): UnlockResult {
+                        entered.complete(Unit)
+                        return release.await()
+                    }
+                }
+            val deliverer = StoreKeyDeliverer(vault, client, peerId = { "mac-a" })
+
+            val inFlight = async { deliverer.ensureUnlocked() }
+            entered.await()
+            vault.erased = true
+            release.complete(UnlockResult.KeyMismatch)
+            inFlight.await()
+
+            assertEquals("only the delivery's own read may create", 1, vault.creations)
+            assertEquals(false, deliverer.keyMismatch.value)
+        }
+
+    @Test
+    fun revalidatingAnErasedVaultNeverMintsAKey() =
+        runBlocking {
+            val vault = FakeVault()
+            val deliverer = StoreKeyDeliverer(vault, mismatchingClient(), peerId = { "mac-a" })
+            deliverer.ensureUnlocked()
+            assertEquals(1, vault.creations)
+
+            vault.erased = true
+            deliverer.revalidate()
+
+            assertEquals(1, vault.creations)
+            assertEquals("a hold for a key that is gone no longer stands", false, deliverer.keyMismatch.value)
+        }
+
+    @Test
+    fun anUnpairThatLandsWhileTheRefusalIsBeingCheckedLeavesNoHold() =
+        runTest {
+            val vault = FakeVault()
+            val deliverer = StoreKeyDeliverer(vault, mismatchingClient(), peerId = { "mac-a" })
+            val gate = CompletableDeferred<Unit>()
+
+            // The answer is in; the check of the current key is mid-read when Unpair finishes.
+            val inFlight =
+                async {
+                    vault.peekGate = gate
+                    deliverer.ensureUnlocked()
+                }
+            testScheduler.advanceUntilIdle()
+            deliverer.forgetMismatch()
+            gate.complete(Unit)
+            inFlight.await()
+
+            assertEquals(false, deliverer.keyMismatch.value)
+        }
+
+    @Test
+    fun aRestoreDuringAnInFlightDeliveryDeliversTheNewKeyAndTheLateRefusalIsIgnored() =
+        runTest {
+            val vault = FakeVault()
+            val release = CompletableDeferred<UnlockResult>()
+            val entered = CompletableDeferred<Unit>()
+            val offered = mutableListOf<String>()
+            val client =
+                object : StoreUnlockClient {
+                    override suspend fun readiness() = Readiness.Locked
+
+                    override suspend fun unlock(keyB64: String): UnlockResult {
+                        offered += keyB64
+                        if (offered.size == 1) {
+                            entered.complete(Unit)
+                            return release.await()
+                        }
+                        return UnlockResult.Unlocked
+                    }
+                }
+            val deliverer = StoreKeyDeliverer(vault, client, peerId = { "mac-a" })
+            val k1 = Base64.getEncoder().encodeToString(ByteArray(32) { 9 })
+            val k2 = Base64.getEncoder().encodeToString(ByteArray(32) { 3 })
+
+            val first = async { deliverer.ensureUnlocked() }
+            entered.await()
+            vault.key = ByteArray(32) { 3 }
+            val restored = async { deliverer.redeliver() }
+            release.complete(UnlockResult.KeyMismatch)
+            first.await()
+            val outcome = restored.await()
+
+            assertEquals(Outcome.Delivered, outcome)
+            assertEquals(listOf(k1, k2), offered)
+            assertEquals(false, deliverer.keyMismatch.value)
         }
 }

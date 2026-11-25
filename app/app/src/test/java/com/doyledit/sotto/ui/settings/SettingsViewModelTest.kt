@@ -261,6 +261,75 @@ class SettingsViewModelTest {
         }
 
     @Test
+    fun aRetryResultIsClearedWhenARestoreChangesTheState() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            deliverer.ensureUnlocked()
+            subject.retryKeyDelivery()
+            advanceUntilIdle()
+            assertEquals(KeyRetryStatus.STILL_MISMATCHED, subject.state.value.keyRetry)
+
+            unlockResult = UnlockResult.Unlocked
+            subject.onKeyBackup(KeyBackupIntent.StartRestore)
+            subject.onKeyBackup(KeyBackupIntent.FileChosen("envelope"))
+            subject.onKeyBackup(KeyBackupIntent.PassphraseChanged(PASSPHRASE))
+            subject.onKeyBackup(KeyBackupIntent.Submit)
+            advanceUntilIdle()
+
+            assertNull(subject.state.value.keyRetry)
+            assertFalse(subject.state.value.keyMismatch)
+        }
+
+    @Test
+    fun aRetryResultIsClearedWhenARePairDropsTheHold() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            deliverer.ensureUnlocked()
+            subject.retryKeyDelivery()
+            advanceUntilIdle()
+            assertEquals(KeyRetryStatus.STILL_MISMATCHED, subject.state.value.keyRetry)
+
+            pairedPeerId = "mac-b"
+            subject.refresh()
+            advanceUntilIdle()
+
+            assertNull(subject.state.value.keyRetry)
+        }
+
+    @Test
+    fun aRetryResultIsClearedWhenAnotherDeliveryUnlocksTheMac() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            deliverer.ensureUnlocked()
+            readiness = Readiness.Unavailable
+            subject.retryKeyDelivery()
+            advanceUntilIdle()
+            assertEquals(KeyRetryStatus.NOT_REACHABLE, subject.state.value.keyRetry)
+
+            readiness = Readiness.Locked
+            unlockResult = UnlockResult.Unlocked
+            deliverer.ensureUnlocked()
+            advanceUntilIdle()
+
+            assertNull(subject.state.value.keyRetry)
+        }
+
+    @Test
+    fun aRetryResultIsClearedByUnpair() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            deliverer.ensureUnlocked()
+            subject.retryKeyDelivery()
+            advanceUntilIdle()
+
+            subject.ask(DestructiveAction.UNPAIR)
+            subject.confirm()
+            advanceUntilIdle()
+
+            assertNull(subject.state.value.keyRetry)
+        }
+
+    @Test
     fun aRestoredNoticeIsNotShownBesideAMismatchTheRestoreDidNotFix() =
         runTest(dispatcher) {
             val subject = viewModel()

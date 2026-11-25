@@ -89,7 +89,8 @@ internal fun KeyBackupSection(
     onRetryKeyDelivery: () -> Unit = {},
 ) {
     SectionCard("Store key") {
-        if (keyMismatch) {
+        // Kept up while a Retry runs, so the message does not blink out and back.
+        if (keyMismatch || keyRetry == KeyRetryStatus.SENDING) {
             Text(
                 KEY_MISMATCH_MESSAGE,
                 modifier = Modifier.announces(KEY_MISMATCH_MESSAGE),

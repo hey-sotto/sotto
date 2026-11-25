@@ -79,11 +79,16 @@ class SettingsViewModel(
         KeyBackupController(storeKeyBackup, viewModelScope) {
             // A different key is now installed. Offer it to the Mac at once (a no-op unless the
             // Mac is locked) rather than waiting for the next connect.
+            // The old result describes a key that is gone.
+            _state.value = _state.value.copy(keyRetry = null)
             viewModelScope.launch { keyDelivery.redeliver() }
         }
 
     // The controller's state as it came, before a stale "Restored" is hidden (see below).
     private var backupState = KeyBackupUiState()
+
+    // The delivery count as of the last Retry result, so that result survives its own delivery.
+    private var settledDeliveries = keyDelivery.deliveries.value
 
     private val _state =
         MutableStateFlow(
@@ -116,6 +121,14 @@ class SettingsViewModel(
             keyBackup.state.collect { current ->
                 backupState = current
                 reconcileKeyBackup()
+            }
+        }
+        viewModelScope.launch {
+            // A delivery that was not this screen's Retry has changed what a result described.
+            keyDelivery.deliveries.collect { count ->
+                if (count > settledDeliveries && _state.value.keyRetry != KeyRetryStatus.SENDING) {
+                    _state.value = _state.value.copy(keyRetry = null)
+                }
             }
         }
         viewModelScope.launch {
@@ -163,6 +176,7 @@ class SettingsViewModel(
                     Outcome.Failed -> KeyRetryStatus.FAILED
                     Outcome.KeyMismatch -> KeyRetryStatus.STILL_MISMATCHED
                 }
+            settledDeliveries = keyDelivery.deliveries.value
             _state.value = _state.value.copy(keyRetry = result)
         }
     }
@@ -173,7 +187,9 @@ class SettingsViewModel(
      */
     fun refresh() {
         _state.value = _state.value.withPeer(pairedPeer())
-        viewModelScope.launch { keyDelivery.revalidate() }
+        viewModelScope.launch {
+            if (keyDelivery.revalidate()) _state.value = _state.value.copy(keyRetry = null)
+        }
     }
 
     /** Choose how dark the canvas is. */

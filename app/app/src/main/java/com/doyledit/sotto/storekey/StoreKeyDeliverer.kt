@@ -100,7 +100,20 @@ class StoreKeyDeliverer(
         override fun toString(): String = "Hold(peer=$peer)"
     }
 
-    private var hold: Hold? = null
+    // Written by the owner's actions (main thread) and by delivery (IO), so every write and the
+    // generation check that guards it happen under [state].
+    private val state = Any()
+
+    @Volatile private var hold: Hold? = null
+
+    // Bumped whenever a hold is cleared. A delivery captures it before it asks the Mac, and its
+    // refusal is held only if no clear happened since.
+    @Volatile private var generation = 0L
+
+    private val _deliveries = MutableStateFlow(0L)
+
+    /** Counts keys the Mac accepted, so a screen can drop a result that a delivery has outdated. */
+    val deliveries: StateFlow<Long> = _deliveries.asStateFlow()
 
     /** True while a Mac's refusal of the current key stands, until a Retry or a change clears it. */
     val keyMismatch: StateFlow<Boolean> = _keyMismatch.asStateFlow()
@@ -116,16 +129,23 @@ class StoreKeyDeliverer(
      * freshly minted key, has not been refused by anyone.
      */
     fun forgetMismatch() {
-        hold = null
-        _keyMismatch.value = false
+        synchronized(state) {
+            generation++
+            hold = null
+            _keyMismatch.value = false
+        }
     }
 
     /**
      * Drop a held key mismatch that no longer applies, because the paired Mac or the phone's key
      * is not the one that was refused (a re-pair, a restore, an install by another path).
+     *
+     * Returns true when a hold was dropped. With no hold it returns at once, never queuing behind
+     * a delivery.
      */
-    suspend fun revalidate() {
-        mutex.withLock { dropStaleHold() }
+    suspend fun revalidate(): Boolean {
+        if (hold == null) return false
+        return mutex.withLock { dropStaleHold() }
     }
 
     suspend fun ensureUnlocked(): Outcome = attempt(clearMismatch = false)
@@ -148,13 +168,17 @@ class StoreKeyDeliverer(
 
     // A hold only stands for the Mac and key it was set for. Anything unreadable counts as
     // changed: delivery then reports the vault fault itself.
-    private suspend fun dropStaleHold() {
-        val held = hold ?: return
-        if (identity()?.let { it == held } != true) forgetMismatch()
+    private suspend fun dropStaleHold(): Boolean {
+        val held = hold ?: return false
+        val stale = identity()?.let { it == held } != true
+        if (stale) forgetMismatch()
+        return stale
     }
 
+    // Reads the key without creating one: this runs on the mismatch path, which must never write
+    // to the vault (an erased vault stays empty until the owner restores or the next delivery).
     private suspend fun identity(): Hold? =
-        runCatching { Hold(peerId(), digest(vault.loadOrCreateStoreKey())) }
+        runCatching { vault.peekStoreKey()?.let { Hold(peerId(), digest(it)) } }
             .onFailure { if (it is CancellationException) throw it }
             .getOrNull()
 
@@ -167,9 +191,13 @@ class StoreKeyDeliverer(
         runCatching {
             val key = vault.loadOrCreateStoreKey()
             val offered = Hold(peerId(), digest(key))
+            val started = generation
             when (client.unlock(Base64.getEncoder().encodeToString(key))) {
-                UnlockResult.Unlocked -> Outcome.Delivered
-                UnlockResult.KeyMismatch -> holdIfCurrent(offered)
+                UnlockResult.Unlocked -> {
+                    _deliveries.value++
+                    Outcome.Delivered
+                }
+                UnlockResult.KeyMismatch -> holdIfCurrent(offered, started)
                 UnlockResult.Failed -> Outcome.Failed
             }
         }
@@ -179,11 +207,23 @@ class StoreKeyDeliverer(
     // The answer can land long after the call started (the deadline is 15 s). Hold it only when
     // the Mac and key it answered for are still the current ones; a re-pair, unpair, erase or
     // install meanwhile makes it news about something that is gone.
-    private suspend fun holdIfCurrent(offered: Hold): Outcome {
-        if (identity() != offered) return Outcome.Failed
-        hold = offered
-        _keyMismatch.value = true
-        return Outcome.KeyMismatch
+    private suspend fun holdIfCurrent(
+        offered: Hold,
+        started: Long,
+    ): Outcome {
+        val current = identity() == offered
+        // The read above can suspend, so an Unpair or Erase may have cleared since: the check
+        // and the write are one step under the lock that clearing takes.
+        val held =
+            synchronized(state) {
+                (current && generation == started).also {
+                    if (it) {
+                        hold = offered
+                        _keyMismatch.value = true
+                    }
+                }
+            }
+        return if (held) Outcome.KeyMismatch else Outcome.Failed
     }
 
     private companion object {
