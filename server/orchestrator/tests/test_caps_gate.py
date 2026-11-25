@@ -683,6 +683,27 @@ async def test_a_report_on_a_replaced_stream_is_ignored() -> None:
         await channel.aclose()
 
 
+async def test_a_late_report_on_an_adopted_then_replaced_stream_is_ignored() -> None:
+    old, new = _Stream(_PEER_A), _Stream(_PEER_A)
+    attacher = _Attacher(old)
+    channel = SidecarControlChannel(attacher)  # type: ignore[arg-type]
+    await channel.start()
+    try:
+        await _until(lambda: channel._streams.get(_PEER_A) is old, "first stream adopted")
+        attacher.items.put_nowait(new)
+        await _until(lambda: channel._streams.get(_PEER_A) is new, "reconnect replaced it")
+        late = {"type": "caps.report", "granted": ["sms"], "shizuku": False}
+        channel._handle_message(late, old)  # type: ignore[arg-type]
+        assert channel.caps_report(_PEER_A) is None
+        new.report(["alarms"])
+        await _until(lambda: channel.caps_report(_PEER_A) is not None, "report on the new stream")
+        assert channel.caps_report(_PEER_A) == ({"alarms"}, False)
+        channel._handle_message(late, old)  # type: ignore[arg-type]
+        assert channel.caps_report(_PEER_A) == ({"alarms"}, False)
+    finally:
+        await channel.aclose()
+
+
 async def test_closing_the_channel_does_not_fire_the_hook() -> None:
     fired: list[int] = []
     a = _Stream(_PEER_A)
