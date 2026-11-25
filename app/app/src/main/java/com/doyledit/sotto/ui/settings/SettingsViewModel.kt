@@ -80,12 +80,20 @@ class SettingsViewModel(
             // A different key is now installed. Offer it to the Mac at once (a no-op unless the
             // Mac is locked) rather than waiting for the next connect.
             // The old result describes a key that is gone.
-            _state.value = _state.value.copy(keyRetry = null)
+            dropRetryResult()
             viewModelScope.launch { keyDelivery.redeliver() }
         }
 
     // The controller's state as it came, before a stale "Restored" is hidden (see below).
     private var backupState = KeyBackupUiState()
+
+    // Bumped by every clear of the Retry line (and by each new Retry), so a Retry still running
+    // when the state it described is cleared does not write its result back afterward.
+    private var retryEpoch = 0
+
+    // The Mac the Retry line was last about, so a re-pair is noticed even when a delivery had
+    // already dropped the hold before Settings resumed.
+    private var knownPeerId: String? = pairedPeer()?.nodeId
 
     // The delivery count as of the last Retry result, so that result survives its own delivery.
     private var settledDeliveries = keyDelivery.deliveries.value
@@ -127,7 +135,7 @@ class SettingsViewModel(
             // A delivery that was not this screen's Retry has changed what a result described.
             keyDelivery.deliveries.collect { count ->
                 if (count > settledDeliveries && _state.value.keyRetry != KeyRetryStatus.SENDING) {
-                    _state.value = _state.value.copy(keyRetry = null)
+                    dropRetryResult()
                 }
             }
         }
@@ -164,9 +172,15 @@ class SettingsViewModel(
         _state.value = _state.value.copy(keyBackup = shown)
     }
 
+    private fun dropRetryResult() {
+        retryEpoch++
+        _state.value = _state.value.copy(keyRetry = null)
+    }
+
     /** Clear a held key mismatch and offer the phone's key to the Mac once more. */
     fun retryKeyDelivery() {
         viewModelScope.launch {
+            val epoch = ++retryEpoch
             _state.value = _state.value.copy(keyRetry = KeyRetryStatus.SENDING)
             val result =
                 when (keyDelivery.redeliver()) {
@@ -176,6 +190,8 @@ class SettingsViewModel(
                     Outcome.Failed -> KeyRetryStatus.FAILED
                     Outcome.KeyMismatch -> KeyRetryStatus.STILL_MISMATCHED
                 }
+            // An unpair, restore or re-pair while this ran cleared the line it was about.
+            if (epoch != retryEpoch) return@launch
             settledDeliveries = keyDelivery.deliveries.value
             _state.value = _state.value.copy(keyRetry = result)
         }
@@ -186,9 +202,14 @@ class SettingsViewModel(
      * is also where a re-pair makes a held key mismatch (set for the old Mac) stale.
      */
     fun refresh() {
-        _state.value = _state.value.withPeer(pairedPeer())
+        val peer = pairedPeer()
+        _state.value = _state.value.withPeer(peer)
+        if (peer?.nodeId != knownPeerId) {
+            knownPeerId = peer?.nodeId
+            dropRetryResult()
+        }
         viewModelScope.launch {
-            if (keyDelivery.revalidate()) _state.value = _state.value.copy(keyRetry = null)
+            if (keyDelivery.revalidate()) dropRetryResult()
         }
     }
 
@@ -261,7 +282,7 @@ class SettingsViewModel(
             }
             // A new Mac, or a new key after an erase, has not refused anything yet.
             keyDelivery.forgetMismatch()
-            _state.value = _state.value.copy(keyRetry = null)
+            dropRetryResult()
             if (action == DestructiveAction.ERASE) {
                 // The preference stores are process singletons holding their values in memory;
                 // the files they read are now gone, so they have to be told before the state is

@@ -217,7 +217,8 @@ The phone is the sole durable custodian of the 32-byte key that unlocks the Mac'
 - `UnlockingChatCompletionsClient` fails a turn with `KEY_MISMATCH_MESSAGE` on `Outcome.KeyMismatch`
   (keeping the locked code). Settings' Store key section shows the same message, a Retry with
   visible status (message kept up while sending; a result is dropped when a restore, re-pair, erase or
-  another delivery changes the state), and hides a "Restored" notice while the mismatch still stands. Onboarding's restore
+  another delivery changes the state, and a Retry still running then does not write its result back),
+  and hides a "Restored" notice while the mismatch still stands. Onboarding's restore
   does not clear the hold (nothing is paired there); the keyed hold covers any other install path.
 - **Build any new Keystore-backed blob on `AndroidKeystoreKek.provenWrapper`**, which always sets
   `setRandomizedEncryptionRequired(false)`. The default randomized-IV mode refuses the

@@ -395,7 +395,7 @@ class StoreKeyDelivererTest {
         }
 
     @Test
-    fun aRestoreDuringAnInFlightDeliveryDeliversTheNewKeyAndTheLateRefusalIsIgnored() =
+    fun aLateRefusalForTheOldKeyIsNotHeldAndTheRestoredKeyThenDelivers() =
         runTest {
             val vault = FakeVault()
             val release = CompletableDeferred<UnlockResult>()
@@ -421,13 +421,12 @@ class StoreKeyDelivererTest {
             val first = async { deliverer.ensureUnlocked() }
             entered.await()
             vault.key = ByteArray(32) { 3 }
-            val restored = async { deliverer.redeliver() }
             release.complete(UnlockResult.KeyMismatch)
             first.await()
-            val outcome = restored.await()
-
-            assertEquals(Outcome.Delivered, outcome)
-            assertEquals(listOf(k1, k2), offered)
+            // Before anything clears it: the refusal was for K1, which is gone.
             assertEquals(false, deliverer.keyMismatch.value)
+
+            assertEquals(Outcome.Delivered, deliverer.redeliver())
+            assertEquals(listOf(k1, k2), offered)
         }
 }

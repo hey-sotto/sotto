@@ -95,6 +95,7 @@ class SettingsViewModelTest {
             }
         }
     private lateinit var storeVault: WrappedFileKeyVault
+    private lateinit var peerFile: File
 
     // The real backup derives on a non-test dispatcher, which virtual time cannot wait for.
     private val backup =
@@ -115,7 +116,7 @@ class SettingsViewModelTest {
     // deletes, so a test that asserts "no longer paired" is asserting the eraser actually ran.
     private fun viewModel(): SettingsViewModel {
         val filesDir = tmp.newFolder()
-        val peerFile = File(filesDir, "mac-peer.json")
+        peerFile = File(filesDir, "mac-peer.json")
         if (paired) peerFile.writeText("""{"nodeId":"$nodeId","relayUrl":"https://mac-relay.example.org"}""")
         // On the test dispatcher: a real IO thread under virtual time would let the deliverer's
         // 15 s deadline fire while the file read is still running.
@@ -269,7 +270,9 @@ class SettingsViewModelTest {
             advanceUntilIdle()
             assertEquals(KeyRetryStatus.STILL_MISMATCHED, subject.state.value.keyRetry)
 
-            unlockResult = UnlockResult.Unlocked
+            // The Mac is unreachable, so the restore's own delivery unlocks nothing and bumps no
+            // delivery count: only the restore callback can clear the line.
+            readiness = Readiness.Unavailable
             subject.onKeyBackup(KeyBackupIntent.StartRestore)
             subject.onKeyBackup(KeyBackupIntent.FileChosen("envelope"))
             subject.onKeyBackup(KeyBackupIntent.PassphraseChanged(PASSPHRASE))
@@ -277,7 +280,74 @@ class SettingsViewModelTest {
             advanceUntilIdle()
 
             assertNull(subject.state.value.keyRetry)
+        }
+
+    @Test
+    fun aRetryStillRunningWhenTheMacIsUnpairedDoesNotWriteItsResultAfterward() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            deliverer.ensureUnlocked()
+            advanceUntilIdle()
+            val open = CompletableDeferred<Unit>()
+            gate = open
+            readiness = Readiness.Unavailable
+
+            subject.retryKeyDelivery()
+            runCurrent()
+            assertEquals(KeyRetryStatus.SENDING, subject.state.value.keyRetry)
+            subject.ask(DestructiveAction.UNPAIR)
+            subject.confirm()
+            runCurrent()
+            open.complete(Unit)
+            advanceUntilIdle()
+
+            assertNull("the unpaired screen shows no result about the old Mac", subject.state.value.keyRetry)
+        }
+
+    @Test
+    fun aRetryStillRunningWhenAKeyIsRestoredDoesNotWriteItsResultAfterward() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            deliverer.ensureUnlocked()
+            advanceUntilIdle()
+            val open = CompletableDeferred<Unit>()
+            gate = open
+            readiness = Readiness.Unavailable
+
+            subject.retryKeyDelivery()
+            runCurrent()
+            subject.onKeyBackup(KeyBackupIntent.StartRestore)
+            subject.onKeyBackup(KeyBackupIntent.FileChosen("envelope"))
+            subject.onKeyBackup(KeyBackupIntent.PassphraseChanged(PASSPHRASE))
+            subject.onKeyBackup(KeyBackupIntent.Submit)
+            runCurrent()
+            open.complete(Unit)
+            advanceUntilIdle()
+
+            assertNull(subject.state.value.keyRetry)
+        }
+
+    @Test
+    fun aRePairClearsTheRetryResultEvenWhenADeliveryAlreadyDroppedTheHold() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            deliverer.ensureUnlocked()
+            subject.retryKeyDelivery()
+            advanceUntilIdle()
+            assertEquals(KeyRetryStatus.STILL_MISMATCHED, subject.state.value.keyRetry)
+
+            // After the re-pair, an on-connect delivery to the new Mac runs first and drops the
+            // old hold; it reaches nothing, so it unlocks nothing.
+            pairedPeerId = "mac-b"
+            readiness = Readiness.Unavailable
+            deliverer.ensureUnlocked()
+            advanceUntilIdle()
             assertFalse(subject.state.value.keyMismatch)
+            peerFile.writeText("""{"nodeId":"${"b".repeat(64)}","relayUrl":"https://mac-relay.example.org"}""")
+            subject.refresh()
+            advanceUntilIdle()
+
+            assertNull(subject.state.value.keyRetry)
         }
 
     @Test
