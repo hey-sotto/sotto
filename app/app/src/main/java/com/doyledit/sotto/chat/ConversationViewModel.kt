@@ -9,6 +9,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.doyledit.sotto.diagnostics.AndroidDeviceContextSource
+import com.doyledit.sotto.diagnostics.DiagnosticsLog
+import com.doyledit.sotto.diagnostics.LinkEventCollapser
 import com.doyledit.sotto.llm.MediaPipeOnDeviceLlm
 import com.doyledit.sotto.models.ServedModelSink
 import com.doyledit.sotto.models.ServedModels
@@ -357,6 +360,7 @@ class ConversationViewModel(
                 initializer {
                     val store = MacPeerStore.forContext(context)
                     val socketPath = SidecarHost.socketPath(context)
+                    val dataLinkEvents = LinkEventCollapser.dataPlane(context)
                     val edge = OnDeviceChatCompletionsClient(MediaPipeOnDeviceLlm.forContext(context))
                     val deliverer =
                         StoreKeyDeliverer(
@@ -389,9 +393,11 @@ class ConversationViewModel(
                             ProbingLinkStatusSource(
                                 probe = SidecarHealthProbe(LocalSocketConnector(socketPath), store::load),
                                 paired = { store.load() != null },
+                                diagnostics = DiagnosticsLog.get(context),
+                                deviceContext = AndroidDeviceContextSource(context),
                             ),
                         sessionStore = InMemorySessionStateRepository(),
-                        chatsClient = PairingAwareChatsClient(socketPath, store::load),
+                        chatsClient = PairingAwareChatsClient(socketPath, store::load, dataLinkEvents),
                         // A phone that has never paired has no Mac to fall back from; it is
                         // in setup, not off-network, so it keeps the pairing prompt.
                         edgeReady = { store.load() != null && edge.isReady() },
@@ -400,7 +406,7 @@ class ConversationViewModel(
                         onLinkOnline = { deliverer.ensureUnlocked() },
                         // The drawer's project groups and the default project come from the
                         // Mac's REST listing, resolved against the pairing state per call.
-                        projectsRestClient = PairingAwareProjectsRestClient(socketPath, store::load),
+                        projectsRestClient = PairingAwareProjectsRestClient(socketPath, store::load, dataLinkEvents),
                     )
                 }
             }

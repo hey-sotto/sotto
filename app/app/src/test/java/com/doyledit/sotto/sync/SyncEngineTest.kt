@@ -3,9 +3,14 @@
 
 package com.doyledit.sotto.sync
 
+import com.doyledit.sotto.diagnostics.FakeDeviceContext
+import com.doyledit.sotto.diagnostics.LinkFailure
+import com.doyledit.sotto.diagnostics.LinkPlane
+import com.doyledit.sotto.diagnostics.RecordingDiagnosticsLog
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -185,6 +190,62 @@ class SyncEngineTest {
         }
 
     /** A `push_ack` saying [id] lost to a newer Mac record, which it carries. */
+    @Test
+    fun `a failed dial records a SYNC failure and an opened stream records ok`() =
+        runTest {
+            val log = RecordingDiagnosticsLog()
+            var dials = 0
+            val engine =
+                SyncEngine(
+                    opener = {
+                        if (dials++ == 0) throw SyncStreamException("secret detail")
+                        FakeSyncStream().also { it.endOfStream() }
+                    },
+                    sessionFactory = { stream -> session(stream) },
+                    baseReconnectDelayMillis = 100,
+                    diagnostics = log,
+                    deviceContext = FakeDeviceContext,
+                    clock = { currentTime },
+                )
+            backgroundScope.launch { engine.run() }
+            advanceTimeBy(150)
+            runCurrent()
+
+            assertTrue(log.links.all { it.plane == LinkPlane.SYNC })
+            assertEquals(LinkFailure.SIDECAR_DOWN, log.links.first { !it.ok }.failure)
+            assertTrue(log.links.any { it.ok })
+            assertTrue(log.events.none { it.toString().contains("secret detail") })
+        }
+
+    @Test
+    fun `a stream that opened then ended records DROPPED with its lifetime`() =
+        runTest {
+            val log = RecordingDiagnosticsLog()
+            val stream = FakeSyncStream()
+            var dials = 0
+            val engine =
+                SyncEngine(
+                    opener = {
+                        if (dials++ == 0) stream else throw SyncStreamException("down")
+                    },
+                    sessionFactory = { s -> session(s) },
+                    baseReconnectDelayMillis = 100,
+                    diagnostics = log,
+                    deviceContext = FakeDeviceContext,
+                    clock = { currentTime },
+                )
+            backgroundScope.launch { engine.run() }
+            runCurrent()
+            advanceTimeBy(3_000)
+            stream.endOfStream()
+            runCurrent()
+            advanceTimeBy(500)
+            runCurrent()
+
+            val dropped = log.links.first { it.failure == LinkFailure.DROPPED }
+            assertEquals(3_000L, dropped.durationMillis)
+        }
+
     private fun staleAck(id: String): JsonObject {
         val fields = JsonObject(emptyMap())
         val winner = SyncChange(SyncEntity.Chat, id, SyncOp.Upsert, 20L, "mac", seq = 5, fields = fields)

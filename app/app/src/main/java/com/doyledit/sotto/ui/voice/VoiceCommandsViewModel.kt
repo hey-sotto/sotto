@@ -15,6 +15,7 @@ import com.doyledit.sotto.chat.ChatsClient
 import com.doyledit.sotto.chat.HiddenFilter
 import com.doyledit.sotto.chat.OrderedListReads
 import com.doyledit.sotto.chat.PairingAwareChatsClient
+import com.doyledit.sotto.diagnostics.LinkEventCollapser
 import com.doyledit.sotto.transport.MacPeerStore
 import com.doyledit.sotto.transport.SidecarHost
 import kotlinx.coroutines.CancellationException
@@ -191,7 +192,13 @@ class VoiceCommandsViewModel(
             viewModelFactory {
                 initializer {
                     val store = MacPeerStore.forContext(context)
-                    VoiceCommandsViewModel(PairingAwareChatsClient(SidecarHost.socketPath(context), store::load))
+                    VoiceCommandsViewModel(
+                        PairingAwareChatsClient(
+                            SidecarHost.socketPath(context),
+                            store::load,
+                            LinkEventCollapser.dataPlane(context),
+                        ),
+                    )
                 }
             }
     }

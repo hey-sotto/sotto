@@ -3,6 +3,11 @@
 
 package com.doyledit.sotto.tools
 
+import com.doyledit.sotto.diagnostics.DeviceContextSource
+import com.doyledit.sotto.diagnostics.DiagnosticsLog
+import com.doyledit.sotto.diagnostics.LinkEventCollapser
+import com.doyledit.sotto.diagnostics.LinkFailure
+import com.doyledit.sotto.diagnostics.LinkPlane
 import com.doyledit.sotto.tools.control.ControlStream
 import com.doyledit.sotto.tools.control.ControlStreamOpener
 import kotlinx.coroutines.CancellationException
@@ -32,14 +37,23 @@ import kotlinx.coroutines.isActive
  *         phone that watches the link continuously while the app is backgrounded, so it is
  *         what the link-loss alert is driven from (issue #301); it defaults to a no-op so a
  *         caller that does not care about the link stays unchanged.
+ *     diagnostics: Where dial results and stream lifetimes go (issue #464).
+ *     deviceContext: The phone state stamped on each event.
+ *     clock: Wall-clock milliseconds, for events and stream lifetimes.
  */
+@Suppress("LongParameterList")
 class ToolLoopController(
     private val opener: ControlStreamOpener,
     private val handlerFactory: (ControlStream) -> ToolInvocationHandler,
     private val baseReconnectDelayMillis: Long = DEFAULT_BASE_RECONNECT_DELAY_MILLIS,
     private val maxReconnectDelayMillis: Long = DEFAULT_MAX_RECONNECT_DELAY_MILLIS,
     private val onDialResult: (Boolean) -> Unit = {},
+    diagnostics: DiagnosticsLog = DiagnosticsLog.None,
+    deviceContext: DeviceContextSource = DeviceContextSource.Unknown,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    private val linkEvents = LinkEventCollapser(diagnostics, LinkPlane.CONTROL, deviceContext, clock)
+
     /**
      * Run the connect-pump-reconnect loop until the calling scope is cancelled. Suspends for
      * the lifetime of the tool loop; the caller launches it in a scope it owns and cancels.
@@ -74,19 +88,25 @@ class ToolLoopController(
      * that it came up, not only that it later ended.
      */
     private suspend fun connectOnce(): Boolean {
+        val dialStartedAt = clock()
         val stream =
             runCatching { opener.open() }.getOrElse { failure ->
                 rethrowIfFatal(failure)
                 // The dial failed (unpaired, or the sidecar is down); the caller backs off.
+                linkEvents.failure(failure, clock() - dialStartedAt)
                 onDialResult(false)
                 return false
             }
+        val openedAt = clock()
+        linkEvents.ok(openedAt - dialStartedAt)
         onDialResult(true)
         try {
             runCatching { handlerFactory(stream).run() }.exceptionOrNull()?.let(::rethrowIfFatal)
         } finally {
             runCatching { stream.close() }
         }
+        // Reached only when the stream ended on its own (a cancellation threw past here).
+        linkEvents.failure(LinkFailure.DROPPED, durationMillis = clock() - openedAt)
         return true
     }
 

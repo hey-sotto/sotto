@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.chat
 
+import com.doyledit.sotto.diagnostics.LinkEventCollapser
 import com.doyledit.sotto.transport.LocalSocketConnector
 import com.doyledit.sotto.transport.MacPeer
 import kotlinx.coroutines.flow.Flow
@@ -69,13 +70,15 @@ class PairingAwareChatCompletionsClient(
  *
  * @property socketPath the in-process sidecar's control socket path.
  * @property macPeer reads the currently paired Mac, or null when unpaired.
+ * @property linkEvents where each request's outcome is recorded in the diagnostics log.
  */
 class PairingAwareChatsClient(
     private val socketPath: String,
     private val macPeer: () -> MacPeer?,
+    private val linkEvents: LinkEventCollapser = LinkEventCollapser.None,
 ) : ChatsClient {
     /** The client this call runs against, for the pairing state right now. */
-    fun delegate(): ChatsClient = chatsClientFor(macPeer(), socketPath)
+    fun delegate(): ChatsClient = chatsClientFor(macPeer(), socketPath, linkEvents)
 
     override suspend fun list(hidden: HiddenFilter): List<Chat> = delegate().list(hidden)
 
@@ -141,12 +144,14 @@ fun completionsClientFor(
  *
  * @param macPeer the paired Mac, or null when this phone has not paired.
  * @param socketPath the in-process sidecar's control socket path.
+ * @param linkEvents where each request's outcome is recorded in the diagnostics log.
  * @return the client the drawer lists chats through.
  */
 fun chatsClientFor(
     macPeer: MacPeer?,
     socketPath: String,
+    linkEvents: LinkEventCollapser = LinkEventCollapser.None,
 ): ChatsClient =
     macPeer?.let {
-        TunnelingChatsClient(connector = LocalSocketConnector(socketPath), macPeer = it)
+        TunnelingChatsClient(connector = LocalSocketConnector(socketPath), macPeer = it, linkEvents = linkEvents)
     } ?: StubChatsClient

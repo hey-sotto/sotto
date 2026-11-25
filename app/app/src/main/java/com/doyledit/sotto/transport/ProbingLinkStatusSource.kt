@@ -3,6 +3,11 @@
 
 package com.doyledit.sotto.transport
 
+import com.doyledit.sotto.diagnostics.DeviceContextSource
+import com.doyledit.sotto.diagnostics.DiagnosticsLog
+import com.doyledit.sotto.diagnostics.LinkEventCollapser
+import com.doyledit.sotto.diagnostics.LinkFailure
+import com.doyledit.sotto.diagnostics.LinkPlane
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -80,7 +85,11 @@ fun interface LinkProbe {
  *     probeTimeoutMillis: The deadline one probe gets before it counts as unreachable.
  *     probeContext: The context the probe loop runs in. It reads the pairing state from
  *         disk and opens sockets, so it is kept off the collector's (main) thread.
+ *     diagnostics: Where probe results go (issue #464). Failures fold into one event per streak.
+ *     deviceContext: The phone state stamped on each event.
+ *     clock: Wall-clock milliseconds for the events.
  */
+@Suppress("LongParameterList")
 class ProbingLinkStatusSource(
     private val probe: LinkProbe,
     private val paired: () -> Boolean,
@@ -88,7 +97,12 @@ class ProbingLinkStatusSource(
     private val maxRetryDelayMillis: Long = DEFAULT_MAX_RETRY_DELAY_MILLIS,
     private val probeTimeoutMillis: Long = DEFAULT_PROBE_TIMEOUT_MILLIS,
     private val probeContext: CoroutineContext = Dispatchers.IO,
+    diagnostics: DiagnosticsLog = DiagnosticsLog.None,
+    deviceContext: DeviceContextSource = DeviceContextSource.Unknown,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : LinkStatusSource {
+    private val linkEvents = LinkEventCollapser(diagnostics, LinkPlane.PROBE, deviceContext, clock)
+
     // Conflated: several rechecks arriving while one probe is in flight collapse into the
     // single re-check they all want, rather than queueing a burst of dials.
     private val rechecks = Channel<Unit>(Channel.CONFLATED)
@@ -130,10 +144,20 @@ class ProbingLinkStatusSource(
      * flow. A cancellation of the collecting scope still propagates so teardown is
      * immediate; the deadline itself does not, because [withTimeoutOrNull] absorbs it.
      */
-    private suspend fun probeReachable(): Boolean =
-        runCatching { withTimeoutOrNull(probeTimeoutMillis) { probe.reachable() } }
-            .onFailure { failure -> if (failure is CancellationException) throw failure }
-            .getOrNull() == true
+    private suspend fun probeReachable(): Boolean {
+        val startedAt = clock()
+        val outcome = runCatching { withTimeoutOrNull(probeTimeoutMillis) { probe.reachable() } }
+        outcome.onFailure { failure -> if (failure is CancellationException) throw failure }
+        val elapsed = clock() - startedAt
+        val reached = outcome.getOrNull()
+        when {
+            reached == true -> linkEvents.ok(elapsed)
+            outcome.isFailure -> linkEvents.failure(outcome.exceptionOrNull()!!, elapsed)
+            reached == null -> linkEvents.failure(LinkFailure.TIMEOUT, durationMillis = elapsed)
+            else -> linkEvents.failure(LinkFailure.OTHER, durationMillis = elapsed)
+        }
+        return reached == true
+    }
 
     /**
      * Wait out [delayMillis], returning early when a [recheck] arrives.

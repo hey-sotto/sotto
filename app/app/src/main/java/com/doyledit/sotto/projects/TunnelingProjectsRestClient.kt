@@ -9,6 +9,7 @@ import com.doyledit.sotto.chat.RestPage
 import com.doyledit.sotto.chat.SidecarHttpExchange
 import com.doyledit.sotto.chat.drainPages
 import com.doyledit.sotto.chat.requireOk
+import com.doyledit.sotto.diagnostics.LinkEventCollapser
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
 import kotlinx.coroutines.CoroutineDispatcher
@@ -30,6 +31,7 @@ import kotlinx.serialization.json.put
  *     ioDispatcher: The dispatcher the blocking socket work runs on.
  *     json: The codec for the request and response bodies.
  *     maxPages: The cap on pages one project listing drains.
+ *     linkEvents: Where each request's outcome is recorded in the diagnostics log.
  */
 class TunnelingProjectsRestClient(
     connector: SidecarConnector,
@@ -37,8 +39,9 @@ class TunnelingProjectsRestClient(
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val json: Json = RestJson,
     private val maxPages: Int = MAX_PAGES,
+    linkEvents: LinkEventCollapser = LinkEventCollapser.None,
 ) : ProjectsRestClient {
-    private val exchange = SidecarHttpExchange(connector, macPeer, ioDispatcher, json)
+    private val exchange = SidecarHttpExchange(connector, macPeer, ioDispatcher, json, linkEvents)
 
     override suspend fun list(): List<ProjectInfo> =
         exchange.drainPages("/v1/projects?limit=$PAGE_LIMIT", "projects", maxPages) { body ->

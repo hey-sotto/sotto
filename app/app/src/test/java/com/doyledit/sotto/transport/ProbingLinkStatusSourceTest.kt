@@ -3,6 +3,10 @@
 
 package com.doyledit.sotto.transport
 
+import com.doyledit.sotto.diagnostics.FakeDeviceContext
+import com.doyledit.sotto.diagnostics.LinkFailure
+import com.doyledit.sotto.diagnostics.LinkPlane
+import com.doyledit.sotto.diagnostics.RecordingDiagnosticsLog
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.toList
@@ -10,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -300,5 +305,78 @@ class ProbingLinkStatusSourceTest {
             job.cancel()
 
             assertEquals(listOf(LinkStatus.Connecting, LinkStatus.Online), seen)
+        }
+
+    private fun recordingSource(
+        probe: LinkProbe,
+        log: RecordingDiagnosticsLog,
+        paired: () -> Boolean = { true },
+    ) = ProbingLinkStatusSource(
+        probe = probe,
+        paired = paired,
+        probeContext = EmptyCoroutineContext,
+        diagnostics = log,
+        deviceContext = FakeDeviceContext,
+        clock = { dispatcher.scheduler.currentTime },
+    )
+
+    @Test
+    fun threeFailedProbesThenASuccessRecordOneCollapsedFailureAndOneOk() =
+        runTest(dispatcher) {
+            val log = RecordingDiagnosticsLog()
+            backgroundScope.launch { recordingSource(ScriptedProbe(false, false, false, true), log).status().toList() }
+
+            advanceTimeBy(60_000)
+            advanceUntilIdle()
+
+            assertEquals(2, log.links.size)
+            assertEquals(LinkPlane.PROBE, log.links[0].plane)
+            assertEquals(false, log.links[0].ok)
+            assertEquals(3, log.links[0].repeats)
+            assertEquals(true, log.links[1].ok)
+        }
+
+    @Test
+    fun aProbeThatTimesOutIsRecordedAsATimeout() =
+        runTest(dispatcher) {
+            val log = RecordingDiagnosticsLog()
+            val hang = LinkProbe { awaitCancellation() }
+            backgroundScope.launch { recordingSource(hang, log).status().toList() }
+
+            advanceTimeBy(ProbingLinkStatusSource.DEFAULT_PROBE_TIMEOUT_MILLIS + 1)
+            runCurrent()
+            // The streak is written when it ends or after five minutes; end it by letting the source retry.
+            advanceTimeBy(8 * 60_000)
+            runCurrent()
+
+            assertTrue(log.links.isNotEmpty())
+            assertEquals(LinkFailure.TIMEOUT, log.links.first().failure)
+        }
+
+    @Test
+    fun aLongOutageIsVisibleBeforeItEnds() =
+        runTest(dispatcher) {
+            val log = RecordingDiagnosticsLog()
+            backgroundScope.launch { recordingSource(ScriptedProbe(false), log).status().toList() }
+
+            advanceTimeBy(11 * 60_000)
+            runCurrent()
+
+            assertTrue("a streak of failures is flushed after five minutes", log.links.isNotEmpty())
+            assertTrue(log.links.all { !it.ok && it.failure == LinkFailure.OTHER })
+        }
+
+    @Test
+    fun anUnpairedPhoneRecordsNothing() =
+        runTest(dispatcher) {
+            val log = RecordingDiagnosticsLog()
+            val probe = ScriptedProbe(false)
+            backgroundScope.launch { recordingSource(probe, log, paired = { false }).status().toList() }
+
+            advanceTimeBy(11 * 60_000)
+            runCurrent()
+
+            assertTrue(log.events.isEmpty())
+            assertEquals(0, probe.calls.get())
         }
 }

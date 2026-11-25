@@ -70,7 +70,7 @@ class UnpairedChatCompletionsClientTest {
         // would stay unpaired forever after a successful pairing.
         var paired: MacPeer? = null
         val completions = PairingAwareChatCompletionsClient(SOCKET) { paired }
-        val chats = PairingAwareChatsClient(SOCKET) { paired }
+        val chats = PairingAwareChatsClient(SOCKET, macPeer = { paired })
 
         assertEquals(UnpairedChatCompletionsClient, completions.delegate())
         assertEquals(StubChatsClient, chats.delegate())
@@ -99,7 +99,7 @@ class UnpairedChatCompletionsClientTest {
     @Test
     fun pairingAwareClientForwardsUpdateAndWarmToItsDelegate() =
         runBlocking {
-            val chats = PairingAwareChatsClient(SOCKET) { null }
+            val chats = PairingAwareChatsClient(SOCKET, macPeer = { null })
 
             // Unpaired, the delegate is the stub, whose echo shows every argument arrived intact.
             val updated = chats.update("c1", pinned = false, hidden = false, shared = true, projectId = "p9")

@@ -270,7 +270,7 @@ class TunnelingProjectsRestClientTest {
     @Test
     fun anUnpairedPhoneRefusesEveryCallAsUnpaired() {
         // The listing too: an empty one would read as "every project was deleted".
-        val projects = PairingAwareProjectsRestClient("/tmp/sidecar.sock") { null }
+        val projects = PairingAwareProjectsRestClient("/tmp/sidecar.sock", macPeer = { null })
 
         assertThrows(MacNotPairedException::class.java) { runBlocking { projects.list() } }
         assertThrows(MacNotPairedException::class.java) { runBlocking { projects.find("p1") } }

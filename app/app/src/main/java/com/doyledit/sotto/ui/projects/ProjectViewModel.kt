@@ -16,6 +16,7 @@ import com.doyledit.sotto.chat.ChatsClient
 import com.doyledit.sotto.chat.HiddenFilter
 import com.doyledit.sotto.chat.PairingAwareChatsClient
 import com.doyledit.sotto.chat.RestHttpException
+import com.doyledit.sotto.diagnostics.LinkEventCollapser
 import com.doyledit.sotto.projects.MacNotPairedException
 import com.doyledit.sotto.projects.NotesView
 import com.doyledit.sotto.projects.PairingAwareProjectsRestClient
@@ -360,10 +361,11 @@ class ProjectViewModel(
                     val handle: SavedStateHandle = createSavedStateHandle()
                     val store = MacPeerStore.forContext(context)
                     val socketPath = SidecarHost.socketPath(context)
+                    val dataLinkEvents = LinkEventCollapser.dataPlane(context)
                     ProjectViewModel(
                         projectId = checkNotNull(handle[PROJECT_ID_ARG]) { "the project screen needs a project id" },
-                        projectsClient = PairingAwareProjectsRestClient(socketPath, store::load),
-                        chatsClient = PairingAwareChatsClient(socketPath, store::load),
+                        projectsClient = PairingAwareProjectsRestClient(socketPath, store::load, dataLinkEvents),
+                        chatsClient = PairingAwareChatsClient(socketPath, store::load, dataLinkEvents),
                     )
                 }
             }

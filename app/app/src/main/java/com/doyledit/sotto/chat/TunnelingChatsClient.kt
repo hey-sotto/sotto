@@ -4,6 +4,7 @@
 package com.doyledit.sotto.chat
 
 import android.util.Log
+import com.doyledit.sotto.diagnostics.LinkEventCollapser
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
 import kotlinx.coroutines.CancellationException
@@ -36,7 +37,9 @@ import java.net.URLEncoder
  *     json: The codec for the request and response bodies.
  *     maxMessagePages: The runaway guard on one chat's message pages.
  *     maxChatPages: The cap on pages one chat listing drains.
+ *     linkEvents: Where each request's outcome is recorded in the diagnostics log.
  */
+@Suppress("LongParameterList")
 class TunnelingChatsClient(
     connector: SidecarConnector,
     macPeer: MacPeer,
@@ -44,8 +47,9 @@ class TunnelingChatsClient(
     private val json: Json = RestJson,
     private val maxMessagePages: Int = MAX_MESSAGE_PAGES,
     private val maxChatPages: Int = MAX_CHAT_PAGES,
+    linkEvents: LinkEventCollapser = LinkEventCollapser.None,
 ) : ChatsClient {
-    private val exchange = SidecarHttpExchange(connector, macPeer, ioDispatcher, json)
+    private val exchange = SidecarHttpExchange(connector, macPeer, ioDispatcher, json, linkEvents)
 
     /**
      * Lists every chat, following `next_cursor` until it ends or [maxChatPages] pages have

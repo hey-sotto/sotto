@@ -3,6 +3,7 @@
 
 package com.doyledit.sotto.projects
 
+import com.doyledit.sotto.diagnostics.LinkEventCollapser
 import com.doyledit.sotto.transport.LocalSocketConnector
 import com.doyledit.sotto.transport.MacPeer
 
@@ -12,14 +13,16 @@ import com.doyledit.sotto.transport.MacPeer
  *
  * @property socketPath the in-process sidecar's control socket path.
  * @property macPeer reads the currently paired Mac, or null when unpaired.
+ * @property linkEvents where each request's outcome is recorded in the diagnostics log.
  */
 class PairingAwareProjectsRestClient(
     private val socketPath: String,
     private val macPeer: () -> MacPeer?,
+    private val linkEvents: LinkEventCollapser = LinkEventCollapser.None,
 ) : ProjectsRestClient {
     /** The client this call runs against, for the pairing state right now. */
     fun delegate(): ProjectsRestClient =
-        macPeer()?.let { TunnelingProjectsRestClient(LocalSocketConnector(socketPath), it) }
+        macPeer()?.let { TunnelingProjectsRestClient(LocalSocketConnector(socketPath), it, linkEvents = linkEvents) }
             ?: StubProjectsRestClient
 
     override suspend fun list(): List<ProjectInfo> = delegate().list()
