@@ -701,6 +701,17 @@ _FIRST = "set a timer for five minutes"
         "\u2024",  # one dot leader
         "\u2025",  # two dot leader
         "\u2026",  # ellipsis
+        "\u061f",  # Arabic question mark
+        "\u06d4",  # Urdu full stop
+        "\u0964",  # Devanagari danda
+        "\u0965",  # Devanagari double danda
+        "\u203d",  # interrobang
+        "\u2e2e",  # reversed question mark
+        "\u0589",  # Armenian full stop
+        "\u1362",  # Ethiopic full stop
+        "\u000b",  # vertical tab (str.splitlines splits on it)
+        "\u000c",  # form feed
+        "\u001c",  # file separator
         "\u061b",  # Arabic semicolon
         "\u060c",  # Arabic comma
         "\uff01",  # full-width exclamation mark
@@ -721,3 +732,40 @@ def test_screen_allows_a_break_only_at_the_end(ending: str) -> None:
 def test_screen_reads_full_width_digits_as_digits() -> None:
     assert screen_request("wake me up at \uff17\uff1a\uff13\uff10") is True
     assert screen_request("set a timer for \uff12\uff0e\uff15 minutes") is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "set an alarm for 7:30 a.m.",
+        "set an alarm for 7:30 p.m.",
+        "Set an alarm for 7:30 A.M.",
+        "please set an alarm for 7:30 p.m. thank you",
+        "set an alarm for 7:30 a.m",
+    ],
+)
+def test_dotted_meridiems_do_not_decline_an_alarm(text: str) -> None:
+    assert screen_request(text) is True
+
+
+def test_a_dotted_meridiem_does_not_hide_a_second_sentence() -> None:
+    assert screen_request("set an alarm for 7:30 a.m. turn on the flashlight, now") is False
+    assert screen_request("set an alarm for 7:30 a.m.\nturn on the flashlight") is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "set a timer for five minutes \uff41\uff4e\uff44 turn on the flashlight",
+        "\uff44\uff4f\uff4e\u2019t pause",
+        "\uff4e\uff4f\uff54 now pause",
+        "\uff23\uff41\uff4e\uff43\uff45\uff4c the timer",
+        "\uff54\uff45\uff58\uff54 mom",
+    ],
+)
+def test_full_width_veto_words_are_caught(text: str) -> None:
+    assert screen_request(text) is False
+
+
+def test_full_width_plain_request_still_passes() -> None:
+    assert screen_request("\uff50\uff41\uff55\uff53\uff45") is True

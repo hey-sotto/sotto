@@ -118,17 +118,25 @@ _APOSTROPHE_LOOKALIKES: Final = {
 }
 # Review ruling (E1): sentence punctuation anywhere but the very end of the message declines.
 # The text is NFKC-normalized first, which folds the full-width forms, the Greek question
-# mark U+037E and the dot leader U+2024 into ASCII, so the set below adds only what NFKC
-# leaves alone: the ideographic full stop and comma, the Arabic semicolon and comma, and
-# the two dot leaders. Any line break inside the message (\n, \r, U+0085, U+2028, U+2029)
-# is a break too. A "." or ":" between two digits (2.5, 7:30) is not. The phone matcher
-# (#465) must apply the same rule.
+# mark U+037E, the dot leaders and the ellipsis into ASCII, so the set below lists ASCII
+# plus the terminators NFKC leaves alone: the ideographic full stop and comma, the Arabic
+# semicolon, comma and question mark, the Urdu full stop, the Devanagari dandas, the
+# interrobang, the reversed question mark, and the Armenian and Ethiopic full stops. Any
+# line break declines too: every character that ``str.splitlines`` splits on (\n, \r,
+# \x0b, \x0c, \x1c, \x1d, \x1e, U+0085, U+2028, U+2029). A "." or ":" between two digits
+# (2.5, 7:30) is not punctuation, and neither are the dots of "a.m." and "p.m.". The phone
+# matcher (#465) must apply the same rule.
 #
-# Accepted limit: a second action joined with no punctuation and no vetoed word ("set a
-# timer for five minutes turn on the flashlight") passes the screen. Closing it needs a
-# grammar, which the Mac does not have (design section 4), so the model's own one-call
-# step is the guard. The phone matcher records the same limit.
-_SENTENCE_PUNCTUATION: Final = ".,;:!?" + "\u3002\u3001\uff61\uff64\u061b\u060c\u2026\u2025"
+# Accepted limits: a second action joined with no punctuation and no vetoed word ("set a
+# timer for five minutes turn on the flashlight"), and an "and" after a unit that is only
+# followed by a count ("set a timer for 5 minutes and 5 pause"), pass the screen. Closing
+# them needs a grammar, which the Mac does not have (design section 4), so the model's own
+# one-call step is the guard. The phone matcher records the same limits. A terminator from
+# a script not listed above passes the same way.
+_SENTENCE_PUNCTUATION: Final = (
+    ".,;:!?\u3002\u3001\u061b\u060c\u061f\u06d4\u0964\u0965\u203d\u2e2e\u0589\u1362"
+)
+_DOTTED_MERIDIEM = re.compile(r"(?<![^\W\d_])([ap])\.m\b\.?")
 _LETTER = re.compile(r"[^\W\d_]")
 
 
@@ -144,7 +152,10 @@ def normalize(text: str) -> list[str]:
     Returns:
         The words, possibly none.
     """
-    lowered = text.lower().translate(_APOSTROPHE_LOOKALIKES)
+    # Apostrophe look-alikes first (NFKC would turn U+00B4 into a space and an accent),
+    # then NFKC, so a full-width spelling of "not" is the veto word, then lowercase.
+    unified = text.translate(_APOSTROPHE_LOOKALIKES)
+    lowered = unicodedata.normalize("NFKC", unified).lower()
     chars: list[str] = []
     for index, char in enumerate(lowered):
         if char == "'":
@@ -197,7 +208,7 @@ def _and_is_a_duration_join(words: list[str], index: int) -> bool:
 
 def _has_inner_punctuation(text: str) -> bool:
     """Whether sentence punctuation appears anywhere but the message's last character."""
-    body = unicodedata.normalize("NFKC", text).strip()
+    body = _DOTTED_MERIDIEM.sub(r"\1m", unicodedata.normalize("NFKC", text).lower()).strip()
     if len(body.splitlines()) > 1:
         return True
     # Punctuation at the very end cannot hide a second action; an ellipsis folds to
