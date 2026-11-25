@@ -1166,6 +1166,52 @@ class ChatStore(ABC):
             The enablement and confirmation maps for each scope.
         """
 
+    @abstractmethod
+    def read_canary(self) -> str | None:
+        """Read the store key canary envelope (issue #372).
+
+        The canary is a known plaintext sealed with the session key through
+        :func:`orchestrator.crypto.encrypt_with_key`. It is stored as plain text, not
+        through a sealed column type, so it reads while the process is locked. It has
+        no REST route and never enters the sync log.
+
+        Returns:
+            The ``sotto:enc:v1:`` envelope, or None when none was ever written.
+        """
+
+    @abstractmethod
+    def write_canary(self, envelope: str) -> bool:
+        """Store the canary only if none exists yet (insert-if-absent).
+
+        Arguments:
+            envelope: The sealed canary envelope.
+
+        Returns:
+            True when this call wrote it, False when a canary was already there (a
+            racing unlock won) and nothing changed.
+        """
+
+    @abstractmethod
+    def replace_canary(self, envelope: str) -> None:
+        """Overwrite the canary, creating it when absent (key rotation, #468).
+
+        Arguments:
+            envelope: The sealed canary envelope under the new key.
+        """
+
+    @abstractmethod
+    def sealed_sample(self) -> str | None:
+        """Return one stored sealed value, raw, without decrypting it.
+
+        Used to prove an offered key on a store that predates the canary. Reads the
+        column text directly, so it works while locked and a wrong key cannot error
+        inside the column type.
+
+        Returns:
+            One ``sotto:enc:v1:`` envelope from a sealed text column, or None when
+            the store holds no sealed value (including every in-memory store).
+        """
+
 
 # What a chat's notes lose: everything it wrote (a move), or its live notes only,
 # keeping the tombstones so a deleted note stays deleted (made private).
@@ -1526,6 +1572,7 @@ class InMemoryChatStore(ChatStore):
         self._notes: dict[str, ProjectNote] = {}
         self._tool_policies: dict[tuple[str, str, str | None], ToolPolicy] = {}
         self._lock = threading.RLock()
+        self._canary: str | None = None
 
     def create_project(
         self,
@@ -2084,6 +2131,28 @@ class InMemoryChatStore(ChatStore):
                 project_id = chat.project_id if chat is not None else None
             policies = list(self._tool_policies.values())
         return split_policies(policies, project_id=project_id, chat_id=chat_id)
+
+    def read_canary(self) -> str | None:
+        """Read the canary envelope. See ChatStore.read_canary."""
+        with self._lock:
+            return self._canary
+
+    def write_canary(self, envelope: str) -> bool:
+        """Insert the canary if absent. See ChatStore.write_canary."""
+        with self._lock:
+            if self._canary is not None:
+                return False
+            self._canary = envelope
+            return True
+
+    def replace_canary(self, envelope: str) -> None:
+        """Overwrite the canary. See ChatStore.replace_canary."""
+        with self._lock:
+            self._canary = envelope
+
+    def sealed_sample(self) -> str | None:
+        """Hold nothing sealed: this backend keeps plaintext. See ChatStore.sealed_sample."""
+        return None
 
 
 def _chat_copy(chat: Chat) -> Chat:

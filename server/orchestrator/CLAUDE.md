@@ -310,8 +310,25 @@ mirror cannot tell from a full log because LWW is whole-record. Wire detail is i
   volume cannot make a fresh empty store on the boot disk. It checks the file, not the parent dir
   (an unmounted Linux mount point is a persistent empty directory). Run once with the flag off, then
   arm it (config-and-secrets.md 8.1).
-- Open: key rotation and mismatch recovery (no unlock-time mismatch report, no re-encrypt path),
-  the `SOTTO_STORE_KEY` local/dev path (#311, #314, #372).
+- **Unlock proves the key (`unlock_check.prove_offered_key`, called from `POST /v1/unlock` before
+  `panic.unlock`, only when encryption is on and a key is offered).** The canary is one row in
+  `store_canary` (id 1, plain `Text`, made with `crypto.encrypt_with_key`, so it reads while locked;
+  no REST route, never in the sync log). The offered key is tried with `crypto.decrypt_with_key`, so
+  the process key is never set until proven. A miss is `409 key_mismatch` (`invalid_request_error`,
+  `param` `key`, no key or ciphertext in the message): still locked, no key held, no epoch bump, the
+  acceptor not resumed. Store API: `read_canary`, `write_canary` (insert-if-absent, returns whether
+  it wrote), `replace_canary` (for rotation, #468, no caller yet), `sealed_sample`.
+- **Adopt on first unlock.** With no canary, the key must first open one raw sealed value
+  (`sealed_sample`: a message, chat title, note or project instruction, read through `type_coerce`
+  so no column type decrypts); only then is the canary written, so a wrong key can never write one. A
+  store with no sealed value writes it on first unlock. A racing writer is re-read and the loser held
+  to the winner's canary. The canary is written before `panic.unlock`, and a write failure leaves the
+  process locked (fail closed, `500`).
+- Traps: `sealed_sample` reads only the chat store, so a store whose sealed data lives only in the
+  sync log or memory database adopts without a proof. A legacy plaintext row that happens to start
+  with `sotto:enc:v1:` reads as sealed and can refuse the right key. The in-memory store holds
+  nothing sealed (`sealed_sample` is None).
+- Open: key rotation and re-encrypt (#468), the `SOTTO_STORE_KEY` local/dev path (#311, #314).
 
 ## Keeping this file current
 

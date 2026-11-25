@@ -60,12 +60,14 @@ from sqlalchemy import (
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker, undefer
 
+from orchestrator.crypto import ENVELOPE_PREFIX
 from orchestrator.db import make_engine, resolve_database_url, run_migrations, to_sync_url
 from orchestrator.memory_policy import MemoryOverrides
 from orchestrator.models import Chat as ChatRow
 from orchestrator.models import Message as MessageRow
 from orchestrator.models import Project as ProjectRow
 from orchestrator.models import ProjectNote as ProjectNoteRow
+from orchestrator.models import StoreCanary as StoreCanaryRow
 from orchestrator.models import ToolPolicy as ToolPolicyRow
 from orchestrator.project_notes import render_notes_block
 from orchestrator.store import (
@@ -111,6 +113,17 @@ from orchestrator.store import (
 # selects the native store, ``postgresql`` the container store, and anything else
 # is a startup error rather than a late connection failure.
 _SUPPORTED_SCHEMES = frozenset({"sqlite", "postgresql"})
+
+# The canary table's single row id.
+_CANARY_ID = 1
+
+# Sealed text columns probed for a sample envelope, cheapest and most common first.
+_SEALED_TEXT_COLUMNS = (
+    MessageRow.content,
+    ChatRow.title,
+    ProjectNoteRow.content,
+    ProjectRow.instructions,
+)
 
 
 class SqlChatStore(ChatStore):
@@ -933,6 +946,56 @@ class SqlChatStore(ChatStore):
             stmt = select(ToolPolicyRow).where(or_(*clauses))
             rows = session.execute(stmt).scalars().all()
         return project_id, [_to_tool_policy(r) for r in rows]
+
+    # --- Store key canary (issue #372) -------------------------------------
+
+    def read_canary(self) -> str | None:
+        """Read the canary envelope. See ChatStore.read_canary."""
+        with self._session_factory() as session:
+            return session.execute(
+                select(StoreCanaryRow.envelope).where(StoreCanaryRow.id == _CANARY_ID)
+            ).scalar_one_or_none()
+
+    def write_canary(self, envelope: str) -> bool:
+        """Insert the canary if absent. See ChatStore.write_canary."""
+        with self._session_factory() as session:
+            try:
+                session.add(
+                    StoreCanaryRow(id=_CANARY_ID, envelope=envelope, created_at=time.time())
+                )
+                session.commit()
+            except IntegrityError:
+                session.rollback()
+                return False
+            return True
+
+    def replace_canary(self, envelope: str) -> None:
+        """Overwrite the canary. See ChatStore.replace_canary."""
+        with self._session_factory() as session, session.begin():
+            row = session.get(StoreCanaryRow, _CANARY_ID)
+            if row is None:
+                session.add(
+                    StoreCanaryRow(id=_CANARY_ID, envelope=envelope, created_at=time.time())
+                )
+            else:
+                row.envelope = envelope
+                row.created_at = time.time()
+
+    def sealed_sample(self) -> str | None:
+        """Return one raw sealed value. See ChatStore.sealed_sample.
+
+        ``type_coerce`` to ``Text`` makes the sealed column types hand back the stored
+        text untouched, so nothing is decrypted (or fails) on the way.
+        """
+        with self._session_factory() as session:
+            for column in _SEALED_TEXT_COLUMNS:
+                raw = type_coerce(column, Text)
+                found = session.execute(
+                    select(raw).where(raw.startswith(ENVELOPE_PREFIX, autoescape=True)).limit(1)
+                ).scalar_one_or_none()
+                if found is not None:
+                    return found
+        return None
 
 
 def _replace_project_overrides(
