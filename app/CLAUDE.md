@@ -168,8 +168,8 @@ Voice, wake word, overlay and spoken confirmation: read
   nothing.
 - Erase (`LocalDataEraser`) empties the live tool-policy and sync stores through their own APIs
   (deleting a DataStore file under a process singleton leaves every enabled tool callable), clears
-  every file in `LocalDataEraser.PREFERENCE_FILES` (pinned by a test), deletes `voiceprint.enc` and
-  the store-key blob, and keeps `tool_policy.preferences_pb` (the offs must survive a process death).
+  every file in `LocalDataEraser.PREFERENCE_FILES` (pinned by a test), deletes `voiceprint.enc`, the
+  store-key blob and `diagnostics.jsonl`, and keeps `tool_policy.preferences_pb` (the offs must survive a process death).
   It spares `sidecar/node.key` and the model bundle.
 - Notifications (`notify/`: two channels, `AlertCenter`, `AndroidNotifier`). Rules before adding an
   alert source: nothing posts while the app is on screen; a standing alert (`SottoAlert.standing`)
@@ -180,6 +180,21 @@ Voice, wake word, overlay and spoken confirmation: read
   `ToolConfirmationController`, and `LinkLossWatcher` (five consecutive failed dials).
   `AlertCenter` holds its lock across the `Notifier` call on purpose: posting outside it let a resolve
   overtake the post it should follow and cancel a live alert.
+
+## Diagnostics log (`diagnostics/`)
+
+- A local, bounded, content-free log of link events, wake scores and turn timing. At most 7 days and
+  5,000 events (`FileDiagnosticsLog`), JSON lines in `diagnostics.jsonl`, batched off the caller's
+  thread (5 s or 50 events, and on activity stop). It never leaves the phone: no network, header,
+  sync record or notification text. On by default; the switch pauses and does not clear.
+- **The schema is closed.** Events hold numbers, booleans and enums only. A String property fails
+  `DiagnosticsSchemaTest`; never add one, and map failures to `LinkFailure`, never to a message. No
+  transcripts, contact data, chat, turn or project ids, or the Mac's address.
+- `record` never blocks or throws; call it freely from the audio and dial paths. `clear` and the
+  flush share one mutex, so a scheduled flush cannot re-create an erased file.
+- Erase wiring: `diagnostics.jsonl` is in `ERASABLE_FILES`, `diagnostics_prefs` in
+  `PREFERENCE_FILES`, and the process log is in the eraser's live stores (a pinned test). A new
+  diagnostics file or preference must join those lists.
 
 ## Accessibility
 

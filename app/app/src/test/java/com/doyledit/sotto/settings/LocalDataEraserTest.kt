@@ -3,6 +3,9 @@
 
 package com.doyledit.sotto.settings
 
+import com.doyledit.sotto.diagnostics.FileDiagnosticsLog
+import com.doyledit.sotto.diagnostics.WakeEvent
+import com.doyledit.sotto.diagnostics.WakeKind
 import com.doyledit.sotto.storekey.AndroidStoreKeyVault
 import com.doyledit.sotto.tools.ContactHistoryStore
 import com.doyledit.sotto.tools.ToolPolicyStore
@@ -10,6 +13,8 @@ import com.doyledit.sotto.ui.onboarding.OnboardingCompletionStore
 import com.doyledit.sotto.ui.tools.BlockedGrantStore
 import com.doyledit.sotto.voice.VoicePreferencesStore
 import com.doyledit.sotto.voice.enroll.AndroidVoiceprintVault
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -170,6 +175,7 @@ class LocalDataEraserTest {
                 OnboardingCompletionStore.FILE,
                 BlockedGrantStore.FILE,
                 ContactHistoryStore.FILE,
+                FileDiagnosticsLog.PREFS_FILE,
             ),
             LocalDataEraser.PREFERENCE_FILES,
         )
@@ -178,7 +184,7 @@ class LocalDataEraserTest {
     @Test
     fun theRealEraserDropsTheStoreKeyAndKeepsTheToolPolicy() {
         assertEquals(
-            listOf(AndroidStoreKeyVault.BLOB_FILE, AndroidVoiceprintVault.BLOB_FILE),
+            listOf(AndroidStoreKeyVault.BLOB_FILE, AndroidVoiceprintVault.BLOB_FILE, FileDiagnosticsLog.FILE_NAME),
             LocalDataEraser.ERASABLE_FILES,
         )
         assertFalse(
@@ -186,6 +192,35 @@ class LocalDataEraserTest {
             ToolPolicyStore.FILE_NAME in LocalDataEraser.ERASABLE_FILES,
         )
     }
+
+    @Test
+    fun eraseEverythingWipesTheDiagnosticsLogFileMemoryAndPausedFlag() =
+        runBlocking {
+            filesDir = tmp.newFolder("files")
+            val prefs = FakePreferenceBackend()
+            val log =
+                FileDiagnosticsLog(
+                    file = File(filesDir, FileDiagnosticsLog.FILE_NAME),
+                    prefs = prefs,
+                    scope = CoroutineScope(Dispatchers.Unconfined),
+                    clock = { 1_000L },
+                )
+            log.record(
+                WakeEvent(1_000L, WakeKind.NEAR_MISS, peakScore = 0.2f, threshold = 0.3f, matchScore = null),
+            )
+            log.flush()
+            assertTrue(exists(FileDiagnosticsLog.FILE_NAME))
+
+            LocalDataEraser(
+                filesDir = filesDir,
+                preferences = listOf(prefs),
+                liveStores = LocalDataEraser.diagnosticsStores(log),
+            ).eraseEverything()
+
+            assertFalse(exists(FileDiagnosticsLog.FILE_NAME))
+            assertTrue(log.snapshot().isEmpty())
+            assertEquals(1, prefs.clears)
+        }
 
     @Test
     fun eraseEverythingEmptiesTheContactHistory() =
