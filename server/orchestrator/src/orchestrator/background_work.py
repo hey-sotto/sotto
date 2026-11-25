@@ -59,7 +59,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from orchestrator import crypto, panic
+from orchestrator import panic
 
 logger = logging.getLogger(__name__)
 
@@ -113,10 +113,12 @@ class _Running:
 def store_locked() -> bool:
     """Whether the stores cannot be read: a panic lock, or encryption on with no key.
 
+    Delegates to :func:`orchestrator.panic.is_locked`, which covers both.
+
     Returns:
         True while background work must not start.
     """
-    return panic.is_locked() or (crypto.encryption_enabled() and not crypto.is_unlocked())
+    return panic.is_locked()
 
 
 # The store calls jobs have started in worker threads and that have not returned,
