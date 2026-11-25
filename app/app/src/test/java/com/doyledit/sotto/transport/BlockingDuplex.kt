@@ -12,7 +12,8 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * A fake sidecar connection whose reads replay [script] and then block, like a half-open link,
  * until the connection is closed. A read released by close throws [IOException], as a real
- * closed socket does. With [eofAfterScript] the input ends instead, like a Mac that hung up.
+ * closed socket does. Only the input shutdown releases a read, as on a real Unix socket. With
+ * [eofAfterScript] the input ends instead, like a Mac that hung up.
  * [closeCalls] counts every call to the stream's close hook.
  */
 class BlockingDuplex(
@@ -26,10 +27,13 @@ class BlockingDuplex(
     /** How many times the underlying close hook ran. */
     val closeCalls = AtomicInteger(0)
 
+    /** The close steps that ran, in order. */
+    val events: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
+
     /** Everything the client wrote. */
     val written = ByteArrayOutputStream()
 
-    /** True once the close hook ran. */
+    /** True once the input was shut down (the read is released). */
     val isClosed: Boolean get() = closed.count == 0L
 
     private val input =
@@ -60,8 +64,19 @@ class BlockingDuplex(
     /** The connection to hand out from a [SidecarConnector]. */
     fun stream(): DuplexStream =
         DuplexStream(input, written) {
-            closeCalls.incrementAndGet()
-            closed.countDown()
+            // Same path as LocalSocketConnector. Like a real Unix socket, only the input shutdown
+            // wakes a blocked read; a bare close does not.
+            closeWakingReaders(
+                shutdownInput = {
+                    events += "shutdownInput"
+                    closed.countDown()
+                },
+                shutdownOutput = { events += "shutdownOutput" },
+                close = {
+                    events += "close"
+                    closeCalls.incrementAndGet()
+                },
+            )
         }
 
     private companion object {

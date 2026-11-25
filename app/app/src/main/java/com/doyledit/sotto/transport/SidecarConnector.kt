@@ -109,3 +109,25 @@ fun interface SidecarConnector {
      */
     suspend fun open(): DuplexStream
 }
+
+/**
+ * Close a socket so that a thread blocked reading it wakes up. Closing a Unix socket fd from
+ * another thread does not wake a thread already inside `recvmsg` on it (the kernel keeps the file
+ * open until that read returns), so the input is shut down first, which makes the read return EOF.
+ * Each step is guarded, so a socket that is already closed or half-closed still gets the rest.
+ *
+ * Arguments:
+ *     shutdownInput: Shuts down the read side (wakes a blocked read).
+ *     shutdownOutput: Shuts down the write side.
+ *     close: Releases the socket.
+ */
+fun closeWakingReaders(
+    shutdownInput: () -> Unit,
+    shutdownOutput: () -> Unit,
+    close: () -> Unit,
+) {
+    // Every step runs even if an earlier one throws (an already-closed or half-closed socket).
+    runCatching { shutdownInput() }
+    runCatching { shutdownOutput() }
+    runCatching { close() }
+}

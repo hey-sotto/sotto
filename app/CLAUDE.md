@@ -19,7 +19,9 @@ actions. The root `CLAUDE.md` still applies. Code lives under
   socket is closed. Open connections with `SidecarConnector.useConnection { }` and wrap any other
   read of a `DuplexStream` in `closeOnCancel { }` (`transport/SidecarConnector.kt`). A new client
   that calls `connector.open().use` directly reintroduces the hang. `DuplexStream.close` is
-  idempotent. Framed sync and control `receive()` close the stream when cancelled (a half-read frame
+  idempotent. The production close shuts down the socket's input and output before `close()`
+  (`closeWakingReaders`), because a bare close of a Unix socket fd does not wake a thread already
+  blocked reading it. Framed sync and control `receive()` close the stream when cancelled (a half-read frame
   is unusable anyway); a receive that finishes leaves it open.
 - REST clients throw `RestHttpException` (status plus error envelope) for a refusal and a plain
   `IllegalStateException` for a transport fault or a reply with no status line. Tell them apart by

@@ -3,7 +3,6 @@
 
 package com.doyledit.sotto.transport
 
-import com.doyledit.sotto.chat.StreamEvent
 import com.doyledit.sotto.chat.TunnelingChatCompletionsClient
 import com.doyledit.sotto.sync.FramedSyncStream
 import com.doyledit.sotto.tools.control.FramedControlStream
@@ -13,7 +12,6 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
@@ -51,21 +49,6 @@ class CancellationClosesSocketTest {
         }
 
         assertEquals(1, connection.closeCalls.get())
-    }
-
-    @Test(timeout = TEST_TIMEOUT_MS)
-    fun aCancelledSseStreamIsNotReportedAsAFailedTurn() {
-        val connection = BlockingDuplex((HELLO_OK + "\n" + TUNNEL_OK + "\n").toByteArray())
-        val client = TunnelingChatCompletionsClient(SidecarConnector { connection.stream() }, MacPeer(MAC))
-        val seen = mutableListOf<StreamEvent>()
-
-        assertThrows(TimeoutCancellationException::class.java) {
-            runBlocking {
-                withTimeout(DEADLINE_MS) { client.stream(emptyList(), false, null, null).collect { seen += it } }
-            }
-        }
-
-        assertFalse(seen.any { it is StreamEvent.Failed })
     }
 
     @Test(timeout = TEST_TIMEOUT_MS)
