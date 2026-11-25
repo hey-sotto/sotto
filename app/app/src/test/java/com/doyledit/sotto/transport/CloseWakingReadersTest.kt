@@ -3,6 +3,11 @@
 
 package com.doyledit.sotto.transport
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.io.IOException
@@ -54,16 +59,16 @@ class CloseWakingReadersTest {
 
         val thrown =
             runCatching {
-                kotlinx.coroutines.runBlocking {
-                    kotlinx.coroutines.withTimeout(DEADLINE_MS) {
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runBlocking {
+                    withTimeout(DEADLINE_MS) {
+                        withContext(Dispatchers.IO) {
                             stream.closeOnCancel { stream.input.read() }
                         }
                     }
                 }
             }.exceptionOrNull()
 
-        assertEquals(kotlinx.coroutines.TimeoutCancellationException::class.java, thrown?.javaClass)
+        assertEquals(TimeoutCancellationException::class.java, thrown?.javaClass)
         assertEquals(listOf("shutdownInput", "shutdownOutput", "close"), connection.events)
     }
 
