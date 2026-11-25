@@ -33,6 +33,10 @@ SCANNED = [
     "README.md",
     "CONTRIBUTING.md",
     "CLAUDE.md",
+    "app/CLAUDE.md",
+    "app/app/src/main/java/com/doyledit/sotto/voice/CLAUDE.md",
+    "mac-app/CLAUDE.md",
+    "sidecar/CLAUDE.md",
 ]
 
 ALLOWED = {

@@ -1,0 +1,248 @@
+# Mac app guide
+
+`mac-app/` is the SwiftPM package (no Xcode project) behind the Sotto Dock app: a three-column
+workspace window plus a menu-bar companion that supervises the native services. The root
+`CLAUDE.md` still applies.
+
+Gate: `cd mac-app && swiftformat --lint . && swiftlint && swift test`. The Swift gate needs a
+native macOS runner (no Xcode on Linux).
+
+## Layout
+
+- `Sources/OrchestratorClient`: HTTP/SSE client for the orchestrator (REST and completions).
+- `Sources/SottoWorkspace`: the panes (Chats, Projects, Memory, Models, Services, Devices,
+  Settings), each as a `*Service` seam, a `*Model`, and views. First run is `OnboardingModel`.
+- `Sources/Supervisor`: `Supervisor`, `ServiceSpec`, `LaunchdServiceRunner`, readiness
+  checks, telemetry, `LockController`.
+- `Sources/TransportClient`: sidecar control-socket client (pairing, trust, identity).
+- `Sources/SottoMenuBar`: the menu-bar app, `AppDelegate`, panic hot key.
+- `Sources/SottoDesign`: tokens, fonts, shared components. `Sources/Updater`, `Sources/Packaging`,
+  `Sources/sotto-package`: self-update and the release-side CLI.
+- Every dependency sits behind a seam (`HTTPTransport`, `ChatsService`, `ProjectsService`,
+  `DevicesService`, `ServiceRunner`, `ProcessSampler`), so the unit gate needs no orchestrator,
+  sidecar, or network. Keep new code behind a seam too.
+
+## Transport to the orchestrator
+
+- The app reaches the orchestrator on **loopback**, never through the `sotto/data/1` ALPN. The Mac
+  sidecar is the listener and its `tunnel.open` is dialer-only (transport.md 2.6); that ALPN
+  carries the phone.
+- It still takes its identity from the transport: `SidecarPeerIdentity` reads the Mac's own
+  EndpointId from the sidecar for the `X-Sotto-Peer` header. This keeps the orchestrator's
+  fail-closed peer check armed. Do not switch it off with `SOTTO_ALLOW_MISSING_PEER`.
+- Build `OrchestratorClient`s from the configured orchestrator port, never the hardcoded loopback
+  constant.
+- `stream(_:)` decodes SSE into `routing`/`role`/`delta`/`finished`/`usage`/`artifact` events. A
+  stream that ends without `[DONE]` is a failed turn.
+
+## Chats
+
+- A turn adopts the `chat_id` **and** the `project_id` the server echoes in the opening `routing`
+  event and sends both on the next turn. Sending only the chat id gives a `404 chat_not_found`
+  for any chat outside the default project (api.md 7.3) and brings back orphan chats.
+- A turn is guarded by a token checked per event, so Stop or a chat switch cannot let a buffered
+  delta write into the conversation now on screen. Keep that check on any new event path.
+- The list is one `GET /v1/chats?hidden=any` plus the project list, built once per change into
+  `ChatListSections` (Pinned, Recents, collapsed "Voice commands (N)"). Do not rebuild it in a
+  view body: the pane redraws on every streamed token.
+- "In a real project" is keyed on known, shown projects (`Project.isShownAsProject`), so a chat
+  whose project is not read yet stays in Recents instead of vanishing.
+- Leftover copies of the default project (`Project+NoProject.swift`: named exactly `default`,
+  trimmed and case-sensitive, no instructions, `is_default` false) are "No project" everywhere:
+  never shown as a project, never in the move menu or Memory scope pickers. The server data is
+  untouched. The Projects pane refuses to create or rename a project to `default`.
+- A move always names a project id. "No project" names the real default project
+  (`Project.isDefault`). When none is known, re-read the projects first. With still none, show an
+  error, never send a null project.
+- `load()` auto-opens the newest listed chat, never a hidden one. Opening a hidden chat sends no
+  `PATCH`; only Keep (`"hidden": false`) promotes. Pin on a hidden chat sends `pinned: true` and
+  `hidden: false` in one patch, since a pin on a hidden chat shows nowhere.
+- `OrchestratorClient.updateChat` hand-encodes a presence body (`ChatUpdateBody`) and reads the
+  chat instead of sending `{}` when nothing changed, because a pre-PR-4 brain reads `{}` as a
+  title clear. `renameChat` always sends the `title` key (a clear is `"title": null`).
+- Selecting a chat fires `POST /v1/chats/{id}/warm`; failures are only logged.
+- `requestReveal(chatID:)` lets other panes open a chat. The Chats `load()` consumes the request
+  whether or not it can honor it, so a request never fires on a later load. It does not
+  interrupt the chat already open.
+- The Chats pane reads projects only on load and when a move needs an unknown default, never
+  after a turn. A failed read keeps the last good list.
+- Organization fields decode with documented defaults when absent, so an older brain still lists.
+- Open gap: no project filter or model picker in Chats.
+
+## Projects
+
+- **`PATCH` keys on presence, not nullness.** Omitted keeps the value, present replaces it,
+  present `null` clears it. Swift carries the three states in `ProjectEdit` / `FieldEdit` and
+  hand-encodes the body, because a synthesized `Encodable` cannot tell omit from null.
+- `tool_overrides` is a replacement, not a merge. That is the only way to remove an override.
+- `DELETE` cascades to chats, messages, scoped `tool_policy` rows, and project memories (sync.md
+  9.1). Two paths for one user action must converge.
+- Project tool overrides are `tool_policy` rows. A phone tool's picker offers only Default and Off
+  (the server answers `422 invalid_tool_policy` to a project `true`), a stored project `true`
+  reads as Default, and the Default segment names its resolved value ("Default (on)") from the
+  global `GET /v1/tools/policy` `effective` field.
+- `setOverride` is refused when the tool catalog could not be read (the endpoint replaces the
+  whole map). It drops a stale phone-tool `true` and any key the catalog lacks before sending.
+- The pane lists no default project and tags each chat Shared or Private.
+- Project notes (`ProjectNotesSection`): the meter is the server's `tokens_used` / `token_cap`,
+  notes group by source chat with the phone's rule (`groupNotes`: newest group first, newest note
+  first). The note dot is centered on the first line (`NoteRowMetrics`: top aligned, padded by
+  half of line height minus dot size, scaled with `@ScaledMetric`, line height measured from the
+  same font and cached per size).
+- The note edit sheet stays open until the write lands, shows the error otherwise, and refuses
+  more than 500 code points counted the server's way (whitespace runs collapsed).
+- A notes `404` with code `not_found` means the project is gone: reload the project list. A
+  `404` without it is a brain that lacks the route: show the "older brain" notice. A note edit or
+  delete `404` re-reads the notes and keeps the error. Any other failure leaves the list alone.
+- A note group's chat title, and each project chat row, open that chat through
+  `ProjectsPane(onOpenChat:)`.
+
+## Memory
+
+- Runs on `/v1/memories` (memory.md 7). Scope moves as one `MemoryScopeAssignment` (`global` or
+  `project(id)`), never two independent fields: the store reads a lone `project_id: null` as
+  "unchanged", so a two-step move can strand a row in an invalid pairing.
+- "Unsaved" is measured against the last text seeded from the store, not the current row, or a
+  row edited from the phone makes an untouched draft look typed-in and Save overwrites the newer
+  edit with stale text.
+- The pane surfaces a memory whose project is gone (the project delete cascade is not atomic
+  across the two stores). Scope pickers leave out the default project and its leftover copies
+  (`MemoriesModel.scopeProjects`).
+
+## Models
+
+- Leads with "Sotto is using <tag>". Rows: recommended first (with `Download` when absent), then
+  the active model when not installed, then installed models. Verdict text comes from the server.
+- Nothing is optimistic: the server pins before it persists, so a rejected tag must not look
+  active here. Residency is re-read after a switch, not inferred.
+- A pull is finished only on the backend's terminal `success` line. A stream that simply stops
+  left a partial model. The client tolerates a bare `{"error": ...}` line with no `status`
+  (Ollama's mid-stream failure, forwarded verbatim).
+- The header follows the model that answered: the stream emits `.served`, Chats reports it to
+  `ServedModels`, and Models applies it and drops any catalog read started before it. A failed
+  switch re-reads the catalog rather than trusting the error.
+- Scorecards read `server/orchestrator/eval/baselines/<suite_version>/`, bundled by `package.sh`.
+  `PackagedBaselines` marks nothing recommended; only the server's `recommended` is badged.
+
+## Devices
+
+- Control plane, not data plane: the trust store lives in the sidecar, so `SidecarDevicesService`
+  rides the local NDJSON socket (`TrustDriver`), not `OrchestratorClient`. It uses `trust.list`,
+  `trust.rename`, and `trust.revoke` (transport.md 5.5) and shows the `torn_down` count.
+- Not optimistic: re-read the listing after a rename or revoke. That file is the allowlist.
+- Open gap: no pane polls. A change made elsewhere appears at the next list refresh.
+
+## Settings and first run
+
+- `SettingsPane` renders in the workspace and in the Cmd-, scene from one model, so they cannot
+  drift. Edit only knobs with a published contract in config-and-secrets.md section 4: a field no
+  service reads is a switch that silently does nothing. There is no model-tag field (Models
+  owns it).
+- **Empty means unset**: an empty relay leaves the variable out of the spec.
+- Values reach the fleet through `ServiceConfiguration` and `ServiceSpec.defaults(configuration:)`
+  plus `Supervisor.reconfigure(specs:)`; a save lands at each service's next start.
+- The sidecar's `SOTTO_SIDECAR_BACKEND` must track the orchestrator port, or peer streams are
+  bridged to a closed port while every local health check reads green.
+- `ServiceConfiguration` decodes with `decodeIfPresent` so older saved configs load (tools on).
+- Tool toggles write through to `PUT /v1/tools/policy` at once, then re-read
+  `GET /v1/tools/policy`, so the pane shows the store, not an echo. A `404` shows "the brain is
+  older than this app" instead of all-off toggles. `SOTTO_SEARXNG_URL` empty means no
+  `web_search`; an enabled-but-withheld switch says "needs a SearXNG URL".
+- First run is a sheet whose dependency check resolves helpers with `ExecutableLocator`, the same
+  trusted-directory rule the runner launches by. Unreachable engine is `unknown`, not "no
+  models". Only a definitely-missing dependency blocks Continue.
+
+## Supervision
+
+- Default runner is `LaunchdServiceRunner`: each spec becomes a `com.doyled-it.sotto.<service>`
+  LaunchAgent driven by `launchctl bootstrap`/`bootout`/`print`. Services survive an app quit.
+  launchd writes logs to `~/Library/Logs/SOTTO/<service>.{out,err}.log`, so the Services log pane
+  does not tail them live (`ProcessServiceRunner` and its `ServiceLogStore` ring remain for the
+  child-process posture).
+- Fleet: orchestrator, sidecar, Ollama are required. Kokoro and whisper are opt-in
+  (`ManagedService.isRequired`); their absence is not unhealthy.
+- `adoptExternal` (only Ollama): a healthy instance already on the port is tracked as
+  running-external, with no owned process (telemetry `--`, monitor re-probes the endpoint). An
+  adopted instance keeps its own binary and env, so Sotto's `OLLAMA_KEEP_ALIVE=-1` and MLX
+  build guarantees do not apply. Settings -> Model engine "Let Sotto run the model engine"
+  (`manageModelEngine`, off by default) turns adoption off; it needs no competing Ollama on the
+  port. `ollamaHostOverride` and `ollamaApiKey` route model traffic through a proxy. Bundled
+  services (orchestrator, sidecar) never adopt: a stale duplicate is the app's own to restart.
+- Open (#380): no detection of a non-MLX-capable Ollama, no update prompt.
+- Readiness is `ReadinessCheck` (`.liveness` / `.http` / `.control`). Orchestrator probes
+  `GET /health`, **not** `/health/ready`: that calls the model backend, so a down Ollama would
+  restart the wrong service in a loop. Sidecar uses the control-socket `status` and passes only
+  on `bound: true`. Windows are per-spec (`readinessTimeout`: orchestrator 120 s, speech 180 s,
+  Ollama and sidecar 30 s). Keep the orchestrator's 120 s: cold imports take real time.
+- Telemetry: **`ri_user_time` / `ri_system_time` are mach absolute time units, not nanoseconds**
+  (on Apple Silicon one unit is 125/3 ns). Reading them as ns reports CPU about 42x too low;
+  `LibprocSamplerTests` guards it. CPU is not clamped at 100. Unmeasured renders `--`, never `0`.
+- `ServiceTelemetry.restarts` (shown, operator-reset) is deliberately not `Supervisor.restartCount`
+  (the consecutive-failure budget, reset on every healthy tick).
+
+## Lock and panic
+
+- `LockController` (in `Supervisor`) drives `POST /v1/lock` / `/v1/unlock` and reads
+  `/health/ready` through `HTTPLockControl` (loopback, configured port). The menu-bar panel has
+  "Lock now", a locked banner with a re-unlock key field, and an indicator. The system-wide chord
+  Control-Option-Command-L (Carbon `GlobalHotKey`, `PanicHotKey.swift`) locks even when Sotto is
+  not frontmost. The Mac does not unmount volumes; an external script does that after the lock.
+
+## Accessibility
+
+- `SottoFont` scales each point size on its own Dynamic Type ramp via
+  `SottoFont.textStyle(forSize:)`. macOS `.footnote` is 10pt and `.subheadline` is 11pt, so a
+  fixed `.system(size: 11)` maps to `.subheadline`. `SottoDesign/Accessibility.swift` has
+  `sottoHeading()` and the named `SottoReadingOrder` for the split view.
+- A real VoiceOver pass is `test:manual`.
+
+## Packaging, signing, release
+
+- `scripts/package.sh` stages the built sidecar into the `.dmg`. The orchestrator is staged only
+  when `SOTTO_ORCHESTRATOR_BIN` points at a self-contained build (no PyInstaller step yet).
+  Ollama is resolved from its install path, not vendored. Clean-Mac smoke of a `.dmg` is human.
+- The orchestrator needs eval data at runtime. `package.sh` stages
+  `eval/comparison/<suite>/comparison.json` into `Contents/Resources/EvalData` and fails if it is
+  missing; the orchestrator spec sets `SOTTO_EVAL_DATA_DIR` from the bundle
+  (`ServiceSpec.bundledEvalDataDirectory`, unset for a dev build). Without it every model reads
+  "Not evaluated" and none is recommended.
+- The icon is the committed `mac-app/Resources/AppIcon.icns` (regenerate from `brand/` with
+  `brand/build-icons.sh`), named by `CFBundleIconFile` via `BundleManifest.iconFile`. The
+  menu-bar item stays the live `WaveformGlyph`, a health signal, not the static mark.
+- Signing: hardened runtime via `SOTTO_CODESIGN_IDENTITY`. With the three `SOTTO_NOTARY_*` App
+  Store Connect credentials, `package.sh` notarizes and staples the app and `.dmg`, then verifies
+  with `codesign`/`spctl`. The bundled Python gets `Signing/orchestrator.entitlements`; nothing
+  else gets special entitlements. Runbook: `mac-app/README.md`.
+- **Signing and notary material never goes in repository secrets or the repo** (config-and-secrets.md
+  section 5). `.github/workflows/release.yml` runs only on the self-hosted macOS runner labeled
+  `sotto-release`, reads `SOTTO_*` from `~/.config/sotto/release.env`, and signs from a throwaway
+  keychain built from a local `.p12` (`SOTTO_SIGN_P12`) and deleted after. The login keychain is
+  unreliable for headless `codesign` (`errSecInternalComponent`), and the job never touches it.
+- Release triggers: the bump commit carries `[skip ci]`, which GitHub applies to the tag push too,
+  so the `v*` tag alone never fires the workflow. `version-bump.yml` dispatches it explicitly
+  (`gh workflow run`, `RELEASE_TOKEN`). `workflow_dispatch` rebuilds any tag.
+- `mac-app/dist/` is git-ignored and `PackagingTests` fails the gate if any `.app`, `.dmg`, or
+  `dist/` artifact is tracked.
+- Human-only: Apple enrollment, Developer ID cert, notary key, clean-Mac Gatekeeper verify (#94).
+
+## Updater
+
+- The `Updater` library is Sotto's own. It keeps Sparkle's appcast format and Ed25519 scheme (an
+  existing Sparkle feed works) but not the framework: `mac-app` has no Xcode project, and
+  Sparkle's embedded, signed XPC services could not be verified by any CI job here.
+- The trust anchor is the signature, never the feed or download host. An item with no
+  `sparkle:edSignature`, a non-HTTPS enclosure, or bytes the bundle key did not sign is refused
+  before anything touches disk. **Do not add an install path that skips that check.**
+- **Do not default a feed URL into a build.** A build checks for updates only when `package.sh`
+  got both `SOTTO_UPDATE_FEED_URL` and `SOTTO_UPDATE_PUBLIC_KEY`; a local `make package` bundle
+  has no updater and Settings says so.
+- **No signing private key in this repo or in CI.** `sotto-package keygen | sign | appcast` is the
+  release-side flow; the key stays offline.
+- The install swaps via a detached helper that waits for quit, moves the live bundle aside, and
+  rolls back a failed copy. CI asserts the command sequence and rollback script, not the
+  relaunch. Real-hardware swap is `test:manual`. No release is published yet, so no feed exists.
+
+## Keeping this file current
+
+Edit this file in the same PR as the code it describes. Replace stale lines instead of appending
+new ones. Record current behavior and traps, not history. Keep it under 400 lines.

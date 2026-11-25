@@ -147,7 +147,7 @@ docs(security): document the transport threat model
 - Fill in the PR template: summary, testing notes, screenshots for UI changes.
 - CI must be green before a maintainer reviews.
 - A maintainer merges via the GitHub UI once approved.
-- **Update `CLAUDE.md`.** Every PR must touch `CLAUDE.md` so its status / known-gaps section (and any convention or gotcha the change affects) stays current. The `CLAUDE.md updated` check (`.github/workflows/claude-md-check.yml`) enforces this and fails a PR whose diff does not include `CLAUDE.md`. If the change genuinely has nothing to record there, say so in the PR description and add `[skip claude-md]` to the PR title or body to bypass the gate.
+- **Update the nearest `CLAUDE.md`.** Every PR touches the `CLAUDE.md` closest to the code it changes (the root file, or a component guide such as `app/CLAUDE.md`) so the status, open gaps, conventions and gotchas stay current. Replace stale lines rather than appending, and record current behavior, not history. The `CLAUDE.md updated` check (`.github/workflows/claude-md-check.yml`) fails a PR that touches no `CLAUDE.md`, and fails any PR that leaves the root over 300 lines or a component guide over 400. If the change genuinely has nothing to record, say so in the PR description and add `[skip claude-md]` to the PR title or body (the size caps still apply).
 
 ### Version labels
 

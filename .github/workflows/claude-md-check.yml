@@ -1,9 +1,11 @@
 name: CLAUDE.md check
 
-# Enforce the "keep this file current" rule in CLAUDE.md: every PR must update
-# CLAUDE.md so the status / known-gaps section (and any convention or gotcha the
-# change affects) does not drift stale. A PR that genuinely has nothing to record
-# can bypass the gate with a [skip claude-md] marker in its title or body.
+# Enforce the "keep the CLAUDE.md files current" rule: every PR must update a
+# CLAUDE.md (the root file or a component guide such as app/CLAUDE.md) so the
+# status, open gaps, conventions and gotchas do not drift stale. A PR that genuinely
+# has nothing to record can bypass that with a [skip claude-md] marker in its title
+# or body. The size caps apply to every PR, marker or not, so the files cannot grow
+# back into a log: the root stays under ROOT_MAX lines, each guide under GUIDE_MAX.
 on:
   pull_request:
     branches: [main, "milestone/**"]
@@ -23,6 +25,22 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Keep every CLAUDE.md under its size cap
+        env:
+          ROOT_MAX: "300"
+          GUIDE_MAX: "400"
+        run: |
+          set -euo pipefail
+          status=0
+          while IFS= read -r file; do
+            lines=$(wc -l < "$file")
+            if [ "$file" = "CLAUDE.md" ]; then max=$ROOT_MAX; else max=$GUIDE_MAX; fi
+            if [ "$lines" -gt "$max" ]; then
+              echo "::error file=$file::$file has $lines lines, over its cap of $max. Prune it: replace stale lines, drop history, point to the spec instead of restating it."
+              status=1
+            fi
+          done < <(git ls-files -- 'CLAUDE.md' '**/CLAUDE.md')
+          exit "$status"
       - name: Require a CLAUDE.md change (or a [skip claude-md] marker)
         # PR title/body are untrusted input, so they are read from the environment
         # rather than interpolated into the script, and matched as a fixed string.
@@ -37,9 +55,9 @@ jobs:
             echo "Found [skip claude-md] marker; skipping the CLAUDE.md requirement."
             exit 0
           fi
-          if git diff --name-only "$BASE_SHA...$HEAD_SHA" | grep -qx 'CLAUDE.md'; then
-            echo "CLAUDE.md is updated in this PR."
+          if git diff --name-only "$BASE_SHA...$HEAD_SHA" | grep -qE '(^|/)CLAUDE\.md$'; then
+            echo "A CLAUDE.md is updated in this PR."
             exit 0
           fi
-          echo "::error::This PR does not modify CLAUDE.md. Reconcile the status / known-gaps section (or the convention/gotcha this PR affects) with what changed, or add [skip claude-md] to the PR title or body if there is genuinely nothing to record."
+          echo "::error::This PR does not modify any CLAUDE.md. Update the guide nearest the code you changed (the root CLAUDE.md or a component guide such as app/CLAUDE.md), or add [skip claude-md] to the PR title or body if there is genuinely nothing to record."
           exit 1
