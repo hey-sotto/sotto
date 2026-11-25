@@ -6,6 +6,7 @@ package com.doyledit.sotto.storekey
 import com.doyledit.sotto.transport.MacPeer
 import com.doyledit.sotto.transport.SidecarConnector
 import com.doyledit.sotto.transport.SidecarDataPlane
+import com.doyledit.sotto.transport.useConnection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -73,38 +74,36 @@ class TunnelingStoreUnlockClient(
                 .getOrDefault(false)
         }
 
-    private suspend fun probeReadiness(peer: MacPeer): Readiness {
-        connector.open().use { connection ->
+    private suspend fun probeReadiness(peer: MacPeer): Readiness =
+        connector.useConnection { connection ->
             val reader = connection.input.bufferedReader()
             val output = connection.output
             SidecarDataPlane(peer, json).handshake(reader, output)
             output.write(SidecarDataPlane.get(HEALTH_READY).toByteArray())
             output.flush()
 
-            val code = readStatus(reader) ?: return Readiness.Unavailable
+            val code = readStatus(reader) ?: return@useConnection Readiness.Unavailable
             val rest = reader.readText()
-            return when {
+            when {
                 code in HTTP_OK_MIN..HTTP_OK_MAX -> Readiness.Ready
                 code == HTTP_LOCKED && rest.contains(LOCKED_CODE) -> Readiness.Locked
                 else -> Readiness.Unavailable
             }
         }
-    }
 
     private suspend fun postUnlock(
         peer: MacPeer,
         body: String,
-    ): Boolean {
-        connector.open().use { connection ->
+    ): Boolean =
+        connector.useConnection { connection ->
             val reader = connection.input.bufferedReader()
             val output = connection.output
             SidecarDataPlane(peer, json).handshake(reader, output)
             output.write(SidecarDataPlane.post(UNLOCK_PATH, body).toByteArray())
             output.flush()
-            val code = readStatus(reader) ?: return false
-            return code in HTTP_OK_MIN..HTTP_OK_MAX
+            val code = readStatus(reader) ?: return@useConnection false
+            code in HTTP_OK_MIN..HTTP_OK_MAX
         }
-    }
 
     /** Read the status line, drain the headers, and return the status code (or null). */
     private fun readStatus(reader: BufferedReader): Int? {

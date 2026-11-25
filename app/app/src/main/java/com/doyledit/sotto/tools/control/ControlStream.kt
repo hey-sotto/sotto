@@ -4,6 +4,7 @@
 package com.doyledit.sotto.tools.control
 
 import com.doyledit.sotto.transport.DuplexStream
+import com.doyledit.sotto.transport.closeOnCancel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -61,16 +62,21 @@ class FramedControlStream(
 
     override suspend fun receive(): ControlMessage? =
         withContext(ioDispatcher) {
-            // Skip a well-formed frame of an unknown future `type` and read the next one, so an
-            // unrecognized message never tears the stream down. A null from readFrame is the only
-            // clean end of stream; an oversized or truncated frame still throws out of readFrame.
-            var message: ControlMessage? = null
-            while (message == null) {
-                val frame = ControlFrames.readFrame(stream.input) ?: return@withContext null
-                message = ControlCodec.decodeOrNull(frame)
-            }
-            message
+            // A cancelled receive closes the stream (the read cannot be interrupted).
+            stream.closeOnCancel { readMessage() }
         }
+
+    private fun readMessage(): ControlMessage? {
+        // Skip a well-formed frame of an unknown future `type` and read the next one, so an
+        // unrecognized message never tears the stream down. A null from readFrame is the only
+        // clean end of stream; an oversized or truncated frame still throws out of readFrame.
+        var message: ControlMessage? = null
+        while (message == null) {
+            val frame = ControlFrames.readFrame(stream.input) ?: return null
+            message = ControlCodec.decodeOrNull(frame)
+        }
+        return message
+    }
 
     override fun close() = stream.close()
 }

@@ -3,7 +3,9 @@
 
 package com.doyledit.sotto.tools.control
 
+import com.doyledit.sotto.transport.DuplexStream
 import com.doyledit.sotto.transport.SidecarConnector
+import com.doyledit.sotto.transport.closeOnCancel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -58,34 +60,46 @@ class SidecarControlStreamClient(
      *     The opened [ControlStreamOpened], carrying the framed stream and the direct flag.
      * @throws ControlStreamException if the sidecar rejects the open.
      */
+    @Suppress("TooGenericExceptionCaught") // closes on any failure, then rethrows untouched
     suspend fun open(nodeId: String): ControlStreamOpened {
         val connection = connector.open()
         val result =
-            withContext(ioDispatcher) {
-                val request =
-                    buildJsonObject {
-                        put("id", "1")
-                        put("method", "control.open")
-                        put(
-                            "params",
-                            buildJsonObject {
-                                put("node_id", nodeId)
-                                put("alpn", CTRL_ALPN)
-                            },
-                        )
-                    }
-                connection.output.write((json.encodeToString(JsonObject.serializer(), request) + "\n").toByteArray())
-                connection.output.flush()
-                // Read exactly the NDJSON reply line byte by byte: a BufferedReader would read
-                // ahead and swallow the first raw control frame that follows the newline, so the
-                // raw stream must stay positioned at the frame's length prefix for passthrough.
-                val line =
-                    readNdjsonLine(connection.input)
-                        ?: throw ControlStreamException("sidecar closed the connection during control.open")
-                parseResult(line)
+            try {
+                withContext(ioDispatcher) { connection.closeOnCancel { controlOpen(connection, nodeId) } }
+            } catch (failure: Throwable) {
+                // A failed or cancelled dial must not leak the socket.
+                runCatching { connection.close() }
+                throw failure
             }
         val direct = result["direct"]?.jsonPrimitive?.booleanOrNull ?: false
         return ControlStreamOpened(FramedControlStream(connection, ioDispatcher), direct)
+    }
+
+    private fun controlOpen(
+        connection: DuplexStream,
+        nodeId: String,
+    ): JsonObject {
+        val request =
+            buildJsonObject {
+                put("id", "1")
+                put("method", "control.open")
+                put(
+                    "params",
+                    buildJsonObject {
+                        put("node_id", nodeId)
+                        put("alpn", CTRL_ALPN)
+                    },
+                )
+            }
+        connection.output.write((json.encodeToString(JsonObject.serializer(), request) + "\n").toByteArray())
+        connection.output.flush()
+        // Read exactly the NDJSON reply line byte by byte: a BufferedReader would read
+        // ahead and swallow the first raw control frame that follows the newline, so the
+        // raw stream must stay positioned at the frame's length prefix for passthrough.
+        val line =
+            readNdjsonLine(connection.input)
+                ?: throw ControlStreamException("sidecar closed the connection during control.open")
+        return parseResult(line)
     }
 
     /**

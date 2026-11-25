@@ -3,9 +3,18 @@
 
 package com.doyledit.sotto.transport
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import java.io.Closeable
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.coroutineContext
 
 /**
  * One raw duplex connection to the local sidecar's control socket (transport spec
@@ -15,14 +24,76 @@ import java.io.OutputStream
  *
  * @property input bytes from the sidecar (control replies, then the tunnelled response).
  * @property output bytes to the sidecar (control requests, then the tunnelled request).
+ *
+ * [close] is safe to call any number of times and from any thread (the cancellation watcher in
+ * [closeOnCancel] races the normal close); [onClose] runs once.
  */
 class DuplexStream(
     val input: InputStream,
     val output: OutputStream,
     private val onClose: () -> Unit = {},
 ) : Closeable {
-    override fun close() = onClose()
+    private val closed = AtomicBoolean(false)
+
+    override fun close() {
+        if (closed.compareAndSet(false, true)) onClose()
+    }
 }
+
+/**
+ * Run [block], which does blocking reads on this stream, and close the stream if the calling
+ * coroutine is cancelled (a `withTimeout`, a cancelled scope). A blocking socket read ignores
+ * cancellation, so without this a deadline cannot end a read on a half-open link; closing the
+ * socket makes the read throw, and the cancellation then surfaces as a `CancellationException`
+ * (never as a result). A [block] that finishes or fails by itself leaves the stream open for the
+ * caller to close.
+ *
+ * Arguments:
+ *     block: The work that reads this stream.
+ * Returns:
+ *     What [block] returns.
+ */
+suspend fun <T> DuplexStream.closeOnCancel(block: suspend () -> T): T =
+    coroutineScope {
+        val finished = AtomicBoolean(false)
+        // Unconfined: on cancel the watcher resumes on the cancelling thread, so the close does
+        // not wait for a dispatcher whose thread is the one stuck in the read.
+        val watcher =
+            launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    if (!finished.get()) runCatching { close() }
+                }
+            }
+        try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (
+            @Suppress("TooGenericExceptionCaught") failure: Throwable,
+        ) {
+            // The close we caused makes the read throw an IOException. When the coroutine was
+            // cancelled, that is the cancellation, not a transport fault, so report it as such.
+            coroutineContext.ensureActive()
+            throw failure
+        } finally {
+            finished.set(true)
+            watcher.cancel()
+        }
+    }
+
+/**
+ * Open one connection, run [block] on it, and close it afterwards, including when the calling
+ * coroutine is cancelled mid-read (see [closeOnCancel]). The socket is closed exactly once.
+ *
+ * Arguments:
+ *     block: The exchange to run on the connection.
+ * Returns:
+ *     What [block] returns.
+ */
+suspend fun <T> SidecarConnector.useConnection(block: suspend (DuplexStream) -> T): T =
+    open().use { connection -> connection.closeOnCancel { block(connection) } }
 
 /**
  * Opens raw duplex connections to the local sidecar. Production supplies a socket
