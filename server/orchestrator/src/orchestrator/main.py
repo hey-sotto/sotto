@@ -49,6 +49,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
+from typing import cast
 
 from fastapi import Depends, FastAPI, Header, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -106,6 +107,7 @@ from orchestrator.eval.packaged import (
     recommended_tag,
 )
 from orchestrator.eval_rest import router as eval_router
+from orchestrator.lazy import Lazy
 from orchestrator.memory import MemoryStore, RetentionConfig
 from orchestrator.memory_capture import (
     CaptureConfig,
@@ -155,7 +157,7 @@ from orchestrator.sql_audit import build_audit_log
 from orchestrator.sql_memory import build_memory_store
 from orchestrator.sql_store import build_store
 from orchestrator.sse import sse_chat_stream
-from orchestrator.store import ChatOrigin, Message, Project
+from orchestrator.store import ChatOrigin, ChatStore, Message, Project
 from orchestrator.sync import Change
 from orchestrator.sync_acceptor import SyncAcceptor
 from orchestrator.sync_engine import SyncHub
@@ -983,6 +985,17 @@ async def _audit_sweep_loop(interval_seconds: float, window_seconds: float) -> N
             logger.warning("audit retention sweep failed, will retry next cycle", exc_info=True)
 
 
+def _open_stores() -> None:
+    """Build every process-wide durable store that is still a lazy holder.
+
+    Importing this module opens nothing; this is the one place startup does. A store a
+    test swapped for a ready object is not a holder and is left alone.
+    """
+    for handle in (store, _memory_stack, sync_store, _audit_log):
+        if isinstance(handle, Lazy):
+            handle.get()
+
+
 @contextlib.asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Pin the selected model and run the background sweepers (memory.md 3, tools.md 7.4).
@@ -1021,6 +1034,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     Arguments:
         _app: The FastAPI application (unused; the sweepers read the module state).
     """
+    # Open and migrate the durable stores now, so a bad store configuration (or a
+    # SOTTO_STORE_REQUIRE_EXISTING refusal) fails startup instead of the first request.
+    await run_in_threadpool(_open_stores)
     warn_removed_model_env_vars()
     _log_eval_data()
     global _startup_pin_task
@@ -1258,8 +1274,9 @@ crypto.configure_from_env()
 # The process-wide store, selected from DATABASE_URL: a migrated SQLite file by
 # default (native posture), Postgres in the container variant, or the in-memory
 # store for throwaway runs (DATABASE_URL=memory). build_store applies the Alembic
-# schema at startup, so a fresh install is immediately usable.
-store = build_store()
+# schema when first used (the lifespan builds it at startup), never at import, so
+# importing this module from a script opens and migrates nothing.
+store: ChatStore = cast("ChatStore", Lazy(build_store))
 
 # Model configuration and the real backend, constructed once from config. Tests
 # override get_model_client with a deterministic in-process fake.
@@ -1315,7 +1332,15 @@ def _build_memory_stack() -> tuple[MemoryStore, MemoryRetriever | None]:
 # retriever is None when the feature is off (the default), so the recall call site
 # is a cheap no-op. The REST handlers resolve the store lazily off this module, so
 # a test that swaps `memory_store` is honored on the next request.
-memory_store, _memory_retriever = _build_memory_stack()
+# Config only, no store opened: recall under store encryption still fails at import.
+crypto.assert_recall_safe(load_memory_retrieval_config().enabled)
+_memory_stack: Lazy[tuple[MemoryStore, MemoryRetriever | None]] = Lazy(_build_memory_stack)
+memory_store: MemoryStore = cast("MemoryStore", Lazy(lambda: _memory_stack.get()[0]))
+_memory_retriever: MemoryRetriever | None = (
+    cast("MemoryRetriever", Lazy(lambda: _memory_stack.get()[1]))
+    if load_memory_retrieval_config().enabled
+    else None
+)
 
 # The deployment-wide memory auto-capture switch (memory.md section 5). Off by
 # default; a per-project override can still enable capture for one project, so the
@@ -1392,6 +1417,11 @@ def _build_tool_dispatcher(audit: AuditLog | None = None) -> SidecarToolDispatch
 _audit_config = load_audit_config()
 
 
+def _audit_log_enabled() -> bool:
+    """Whether the process audit log records anything (a config check, no store opened)."""
+    return load_tools_config().enabled and _audit_config.retention.records
+
+
 def _build_audit_log() -> AuditLog | None:
     """Build the process audit log honoring the tools switch and retention posture.
 
@@ -1405,7 +1435,7 @@ def _build_audit_log() -> AuditLog | None:
     Returns:
         The wrapped audit log, or None when nothing should be recorded.
     """
-    if not load_tools_config().enabled or not _audit_config.retention.records:
+    if not _audit_log_enabled():
         return None
     return MetadataScrubbingAuditLog(build_audit_log(), debug=_audit_config.debug)
 
@@ -1416,7 +1446,9 @@ def _build_audit_log() -> AuditLog | None:
 # on (off by default, tools.md 7.4), built first and threaded into the dispatcher's
 # control channel, so every dispatched call is recorded (tools.md section 3.7) and
 # every phone caps.report snapshot is too (section 7.2).
-_audit_log: AuditLog | None = _build_audit_log()
+_audit_log: AuditLog | None = (
+    cast("AuditLog", Lazy(_build_audit_log)) if _audit_log_enabled() else None
+)
 _tool_dispatcher = _build_tool_dispatcher(_audit_log)
 
 # The process-wide sync change log (sync.md section 12), selected from DATABASE_URL
@@ -1424,7 +1456,7 @@ _tool_dispatcher = _build_tool_dispatcher(_audit_log)
 # owns the ``epoch`` a lock/restore regenerates so the phone forces a full resync
 # (sync.md section 8). Built here so the panic controller can reach it even before
 # the sync REST surface (issue #280) is wired.
-sync_store: SyncStore = build_sync_store()
+sync_store: SyncStore = cast("SyncStore", Lazy(build_sync_store))
 
 
 async def _project_published(change: Change) -> None:
@@ -1499,12 +1531,15 @@ def _register_panic_teardown() -> None:
     A panic (:func:`orchestrator.panic.lock`) drops the in-RAM key, regenerates the
     sync epoch, and closes every durable engine so the encrypted volume can be
     unmounted. This wires the four process stores (chat, memory, audit, sync) and
-    the sync epoch into that controller once at import, after pausing the sync
+    the sync epoch into that controller once at import (without opening any), after pausing the sync
     acceptor so no phone session keeps using a store that is closing, and after
     stopping the background model job that is running, for the same reason. The audit log
     is optional (off by default), so its closer is registered only when it exists.
     """
-    panic.register_epoch_bumper(sync_store.bump_epoch)
+    # The stores are lazy holders: ``close`` on a holder that was never built closes
+    # nothing and builds nothing, but ``bump_epoch`` is looked up through it, so wrap it.
+    sync_log = sync_store
+    panic.register_epoch_bumper(lambda: sync_log.bump_epoch())
     # First, so the live sync sessions are told to stop before their stores close.
     panic.register_closer(_pause_sync_acceptor)
     # Then the background model work, so a running job stops before its stores close.
