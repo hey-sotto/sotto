@@ -91,6 +91,9 @@ class SettingsViewModel(
     // when the state it described is cleared does not write its result back afterward.
     private var retryEpoch = 0
 
+    // The epoch of the newest Retry started, to tell a stale request from a newer one.
+    private var latestRetry = 0
+
     // The Mac the Retry line was last about, so a re-pair is noticed even when a delivery had
     // already dropped the hold before Settings resumed.
     private var knownPeerId: String? = pairedPeer()?.nodeId
@@ -172,16 +175,20 @@ class SettingsViewModel(
         _state.value = _state.value.copy(keyBackup = shown)
     }
 
-    private fun dropRetryResult() {
+    private fun dropRetryResult(keepSending: Boolean = false) {
         retryEpoch++
+        if (keepSending && _state.value.keyRetry == KeyRetryStatus.SENDING) return
         _state.value = _state.value.copy(keyRetry = null)
     }
 
     /** Clear a held key mismatch and offer the phone's key to the Mac once more. */
     fun retryKeyDelivery() {
+        // The epoch and the Sending line belong to this tap, so they are set before the
+        // coroutine is launched rather than whenever its dispatcher gets to it.
+        val epoch = ++retryEpoch
+        latestRetry = epoch
+        _state.value = _state.value.copy(keyRetry = KeyRetryStatus.SENDING)
         viewModelScope.launch {
-            val epoch = ++retryEpoch
-            _state.value = _state.value.copy(keyRetry = KeyRetryStatus.SENDING)
             val result =
                 when (keyDelivery.redeliver()) {
                     Outcome.Delivered -> KeyRetryStatus.UNLOCKED
@@ -191,7 +198,14 @@ class SettingsViewModel(
                     Outcome.KeyMismatch -> KeyRetryStatus.STILL_MISMATCHED
                 }
             // An unpair, restore or re-pair while this ran cleared the line it was about.
-            if (epoch != retryEpoch) return@launch
+            if (epoch != retryEpoch) {
+                // Discarded. A clear that kept the Sending line up (see refresh) leaves it for
+                // this request to take down, unless a newer Retry has taken it over.
+                if (epoch == latestRetry && _state.value.keyRetry == KeyRetryStatus.SENDING) {
+                    _state.value = _state.value.copy(keyRetry = null)
+                }
+                return@launch
+            }
             settledDeliveries = keyDelivery.deliveries.value
             _state.value = _state.value.copy(keyRetry = result)
         }
@@ -206,7 +220,9 @@ class SettingsViewModel(
         _state.value = _state.value.withPeer(peer)
         if (peer?.nodeId != knownPeerId) {
             knownPeerId = peer?.nodeId
-            dropRetryResult()
+            // A Retry in flight keeps its Sending line (and the disabled button) until that
+            // request ends; its result is discarded by the epoch.
+            dropRetryResult(keepSending = true)
         }
         viewModelScope.launch {
             if (keyDelivery.revalidate()) dropRetryResult()

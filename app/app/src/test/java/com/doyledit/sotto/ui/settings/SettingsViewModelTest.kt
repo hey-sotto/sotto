@@ -328,6 +328,48 @@ class SettingsViewModelTest {
         }
 
     @Test
+    fun aClearBeforeTheRetryCoroutineEvenStartsStillDiscardsItsResult() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            deliverer.ensureUnlocked()
+            advanceUntilIdle()
+            readiness = Readiness.Unavailable
+
+            // The StandardTestDispatcher has not run the launched body yet: the epoch and the
+            // Sending line must already belong to this tap, not to whenever the body runs.
+            subject.retryKeyDelivery()
+            assertEquals(KeyRetryStatus.SENDING, subject.state.value.keyRetry)
+            peerFile.writeText("""{"nodeId":"${"b".repeat(64)}","relayUrl":"https://mac-relay.example.org"}""")
+            subject.refresh()
+            advanceUntilIdle()
+
+            assertNull(subject.state.value.keyRetry)
+        }
+
+    @Test
+    fun aRePairWhileARetryIsInFlightKeepsTheButtonBusyUntilThatRequestEnds() =
+        runTest(dispatcher) {
+            val subject = viewModel()
+            deliverer.ensureUnlocked()
+            advanceUntilIdle()
+            val open = CompletableDeferred<Unit>()
+            gate = open
+            readiness = Readiness.Unavailable
+            subject.retryKeyDelivery()
+            runCurrent()
+
+            peerFile.writeText("""{"nodeId":"${"b".repeat(64)}","relayUrl":"https://mac-relay.example.org"}""")
+            subject.refresh()
+            runCurrent()
+            val stillSending = subject.state.value.keyRetry
+            assertEquals("still sending: the old request is running", KeyRetryStatus.SENDING, stillSending)
+
+            open.complete(Unit)
+            advanceUntilIdle()
+            assertNull("its result is about the old Mac, so it is discarded", subject.state.value.keyRetry)
+        }
+
+    @Test
     fun aRePairClearsTheRetryResultEvenWhenADeliveryAlreadyDroppedTheHold() =
         runTest(dispatcher) {
             val subject = viewModel()
