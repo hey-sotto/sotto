@@ -107,6 +107,10 @@ Voice, wake word, overlay and spoken confirmation: read
   `tool:global:*` record and applies a mirror record that beats the store. Every reconcile runs under
   the store's policy lock with a compare-and-set, so a tap is never undone by a sync. The first sync
   is the union of both sides ("on if on anywhere").
+- DataStore must stay at 1.3.0 or newer. In 1.1.x and 1.2.x a `data` collector could stay on a stale
+  value for good when an edit landed during its first read, which froze `ToolPolicyStore.toggles` and
+  the synchronous `isEnabled` veto. `ToolPolicyStoreTest.editsDuringStartupAlwaysReachTheSnapshot`
+  pins it. Gradle's build cache replays a passed test task, so loop flaky tests with `--no-build-cache`.
 - Erase records an explicit off for every stored toggle and cached catalog tool and keeps them until
   they sync to the next paired Mac (it unpairs first), so that Mac's older "on" rows cannot re-enable
   wiped tools.
