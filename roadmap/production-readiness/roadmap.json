@@ -53,14 +53,17 @@
       "title": "Gate GPU CI behind a repository switch",
       "detail": "ci-gpu.yml runs only when GPU_CI_ENABLED is true; off for this program so no PR loads the 31B on the mini",
       "epic": "reliability",
-      "status": "to_do",
+      "status": "in_review",
       "depends_on": [],
       "gates": [
         "R",
         "M"
       ],
       "ref": "doyled-it/sotto#463",
-      "url": "https://github.com/doyled-it/sotto/issues/463"
+      "url": "https://github.com/doyled-it/sotto/issues/463",
+      "merge_requests": [
+        "https://github.com/doyled-it/sotto/pull/475"
+      ]
     },
     {
       "id": "diagnostics",
@@ -654,6 +657,12 @@
       "date": "Nov 25",
       "title": "Roadmap published",
       "text": "Epics #459 to #462 and issues #463 to #474 created on GitHub, existing issues linked. #370 closed as delivered by #373. Standing authority: push and PR per issue, merge when CI and tests pass and the PR passes code review.",
+      "author": "claude"
+    },
+    {
+      "date": "Nov 25",
+      "title": "GPU CI switch in review",
+      "text": "PR #475 gates GPU CI behind GPU_CI_ENABLED; its own GPU job was skipped. A Sonnet review found the test too loose; fixed and re-checked. Program docs and this roadmap are in PR #476. Sync's links from #449, #417 and #384 to #398 are mentions, not deliveries, and were not saved.",
       "author": "claude"
     }
   ],
