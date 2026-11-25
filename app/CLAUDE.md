@@ -191,13 +191,20 @@ Voice, wake word, overlay and spoken confirmation: read
   `DiagnosticsSchemaTest`; never add one, and map failures to `LinkFailure`, never to a message. No
   transcripts, contact data, chat, turn or project ids, or the Mac's address.
 - Link events: one `LinkEventCollapser` per plane (PROBE in `ProbingLinkStatusSource`, CONTROL in
-  `ToolLoopController`, SYNC in `SyncEngine`, DATA in `SidecarHttpExchange`) folds identical
-  consecutive failures into one event with `repeats`, written when the streak ends or every 5
-  minutes of a continuing one. `LinkFailureMapper` reads the exception type and status only. A
-  control or sync dial that fails before the Mac maps to `SIDECAR_DOWN` (unpaired is the same
-  exception type). A stream that opened then ended is `DROPPED` with its lifetime, except an erase
-  pause or a cancel. Data-plane oks are at most one a minute; a 5xx is a failure, any other answer is
-  ok. REST clients are built per call, so they share `LinkEventCollapser.dataPlane(context)`.
+  `ToolLoopController`, SYNC in `SyncEngine`, DATA in `SidecarHttpExchange` and the chat SSE stream in
+  `TunnelingChatCompletionsClient`) folds identical consecutive failures into one event with
+  `repeats`, written when the streak ends, every 5 minutes of a continuing one, and on activity stop
+  (`LinkEventCollapser.flushAll`). `LinkFailureMapper` reads the exception type, HTTP status and the
+  sidecar's fixed `error.code` (`SidecarErrorCode`, carried by `ControlStreamException` and
+  `SyncStreamException`), never a message. Unpaired dials are `NOT_PAIRED`; `SIDECAR_DOWN` means the
+  sidecar reported an internal fault or no code; a refused tunnel maps from its code (`dial_timeout`
+  is `TIMEOUT`, `dial_failed` is `REFUSED`). A stream that opened then ended is `DROPPED` with its
+  lifetime, except an erase pause or a cancel. A rate-limited ok (CONTROL and SYNC 30 s, DATA 1 min)
+  leaves a failure streak running, so an open-then-drop loop is one line. A 5xx is a failure, any
+  other answer is ok. Durations never go negative and a backward clock jump counts as elapsed. REST
+  and SSE clients are built per call, so they share `LinkEventCollapser.dataPlane(context)`.
+- PROBE failures are `TIMEOUT` or `OTHER` only: `SidecarHealthProbe` folds every error into `false`,
+  so `OTHER` there means "not reachable", not an unknown fault. CONTROL and SYNC carry the types.
 - `record` never blocks or throws; call it freely from the audio and dial paths. `clear` and the
   flush share one mutex, so a scheduled flush cannot re-create an erased file.
 - Erase wiring: `diagnostics.jsonl` is in `ERASABLE_FILES`, `diagnostics_prefs` in

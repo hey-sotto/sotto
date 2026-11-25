@@ -4,6 +4,7 @@
 package com.doyledit.sotto.tools
 
 import com.doyledit.sotto.diagnostics.FakeDeviceContext
+import com.doyledit.sotto.diagnostics.LinkEventCollapser
 import com.doyledit.sotto.diagnostics.LinkFailure
 import com.doyledit.sotto.diagnostics.LinkPlane
 import com.doyledit.sotto.diagnostics.RecordingDiagnosticsLog
@@ -331,5 +332,61 @@ class ToolLoopControllerTest {
             runCurrent()
             job.cancelAndJoin()
             assertTrue(log.links.none { it.failure == LinkFailure.DROPPED })
+        }
+
+    @Test
+    fun anUnpairedDialRecordsNotPairedNotSidecarDown() =
+        runTest {
+            val log = RecordingDiagnosticsLog()
+            val opener = ControlStreamOpener { throw ControlStreamException("no paired Mac to dial", "not_paired") }
+            val controller =
+                ToolLoopController(
+                    opener,
+                    handlerFactory(okExecutor),
+                    100,
+                    10_000,
+                    diagnostics = log,
+                    deviceContext = FakeDeviceContext,
+                    clock = { currentTime },
+                )
+            val job = launch { controller.run() }
+            advanceTimeBy(500)
+            runCurrent()
+            job.cancelAndJoin()
+            LinkEventCollapser.flushAll()
+
+            assertEquals(LinkFailure.NOT_PAIRED, log.links.first().failure)
+        }
+
+    @Test
+    fun aClockThatJumpsBackNeverWritesANegativeDuration() =
+        runTest {
+            val log = RecordingDiagnosticsLog()
+            val stream = FakeControlStream()
+            var opened = false
+            var wall = 10_000_000L
+            val controller =
+                ToolLoopController(
+                    ControlStreamOpener {
+                        if (opened) throw ControlStreamException("down") else stream.also { opened = true }
+                    },
+                    handlerFactory(okExecutor),
+                    100,
+                    10_000,
+                    diagnostics = log,
+                    deviceContext = FakeDeviceContext,
+                    clock = { wall },
+                )
+            val job = launch { controller.run() }
+            runCurrent()
+            wall -= 3_600_000
+            stream.endInbound()
+            runCurrent()
+            advanceTimeBy(500)
+            runCurrent()
+            job.cancelAndJoin()
+            LinkEventCollapser.flushAll()
+
+            assertTrue(log.links.all { (it.durationMillis ?: 0L) >= 0L })
         }
 }

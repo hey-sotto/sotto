@@ -5,6 +5,7 @@ package com.doyledit.sotto.diagnostics
 
 import com.doyledit.sotto.chat.RestHttpException
 import com.doyledit.sotto.projects.MacNotPairedException
+import com.doyledit.sotto.sync.SyncStreamException
 import com.doyledit.sotto.tools.control.ControlStreamException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.test.runTest
@@ -66,5 +67,32 @@ class LinkFailureMapperTest {
         log.events.forEach { assertFalse(it.toString().contains("Alice")) }
         log.events.forEach { assertFalse(it.toString().contains("mac.example")) }
         log.events.forEach { assertFalse(it.toString().contains("5551234567")) }
+    }
+
+    @Test
+    fun aSidecarReportedDialFailureKeepsItsMeaning() {
+        fun control(code: String?) = LinkFailureMapper.map(ControlStreamException("ignored text", code)).first
+
+        fun sync(code: String?) = LinkFailureMapper.map(SyncStreamException("ignored text", code)).first
+
+        assertEquals(LinkFailure.NOT_PAIRED, control("not_paired"))
+        assertEquals(LinkFailure.NOT_PAIRED, sync("peer_revoked"))
+        assertEquals(LinkFailure.TIMEOUT, control("dial_timeout"))
+        assertEquals(LinkFailure.TIMEOUT, sync("dial_timeout"))
+        assertEquals(LinkFailure.REFUSED, control("dial_failed"))
+        assertEquals(LinkFailure.DROPPED, sync("tunnel_closed"))
+        assertEquals(LinkFailure.SIDECAR_DOWN, control("internal"))
+        assertEquals(LinkFailure.SIDECAR_DOWN, sync(null))
+        assertEquals(LinkFailure.OTHER, control("some_future_code"))
+    }
+
+    @Test
+    fun theSidecarCodeMapperNeverEchoesTheCode() {
+        val log = RecordingDiagnosticsLog()
+        val collapser = LinkEventCollapser(log, LinkPlane.CONTROL, FakeDeviceContext, clock = { 1L })
+        collapser.failure(ControlStreamException("Alice +15551234567", "weird_code_with_name"))
+        collapser.flush()
+        assertFalse(log.events.single().toString().contains("weird_code"))
+        assertFalse(log.events.single().toString().contains("Alice"))
     }
 }

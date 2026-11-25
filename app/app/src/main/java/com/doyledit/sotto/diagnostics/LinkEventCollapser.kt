@@ -3,6 +3,9 @@
 
 package com.doyledit.sotto.diagnostics
 
+import java.lang.ref.WeakReference
+import java.util.concurrent.CopyOnWriteArrayList
+
 /**
  * Turns a plane's dial results into [LinkEvent]s with one rule for every plane: consecutive
  * identical failures (same class and HTTP status) fold into one event with `repeats`, written
@@ -39,6 +42,11 @@ class LinkEventCollapser(
     )
 
     private val lock = Any()
+
+    init {
+        registry.add(WeakReference(this))
+    }
+
     private var streak: Streak? = null
     private var lastOkAt: Long? = null
 
@@ -50,10 +58,13 @@ class LinkEventCollapser(
      */
     fun ok(durationMillis: Long? = null) =
         synchronized(lock) {
-            writeStreak()
             val now = clock()
             val last = lastOkAt
-            if (last != null && now - last < okMinIntervalMillis) return@synchronized
+            // A success held back by the rate limit leaves a failure streak running, so a stream that
+            // opens and drops in a loop folds into one line instead of two per cycle. A negative gap
+            // (the wall clock jumped back) counts as elapsed.
+            if (last != null && now - last in 0 until okMinIntervalMillis) return@synchronized
+            writeStreak()
             lastOkAt = now
             log.record(LinkEvent(now, plane, true, null, null, durationMillis, 1, deviceContext.current()))
         }
@@ -90,7 +101,8 @@ class LinkEventCollapser(
         val current = streak
         if (current != null && current.failure == failure && current.httpStatus == httpStatus) {
             current.repeats += 1
-            if (now - current.startedAt >= streakFlushMillis) writeStreak()
+            val age = now - current.startedAt
+            if (age < 0 || age >= streakFlushMillis) writeStreak()
         } else {
             writeStreak()
             streak = Streak(now, failure, httpStatus, durationMillis, deviceContext.current(), 1)
@@ -118,6 +130,15 @@ class LinkEventCollapser(
     }
 
     companion object {
+        // Every live collapser, so an app stop can write the streaks still pending.
+        private val registry = CopyOnWriteArrayList<WeakReference<LinkEventCollapser>>()
+
+        /** Write every pending failure streak now. Called when the app goes to the background. */
+        fun flushAll() {
+            registry.removeAll { it.get() == null }
+            registry.forEach { it.get()?.flush() }
+        }
+
         /** A continuing failure streak is written at least this often: 5 minutes. */
         const val DEFAULT_STREAK_FLUSH_MILLIS: Long = 5 * 60_000L
 

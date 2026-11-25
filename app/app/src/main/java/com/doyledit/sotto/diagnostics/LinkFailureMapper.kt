@@ -7,6 +7,7 @@ import com.doyledit.sotto.chat.RestHttpException
 import com.doyledit.sotto.projects.MacNotPairedException
 import com.doyledit.sotto.sync.SyncStreamException
 import com.doyledit.sotto.tools.control.ControlStreamException
+import com.doyledit.sotto.transport.SidecarErrorCode
 import kotlinx.coroutines.TimeoutCancellationException
 import java.io.IOException
 import java.net.ConnectException
@@ -17,8 +18,9 @@ import java.net.SocketTimeoutException
  * TYPE and the HTTP status only. The message is never read, so a URL, a node id or a name that an
  * error happens to carry cannot reach the log.
  *
- * A control or sync dial that fails before reaching the Mac throws one type for both "no Mac is
- * paired" and "the sidecar refused", so both map to [LinkFailure.SIDECAR_DOWN].
+ * A control or sync dial failure carries the sidecar's fixed `error.code` (or the phone's own
+ * `not_paired`), which [fromSidecarCode] maps to a class. [LinkFailure.SIDECAR_DOWN] means the
+ * sidecar reported an internal fault or gave no code, not that the Mac is off.
  */
 object LinkFailureMapper {
     /**
@@ -37,8 +39,43 @@ object LinkFailureMapper {
             is MacNotPairedException -> LinkFailure.NOT_PAIRED to null
             is TimeoutCancellationException, is SocketTimeoutException -> LinkFailure.TIMEOUT to null
             is ConnectException -> LinkFailure.REFUSED to null
-            is ControlStreamException, is SyncStreamException -> LinkFailure.SIDECAR_DOWN to null
+            is ControlStreamException -> fromSidecarCode(error.code) to null
+            is SyncStreamException -> fromSidecarCode(error.code) to null
             is IOException -> LinkFailure.DROPPED to null
             else -> LinkFailure.OTHER to null
+        }
+
+    /**
+     * Classify a refused data tunnel from the code in the sidecar's reply: a refusal that carried
+     * no code is [LinkFailure.REFUSED], otherwise [fromSidecarCode].
+     *
+     * Arguments:
+     *     code: The token, or null when the reply had none.
+     *
+     * Returns:
+     *     The failure class.
+     */
+    fun fromTunnelRefusal(code: String?): LinkFailure = if (code == null) LinkFailure.REFUSED else fromSidecarCode(code)
+
+    /**
+     * Classify a sidecar `error.code` token (transport.md 2.4). The token is looked up and never
+     * copied, so an unknown or hostile value cannot reach the log.
+     *
+     * Arguments:
+     *     code: The token, or null when the failure carried none.
+     *
+     * Returns:
+     *     The failure class; [LinkFailure.SIDECAR_DOWN] for a missing code or an internal fault,
+     *     [LinkFailure.OTHER] for a token this build does not know.
+     */
+    fun fromSidecarCode(code: String?): LinkFailure =
+        when (code) {
+            null, SidecarErrorCode.INTERNAL -> LinkFailure.SIDECAR_DOWN
+            SidecarErrorCode.NOT_PAIRED, SidecarErrorCode.PEER_REVOKED, SidecarErrorCode.PEER_NOT_ALLOWED ->
+                LinkFailure.NOT_PAIRED
+            SidecarErrorCode.DIAL_TIMEOUT -> LinkFailure.TIMEOUT
+            SidecarErrorCode.DIAL_FAILED -> LinkFailure.REFUSED
+            SidecarErrorCode.TUNNEL_CLOSED -> LinkFailure.DROPPED
+            else -> LinkFailure.OTHER
         }
 }

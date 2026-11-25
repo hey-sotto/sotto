@@ -148,7 +148,7 @@ class ProbingLinkStatusSource(
         val startedAt = clock()
         val outcome = runCatching { withTimeoutOrNull(probeTimeoutMillis) { probe.reachable() } }
         outcome.onFailure { failure -> if (failure is CancellationException) throw failure }
-        val elapsed = clock() - startedAt
+        val elapsed = (clock() - startedAt).coerceAtLeast(0)
         val reached = outcome.getOrNull()
         when {
             reached == true -> linkEvents.ok(elapsed)

@@ -383,6 +383,7 @@ class ConversationViewModel(
                                         socketPath = socketPath,
                                         edge = edge,
                                         origin = origin,
+                                        linkEvents = dataLinkEvents,
                                         macPeer = store::load,
                                     ),
                                 ) { deliverer.ensureUnlocked() },

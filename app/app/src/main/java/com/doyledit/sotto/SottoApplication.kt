@@ -6,6 +6,7 @@ package com.doyledit.sotto
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
+import com.doyledit.sotto.diagnostics.LinkEventCollapser
 import com.doyledit.sotto.diagnostics.ProcessDiagnosticsLog
 import com.doyledit.sotto.notify.Alerts
 import com.doyledit.sotto.transport.SidecarHost
@@ -29,6 +30,8 @@ class SottoApplication : Application() {
     // main thread): if nothing built it yet, nothing is pending.
     private class FlushDiagnosticsOnStop : ActivityLifecycleCallbacks {
         override fun onActivityStopped(activity: Activity) {
+            // Pending failure streaks first, so an outage in progress survives a force stop.
+            LinkEventCollapser.flushAll()
             ProcessDiagnosticsLog.peek()?.flushAsync()
         }
 

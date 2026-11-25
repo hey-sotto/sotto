@@ -50,7 +50,14 @@ class SyncEngine(
     deviceContext: DeviceContextSource = DeviceContextSource.Unknown,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    private val linkEvents = LinkEventCollapser(diagnostics, LinkPlane.SYNC, deviceContext, clock)
+    private val linkEvents =
+        LinkEventCollapser(
+            diagnostics,
+            LinkPlane.SYNC,
+            deviceContext,
+            clock,
+            okMinIntervalMillis = RECONNECT_OK_MIN_INTERVAL_MILLIS,
+        )
 
     // Held while a session runs, and by withSessionsPaused, so the two never overlap.
     private val sessionGate = Mutex()
@@ -124,17 +131,17 @@ class SyncEngine(
         val stream =
             runCatching { opener.open() }.getOrElse { failure ->
                 rethrowIfFatal(failure)
-                linkEvents.failure(failure, clock() - dialStartedAt)
+                linkEvents.failure(failure, (clock() - dialStartedAt).coerceAtLeast(0))
                 return false
             }
         val openedAt = clock()
-        linkEvents.ok(openedAt - dialStartedAt)
+        linkEvents.ok((openedAt - dialStartedAt).coerceAtLeast(0))
         try {
             sessionGate.withLock {
                 runSession(stream)
                 // An erase pause ends its session on purpose; that is not a drop.
                 if (synchronized(liveLock) { pauses == 0 }) {
-                    linkEvents.failure(LinkFailure.DROPPED, durationMillis = clock() - openedAt)
+                    linkEvents.failure(LinkFailure.DROPPED, durationMillis = (clock() - openedAt).coerceAtLeast(0))
                 }
             }
         } finally {
@@ -172,6 +179,9 @@ class SyncEngine(
     }
 
     companion object {
+        /** A session that opens and drops in a loop writes one ok per 30 s, not one per cycle. */
+        const val RECONNECT_OK_MIN_INTERVAL_MILLIS: Long = 30_000L
+
         /** The pause before re-dialing after a session that ran: 2 s. */
         const val DEFAULT_BASE_RECONNECT_DELAY_MILLIS: Long = 2_000L
 

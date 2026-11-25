@@ -91,13 +91,49 @@ class LinkEventCollapserTest {
     }
 
     @Test
-    fun aRateLimitedSuccessStillEndsAFailureStreak() {
+    fun aClockThatJumpsBackDoesNotSuppressOksForAnHour() {
         val c = collapser(okMinIntervalMillis = 60_000)
         c.ok()
-        now += 1_000
-        c.failure(LinkFailure.TIMEOUT)
-        now += 1_000
+        now -= 3_600_000
         c.ok()
-        assertEquals(listOf(true, false), log.links.map { it.ok })
+        assertEquals("a negative gap counts as elapsed", 2, log.links.count { it.ok })
+    }
+
+    @Test
+    fun aClockThatJumpsBackStillFlushesAContinuingStreak() {
+        val c = collapser()
+        c.failure(LinkFailure.TIMEOUT)
+        now -= 3_600_000
+        c.failure(LinkFailure.TIMEOUT)
+        c.failure(LinkFailure.TIMEOUT)
+        assertTrue("the outage is visible before any flush", log.links.isNotEmpty())
+        c.flush()
+        assertEquals(3, log.links.sumOf { it.repeats })
+    }
+
+    @Test
+    fun aRateLimitedSuccessDoesNotEndAFailureStreak() {
+        // An ok-then-DROPPED reconnect loop must not write two lines per cycle.
+        val c = collapser(okMinIntervalMillis = 30_000)
+        repeat(10) {
+            c.ok()
+            c.failure(LinkFailure.DROPPED)
+            now += 2_000
+        }
+        c.flush()
+        assertTrue("events: ${log.links.size}", log.links.size <= 4)
+        assertEquals(10, log.links.filter { !it.ok }.sumOf { it.repeats })
+    }
+
+    @Test
+    fun flushAllWritesEveryPendingStreakSoAnAppStopLosesNothing() {
+        val a = collapser()
+        val b = LinkEventCollapser(log, LinkPlane.SYNC, FakeDeviceContext, clock = { now })
+        a.failure(LinkFailure.TIMEOUT)
+        b.failure(LinkFailure.DROPPED)
+
+        LinkEventCollapser.flushAll()
+
+        assertEquals(setOf(LinkPlane.CONTROL, LinkPlane.SYNC), log.links.map { it.plane }.toSet())
     }
 }

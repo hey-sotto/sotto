@@ -52,7 +52,14 @@ class ToolLoopController(
     deviceContext: DeviceContextSource = DeviceContextSource.Unknown,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    private val linkEvents = LinkEventCollapser(diagnostics, LinkPlane.CONTROL, deviceContext, clock)
+    private val linkEvents =
+        LinkEventCollapser(
+            diagnostics,
+            LinkPlane.CONTROL,
+            deviceContext,
+            clock,
+            okMinIntervalMillis = RECONNECT_OK_MIN_INTERVAL_MILLIS,
+        )
 
     /**
      * Run the connect-pump-reconnect loop until the calling scope is cancelled. Suspends for
@@ -93,20 +100,20 @@ class ToolLoopController(
             runCatching { opener.open() }.getOrElse { failure ->
                 rethrowIfFatal(failure)
                 // The dial failed (unpaired, or the sidecar is down); the caller backs off.
-                linkEvents.failure(failure, clock() - dialStartedAt)
                 onDialResult(false)
+                linkEvents.failure(failure, (clock() - dialStartedAt).coerceAtLeast(0))
                 return false
             }
         val openedAt = clock()
-        linkEvents.ok(openedAt - dialStartedAt)
         onDialResult(true)
+        linkEvents.ok((openedAt - dialStartedAt).coerceAtLeast(0))
         try {
             runCatching { handlerFactory(stream).run() }.exceptionOrNull()?.let(::rethrowIfFatal)
         } finally {
             runCatching { stream.close() }
         }
         // Reached only when the stream ended on its own (a cancellation threw past here).
-        linkEvents.failure(LinkFailure.DROPPED, durationMillis = clock() - openedAt)
+        linkEvents.failure(LinkFailure.DROPPED, durationMillis = (clock() - openedAt).coerceAtLeast(0))
         return true
     }
 
@@ -122,6 +129,9 @@ class ToolLoopController(
     }
 
     companion object {
+        /** A stream that opens and drops in a loop writes one ok per 30 s, not one per cycle. */
+        const val RECONNECT_OK_MIN_INTERVAL_MILLIS: Long = 30_000L
+
         /** The pause before re-dialing after a connection that opened: 2 s. */
         const val DEFAULT_BASE_RECONNECT_DELAY_MILLIS: Long = 2_000L
 
