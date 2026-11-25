@@ -117,6 +117,27 @@ word. Rules (agent-loop.md 7.1, 7.3):
   confirmations to the card.
 - The compose-time caps gate (`granted_capabilities` / `resolve_exposure`) has no live caller: exposure
   is policy-only and the dispatch-time backstop refuses a reported-ungranted call.
+- **Template replies** (`fast_replies.py`, fast-path design sections 3 and 4): the loop ends a turn
+  with a templated sentence, with no second model pass, only when all hold: first model step, no
+  text streamed, exactly one call to `set_timer`, `set_alarm`, `get_battery`, `toggle_flashlight` or
+  `media_control`, the spec is `low` and `requires_confirmation` resolved false, the result is `ok`
+  after `_enforce_consent`, and the latest raw user message passes `screen_request` (normalize, one
+  polite prefix and suffix, at most 14 words, veto list). Anything else is the normal path, which is
+  always safe; a missed template costs a model call, a wrong one is a lie. The text is one
+  `AssistantTextDelta` then `TurnCompleted("stop")`, so SSE, storage, titling, capture and the audit
+  row (written in `_dispatch_call` before the decision) are identical to a model reply.
+  - `template_reply` reads only the tool's own `ok` output and returns None unless every field it
+    says is present, typed (a bool is not an int) and in range, and agrees with the call's
+    arguments (timer seconds, flashlight `on`, media `action`, clock-form alarm time), plus the
+    phone's flag (`timer_set`, `alarm_set`, `dispatched`). Changing a phone executor's output keys
+    silently turns its template off; change both together.
+  - The vocabulary and the veto list live only in `fast_replies.py` and must match the phone's
+    (design section 4; the shared data file and vector file belong to the phone side, #466). The veto
+    list must share no word with the replies (a test checks it, `and` excepted).
+  - The screen reads `ctx.history`, which is raw: the turn note is added to a copy in the assembler.
+    Never feed it the noted copy, or "Reply will be spoken" and the clock words would veto everything.
+  - The system message and earlier user messages are untouched (prompt cache layout above); the
+    reply text only reaches history as the stored assistant message.
 - Audit (tools.md 7.4): `SOTTO_AUDIT_RETENTION` (off by default, recording nothing) gates whether the
   log is built at all. Records are metadata-only unless `SOTTO_AUDIT_DEBUG` opts into PII, an
   announced state (startup log, `GET /v1/audit/status`). The trail is append-only: export and clear
