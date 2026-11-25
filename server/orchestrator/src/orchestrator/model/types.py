@@ -337,7 +337,12 @@ class ToolDispatcher(Protocol):
     """
 
     async def dispatch(
-        self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool
+        self,
+        call: ToolCall,
+        spec: ToolSpec,
+        *,
+        requires_confirmation: bool,
+        peer_id: str | None = None,
     ) -> ToolResult:
         """Execute one tool call and return its terminal result.
 
@@ -346,6 +351,9 @@ class ToolDispatcher(Protocol):
             spec: The resolved spec for the called tool (executor and risk tier).
             requires_confirmation: Whether the call must obtain a recorded human
                 approval before it runs, as resolved by the orchestrator.
+            peer_id: The verified peer id of the phone that drove the turn, so a
+                client tool runs on that phone and no other; None when the turn
+                named no phone.
 
         Returns:
             The terminal :class:`ToolResult` for the call.

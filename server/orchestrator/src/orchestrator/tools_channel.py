@@ -44,7 +44,13 @@ loop retries a failed attach (the sidecar absent, restarting, or not answering)
 with a capped backoff, the same shape as the sync acceptor's. The channel holds
 the newest stream per peer: a phone that reconnects replaces its older stream,
 which is closed, so a dead stream queued in the sidecar never shadows a live one.
-A tool call goes to the peer whose stream attached most recently.
+
+A tool call goes to the phone that drove its turn. The agent loop passes the turn's
+verified peer id; the channel uses that peer's stream only, waiting the attach
+budget for it, and answers ``phone_unreachable`` when it has none. It never falls
+back to another phone. A turn with no peer id (a Mac-originated chat) uses the
+stream only when exactly one phone is attached; with several it is refused, since
+nothing says which phone should act. The newest attach is never a target.
 
 A tool call's ``turn_id`` is the one bound by :func:`turn_scope`. The completion
 route binds it from the ``X-Sotto-Turn-Id`` header (api.md section 7.7), which the
@@ -257,12 +263,15 @@ class SidecarControlChannel:
         self._retry_initial = retry_initial
         self._retry_max = retry_max
 
-        # The newest stream per peer, in attach order: the last entry is the peer a
-        # tool call targets. Each stream has one reader task, which owns the
-        # stream's lifetime (it closes the stream when it ends, however it ends).
+        # The newest stream per peer, in attach order. Each stream has one reader
+        # task, which owns the stream's lifetime (it closes the stream when it
+        # ends, however it ends).
         self._streams: dict[str, ControlStreamLike] = {}
         self._readers: dict[ControlStreamLike, asyncio.Task[None]] = {}
         self._any_stream = asyncio.Event()
+        # Futures of tool calls waiting for a stream to attach; each adoption wakes
+        # them all so a call waiting for its own phone re-checks.
+        self._attach_waiters: set[asyncio.Future[None]] = set()
         # Set while the attach loop's latest attempt could not reach the sidecar at
         # all, so a tool call fails at once instead of waiting for a phone that
         # cannot attach. Cleared as each attempt starts.
@@ -289,7 +298,7 @@ class SidecarControlChannel:
 
     @property
     def peers(self) -> tuple[str, ...]:
-        """The peers with an attached stream, oldest attach first, newest last."""
+        """The peers with an attached stream, oldest attach first."""
         return tuple(self._streams)
 
     async def start(self) -> None:
@@ -317,50 +326,66 @@ class SidecarControlChannel:
         it has no live caller yet and today is exercised only by tests.
 
         Arguments:
-            peer_node_id: The peer to look up, or None for the peer a tool call
-                targets (the newest attached stream's).
+            peer_node_id: The peer to look up, or None for the only attached phone.
+                With none or several attached, None grants nothing (the same rule a
+                tool call with no peer id follows).
 
         Returns:
             The granted capability keys and the Shizuku flag, both empty/false when
             no report has been received.
         """
         if peer_node_id is None:
-            peer_node_id = self._newest_peer()
+            peer_node_id = self._only_peer()
         caps = self._caps.get(peer_node_id) if peer_node_id is not None else None
         if caps is None:
             return set(), False
         return set(caps.granted), caps.shizuku
 
     async def invoke(
-        self, call: ToolCall, spec: ToolSpec, *, requires_confirmation: bool
+        self,
+        call: ToolCall,
+        spec: ToolSpec,
+        *,
+        requires_confirmation: bool,
+        peer_id: str | None = None,
     ) -> ToolResult:
         """Round-trip one client tool call to the phone and return its result.
 
-        Uses the newest attached stream (waiting up to the attach budget when none
-        is attached yet), refuses a call whose capability the phone has not
-        granted (defense in depth, tools.md Appendix B), sends ``tool.invoke``,
-        and awaits the single terminal ``tool.result`` within the
-        section 3.8 budget, extending it once a confirmation card is raised.
+        Targets the turn's own phone: ``peer_id``'s stream when given (waiting up to
+        the attach budget for it, never falling back to another phone), else the
+        only attached phone (refused when several are attached). Refuses a call whose
+        capability the phone has not granted (defense in depth, tools.md Appendix B),
+        sends ``tool.invoke``, and awaits the single terminal ``tool.result`` within
+        the section 3.8 budget, extending it once a confirmation card is raised.
 
         Arguments:
             call: The decoded tool call the model emitted.
             spec: The resolved runtime spec (executor and risk tier).
             requires_confirmation: Whether the phone must gate the call on a
                 recorded human approval before it runs.
+            peer_id: The verified peer id of the phone that drove the turn, or None
+                for a turn that named no phone.
 
         Returns:
-            The terminal :class:`ToolResult`. ``unavailable`` when no phone is
-            reachable or the capability is not granted, ``timeout`` when the budget
+            The terminal :class:`ToolResult`. ``unavailable`` when the target phone
+            is not reachable or the capability is not granted, ``timeout`` when the budget
             elapses, otherwise whatever the phone reported.
         """
         if self._closing:
             return _unavailable("phone_unreachable", "the control channel is closed")
 
-        stream = await self._target_stream()
+        stream = await self._target_stream(peer_id)
         if stream is None:
-            # No phone is connected: a phone-unreachable outcome, not a turn-failing
-            # exception. The loop feeds the model an unavailable tool message and
-            # moves on (tool_dispatch.py contract).
+            # The target phone is not connected: a phone-unreachable outcome, not a
+            # turn-failing exception. The loop feeds the model an unavailable tool
+            # message and moves on (tool_dispatch.py contract).
+            if peer_id is not None:
+                return _unavailable("phone_unreachable", "the turn's phone is not connected")
+            if len(self._streams) > 1:
+                return _unavailable(
+                    "phone_unreachable",
+                    "the turn did not name a phone and several phones are connected",
+                )
             return _unavailable("phone_unreachable", "no phone control stream is attached")
 
         peer = stream.peer_node_id
@@ -443,36 +468,52 @@ class SidecarControlChannel:
             error={"code": "timeout", "message": "the phone did not respond in time"},
         )
 
-    def _newest_peer(self) -> str | None:
-        """The peer whose stream attached most recently, or None with no stream."""
-        return next(reversed(self._streams), None)
+    def _only_peer(self) -> str | None:
+        """The attached peer when exactly one phone is attached, else None."""
+        return next(iter(self._streams)) if len(self._streams) == 1 else None
 
-    async def _target_stream(self) -> ControlStreamLike | None:
-        """Return the newest attached stream, waiting (bounded) for one to attach.
+    def _stream_for(self, peer_id: str | None) -> ControlStreamLike | None:
+        """The stream a call targets right now, or None (never another phone's)."""
+        if peer_id is None:
+            only = self._only_peer()
+            return self._streams[only] if only is not None else None
+        return self._streams.get(peer_id)
 
-        Only a running channel waits: a channel that was never started, or was
-        closed, has no loop that could attach one. Nor does a channel whose latest
-        attach could not reach the sidecar at all, since no phone can attach
-        through it; the wait also ends early if an attempt fails that way meanwhile.
-        A call that finds the sidecar down wakes the attach loop to retry now
-        rather than after the rest of its backoff, and still fails at once.
+    async def _target_stream(self, peer_id: str | None) -> ControlStreamLike | None:
+        """Return the target phone's stream, waiting (bounded) for it to attach.
+
+        With a ``peer_id`` only that peer's stream is a target, and the wait is for
+        that peer. With none, the wait is for a first phone and the stream is used
+        only if exactly one is attached. Only a running channel waits: a channel
+        that was never started, or was closed, has no loop that could attach one.
+        Nor does a channel whose latest attach could not reach the sidecar at all,
+        since no phone can attach through it; the wait also ends early if an
+        attempt fails that way meanwhile. A call that finds the sidecar down wakes
+        the attach loop to retry now rather than after the rest of its backoff, and
+        still fails at once.
         """
-        if not self._streams and self.running and self._sidecar_down.is_set():
+        wanted = (lambda: peer_id in self._streams) if peer_id else (lambda: bool(self._streams))
+        if not wanted() and self.running and self._sidecar_down.is_set():
             self._retry_now.set()
-        elif not self._streams and self.running:
-            waits = [
-                asyncio.ensure_future(self._any_stream.wait()),
-                asyncio.ensure_future(self._sidecar_down.wait()),
-            ]
-            try:
-                await asyncio.wait(
-                    waits, timeout=self._attach_timeout, return_when=asyncio.FIRST_COMPLETED
-                )
-            finally:
-                for wait in waits:
-                    wait.cancel()
-        peer = self._newest_peer()
-        return self._streams[peer] if peer is not None else None
+        elif not wanted() and self.running:
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + self._attach_timeout
+            while not wanted() and not self._sidecar_down.is_set():
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    break
+                woken: asyncio.Future[None] = loop.create_future()
+                self._attach_waiters.add(woken)
+                down = asyncio.ensure_future(self._sidecar_down.wait())
+                try:
+                    await asyncio.wait(
+                        [woken, down], timeout=remaining, return_when=asyncio.FIRST_COMPLETED
+                    )
+                finally:
+                    self._attach_waiters.discard(woken)
+                    woken.cancel()
+                    down.cancel()
+        return self._stream_for(peer_id)
 
     async def _attach_loop(self) -> None:
         """Keep one attach pending, adopting every stream it yields."""
@@ -515,9 +556,12 @@ class SidecarControlChannel:
         """Make ``stream`` its peer's stream and start reading it; close any older one."""
         peer = stream.peer_node_id
         older = self._streams.pop(peer, None)
-        # Re-inserted, so the peer moves to the end: the newest attach is the target.
+        # Re-inserted, so the peer moves to the end of the attach order.
         self._streams[peer] = stream
         self._any_stream.set()
+        for waiter in self._attach_waiters:
+            if not waiter.done():
+                waiter.set_result(None)
         self._readers[stream] = asyncio.create_task(
             self._reader_loop(stream), name="tool-control-reader"
         )
@@ -710,9 +754,11 @@ class SidecarControlChannel:
             id(inv.stream): inv.stream for inv in self._pending.values() if inv.turn_id == turn_id
         }
         if not streams:
-            peer = self._newest_peer()
-            if peer is not None:
-                streams[id(self._streams[peer])] = self._streams[peer]
+            # Nothing pending names the phone that holds the turn, so cancel only on
+            # the one attached phone, never on a guess among several.
+            only = self._only_peer()
+            if only is not None:
+                streams[id(self._streams[only])] = self._streams[only]
         for stream in streams.values():
             await self._send_turn_cancel(turn_id, reason, stream)
         self._cancel_local_turn(turn_id)
