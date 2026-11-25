@@ -1200,6 +1200,22 @@ class ChatStore(ABC):
         """
 
     @abstractmethod
+    def replace_canary_if(self, expected: str, envelope: str) -> bool:
+        """Overwrite the canary only while it still holds ``expected`` (compare-and-swap).
+
+        Unlock repairs a damaged canary through this, so two racing unlocks cannot both
+        win: the loser sees False and is held to whatever the winner wrote.
+
+        Arguments:
+            expected: The envelope text that was read and found damaged.
+            envelope: The sealed canary envelope to store in its place.
+
+        Returns:
+            True when the row held ``expected`` and now holds ``envelope``; False when
+            it was absent or already changed, in which case nothing was written.
+        """
+
+    @abstractmethod
     def sealed_samples(self) -> list[str]:
         """Return real sealed values from every sealed column, raw and undecrypted.
 
@@ -2153,6 +2169,14 @@ class InMemoryChatStore(ChatStore):
         """Overwrite the canary. See ChatStore.replace_canary."""
         with self._lock:
             self._canary = envelope
+
+    def replace_canary_if(self, expected: str, envelope: str) -> bool:
+        """Swap the canary if it still matches. See ChatStore.replace_canary_if."""
+        with self._lock:
+            if self._canary != expected:
+                return False
+            self._canary = envelope
+            return True
 
     def sealed_samples(self) -> list[str]:
         """Hold nothing sealed: this backend keeps plaintext. See ChatStore.sealed_samples."""

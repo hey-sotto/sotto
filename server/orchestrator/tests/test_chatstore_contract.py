@@ -2642,3 +2642,18 @@ def test_sealed_samples_is_empty_without_sealed_rows(store: ChatStore) -> None:
     chat = store.create_chat(title="plain")
     store.append_message(chat.id, Message(role="user", content="hello"))
     assert store.sealed_samples() == []
+
+
+def test_replace_canary_if_swaps_only_a_matching_envelope(store: ChatStore) -> None:
+    """The guarded replace is a compare-and-swap: a stale expectation changes nothing."""
+    store.write_canary("damaged")
+    assert store.replace_canary_if("damaged", "repaired") is True
+    assert store.read_canary() == "repaired"
+    assert store.replace_canary_if("damaged", "other") is False
+    assert store.read_canary() == "repaired"
+
+
+def test_replace_canary_if_on_an_absent_canary_changes_nothing(store: ChatStore) -> None:
+    """With no canary stored there is nothing to match, so nothing is written."""
+    assert store.replace_canary_if("damaged", "repaired") is False
+    assert store.read_canary() is None

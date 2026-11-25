@@ -60,7 +60,8 @@ def prove_offered_key(store: ChatStore, key: bytes) -> None:
     store's real sealed values: it is accepted when ANY sample opens (GCM makes one open
     a full proof, and a store that lived through a key change holds rows under both) and
     refused only when samples exist and none opens. A store with no sealed value at all
-    adopts. A damaged canary is replaced once the key is proven.
+    adopts. A damaged canary is replaced once the key is proven, by a compare-and-swap, so a racing
+    unlock that lost is held to the winner's canary like the insert-if-absent loser.
 
     Arguments:
         store: The chat store holding the canary row and the sealed columns.
@@ -90,7 +91,12 @@ def prove_offered_key(store: ChatStore, key: bytes) -> None:
     envelope = crypto.encrypt_with_key(key, crypto.CANARY_PLAINTEXT)
     if damaged:
         logger.warning("unlock: replacing a damaged store canary after proving the offered key")
-        store.replace_canary(envelope)
+        if store.replace_canary_if(canary, envelope):
+            return
+        # Another unlock repaired it first. Hold this key to what it wrote.
+        winner = store.read_canary()
+        if winner is None or not _opens(key, winner):
+            raise KeyMismatchError("the offered key does not match this store's data")
         return
     if store.write_canary(envelope):
         return

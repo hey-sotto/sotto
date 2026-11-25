@@ -1031,6 +1031,20 @@ class SqlChatStore(ChatStore):
                 row.envelope = envelope
                 row.created_at = time.time()
 
+    def replace_canary_if(self, expected: str, envelope: str) -> bool:
+        """Swap the canary if it still matches. See ChatStore.replace_canary_if.
+
+        One ``UPDATE ... WHERE id = 1 AND envelope = :expected``, so the database
+        decides the race on both dialects; the rowcount says whether this call won.
+        """
+        with self._session_factory() as session, session.begin():
+            result = session.execute(
+                update(StoreCanaryRow)
+                .where(StoreCanaryRow.id == _CANARY_ID, StoreCanaryRow.envelope == expected)
+                .values(envelope=envelope, created_at=time.time())
+            )
+            return result.rowcount == 1
+
     def sealed_samples(self) -> list[str]:
         """Return raw sealed values from every sealed column. See ChatStore.sealed_samples.
 

@@ -23,7 +23,8 @@ import pytest
 
 from orchestrator import crypto, main, panic, unlock_check
 from orchestrator import sql_store as sql_store_module
-from orchestrator.models import PermissionGrant
+from orchestrator.models import Chat as ChatRow
+from orchestrator.models import PermissionGrant, SyncRecord, ToolInvocation
 from orchestrator.sql_store import SqlChatStore, build_store
 from orchestrator.store import Message
 
@@ -388,6 +389,144 @@ def test_a_well_formed_canary_that_does_not_open_is_still_a_mismatch(
     sql_store.write_canary(crypto.encrypt_with_key(KEY_A, crypto.CANARY_PLAINTEXT))
     with pytest.raises(unlock_check.KeyMismatchError):
         _prove(sql_store, KEY_B)
+
+
+def test_racing_unlocks_on_a_damaged_canary_cannot_leave_a_refused_keys_canary(
+    sql_store: SqlChatStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unlock B read the damaged canary, then unlock A repaired it, before B wrote."""
+    sql_store.write_canary("damaged")
+    crypto.configure(enabled=True)
+    real_samples = sql_store.sealed_samples
+    raced = {"done": False}
+
+    def samples_then_let_a_win() -> list[str]:
+        found = real_samples()
+        if not raced["done"]:
+            raced["done"] = True
+            unlock_check.prove_offered_key(sql_store, KEY_A)  # A completes inside B's window
+        return found
+
+    monkeypatch.setattr(sql_store, "sealed_samples", samples_then_let_a_win)
+
+    with pytest.raises(unlock_check.KeyMismatchError):
+        unlock_check.prove_offered_key(sql_store, KEY_B)
+
+    final = sql_store.read_canary()
+    assert final is not None
+    assert crypto.decrypt_with_key(KEY_A, final) == crypto.CANARY_PLAINTEXT
+    with pytest.raises(crypto.DecryptError):
+        crypto.decrypt_with_key(KEY_B, final)
+
+
+def test_the_newest_samples_win_past_the_per_column_bound(sql_store: SqlChatStore) -> None:
+    for n in range(12):
+        _seal_chat(sql_store, KEY_A, f"old{n}")
+    for n in range(3):
+        _seal_chat(sql_store, KEY_B, f"new{n}")
+
+    _prove(sql_store, KEY_B)
+
+    envelope = sql_store.read_canary()
+    assert envelope is not None
+    assert crypto.decrypt_with_key(KEY_B, envelope) == crypto.CANARY_PLAINTEXT
+
+
+def test_the_sample_read_is_bounded_per_column(sql_store: SqlChatStore) -> None:
+    for n in range(12):
+        _seal_chat(sql_store, KEY_A, f"c{n}")
+
+    samples = sql_store.sealed_samples()
+
+    # chats.title and messages.content each give 8, no more.
+    assert len(samples) == 16
+
+
+def _seed_project_instructions(store: SqlChatStore) -> None:
+    store.create_project("p", instructions="sealed instructions")
+
+
+def _seed_chat_title(store: SqlChatStore) -> None:
+    store.create_chat(title="sealed title")
+
+
+def _seed_notes_block(store: SqlChatStore) -> None:
+    chat = store.create_chat(title=None)
+    with store._session_factory() as session:
+        session.get(ChatRow, chat.id).notes_block = "sealed block"  # type: ignore[union-attr]
+        session.commit()
+
+
+def _seed_project_note(store: SqlChatStore) -> None:
+    project = store.create_project("p")
+    store.add_note(project.id, None, "sealed note")
+
+
+def _seed_tool_arguments(store: SqlChatStore) -> None:
+    with store._session_factory() as session:
+        session.add(
+            ToolInvocation(
+                id=str(uuid.uuid4()),
+                tool_name="send_sms",
+                risk="high",
+                executor="phone",
+                arguments={"to": "x"},
+                requires_confirmation=True,
+                status="done",
+                created_at=1.0,
+            )
+        )
+        session.commit()
+
+
+def _seed_sync_fields(store: SqlChatStore) -> None:
+    with store._session_factory() as session:
+        session.add(
+            SyncRecord(
+                id="chat:1",
+                entity="chat",
+                deleted=False,
+                updated_at=1,
+                updated_by="peer",
+                seq=1,
+                fields={"title": "sealed"},
+            )
+        )
+        session.commit()
+
+
+_COLUMN_SEEDS = {
+    "projects.instructions": _seed_project_instructions,
+    "chats.title": _seed_chat_title,
+    "chats.notes_block": _seed_notes_block,
+    "project_notes.content": _seed_project_note,
+    "tool_invocations.arguments": _seed_tool_arguments,
+    "permission_grants.granted": _seal_grant,
+    "sync_records.fields": _seed_sync_fields,
+}
+
+
+@pytest.mark.parametrize("column", sorted(_COLUMN_SEEDS))
+def test_a_store_sealed_only_in_one_column_proves_the_key_through_it(
+    sql_store: SqlChatStore, column: str
+) -> None:
+    crypto.configure(enabled=True)
+    crypto.unlock(KEY_A)
+    seed = _COLUMN_SEEDS[column]
+    if seed is _seal_grant:
+        crypto.reset_for_test()
+        _seal_grant(sql_store, KEY_A)
+    else:
+        seed(sql_store)
+        crypto.reset_for_test()
+    assert sql_store.sealed_samples(), column
+
+    with pytest.raises(unlock_check.KeyMismatchError):
+        _prove(sql_store, KEY_B)
+    assert sql_store.read_canary() is None
+
+    _prove(sql_store, KEY_A)
+    assert sql_store.read_canary() is not None
 
 
 def test_every_sealed_column_is_probed() -> None:
