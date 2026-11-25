@@ -28,12 +28,11 @@ def gpu_job() -> dict[str, Any]:
     return workflow["jobs"]["orchestrator-gpu"]
 
 
-def test_gpu_job_is_gated_on_the_repository_switch(gpu_job: dict[str, Any]) -> None:
-    condition = " ".join(str(gpu_job.get("if", "")).split())
-    assert "vars.GPU_CI_ENABLED == 'true'" in condition
+EXPECTED_CONDITION = "github.event_name == 'workflow_dispatch' || vars.GPU_CI_ENABLED == 'true'"
 
 
-def test_a_manual_dispatch_still_runs_the_gpu_job(gpu_job: dict[str, Any]) -> None:
+def test_gpu_job_runs_on_dispatch_or_when_the_switch_is_on(gpu_job: dict[str, Any]) -> None:
+    # An exact match, so a condition that joins the halves with && (dispatch blocked
+    # unless the switch is on) or appends a clause cannot pass.
     condition = " ".join(str(gpu_job.get("if", "")).split())
-    assert "github.event_name == 'workflow_dispatch'" in condition
-    assert "||" in condition
+    assert condition == EXPECTED_CONDITION
