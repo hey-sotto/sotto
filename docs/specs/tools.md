@@ -282,9 +282,10 @@ phone. A turn with no peer id (a Mac-originated chat) uses the stream only when
 exactly one phone is attached; with several attached it resolves `unavailable`
 (`phone_unreachable`), since nothing says which phone should act. The dispatch-time
 capability backstop reads the targeted peer's `caps.report`. The wait is skipped,
-and a waiting call ends at once, when the attach loop's latest attempt could not reach the sidecar at all (the
-connection was refused or the socket file is missing): no phone can attach then,
-so the call resolves `unavailable` (`phone_unreachable`) immediately. Such a call
+and a waiting call ends at once, when the attach loop's latest attempt could not
+reach the sidecar at all (the connection was refused or the socket file is
+missing): no phone can attach then, so the call resolves `unavailable`
+(`phone_unreachable`) immediately. Such a call
 also wakes the attach loop to retry at once instead of sleeping out the rest of
 its backoff, so a sidecar that has come back is noticed by the next call rather
 than up to 30 s later. A sidecar that is up with no phone attached yet still gets

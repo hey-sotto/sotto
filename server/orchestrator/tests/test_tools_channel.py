@@ -962,7 +962,7 @@ async def test_caps_report_cached_on_connect() -> None:
         granted, shizuku = await _wait_for_caps(channel, "alarms")
         assert granted == {"alarms"}
         assert shizuku is True
-        # No invoke has run, yet the newest peer's caps are known and recorded.
+        # No invoke has run, yet the only phone's caps are known and recorded.
         assert channel.granted_capabilities() == ({"alarms"}, True)
         grants = audit.list_grants().items
         assert len(grants) == 1
@@ -1183,19 +1183,19 @@ async def test_call_waits_the_attach_budget_for_the_named_peer() -> None:
         await channel.aclose()
 
 
-async def test_caps_from_a_do_not_satisfy_a_call_to_b() -> None:
+async def test_caps_from_the_newest_phone_do_not_satisfy_a_call_to_the_target() -> None:
     channel, a, b = await _two_phones()
     try:
-        a.push({"type": "caps.report", "granted": ["sms"], "shizuku": False})
-        b.push({"type": "caps.report", "granted": ["alarms"], "shizuku": False})
+        a.push({"type": "caps.report", "granted": ["alarms"], "shizuku": False})
+        b.push({"type": "caps.report", "granted": ["sms"], "shizuku": False})
         await _wait_for(
             lambda: (
-                channel.granted_capabilities(_PEER)[0] == {"sms"}
-                and channel.granted_capabilities(_OTHER_PEER)[0] == {"alarms"}
+                channel.granted_capabilities(_PEER)[0] == {"alarms"}
+                and channel.granted_capabilities(_OTHER_PEER)[0] == {"sms"}
             ),
             "both caps reports",
         )
-        result = await _invoke(channel, peer_id=_OTHER_PEER, tool="send_sms")
+        result = await _invoke(channel, peer_id=_PEER, tool="send_sms")
         assert result.status == "unavailable"
         assert (result.error or {}).get("code") == "permission_missing"
         assert a.sent.empty()
@@ -1229,9 +1229,11 @@ async def test_reconnecting_named_phone_replaces_its_own_stream_and_gets_the_cal
     old = FakeControlStream()
     other = FakeControlStream(peer_node_id=_OTHER_PEER)
     new = FakeControlStream()
-    channel = await _channel(old, other, new)
+    # ``other`` attaches last, so it is the newest stream; the named phone must still win.
+    channel = await _channel(old, new, other)
     try:
         await _wait_for(lambda: old.closed, "the old stream to be replaced")
+        await _wait_for(lambda: channel.peers == (_PEER, _OTHER_PEER), "the newest attach")
         assert await _round_trip(channel, new, "again", peer_id=_PEER) == "ok"
         assert other.sent.empty()
     finally:
@@ -1246,5 +1248,72 @@ async def test_timeout_turn_cancel_goes_only_to_the_named_phone() -> None:
         assert (await _next_invoke(a))["type"] == appctrl.TOOL_INVOKE
         assert (await _next_invoke(a))["type"] == appctrl.TURN_CANCEL
         assert b.sent.empty()
+    finally:
+        await channel.aclose()
+
+
+async def test_blank_peer_id_behaves_like_no_peer_id() -> None:
+    stream = FakeControlStream()
+    channel = await _channel(stream)
+    try:
+        assert await _round_trip(channel, stream, "blank", peer_id="") == "ok"
+        other = FakeControlStream(peer_node_id=_OTHER_PEER)
+        channel._attacher.items.put_nowait(other)  # type: ignore[attr-defined]
+        await _wait_for(lambda: len(channel.peers) == 2, "second phone")
+        result = await _invoke(channel, peer_id="  ")
+        assert (result.error or {}).get("code") == "phone_unreachable"
+        assert "did not name a phone" in (result.error or {}).get("message", "")
+        assert stream.sent.empty()
+        assert other.sent.empty()
+    finally:
+        await channel.aclose()
+
+
+async def test_blank_peer_id_with_no_phone_does_not_wait_for_a_later_phone() -> None:
+    late = FakeControlStream()
+    attacher = ScriptedAttacher()
+    channel = SidecarControlChannel(attacher, attach_timeout=1.0)  # type: ignore[arg-type]
+    await channel.start()
+    try:
+        task = asyncio.create_task(_invoke(channel, peer_id=""))
+        await asyncio.sleep(0.05)
+        attacher.items.put_nowait(late)
+        # Same as None: a first phone ending the wait, then the only-phone rule applies.
+        invoke = await _next_invoke(late)
+        late.push(_ok_result(invoke))
+        assert (await asyncio.wait_for(task, 1.0)).status == "ok"
+    finally:
+        await channel.aclose()
+
+
+async def test_closing_the_channel_ends_a_wait_for_a_named_phone_promptly() -> None:
+    channel = await _channel(attach_timeout=5.0)
+    task = asyncio.create_task(_invoke(channel, peer_id=_PEER))
+    await _wait_for(lambda: bool(channel._attach_waiters), "the call to wait")
+    await channel.aclose()
+    result = await asyncio.wait_for(task, 1.0)
+    assert result.status == "unavailable"
+    assert (result.error or {}).get("code") == "phone_unreachable"
+    assert not channel._attach_waiters
+
+
+async def test_attach_waiters_are_empty_after_a_cancelled_waiting_call() -> None:
+    channel = await _channel(attach_timeout=5.0)
+    try:
+        task = asyncio.create_task(_invoke(channel, peer_id=_PEER))
+        await _wait_for(lambda: bool(channel._attach_waiters), "the call to wait")
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert not channel._attach_waiters
+    finally:
+        await channel.aclose()
+
+
+async def test_attach_waiters_are_empty_after_a_timed_out_wait() -> None:
+    channel = await _channel(attach_timeout=0.05)
+    try:
+        result = await _invoke(channel, peer_id=_PEER)
+        assert (result.error or {}).get("code") == "phone_unreachable"
+        assert not channel._attach_waiters
     finally:
         await channel.aclose()

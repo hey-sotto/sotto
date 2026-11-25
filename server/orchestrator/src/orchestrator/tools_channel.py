@@ -268,7 +268,6 @@ class SidecarControlChannel:
         # ends, however it ends).
         self._streams: dict[str, ControlStreamLike] = {}
         self._readers: dict[ControlStreamLike, asyncio.Task[None]] = {}
-        self._any_stream = asyncio.Event()
         # Futures of tool calls waiting for a stream to attach; each adoption wakes
         # them all so a call waiting for its own phone re-checks.
         self._attach_waiters: set[asyncio.Future[None]] = set()
@@ -374,6 +373,9 @@ class SidecarControlChannel:
         if self._closing:
             return _unavailable("phone_unreachable", "the control channel is closed")
 
+        # A blank id names no phone, exactly like None.
+        if peer_id is not None and not peer_id.strip():
+            peer_id = None
         stream = await self._target_stream(peer_id)
         if stream is None:
             # The target phone is not connected: a phone-unreachable outcome, not a
@@ -492,13 +494,22 @@ class SidecarControlChannel:
         the attach loop to retry now rather than after the rest of its backoff, and
         still fails at once.
         """
-        wanted = (lambda: peer_id in self._streams) if peer_id else (lambda: bool(self._streams))
+        wanted = (
+            (lambda: peer_id in self._streams)
+            if peer_id is not None
+            else (lambda: bool(self._streams))
+        )
         if not wanted() and self.running and self._sidecar_down.is_set():
             self._retry_now.set()
         elif not wanted() and self.running:
             loop = asyncio.get_running_loop()
             deadline = loop.time() + self._attach_timeout
-            while not wanted() and not self._sidecar_down.is_set():
+            while (
+                not wanted()
+                and not self._sidecar_down.is_set()
+                and not self._closing
+                and self.running
+            ):
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     break
@@ -558,7 +569,6 @@ class SidecarControlChannel:
         older = self._streams.pop(peer, None)
         # Re-inserted, so the peer moves to the end of the attach order.
         self._streams[peer] = stream
-        self._any_stream.set()
         for waiter in self._attach_waiters:
             if not waiter.done():
                 waiter.set_result(None)
@@ -776,8 +786,6 @@ class SidecarControlChannel:
         if self._streams.get(peer) is stream:
             del self._streams[peer]
             _logger.info("tools: the control stream for %s closed", peer)
-        if not self._streams:
-            self._any_stream.clear()
         for invocation_id, inv in list(self._pending.items()):
             if inv.stream is not stream:
                 continue
@@ -810,7 +818,10 @@ class SidecarControlChannel:
             await _close_quietly(stream)
         self._streams.clear()
         self._readers.clear()
-        self._any_stream.clear()
+        # Wake every call waiting for a phone so it returns now, not after its budget.
+        for waiter in self._attach_waiters:
+            if not waiter.done():
+                waiter.set_result(None)
         pending, self._pending = self._pending, {}
         for inv in pending.values():
             if not inv.future.done():
