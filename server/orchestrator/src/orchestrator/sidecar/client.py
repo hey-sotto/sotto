@@ -54,10 +54,11 @@ Opener = Callable[[], Awaitable[tuple[asyncio.StreamReader, asyncio.StreamWriter
 _CLIENT_NAME = "orchestrator"
 _logger = logging.getLogger(__name__)
 
-CTRL_ALPN = "sotto/ctrl/1"
-"""The tool-control plane, which ``control.attach`` serves by default."""
 _CLIENT_VERSION = "0.1.0"
 _MAX_LINE = 1 << 20  # 1 MiB control frame ceiling (transport spec section 10).
+
+CTRL_ALPN = "sotto/ctrl/1"
+"""The tool-control plane, which ``control.attach`` serves by default."""
 
 
 class _RequestNotSent(SidecarUnavailableError):
